@@ -29,8 +29,8 @@ describe('TODO 四象限', () => {
     }))
   })
 
-  function mountQuadrants() {
-    return mount(TaskQuadrantView, { props: { tasks: useDataStore().tasks, selectedIds: [], showDone: false } })
+  function mountQuadrants(attachTo?: HTMLElement) {
+    return mount(TaskQuadrantView, { attachTo, props: { tasks: useDataStore().tasks, selectedIds: [], showDone: false } })
   }
 
   it('任务右键与可见更多入口打开命中任务的操作', async () => {
@@ -56,6 +56,34 @@ describe('TODO 四象限', () => {
       expect(section.get('.quadrant-title').text()).toBe(`任务${index}`)
     })
     wrapper.unmount()
+  })
+
+  it('悬停和聚焦标题预览本项最新评论，跟随修改和删除并保留详情入口', async () => {
+    const task = useDataStore().tasks[0]!
+    task.comments = [
+      { who: task.owner, time: '昨天', text: '先确认排期' },
+      { who: task.owner, time: '今天', text: '已开始联调\n![截图](/api/images/demo/raw)' },
+    ]
+    const wrapper = mountQuadrants(document.body)
+    try {
+      const title = wrapper.get('.quadrant-title')
+      await title.trigger('mouseenter')
+      const preview = () => document.body.querySelector('.comment-preview')?.textContent
+      await vi.waitFor(() => expect(preview()).toContain('已开始联调'))
+      expect(preview()).toContain('［图片］')
+      expect(preview()).not.toContain('/api/images/')
+      await title.trigger('mouseleave')
+      await vi.waitFor(() => expect(title.attributes('aria-describedby')).toBeUndefined())
+      const button = title.element as HTMLButtonElement
+      button.focus()
+      await vi.waitFor(() => expect(wrapper.get('.quadrant-title').attributes('aria-describedby')).toBeTruthy())
+      task.comments[1]!.text = '联调完成'
+      await vi.waitFor(() => expect(preview()).toContain('联调完成'))
+      task.comments.pop()
+      await vi.waitFor(() => expect(preview()).toContain('先确认排期'))
+      await title.trigger('click')
+      expect(useUiStore().openTaskId).toBe(task.id)
+    } finally { wrapper.unmount() }
   })
 
   it('选择象限只改优先级，保存成功后位置与详情入口一致', async () => {

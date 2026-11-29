@@ -16,6 +16,7 @@ import { toast } from '@/composables/toast'
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
 import InlineSubtasks from '@/components/task/InlineSubtasks.vue'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
+import { commentParts } from '@/utils/taskCommentContent'
 import TaskTimeSettings from './TaskTimeSettings.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -98,19 +99,6 @@ function setWorkItemType(kind: 'task' | 'requirement' | 'bug') {
 const commentText = ref('')
 const commentImageInput = ref<HTMLInputElement | null>(null)
 const commentImageUploading = ref(false)
-function commentParts(text: string) {
-  const pattern = /!\[[^\]\n]*\]\((\/api\/images\/[A-Za-z0-9_-]+\/raw)\)/g
-  const parts: { text?: string; image?: string }[] = []
-  let start = 0
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0
-    if (index > start) parts.push({ text: text.slice(start, index) })
-    parts.push({ image: match[1] })
-    start = index + match[0].length
-  }
-  if (start < text.length) parts.push({ text: text.slice(start) })
-  return parts
-}
 async function uploadCommentImage(file: File) {
   if (commentImageUploading.value || !task.value) return
   const taskId = task.value.id, subId = openSubId.value
@@ -288,7 +276,7 @@ const comments = computed(() =>
       // 只有自己的评论能改能删，服务端同样会拦
       mine: c.who === session.currentUser.id,
     }
-  }),
+  }).reverse(),
 )
 const mentionQuery = computed(() => {
   const match = commentText.value.match(/(?:^|\s)@([^\s@]*)$/)
@@ -1124,8 +1112,7 @@ async function uploadAttachment(event: Event) {
       <div v-if="!openSub && parentTask" class="task-hierarchy-links">
         <div v-if="parentTask">父任务：<button @click="ui.openTask(parentTask.id)">#{{ parentTask.number ?? '…' }} {{ parentTask.title }}</button></div>
       </div>
-      <TaskTimeSettings v-if="task && !openSubId && task.workItemType!=='note'" :key="task.id" :task-id="task.id" />
-    <TaskDetailLayout
+      <TaskDetailLayout
         ref="detailLayout"
         :context-key="detailContextKey"
         :description="detailDescription"
@@ -1169,7 +1156,7 @@ async function uploadAttachment(event: Event) {
                 v-model="subDesc"
                 slash-commands
                 placeholder="添加描述…支持 / 命令和粘贴图片"
-                :min-height="compact ? 40 : 200"
+                :min-height="compact ? 144 : 240"
                 :hide-character-count="compact"
                 @upload-image="onSubImage"
                 @upload-file="uploadEditorFile"
@@ -1197,7 +1184,7 @@ async function uploadAttachment(event: Event) {
                 v-model="desc"
                 slash-commands
                 placeholder="添加描述…支持 / 命令和粘贴图片"
-                :min-height="compact ? 40 : 200"
+                :min-height="compact ? 144 : 240"
                 :hide-character-count="compact"
                 @upload-image="onTaskImage"
                 @upload-file="uploadEditorFile"
@@ -1465,6 +1452,10 @@ async function uploadAttachment(event: Event) {
               @change="setDate('due', $event)"
             />
             <span v-if="dueHint" class="due-hint" :style="{ color: tv.dueColor }">{{ dueHint }}</span>
+          </div>
+          <div v-if="!detailIsNote" class="prop-row">
+            <span class="prop-key">时间规则</span>
+            <TaskTimeSettings :key="task.id" :task-id="task.id" />
           </div>
           <div class="prop-row">
             <span class="prop-key">所属清单</span>
@@ -2861,7 +2852,7 @@ async function uploadAttachment(event: Event) {
 .work-item-type { min-height: 32px; padding: 4px var(--wao-space-1); border-color: transparent; background: transparent; font-size: var(--wao-font-body); }
 .comments-title { display: flex; align-items: center; gap: var(--wao-space-1); margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: 600; }
 .side-count { color: var(--wao-text-3); font-size: var(--wao-font-body); font-weight: 400; }
-.task-comments .comment-list { gap: var(--wao-space-3); }
+.task-comments .comment-list { gap: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; }
 .task-comments .c-head { flex-wrap: wrap; align-items: center; }
 .task-comments .c-head b { font-size: var(--wao-font-body); }
 .task-comments .c-time { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }

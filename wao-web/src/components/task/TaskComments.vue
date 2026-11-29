@@ -16,6 +16,7 @@ import { computed, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
+import { commentParts } from '@/utils/taskCommentContent'
 import { useNow } from '@/composables/now'
 import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
 import type { Comment } from '@/types'
@@ -53,22 +54,10 @@ const draft = computed({
 const comments = computed<Comment[]>(() => props.subId
   ? data.subById(props.taskId, props.subId)?.comments ?? []
   : data.taskById(props.taskId)?.comments ?? [])
+const newestFirst = computed(() => [...comments.value].reverse())
 const busy = computed(() => requests.has(key))
 const imageUploading = computed(() => imageUploads.has(key))
 const awaitingTaskSave = computed(() => submittedDrafts.has(key))
-function commentParts(text: string) {
-  const pattern = /!\[[^\]\n]*\]\((\/api\/images\/[A-Za-z0-9_-]+\/raw)\)/g
-  const parts: { text?: string; image?: string }[] = []
-  let start = 0
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0
-    if (index > start) parts.push({ text: text.slice(start, index) })
-    parts.push({ image: match[1] })
-    start = index + match[0].length
-  }
-  if (start < text.length) parts.push({ text: text.slice(start) })
-  return parts
-}
 const imageInput = ref<HTMLInputElement | null>(null)
 async function uploadImage(file: File) {
   if (imageUploading.value || busy.value || awaitingTaskSave.value || !sourceAvailable()) return
@@ -250,7 +239,7 @@ function requestDelete(comment: Comment) {
   <section class="task-comments" aria-label="任务评论">
     <h3>评论 <span v-if="comments.length">{{ comments.length }}</span></h3>
     <div class="comment-list">
-      <article v-for="(comment, index) in comments" :key="comment.id ?? index" class="comment">
+      <article v-for="(comment, index) in newestFirst" :key="comment.id ?? comments.length - 1 - index" class="comment">
         <div class="comment-heading"><strong>{{ session.memberById(comment.who).name }}</strong><time :title="absoluteTime(comment.time)">{{ relativeTime(comment.time, now) }}</time>
           <template v-if="comment.who === member && !editing">
             <button type="button" :disabled="busy" aria-label="修改评论" @click="beginEdit(comment)">编辑</button>
@@ -284,10 +273,10 @@ function requestDelete(comment: Comment) {
 </template>
 
 <style scoped>
-.task-comments { margin-top: var(--wao-space-3); padding-top: var(--wao-space-2); border-top: 1px solid var(--wao-line); }
+.task-comments { margin-block: var(--wao-space-2); padding-bottom: var(--wao-space-2); border-bottom: 1px solid var(--wao-line); }
 h3 { margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: var(--wao-weight-heading); }
 h3 span, time, .comment-help { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
-.comment-list { display: flex; flex-direction: column; gap: var(--wao-space-2); }
+.comment-list { max-height: 38dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--wao-space-2); }
 .comment-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
 .comment-heading button { border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 .comment p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }

@@ -152,6 +152,9 @@ defineExpose({ selectSection, openProperties })
           role="tabpanel"
           :aria-labelledby="`${id}-overview-tab`"
         >
+          <section v-if="$slots.comments" class="detail-comments" aria-label="评论">
+            <slot name="comments" />
+          </section>
           <div class="preview-heading">
             <h3>描述</h3>
             <WaoButton v-if="!$slots.description" variant="ghost" @click="selectSection('description')"
@@ -192,9 +195,6 @@ defineExpose({ selectSection, openProperties })
           :aria-labelledby="section === 'subtasks' ? `${id}-subtasks-tab` : undefined"
         >
           <slot name="subtasks" /><slot name="activity" />
-        </section>
-        <section v-if="$slots.comments" class="detail-comments" aria-label="评论">
-          <slot name="comments" />
         </section>
       </div>
       <aside
@@ -350,9 +350,9 @@ h3 {
 }
 .preview-heading { margin-bottom: var(--wao-space-1); }
 .detail-comments {
-  margin-top: var(--wao-space-2);
-  padding-top: var(--wao-space-2);
-  border-top: 1px solid var(--wao-line);
+  margin-bottom: var(--wao-space-2);
+  padding-bottom: var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-line);
 }
 /* Task descriptions use the same body size as subtasks, properties and comments. */
 .detail-scroll :deep(.md-body .tiptap) {
@@ -370,7 +370,7 @@ h3 {
 .detail-scroll :deep(.image-upload) { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }
 /* 概览里正文和图片入口共用一行；上传错误仍独占整行，编辑器从不卸载。 */
 .overview-description :deep(.md-editor-wrap) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--wao-space-1); }
-.overview-description :deep(.md-body) { min-width: 0; }
+.overview-description :deep(.md-body) { grid-area: 1 / 1; min-width: 0; }
 .overview-description :deep(.image-actions) { grid-column: 2; grid-row: 1; padding: 0; align-self: start; }
 .overview-description :deep(.image-upload) { min-height: 40px; border-color: transparent; background: transparent; }
 .overview-description :deep(.upload-queue) { grid-column: 1 / -1; }
