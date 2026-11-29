@@ -70,6 +70,8 @@ describe('TODO 四象限', () => {
       await title.trigger('mouseenter')
       const preview = () => document.body.querySelector('.comment-preview')?.textContent
       await vi.waitFor(() => expect(preview()).toContain('已开始联调'))
+      const texts = () => Array.from(document.querySelectorAll('.comment-preview li p'), node => node.textContent)
+      expect(texts()).toEqual(['已开始联调\n［图片］', '先确认排期'])
       expect(preview()).toContain('［图片］')
       expect(preview()).not.toContain('/api/images/')
       await title.trigger('mouseleave')
@@ -80,7 +82,16 @@ describe('TODO 四象限', () => {
       task.comments[1]!.text = '联调完成'
       await vi.waitFor(() => expect(preview()).toContain('联调完成'))
       task.comments.pop()
-      await vi.waitFor(() => expect(preview()).toContain('先确认排期'))
+      await vi.waitFor(() => expect(texts()).toEqual(['先确认排期']))
+      task.comments.push(
+        { who: task.owner, time: '2026-10-28T03:00:00Z', text: '已发布' },
+        { who: task.owner, time: '2026-10-28T10:30:00+08:00', text: '验收通过' },
+        { who: task.owner, time: '2026-10-28T10:00:00+08:00', text: '开始验收' },
+        { who: task.owner, time: '2026-10-28T10:30:00+08:00', text: '已通知发布' },
+      )
+      await vi.waitFor(() => expect(texts()).toEqual(['已发布', '已通知发布', '验收通过']))
+      task.comments.splice(1, 1)
+      await vi.waitFor(() => expect(texts()).toEqual(['已通知发布', '验收通过', '开始验收']))
       await title.trigger('click')
       expect(useUiStore().openTaskId).toBe(task.id)
     } finally { wrapper.unmount() }

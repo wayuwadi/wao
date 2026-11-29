@@ -23,7 +23,7 @@ const sameDay = (a: Date, b: Date) =>
  * @return 展示文案，如「刚刚」「12 分钟前」「今天 14:22」「7月24日 09:15」
  */
 export function relativeTime(value: string, now: Date = new Date()): string {
-  const d = parse(value)
+  const d = parseTimestamp(value)
   if (!d) return value
 
   const diffMs = now.getTime() - d.getTime()
@@ -46,19 +46,19 @@ export function relativeTime(value: string, now: Date = new Date()): string {
 
 /** 只取时分（HH:mm），用于「自动保存成功 14:32」这种就近发生的提示。 */
 export function clockTime(value: string): string {
-  const d = parse(value)
+  const d = parseTimestamp(value)
   return d ? hhmm(d) : ''
 }
 
 /** 悬停时显示的完整时间；不是时间戳则返回空（不加 title）。 */
 export function absoluteTime(value: string): string {
-  const d = parse(value)
+  const d = parseTimestamp(value)
   if (!d) return ''
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hhmm(d)}:${pad(d.getSeconds())}`
 }
 
 /** 只接受 ISO 8601 形状的字符串，避免把「昨天 21:40」喂给 Date 得到意外结果。 */
-function parse(value: string): Date | null {
+export function parseTimestamp(value: string): Date | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null
   const d = new Date(value)
   return Number.isNaN(d.getTime()) ? null : d
