@@ -46,6 +46,7 @@ function showConfirmExample() {
 }
 import TodoDayLayout from '@/components/todo/TodoDayLayout.vue'
 import TodoTaskChecklist from '@/components/todo/TodoTaskChecklist.vue'
+import TaskCommentPreview from '@/components/task/TaskCommentPreview.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
@@ -257,6 +258,11 @@ const detailDemoSubtasks = ref([
   { title: '邀请伙伴验证结果', done: false },
 ])
 const detailDemoComment = ref('')
+const progressExample = [
+  { who: '演示成员', time: '2026-10-28T09:00:00+08:00', text: '已确认验收范围。' },
+  { who: '演示成员', time: '2026-10-29T14:00:00+08:00', text: '已完成联调，等明天的回归结果。' },
+  { who: '演示成员', time: '2026-10-30T11:30:00+08:00', text: '回归通过，已安排发布。' },
+]
 const detailLabelAnchor = ref<HTMLButtonElement | null>(null)
 const detailLabelInput = ref<HTMLInputElement | null>(null)
 const detailLabelsOpen = ref(false)
@@ -563,7 +569,11 @@ const detailLabels = ref('')
           <p class="demonstration-note">日期弹层支持清除截止日期；未完成的逾期任务同时出现在「今天」，保留原日期和延期提示。</p>
           <WaoButton variant="ghost" @click="showTaskMenuExample">任务快捷菜单 · 演示</WaoButton><ContextActionMenu ref="taskMenuExample" />
           <p class="demonstration-note">今天按「已过期／今天」分组，顺延先确认当前筛选范围，失败可重试。列表标题、搜索和新增留在左栏，详情日期与正文从右栏顶部开始；打开菜单不挤动内容。</p>
-          <div class="density-examples"><WaoButton variant="ghost" @click="detailDemoDescription = ''">空描述示例</WaoButton><WaoButton variant="ghost" @click="detailDemoDescription = '先说明背景、目标与边界，再把具体执行拆成子任务。\n\n' + '这里是长描述演示，切换分区不会清空正在输入的文字。\n'.repeat(16)">长描述示例</WaoButton></div>
+          <div class="density-examples">
+            <TaskCommentPreview v-slot="{ triggerAttrs }" title="发布验收" :comments="progressExample">
+              <WaoButton v-bind="triggerAttrs" variant="ghost">悬停预览任务进展</WaoButton>
+            </TaskCommentPreview>
+            <WaoButton variant="ghost" @click="detailDemoDescription = ''">空描述示例</WaoButton><WaoButton variant="ghost" @click="detailDemoDescription = '先说明背景、目标与边界，再把具体执行拆成子任务。\n\n' + '这里是长描述演示，切换分区不会清空正在输入的文字。\n'.repeat(16)">长描述示例</WaoButton></div>
           <div class="task-detail-demo">
             <div class="palette-preview" :data-todo-palette="todoPaletteExample"><TodoAppearance v-model="todoPaletteExample" /><span>待办分层背景 · 示例</span></div>
             <TaskDetailLayout context-key="design-reference" :description="detailDemoDescription" :subtask-count="detailDemoSubtasks.length">
