@@ -556,7 +556,7 @@ const detailLabels = ref('')
         <template v-else-if="active === 'task-detail'">
           <div class="section-heading">
             <small>TASK DETAIL</small><h1>描述再长，也能找到下一步。</h1>
-            <p>标题独占一行，类型与标签收进页签工具行。空描述保持轻量输入，图片入口并排；空评论只占一行，输入时展开。添加标签使用按钮旁的小浮层，不挤动正文。描述、子任务、评论与属性值统一为 14px，分区标题为 16px。</p>
+            <p>概览先显示最新评论，再显示描述和子任务。描述框至少高 144px，切到描述页签可以获得更大的编辑空间。「重复与提醒」收在主任务属性里。</p>
           </div>
           <p class="demonstration-note">演示数据 · 下方输入只保留在本页，不写入账号。</p>
           <TaskDueDate :due="deadlineExample" today="2026-10-28" @change="deadlineExample = $event" />
@@ -570,7 +570,7 @@ const detailLabels = ref('')
               <template #heading><h2 class="detail-demo-title">把一个想法拆成可执行的行动</h2></template>
               <template #tools><button ref="detailLabelAnchor" class="detail-demo-label-trigger" type="button" aria-haspopup="dialog" :aria-expanded="detailLabelsOpen" @click="detailLabelsOpen = !detailLabelsOpen"><i class="ri-price-tag-3-line" aria-hidden="true"></i>标签</button><CellMenu v-if="detailLabelsOpen" :anchor="detailLabelAnchor" :min-width="300" custom-content @close="detailLabelsOpen = false" @ready="detailLabelInput?.focus({ preventScroll: true })"><form class="detail-demo-labels" role="dialog" aria-label="标签演示" @submit.prevent="detailLabelsOpen = false"><strong>标签</strong><input ref="detailLabelInput" v-model="detailLabels" aria-label="演示标签" placeholder="输入标签，用逗号分隔" /><footer><WaoButton variant="ghost" @click="detailLabelsOpen = false">取消</WaoButton><WaoButton type="submit">保存</WaoButton></footer></form></CellMenu></template>
               <template #summary="{ propertiesOpen }"><span v-if="!propertiesOpen">进行中 · P2 · 演示成员</span></template>
-              <template #description="{ compact }"><MarkdownEditor v-model="detailDemoDescription" :min-height="compact ? 40 : 200" :hide-character-count="compact" placeholder="添加描述…支持 / 命令和粘贴图片" slash-commands /></template>
+              <template #description="{ compact }"><MarkdownEditor v-model="detailDemoDescription" :min-height="compact ? 144 : 240" :hide-character-count="compact" placeholder="添加描述…支持 / 命令和粘贴图片" slash-commands /></template>
               <template #subtasks><h3>子任务</h3><label v-for="item in detailDemoSubtasks" :key="item.title" class="detail-demo-row"><input v-model="item.done" type="checkbox" />{{ item.title }}</label></template>
               <template #properties><p>编号 #演示 · 状态 进行中</p><p>负责人 演示成员</p></template>
               <template #comments><WaoField v-slot="{ id }" label="评论草稿（演示）"><textarea :id="id" v-model="detailDemoComment" rows="1" placeholder="写下评论…" class="detail-demo-input"></textarea></WaoField></template>

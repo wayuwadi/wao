@@ -172,6 +172,9 @@ describe('TaskDrawer', () => {
     await waitFor(w, '.md-body')
     expect(w.get('.inline-subs').isVisible()).toBe(true)
     expect(w.get('[data-section="subtasks"]').text()).toBe('子任务 1')
+    expect(w.find('.detail-properties [aria-label="任务重复与提醒"]').exists()).toBe(true)
+    expect(w.get('.detail-scroll section[aria-label="评论"]').element.compareDocumentPosition(w.get('.md-body').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect((w.get('.md-body').element as HTMLElement).style.minHeight).toBe('144px')
     const editor = w.get('.md-body').element
     const input = w.get('.inline-subs form input')
     await input.setValue('没有回车的新增草稿')
