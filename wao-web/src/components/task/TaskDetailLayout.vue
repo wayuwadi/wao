@@ -152,9 +152,6 @@ defineExpose({ selectSection, openProperties })
           role="tabpanel"
           :aria-labelledby="`${id}-overview-tab`"
         >
-          <section v-if="$slots.comments" class="detail-comments" aria-label="评论">
-            <slot name="comments" />
-          </section>
           <div class="preview-heading">
             <h3>描述</h3>
             <WaoButton v-if="!$slots.description" variant="ghost" @click="selectSection('description')"
@@ -195,6 +192,9 @@ defineExpose({ selectSection, openProperties })
           :aria-labelledby="section === 'subtasks' ? `${id}-subtasks-tab` : undefined"
         >
           <slot name="subtasks" /><slot name="activity" />
+        </section>
+        <section v-if="$slots.comments" v-show="section === 'overview'" class="detail-comments" aria-label="评论">
+          <slot name="comments" />
         </section>
       </div>
       <aside
@@ -350,9 +350,9 @@ h3 {
 }
 .preview-heading { margin-bottom: var(--wao-space-1); }
 .detail-comments {
-  margin-bottom: var(--wao-space-2);
-  padding-bottom: var(--wao-space-2);
-  border-bottom: 1px solid var(--wao-line);
+  margin-top: var(--wao-space-2);
+  padding-top: var(--wao-space-2);
+  border-top: 1px solid var(--wao-line);
 }
 /* Task descriptions use the same body size as subtasks, properties and comments. */
 .detail-scroll :deep(.md-body .tiptap) {

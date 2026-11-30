@@ -39,11 +39,13 @@ describe('项目清单详情', () => {
     const component = wrapper.getComponent((await import('@/components/ui/MarkdownEditor.vue')).default)
     const editor = (component.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
     const editorElement = wrapper.get('.tiptap').element
+    expect(wrapper.get('.checklist-detail').element.lastElementChild).toBe(wrapper.get('[aria-label="任务评论"]').element)
     await wrapper.get('[aria-label="评论内容"]').setValue('分享前的评论草稿')
     await wrapper.get('[aria-label="收起任务详情"]').trigger('click')
     await wrapper.get('[aria-label="展开任务详情"]').trigger('click')
     await wrapper.get('[aria-label="全屏任务详情"]').trigger('click')
     expect(document.querySelector('.detail-fullscreen .tiptap')).toBe(editorElement)
+    expect(document.querySelector('.detail-fullscreen .checklist-detail')?.lastElementChild?.getAttribute('aria-label')).toBe('任务评论')
     visible.value = false
     await flushPromises()
     expect(document.querySelector('.detail-fullscreen')).toBeNull()
