@@ -31,7 +31,7 @@ it('移除顶部筛选和快速属性行，外观、搜索、批量与视图菜�
   await wrapper.setProps({batchMode:true})
   expect(wrapper.get('[aria-label="批量选择"]').attributes('aria-pressed')).toBe('true')
   expect(wrapper.get('.batch-label').text()).toBe('批量选择')
-  expect(wrapper.find('header [aria-label="更多视图选项"]').exists()).toBe(true)
+  expect(wrapper.get('header [aria-label="更多视图选项"]').text()).toBe('视图')
 })
 
 it('任务搜索在中文组字结束后才响应 Escape，清空时保留焦点',async()=>{

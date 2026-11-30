@@ -51,29 +51,30 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
   <div class="view-controls" :aria-busy="!ready">
     <span v-if="!ready && !syncError" role="status">正在读取视图设置…</span>
     <button v-if="view.layout!=='quadrant'" :disabled="!ready" ref="order" class="control" type="button" title="分组与排序" aria-label="分组与排序" aria-haspopup="menu" :aria-expanded="menu==='order'" @click="toggle('order')"><i class="ri-sort-desc" aria-hidden="true" /></button>
-    <button :disabled="!ready" ref="more" class="control" type="button" title="更多视图选项" aria-label="更多视图选项" aria-haspopup="menu" :aria-expanded="menu==='view'" @click="toggle('view')"><i class="ri-more-line" aria-hidden="true" /></button>
+    <button :disabled="!ready" ref="more" class="control view-trigger" type="button" title="更多视图选项" aria-label="更多视图选项" aria-haspopup="menu" :aria-expanded="menu==='view'" @click="toggle('view')"><span>视图</span><i class="ri-more-line" aria-hidden="true" /></button>
   </div>
-  <CellMenu v-if="menu==='view'" :anchor="more" :min-width="224" align-end aria-label="视图选项" @close="menu=null">
+  <CellMenu v-if="menu==='view'" :anchor="more" class="todo-view-menu" :min-width="284" align-end aria-label="视图选项" @close="menu=null">
     <span class="menu-caption" role="presentation">视图</span>
     <div class="view-grid" role="none">
-      <button v-for="item in layouts.filter(item=>item.id!=='quadrant')" :key="item.id" type="button" role="menuitemradio" :aria-label="item.label" :title="item.label" :aria-checked="view.layout===item.id"
+      <button v-for="item in layouts" :key="item.id" class="view-tile" :class="{ 'quadrant-tile': item.id==='quadrant' }" type="button"
+        role="menuitemradio" :aria-label="item.label" :aria-checked="view.layout===item.id"
         @click="emit('view',{layout:item.id}); closeAndFocus(more)">
         <i :class="item.icon" aria-hidden="true" /><span>{{ item.label }}</span>
+        <i v-if="item.id==='quadrant' && view.layout===item.id" class="ri-check-line tile-check" aria-hidden="true" />
       </button>
     </div>
-    <button v-if="layouts.some(item=>item.id==='quadrant')" type="button" role="menuitemradio" :aria-checked="view.layout==='quadrant'" @click="emit('view',{layout:'quadrant'}); closeAndFocus(more)">
-      <span><i class="ri-layout-grid-line" aria-hidden="true" /> 四象限</span><i v-if="view.layout==='quadrant'" class="ri-check-line" aria-hidden="true" />
-    </button>
-    <button v-if="view.layout==='quadrant'" type="button" role="menuitemcheckbox" :aria-checked="view.sort==='followUp'" @click="emit('view',{sort:view.sort==='followUp'?'manual':'followUp',direction:'asc'})">
-      <span><i class="ri-sort-desc" aria-hidden="true" /> 最久未跟进</span><i v-if="view.sort==='followUp'" class="ri-check-line" aria-hidden="true" />
-    </button>
-    <button v-if="canToggleCompleted" class="menu-section" type="button" role="menuitemcheckbox" :aria-checked="view.showDone" @click="emit('view',{showDone:!view.showDone})">
-      <span><i class="ri-checkbox-circle-line" aria-hidden="true" /> 显示已完成</span><i v-if="view.showDone" class="ri-check-line" aria-hidden="true" />
-    </button>
-    <button v-if="view.layout!=='quadrant'" type="button" role="menuitemcheckbox" :aria-checked="view.showDetails" @click="emit('view',{showDetails:!view.showDetails})">
-      <span><i class="ri-list-unordered" aria-hidden="true" /> 显示详细</span><i v-if="view.showDetails" class="ri-check-line" aria-hidden="true" />
-    </button>
-    <button type="button" role="menuitem" @click="openSettings"><span><i class="ri-settings-4-line" aria-hidden="true" /> 显示设置</span></button>
+    <div class="view-options-list" role="none">
+      <button v-if="view.layout==='quadrant'" type="button" role="menuitemcheckbox" :aria-checked="view.sort==='followUp'" @click="emit('view',{sort:view.sort==='followUp'?'manual':'followUp',direction:'asc'})">
+        <i class="ri-sort-desc" aria-hidden="true" /> 最久未跟进<span class="option-switch" aria-hidden="true" />
+      </button>
+      <button v-if="canToggleCompleted" type="button" role="menuitemcheckbox" :aria-checked="view.showDone" @click="emit('view',{showDone:!view.showDone})">
+        <i class="ri-checkbox-circle-line" aria-hidden="true" /> 显示已完成<span class="option-switch" aria-hidden="true" />
+      </button>
+      <button v-if="view.layout!=='quadrant'" type="button" role="menuitemcheckbox" :aria-checked="view.showDetails" @click="emit('view',{showDetails:!view.showDetails})">
+        <i class="ri-list-unordered" aria-hidden="true" /> 显示详细<span class="option-switch" aria-hidden="true" />
+      </button>
+      <button type="button" role="menuitem" @click="openSettings"><i class="ri-settings-4-line" aria-hidden="true" /> 显示设置<i class="ri-arrow-right-s-line settings-arrow" aria-hidden="true" /></button>
+    </div>
   </CellMenu>
   <CellMenu v-if="menu==='order'" :anchor="order" :min-width="232" align-end aria-label="分组与排序" @close="menu=null">
     <div ref="orderPanel" class="order-panel" role="none">
@@ -124,13 +125,25 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
 .control:hover,.control[aria-expanded=true] { background:var(--wao-bg-hover); color:var(--wao-primary-text); }
 .control:disabled { opacity:.5; cursor:wait; }
 .control i { font-size:var(--wao-font-card-title); }
-.menu-caption { display:block; padding:4px 8px; color:var(--wao-text-3); font-size:var(--wao-font-help); }
-.view-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:4px; }
-.view-grid button { display:flex; flex-direction:column; align-items:center; gap:4px; min-height:56px; padding:6px 2px; border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-text-2); font:inherit; font-size:var(--wao-font-caption); cursor:pointer; }
-.view-grid i { font-size:var(--wao-font-title); }
-.view-grid button:hover { background:var(--wao-bg-hover); }
-.view-grid button[aria-checked=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
-.menu-section { border-top:1px solid var(--wao-line) !important; margin-top:4px; }
+.view-trigger.control { display:inline-flex; align-items:center; justify-content:center; gap:var(--wao-space-1); width:auto; padding-inline:var(--wao-space-1); border:1px solid var(--wao-line-control); white-space:nowrap; }
+.view-trigger[aria-expanded=true] { border-color:var(--wao-primary-line); background:var(--wao-primary-soft); color:var(--wao-primary-text); }
+:global(.cell-menu.todo-view-menu) { box-sizing:border-box; padding:var(--wao-space-1); border-radius:var(--wao-radius-card); max-height:calc(100dvh - 16px); }
+.menu-caption { display:block; padding:0 var(--wao-space-1) var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-help); }
+.view-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:calc(var(--wao-space-1) / 2); }
+.todo-view-menu .view-grid .view-tile,.todo-view-menu .view-options-list button { display:flex; align-items:center; gap:var(--wao-space-1); border-radius:var(--wao-radius-control); color:var(--wao-text-2); font:inherit; cursor:pointer; }
+.todo-view-menu .view-grid .view-tile { flex-direction:column; justify-content:center; gap:2px; min-height:56px; padding:4px; border:1px solid var(--wao-line); background:var(--wao-bg-sub); font-size:var(--wao-font-help); }
+.todo-view-menu .view-grid .view-tile > i { font-size:var(--wao-font-section); }
+.todo-view-menu .view-grid .quadrant-tile { grid-column:1 / -1; flex-direction:row; justify-content:flex-start; gap:var(--wao-space-1); min-height:40px; padding-inline:var(--wao-space-1); font-size:var(--wao-font-body); }
+.todo-view-menu .view-grid .quadrant-tile > i:first-child { display:grid; place-items:center; width:26px; height:26px; border-radius:var(--wao-radius-control); background:var(--wao-primary-soft); color:var(--wao-primary-text); }
+.tile-check,.settings-arrow,.option-switch { margin-inline-start:auto; }
+.todo-view-menu .view-grid .view-tile:hover,.todo-view-menu .view-options-list button:hover { background:var(--wao-bg-hover); }
+.todo-view-menu .view-grid .view-tile[aria-checked=true] { border-color:var(--wao-primary-line); background:var(--wao-primary-soft); color:var(--wao-primary-text); font-weight:var(--wao-weight-heading); }
+.view-options-list { border-top:1px solid var(--wao-line); margin-top:var(--wao-space-1); padding-top:4px; }
+.todo-view-menu .view-options-list button { width:100%; min-height:34px; padding:4px var(--wao-space-1); border:0; background:transparent; text-align:start; }
+.option-switch { display:flex; align-items:center; flex:none; width:26px; height:16px; padding:2px; border-radius:var(--wao-radius-pill); background:var(--wao-line-control); }
+.option-switch::before { content:""; width:12px; height:12px; border-radius:var(--wao-radius-pill); background:var(--wao-bg-card); }
+[aria-checked=true] > .option-switch { justify-content:flex-end; background:var(--wao-primary); }
+[aria-checked=true] > .option-switch::before { background:var(--wao-on-primary); }
 .order-panel button { display:flex; width:100%; justify-content:space-between; align-items:center; min-height:34px; padding:6px 8px; border:0; background:transparent; border-radius:var(--wao-radius-control); color:var(--wao-text); font:inherit; text-align:left; cursor:pointer; }
 .order-panel button:hover,.order-panel button:focus-visible { background:var(--wao-bg-hover); }
 .order-panel button[aria-checked=true] { color:var(--wao-primary-text); }
@@ -154,5 +167,5 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
 .switch span { width:17px; height:17px; border-radius:50%; background:var(--wao-on-primary); }
 .sync-error { margin:0; color:var(--wao-danger-strong); font-size:var(--wao-font-help); }
 button:focus-visible,select:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
-@media(pointer:coarse) { .control { width:44px; min-height:44px; } .order-panel button { min-height:44px; } }
+@media(pointer:coarse) { .control { width:44px; min-height:44px; } .order-panel button,.todo-view-menu .view-grid .quadrant-tile,.todo-view-menu .view-options-list button { min-height:44px; } }
 </style>
