@@ -583,7 +583,7 @@ const detailLabels = ref('')
               <template #description="{ compact }"><MarkdownEditor v-model="detailDemoDescription" :min-height="compact ? 144 : 240" :hide-character-count="compact" placeholder="添加描述…支持 / 命令和粘贴图片" slash-commands /></template>
               <template #subtasks><h3>子任务</h3><label v-for="item in detailDemoSubtasks" :key="item.title" class="detail-demo-row"><input v-model="item.done" type="checkbox" />{{ item.title }}</label></template>
               <template #properties><p>编号 #演示 · 状态 进行中</p><p>负责人 演示成员</p></template>
-              <template #comments><WaoField v-slot="{ id }" label="评论草稿（演示）"><textarea :id="id" v-model="detailDemoComment" rows="1" placeholder="写下评论…" class="detail-demo-input"></textarea></WaoField></template>
+              <template #comments><WaoField v-slot="{ id }" label="评论草稿（演示）"><textarea :id="id" v-model="detailDemoComment" rows="1" placeholder="写条评论，记录最新进展…" class="detail-demo-input"></textarea></WaoField></template>
             </TaskDetailLayout>
           </div>
         </template>

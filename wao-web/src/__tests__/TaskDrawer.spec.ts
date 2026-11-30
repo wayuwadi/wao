@@ -533,9 +533,11 @@ describe('TaskDrawer', () => {
 
   it('多行评论保留换行，中文输入确认和 Shift+Enter 不触发发送，失败保留草稿', async () => {
     const addComment = vi.spyOn(data, 'addTaskComment').mockResolvedValue(false)
+    data.taskById(taskId)!.comments = [{ who: 'demo', time: '昨天', text: '上一条进展' }]
     ui.openTask(taskId)
     const w = mountDrawer()
     await flushPromises()
+    expect(w.get('.comment-input ~ .comment-list').text()).toContain('上一条进展')
     const editor = w.get('.comment-input textarea')
     await editor.setValue('第一行\n第二行')
     await editor.trigger('keydown', { key: 'Enter', isComposing: true })
