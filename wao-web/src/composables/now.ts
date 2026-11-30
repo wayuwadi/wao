@@ -1,4 +1,5 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { todayIso } from '@/utils/time'
 
 /**
  * 每隔一段时间自跳的「当前时间」。
@@ -13,4 +14,16 @@ export function useNow(intervalMs = 30_000) {
   const timer = setInterval(() => (now.value = new Date()), intervalMs)
   onBeforeUnmount(() => clearInterval(timer))
   return now
+}
+
+export function useToday() {
+  const today = ref(todayIso())
+  const refresh = () => { today.value = todayIso() }
+  const timer = setInterval(refresh, 60_000)
+  onMounted(() => window.addEventListener('focus', refresh))
+  onBeforeUnmount(() => {
+    clearInterval(timer)
+    window.removeEventListener('focus', refresh)
+  })
+  return today
 }

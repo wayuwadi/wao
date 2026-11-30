@@ -89,6 +89,35 @@ describe('task workspace',()=>{
   expect(wrapper.findAll('.checklist-row')).toHaveLength(3)
   wrapper.unmount()
  })
+ it('清单和四象限按跟进时间排序，发布新评论后立即更新', async () => {
+  const data = useDataStore(), base = data.tasks[0]!
+  const comment = { who: '成员', text: '最新进展', time: data.today + 'T09:00:00+08:00' }
+  data.tasks = [
+   {...base, id:'new', title:'新任务', subs:[], comments:[comment]},
+   {...base, id:'waiting', title:'等待首次跟进', subs:[], createdAt:'2026-01-01', comments:[]},
+  ]
+  const wrapper = mount(TodoView, options)
+  await flushPromises()
+  await wrapper.get('[aria-label="分组与排序"]').trigger('click')
+  await wrapper.get('[data-section="sort"]').trigger('click')
+  await buttonText(wrapper, '[role="menuitemradio"]', '最久未跟进').trigger('click')
+  expect(wrapper.findAll('.checklist-row').map(row=>row.attributes('data-task-id'))).toEqual(['waiting','new'])
+  expect(wrapper.get('[data-task-id="waiting"] .follow-up').text()).toBe('暂无评论')
+  await switchView(wrapper, '四象限')
+  const titles = () => wrapper.findAll('.quadrant-title').map(button=>button.text())
+  expect(titles()).toEqual(['等待首次跟进','新任务'])
+  await wrapper.get('[aria-label="更多视图选项"]').trigger('click')
+  const toggle = buttonText(wrapper, '[role="menuitemcheckbox"]', '最久未跟进')
+  expect(toggle.attributes('aria-checked')).toBe('true')
+  await toggle.trigger('click')
+  expect(titles()).toEqual(['新任务','等待首次跟进'])
+  await toggle.trigger('click')
+  data.tasks[1]!.comments.push({...comment, time:data.today + 'T10:00:00+08:00'})
+  await flushPromises()
+  expect(titles()).toEqual(['新任务','等待首次跟进'])
+  expect(wrapper.get('#quadrant-item-waiting .follow-up').text()).toBe('今天有评论')
+  wrapper.unmount()
+ })
  it('优先级排序、分组和显示偏好可实际使用，关闭同步后只保存本机视图',async()=>{
   const data=useDataStore(), base=data.tasks[0]!
   data.tasks=[

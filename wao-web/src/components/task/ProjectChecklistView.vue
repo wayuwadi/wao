@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
 import TaskTimeSettings from './TaskTimeSettings.vue'
 import { deadlineFeedback } from '@/composables/taskChangeFeedback'
@@ -37,7 +38,7 @@ import TaskComments from '@/components/task/TaskComments.vue'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import TaskSchedulePopover from '@/components/todo/TaskSchedulePopover.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
-import { todayIso } from '@/utils/time'
+import { useToday } from '@/composables/now'
 import { useTaskDeadlineDefaults } from '@/composables/taskDeadlineDefaults'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
 import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
@@ -74,11 +75,7 @@ const emit = defineEmits<{ select: [id: string]; toggle: [id: string]; toggleGro
 const data = useDataStore()
 const pins=useTaskPinsStore()
 const deadlineDefaults = useTaskDeadlineDefaults()
-const today = ref(todayIso())
-const refreshToday = () => { today.value = todayIso() }
-const dayTimer = setInterval(refreshToday, 60000)
-onMounted(() => window.addEventListener('focus', refreshToday))
-onBeforeUnmount(() => { clearInterval(dayTimer); window.removeEventListener('focus', refreshToday) })
+const today = useToday()
 const overdue = (task:Task) => deadlineInfo(task.due, today.value, task.status === '已完成').overdue
 const actions = useProjectItemActions(() => props.itemRefs)
 // Keep completion reversible locally before saving, so even a slow request cannot block undo.
@@ -728,6 +725,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <span v-if="todoView?.showDetails && task.desc" class="row-preview">{{ task.desc.trim().slice(0, 200) }}</span>
           </button>
         </TaskCommentPreview>
+        <TaskFollowUpLabel v-if="!pendingCompletion.has(task.id)" :task="task" :today="today" />
         <TaskDueDate v-if="task.due && task.workItemType!=='note'" compact :due="task.due" :today="today" :label="relativeDate(task)" :completed="isComplete(task)" :accessible-label="`修改 ${task.title} 的截止日期`" :disabled="actions.busy(task.id)" @change="changeDue($event,task.id)" />
         <TaskSchedulePopover v-else-if="displayDate(task) && task.workItemType!=='note' && !actions.isSub(task.id)" :task="task" :day="today" :compact-label="relativeDate(task)" />
         <div class="row-actions">
@@ -977,6 +975,7 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 }
 .board-column .checklist-row:hover,.board-column .checklist-row.selected { border-color:var(--wao-primary); }
 .board-column .task-select { padding:0; }
+.board-column .follow-up { grid-column:2; }
 .board-column .row-actions {
   grid-column:1 / -1;
   display:flex;
