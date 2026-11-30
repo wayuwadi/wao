@@ -1274,7 +1274,21 @@ async function uploadAttachment(event: Event) {
           <!-- 评论：跟着当前查看的任务 / 子任务 -->
           <div class="task-comments" :class="{ 'has-draft': commentText.length > 0 }">
             <h3 class="comments-title">评论<span v-if="comments.length" class="side-count wao-tabular">{{ comments.length }}</span></h3>
-            <div class="comment-list">
+            <div class="comment-input">
+              <div class="ci-wrap">
+                <textarea v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写条评论，记录最新进展…" @focus="mentionOpen = true" @input="mentionOpen = true" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
+                <div v-if="!openSub && mentionOpen && mentionCandidates.length" class="mention-menu">
+                  <button v-for="member in mentionCandidates" :key="member.id" type="button" @mousedown.prevent="insertMention(member.name)">
+                    <span :style="{ background: member.color }">{{ member.initial }}</span>{{ member.name }}
+                  </button>
+                </div>
+                <input ref="commentImageInput" type="file" accept="image/*" hidden @change="chooseCommentImage" />
+                <button type="button" class="text-btn" aria-label="添加评论图片" :disabled="sendingComment || commentImageUploading" @click="commentImageInput?.click()"><i :class="commentImageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'"></i></button>
+                <button type="button" class="send" :disabled="!commentText.trim() || sendingComment || commentImageUploading" :aria-label="sendingComment ? '发送中' : '发送评论'" @click="sendComment"><i :class="sendingComment ? 'ri-loader-4-line spin' : 'ri-send-plane-2-line'"></i>{{ sendingComment ? '发送中' : '发送' }}</button>
+              </div>
+            </div>
+            <p class="comment-help">Enter 发送 · Shift + Enter 换行<span v-if="!openSub"> · @成员名 通知对方</span></p>
+            <div v-if="comments.length" class="comment-list">
               <div v-for="cm in comments" :key="cm.index" class="comment">
                 <span class="c-av" :style="{ background: cm.color }">{{ cm.initial }}</span>
                 <div class="c-main">
@@ -1297,20 +1311,6 @@ async function uploadAttachment(event: Event) {
                 </div>
               </div>
             </div>
-            <div class="comment-input">
-              <div class="ci-wrap">
-                <textarea v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写下评论…" @focus="mentionOpen = true" @input="mentionOpen = true" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
-                <div v-if="!openSub && mentionOpen && mentionCandidates.length" class="mention-menu">
-                  <button v-for="member in mentionCandidates" :key="member.id" type="button" @mousedown.prevent="insertMention(member.name)">
-                    <span :style="{ background: member.color }">{{ member.initial }}</span>{{ member.name }}
-                  </button>
-                </div>
-                <input ref="commentImageInput" type="file" accept="image/*" hidden @change="chooseCommentImage" />
-                <button type="button" class="text-btn" aria-label="添加评论图片" :disabled="sendingComment || commentImageUploading" @click="commentImageInput?.click()"><i :class="commentImageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'"></i></button>
-                <button type="button" class="send" :disabled="!commentText.trim() || sendingComment || commentImageUploading" :aria-label="sendingComment ? '发送中' : '发送评论'" @click="sendComment"><i :class="sendingComment ? 'ri-loader-4-line spin' : 'ri-send-plane-2-line'"></i>{{ sendingComment ? '发送中' : '发送' }}</button>
-              </div>
-            </div>
-            <p class="comment-help">Enter 发送 · Shift + Enter 换行<span v-if="!openSub"> · @成员名 通知对方</span></p>
           </div>
         </template>
         <template #properties>
@@ -2331,7 +2331,6 @@ async function uploadAttachment(event: Event) {
   line-height: 1.7;
 }
 .comment-input {
-  margin-top: 12px;
   display: flex;
   gap: 10px;
   align-items: flex-start;
@@ -2852,7 +2851,7 @@ async function uploadAttachment(event: Event) {
 .work-item-type { min-height: 32px; padding: 4px var(--wao-space-1); border-color: transparent; background: transparent; font-size: var(--wao-font-body); }
 .comments-title { display: flex; align-items: center; gap: var(--wao-space-1); margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: 600; }
 .side-count { color: var(--wao-text-3); font-size: var(--wao-font-body); font-weight: 400; }
-.task-comments .comment-list { gap: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; }
+.task-comments .comment-list { margin-top: var(--wao-space-2); gap: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; }
 .task-comments .c-head { flex-wrap: wrap; align-items: center; }
 .task-comments .c-head b { font-size: var(--wao-font-body); }
 .task-comments .c-time { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }
@@ -2862,7 +2861,6 @@ async function uploadAttachment(event: Event) {
 .task-comments .ci-wrap { min-width: 0; align-items: flex-end; }
 .task-comments .ci-wrap textarea { box-sizing: border-box; flex: 1; min-width: 0; min-height: 42px; resize: vertical; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
 .task-comments:focus-within .ci-wrap textarea, .task-comments.has-draft .ci-wrap textarea { min-height: 88px; }
-.task-comments .comment-list:empty + .comment-input { margin-top: 0; }
 .task-comments .ci-wrap textarea:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .task-comments .ci-wrap textarea::placeholder { color: var(--wao-text-3); }
 .task-comments .send { min-height: 36px; font-size: var(--wao-font-body); border-radius: var(--wao-radius-control); }

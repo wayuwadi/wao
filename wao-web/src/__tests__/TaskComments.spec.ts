@@ -75,6 +75,7 @@ describe('任务侧栏评论', () => {
     expect(update).not.toHaveBeenCalled()
     await input.trigger('keydown', { key:'Enter' }); await flushPromises()
     expect(data.taskById(id)?.comments.map(comment => comment.text)).toEqual(['第一行\n第二行'])
+    expect(w.find('.comment-compose ~ .comment-list .comment').exists()).toBe(true)
     expect(input.element).toHaveProperty('value', '')
     expect(w.get('[role="alert"]').text()).toContain('重试保存')
     state = 'saved'
