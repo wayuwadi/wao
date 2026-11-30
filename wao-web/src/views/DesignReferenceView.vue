@@ -562,7 +562,7 @@ const detailLabels = ref('')
         <template v-else-if="active === 'task-detail'">
           <div class="section-heading">
             <small>TASK DETAIL</small><h1>描述再长，也能找到下一步。</h1>
-            <p>概览先显示最新评论，再显示描述和子任务。描述框至少高 144px，切到描述页签可以获得更大的编辑空间。「重复与提醒」收在主任务属性里。</p>
+            <p>概览依次显示描述、子任务和评论。描述框至少高 144px，切到描述页签可以获得更大的编辑空间。「重复与提醒」收在主任务属性里。</p>
           </div>
           <p class="demonstration-note">演示数据 · 下方输入只保留在本页，不写入账号。</p>
           <TaskDueDate :due="deadlineExample" today="2026-10-28" @change="deadlineExample = $event" />
