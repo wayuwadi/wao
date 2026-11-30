@@ -64,6 +64,9 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
     <button v-if="layouts.some(item=>item.id==='quadrant')" type="button" role="menuitemradio" :aria-checked="view.layout==='quadrant'" @click="emit('view',{layout:'quadrant'}); closeAndFocus(more)">
       <span><i class="ri-layout-grid-line" aria-hidden="true" /> 四象限</span><i v-if="view.layout==='quadrant'" class="ri-check-line" aria-hidden="true" />
     </button>
+    <button v-if="view.layout==='quadrant'" type="button" role="menuitemcheckbox" :aria-checked="view.sort==='followUp'" @click="emit('view',{sort:view.sort==='followUp'?'manual':'followUp',direction:'asc'})">
+      <span><i class="ri-sort-desc" aria-hidden="true" /> 最久未跟进</span><i v-if="view.sort==='followUp'" class="ri-check-line" aria-hidden="true" />
+    </button>
     <button v-if="canToggleCompleted" class="menu-section" type="button" role="menuitemcheckbox" :aria-checked="view.showDone" @click="emit('view',{showDone:!view.showDone})">
       <span><i class="ri-checkbox-circle-line" aria-hidden="true" /> 显示已完成</span><i v-if="view.showDone" class="ri-check-line" aria-hidden="true" />
     </button>
@@ -77,7 +80,7 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
       <template v-if="!orderPage">
         <button type="button" role="menuitem" data-section="group" @click="orderSection('group')"><span><i class="ri-layout-row-line" aria-hidden="true" /> 分组</span><small>{{ groupLabel }} <i class="ri-arrow-right-s-line" aria-hidden="true" /></small></button>
         <button type="button" role="menuitem" data-section="sort" @click="orderSection('sort')"><span><i class="ri-sort-desc" aria-hidden="true" /> 排序</span><small>{{ TODO_SORTS[view.sort] }} <i class="ri-arrow-right-s-line" aria-hidden="true" /></small></button>
-        <button type="button" role="menuitem" data-section="direction" :disabled="view.sort==='manual'" @click="orderSection('direction')"><span><i class="ri-arrow-up-down-line" aria-hidden="true" /> 顺序</span><small>{{ view.sort==='manual' ? '—' : directions[view.direction] }} <i class="ri-arrow-right-s-line" aria-hidden="true" /></small></button>
+        <button type="button" role="menuitem" data-section="direction" :disabled="view.sort==='manual' || view.sort==='followUp'" @click="orderSection('direction')"><span><i class="ri-arrow-up-down-line" aria-hidden="true" /> 顺序</span><small>{{ view.sort==='manual' ? '—' : view.sort==='followUp' ? '最久优先' : directions[view.direction] }} <i class="ri-arrow-right-s-line" aria-hidden="true" /></small></button>
       </template>
       <template v-else>
         <button type="button" role="menuitem" class="order-back" @click="orderSection(null,orderPage)"><span><i class="ri-arrow-left-s-line" aria-hidden="true" /> {{ {group:'分组',sort:'排序',direction:'顺序'}[orderPage] }}</span></button>

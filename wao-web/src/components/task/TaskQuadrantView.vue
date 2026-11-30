@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
+import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
+import { useToday } from '@/composables/now'
 import { useTaskPinsStore } from '@/stores/taskPins'
 import { useTaskScrollMemory } from '@/composables/taskViewMemory'
 import { useProjectItemActions } from '@/composables/projectItemActions'
@@ -24,9 +27,10 @@ import TaskContextMenu from './TaskContextMenu.vue'
 import type { Priority, Task } from '@/types'
 import { isTaskFinished } from '@/utils/projectCompletion'
 
-const props = defineProps<{ addProjectId?: string; hideListName?: boolean; stateKey?: string; tasks: Task[]; selectedIds: string[]; showDone: boolean; completionToggle?: boolean; selectionMode?: boolean; allowSidebarDrop?: boolean; projectId?: string; itemRefs?: ProjectItemRefs; contextTasks?: Task[]; tagOptions?: string[] }>()
+const props = defineProps<{ oldestFollowUpFirst?: boolean; addProjectId?: string; hideListName?: boolean; stateKey?: string; tasks: Task[]; selectedIds: string[]; showDone: boolean; completionToggle?: boolean; selectionMode?: boolean; allowSidebarDrop?: boolean; projectId?: string; itemRefs?: ProjectItemRefs; contextTasks?: Task[]; tagOptions?: string[] }>()
 const emit = defineEmits<{ select: [id: string]; 'update:showDone': [value: boolean]; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
+const today = useToday()
 const order = useTaskOrderStore()
 const pins=useTaskPinsStore()
 const orderScope = computed(() => props.projectId ? `project:${props.projectId}` : 'all')
@@ -65,7 +69,8 @@ const treeRows = computed(() => {
   const matches = props.tasks.filter(task => task.workItemType!=='note' && task.status!=='已放弃' && ( props.showDone || !finished(task) || isSettling(task.id)
     || busy(task.id) || data.taskSaveState(sourceId(task.id)) === 'error'))
   const visible = withProjectAncestors(matches, props.contextTasks ?? props.tasks)
-  const sorted = pins.sort(order.sort(orderScope.value, visible, t => t.id))
+  const manual = order.sort(orderScope.value, visible, t => t.id)
+  const sorted = pins.sort(props.oldestFollowUpFirst ? sortByOldestFollowUp(manual) : manual)
   return taskQuadrantRows(sorted).map(({ task, ...family }) => ({ ...decoTask(task), ...family }))
 })
 const labels = useTaskLabelsStore()
@@ -136,7 +141,7 @@ async function dropOnTask(event: DragEvent, target: Task) {
   const source = props.tasks.find(t => t.id === id)
   if (!source || source.id === target.id || busy(source.id) || isChild(source.id) || isChild(target.id)) return
   if (source.pr !== target.pr) await setPriority(source.id, target.pr)
-  if (itemActions.isSub(source.id) || itemActions.isSub(target.id)) return
+  if (props.oldestFollowUpFirst || itemActions.isSub(source.id) || itemActions.isSub(target.id)) return
   await order.move(orderScope.value, props.tasks.filter(t => !itemActions.isSub(t.id)).map(t => t.id), source.id, target.id, after)
 }
 function createTask(priority: Priority) {
@@ -184,7 +189,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             tabindex="0" :aria-label="`任务：${task.title}`" @keydown.enter.self.prevent="openItem(task.id)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
             :class="{ 'context-only': task.contextOnly, done: task.status === '已完成', dragging: dragId === task.id, selected: selectedIds.includes(task.id), 'order-before': orderingOver?.id === task.id && !orderingOver.after, 'order-after': orderingOver?.id === task.id && orderingOver.after }"
             :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
-            @dragover.prevent.stop="orderingOver = dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
+            @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
             @dragleave="orderingOver = null" @drop.prevent.stop="dropOnTask($event, task)">
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
@@ -194,6 +199,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
                 <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span v-if="itemRefs?.[task.id]?.parentKey" aria-label="子任务">↳ </span>{{ task.title }}</button>
               </TaskCommentPreview>
+              <TaskFollowUpLabel :task="task" :today="today" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
               <span v-if="task.contextOnly" class="save-hint" title="仅展示父子关系，不计入本象限数量">父任务</span>
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>

@@ -1,3 +1,4 @@
+import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
 import type { Task } from '@/types'
 import { PROJECT_PRIORITY_LABELS, projectStatusLabel } from '@/utils/projectStatusPresentation'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
@@ -9,7 +10,7 @@ export const TODO_VIEWS = [
   { id: 'quadrant', label: '四象限', icon: 'ri-layout-grid-line' },
 ] as const
 export const TODO_GROUPS = { auto: '默认', list: '清单', time: '时间', created: '创建时间', tags: '标签', priority: '优先级', status: '状态', none: '无' } as const
-export const TODO_SORTS = { manual: '手动', time: '时间', created: '创建时间', modified: '修改时间', title: '标题', tags: '标签', priority: '优先级' } as const
+export const TODO_SORTS = { manual: '手动', time: '时间', created: '创建时间', modified: '修改时间', followUp: '最久未跟进', title: '标题', tags: '标签', priority: '优先级' } as const
 export type TodoLayout = typeof TODO_VIEWS[number]['id']
 export type TodoGroup = keyof typeof TODO_GROUPS
 export type TodoSort = keyof typeof TODO_SORTS
@@ -58,6 +59,7 @@ const timestamp = (value?: string | null) => {
 
 export function sortTodoTasks(tasks: Task[], sort: TodoSort, direction: TodoDirection, meta: TaskMeta) {
   if (sort === 'manual') return tasks
+  if (sort === 'followUp') return sortByOldestFollowUp(tasks)
   const value = (t: Task) => {
     switch (sort) {
       case 'priority': return priorityRank(t, meta)
