@@ -77,3 +77,51 @@ for (const { path, actions, hooks } of editors) {
   }
   copyFileSync(controls, new URL('./wao-text-controls.mjs', file))
 }
+
+// Keep the upstream placement and container-growth logic. Only replace its plain
+// measurements when typography actually changes the size of the rendered text.
+function patchHooks(path, hooks) {
+  const file = new URL(path, packageRoot)
+  let code = readFileSync(file, 'utf8')
+  for (const [before, after] of hooks) {
+    if (code.includes(after)) continue
+    if (code.split(before).length !== 2) throw new Error(`Excalidraw rich text hook changed: ${path} (${before})`)
+    code = code.replace(before, after)
+  }
+  writeFileSync(file, code)
+}
+const metricsImport = 'import {richTextMetrics} from "./wao-drawing-text-style.mjs";\n'
+patchHooks(targets[0].path, [
+  [importLine, importLine + metricsImport],
+  ['const metrics = measureText(\n    boundTextUpdates.text,', 'const rich = richTextMetrics(textElement, getFontString(textElement), maxWidth);\n  if (rich) boundTextUpdates.text = rich.text;\n  const metrics = rich ?? measureText(\n    boundTextUpdates.text,'],
+  ['const metrics = measureText(\n        text,\n        getFontString(textElement)', 'const rich = richTextMetrics(textElement, getFontString(textElement), maxWidth);\n      if (rich) text = rich.text;\n      const metrics = rich ?? measureText(\n        text,\n        getFontString(textElement)'],
+  ['(element, elementsMap, nextText) => {\n  let { width: nextWidth, height: nextHeight } = measureText(', '(element, elementsMap, nextText, rich) => {\n  let { width: nextWidth, height: nextHeight } = rich ?? measureText('],
+  ['const prevMetrics = measureText(\n      element.text,', 'const prevMetrics = rich ? element : measureText(\n      element.text,'],
+  ['text = textElement.text) => {\n  if (textElement.isDeleted)', 'text = textElement.originalText) => {\n  if (textElement.isDeleted)'],
+  ['if (container || !textElement.autoResize) {\n    text = wrapText(', 'const rich = richTextMetrics(textElement, getFontString(textElement), container ? getBoundTextMaxWidth(container, textElement) : textElement.autoResize ? undefined : textElement.width, text);\n  if (rich) text = rich.text;\n  else if (container || !textElement.autoResize) {\n    text = wrapText('],
+  ['getAdjustedDimensions(textElement, elementsMap, text);', 'getAdjustedDimensions(textElement, elementsMap, text, rich);'],
+])
+patchHooks(targets[1].path, [
+  [importLine, importLine + metricsImport],
+  ['let a=ht(i.text,Ee(e),e.lineHeight);if(e.autoResize', 'let rich=richTextMetrics(e,Ee(e),o);if(rich)i.text=rich.text;let a=rich??ht(i.text,Ee(e),e.lineHeight);if(e.autoResize'],
+  ['let p=ht(a,Ee(i),i.lineHeight);s=p.height', 'let rich=richTextMetrics(i,Ee(i),c);if(rich)a=rich.text;let p=rich??ht(a,Ee(i),i.lineHeight);s=p.height'],
+  ['Gb=(e,t,n)=>{let{width:r,height:o}=ht(', 'Gb=(e,t,n,rich)=>{let{width:r,height:o}=rich??ht('],
+  ['let c=ht(e.text,Ee(e),e.lineHeight),l=P2', 'let c=rich?e:ht(e.text,Ee(e),e.lineHeight),l=P2'],
+  ['Ga=(e,t,n,r=e.text)=>{if(e.isDeleted)return;(t||!e.autoResize)', 'Ga=(e,t,n,r=e.originalText)=>{if(e.isDeleted)return;let rich=richTextMetrics(e,Ee(e),t?Tt(t,e):e.autoResize?undefined:e.width,r);if(rich)r=rich.text;else (t||!e.autoResize)'],
+  ['let o=Gb(e,n,r);return{text:r', 'let o=Gb(e,n,r,rich);return{text:r'],
+])
+const richImport = 'import {rebaseTextStyle} from "./wao-drawing-text-style.mjs";\nimport {createTextInput} from "./wao-rich-input.mjs";\n'
+for (const [index, { path, actions }] of editors.entries()) {
+  const dev = index === 0
+  patchHooks(path, [
+    [controlsImport, controlsImport + richImport],
+    dev ? ['originalText: nextOriginalText,\n              isDeleted:', '...rebaseTextStyle(_element, nextOriginalText), originalText: nextOriginalText,\n              isDeleted:']
+      : ['q(s,{originalText:a,isDeleted:l??s.isDeleted', 'q(s,{...rebaseTextStyle(s,a),originalText:a,isDeleted:l??s.isDeleted'],
+    dev ? ['const editable = document.createElement("textarea");', 'const editable = createTextInput(element);']
+      : ['d=document.createElement("textarea");d.dir="auto"', 'd=createTextInput(n);d.dir="auto"'],
+    dev ? ['Presets: ButtonIconSelect, label: t("labels.fontSize")', 'app, Presets: ButtonIconSelect, label: t("labels.fontSize")']
+      : ['Presets:eo,label:g("labels.fontSize")', 'app:r,Presets:eo,label:g("labels.fontSize")'],
+    [`installTextActions(${actions});`, `installTextActions(${actions},${dev ? 'redrawTextBoundingBox' : 'Ue'});`],
+  ])
+  copyFileSync(new URL('./excalidraw-rich-input.mjs', import.meta.url), new URL('./wao-rich-input.mjs', new URL(path, packageRoot)))
+}

@@ -41,7 +41,7 @@ function changeRange(color?: string) {
 function reset() {
   error.value = ''
   background.value = undefined
-  runs.value = []
+  runs.value = setTextRange(runs.value, 0, original.source.length, undefined)
 }
 </script>
 
@@ -49,7 +49,7 @@ function reset() {
   <SettingsDialogShell title="文字高亮" icon="ri-mark-pen-line" width="540px" height="auto" @close="emit('close')">
     <div class="format-body">
       <div class="format-preview" :style="{ background: background || 'var(--wao-bg-sub)', color: background ? contrastingText(background) : strokeColor }" aria-label="文字样式预览">
-        <span v-for="part in segments" :key="part.start" :style="{ color: part.color }">{{ part.text }}</span>
+        <span v-for="part in segments" :key="part.start" :style="{ color: part.color, fontWeight: part.bold ? 'bold' : undefined, fontStyle: part.italic ? 'italic' : undefined, fontSize: part.fontSize ? part.fontSize + 'px' : undefined }">{{ part.text }}</span>
       </div>
       <fieldset>
         <legend>整块背景</legend>
@@ -79,7 +79,7 @@ function reset() {
     </div>
     <template #footer>
       <div class="format-footer">
-        <WaoButton variant="ghost" :disabled="!background && !runs.length" @click="reset">清除高亮</WaoButton>
+        <WaoButton variant="ghost" :disabled="!background && !runs.some(run => run.color)" @click="reset">清除高亮</WaoButton>
         <WaoButton variant="ghost" @click="emit('close')">取消</WaoButton>
         <WaoButton :disabled="!modified" @click="emit('apply', { source: original.source, background, runs })">应用</WaoButton>
       </div>
