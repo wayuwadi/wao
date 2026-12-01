@@ -34,7 +34,7 @@ export const fetchDrawingLibrary = (signal?: AbortSignal) =>
 export const updateDrawingLibrary = (upsert: LibraryItems, remove: string[], signal?: AbortSignal) =>
   data(http.patch<ApiResponse<LibraryItems>>('/api/drawings/library', { upsert, remove }, { signal }))
 
-export async function fetchDrawing(id: string, signal?: AbortSignal, known?: DrawingFile): Promise<DrawingFile> {
+export async function fetchDrawing(id: string, signal?: AbortSignal, known?: Pick<DrawingFile, 'id' | 'revision' | 'sceneJson'>): Promise<DrawingFile> {
   const file = await data(http.get<ApiResponse<Omit<DrawingFile, 'sceneJson'> & { sceneJson?: string }>>(`/api/drawings/${id}`, {
     timeout: 120_000, signal, params: known ? { knownRevision: known.revision } : undefined,
   }))

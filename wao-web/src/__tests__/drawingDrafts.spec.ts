@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
+import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
 
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()))
 afterEach(() => vi.unstubAllGlobals())
@@ -45,4 +45,18 @@ it('旧草稿仅在个人文件授权成功后迁移一次，共享画板不读�
   expect(await readDrawingDraft('b', draft.id, true)).toBeNull()
   await removeDrawingDraft('a', draft.id)
   expect(await readDrawingDraft('a', draft.id, true)).toBeNull()
+})
+
+it('最近场景与未保存草稿独立，同账号替换后只保留当前画板', async () => {
+  await writeDrawingDraft(draft)
+  await writeDrawingSnapshot('account:a', draft)
+  expect(await readDrawingSnapshot('account:a', draft.id)).toMatchObject({ revision: 3, sceneJson: draft.sceneJson })
+  expect(await readDrawingSnapshot('account:b', draft.id)).toBeUndefined()
+  await writeDrawingSnapshot('account:a', { ...draft, id: 'next' })
+  await forgetDrawingSnapshot('account:a', draft.id)
+  expect(await readDrawingSnapshot('account:a', draft.id)).toBeUndefined()
+  expect(await readDrawingSnapshot('account:a', 'next')).toBeDefined()
+  await forgetDrawingSnapshot('account:a', 'next')
+  expect(await readDrawingSnapshot('account:a', 'next')).toBeUndefined()
+  expect(await readDrawingDraft('a', draft.id)).toMatchObject(draft)
 })

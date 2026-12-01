@@ -9,14 +9,15 @@ export interface DrawingDraft {
 
 const DB_NAME = 'wao-drawing-drafts'
 const STORE_NAME = 'member-drafts'
+const SCENE_STORE = 'last-open-scenes'
 const DB_VERSION = 2
 
-function database(): Promise<IDBDatabase> {
+function database(name = DB_NAME, version = DB_VERSION, store = STORE_NAME): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    const request = indexedDB.open(name, version)
     request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
-        request.result.createObjectStore(STORE_NAME, { keyPath: 'key' })
+      if (!request.result.objectStoreNames.contains(store)) {
+        request.result.createObjectStore(store, { keyPath: 'key' })
       }
     }
     request.onsuccess = () => resolve(request.result)
@@ -94,4 +95,37 @@ export async function removeDrawingDraft(memberId: string, id: string): Promise<
   } finally {
     db.close()
   }
+}
+
+// Only a server-confirmed scene goes here. Drafts keep their own optimistic revision.
+// Keep one snapshot per account/member so the cache does not grow with every opened file.
+export type DrawingSnapshot = { id: string; revision: number; sceneJson: string }
+export async function readDrawingSnapshot(scope: string, id: string): Promise<DrawingSnapshot | undefined> {
+  const db = await database('wao-drawing-cache', 1, SCENE_STORE)
+  try {
+    const row = await requestResult(db.transaction(SCENE_STORE).objectStore(SCENE_STORE).get(scope))
+    return row?.id === id && typeof row.sceneJson === 'string' && Number.isInteger(row.revision) ? row : undefined
+  } finally { db.close() }
+}
+
+export async function writeDrawingSnapshot(scope: string, file: DrawingSnapshot) {
+  const db = await database('wao-drawing-cache', 1, SCENE_STORE)
+  try {
+    const tx = db.transaction(SCENE_STORE, 'readwrite')
+    const done = completed(tx)
+    tx.objectStore(SCENE_STORE).put({ key: scope, id: file.id, revision: file.revision, sceneJson: file.sceneJson })
+    await done
+  } finally { db.close() }
+}
+
+export async function forgetDrawingSnapshot(scope: string, id: string) {
+  const db = await database('wao-drawing-cache', 1, SCENE_STORE)
+  try {
+    const tx = db.transaction(SCENE_STORE, 'readwrite')
+    const done = completed(tx)
+    const store = tx.objectStore(SCENE_STORE)
+    const read = store.get(scope)
+    read.onsuccess = () => { if (read.result?.id === id) store.delete(scope) }
+    await done
+  } finally { db.close() }
 }

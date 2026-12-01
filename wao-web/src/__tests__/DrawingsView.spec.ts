@@ -41,6 +41,9 @@ vi.mock('@/api/drawings', () => ({
 }))
 
 vi.mock('@/utils/drawingDrafts', () => ({
+  readDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  writeDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  forgetDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
   readDrawingDraft: vi.fn().mockResolvedValue(null),
   removeDrawingDraft: vi.fn().mockResolvedValue(undefined),
   writeDrawingDraft: vi.fn().mockResolvedValue(undefined),
@@ -98,6 +101,7 @@ describe('个人草图优化', () => {
     vi.clearAllMocks()
     vi.mocked(fetchDrawingGroups).mockResolvedValue({ groups: [], assignments: [] })
     localStorage.clear()
+    sessionStorage.clear()
     window.history.replaceState({}, '', '/drawings?drawing=dr1')
     vi.mocked(fetchDrawings).mockResolvedValue([drawing()])
     vi.mocked(fetchDrawing).mockResolvedValue(drawing())
@@ -171,6 +175,7 @@ describe('个人草图优化', () => {
     expect(second.find('.drawing-canvas-stub').exists()).toBe(true)
     expect(fetchDrawing).toHaveBeenLastCalledWith('dr1', expect.any(AbortSignal))
     second.unmount()
+    localStorage.clear(); sessionStorage.clear() // pre-upgrade last-file preference
     localStorage.setItem('wao:last-drawing:member-a', 'missing')
     const third = mount(DrawingsView)
     await flushPromises()
@@ -183,6 +188,38 @@ describe('个人草图优化', () => {
     await flushPromises()
     expect(fetchDrawing).toHaveBeenLastCalledWith('dr1', expect.any(AbortSignal))
     linked.unmount()
+  })
+
+  it('刷新按原顺序恢复所有可访问页签，优先读取活动图并复用已确认版本', async () => {
+    window.history.replaceState({}, '', '/drawings')
+    const { readDrawingSnapshot } = await import('@/utils/drawingDrafts')
+    const rows = ['a', 'b', 'c'].map(id => drawing({ id, title: id }))
+    vi.mocked(fetchDrawings).mockResolvedValue(rows)
+    vi.mocked(fetchDrawing).mockImplementation(async id => rows.find(f => f.id === id)!)
+    const first = mount(DrawingsView)
+    await flushPromises()
+    for (const id of ['a', 'b', 'c', 'b']) {
+      await first.get(`.file-open[title="${id}"]`).trigger('click')
+      await flushPromises()
+    }
+    first.unmount()
+    vi.mocked(readDrawingSnapshot).mockResolvedValueOnce(rows[1])
+    vi.mocked(fetchDrawing).mockClear()
+    const second = mount(DrawingsView)
+    await flushPromises()
+    expect(second.findAll('[data-drawing-tab]').map(el => el.text())).toEqual(['a','b','c'])
+    expect(second.get('[aria-selected="true"]').text()).toBe('b')
+    expect(fetchDrawing).toHaveBeenCalledExactlyOnceWith('b', expect.any(AbortSignal), rows[1])
+    await second.get('[aria-label="关闭 a"]').trigger('click')
+    await flushPromises()
+    second.unmount()
+    vi.mocked(fetchDrawings).mockResolvedValue([rows[0]!, rows[2]!])
+    vi.mocked(fetchDrawing).mockRejectedValueOnce(Object.assign(new Error('已删除'), { status: 404 }))
+    const third = mount(DrawingsView)
+    await flushPromises()
+    expect(third.findAll('[data-drawing-tab]').map(el => el.text())).toEqual(['c'])
+    expect(third.get('[aria-selected="true"]').text()).toBe('c')
+    third.unmount()
   })
 
   it('恢复读取失败时保留上次记录，内嵌画板不更改个人入口', async () => {
