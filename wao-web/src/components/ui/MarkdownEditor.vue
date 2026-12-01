@@ -213,6 +213,7 @@ const props = withDefaults(
     articleImageUpload?: boolean
     /** 小记选中文字可生成图片，图片作为正文附件节点保存。 */
     selectionImage?: boolean
+    sketchPosition?: number
     noteTitleOnImage?: boolean
     noteAiOrigin?: NoteAiOrigin
     /** 知识库文档的完整工具栏、斜杠菜单和高级内容块。 */
@@ -264,6 +265,7 @@ const props = withDefaults(
   },
 )
 const emit = defineEmits<{
+  'sketch-position': [position: number]
   'update:modelValue': [value: string]
   /** 需要把图片存起来并换回可引用地址；返回 null 表示上传失败。 */
   'upload-image': [file: File, done: (url: string | null, name: string) => void]
@@ -922,7 +924,7 @@ const editor = useEditor({
     MermaidBlock,
   ],
   editorProps: {
-    attributes: { role: 'textbox', 'aria-label': '文档正文', 'aria-multiline': 'true', 'aria-readonly': String(props.readonly) },
+    attributes: { role: 'textbox', 'aria-label': '文档正文', 'aria-multiline': 'true', 'aria-readonly': String(props.readonly), 'data-note-drawings': String(!!props.noteMediaCopy) },
     handleDOMEvents: {
       copy: (view, event) => {
         if (!event.clipboardData || view.state.selection.empty) return false
@@ -1014,6 +1016,9 @@ const editor = useEditor({
     }
   }),
   onTransaction: ({ editor: e, transaction }) => {
+    if (transaction.docChanged && props.sketchPosition != null) {
+      emit('sketch-position', transaction.mapping.map(props.sketchPosition, -1))
+    }
     if (transaction.docChanged) { refreshImageReferences(e); updateCharacterCount(e); scheduleFindRefresh() }
   },
   onUpdate: ({ editor: e }) => {
@@ -1217,6 +1222,24 @@ function removeImageAt(index: number) {
   })
   return position >= 0 && e.commands.deleteRange({ from: position, to: position + size })
 }
+function insertNoteDrawing(position: number, attrs: Record<string, string>) {
+  const e = editor.value
+  if (!e || e.isDestroyed || !e.isEditable) return false
+  let found = -1
+  e.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'drawingCard' && node.attrs.id === attrs.id) found = pos
+  })
+  if (found < 0 && !e.commands.insertContentAt(Math.min(position, e.state.doc.content.size), { type: 'drawingCard', attrs })) return false
+  e.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'drawingCard' && node.attrs.id === attrs.id) found = pos
+  })
+  if (found < 0) return false
+  const after = found + 1
+  if (!e.state.doc.nodeAt(after)?.isTextblock) e.commands.insertContentAt(after, { type: 'paragraph' })
+  return e.commands.setTextSelection(after + 1)
+}
+function focusNoteBody() { editor.value?.commands.focus() }
+function drawingPosition() { return editor.value?.state.selection.from }
 function insertTextAtSelection(value: string, deleteBefore = 0) {
   const instance = editor.value
   if (!instance) return false
@@ -2759,7 +2782,7 @@ function currentContent(): RichDocContent | null {
   const e = editor.value
   return e && editorReady.value ? { version: 1, document: e.getJSON(), markdown: e.getMarkdown() } : null
 }
-defineExpose({ currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt })
+defineExpose({ drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt })
 watch(() => props.modelValue, applyExternal)
 watch(() => props.document, applyExternalDocument, { deep: true })
 watch(

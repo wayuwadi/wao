@@ -30,6 +30,7 @@ const props = defineProps<{
   name: string
   snapMode: DrawingSnapMode
   libraryItems?: LibraryItems
+  startWithPen?: boolean
   fitOnOpen?: boolean
 }>()
 
@@ -123,6 +124,7 @@ function changed(
         if (canvasApi === api) api.scrollToContent(elements, { fitToViewport: true, viewportZoomFactor: 0.82 })
       })
     }
+    if (props.startWithPen) canvasApi?.setActiveTool({ type: 'freedraw' })
     emit('ready', tidyCanvas)
     return
   }
@@ -392,7 +394,7 @@ watch(pageVisible, (visible) => { if (visible) syncCanvasLibrary(true) })
 watch(pageVisible, (visible) => { if (!visible) textStyleEditor.value = undefined })
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
-  if (event.target instanceof Element && host.value && !host.value.closest('.drawings-page')?.contains(event.target)) return
+  if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
     event.preventDefault()
     event.stopImmediatePropagation()

@@ -152,6 +152,8 @@ public class NoteAiCompanionService {
         String markdown=body(current);java.util.regex.Matcher refs=java.util.regex.Pattern.compile("!?\\[[^]]*]\\(([^)]+)\\)").matcher(markdown);
         while(refs.find())if(!output.contains(refs.group(1))&&!refs.group().startsWith("![文章总览图]"))throw new ConflictException("润色结果未完整保留图片、链接或附件；当前正文未改变，请重试");
         String cover=markdown.lines().filter(s->s.startsWith("![文章总览图]")).findFirst().orElse("");if(!cover.isBlank()&&!output.contains(cover))output=cover+"\n\n"+output;
+        RichDocContentDto drawingBody = NoteDrawingPolish.apply(current.content(), output);
+        if (drawingBody != null) return drawingBody;
         JsonNode tree=current.content()==null?null:current.content().document();
         if(tree!=null){tree=tree.deepCopy();var nodes=tree.path("content");List<String> paragraphs=new ArrayList<>(Arrays.asList(output.split("\\n\\s*\\n")));int index=0;
             for(JsonNode n:nodes){if(n.path("type").asText().equals("image")){if(index<paragraphs.size()&&paragraphs.get(index).strip().startsWith("!["))index++;continue;}

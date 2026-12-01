@@ -286,10 +286,16 @@ public class NoteAiWorkflowService {
         String sourceBody = markdown.replaceFirst("^!\\[文章总览图]\\([^\\n]+\\)\\s*", "");
         String polished = cover + BookExcerptProtection.reassemble(sourceBody,
                 result.polished().replaceFirst("^!\\[文章总览图]\\([^\\n]+\\)\\s*", "").strip());
+        RichDocContentDto body;
+        try {
+            body = NoteDrawingPolish.apply(doc.content(), polished);
+        } catch (ConflictException unsafe) {
+            return workflow.withPolish(FAILED, jobId, unsafe.getMessage());
+        }
         polishVersions.save(workflow.memberId(), workflow.docId(),
                 new SaveNotePolishVersionRequest(markdown, polished,jobId));
         DocDto saved = knowledge.updateDerivedNote(doc.id(), new PatchDocRequest(null, null,
-                new RichDocContentDto(1, null, polished), null, null, workflow.baseRev()));
+                body == null ? new RichDocContentDto(1, null, polished) : body, null, null, workflow.baseRev()));
         return workflow.withPolish(DONE, jobId, null).withContent(saved.rev(), digest(polished));
     }
 
