@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
+import { drawingViewport } from '@/utils/drawingViewport'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import type { DrawingSnapMode } from '@/composables/drawingSnapMode'
 import { calculateDrawingTidy, type DrawingTidyCanvas } from '@/utils/drawingTidyClient'
@@ -26,6 +27,7 @@ import DrawingTextStyleDialog from './DrawingTextStyleDialog.vue'
 const props = defineProps<{
   sceneJson: string
   sceneKey: string
+  viewportScope?: string
   inactive?: boolean
   name: string
   snapMode: DrawingSnapMode
@@ -51,6 +53,8 @@ let canvasApi: ExcalidrawImperativeAPI | null = null
 let additiveSelectionPointer: number | null = null
 let ready = false
 let mountedKey = ''
+let viewport: ReturnType<typeof drawingViewport> | undefined
+function flushViewport() { viewport?.flush() }
 let lastScene = props.sceneJson
 let sceneGridModeEnabled = false
 let lastSnapMode: DrawingSnapMode | null = null
@@ -84,8 +88,8 @@ function initialData(): ExcalidrawInitialDataState {
   return {
     ...scene,
     libraryItems: props.libraryItems === undefined ? scene?.libraryItems : undefined,
-    scrollToContent: true,
-    appState: { ...scene?.appState, ...snapState(props.snapMode) },
+    scrollToContent: !viewport?.initial,
+    appState: { ...scene?.appState, ...viewport?.initial, ...snapState(props.snapMode) },
   }
 }
 
@@ -104,6 +108,7 @@ function changed(
   files: BinaryFiles,
 ) {
   if (props.inactive) return
+  if (pageVisible.value && !appState.isLoading) viewport?.track(appState)
   const mode = appState.gridModeEnabled ? 'grid' : appState.objectsSnapModeEnabled ? 'objects' : 'off'
   // Excalidraw exports its grid flag. Retain the file's original value so preferences stay local.
   const snapshot = elements.map(element => {
@@ -118,7 +123,7 @@ function changed(
     ready = true
     lastSnapMode = mode
     applySnapMode(props.snapMode)
-    if (props.fitOnOpen && canvasApi && elements.length) {
+    if (props.fitOnOpen && !viewport?.initial && canvasApi && elements.length) {
       const api = canvasApi
       requestAnimationFrame(() => {
         if (canvasApi === api) api.scrollToContent(elements, { fitToViewport: true, viewportZoomFactor: 0.82 })
@@ -355,6 +360,8 @@ function render() {
     canvasApi = null
     canvasLibrary = []
     additiveSelectionPointer = null
+    flushViewport()
+    viewport = props.viewportScope ? drawingViewport(props.viewportScope) : undefined
     mountedKey = props.sceneKey
     ready = false
     lastScene = props.sceneJson
@@ -402,10 +409,14 @@ function preventBrowserSave(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  window.addEventListener('pagehide', flushViewport)
   window.addEventListener('keydown', preventBrowserSave, true)
   render()
 })
 onBeforeUnmount(() => {
+  flushViewport()
+  viewport = undefined
+  window.removeEventListener('pagehide', flushViewport)
   window.removeEventListener('keydown', preventBrowserSave, true)
   root?.unmount()
   root = null

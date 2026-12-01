@@ -373,7 +373,10 @@ const openFailure = ref<{ id: string; message: string }>()
 let canvasGeneration = 0
 let readyCanvasKey = ''
 const activeCanvas = computed(() => current.value
-  ? { key: canvasKey.value, sceneJson: sceneJson.value, name: current.value.title }
+  ? {
+      key: canvasKey.value, sceneJson: sceneJson.value, name: current.value.title,
+      viewportScope: !props.embedded && owner ? JSON.stringify([accountId, owner, current.value.id]) : undefined,
+    }
   : undefined)
 type CachedDrawing = {
   file: DrawingFile
@@ -1746,6 +1749,7 @@ defineExpose({ flush: flushEmbedded })
               v-model:snap-mode="snapMode"
               :scene-json="layer.sceneJson"
               :scene-key="layer.key"
+              :viewport-scope="layer.viewportScope"
               :inactive="layer.key !== canvasKey"
               :name="layer.name"
               :library-items="library.items"

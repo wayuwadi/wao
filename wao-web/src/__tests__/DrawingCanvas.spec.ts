@@ -175,3 +175,38 @@ it('吸附偏好优先于文件网格设置，切换时不修改草图或撤销�
   expect(JSON.parse(sceneJson as string).appState.gridModeEnabled).toBe(true)
   wrapper.unmount()
 })
+
+it('刷新及页签重新挂载时分别恢复视野，后台事件和缩放平移不会修改文档', async () => {
+  sessionStorage.clear()
+  const open = (scope: string) => mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: scope, viewportScope: scope, name: scope, snapMode: 'off' },
+  })
+  const editor = () => (render.mock.lastCall![0] as ReactElement<{
+    initialData: { scrollToContent: boolean; appState: object }
+    onChange: (elements: unknown[], state: object, files: object) => void
+  }>).props
+  const aView = { zoom: { value: 1.8 }, scrollX: 345.25, scrollY: -250 }
+  const bView = { zoom: { value: 0.4 }, scrollX: -830, scrollY: 1200.5 }
+  const a = open('account:member:a')
+  const aEditor = editor()
+  expect(aEditor.initialData.scrollToContent).toBe(true)
+  aEditor.onChange([], aView, {})
+  await a.setProps({ inactive: true })
+  aEditor.onChange([], bView, {})
+  const b = open('account:member:b')
+  editor().onChange([], aView, {})
+  editor().onChange([], bView, {})
+  expect(b.emitted('change')).toBeUndefined()
+  window.dispatchEvent(new Event('pagehide'))
+  a.unmount()
+  b.unmount()
+  for (const [id, view] of [['a', aView], ['b', bView]] as const) {
+    const restored = open('account:member:' + id)
+    expect(editor().initialData.scrollToContent).toBe(false)
+    expect(editor().initialData.appState).toMatchObject(view)
+    restored.unmount()
+  }
+  const other = open('account:other:a')
+  expect(editor().initialData.scrollToContent).toBe(true)
+  other.unmount()
+})
