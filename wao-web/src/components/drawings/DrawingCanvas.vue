@@ -368,7 +368,7 @@ function render() {
       langCode: 'zh-CN',
       name: props.name,
       theme: effective.value,
-      autoFocus: true,
+      autoFocus: pageVisible.value && !props.inactive,
       excalidrawAPI: setCanvasApi,
       onChange: changed,
       renderTopRightUI: renderSelectionTools,

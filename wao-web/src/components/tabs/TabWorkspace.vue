@@ -12,6 +12,7 @@ import {
   useRouter,
   type RouteLocationNormalizedLoaded,
 } from 'vue-router'
+import { drawingWorkspace } from '@/utils/drawingWorkspace'
 import { tabFromRoute } from '@/config/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useSessionStore } from '@/stores/session'
@@ -47,6 +48,25 @@ watch(
     }
   },
   { immediate: true, flush: 'sync' },
+)
+
+// After refreshing another module, prepare the last open drawing while the
+// user works there. A concurrent navigation always owns the newer route snapshot.
+watch(
+  [() => session.account?.accountId, () => session.userId, () => tabs.tabs.some(tab => tab.key === 'drawings')],
+  async ([account, member, opened], _, onCleanup) => {
+    if (!opened || !member || pages.has('drawings') || !drawingWorkspace(account, member).read().active) return
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    try {
+      const location = await loadRouteLocation(router.resolve('/drawings'))
+      if (!cancelled && !pages.has('drawings')) {
+        retained.add('drawings')
+        pages.set('drawings', snapshot(location))
+      }
+    } catch { /* The regular navigation can retry loading the route. */ }
+  },
+  { immediate: true },
 )
 
 async function loadPage(key: string) {
@@ -104,7 +124,7 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
 <template>
   <TabWindow
     v-for="key in entries"
-    :key="key === 'drawings' ? `${key}:${session.userId}` : key"
+    :key="key === 'drawings' ? JSON.stringify([key, session.account?.accountId, session.userId]) : key"
     :page-key="key"
     :label="tabs.tabs.find((tab) => tab.key === key)?.label || '页面'"
     :floating="windows.keys.includes(key)"

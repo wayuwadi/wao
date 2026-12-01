@@ -76,7 +76,8 @@ const DrawingCanvas = defineAsyncComponent({
 })
 const DrawingTidyDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingTidyDialog.vue'))
 const DrawingPhotoDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingPhotoDialog.vue'))
-import { readDrawingDraft, removeDrawingDraft, writeDrawingDraft, type DrawingDraft } from '@/utils/drawingDrafts'
+import { drawingWorkspace } from '@/utils/drawingWorkspace'
+import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft, type DrawingDraft } from '@/utils/drawingDrafts'
 import { sameDrawingContent } from '@/utils/drawingScene'
 import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
@@ -91,9 +92,15 @@ const libraryRequests = new AbortController()
 const owner = session.userId
 const accountId = session.account?.accountId
 const snapMode = useDrawingSnapMode(owner)
-const lastDrawingKey = `wao:last-drawing:${owner}`
-function readLastDrawing() { try { return localStorage.getItem(lastDrawingKey) || '' } catch { return '' } }
-function rememberDrawing(id: string) { try { if (id) localStorage.setItem(lastDrawingKey, id); else localStorage.removeItem(lastDrawingKey) } catch { /* 本机偏好不可用时仍可使用草图。 */ } }
+const workspace = drawingWorkspace(accountId, owner)
+const restored = props.embedded ? { ids: [], active: '', legacy: false } : workspace.read()
+const openIds = ref<string[]>(restored.ids)
+const snapshotScope = JSON.stringify([accountId, owner])
+let rememberedId = restored.active
+function rememberDrawing(id: string) {
+  rememberedId = id
+  workspace.write(openIds.value, id)
+}
 const search = ref('')
 const trashOpen = ref(false)
 const listError = ref('')
@@ -125,6 +132,9 @@ const dragging = ref<{ kind: 'file' | 'group'; id: string } | null>(null)
 const dropKey = ref('')
 const pageVisible = usePageVisibility()
 const localRoute = inject(routeLocationKey, null)
+const localRouter = inject(routerKey, null)
+const canvasVisited = ref(pageVisible.value)
+watch(pageVisible, visible => { if (visible) canvasVisited.value = true }, { flush: 'sync' })
 let handledRouteDrawing = ''
 function byOrder(prefix: string, a: { id: string }, b: { id: string }) {
   const ai = order.value.indexOf(`${prefix}:${a.id}`), bi = order.value.indexOf(`${prefix}:${b.id}`)
@@ -369,9 +379,11 @@ type CachedDrawing = {
   file: DrawingFile
   canvas?: NonNullable<typeof activeCanvas.value> & { tidy?: DrawingTidyCanvas }
 }
-const drawingTabs = shallowReactive(new Map<string, string>())
 const cachedDrawings = shallowReactive(new Map<string, CachedDrawing>())
-const tabs = computed(() => Array.from(drawingTabs, ([id, title]) => ({ id, title })))
+const tabs = computed(() => {
+  const available = new Map(files.value.map(file => [file.id, file.title]))
+  return openIds.value.flatMap(id => available.has(id) ? [{ id, title: available.get(id)! }] : [])
+})
 const tabPanelId = useId()
 const tabsBusy = computed(() => transitioning.value || !!deletingId.value || restoringVersion.value !== null || renaming.value)
 const coverCanvasKey = ref('')
@@ -395,7 +407,12 @@ watch(canvasKey, () => {
   tidyCanvas.value = undefined
   coverCanvasKey.value = ''
 }, { flush: 'sync' })
-watch(current, (file) => { if (!file) cancelTidy() })
+watch(current, (file, previous) => {
+  if (!file) cancelTidy()
+  else if (sameOwner() && !props.embedded && (file.id !== previous?.id || file.revision !== previous.revision)) {
+    void writeDrawingSnapshot(snapshotScope, file).catch(() => {})
+  }
+})
 onBeforeUnmount(cancelTidy)
 
 async function quickTidy() {
@@ -460,7 +477,6 @@ const syncMeta = computed(
 
 function updateSummary(file: DrawingFile | DrawingFileSummary) {
   const { id, title, revision, createdAt, updatedAt, kbId, docId } = file
-  if (drawingTabs.has(id)) drawingTabs.set(id, title)
   const summary = { id, title, revision, createdAt, updatedAt, kbId, docId }
   const index = files.value.findIndex((item) => item.id === file.id)
   if (index >= 0) files.value.splice(index, 1, summary)
@@ -501,24 +517,34 @@ async function loadList() {
     finally { loadingList.value = false }
     return
   }
-  const directory = loadDirectory()
-  if (current.value) {
-    await directory
-    return
-  }
-  const queryDrawing = localRoute?.query.drawing
-  const requested = typeof queryDrawing === 'string' ? queryDrawing : new URLSearchParams(window.location.search).get('drawing') ?? ''
-  const remembered = readLastDrawing()
+  const queryDrawing = localRoute ? localRoute.query.drawing : new URLSearchParams(window.location.search).get('drawing')
+  const requested = typeof queryDrawing === 'string' ? queryDrawing : ''
+  const remembered = rememberedId
+  const directory = loadDirectory().then(loaded => {
+    if (loaded && sameOwner()) {
+      const allowed = new Set(loaded.map(file => file.id))
+      for (const id of [...openIds.value]) {
+        if (!allowed.has(id) && id !== remembered && id !== current.value?.id) releaseTab(id)
+      }
+    }
+    return loaded
+  })
+  if (current.value) { await directory; return }
   if (requested) {
     handledRouteDrawing = requested
     await Promise.all([directory, openFile(requested)])
   } else if (remembered) {
-    await openFile(remembered, directory.then((loaded) => {
+    // Pre-upgrade last-file IDs were scoped to the member only. Validate them
+    // against the directory before migrating into the account workspace.
+    const eligible = restored.legacy ? directory.then(loaded => {
       if (!loaded || !sameOwner()) return false
-      if (loaded.some((file) => file.id === remembered)) return true
-      if (readLastDrawing() === remembered) rememberDrawing('')
+      if (loaded.some(file => file.id === remembered)) return true
+      releaseTab(remembered)
       return false
-    }))
+    }) : true
+    await openFile(remembered, eligible)
+    await directory
+    if (!current.value && !rememberedId && sameOwner() && openIds.value[0]) await openFile(openIds.value[0])
   } else await directory
 }
 
@@ -532,6 +558,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     sidebarOpen.value = (page.value?.clientWidth || window.innerWidth) > 760
     return
   }
+  const linkAtStart = localRoute?.query.drawing
   const token = ++loadToken
   ++backgroundRequest
   const request = new AbortController()
@@ -544,7 +571,12 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
 
   const settled = settleEdits()
   const cached = cachedDrawings.get(id)
-  const remoteRequest = cached ? fetchDrawing(id, request.signal, cached.file) : fetchDrawing(id, request.signal)
+  const remoteRequest = (async () => {
+    const known = cached?.file ?? (!props.embedded && id === rememberedId
+      ? await readDrawingSnapshot(snapshotScope, id).catch(() => undefined) : undefined)
+    if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    return known ? fetchDrawing(id, request.signal, known) : fetchDrawing(id, request.signal)
+  })()
   const mayMigrate = Promise.all([remoteRequest, settled, eligible]).then(
     ([remote, saved, allowed]) => saved && allowed && !remote.docId && sameOwner() && !request.signal.aborted,
     () => false,
@@ -582,11 +614,14 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
           canvas: outgoing && { ...outgoing, tidy: tidyCanvas.value },
         })
       }
-      drawingTabs.set(id, remote.title)
+      if (!openIds.value.includes(id)) openIds.value.push(id)
     }
     activeId.value = id
     current.value = remote
-    if (!props.embedded) rememberDrawing(id)
+    if (!props.embedded) {
+      rememberDrawing(id)
+      if (localRoute?.query.drawing === linkAtStart) syncDrawingLink(id)
+    }
     titleDraft.value = remote.title
     sceneJson.value = targetScene
     dirty.value = targetDirty
@@ -616,7 +651,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   } catch (cause) {
     if (token !== loadToken || !sameOwner()) return
     const status = (cause as { status?: number })?.status
-    if (status === 401 || status === 403 || status === 404) releaseTab(id)
+    if (status === 403 || status === 404) releaseTab(id)
     openFailure.value = { id, message: message(cause, '草图文件读取失败') }
   } finally {
     request.abort()
@@ -628,10 +663,20 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   }
 }
 
+function syncDrawingLink(id: string) {
+  if (!localRouter || !localRoute?.query.drawing || localRoute.query.drawing === id || !pageVisible.value) return
+  handledRouteDrawing = id
+  void localRouter.replace({ path: localRoute.path, query: { ...localRoute.query, drawing: id || undefined }, hash: localRoute.hash })
+}
+
 function releaseTab(id: string) {
   if (cachedDrawings.get(id)?.canvas?.key === coverCanvasKey.value) coverCanvasKey.value = ''
   cachedDrawings.delete(id)
-  drawingTabs.delete(id)
+  if (!props.embedded) {
+    openIds.value = openIds.value.filter(item => item !== id)
+    rememberDrawing(rememberedId === id ? '' : rememberedId)
+    void forgetDrawingSnapshot(snapshotScope, id).catch(() => {})
+  }
 }
 
 function adjacentTab(id: string) {
@@ -666,10 +711,10 @@ async function closeDrawingTab(id: string) {
     if (!(await settleEdits()) || !sameOwner()) return
     const nextId = adjacentTab(id)
     releaseTab(id)
-    if (readLastDrawing() === id) rememberDrawing('')
     openFailure.value = undefined
     resetActiveDrawing()
     transitioning.value = false
+    if (!nextId) syncDrawingLink('')
     if (nextId) await openFile(nextId)
     else await nextTick(() => page.value?.querySelector<HTMLButtonElement>('.file-open, button[aria-label="展开文件列表"]')?.focus())
   } finally {
@@ -1057,7 +1102,6 @@ async function removeFile(file: DrawingFileSummary) {
     if (file.docId) await clearDraft(file.id)
     if (!sameOwner()) return
     files.value = files.value.filter((item) => item.id !== file.id)
-    if (!props.embedded && readLastDrawing() === file.id) rememberDrawing('')
     if (activeId.value === file.id) {
       nextId = adjacentTab(file.id)
       resetActiveDrawing()
@@ -1070,6 +1114,7 @@ async function removeFile(file: DrawingFileSummary) {
     deletingId.value = ''
   }
   if (nextId) void openFile(nextId)
+  else if (!current.value && !props.embedded) syncDrawingLink('')
 }
 
 function downloadDraft() {
@@ -1231,7 +1276,7 @@ watch(
     loadingFile.value = false
     transitioning.value = false
     openFailure.value = undefined
-    drawingTabs.clear()
+    openIds.value = []
     cachedDrawings.clear()
     resetActiveDrawing()
     files.value = []
@@ -1285,7 +1330,6 @@ async function refreshOnReturn() {
     if (sameOwner() && request === backgroundRequest && pageVisible.value && current.value?.id === id) {
       const status = (cause as { status?: number }).status
       if ((status === 403 || status === 404) && !dirty.value && !savePromise) {
-        if (readLastDrawing() === id) rememberDrawing('')
         releaseTab(id)
         resetActiveDrawing()
         syncState.value = 'error'
@@ -1332,7 +1376,7 @@ useSaveBeforeRefresh(async () => {
     if (library.pending) throw new Error('素材未同步到账号，请先重试同步。')
   }
 })
-if (inject(routerKey, null)) onBeforeRouteLeave(settleEdits)
+if (localRouter) onBeforeRouteLeave(settleEdits)
 async function flushEmbedded() {
   if (!(await settleEdits())) throw new Error(error.value || '画板尚未保存，请重试')
   await persistDraft()
@@ -1692,7 +1736,7 @@ defineExpose({ flush: flushEmbedded })
         :aria-labelledby="activeId && tabs.length ? `${tabPanelId}-${activeId}` : undefined"
         :aria-busy="loadingFile || !!coverCanvasKey">
           <div
-            v-for="layer in canvasLayers"
+            v-for="layer in (canvasVisited ? canvasLayers : [])"
             :key="layer.key"
             class="canvas-layer"
             :class="{ 'retained-canvas': layer.key !== canvasKey, 'parked-canvas': layer.key !== canvasKey && layer.key !== coverCanvasKey }"

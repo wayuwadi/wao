@@ -15,7 +15,7 @@ import {
   renameDrawing,
   type DrawingFile,
 } from '@/api/drawings'
-import { readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
+import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
 
 vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ userId: 'member-a' }) }))
 vi.mock('@/api/drawings', () => ({
@@ -32,6 +32,9 @@ vi.mock('@/api/drawings', () => ({
   saveDrawing: vi.fn(),
 }))
 vi.mock('@/utils/drawingDrafts', () => ({
+  readDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  writeDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  forgetDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
   readDrawingDraft: vi.fn(),
   removeDrawingDraft: vi.fn().mockResolvedValue(undefined),
   writeDrawingDraft: vi.fn(),
@@ -79,6 +82,11 @@ describe('草图保存与文件管理回归', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.resetAllMocks()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.mocked(readDrawingSnapshot).mockResolvedValue(undefined)
+    vi.mocked(writeDrawingSnapshot).mockResolvedValue(undefined)
+    vi.mocked(forgetDrawingSnapshot).mockResolvedValue(undefined)
     vi.mocked(fetchDrawingLibrary).mockResolvedValue([])
     vi.mocked(fetchDrawingGroups).mockResolvedValue({ groups: [], assignments: [] })
     window.history.replaceState({}, '', '/drawings?drawing=a')
@@ -193,8 +201,8 @@ describe('草图保存与文件管理回归', () => {
     expect(retained?.element).toBe(original.element)
     incoming!.vm.$emit('ready')
     await w.vm.$nextTick()
-    expect(w.findAllComponents({ name: 'DrawingCanvas' })).toHaveLength(1)
-    expect(w.find('.canvas-stub').element).toBe(incoming!.element)
+    expect(w.get('.parked-canvas[inert] .canvas-stub').element).toBe(original.element)
+    expect(w.get('.canvas-layer:not([inert]) .canvas-stub').element).toBe(incoming!.element)
   })
 
   it('列表读取失败不显示为没有草图', async () => {
