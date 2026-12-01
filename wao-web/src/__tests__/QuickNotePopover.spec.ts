@@ -117,7 +117,7 @@ describe('原地快速小记', () => {
     const wrapper = mount(NoteComposer, { ...options, props: { submitNote } })
     await flushPromises()
     expect(wrapper.findComponent(DigitalIdentitySettings).exists()).toBe(false)
-    expect(wrapper.text()).toContain('保存后可手动生成')
+    expect(wrapper.text()).toContain('保存后可手动配图')
     await wrapper.get('.save-note').trigger('click'); await flushPromises()
     expect(submitNote).not.toHaveBeenCalled()
     expect(companionSave).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'message-one' }))

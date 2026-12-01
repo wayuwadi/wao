@@ -71,12 +71,31 @@ describe('TODO 四象限', () => {
       const preview = () => document.body.querySelector('.comment-preview')?.textContent
       await vi.waitFor(() => expect(preview()).toContain('已开始联调'))
       const texts = () => Array.from(document.querySelectorAll('.comment-preview li p'), node => node.textContent)
-      expect(texts()).toEqual(['已开始联调\n［图片］', '先确认排期'])
-      expect(preview()).toContain('［图片］')
-      expect(preview()).not.toContain('/api/images/')
+      expect(texts()).toEqual(['已开始联调', '先确认排期'])
+      const thumbnail = document.querySelector<HTMLButtonElement>('.comment-preview [aria-label="查看评论原图"]')!
+      expect(thumbnail.querySelector('img')?.getAttribute('src')).toBe('/api/images/demo/raw')
+      const prototype = HTMLDialogElement.prototype
+      const previousShow = Object.getOwnPropertyDescriptor(prototype, 'showModal')
+      const previousClose = Object.getOwnPropertyDescriptor(prototype, 'close')
+      Object.defineProperty(prototype, 'showModal', { configurable: true, value(this: HTMLDialogElement) { this.open = true } })
+      Object.defineProperty(prototype, 'close', { configurable: true, value(this: HTMLDialogElement) { this.open = false } })
+      try {
+        thumbnail.click()
+        await vi.waitFor(() => expect(document.querySelector('dialog[open] img')?.getAttribute('src')).toBe('/api/images/demo/raw'))
+        expect(useUiStore().openTaskId).not.toBe(task.id)
+        document.querySelector<HTMLButtonElement>('button[aria-label="关闭原图"]')!.click()
+        await vi.waitFor(() => expect(document.querySelector('dialog[open]')).toBeNull())
+      } finally {
+        if (previousShow) Object.defineProperty(prototype, 'showModal', previousShow)
+        else Reflect.deleteProperty(prototype, 'showModal')
+        if (previousClose) Object.defineProperty(prototype, 'close', previousClose)
+        else Reflect.deleteProperty(prototype, 'close')
+      }
+
       await title.trigger('mouseleave')
       await vi.waitFor(() => expect(title.attributes('aria-describedby')).toBeUndefined())
       const button = title.element as HTMLButtonElement
+      button.blur()
       button.focus()
       await vi.waitFor(() => expect(wrapper.get('.quadrant-title').attributes('aria-describedby')).toBeTruthy())
       task.comments[1]!.text = '联调完成'
