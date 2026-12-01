@@ -4,7 +4,7 @@ import { Schema } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, EditorView } from '@tiptap/pm/view'
 import { history, undo, redo } from '@tiptap/pm/history'
-import { contrastingText, readTextStyle } from './wao-drawing-text-style.mjs'
+import { textForeground, readTextStyle } from './wao-drawing-text-style.mjs'
 
 const schema = new Schema({ nodes: { doc: { content: 'text*', whitespace: 'pre' }, text: {} } })
 const editors = new WeakMap()
@@ -93,7 +93,7 @@ export function syncTextPreview(input, element) {
   session.element = element
   const style = readTextStyle(element)
   input.style.backgroundColor = style.background || 'transparent'
-  input.style.color = style.background ? contrastingText(style.background) : element.strokeColor
+  input.style.color = textForeground(element.strokeColor, style)
   if (old.customData !== element.customData || old.originalText !== element.originalText) {
     session.view.updateState(session.view.state)
   }

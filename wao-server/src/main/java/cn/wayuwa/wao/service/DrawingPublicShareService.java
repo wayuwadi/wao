@@ -148,7 +148,12 @@ public class DrawingPublicShareService {
         if (!style.isObject()) return;
         var safe = json.createObjectNode();
         String background = style.path("background").asText();
-        if (TEXT_COLOR.matcher(background).matches()) safe.put("background", background);
+        if (TEXT_COLOR.matcher(background).matches()) {
+            safe.put("background", background);
+            if (style.path("keepTextColor").isBoolean() && style.path("keepTextColor").booleanValue()) {
+                safe.put("keepTextColor", true);
+            }
+        }
         String text = element.path("originalText").asText(element.path("text").asText()).replace("\r\n", "\n").replace('\r', '\n');
         var runs = style.path("runs");
         if (runs.isArray() && runs.size() <= 256 && text.equals(style.path("source").asText())) {

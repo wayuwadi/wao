@@ -125,3 +125,32 @@ for (const [index, { path, actions }] of editors.entries()) {
   ])
   copyFileSync(new URL('./excalidraw-rich-input.mjs', import.meta.url), new URL('./wao-rich-input.mjs', new URL(path, packageRoot)))
 }
+
+const backgroundActionImport = 'import {backgroundPicks,displayedBackground,extraBackground,installObjectBackground} from "./wao-object-background.mjs";\n'
+const backgroundRenderImport = 'import {frameBackdrop,paintFrameBackdrop,svgFrameBackdrop} from "./wao-object-background.mjs";\n'
+for (const [index, { path }] of editors.entries()) {
+  const dev = index === 0
+  const install = dev ? 'installTextActions(actionChangeStrokeColor,actionChangeFontSize,newElementWith,CaptureUpdateAction,redrawTextBoundingBox);' : 'installTextActions(U2,K2,q,L,Ue);'
+  patchHooks(path, [
+    [richImport, richImport + backgroundActionImport],
+    [install, install + '\n' + (dev ? 'installObjectBackground(actionChangeBackgroundColor,newElementWith,hasBackground,CaptureUpdateAction);' : 'installObjectBackground(H2,q,vr,L);')],
+    dev ? ['targetElements.some((element) => hasBackground(element.type));', 'targetElements.some((element) => hasBackground(element.type) || extraBackground(element.type));']
+      : ['Lu=(e,o)=>vr(e.activeTool.type)||o.some(t=>vr(t.type))', 'Lu=(e,o)=>vr(e.activeTool.type)||o.some(t=>vr(t.type)||extraBackground(t.type))'],
+    dev ? ['topPicks: DEFAULT_ELEMENT_BACKGROUND_PICKS,', 'topPicks: backgroundPicks,'] : ['topPicks:fl,palette:ah', 'topPicks:backgroundPicks,palette:ah'],
+    dev ? ['(element) => element.backgroundColor,\n          true,', 'displayedBackground,\n          true,'] : ['color:gt(e,o,n=>n.backgroundColor,!0', 'color:gt(e,o,displayedBackground,!0'],
+    dev ? ['children: t("labels.background")', 'children: "背景色"'] : ['children:g("labels.background")', 'children:"背景色"'],
+    dev ? ['label: t("labels.background")', 'label: "背景色"'] : ['label:g("labels.background")', 'label:"背景色"'],
+  ])
+  copyFileSync(new URL('./excalidraw-object-background.mjs', import.meta.url), new URL('./wao-object-background.mjs', new URL(path, packageRoot)))
+}
+patchHooks(targets[0].path, [
+  [metricsImport, metricsImport + backgroundRenderImport],
+  ['const inFrameGroupsMap = /* @__PURE__ */ new Map();', 'const paintedFrames = new Set();\n  const inFrameGroupsMap = /* @__PURE__ */ new Map();'],
+  ['const frameId = element.frameId || appState.frameToHighlight?.id;\n      if (isTextElement(element)', 'const backdrop = frameBackdrop(element, elementsMap, paintedFrames);\n      if (backdrop) paintFrameBackdrop(context, backdrop, appState, getRenderOpacity(backdrop, null, renderConfig.elementsPendingErasure, renderConfig.pendingFlowchartNodes), FRAME_STYLE.radius);\n      const frameId = element.frameId || appState.frameToHighlight?.id;\n      if (isTextElement(element)'],
+  ['elements.filter((el) => !isIframeLikeElement(el)).forEach((element) => {\n    if (!element.isDeleted) {', 'const paintedFrames = new Set();\n  elements.filter((el) => !isIframeLikeElement(el)).forEach((element) => {\n    if (!element.isDeleted) {\n      const backdrop = frameBackdrop(element, elementsMap, paintedFrames);\n      if (backdrop) svgFrameBackdrop(svgRoot, backdrop, renderConfig, FRAME_STYLE.radius);'],
+])
+patchHooks(targets[1].path, [
+  [metricsImport, metricsImport + backgroundRenderImport],
+  ['let b=new Map;o.filter(E=>!gt(E)).forEach(E=>{try{let g=', 'let paintedFrames=new Set,b=new Map;o.filter(E=>!gt(E)).forEach(E=>{try{let backdrop=frameBackdrop(E,n,paintedFrames);if(backdrop)paintFrameBackdrop(p,backdrop,a,Pm(backdrop,null,s.elementsPendingErasure,s.pendingFlowchartNodes),Pe.radius);let g='],
+  ['q2=(e,t,n,r,o,i)=>{r&&(e.filter(a=>!gt(a)).forEach(a=>{if(!a.isDeleted){', 'q2=(e,t,n,r,o,i)=>{let paintedFrames=new Set;r&&(e.filter(a=>!gt(a)).forEach(a=>{if(!a.isDeleted){let backdrop=frameBackdrop(a,t,paintedFrames);if(backdrop)svgFrameBackdrop(r,backdrop,i,Pe.radius);'],
+])
