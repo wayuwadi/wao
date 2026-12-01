@@ -186,3 +186,5 @@ ADR-307 通过服务主机已有 ChatGPT 登录只读采样，沿用 `/api/codex
 ## 个人 Agent 记忆
 
 `wao memories search` 与 `wao memories propose` 分别调用实时目录中的 `search_agent_memories` 和 `propose_agent_memory`。按需授权，候选由本人在 Web 确认。macOS 可用 `wao memories authorize` 保存独立的记忆设备令牌。本地恢复使用 `wao memories restore`（默认预览，`--apply` 安装，`--undo` 撤销上一次）。历史迁移包用 `wao memories import` 列出、选择并按预览编号提交。详见[个人 Agent 记忆](personal-agent-memories.md)。
+
+浏览器时间线的拖选、任务树和按日查看属于界面交互。独立任务排程仍使用 `tasks schedule ID`。内嵌子事项的执行区间可随授权任务详情读取；终端写入子事项排期需另行设计带版本条件的排程授权。

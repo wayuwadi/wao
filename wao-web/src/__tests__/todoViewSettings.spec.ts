@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { taskFollowUpLabel } from '@/utils/taskFollowUp'
 import type { Task } from '@/types'
-import { defaultTodoView, decodeTodoView, sortTodoTasks, todoTaskGroups, todoTimelinePlacement, todoViewPreferenceKey } from '@/utils/todoViewSettings'
+import { defaultTodoView, decodeTodoView, sortTodoTasks, todoTaskGroups, todoTimelinePlacement, timelineScheduleRange, todoViewPreferenceKey } from '@/utils/todoViewSettings'
 const task = (id:string, fields:Partial<Task>={}) => ({ id, title:id, pr:'P2', due:'', project:'', status:'待办', ...fields }) as Task
 const meta = { tags:(id:string) => id==='tagged' ? ['乙','甲'] : [], list:(t:Task) => t.project || '收集箱', priorityUnset:(id:string) => id==='unset', today:'2026-11-04' }
 describe('todo presentation rules',()=>{
@@ -50,6 +50,14 @@ describe('todo presentation rules',()=>{
     expect(groups.slice(0,2).every(g=>g.tasks[0]===tagged)).toBe(true)
     const past=task('past',{start:'2026-11-01'})
     expect(todoTaskGroups([past,task('overdue',{due:'2026-11-03'})],'time',meta).map(g=>g.id)).toEqual(['overdue','2026-11-01'])
+  })
+  it('按日期调整排期保留原时分，整天区间的末日跨年按次日零点存储',()=>{
+    expect(timelineScheduleRange({startAt:'2026-12-01T09:30',endAt:'2026-12-01T15:45'},'2026-12-10','2026-12-12'))
+      .toEqual({startAt:'2026-12-10T09:30',endAt:'2026-12-12T15:45'})
+    expect(timelineScheduleRange({startAt:'2026-12-01T09:30',endAt:'2026-12-02T09:30:00'},'2026-12-10','2026-12-10').endAt)
+      .toBe('2026-12-11T00:00')
+    expect(timelineScheduleRange({},'2026-12-30','2026-12-31'))
+      .toEqual({startAt:'2026-12-30T00:00',endAt:'2027-01-01T00:00'})
   })
   it('时间线分别显示执行和截止，截断跨范围区间并排除午夜结束的下一天',()=>{
     const range=task('range',{startAt:'2026-11-03T09:00',endAt:'2026-11-06T00:00',due:'2026-11-07'})

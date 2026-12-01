@@ -21,6 +21,7 @@ import cn.wayuwa.wao.domain.TaskEntity;
 import cn.wayuwa.wao.dto.CreateTaskRequest;
 import cn.wayuwa.wao.dto.PatchTaskRequest;
 import cn.wayuwa.wao.dto.TaskDto;
+import cn.wayuwa.wao.dto.Step;
 import cn.wayuwa.wao.dto.MemberDto;
 import cn.wayuwa.wao.dto.PdcaCycle;
 import cn.wayuwa.wao.mapper.TaskMapper;
@@ -158,6 +159,27 @@ class TaskServiceTest {
     @org.junit.jupiter.api.BeforeEach
     void lockReadsCurrentRow() {
         when(mapper.lockById(any())).thenAnswer(call -> mapper.selectById((String) call.getArgument(0)));
+    }
+
+    @Test
+    void ganttRangeRoundTripsForParentAndEmbeddedChildWithIndependentDeadlines() {
+        TaskEntity existing = todo();
+        existing.setDueDate("2026-12-15");
+        when(mapper.selectById("t1")).thenReturn(existing);
+        TaskDto read = service.get("t1", "wg");
+        var child = new Step("核对", false, "s1", "", List.of(), null, null, null, "2026-12-10",
+                null, null, null, null, null, null, null, "2026-12-03T00:00", "2026-12-06T00:00");
+        service.replace("t1", read.withNumbers(read.number(), List.of(child))
+                .withSchedule("2026-12-02", "2026-12-02T09:00", "2026-12-04T18:00", null), "wg");
+        var stored = ArgumentCaptor.forClass(TaskEntity.class);
+        verify(mapper).updateById(stored.capture());
+        when(mapper.selectById("t1")).thenReturn(stored.getValue());
+        TaskDto reopened = service.get("t1", "wg");
+        assertThat(reopened.due()).isEqualTo("2026-12-15");
+        assertThat(reopened.startAt()).isEqualTo("2026-12-02T09:00");
+        assertThat(reopened.endAt()).isEqualTo("2026-12-04T18:00");
+        assertThat(reopened.subs().get(0)).extracting(Step::startAt, Step::endAt, Step::due)
+                .containsExactly("2026-12-03T00:00", "2026-12-06T00:00", "2026-12-10");
     }
 
     @Test

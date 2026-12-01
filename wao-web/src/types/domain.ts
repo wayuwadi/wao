@@ -120,6 +120,8 @@ export interface TaskStep {
   owner?: string | null
   /** 截止日，yyyy-MM-dd。 */
   due?: string | null
+  startAt?: string | null
+  endAt?: string | null
   /** 服务端固定编号；未保存时为空。 */
   number?: number
   text: string
