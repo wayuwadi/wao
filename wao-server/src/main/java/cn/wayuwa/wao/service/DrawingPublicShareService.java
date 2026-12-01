@@ -159,9 +159,18 @@ public class DrawingPublicShareService {
                 var end = run.path("end");
                 String color = run.path("color").asText();
                 if (!start.isIntegralNumber() || !end.isIntegralNumber() || !start.canConvertToInt() || !end.canConvertToInt()
-                        || start.intValue() < lastEnd || end.intValue() <= start.intValue() || end.intValue() > text.length()
-                        || !TEXT_COLOR.matcher(color).matches()) continue;
-                safeRuns.addObject().put("start", start.intValue()).put("end", end.intValue()).put("color", color);
+                        || start.intValue() < lastEnd || end.intValue() <= start.intValue() || end.intValue() > text.length()) continue;
+                var attrs = json.createObjectNode();
+                if (TEXT_COLOR.matcher(color).matches()) attrs.put("color", color);
+                for (String key : List.of("bold", "italic")) {
+                    if (run.path(key).isBoolean() && run.path(key).booleanValue()) attrs.put(key, true);
+                }
+                var size = run.path("fontSize");
+                if (size.isIntegralNumber() && size.canConvertToInt() && size.intValue() >= 8 && size.intValue() <= 256) {
+                    attrs.put("fontSize", size.intValue());
+                }
+                if (attrs.isEmpty()) continue;
+                safeRuns.add(attrs.put("start", start.intValue()).put("end", end.intValue()));
                 lastEnd = end.intValue();
             }
             if (!safeRuns.isEmpty()) {

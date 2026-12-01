@@ -39,3 +39,19 @@ it('原生文字编辑后迁移不受影响的高亮范围，丢弃失效样式'
     source: '新增：库存预警', background: undefined, runs: [{ start: 5, end: 7, color: '#c92a2a' }],
   })
 })
+
+it('局部大字在 SVG 中与相邻文字共用基线，并为下一行留出行高', () => {
+  const element = { originalText: '开发：待定\n下一行', text: '开发：待定\n下一行', fontSize: 20, lineHeight: 1.25, width: 220, height: 125,
+    customData: { waoTextStyle: { source: '开发：待定\n下一行', runs: [{ start: 3, end: 5, fontSize: 80, bold: true, italic: true }] } } }
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  for (const line of element.text.split('\n')) {
+    const child = document.createElementNS(node.namespaceURI, 'text')
+    child.setAttribute('y', '20')
+    child.textContent = line
+    node.append(child)
+  }
+  styleSvgText(node, element, element.text.split('\n'))
+  const span = node.querySelector('tspan')!
+  expect([span.textContent, span.getAttribute('font-weight'), span.getAttribute('font-style'), span.getAttribute('font-size')]).toEqual(['待定', 'bold', 'italic', '80px'])
+  expect([...node.querySelectorAll('text')].map(line => line.getAttribute('y'))).toEqual(['80', '120'])
+})

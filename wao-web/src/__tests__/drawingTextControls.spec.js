@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createTextInput } from '../../node_modules/@excalidraw/excalidraw/dist/prod/wao-rich-input.mjs'
 import { installTextActions, removeTextPreview, syncTextPreview } from '../../node_modules/@excalidraw/excalidraw/dist/prod/wao-text-controls.mjs'
 
 function setup() {
   const container = document.createElement('div')
-  const editor = document.createElement('textarea')
+  const element = { id: 'text', type: 'text', originalText: '开发：待定', text: '开发：待定', fontSize: 24, strokeColor: '#e03131', customData: { unrelated: true } }
+  const editor = createTextInput(element)
   editor.className = 'excalidraw-wysiwyg'
   editor.value = '开发：待定'
   container.append(editor)
-  const element = { id: 'text', type: 'text', text: editor.value, strokeColor: '#e03131', customData: { unrelated: true } }
   const state = { editingTextElement: element }
   const app = { excalidrawContainerRef: { current: container } }
   const nativeStroke = vi.fn(() => false)
@@ -20,7 +21,8 @@ function setup() {
 describe('画布原生文字操作', () => {
   it('色板只修改正在编辑的文字选区，保留容器和相邻文字，预览可以清理', () => {
     const { editor, element, state, app, stroke } = setup()
-    editor.setSelectionRange(3, 5)
+    editor.selectionStart = 3
+    editor.selectionEnd = 5
     const shape = { id: 'shape', type: 'rectangle' }
     const result = stroke.perform([shape, element], state, { currentItemStrokeColor: '#1971c2' }, app)
     expect(result.elements[0]).toBe(shape)
@@ -30,17 +32,37 @@ describe('画布原生文字操作', () => {
       source: editor.value, runs: [{ start: 3, end: 5, color: '#1971c2' }],
     } })
     syncTextPreview(editor, changed)
-    expect(editor.nextElementSibling.querySelector('span').textContent).toBe('待定')
-    removeTextPreview(editor)
-    expect(editor.nextElementSibling).toBeNull()
+    expect(editor.querySelector('span').textContent).toBe('待定')
     expect(editor.selectionStart).toBe(3)
+    removeTextPreview(editor)
+  })
+
+  it('跨行选区可以叠加、切换或单独清除格式', () => {
+    const { editor, element, state, app, size } = setup()
+    editor.value = element.originalText = element.text = '开发：待定\n第二行'
+    editor.selectionStart = 3
+    editor.selectionEnd = 7
+    let current = element
+    function apply(value) {
+      current = size.perform([current], state, value, app).elements[0]
+      return current.customData.waoTextStyle?.runs
+    }
+    apply({ format: 'bold' })
+    apply({ format: 'italic' })
+    expect(apply(80)).toEqual([{ start: 3, end: 7, bold: true, italic: true, fontSize: 80 }])
+    editor.selectionStart = 4
+    expect(apply({ format: 'bold' })[1]).toEqual({ start: 4, end: 7, italic: true, fontSize: 80 })
+    expect(apply({ format: 'clear' })).toEqual([{ start: 3, end: 4, bold: true, italic: true, fontSize: 80 }])
+    removeTextPreview(editor)
   })
 
   it('只有光标或只打开色板时交回原生操作', () => {
     const { editor, element, state, app, nativeStroke, stroke } = setup()
-    editor.setSelectionRange(3, 3)
+    editor.selectionStart = 3
+    editor.selectionEnd = 3
     stroke.perform([element], state, { currentItemStrokeColor: '#1971c2' }, app)
-    editor.setSelectionRange(3, 5)
+    editor.selectionStart = 3
+    editor.selectionEnd = 5
     stroke.perform([element], state, { openPopup: 'elementStroke' }, app)
     expect(nativeStroke).toHaveBeenCalledTimes(2)
   })
