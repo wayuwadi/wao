@@ -1750,6 +1750,7 @@ defineExpose({ flush: flushEmbedded })
               :scene-json="layer.sceneJson"
               :scene-key="layer.key"
               :viewport-scope="layer.viewportScope"
+              :font-scope="owner ? snapshotScope : undefined"
               :inactive="layer.key !== canvasKey"
               :name="layer.name"
               :library-items="library.items"
