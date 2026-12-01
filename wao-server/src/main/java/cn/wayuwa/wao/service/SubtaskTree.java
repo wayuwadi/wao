@@ -22,6 +22,15 @@ public final class SubtaskTree {
         if (subs == null) return;
         Map<String, Step> byId = new HashMap<>();
         for (Step sub : subs) {
+            if (sub.startAt() != null || sub.endAt() != null) {
+                try {
+                    if (sub.startAt() == null || sub.endAt() == null ||
+                            !java.time.LocalDateTime.parse(sub.endAt()).isAfter(java.time.LocalDateTime.parse(sub.startAt())))
+                        throw new BadRequestException("子事项执行结束时间必须晚于开始时间");
+                } catch (java.time.format.DateTimeParseException ex) {
+                    throw new BadRequestException("子事项执行时间格式错误");
+                }
+            }
             if (sub.pr() != null && !Set.of("P0", "P1", "P2", "P3").contains(sub.pr())) throw new BadRequestException("子任务优先级必须为 P0 至 P3");
             if (sub.id() != null && byId.put(sub.id(), sub) != null) throw new BadRequestException("子任务标识重复");
             if (sub.due() != null && !sub.due().isBlank()) {

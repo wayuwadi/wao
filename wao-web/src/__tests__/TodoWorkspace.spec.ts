@@ -22,6 +22,12 @@ vi.mock('@/api/favorites',async original=>({...await original<typeof import('@/a
 vi.mock('@/api/smartListVisibility',()=>({fetchSmartListVisibility:vi.fn(async()=>({})),saveSmartListVisibility:vi.fn(async()=>{})}))
 const options={global:{stubs:{Teleport:true,MarkdownEditor:true,TaskDocuments:true}}}
 const buttonText = (w:VueWrapper, selector:string, text:string) => w.findAll(selector).find(button => button.text().trim()===text)!
+async function timelinePointer(el: HTMLElement, type: string, clientX: number) {
+ const e=new MouseEvent(type,{button:0,clientX,bubbles:true})
+ Object.defineProperty(e,'pointerId',{value:1})
+ el.dispatchEvent(e)
+ await flushPromises()
+}
 function taskTransfer() {
  const values = new Map<string, string>()
  return {
@@ -87,6 +93,57 @@ describe('task workspace',()=>{
   expect(wrapper.find('[data-task-id="outside"]').exists()).toBe(true)
   await switchView(wrapper,'列表视图')
   expect(wrapper.findAll('.checklist-row')).toHaveLength(3)
+  wrapper.unmount()
+ })
+ it('甘特图按父子层级排期，反向拖选更新子事项，按日查看且不重复计算截止',async()=>{
+  const data=useDataStore(), parent=data.tasks[0]!, other=data.tasks[1]!
+  const due=shiftTaskDate(data.today,2)
+  data.tasks=[{...other,parentTaskId:parent.id,start:'',startAt:null,endAt:null,due:''},{...parent,start:'',startAt:null,endAt:null,due:'',
+    subs:[{id:'child',text:'整理意见',done:false,due}]}]
+  vi.spyOn(data,'flushTask').mockResolvedValue()
+  const wrapper=mount(TodoView,options);await flushPromises()
+  await switchView(wrapper,'时间线视图')
+  const ids=()=>wrapper.findAll('.timeline-task-cell[data-task-id]').map(row=>row.attributes('data-task-id'))
+  expect(ids()[0]).toBe(parent.id)
+  expect(ids()).toContain(other.id)
+  expect(wrapper.get('[data-task-id="parent"]').text()).not.toContain('暂无评论')
+  const track=wrapper.get('[aria-label="整理意见 执行排期"]')
+  const el=track.element as HTMLElement
+  el.setPointerCapture=vi.fn()
+  vi.spyOn(el,'getBoundingClientRect').mockReturnValue({left:0,width:140} as DOMRect)
+  await timelinePointer(el,'pointerdown',35)
+  await timelinePointer(el,'pointermove',15)
+  expect(track.find('.range-preview').exists()).toBe(true)
+  expect(data.subById('parent','child')?.startAt).toBeUndefined()
+  await timelinePointer(el,'pointerup',15);await flushPromises()
+  expect(data.subById('parent','child')).toMatchObject({startAt:data.today+'T00:00',endAt:shiftTaskDate(due,1)+'T00:00',due})
+  expect(data.taskById('parent')?.startAt).toBeNull()
+  expect(track.get('.timeline-execution').attributes('style')).toContain('2 / 5')
+  await wrapper.get(`[aria-label="${due}，1 项"]`).trigger('click')
+  expect(ids()).toEqual(['parent','sub:parent:child'])
+  await buttonText(wrapper,'button','返回全部日期').trigger('click')
+  await wrapper.get('[aria-label="收起 主任务"]').trigger('click')
+  expect(ids()).toEqual(['parent'])
+  wrapper.unmount()
+ })
+ it('取消拖选保留原排期，键盘可为主任务设置单日执行日期',async()=>{
+  const data=useDataStore()
+  Object.assign(data.tasks[0]!, {start:'',startAt:null,endAt:null,due:''})
+  const wrapper=mount(TodoView,options)
+  vi.spyOn(data,'flushTask').mockResolvedValue()
+  await flushPromises();await switchView(wrapper,'时间线视图')
+  const track=wrapper.get('[aria-label="主任务 执行排期"]')
+  const el=track.element as HTMLElement
+  el.setPointerCapture=vi.fn()
+  vi.spyOn(el,'getBoundingClientRect').mockReturnValue({left:0,width:140} as DOMRect)
+  await timelinePointer(el,'pointerdown',45)
+  await track.trigger('pointercancel')
+  expect(track.find('.range-preview').exists()).toBe(false)
+  expect(data.flushTask).not.toHaveBeenCalled()
+  await track.trigger('keydown',{key:'Enter'})
+  await track.trigger('keydown',{key:'Enter'});await flushPromises()
+  expect(data.taskById('parent')?.startAt).toContain('T00:00')
+  expect(data.flushTask).toHaveBeenCalledWith('parent')
   wrapper.unmount()
  })
  it('清单和四象限按跟进时间排序，发布新评论后立即更新', async () => {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskTimelineTrack from './TaskTimelineTrack.vue'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
 import TaskTimeSettings from './TaskTimeSettings.vue'
@@ -41,7 +42,7 @@ import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 import { useToday } from '@/composables/now'
 import { useTaskDeadlineDefaults } from '@/composables/taskDeadlineDefaults'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
-import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
+import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, timelineScheduleRange, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
 
 const descriptionHost = ref<HTMLElement | null>(null)
 const outline = ref<{ text: string; level: number }[]>([])
@@ -295,6 +296,33 @@ const timelineRows = computed(() => matches.value.filter(task => {
   return placement && (placement.execution || placement.deadline || placement.undated)
 }))
 const timelineHidden = computed(() => matches.value.length - timelineRows.value.length)
+const focusedDay = ref('')
+watch([timelineFrom, timeline, () => props.stateKey], () => { focusedDay.value = '' })
+const dayTasks = computed(() => timelineDays.value.map((_, index) => {
+  const col = index + 1
+  return timelineRows.value.filter(task => {
+    const p = placements.value.get(task.id)!
+    return p.deadline === col || (p.execution && p.execution.from <= col && col < p.execution.to)
+  })
+}))
+const timelineMatches = computed(() => focusedDay.value
+  ? dayTasks.value[timelineDays.value.indexOf(focusedDay.value)] ?? [] : timelineRows.value)
+const weekDay = (date: string) => '日一二三四五六'[new Date(date + 'T00:00:00Z').getUTCDay()]
+async function scheduleRange(task: Task, first: string, last: string) {
+  if (actions.busy(task.id)) return
+  const { taskId, subId } = actions.source(task.id)
+  const range = timelineScheduleRange(task, first, last)
+  pendingDateChanges.value.add(task.id)
+  try {
+    await actions.save(task.id, () => subId
+      ? data.updateSub(taskId, subId, range)
+      : data.patchTask(taskId, { ...range, start: first, schedulePeriod: null }))
+    if (data.taskSaveState(taskId) === 'error') throw new Error()
+    pendingDateChanges.value.delete(task.id)
+  } catch {
+    toast('排期未保存，可在任务行重试', 'ri-error-warning-line')
+  }
+}
 function stepTimeline(offset: number) { timelineStart.value = shiftDay(timelineFrom.value, offset * TODO_TIMELINE_DAYS) }
 const shortDay = (date: string) => date.slice(5).replace('-', '/')
 const expandableIds = computed(() => {
@@ -308,7 +336,6 @@ const expandableIds = computed(() => {
   return result
 })
 const rows = computed(() => {
-  if (timeline.value) return timelineRows.value.map(task => ({ task, depth: 0 }))
   if (props.todoView && (grouping.value !== 'none' || board.value)) return matches.value.map(task => ({ task, depth: 0 }))
   return taskTreeRows(ordered(withProjectAncestors(matches.value, props.contextItems)), props.query ? [] : props.collapsed.filter(id => expandableIds.value.has(id)))
 })
@@ -318,12 +345,18 @@ function treeSection(items: Task[]) {
   const tree = ordered(withProjectAncestors(items, props.contextItems))
   // An ancestor supplied as context cannot hide a match in another date/tag group.
   const expandable = new Set(tree.flatMap(task => task.parentTaskId && ids.has(task.parentTaskId) ? [task.parentTaskId] : []))
-  return { count:items.length, expandable, rows:taskTreeRows(tree, props.query ? [] : props.collapsed.filter(id=>expandable.has(id))) }
+  return { count:items.length, expandable, rows:taskTreeRows(tree, props.query || (timeline.value && focusedDay.value) ? [] : props.collapsed.filter(id=>expandable.has(id))) }
 }
 const groupedRows = computed(() => {
   if (props.todoView) {
     const group = grouping.value
-    if (group === 'none' && !board.value) return [{ id:'all', name:'任务', header:false, collapsed:false, rows:rows.value, count:matches.value.length, expandable:timeline.value ? new Set<string>() : expandableIds.value }]
+    if (timeline.value) {
+      if (group === 'none') return [{ id:'all', name:'任务', header:false, collapsed:false, ...treeSection(timelineMatches.value) }]
+      return todoTaskGroups(timelineMatches.value, group, todoMeta.value, props.groupOverdue).map(g => ({
+        id:g.id, name:g.name, header:true, collapsed:dateSectionsCollapsed.value.has(g.id), ...treeSection(g.tasks),
+      }))
+    }
+    if (group === 'none' && !board.value) return [{ id:'all', name:'任务', header:false, collapsed:false, rows:rows.value, count:matches.value.length, expandable:expandableIds.value }]
     const groups = todoTaskGroups(rows.value.map(row => row.task), group, todoMeta.value, props.groupOverdue)
     if (boardStatusDrag.value) {
       for (const status of ['待办', '进行中', '待验证', ...(props.showDone ? ['已完成'] : [])] as TaskStatus[]) {
@@ -334,7 +367,7 @@ const groupedRows = computed(() => {
     }
     return groups.map(g => ({
       id:g.id, name:g.name, header:true, collapsed:!board.value && dateSectionsCollapsed.value.has(g.id),
-      ...(!board.value && !timeline.value ? treeSection(g.tasks) : { count:g.tasks.length, expandable:new Set<string>(), rows:g.tasks.map(task=>({task,depth:0})) }),
+      ...(!board.value ? treeSection(g.tasks) : { count:g.tasks.length, expandable:new Set<string>(), rows:g.tasks.map(task=>({task,depth:0})) }),
     }))
   }
   if (props.groupOverdue) {
@@ -682,7 +715,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
   <div v-if="split.error.value && !popupDetail" class="split-sync" role="status">{{ split.error.value }}<button @click="split.retry()">重试布局同步</button></div>
   <div ref="layout" @scroll.capture="rememberScroll" class="checklist-layout" :class="{ 'is-resizing': splitPointer !== null, 'is-compact': compact && !popupDetail, 'todo-checklist': hideGroups, 'popup-detail':popupDetail, 'detail-collapsed':detailCollapsed }" :style="splitStyle">
     <div class="checklist-list-pane"><slot name="list-header" />
-    <div v-if="detailCollapsed && !popupDetail" class="detail-reopen">
+    <div v-if="detailCollapsed && !popupDetail && !timeline" class="detail-reopen">
       <WaoButton variant="ghost" aria-label="展开任务详情" @click="expandDetail"><i class="ri-layout-right-line" aria-hidden="true" />展开详情</WaoButton>
     </div>
     <div v-if="timeline" class="timeline-controls" aria-label="时间线日期范围">
@@ -690,15 +723,23 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <button type="button" title="下一段" aria-label="下一段时间线" @click="stepTimeline(1)"><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
       <button type="button" @click="timelineStart=''">回到今天</button>
       <input type="date" aria-label="时间线起始日期" :value="timelineFrom" @change="timelineStart=($event.target as HTMLInputElement).value" />
+      <span class="timeline-hint">拖选日期排期 · 点日期看当日事项</span>
       <span v-if="timelineHidden" role="status">{{ timelineHidden }} 项在当前日期范围外</span>
+      <button v-if="focusedDay" type="button" @click="focusedDay=''">返回全部日期</button>
+      <WaoButton v-if="detailCollapsed && !popupDetail" class="timeline-reopen" variant="ghost" aria-label="展开任务详情" @click="expandDetail"><i class="ri-layout-right-line" />展开详情</WaoButton>
     </div>
     <WaoCard class="checklist-tasks" :class="{ 'timeline-tasks':timeline }" :data-task-scroll="todoView?.layout ?? 'list'">
       <div v-if="timeline" class="timeline-line timeline-header">
-        <span class="timeline-task-cell">任务</span><div class="timeline-track">
-          <time v-for="day in timelineDays" :key="day" :datetime="day" :class="{ 'timeline-today':day===today }">{{ shortDay(day) }}</time>
+        <span class="timeline-task-cell"><strong>任务</strong><small>每日事项</small></span><div class="timeline-track">
+          <button v-for="(day, index) in timelineDays" :key="day" type="button" class="timeline-day"
+            :class="{ 'timeline-today':day===today }" :aria-pressed="focusedDay===day"
+            :aria-label="`${day}，${dayTasks[index]?.length} 项`" @click="focusedDay=focusedDay===day ? '' : day">
+            <small>{{ day===today ? '今天' : '周'+weekDay(day) }}</small><time :datetime="day">{{ shortDay(day) }}</time>
+            <small>{{ dayTasks[index]?.length ? dayTasks[index]?.length+' 项' : '—' }}</small>
+          </button>
         </div>
       </div>
-      <p v-if="!displayedRows.length && (!board || !groupedRows.length)" class="empty">{{ query ? '没有匹配的任务，试试其他关键词' : timelineHidden ? '当前日期范围内没有任务' : '当前没有待办任务' }}</p>
+      <p v-if="!displayedRows.length && (!board || !groupedRows.length)" class="empty">{{ focusedDay && timeline ? '当天没有已排期或截止的事项' : query ? '没有匹配的任务，试试其他关键词' : timelineHidden ? '当前日期范围内没有任务' : '当前没有待办任务' }}</p>
       <div v-if="dragging && hierarchyDrag" class="root-drop" @dragover.prevent @drop.prevent="drop(null, $event)">拖到这里移为顶层任务</div>
       <div :class="{ 'board-columns':board }">
       <section v-for="section in groupedRows" :key="section.id" :class="{ 'board-column':board, 'board-drop':boardDrop===section.id }" @dragover="overBoard($event,section.id)" @dragleave="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node | null) && (boardDrop=undefined)" @drop="dropBoard($event,section.id)">
@@ -711,8 +752,8 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <slot name="group-add" :section="section" />
       <div v-for="{ task, depth } in section.rows" :key="task.id" :class="{ 'timeline-line':timeline }">
       <div class="checklist-row" :tabindex="selectedId===task.id?0:-1" :aria-label="task.title" :data-task-id="task.id" @contextmenu.capture="openChecklistMenu($event, task.id)" @keydown="rowKey($event, task.id)" :draggable="!busy && (hierarchyDrag || canDragStatus(task) || canDragSidebar(task.id))" @dragstart="startDrag(task, $event)" @dragend="dragging = null; over = null; boardDrop = undefined" @dragover="hierarchyDrag && dragging && ($event.preventDefault(), over = { id: task.id, side: taskHierarchyDrop($event) })" @drop="hierarchyDrag && ($event.preventDefault(), $event.stopPropagation(), drop(task.id, $event))" :class="{ selected: selectedId === task.id && !popupDetail, 'timeline-task-cell':timeline, 'row-detailed':todoView?.showDetails || board, 'drop-inside': dragging && over?.id === task.id && over.side === 'inside', 'drop-before': dragging && over?.id === task.id && over.side === 'before', 'drop-after': dragging && over?.id === task.id && over.side === 'after' }" :style="{ paddingInlineStart: `${Math.min(depth, 6) * 16 + 8}px` }">
-        <button v-if="section.expandable.has(task.id)" class="tree-toggle" :aria-label="`${collapsed.includes(task.id) ? '展开' : '收起'} ${task.title}`" :aria-expanded="!collapsed.includes(task.id)" @click="$emit('toggle', task.id)"><i :class="collapsed.includes(task.id) ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i></button>
-        <span v-else-if="!board && !timeline" class="tree-spacer"></span>
+        <button v-if="section.expandable.has(task.id) && !(timeline && (focusedDay || query))" class="tree-toggle" :aria-label="`${collapsed.includes(task.id) ? '展开' : '收起'} ${task.title}`" :aria-expanded="!collapsed.includes(task.id)" @click="$emit('toggle', task.id)"><i :class="collapsed.includes(task.id) ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i></button>
+        <span v-else-if="!board" class="tree-spacer"></span>
         <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
         <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
         <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(task) }" :checked="isComplete(task)" :disabled="!pendingCompletion.has(task.id) && actions.busy(task.id)" :aria-label="`完成 ${task.title}`" @change="toggleCompletion(task.id)" />
@@ -725,19 +766,18 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <span v-if="todoView?.showDetails && task.desc" class="row-preview">{{ task.desc.trim().slice(0, 200) }}</span>
           </button>
         </TaskCommentPreview>
-        <TaskFollowUpLabel v-if="!pendingCompletion.has(task.id)" :task="task" :today="today" />
-        <TaskDueDate v-if="task.due && task.workItemType!=='note'" compact :due="task.due" :today="today" :label="relativeDate(task)" :completed="isComplete(task)" :accessible-label="`修改 ${task.title} 的截止日期`" :disabled="actions.busy(task.id)" @change="changeDue($event,task.id)" />
-        <TaskSchedulePopover v-else-if="displayDate(task) && task.workItemType!=='note' && !actions.isSub(task.id)" :task="task" :day="today" :compact-label="relativeDate(task)" />
+        <TaskFollowUpLabel v-if="!timeline && !pendingCompletion.has(task.id)" :task="task" :today="today" />
+        <TaskDueDate v-if="!timeline && task.due && task.workItemType!=='note'" compact :due="task.due" :today="today" :label="relativeDate(task)" :completed="isComplete(task)" :accessible-label="`修改 ${task.title} 的截止日期`" :disabled="actions.busy(task.id)" @change="changeDue($event,task.id)" />
+        <TaskSchedulePopover v-else-if="!timeline && displayDate(task) && task.workItemType!=='note' && !actions.isSub(task.id)" :task="task" :day="today" :compact-label="relativeDate(task)" />
         <div class="row-actions">
           <button v-if="data.taskSaveState(actions.sourceId(task.id)) === 'error'" class="row-status-retry" :title="data.taskSaveError(actions.sourceId(task.id))" :aria-label="`重试保存 ${task.title}`" @click.stop="data.flushTask(actions.sourceId(task.id))">未保存 · 重试</button>
           <button class="row-more" :aria-label="`任务操作 ${task.title}`" @click="openChecklistMenu($event,task.id)"><i class="ri-more-line" /></button>
         </div>
       </div>
-      <div v-if="timeline" class="timeline-track timeline-bars" :style="{ '--timeline-today-column': timelineDays.indexOf(today)+1 }">
-        <button v-if="placements.get(task.id)?.execution" type="button" class="timeline-execution" :style="{gridColumn:`${placements.get(task.id)?.execution?.from} / ${placements.get(task.id)?.execution?.to}`, '--bar-color':priorityColor(task)}" :title="taskExecutionLabel(task,today)" :aria-label="`执行安排：${task.title}`" @click="openRow(task.id)"></button>
-        <button v-if="placements.get(task.id)?.deadline" type="button" class="timeline-deadline" :style="{gridColumn:placements.get(task.id)?.deadline || undefined}" :title="`截止 ${task.due}`" :aria-label="`${task.title} 截止 ${task.due}`" @click="openRow(task.id)"><i class="ri-flag-fill" aria-hidden="true" /></button>
-        <span v-if="placements.get(task.id)?.undated" class="timeline-undated">无日期</span>
-      </div>
+      <TaskTimelineTrack v-if="timeline" :task="task" :days="timelineDays" :today="today" :selected-day="focusedDay"
+        :placement="placements.get(task.id)" :color="priorityColor(task)"
+        :disabled="!!busy || actions.busy(task.id) || task.workItemType === 'note' || !placements.has(task.id)"
+        @schedule="(first, last) => scheduleRange(task, first, last)" @open="openRow(task.id)" />
       </div>
       <p v-if="board && !section.rows.length" class="board-empty">暂无任务</p>
       </div></section></div>
@@ -993,23 +1033,23 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .timeline-controls button { cursor:pointer; }
 .timeline-controls button:hover { background:var(--wao-bg-hover); }
 .timeline-controls span { padding-inline:4px; }
-.timeline-tasks { --timeline-day-width:44px; --timeline-task-width:clamp(138px,42cqw,244px); }
-.timeline-line { display:grid; grid-template-columns:var(--timeline-task-width) minmax(0,1fr); width:calc(var(--timeline-task-width) + 14 * var(--timeline-day-width)); min-height:44px; border-bottom:1px solid var(--wao-line); }
-.timeline-header { position:sticky; top:0; z-index:4; align-items:center; background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
+.timeline-controls .timeline-reopen { margin-inline-start:auto; }
+.timeline-tasks { --timeline-task-width:clamp(152px,29cqw,360px); }
+.timeline-line { display:grid; grid-template-columns:var(--timeline-task-width) minmax(0,1fr); width:100%; min-width:calc(var(--timeline-task-width) + 14 * 42px); min-height:44px; border-bottom:1px solid var(--wao-line); }
+.timeline-header { position:sticky; top:0; z-index:4; background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 .timeline-task-cell { position:sticky; left:0; z-index:2; border-right:1px solid var(--wao-line); border-radius:0; background:var(--wao-bg-card); }
-.timeline-header .timeline-task-cell { padding:var(--wao-space-1); }
+.timeline-header .timeline-task-cell { display:flex; flex-direction:column; justify-content:flex-end; gap:2px; padding:var(--wao-space-1); }
+.timeline-header strong { color:var(--wao-text); font-size:var(--wao-font-body); }
 .timeline-task-cell .task-list-name,.timeline-task-cell .row-status,.timeline-task-cell .task-meta:not(.row-execution) { display:none; }
-.timeline-track { display:grid; grid-template-columns:repeat(14,var(--timeline-day-width)); align-items:center; }
-.timeline-header time { text-align:center; }
-.timeline-today { color:var(--wao-primary-text); font-weight:var(--wao-weight-heading); }
-.timeline-bars { position:relative; background:repeating-linear-gradient(to right,transparent 0 calc(var(--timeline-day-width) - 1px),var(--wao-line) calc(var(--timeline-day-width) - 1px) var(--timeline-day-width)); }
-.timeline-bars > * { grid-row:1; }
-.timeline-execution { height:20px; margin:0 2px; border:1px solid var(--bar-color); border-radius:var(--wao-radius-control); background:color-mix(in srgb,var(--bar-color) 22%,var(--wao-bg-card)); cursor:pointer; }
-.timeline-deadline { justify-self:center; z-index:1; width:32px; height:36px; padding:0; border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-primary-text); cursor:pointer; }
-.timeline-deadline:hover { background:var(--wao-primary-soft); }
-.timeline-undated { grid-column:1 / -1; padding-left:var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
-@media (pointer:coarse) { .timeline-controls button,.timeline-controls input,.timeline-deadline { min-height:44px; } }
-h2 { font-size:calc(var(--wao-font-body) + 2px); line-height:1.5; overflow-wrap:anywhere; margin:var(--wao-space-2) 0 var(--wao-space-1); }
+.timeline-track { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); align-items:center; }
+.timeline-day { display:grid; justify-items:center; gap:1px; padding:4px 0; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; font-variant-numeric:tabular-nums; }
+.timeline-day:hover,.timeline-day[aria-pressed=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
+.timeline-day time { font-weight:var(--wao-weight-heading); }
+.timeline-today { color:var(--wao-primary-text); background:var(--wao-bg-sub); }
+.timeline-line .checklist-row { margin:0; border-bottom:0; }
+.timeline-line .task-title { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+@media (pointer:coarse) { .timeline-controls button,.timeline-controls input { min-height:44px; } }
+
 .detail-title-input { width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-text); font:inherit; padding:var(--wao-space-1) 0; }
 .detail-title-input:hover,.detail-title-input:focus { background:var(--wao-bg-sub); }
 .save-status { margin-top:var(--wao-space-1); display:flex; gap:var(--wao-space-2); flex-wrap:wrap; }

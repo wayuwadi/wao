@@ -118,6 +118,15 @@ export function todoDateLabel(date: string, today: string, mode: TodoDisplaySett
 }
 
 export const TODO_TIMELINE_DAYS = 14
+/** A day selection moves the dates while retaining existing wall-clock times where they fit. */
+export function timelineScheduleRange(task: Pick<Task, 'startAt' | 'endAt'>, first: string, last: string) {
+  const startAt = first + 'T' + (task.startAt?.slice(11) || '00:00')
+  const endTime = task.endAt?.slice(11)
+  const untilMidnight = shiftDay(last, 1) + 'T00:00'
+  const endAt = endTime && !/^00:00(?::00(?:\.0+)?)?$/.test(endTime) ? last + 'T' + endTime : untilMidnight
+  return { startAt, endAt: endAt > startAt ? endAt : untilMidnight }
+}
+
 export function todoTimelinePlacement(task: Task, first: string, last: string) {
   const start = scheduledDay(task), due = day(task.due)
   // A range that ends at midnight does not occupy the next day.

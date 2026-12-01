@@ -116,6 +116,11 @@ public class SubtaskMoveService {
         if (root.done()) target.setCompletedAt(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
         try {
             ObjectNode detail = json.createObjectNode();
+            if (root.startAt() != null) {
+                target.setStartDate(root.startAt().substring(0, 10));
+                detail.put("startAt", root.startAt());
+                detail.put("endAt", root.endAt());
+            }
             detail.set("subs", json.valueToTree(children));
             detail.set("images", json.valueToTree(root.images()));
             detail.set("docs", json.valueToTree(root.docs() == null ? List.of() : root.docs()));
@@ -158,7 +163,7 @@ public class SubtaskMoveService {
             result.add(new Step(sub.text(), sub.done(), blank(sub.id()) == null ? taskId + "#" + i : sub.id(),
                     sub.desc() == null ? "" : sub.desc(), sub.images() == null ? List.of() : sub.images(), null,
                     blank(sub.parentId()), blank(sub.owner()), blank(sub.due()), blank(sub.status()),
-                    blank(sub.createdBy()), blank(sub.createdAt()), sub.docs(), sub.comments(), sub.pr(), sub.workItemType()));
+                    blank(sub.createdBy()), blank(sub.createdAt()), sub.docs(), sub.comments(), sub.pr(), sub.workItemType(), sub.startAt(), sub.endAt()));
         }
         return result;
     }
