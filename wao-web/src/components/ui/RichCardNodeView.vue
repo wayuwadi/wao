@@ -22,6 +22,11 @@ async function finishDrawing() {
   finally { closing.value = false }
 }
 const props = defineProps<NodeViewProps>()
+const inNote = computed(() => {
+  const attrs = props.editor.options?.editorProps?.attributes
+  return typeof attrs === 'object' && attrs['data-note-drawings'] === 'true'
+})
+const drawingZoom = ref(false)
 const attrs = computed(() => props.node.attrs)
 const kind = computed(() => props.node.type.name)
 const icon = computed(() => ({
@@ -134,13 +139,14 @@ async function saveTitle() {
   } catch { titleError.value = '名称保存失败，请重试' }
   finally { renaming.value = false; if (titleError.value) { await nextTick(); titleInput.value?.focus() } }
 }
+function showDrawingPreview() { if (inNote.value && !props.editor.isEditable && attrs.value.snapshot) drawingZoom.value = true }
 function openDrawing() { if (props.editor.isEditable) editing.value = true }
 </script>
 
 <template>
   <NodeViewWrapper class="rich-card" :class="kind" contenteditable="false">
     <template v-if="kind === 'drawingCard'">
-      <div class="drawing-preview" :role="props.editor.isEditable ? 'button' : undefined" :tabindex="props.editor.isEditable ? 0 : undefined" :aria-label="`画板：${label}，双击编辑`" :title="props.editor.isEditable ? '双击编辑画板' : undefined" @click.stop @dblclick.stop="openDrawing" @keydown.enter.prevent="openDrawing" @keydown.space.prevent="openDrawing">
+      <div class="drawing-preview" :role="props.editor.isEditable || inNote && attrs.snapshot ? 'button' : undefined" :tabindex="props.editor.isEditable || inNote && attrs.snapshot ? 0 : undefined" :aria-label="props.editor.isEditable ? `画板：${label}，双击编辑` : `查看画板：${label}`" :title="props.editor.isEditable ? '双击编辑画板' : undefined" @click.stop="showDrawingPreview" @dblclick.stop="openDrawing" @keydown.enter.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()" @keydown.space.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()">
         <img v-if="liveSnapshot || attrs.snapshot" :src="liveSnapshot || attrs.snapshot" :alt="label" />
         <div v-else class="drawing-placeholder"><i :class="icon" />{{ refreshing ? '正在加载画板…' : '空白画板' }}</div>
       </div>
@@ -148,6 +154,7 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
         <input v-if="naming" ref="titleInput" v-model="titleDraft" aria-label="草图名称" maxlength="128" :disabled="renaming" @blur="saveTitle" @keydown.enter.prevent="!$event.isComposing && saveTitle()" @keydown.esc.stop.prevent="naming = false" />
         <button v-else-if="props.editor.isEditable && !linkedDocument" type="button" title="点击修改草图名称" @click="editTitle">{{ label }}</button>
         <span v-else>{{ label }}</span>
+        <button v-if="inNote && props.editor.isEditable" type="button" @pointerdown.stop @mousedown.stop.prevent @click.stop="openDrawing">继续画</button>
         <small v-if="titleError" role="alert">{{ titleError }}</small>
       </div>
     </template>
@@ -170,6 +177,9 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
       <img v-else-if="previewKind === 'image' && previewUrl" class="file-preview-image" :src="previewUrl" :alt="String(label)" />
       <iframe v-else-if="previewUrl" class="file-preview-frame" :src="previewUrl" :title="String(label)" sandbox="allow-scripts allow-same-origin"></iframe>
       <template #footer><span v-if="previewKind === 'docx'">Word 文件显示文字内容，完整排版请下载查看。</span><a :href="`/api/files/${encodeURIComponent(attrs.id)}/download`" download>下载原文件</a></template>
+    </SettingsDialogShell>
+    <SettingsDialogShell v-if="drawingZoom" :title="String(label)" width="1080px" @close="drawingZoom = false">
+      <img class="file-preview-image" :src="attrs.snapshot" :alt="String(label)" />
     </SettingsDialogShell>
     <SettingsDialogShell v-if="editing" :title="String(label)" description="在正文中编辑画板，完成后保存并更新预览" width="1400px" height="calc(100dvh - 32px)" :close-disabled="closing" @close="finishDrawing">
       <DrawingsView ref="canvasView" :drawing-id="String(attrs.id)" embedded />

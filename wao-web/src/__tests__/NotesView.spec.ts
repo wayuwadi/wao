@@ -95,7 +95,7 @@ describe('小记集中记录空间', () => {
     const card = wrapper.get('[data-note-id="one"]')
     expect(card.find('.note-meta').exists()).toBe(false)
     expect(card.findAll('[aria-label="小记标题"]')).toHaveLength(1)
-    expect(card.get('.inline-heading').findAll('button').map(b => b.attributes('aria-label'))).toEqual(['新增标签', '全屏编辑', '小记操作：单行编辑标题'])
+    expect(card.get('.inline-heading').findAll('button').map(b => b.attributes('aria-label') ?? b.text())).toEqual(['画一下', '新增标签', '全屏编辑', '小记操作：单行编辑标题'])
     expect(card.find('.inline-heading .tag-chip').exists()).toBe(false)
     expect(card.get('.composer-editor-layout').element.compareDocumentPosition(card.get('.composer-tags').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(card.find('.editor-space .composer-tags').exists()).toBe(false)

@@ -28,15 +28,17 @@ import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 import { captureCompanionTicket, respondWithCompanion } from '@/composables/quietCompanions'
 import type { Doc, FileItem, RichDocContent } from '@/types'
+import { hasSketchInk, type NoteSketchDraft } from '@/utils/noteSketch'
 import type { NoteSubmission } from '@/api/dayWorkspace'
 
-const props = withDefaults(defineProps<{ note?: Doc; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name: string]; 'draft-change': [draft: NoteDraftSnapshot | null]; 'saving-change': [saving: boolean]; 'fullscreen-change': [fullscreen: boolean]; 'exit-cancelled': []; 'image-reference': [index: number] }>()
+const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('p', { role: 'status' }, '正在加载编辑器…') }),
 })
-const noteEditor = ref<{ currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean } | null>(null)
+const noteEditor = ref<{ drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -46,14 +48,14 @@ const draftKey = props.note
   ? `wao-note-edit-v1:${session.currentUser.id}:${props.note.id}`
   : `wao-quick-note-draft-v1:${session.currentUser.id || 'anonymous'}${props.draftScope ? ':' + props.draftScope : ''}`
 type DraftBase = { title: string; tags: string[]; content: RichDocContent }
-type Draft = { identitySelection?: IdentitySelection; companionMessageId?: string; sourceInputIds?: string[]; id: string; text: string; content?: RichDocContent; baseRev?: number; baseNote?: DraftBase; tags?: string[]; generatedTitle?: string; autoPolishDisabled?: boolean; polishOnly?: boolean }
+type Draft = { sketch?: NoteSketchDraft; identitySelection?: IdentitySelection; companionMessageId?: string; sourceInputIds?: string[]; id: string; text: string; content?: RichDocContent; baseRev?: number; baseNote?: DraftBase; tags?: string[]; generatedTitle?: string; autoPolishDisabled?: boolean; polishOnly?: boolean }
 let restored = false
 function readDraft(): Draft {
   try {
     const saved = JSON.parse(readNoteDraft(draftKey) || 'null') as Draft | null
     if (saved && /^[A-Za-z0-9_-]{1,32}$/.test(saved.id) && typeof saved.text === 'string') {
       restored = true
-      if (props.note && saved.polishOnly) {
+      if (props.note && saved.polishOnly && !saved.sketch) {
         const rich = latestNoteContent(props.note)
         return { id: props.note.id, text: rich.markdown, content: rich, baseRev: props.note.rev,
           tags: props.note.tags ?? [], generatedTitle: props.note.title, autoPolishDisabled: saved.autoPolishDisabled }
@@ -65,6 +67,30 @@ function readDraft(): Draft {
   return { id: props.note?.id ?? crypto.randomUUID().replace(/-/g, ''), text: content?.markdown ?? '', content, baseRev: props.note?.rev, tags: props.note?.tags ?? [] }
 }
 const initial = readDraft()
+const sketch = ref<NoteSketchDraft | undefined>(initial.sketch)
+const sketchOpen = ref(false)
+const recoverableSketch = computed(() => sketch.value && hasSketchInk(sketch.value.scene) ? sketch.value : undefined)
+function openSketch() {
+  const position = noteEditor.value?.drawingPosition?.()
+  if (position == null || saving.value) return
+  sketch.value ??= { position, requestId: crypto.randomUUID().replace(/-/g, ''), scene: '{"elements":[]}' }
+  sketchOpen.value = true
+}
+function closeSketch() {
+  sketchOpen.value = false
+  if (!recoverableSketch.value) sketch.value = undefined
+}
+async function insertSketch(attrs: Record<string, string>) {
+  if (!sketch.value || !noteEditor.value?.insertNoteDrawing?.(sketch.value.position, attrs)) {
+    error.value = '插入位置不可用，请重新打开编辑器后重试'
+    return
+  }
+  sketch.value = undefined
+  sketchOpen.value = false
+  draftWriter.flush()
+  await nextTick()
+  noteEditor.value?.focusNoteBody?.()
+}
 const draftPolishDisabled = ref(typeof initial.autoPolishDisabled === 'boolean' ? initial.autoPolishDisabled : undefined)
 const polishHintId = `note-polish-hint-${useId()}`
 const identitySelection = ref<IdentitySelection>(initial.identitySelection && ['default','explicit','none'].includes(initial.identitySelection.mode) ? initial.identitySelection : { mode: 'default' })
@@ -327,7 +353,7 @@ const contentDirty = computed(() => text.value !== savedSnapshot.value.text
   || JSON.stringify(content.value?.document ?? null) !== JSON.stringify(savedSnapshot.value.document ?? null)
   || JSON.stringify(tags.value) !== JSON.stringify(savedSnapshot.value.tags)
   || generatedTitle.value !== savedSnapshot.value.title)
-const dirty = computed(() => contentDirty.value || polishChanged.value)
+const dirty = computed(() => contentDirty.value || polishChanged.value || !!recoverableSketch.value)
 const footerStatus = computed(() => {
   if (props.loading) return '正在加载…'
   if (saving.value) return '保存中…'
@@ -352,7 +378,7 @@ useNoteTagChanges(change => {
   }
 })
 const canSave = computed(() => (!!text.value.trim() || !!props.note && polishChanged.value && !contentDirty.value)
-  && !saving.value && !creatingTag.value && !tagManaging.value && !props.loading)
+  && !sketch.value && !saving.value && !creatingTag.value && !tagManaging.value && !props.loading)
 const exitOpen = ref(false)
 const exitSaveButton = ref<HTMLButtonElement>()
 const exitDiscardButton = ref<HTMLButtonElement>()
@@ -396,6 +422,7 @@ async function discardAndExit() {
   catch { error.value = '清除未保存草稿失败，请重试'; return }
   draftWriter.cancel()
   resetting = true
+  sketch.value = undefined
   const persisted = props.note ? data.docById(props.note.id) ?? props.note : undefined
   const rich = persisted ? latestNoteContent(persisted) : undefined
   text.value = rich?.markdown ?? ''
@@ -437,10 +464,10 @@ function persistCurrentDraft() {
     return
   }
   try {
-    writeNoteDraft(draftKey, JSON.stringify({ identitySelection: identitySelection.value, id: id.value, text: text.value, content: content.value, baseRev,
+    writeNoteDraft(draftKey, JSON.stringify({ sketch: recoverableSketch.value, identitySelection: identitySelection.value, id: id.value, text: text.value, content: content.value, baseRev,
       baseNote: baseNote ? { title: baseNote.title, tags: baseNote.tags, content: baseNote.content } : undefined,
       tags: tags.value, generatedTitle: generatedTitle.value, sourceInputIds: appliedAiInputs.value, companionMessageId: companionMessageId.value,
-      autoPolishDisabled: draftPolishDisabled.value, ...(props.note && polishChanged.value && !contentDirty.value ? { polishOnly: true } : {}) } satisfies Draft))
+      autoPolishDisabled: draftPolishDisabled.value, ...(props.note && polishChanged.value && !contentDirty.value && !recoverableSketch.value ? { polishOnly: true } : {}) } satisfies Draft))
     draftError.value = false
     status.value = '草稿待保存'
   } catch {
@@ -454,7 +481,7 @@ function persistCurrentDraft() {
   } : null)
 }
 const draftWriter = coalescedDraftWriter(persistCurrentDraft)
-watch([text, content, tags, generatedTitle, appliedAiInputs, companionMessageId, identitySelection, draftPolishDisabled], () => {
+watch([recoverableSketch, text, content, tags, generatedTitle, appliedAiInputs, companionMessageId, identitySelection, draftPolishDisabled], () => {
   if (!resetting) draftWriter.schedule()
 }, { flush: 'sync' })
 onBeforeUnmount(() => draftWriter.flush())
@@ -564,14 +591,14 @@ async function save(explicit = false) {
       const latest = JSON.parse(raw || 'null') as Draft | null
       // 页面切走又回来时，新组件可能已经继续输入，旧请求不能清掉较新的草稿。
       const matchingPolishDraft = latest && latest.id === id.value && latest.autoPolishDisabled === submittedPolishDraft
-      const matchingContent = latest && latest.text === submitted.text
+      const matchingContent = latest && !latest.sketch && latest.text === submitted.text
         && JSON.stringify(latest.content) === JSON.stringify(submitted.content)
         && JSON.stringify(latest.tags ?? []) === JSON.stringify(submitted.tags)
         && (latest.generatedTitle ?? '') === submitted.title
         && JSON.stringify(latest.identitySelection ?? { mode: 'default' }) === JSON.stringify(submitted.identitySelection)
         && (latest.companionMessageId ?? '') === submitted.companionMessageId
         && JSON.stringify(latest.sourceInputIds ?? []) === JSON.stringify(submitted.sourceInputIds)
-      if (!latest || matchingPolishDraft && (polishOnly ? latest.polishOnly : matchingContent)) removeNoteDraft(draftKey, raw)
+      if (!latest || !latest.sketch && matchingPolishDraft && (polishOnly ? latest.polishOnly : matchingContent)) removeNoteDraft(draftKey, raw)
     } catch { /* 服务端保存已成功。 */ }
     if (text.value !== submitted.text || JSON.stringify(content.value) !== JSON.stringify(submitted.content)
         || companionMessageId.value !== submitted.companionMessageId || JSON.stringify(appliedAiInputs.value) !== JSON.stringify(submitted.sourceInputIds)
@@ -640,6 +667,7 @@ function appendPlainText(value: string, messageId?: string) {
 function focusImageReference(index: number) { return noteEditor.value?.focusImageReference?.(index) ?? false }
 defineExpose({ save, dirty, appendPlainText, requestExit, focusImageReference })
 useSaveBeforeRefresh(async () => {
+  if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
   if (saving.value) throw new Error('小记正在保存，请完成后再刷新')
   if (!dirty.value) return
   await save()
@@ -675,7 +703,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 
 <template>
   <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'reminder-active': fullscreenReminderVisible && !fullscreen, 'has-image-rail': !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
-    <div v-if="!inline" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" :aria-describedby="fullscreenReminderVisible && !fullscreen ? fullscreenReminderId : undefined" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+    <div v-if="!inline" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" :aria-describedby="fullscreenReminderVisible && !fullscreen ? fullscreenReminderId : undefined" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+    <NoteSketchDialog v-if="sketchOpen && sketch" :draft="sketch" :storage-error="draftError" :insertion-error="error" @change="sketch = $event" @insert="insertSketch" @close="closeSketch" />
     <div v-if="fullscreenReminderVisible && !fullscreen" :id="fullscreenReminderId" class="fullscreen-reminder" role="status" aria-live="polite">
       <i class="ri-focus-3-line" aria-hidden="true"></i>
       <div class="fullscreen-reminder-copy"><strong>已经写了一会儿，来全屏专心创作？</strong><span>全屏后正文和图片更舒展，当前内容与草稿会保留。</span></div>
@@ -683,6 +712,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     </div>
     <div v-if="inline && note" class="inline-heading">
       <input v-model="generatedTitle" type="text" maxlength="80" aria-label="小记标题" :disabled="saving">
+      <button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button>
       <button class="add-tag" type="button" :disabled="saving || creatingTag" :aria-label="tagCreateOpen ? '收起新增标签' : '新增标签'" :title="tagCreateOpen ? '收起新增标签' : '新增标签'" @click="toggleTagCreate"><i :class="tagCreateOpen ? 'ri-close-line' : 'ri-add-line'"></i></button>
       <button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button>
       <slot name="heading-actions" />
@@ -691,7 +721,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     <div class="editor-space" @keydown.capture.exact="onComposerEditorKeydown" @keydown.capture.shift.exact="onComposerEditorKeydown" @keydown.ctrl.enter.prevent="save(true)" @keydown.meta.enter.prevent="save(true)">
       <NoteTagContextMenu ref="tagMenu" :choices="choices" :disabled="saving || creatingTag" @saving-change="tagManaging = $event" />
       <div class="composer-editor-layout"><div class="composer-editor-main">
-      <MarkdownEditor v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 polishable link-controls image-controls image-context-controls selection-image preview-images note-media-copy
+      <MarkdownEditor :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 polishable link-controls image-controls image-context-controls selection-image preview-images note-media-copy
         :image-references="contained || imageMode === 'references'" :active-image-reference="activeImage" @image-reference="locateDraftImage"
         :article-image-key="`note:${session.currentUser.id}:${id}`"
         :article-image-generation="false" :article-image-upload="false"
@@ -750,6 +780,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 </template>
 
 <style scoped>
+.note-sketch-button { display:inline-flex; align-items:center; gap:4px; flex:none; min-height:36px; padding:0 var(--wao-space-1); border:0; border-radius:var(--wao-radius-control); background:var(--wao-primary-soft); color:var(--wao-primary-text); font:inherit; cursor:pointer; }
+
 .note-exit-mask { position:fixed; inset:0; z-index:2500; display:grid; place-items:center; background:rgb(24 28 46 / .28); padding:20px; }
 .note-exit-dialog { width:min(380px,100%); box-sizing:border-box; padding:26px; border-radius:16px; background:var(--wao-bg-card); box-shadow:0 20px 70px rgb(20 24 45 / .18); }
 .note-exit-dialog > i { color:var(--wao-primary); font-size:22px; }
@@ -884,6 +916,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 </style>
 
 <style scoped>
+
 .composer-heading b { font-size: var(--wao-font-body); }
 .fullscreen-toggle { margin-left: auto; padding: 5px 7px; border: 0; }
 .fullscreen-toggle i { font-size: 17px; color: var(--wao-text-3); }
@@ -944,6 +977,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 </style>
 
 <style scoped>
+
 .note-composer.contained { min-height: 60dvh; }
 .note-composer:not(.inline) .composer-tags { order: -1; }
 .note-composer.inline .inline-heading .add-tag { flex: none; min-width: 30px; min-height: 30px; padding: 4px 7px; border: 0; color: var(--wao-text-3); }
@@ -955,7 +989,9 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 </style>
 
 <style scoped>
+
 .composer-title-input{flex:1;min-width:0;width:100%;font:inherit;font-size:var(--wao-font-body);font-weight:600;border:0;border-bottom:1px solid var(--wao-line-control);padding:7px 0;background:transparent;color:var(--wao-text-1);outline:none}.composer-title-input::placeholder{color:var(--wao-text-2);opacity:1}.composer-title-input:focus{border-bottom-color:var(--wao-primary)}@media(max-width:600px){.composer-title-input{font-size:var(--wao-font-card-title)}}
 </style>
 
-<style scoped>.composer-image-lightbox > img{max-height:calc(100dvh - 150px)}</style>
+<style scoped>
+.composer-image-lightbox > img{max-height:calc(100dvh - 150px)}</style>
