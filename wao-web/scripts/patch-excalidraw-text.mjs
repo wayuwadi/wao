@@ -154,3 +154,16 @@ patchHooks(targets[1].path, [
   ['let b=new Map;o.filter(E=>!gt(E)).forEach(E=>{try{let g=', 'let paintedFrames=new Set,b=new Map;o.filter(E=>!gt(E)).forEach(E=>{try{let backdrop=frameBackdrop(E,n,paintedFrames);if(backdrop)paintFrameBackdrop(p,backdrop,a,Pm(backdrop,null,s.elementsPendingErasure,s.pendingFlowchartNodes),Pe.radius);let g='],
   ['q2=(e,t,n,r,o,i)=>{r&&(e.filter(a=>!gt(a)).forEach(a=>{if(!a.isDeleted){', 'q2=(e,t,n,r,o,i)=>{let paintedFrames=new Set;r&&(e.filter(a=>!gt(a)).forEach(a=>{if(!a.isDeleted){let backdrop=frameBackdrop(a,t,paintedFrames);if(backdrop)svgFrameBackdrop(r,backdrop,i,Pe.radius);'],
 ])
+
+const familyImport = 'import {DrawingFontPicker,installDrawingFontAction} from "./wao-font-family.mjs";\n'
+for (const [index, { path }] of editors.entries()) {
+  const dev = index === 0
+  const install = dev ? 'installObjectBackground(actionChangeBackgroundColor,newElementWith,hasBackground,CaptureUpdateAction);' : 'installObjectBackground(H2,q,vr,L);'
+  patchHooks(path, [
+    [backgroundActionImport, backgroundActionImport + familyImport],
+    [install, install + '\n' + (dev ? 'installDrawingFontAction(actionChangeFontFamily);' : 'installDrawingFontAction(X2);')],
+    dev ? ['FontPicker,\n        {\n          isOpened: appState.openPopup', 'DrawingFontPicker,\n        { app, state: appState, families: FONT_FAMILY, Popover: Popover5, List: FontPickerList, Presets: ButtonIconSelect, choices: DEFAULT_FONTS,\n          isOpened: appState.openPopup']
+      : ['ae(Hy,{isOpened:o.openPopup', 'ae(DrawingFontPicker,{app:t,state:o,families:Kr,Popover:zy,List:Ry,Presets:eo,choices:Uy,isOpened:o.openPopup'],
+  ])
+  copyFileSync(new URL('./excalidraw-font-family.mjs', import.meta.url), new URL('./wao-font-family.mjs', new URL(path, packageRoot)))
+}

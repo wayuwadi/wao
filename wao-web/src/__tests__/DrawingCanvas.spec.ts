@@ -9,6 +9,7 @@ const { render, calculate } = vi.hoisted(() => ({ render: vi.fn(), calculate: vi
 vi.mock('@excalidraw/excalidraw', () => ({
   CaptureUpdateAction: { NEVER: 'NEVER', IMMEDIATELY: 'IMMEDIATELY' },
   Excalidraw: () => null,
+  FONT_FAMILY: { Excalifont: 5, Nunito: 6 },
   newElementWith: (_element: unknown, update: unknown) => update,
   serializeAsJSON: (elements: unknown[], appState: unknown, files: unknown) =>
     JSON.stringify({ elements, appState, files }),
@@ -209,4 +210,25 @@ it('刷新及页签重新挂载时分别恢复视野，后台事件和缩放平�
   const other = open('account:other:a')
   expect(editor().initialData.scrollToContent).toBe(true)
   other.unmount()
+})
+
+it('新文字字体按账号成员保存，同成员打开的画布同步默认字体', async () => {
+  const mountCanvas = (sceneKey: string, fontScope: string) => mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey, fontScope, name: '字体示例', snapMode: 'off' },
+  })
+  const first = mountCanvas('one', 'font-member-A')
+  const second = mountCanvas('two', 'font-member-A')
+  const secondProps = render.mock.lastCall![0].props
+  const updateScene = vi.fn()
+  secondProps.excalidrawAPI({ updateScene })
+  await first.trigger('wao-default-font', { detail: 6 })
+  expect(updateScene).toHaveBeenCalledWith({ appState: { currentItemFontFamily: 6 }, captureUpdate: 'NEVER' })
+  expect(localStorage.getItem('wao:drawing-font:font-member-A')).toBe('6')
+  expect(first.emitted('change')).toBeUndefined()
+  const third = mountCanvas('three', 'font-member-B')
+  expect(render.mock.lastCall![0].props.initialData.appState.currentItemFontFamily).toBeUndefined()
+  localStorage.setItem('wao:drawing-font:font-member-C', '6')
+  const restored = mountCanvas('reload', 'font-member-C')
+  expect(render.mock.lastCall![0].props.initialData.appState.currentItemFontFamily).toBe(6)
+  for (const wrapper of [first, second, third, restored]) wrapper.unmount()
 })

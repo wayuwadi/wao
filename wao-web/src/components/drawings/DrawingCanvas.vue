@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
+import { drawingFontPreference } from '@/composables/drawingFontPreference'
 import { drawingViewport } from '@/utils/drawingViewport'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import type { DrawingSnapMode } from '@/composables/drawingSnapMode'
@@ -28,6 +29,7 @@ const props = defineProps<{
   sceneJson: string
   sceneKey: string
   viewportScope?: string
+  fontScope?: string
   inactive?: boolean
   name: string
   snapMode: DrawingSnapMode
@@ -48,6 +50,14 @@ const host = ref<HTMLElement | null>(null)
 const textStyleEditor = ref<{ element: ExcalidrawTextElement; value: DrawingTextStyle; version: number; nonce: number }>()
 const { effective } = useTheme()
 const pageVisible = usePageVisibility()
+const fontPreference = props.fontScope ? drawingFontPreference(props.fontScope) : undefined
+function setDefaultFont(event: Event) {
+  fontPreference?.set((event as CustomEvent<unknown>).detail)
+}
+function fontState() {
+  const family = fontPreference?.font.value
+  return family ? { currentItemFontFamily: family } : {}
+}
 let root: Root | null = null
 let canvasApi: ExcalidrawImperativeAPI | null = null
 let additiveSelectionPointer: number | null = null
@@ -89,7 +99,7 @@ function initialData(): ExcalidrawInitialDataState {
     ...scene,
     libraryItems: props.libraryItems === undefined ? scene?.libraryItems : undefined,
     scrollToContent: !viewport?.initial,
-    appState: { ...scene?.appState, ...viewport?.initial, ...snapState(props.snapMode) },
+    appState: { ...scene?.appState, ...viewport?.initial, ...fontState(), ...snapState(props.snapMode) },
   }
 }
 
@@ -389,6 +399,9 @@ function render() {
 
 watch(() => [props.sceneKey, props.name, effective.value], render)
 watch(() => props.snapMode, applySnapMode)
+if (fontPreference) watch(fontPreference.font, (family) => {
+  if (family) canvasApi?.updateScene({ appState: { currentItemFontFamily: family }, captureUpdate: CaptureUpdateAction.NEVER })
+})
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
   if (inactive) textStyleEditor.value = undefined
@@ -427,6 +440,8 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="drawing-canvas"
+    :data-wao-font-preference="fontPreference ? '' : undefined"
+    @wao-default-font="setDefaultFont"
     @pointerdown.capture="startAdditiveSelection"
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
@@ -438,6 +453,29 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.drawing-host :deep(.wao-font-picker), .drawing-host :deep(.wao-font-default) {
+  font: inherit;
+  color: var(--wao-text);
+  cursor: pointer;
+}
+.drawing-host :deep(.wao-font-picker) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--wao-space-1);
+  background: var(--wao-bg-input);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+}
+.drawing-host :deep(.wao-font-default) {
+  background: transparent;
+  border: 0;
+  padding: var(--wao-space-1) 0;
+  color: var(--wao-primary);
+  text-align: start;
+}
+
 .drawing-canvas, .drawing-host {
   width: 100%;
   height: 100%;
