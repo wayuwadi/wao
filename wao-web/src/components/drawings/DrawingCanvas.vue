@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElementWith, serializeAsJSON } from '@excalidraw/excalidraw'
+import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElementWith, serializeAsJSON, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type {
   AppState,
@@ -12,10 +12,11 @@ import type { ExcalidrawTextElement, OrderedExcalidrawElement } from '@excalidra
 import { createElement } from 'react'
 import type { UIAppState } from '@excalidraw/excalidraw/types'
 import { createRoot, type Root } from 'react-dom/client'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { drawingFontPreference } from '@/composables/drawingFontPreference'
+import { appendMindMapTopic, createMindMap, mindMapTarget } from '@/utils/drawingMindMap'
 import { drawingViewport } from '@/utils/drawingViewport'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import type { DrawingSnapMode } from '@/composables/drawingSnapMode'
@@ -47,6 +48,8 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement | null>(null)
+const placingMap = ref(false)
+const placement = ref<HTMLButtonElement>()
 const textStyleEditor = ref<{ element: ExcalidrawTextElement; value: DrawingTextStyle; version: number; nonce: number }>()
 const { effective } = useTheme()
 const pageVisible = usePageVisibility()
@@ -198,11 +201,11 @@ function selectedIds(api: ExcalidrawImperativeAPI | null) {
 }
 
 function selectedElements(ids: AppState['selectedElementIds']) {
+  if (!Object.keys(ids).length) return []
   return canvasApi?.getSceneElementsIncludingDeleted().filter(element => ids[element.id] && !element.isDeleted) ?? []
 }
 
-function selectedText(ids: AppState['selectedElementIds']) {
-  const selection = selectedElements(ids)
+function selectedText(selection: readonly OrderedExcalidrawElement[]) {
   const selected = selection[0]
   if (!canvasApi || selection.length !== 1 || !selected || selected.locked) return
   const elements = canvasApi.getSceneElementsIncludingDeleted()
@@ -212,23 +215,67 @@ function selectedText(ids: AppState['selectedElementIds']) {
 
 type CenterAction = 'alignHorizontallyCentered' | 'alignVerticallyCentered'
 
-function canAlign(state: Pick<AppState, 'selectedElementIds'>) {
-  const elements = selectedElements(state.selectedElementIds)
+function canAlign(elements: readonly OrderedExcalidrawElement[]) {
   if (elements.length < 2 || elements.some(element => element.locked || element.type === 'frame' || element.type === 'magicframe')) return false
   const groups = new Set(elements.map(({ id, groupIds }) => groupIds[groupIds.length - 1] ?? id))
   return groups.size > 1
 }
 
-function renderSelectionTools(_mobile: boolean, state: UIAppState, execute?: (name: CenterAction) => void) {
+function beginMindMap() {
+  if (!editableCanvas()) return
+  placingMap.value = true
+  void nextTick(() => placement.value?.focus({ preventScroll: true }))
+}
+
+function placeMindMap(event: MouseEvent) {
+  if (!placingMap.value) return
+  placingMap.value = false
+  const api = editableCanvas()
+  if (!api) return
+  const state = api.getAppState()
+  const point = event.detail ? event : { clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2 }
+  const { x, y } = viewportCoordsToSceneCoords(point, state)
+  const map = createMindMap(x, y, state.currentItemFontFamily)
+  api.setActiveTool({ type: 'selection' })
+  api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), ...map.elements],
+    appState: { selectedElementIds: { [map.selectedId]: true }, selectedGroupIds: {}, editingGroupId: null },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+  host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+}
+
+function addMindMapTopic() {
+  const api = editableCanvas()
+  if (!api) return
+  const state = api.getAppState()
+  const selected = selectedElements(state.selectedElementIds)
+  const elements = api.getSceneElementsIncludingDeleted()
+  const target = selected.length === 1 && mindMapTarget(elements, selected[0]!)
+  if (!target) return
+  const next = appendMindMapTopic(elements, target, state.currentItemFontFamily)
+  api.updateScene({ elements: next.elements, appState: { selectedElementIds: { [next.selectedId]: true } },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+  const child = next.elements.find(e => e.id === next.selectedId)!
+  const left = -state.scrollX, top = -state.scrollY
+  if (child.x < left || child.y < top || child.x + child.width > left + state.width / state.zoom.value ||
+      child.y + child.height > top + state.height / state.zoom.value) api.scrollToContent(child)
+  host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+}
+
+function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: CenterAction) => void) {
   if (state.viewModeEnabled || state.editingTextElement) return null
-  const button = (label: string, icon: string, title: string, onClick: () => void) =>
-    createElement('button', { type: 'button', className: 'wao-drawing-text-format', title, onClick },
-      createElement('i', { className: icon, 'aria-hidden': 'true' }), label)
-  if (selectedText(state.selectedElementIds)) return button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle)
-  if (!execute || !canAlign(state)) return null
+  const button = (label: string, icon: string, title: string, onClick: () => void, compact = false) =>
+    createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick },
+      createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : label)
+  const selection = selectedElements(state.selectedElementIds)
+  const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
+  if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
+    selectedText(selection) && button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, true))
+  if (selectedText(selection)) return button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle)
+  if (!execute || !canAlign(selection)) return button('思维导图', 'ri-node-tree', '在画布上放置思维导图', beginMindMap, mobile)
   const align = (action: CenterAction) => {
     const api = editableCanvas()
-    if (api && canAlign(api.getAppState())) execute(action)
+    if (api && canAlign(selectedElements(api.getAppState().selectedElementIds))) execute(action)
   }
   return createElement('div', { role: 'group', 'aria-label': '选区对齐', className: 'wao-drawing-selection-tools' },
     button('列居中', 'ri-align-center', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered')),
@@ -237,7 +284,7 @@ function renderSelectionTools(_mobile: boolean, state: UIAppState, execute?: (na
 
 function openTextStyle() {
   const api = editableCanvas()
-  const element = api && selectedText(api.getAppState().selectedElementIds)
+  const element = api && selectedText(selectedElements(api.getAppState().selectedElementIds))
   if (element) textStyleEditor.value = { element, value: readTextStyle(element), version: element.version, nonce: element.versionNonce }
 }
 
@@ -372,6 +419,7 @@ function render() {
     additiveSelectionPointer = null
     flushViewport()
     viewport = props.viewportScope ? drawingViewport(props.viewportScope) : undefined
+    placingMap.value = false
     mountedKey = props.sceneKey
     ready = false
     lastScene = props.sceneJson
@@ -404,14 +452,14 @@ if (fontPreference) watch(fontPreference.font, (family) => {
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
-  if (inactive) textStyleEditor.value = undefined
+  if (inactive) { placingMap.value = false; textStyleEditor.value = undefined }
   else {
     applySnapMode(props.snapMode)
     syncCanvasLibrary()
   }
 })
 watch(pageVisible, (visible) => { if (visible) syncCanvasLibrary(true) })
-watch(pageVisible, (visible) => { if (!visible) textStyleEditor.value = undefined })
+watch(pageVisible, (visible) => { if (!visible) { placingMap.value = false; textStyleEditor.value = undefined } })
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
   if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
@@ -447,12 +495,22 @@ onBeforeUnmount(() => {
     @pointercancel.capture="finishAdditiveSelection"
   >
     <div ref="host" class="drawing-host" />
+    <div v-if="placingMap" class="map-placement" @keydown.esc.stop.prevent="placingMap = false">
+      <button ref="placement" type="button" class="map-placement-area" aria-label="放置思维导图，按回车放在画布中央" @click="placeMindMap"></button>
+      <div class="map-placement-hint"><span>点击画布放置思维导图</span><button type="button" @click="placingMap = false">取消</button></div>
+    </div>
     <DrawingTextStyleDialog v-if="textStyleEditor" :value="textStyleEditor.value" :stroke-color="textStyleEditor.element.strokeColor"
       @close="textStyleEditor = undefined" @apply="applyTextStyle" />
   </div>
 </template>
 
 <style scoped>
+.drawing-canvas { position: relative; }
+.map-placement { position: absolute; inset: 0; z-index: 5; }
+.map-placement-area { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; cursor: crosshair; }
+.map-placement-hint { position: absolute; top: var(--wao-space-2); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: var(--wao-space-2); padding: var(--wao-space-1) var(--wao-space-2); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); white-space: nowrap; }
+.map-placement-hint button { padding: var(--wao-space-1); border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
+
 .drawing-host :deep(.wao-font-picker), .drawing-host :deep(.wao-font-default) {
   font: inherit;
   color: var(--wao-text);
