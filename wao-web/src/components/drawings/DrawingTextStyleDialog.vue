@@ -8,6 +8,7 @@ const props = defineProps<{ value: DrawingTextStyle; strokeColor: string }>()
 const emit = defineEmits<{ close: []; apply: [value: DrawingTextStyle] }>()
 const original = props.value
 const background = ref(original.background)
+const keepTextColor = computed(() => original.keepTextColor && background.value === original.background)
 const runs = ref(original.runs)
 const textarea = ref<HTMLTextAreaElement>()
 const start = ref(0), end = ref(0)
@@ -48,7 +49,7 @@ function reset() {
 <template>
   <SettingsDialogShell title="文字高亮" icon="ri-mark-pen-line" width="540px" height="auto" @close="emit('close')">
     <div class="format-body">
-      <div class="format-preview" :style="{ background: background || 'var(--wao-bg-sub)', color: background ? contrastingText(background) : strokeColor }" aria-label="文字样式预览">
+      <div class="format-preview" :style="{ background: background || 'var(--wao-bg-sub)', color: background && !keepTextColor ? contrastingText(background) : strokeColor }" aria-label="文字样式预览">
         <span v-for="part in segments" :key="part.start" :style="{ color: part.color, fontWeight: part.bold ? 'bold' : undefined, fontStyle: part.italic ? 'italic' : undefined, fontSize: part.fontSize ? part.fontSize + 'px' : undefined }">{{ part.text }}</span>
       </div>
       <fieldset>
@@ -81,7 +82,7 @@ function reset() {
       <div class="format-footer">
         <WaoButton variant="ghost" :disabled="!background && !runs.some(run => run.color)" @click="reset">清除高亮</WaoButton>
         <WaoButton variant="ghost" @click="emit('close')">取消</WaoButton>
-        <WaoButton :disabled="!modified" @click="emit('apply', { source: original.source, background, runs })">应用</WaoButton>
+        <WaoButton :disabled="!modified" @click="emit('apply', { source: original.source, background, keepTextColor, runs })">应用</WaoButton>
       </div>
     </template>
   </SettingsDialogShell>

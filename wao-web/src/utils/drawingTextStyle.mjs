@@ -48,9 +48,10 @@ export function readTextStyle(element) {
   const source = textSource(element)
   const stored = element.customData?.[textStyleKey]
   const background = isColor(stored?.background) ? stored.background : undefined
+  const display = background && stored.keepTextColor === true ? { background, keepTextColor: true } : { background }
   const previous = typeof stored?.source === 'string' ? stored.source : ''
   const runs = Array.isArray(stored?.runs) ? stored.runs : []
-  if (runs.length === 0 || runs.length > maxRuns || !previous) return { source, background, runs: [] }
+  if (runs.length === 0 || runs.length > maxRuns || !previous) return { source, ...display, runs: [] }
   // Native edits leave unchanged prefix/suffix highlights in place. A replaced span
   // takes the element's default color. Native undo also restores the original mapping.
   let prefix = 0
@@ -77,7 +78,11 @@ export function readTextStyle(element) {
     if (run.start < prefix) normalized.push({ ...accepted, start: run.start, end: Math.min(run.end, prefix) })
     if (run.end > previousTail) normalized.push({ ...accepted, start: Math.max(run.start, previousTail) + shift, end: run.end + shift })
   }
-  return { source, background, runs: normalized }
+  return { source, ...display, runs: normalized }
+}
+
+export function textForeground(strokeColor, style) {
+  return style.background && !style.keepTextColor ? contrastingText(style.background) : strokeColor
 }
 
 export function rebaseTextStyle(element, source) {
@@ -191,7 +196,7 @@ export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rt
   if (!element.customData?.[textStyleKey]) return false
   const style = readTextStyle(element)
   if (!style.background && !style.runs.length) return false
-  const base = style.background ? contrastingText(style.background) : element.strokeColor
+  const base = textForeground(element.strokeColor, style)
   if (style.background) {
     const box = backgroundBox(element)
     ctx.fillStyle = style.background
@@ -267,7 +272,7 @@ export function styleSvgText(node, element, lines) {
   let top = 0
   const baseline = Number(node.querySelector('text')?.getAttribute('y'))
   ;[...node.querySelectorAll('text')].forEach((line, index) => {
-    if (style.background) line.setAttribute('fill', contrastingText(style.background))
+    if (style.background && !style.keepTextColor) line.setAttribute('fill', contrastingText(style.background))
     const runs = segments[index]
     if (style.runs.some(typography)) {
       const scale = rowScale(runs, element)

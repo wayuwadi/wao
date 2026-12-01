@@ -1,5 +1,5 @@
 import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 'react'
-import { contrastingText, readTextStyle, formatTextRange, textSegments, textStyleKey } from './wao-drawing-text-style.mjs'
+import { textForeground, readTextStyle, formatTextRange, textSegments, textStyleKey } from './wao-drawing-text-style.mjs'
 
 // The editor keeps its model selection while a properties control has focus.
 function selectedTextAction(nativeAction, updateElement, capture, redraw, sizing = false) {
@@ -46,7 +46,7 @@ function selectedTextAction(nativeAction, updateElement, capture, redraw, sizing
         app.setToast({ message: '选中文字请使用不透明的文字颜色。' })
         return false
       }
-      const base = style.background ? contrastingText(style.background) : element.strokeColor
+      const base = textForeground(element.strokeColor, style)
       patch = { color: hex === base ? undefined : hex }
     } else if (command === 'bold' || command === 'italic') {
       const parts = textSegments(style.source.slice(start, end), style.runs, start)
@@ -85,9 +85,10 @@ export function StrokePicker({ Picker, ...props }) {
       return
     }
     function updateSelection() {
-      const { source, background, runs } = readTextStyle(element)
+      const style = readTextStyle(element)
+      const { source, runs } = style
       const { selectionStart: start, selectionEnd: end } = editor
-      const base = background ? contrastingText(background) : element.strokeColor
+      const base = textForeground(element.strokeColor, style)
       const parts = textSegments(source.slice(start, end), runs, start)
       const colors = new Set(parts.map(part => part.color ?? base))
       setSelectionColor(colors.size === 1 ? colors.values().next().value : null)

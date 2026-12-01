@@ -1,7 +1,7 @@
 import type { ExcalidrawTextElement } from '@excalidraw/excalidraw/element/types'
 
 export interface TextColorRange { start: number; end: number; color?: string; bold?: boolean; italic?: boolean; fontSize?: number }
-export interface DrawingTextStyle { source: string; background?: string; runs: TextColorRange[] }
+export interface DrawingTextStyle { source: string; background?: string; keepTextColor?: boolean; runs: TextColorRange[] }
 type TextContent = Pick<ExcalidrawTextElement, 'text' | 'originalText' | 'customData'>
 export const textStyleKey: 'waoTextStyle'
 export function textSource(element: TextContent): string

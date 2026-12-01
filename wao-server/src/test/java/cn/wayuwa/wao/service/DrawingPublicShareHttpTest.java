@@ -200,7 +200,7 @@ class DrawingPublicShareHttpTest {
         db.update("UPDATE drawing_file SET scene_json=? WHERE id='personal'", """
                 {"elements":[
                   {"type":"text","text":"库存预警","originalText":"库存预警","customData":{"private":"secret","waoTextStyle":{
-                    "background":"#243a70","source":"库存预警","runs":[{"start":0,"end":2,"bold":true,"fontSize":800},
+                    "background":"#243a70","keepTextColor":true,"source":"库存预警","runs":[{"start":0,"end":2,"bold":true,"fontSize":800},
                     {"start":2,"end":4,"color":"#ffffff","italic":true,"fontSize":80,"private":"secret"},
                     {"start":4,"end":200,"color":"url(example)"}]}}},
                   {"type":"text","text":"新标题","originalText":"新标题","customData":{"waoTextStyle":{
@@ -211,6 +211,7 @@ class DrawingPublicShareHttpTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.scene.elements[0].customData.private").doesNotExist())
                 .andExpect(jsonPath("$.data.scene.elements[0].customData.waoTextStyle.background").value("#243a70"))
+                .andExpect(jsonPath("$.data.scene.elements[0].customData.waoTextStyle.keepTextColor").value(true))
                 .andExpect(jsonPath("$.data.scene.elements[0].customData.waoTextStyle.runs.length()").value(2))
                 .andExpect(jsonPath("$.data.scene.elements[0].customData.waoTextStyle.runs[0].bold").value(true))
                 .andExpect(jsonPath("$.data.scene.elements[0].customData.waoTextStyle.runs[0].fontSize").doesNotExist())
