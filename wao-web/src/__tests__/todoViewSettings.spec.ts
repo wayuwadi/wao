@@ -54,6 +54,8 @@ describe('todo presentation rules',()=>{
   it('按日期调整排期保留原时分，整天区间的末日跨年按次日零点存储',()=>{
     expect(timelineScheduleRange({startAt:'2026-12-01T09:30',endAt:'2026-12-01T15:45'},'2026-12-10','2026-12-12'))
       .toEqual({startAt:'2026-12-10T09:30',endAt:'2026-12-12T15:45'})
+    expect(timelineScheduleRange({startAt:'2026-12-01T09:30',endAt:'2026-12-02T09:30:00'},'2026-12-10','2026-12-10').endAt)
+      .toBe('2026-12-11T00:00')
     expect(timelineScheduleRange({},'2026-12-30','2026-12-31'))
       .toEqual({startAt:'2026-12-30T00:00',endAt:'2027-01-01T00:00'})
   })

@@ -124,7 +124,7 @@ export function timelineScheduleRange(task: Pick<Task, 'startAt' | 'endAt'>, fir
   const endTime = task.endAt?.slice(11)
   const untilMidnight = shiftDay(last, 1) + 'T00:00'
   const endAt = endTime && !/^00:00(?::00(?:\.0+)?)?$/.test(endTime) ? last + 'T' + endTime : untilMidnight
-  return { startAt, endAt: endAt > startAt ? endAt : untilMidnight }
+  return { startAt, endAt: Date.parse(endAt + 'Z') > Date.parse(startAt + 'Z') ? endAt : untilMidnight }
 }
 
 export function todoTimelinePlacement(task: Task, first: string, last: string) {
