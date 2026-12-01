@@ -394,6 +394,7 @@ async function discardAndExit() {
   if (saving.value) return
   try { removeNoteDraft(draftKey) }
   catch { error.value = '清除未保存草稿失败，请重试'; return }
+  draftWriter.cancel()
   resetting = true
   const persisted = props.note ? data.docById(props.note.id) ?? props.note : undefined
   const rich = persisted ? latestNoteContent(persisted) : undefined
@@ -558,7 +559,6 @@ async function save(explicit = false) {
 
     }
     if (!savedId) throw new Error('正文为空，请先写点内容')
-    appliedAiInputs.value = appliedAiInputs.value.filter(request => !submitted.sourceInputIds.includes(request))
     try {
       const raw = readNoteDraft(draftKey)
       const latest = JSON.parse(raw || 'null') as Draft | null
@@ -569,11 +569,16 @@ async function save(explicit = false) {
         && JSON.stringify(latest.tags ?? []) === JSON.stringify(submitted.tags)
         && (latest.generatedTitle ?? '') === submitted.title
         && JSON.stringify(latest.identitySelection ?? { mode: 'default' }) === JSON.stringify(submitted.identitySelection)
+        && (latest.companionMessageId ?? '') === submitted.companionMessageId
+        && JSON.stringify(latest.sourceInputIds ?? []) === JSON.stringify(submitted.sourceInputIds)
       if (!latest || matchingPolishDraft && (polishOnly ? latest.polishOnly : matchingContent)) removeNoteDraft(draftKey, raw)
     } catch { /* 服务端保存已成功。 */ }
-    if (text.value !== submitted.text || JSON.stringify(tags.value) !== JSON.stringify(submitted.tags)
+    if (text.value !== submitted.text || JSON.stringify(content.value) !== JSON.stringify(submitted.content)
+        || companionMessageId.value !== submitted.companionMessageId || JSON.stringify(appliedAiInputs.value) !== JSON.stringify(submitted.sourceInputIds)
+        || JSON.stringify(tags.value) !== JSON.stringify(submitted.tags)
         || generatedTitle.value !== submitted.title || draftPolishDisabled.value !== submittedPolishDraft
         || JSON.stringify(identitySelection.value) !== JSON.stringify(submitted.identitySelection)) {
+      appliedAiInputs.value = appliedAiInputs.value.filter(request => !submitted.sourceInputIds.includes(request))
       status.value = '草稿待保存'
       return
     }
@@ -595,6 +600,7 @@ async function save(explicit = false) {
       const saved = data.docById(savedId) ?? props.note
       const savedRich = resolvedRichContent(saved)
       resetting = true
+      appliedAiInputs.value = []
       draftPolishDisabled.value = undefined
       companionMessageId.value = ''
       text.value = savedRich.markdown

@@ -16,6 +16,8 @@ import { computed, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
+import CommentImageThumbnail from './CommentImageThumbnail.vue'
+import CommentImageDialog from './CommentImageDialog.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 import { useNow } from '@/composables/now'
 import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
@@ -58,6 +60,8 @@ const newestFirst = computed(() => [...comments.value].reverse())
 const busy = computed(() => requests.has(key))
 const imageUploading = computed(() => imageUploads.has(key))
 const awaitingTaskSave = computed(() => submittedDrafts.has(key))
+const previewImage = ref('')
+watch(() => [session.account?.accountId, session.userId, props.taskId, props.subId], () => { previewImage.value = '' })
 const imageInput = ref<HTMLInputElement | null>(null)
 async function uploadImage(file: File) {
   if (imageUploading.value || busy.value || awaitingTaskSave.value || !sourceAvailable()) return
@@ -244,7 +248,7 @@ function requestDelete(comment: Comment) {
       <button type="button" class="comment-image-button" aria-label="添加评论图片" :disabled="busy || imageUploading || awaitingTaskSave" @click="imageInput?.click()"><i :class="imageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'" aria-hidden="true"></i></button>
       <WaoButton variant="primary" :loading="busy" :disabled="!draft.trim() || imageUploading || awaitingTaskSave" @click="send">{{ busy ? '处理中' : '发送' }}</WaoButton>
     </div>
-    <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><img v-for="(part, index) in commentParts(draft).filter(part => part.image)" :key="index" :src="part.image" alt="待发送图片" /></div>
+    <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><template v-for="(part, index) in commentParts(draft)" :key="index"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /></template></div>
     <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行</p>
     <p v-if="errors.get(key) || storageWarning || cleanupWarnings.get(key)" class="comment-error" role="alert">{{ data.taskConflicts[taskId] ? (data.taskDraftErrors[taskId] ? '任务已在别处更新，修改仅保存在当前页面，请保持页面打开并查看保存问题。' : '任务已在别处更新，请查看保存问题；本机修改仍保留。') : errors.get(key) || storageWarning || cleanupWarnings.get(key) }}</p>
     <WaoButton v-if="taskSaveErrors.has(key)" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
@@ -260,7 +264,7 @@ function requestDelete(comment: Comment) {
           <textarea v-model="editingText" aria-label="修改评论内容" rows="2" :disabled="busy" />
           <div class="comment-edit-actions"><WaoButton variant="ghost" :disabled="busy" @click="editing = null">取消</WaoButton><WaoButton variant="primary" :disabled="!editingText.trim() || busy" @click="saveEdit">保存</WaoButton></div>
         </template>
-        <p v-else class="comment-body"><template v-for="(part, partIndex) in commentParts(comment.text)" :key="partIndex"><img v-if="part.image" :src="part.image" alt="评论图片" loading="lazy" /><span v-else>{{ part.text }}</span></template></p>
+        <p v-else class="comment-body"><template v-for="(part, partIndex) in commentParts(comment.text)" :key="partIndex"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /><span v-else>{{ part.text }}</span></template></p>
       </article>
     </div>
     <div v-if="editingMissing" class="missing-comment-edit" role="status">
@@ -268,6 +272,7 @@ function requestDelete(comment: Comment) {
       <textarea v-model="editingText" aria-label="修改评论内容" rows="2" />
       <WaoButton variant="ghost" @click="editing = null">关闭编辑</WaoButton>
     </div>
+    <CommentImageDialog v-if="previewImage" :src="previewImage" @close="previewImage = ''" />
     <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="confirmation = null" />
   </section>
 </template>
@@ -280,7 +285,6 @@ h3 span, time, .comment-help { color: var(--wao-text-3); font-size: var(--wao-fo
 .comment-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
 .comment-heading button { border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 .comment p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
-.comment-body img, .comment-draft-preview img { display: block; max-width: min(100%, 360px); max-height: 360px; object-fit: contain; }
 .comment-draft-preview { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin-top: var(--wao-space-1); }
 .comment-image-button { flex: none; min-width: 42px; min-height: 42px; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-primary-text); cursor: pointer; font-size: var(--wao-font-section); }
 .comment-image-button:disabled { opacity: .5; cursor: not-allowed; }

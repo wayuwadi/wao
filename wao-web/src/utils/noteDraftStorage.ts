@@ -1,6 +1,27 @@
 /** 小记按成员、文档和浏览器页签保留草稿；新页签仍自动恢复最近一份。 */
 const WINDOW_KEY = 'wao-note-draft-window-v2'
-type Stored = { raw: string; updatedAt: number }
+type Source = { owner: string; version: string }
+type Stored = { raw: string; updatedAt: number; version?: string; sources?: Source[] }
+const prefix = (key: string) => key + ':window-v2:'
+const receipt = (key: string, owner: string) => key + ':saved-window-v3:' + owner
+const versionOf = (row: Stored) => row.version ?? String(row.updatedAt)
+
+function decode(value: string | null): Stored | null {
+  if (!value) return null
+  try {
+    const row = JSON.parse(value) as Stored
+    return typeof row.raw === 'string' && Number.isFinite(row.updatedAt) ? row : null
+  } catch { return null }
+}
+
+function available(storage: Storage, key: string, owner: string) {
+  const row = decode(storage.getItem(prefix(key) + owner))
+  return row && storage.getItem(receipt(key, owner)) !== versionOf(row) ? row : null
+}
+
+function recoveredSources(row: Stored, owner: string): Source[] {
+  return [...(row.sources ?? []).filter(source => source.owner !== owner), { owner, version: versionOf(row) }]
+}
 let identityError: Error | null = null
 
 /** 页签锁只保护身份；不锁住正文，不阻止其他页签正常编辑。 */
@@ -23,8 +44,9 @@ export async function initializeNoteDraftIdentity(persistent: Storage, tab: Stor
     for (let index = 0; index < persistent.length; index++) {
       const key = persistent.key(index)
       if (!key?.endsWith(suffix) || !/^(wao-note-edit-v1:|wao-quick-note-draft-v1:)/.test(key)) continue
-      const raw = persistent.getItem(key)
-      if (raw !== null) copies.push([key.slice(0, -previous.length) + id, raw])
+      const base = key.slice(0, -suffix.length)
+      const row = available(persistent, base, previous)
+      if (row) copies.push([prefix(base) + id, JSON.stringify({ ...row, sources: recoveredSources(row, previous) })])
     }
   }
   // 完整复制后才切身份；失败保留原始副本，并让调用方明确显示存储异常。
@@ -59,45 +81,85 @@ export function createNoteDraftStorage(persistent: Storage, tab: Storage, owner?
     if (!id) { id = crypto.randomUUID(); tab.setItem(WINDOW_KEY, id) }
     return id
   }
-  const prefix = (key: string) => `${key}:window-v2:`
   const target = (key: string) => prefix(key) + windowId()
   const initialized = (key: string) => `${key}:initialized-v2`
-  function decode(value: string | null): Stored | null {
-    if (!value) return null
-    try {
-      const row = JSON.parse(value) as Stored
-      return typeof row.raw === 'string' && Number.isFinite(row.updatedAt) ? row : null
-    } catch { return null }
+  function matchingSources(key: string, row: Stored) {
+    const sources = new Map(row.sources?.map(source => [source.owner, source.version]))
+    const known = new Map(sources).set(windowId(), versionOf(row))
+    // Include identical pre-upgrade copies, before an editor normalizes their rich text.
+    for (let i = 0; i < persistent.length; i++) {
+      const k = persistent.key(i)
+      if (!k?.startsWith(prefix(key)) || k === target(key)) continue
+      const other = k.slice(prefix(key).length)
+      const candidate = available(persistent, key, other)
+      if (!candidate || sources.has(other)) continue
+      const uneditedCopy = candidate.sources?.some(source => known.get(source.owner) === source.version && candidate.version === source.version)
+      if (uneditedCopy || !candidate.version && candidate.raw === row.raw) sources.set(other, versionOf(candidate))
+    }
+    return [...sources].map(([owner, version]) => ({ owner, version }))
   }
-  function write(key: string, raw: string) {
-    // 持久副本先落库；页签恢复信息失败时仍保留内容，并由调用者显示草稿失败提示。
-    persistent.setItem(target(key), JSON.stringify({ raw, updatedAt: Date.now() } satisfies Stored))
+  function reclaim(key: string, source: Source) {
+    const mark = receipt(key, source.owner)
+    if (persistent.getItem(mark) !== source.version) return
+    const k = prefix(key) + source.owner
+    const row = decode(persistent.getItem(k))
+    if (row && versionOf(row) === source.version) persistent.removeItem(k)
+    persistent.removeItem(mark)
+  }
+  function store(key: string, raw: string, sources?: Source[], updatedAt = Date.now(), version: string = crypto.randomUUID()) {
+    persistent.setItem(target(key), JSON.stringify({ raw, updatedAt, version, sources } satisfies Stored))
     tab.setItem(initialized(key), 'true')
   }
+  function write(key: string, raw: string) {
+    const own = available(persistent, key, windowId())
+    if (own?.version && own.raw === raw) return
+    const sources = own && !own.version ? matchingSources(key, own) : own?.sources
+    const updatedAt = Math.max(Date.now(), (own?.updatedAt ?? 0) + 1)
+    store(key, raw, sources, updatedAt)
+  }
   function read(key: string): string | null {
-    const own = decode(persistent.getItem(target(key)))
+    const own = available(persistent, key, windowId())
     if (own) return own.raw
+    const retired = persistent.getItem(receipt(key, windowId()))
+    if (retired) reclaim(key, { owner: windowId(), version: retired })
     // 本页签已保存/清空后，不接管另一页签仍未提交的输入。
     if (tab.getItem(initialized(key)) === 'true') return null
     let latest: Stored | null = null
+    let latestOwner = ''
     for (let index = 0; index < persistent.length; index++) {
       const candidate = persistent.key(index)
       if (!candidate?.startsWith(prefix(key))) continue
-      const row = decode(persistent.getItem(candidate))
-      if (row && (!latest || row.updatedAt > latest.updatedAt)) latest = row
+      const candidateOwner = candidate.slice(prefix(key).length)
+      const row = available(persistent, key, candidateOwner)
+      if (row && (!latest || row.updatedAt > latest.updatedAt)) {
+        latest = row
+        latestOwner = candidateOwner
+      }
     }
     const legacy = persistent.getItem(key)
     const raw = latest?.raw ?? legacy
     if (raw !== null) {
       // 先复制到自己的持久键；其他窗口此后改写不会影响已恢复的草稿。
-      write(key, raw)
+      const sources = latest ? matchingSources(key, { ...latest, sources: recoveredSources(latest, latestOwner) }) : undefined
+      store(key, raw, sources, latest?.updatedAt, latest ? versionOf(latest) : undefined)
       if (raw === legacy && persistent.getItem(key) === legacy) persistent.removeItem(key)
     } else tab.setItem(initialized(key), 'true')
     return raw
   }
   function remove(key: string, expected?: string | null) {
-    const own = decode(persistent.getItem(target(key)))
+    const own = available(persistent, key, windowId())
     if (expected !== undefined && own?.raw !== expected) return
+    if (own && expected != null) {
+      for (const source of matchingSources(key, own)) {
+        const row = available(persistent, key, source.owner)
+        if (!row || versionOf(row) !== source.version) continue
+        // Mark the exact snapshot, then reclaim its bytes only while the owner is inactive.
+        persistent.setItem(receipt(key, source.owner), source.version)
+        void navigator.locks?.request(`wao-note-draft:${source.owner}`, { ifAvailable: true }, lock => {
+          if (lock) reclaim(key, source)
+        }).catch(() => { /* Its next owner read can reclaim the acknowledged snapshot. */ })
+      }
+    }
     persistent.removeItem(target(key))
     tab.setItem(initialized(key), 'true')
   }
