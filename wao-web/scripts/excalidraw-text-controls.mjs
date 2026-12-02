@@ -54,7 +54,8 @@ function selectedTextAction(nativeAction, updateElement, capture, redraw, sizing
     } else if (Number.isInteger(fontSize)) {
       if (start === 0 && end === style.source.length && !style.runs.some(run => run.fontSize)) return fallback()
       patch = { fontSize: fontSize === element.fontSize ? undefined : fontSize }
-    } else if (command !== 'clear') return false
+    } else if (command === 'clear') patch = { color: undefined, bold: undefined, italic: undefined, fontSize: undefined }
+    else return false
     const runs = formatTextRange(style.runs, start, end, patch)
     if (runs.length > 256) {
       app.setToast({ message: '此文本的格式分段已达上限。请清除部分选区格式后继续。' })
@@ -173,7 +174,11 @@ export function FontSizeControls({ Presets, label, app, ...props }) {
     element && h('div', { className: 'buttonList' }, formats.map(([key, title, text]) =>
       h('button', { key, type: 'button', title, 'aria-label': title, 'aria-pressed': key === 'clear' ? undefined : !!selection?.[key],
         disabled: !selection, className: selection?.[key] ? 'active' : undefined, onMouseDown: event => event.preventDefault(),
-        onClick: () => props.onChange({ format: key }) }, key === 'clear' ? '清除' : h(key === 'bold' ? 'strong' : 'em', null, text)))))
+        onClick: () => props.onChange({ format: key }) }, key === 'clear' ? '清除' : h(key === 'bold' ? 'strong' : 'em', null, text))),
+      h('button', { type: 'button', title: '编辑文字链接（Ctrl / ⌘ + K）', 'aria-label': '文字链接',
+        onMouseDown: event => event.preventDefault(),
+        onClick: event => event.currentTarget.dispatchEvent(new CustomEvent('wao-edit-text-link', { bubbles: true })),
+      }, '链接')))
 }
 
 export function installTextActions(strokeAction, sizeAction, updateElement, capture, redraw) {

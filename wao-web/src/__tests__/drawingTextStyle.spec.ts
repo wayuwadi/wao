@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { contrastingText, readTextStyle, setTextRange, styleSvgText } from '@/utils/drawingTextStyle.mjs'
+import { contrastingText, formatTextRange, readTextStyle, safeTextHref, setTextRange, styleSvgText, textLinkRange } from '@/utils/drawingTextStyle.mjs'
 
 it('重叠选区只替换选中的字符，清除后保留邻近颜色', () => {
   const runs = setTextRange([], 0, 6, '#c92a2a')
@@ -54,4 +54,37 @@ it('局部大字在 SVG 中与相邻文字共用基线，并为下一行留出�
   const span = node.querySelector('tspan')!
   expect([span.textContent, span.getAttribute('font-weight'), span.getAttribute('font-style'), span.getAttribute('font-size')]).toEqual(['待定', 'bold', 'italic', '80px'])
   expect([...node.querySelectorAll('text')].map(line => line.getAttribute('y'))).toEqual(['80', '120'])
+})
+
+it('在同一段中分别编辑、移除链接，保留交叠的粗体和另一条链接', () => {
+  const first = 'https://example.com/one', second = 'https://example.com/two'
+  let runs = formatTextRange([], 0, 3, { href: first })
+  runs = formatTextRange(runs, 1, 2, { bold: true })
+  runs = formatTextRange(runs, 6, 9, { href: second })
+  expect(textLinkRange(runs, 1, 1)).toEqual({ start: 0, end: 3, href: first })
+  expect(textLinkRange(runs, 2, 7).href).toBeUndefined()
+  expect(formatTextRange(runs, 0, 3, { href: undefined })).toEqual([
+    { start: 1, end: 2, bold: true }, { start: 6, end: 9, href: second },
+  ])
+})
+
+it('跨行链接在 SVG 中保留文字与目标，过滤不支持的地址', () => {
+  const href = 'https://example.com/item?id=1&lang=zh'
+  const element = { originalText: '甲乙丙丁', text: '甲乙\n丙丁', fontSize: 20, width: 40, height: 50,
+    customData: { waoTextStyle: { source: '甲乙丙丁', runs: [
+      { start: 0, end: 1, href: 'data:text/plain,hello' }, { start: 1, end: 3, href },
+    ] } } }
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  const lines = element.text.split('\n')
+  for (const line of lines) {
+    const child = document.createElementNS(node.namespaceURI, 'text')
+    child.textContent = line
+    node.append(child)
+  }
+  styleSvgText(node, element, lines)
+  expect([...node.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([['乙', href], ['丙', href]])
+  expect(node.textContent).toBe('甲乙丙丁')
+  for (const address of ['file:///tmp/test', '//example.com', 'https://user:pass@example.com/', 'javascript:void(0)']) {
+    expect(safeTextHref(address)).toBeUndefined()
+  }
 })

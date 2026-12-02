@@ -19,6 +19,7 @@ export function createTextInput(element) {
       const style = readTextStyle({ ...session.element, originalText: state.doc.textContent })
       return DecorationSet.create(state.doc, style.runs.map(run => {
         const css = []
+        if (run.href) css.push('text-decoration:underline', 'color:#1971c2')
         if (run.color) css.push('color:' + run.color)
         if (run.bold) css.push('font-weight:bold')
         if (run.italic) css.push('font-style:italic')

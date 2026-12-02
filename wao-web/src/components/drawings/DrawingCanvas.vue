@@ -7,6 +7,7 @@ import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
   LibraryItems,
+  PointerDownState,
 } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawTextElement, OrderedExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import { createElement } from 'react'
@@ -23,7 +24,8 @@ import type { DrawingSnapMode } from '@/composables/drawingSnapMode'
 import { calculateDrawingTidy, type DrawingTidyCanvas } from '@/utils/drawingTidyClient'
 import type { DrawingTidyRequest } from '@/utils/drawingTidy'
 import { sameLibraryItem } from '@/stores/drawingLibrary'
-import { readTextStyle, textSource, textStyleKey, type DrawingTextStyle } from '@/utils/drawingTextStyle.mjs'
+import { formatTextRange, safeTextHref, textLinkRange, readTextStyle, textSource, textStyleKey, type DrawingTextStyle } from '@/utils/drawingTextStyle.mjs'
+import DrawingTextLinkDialog from './DrawingTextLinkDialog.vue'
 import DrawingTextStyleDialog from './DrawingTextStyleDialog.vue'
 
 const props = defineProps<{
@@ -51,6 +53,10 @@ const host = ref<HTMLElement | null>(null)
 const placingMap = ref(false)
 const placement = ref<HTMLButtonElement>()
 const textStyleEditor = ref<{ element: ExcalidrawTextElement; value: DrawingTextStyle; version: number; nonce: number }>()
+type HitLink = { id: string; offset: number; href: string }
+const linkPreview = ref<(HitLink & { left: number; top: number })>()
+const linkEditor = ref<{ id: string; style: DrawingTextStyle; start: number; end: number }>()
+function dismissLinks() { linkPreview.value = undefined; linkEditor.value = undefined }
 const { effective } = useTheme()
 const pageVisible = usePageVisibility()
 const fontPreference = props.fontScope ? drawingFontPreference(props.fontScope) : undefined
@@ -270,8 +276,11 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
   const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
     button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
-    selectedText(selection) && button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, true))
-  if (selectedText(selection)) return button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle)
+    selectedText(selection) && button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, true),
+    selectedText(selection) && button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
+  if (selectedText(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
+    button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
   if (!execute || !canAlign(selection)) return button('思维导图', 'ri-node-tree', '在画布上放置思维导图', beginMindMap, mobile)
   const align = (action: CenterAction) => {
     const api = editableCanvas()
@@ -280,6 +289,57 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
   return createElement('div', { role: 'group', 'aria-label': '选区对齐', className: 'wao-drawing-selection-tools' },
     button('列居中', 'ri-align-center', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered')),
     button('行居中', 'ri-align-vertically', '行居中（对齐到同一横线）', () => align('alignVerticallyCentered')))
+}
+
+function openTextLink(hit?: HitLink) {
+  const api = canvasApi
+  if (!api || !ready || !pageVisible.value || props.inactive || host.value?.closest('[inert]')) return
+  const state = api.getAppState()
+  if (state.viewModeEnabled || state.isLoading) return
+  const id = hit?.id ?? state.editingTextElement?.id
+  const element = id ? api.getSceneElements().find(e => e.id === id) : selectedText(selectedElements(state.selectedElementIds))
+  if (element?.type !== 'text' || element.locked) return
+  const style = readTextStyle(element)
+  const input = state.editingTextElement && host.value?.querySelector<HTMLTextAreaElement>('.excalidraw-wysiwyg')
+  const start = hit?.offset ?? input?.selectionStart ?? 0
+  const end = hit?.offset ?? input?.selectionEnd ?? style.source.length
+  const range = textLinkRange(style.runs, start, end)
+  if (range.start === range.end) { toast('请先选中要添加链接的文字。'); return }
+  linkPreview.value = undefined
+  linkEditor.value = { id: element.id, style, start: range.start, end: range.end }
+}
+
+function saveTextLink(start: number, end: number, href?: string) {
+  const pending = linkEditor.value
+  const api = canvasApi
+  if (!api || !pending || !pageVisible.value || props.inactive || host.value?.closest('[inert]')) return
+  const elements = api.getSceneElementsIncludingDeleted()
+  const element = elements.find(e => e.id === pending.id && !e.isDeleted)
+  const style = element?.type === 'text' ? readTextStyle(element) : undefined
+  if (!style || element?.type !== 'text' || element.locked || api.getAppState().viewModeEnabled || style.source !== pending.style.source ||
+      JSON.stringify(style.runs) !== JSON.stringify(pending.style.runs)) {
+    dismissLinks()
+    toast('文字已发生变化，请重新选中后编辑链接。')
+    return
+  }
+  const runs = formatTextRange(style.runs, start, end, { href })
+  if (runs.length > 256) { toast('文字格式分段已达上限，请缩小选区或清除部分格式。'); return }
+  const customData = { ...element.customData }
+  if (runs.length || style.background) customData[textStyleKey] = { ...style, runs }
+  else delete customData[textStyleKey]
+  api.updateScene({ elements: elements.map(e => e === element ? newElementWith(e, { customData }) : e),
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+  dismissLinks()
+}
+
+function showClickedLink(tool: AppState['activeTool'], down: PointerDownState, event?: PointerEvent, pick?: () => HitLink | undefined) {
+  if (!host.value || !event || event.button !== 0 || tool.type !== 'selection' || down.drag.hasOccurred ||
+      props.inactive || !pageVisible.value || canvasApi?.getAppState().editingTextElement || linkEditor.value) return
+  const hit = pick?.()
+  if (!hit || !safeTextHref(hit.href)) return
+  const rect = host.value.getBoundingClientRect()
+  linkPreview.value = { ...hit, left: Math.max(0, Math.min(event.clientX - rect.left, rect.width - 180)),
+    top: Math.max(0, Math.min(event.clientY - rect.top + 12, rect.height - 48)) }
 }
 
 function openTextStyle() {
@@ -420,6 +480,7 @@ function render() {
     flushViewport()
     viewport = props.viewportScope ? drawingViewport(props.viewportScope) : undefined
     placingMap.value = false
+    dismissLinks()
     mountedKey = props.sceneKey
     ready = false
     lastScene = props.sceneJson
@@ -436,6 +497,8 @@ function render() {
       autoFocus: pageVisible.value && !props.inactive,
       excalidrawAPI: setCanvasApi,
       onChange: changed,
+      onPointerUp: showClickedLink,
+      onScrollChange: () => { linkPreview.value = undefined },
       renderTopRightUI: renderSelectionTools,
       onLibraryChange: (items: LibraryItems) => {
         if (canvasApi && mountedKey === key) libraryChanged(items)
@@ -452,17 +515,25 @@ if (fontPreference) watch(fontPreference.font, (family) => {
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
-  if (inactive) { placingMap.value = false; textStyleEditor.value = undefined }
+  if (inactive) { placingMap.value = false; textStyleEditor.value = undefined; dismissLinks() }
   else {
     applySnapMode(props.snapMode)
     syncCanvasLibrary()
   }
 })
 watch(pageVisible, (visible) => { if (visible) syncCanvasLibrary(true) })
-watch(pageVisible, (visible) => { if (!visible) { placingMap.value = false; textStyleEditor.value = undefined } })
+watch(pageVisible, (visible) => { if (!visible) { placingMap.value = false; textStyleEditor.value = undefined; dismissLinks() } })
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
   if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && event.key.toLowerCase() === 'k' &&
+      event.target instanceof Element && event.target.closest('.excalidraw-wysiwyg') && host.value?.contains(event.target)) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    openTextLink()
+    return
+  }
+  if (event.key === 'Escape') linkPreview.value = undefined
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -494,7 +565,13 @@ onBeforeUnmount(() => {
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
   >
-    <div ref="host" class="drawing-host" />
+    <div ref="host" class="drawing-host" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
+    <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">
+      <a :href="linkPreview.href" :title="linkPreview.href" target="_blank" rel="noopener noreferrer">打开链接 ↗</a>
+      <button type="button" @click="openTextLink(linkPreview)">编辑链接</button>
+    </div>
+    <DrawingTextLinkDialog v-if="linkEditor" :style-value="linkEditor.style" :start="linkEditor.start" :end="linkEditor.end"
+      @close="dismissLinks" @apply="saveTextLink" />
     <div v-if="placingMap" class="map-placement" @keydown.esc.stop.prevent="placingMap = false">
       <button ref="placement" type="button" class="map-placement-area" aria-label="放置思维导图，按回车放在画布中央" @click="placeMindMap"></button>
       <div class="map-placement-hint"><span>点击画布放置思维导图</span><button type="button" @click="placingMap = false">取消</button></div>
@@ -506,6 +583,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .drawing-canvas { position: relative; }
+.drawing-link-popover { position: absolute; z-index: 5; display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-sm); }
+.drawing-link-popover a, .drawing-link-popover button { padding: var(--wao-space-1); border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 .map-placement { position: absolute; inset: 0; z-index: 5; }
 .map-placement-area { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; cursor: crosshair; }
 .map-placement-hint { position: absolute; top: var(--wao-space-2); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: var(--wao-space-2); padding: var(--wao-space-1) var(--wao-space-2); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); white-space: nowrap; }
