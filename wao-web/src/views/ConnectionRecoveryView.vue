@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 const route = useRoute()
@@ -11,12 +11,38 @@ const target = computed(() => {
   return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
     && !value.startsWith('/connection-recovery') ? value : '/'
 })
+const pauses = [1500, 5000, 15000, 30000]
+let attempt = 0
+let timer: ReturnType<typeof setTimeout>
+let active = true
+function schedule() {
+  clearTimeout(timer)
+  if (active && session.connectionRetryable && !document.hidden && navigator.onLine !== false) {
+    timer = setTimeout(reconnect, pauses[Math.min(attempt++, pauses.length - 1)])
+  }
+}
+function resume() {
+  if (session.connectionRetryable && !document.hidden && navigator.onLine !== false) { attempt = 0; void reconnect() }
+}
+onMounted(() => {
+  window.addEventListener('online', resume)
+  document.addEventListener('visibilitychange', resume)
+  schedule()
+})
+onBeforeUnmount(() => {
+  active = false
+  clearTimeout(timer)
+  window.removeEventListener('online', resume)
+  document.removeEventListener('visibilitychange', resume)
+})
 async function reconnect() {
   if (retrying.value) return
   retrying.value = true
+  clearTimeout(timer)
   try {
     await session.initialize()
-    if (!session.connectionError) await router.replace(target.value)
+    if (active && !session.connectionError) await router.replace(target.value)
+    else schedule()
   } finally {
     retrying.value = false
   }

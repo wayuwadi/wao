@@ -273,6 +273,7 @@ describe('HTTP 网关短暂故障自愈', () => {
         }),
       ).rejects.toBeInstanceOf(AxiosError)
       expect(calls).toBe(1)
+      expect(isSessionPaused()).toBe(false)
     }
     const abort = new AbortController()
     resumeSessionRequests()

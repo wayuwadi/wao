@@ -105,6 +105,13 @@ async function routeAsset(request, asset) {
 }
 
 self.addEventListener('fetch', (event) => {
+  const request = event.request
+  const url = new URL(request.url)
+  if (request.method === 'GET' && request.mode === 'navigate' && url.origin === self.location.origin &&
+      url.pathname === '/drawings' && (event.replacesClientId || request.isReloadNavigation)) {
+    event.respondWith(reloadDrawing(event))
+    return
+  }
   const asset = assetPath(event.request)
   if (asset) event.respondWith(routeAsset(event.request, asset))
   else {
@@ -116,6 +123,24 @@ self.addEventListener('fetch', (event) => {
     }
   }
 })
+
+// A 204 navigation keeps the original document, including its full-resolution canvas.
+// Only retain the current drawing page on a failed reload. Never cache private HTML or API data.
+async function reloadDrawing(event) {
+  let response
+  try {
+    response = await fetch(event.request)
+    if (![502, 503, 504].includes(response.status)) return response
+  } catch (error) {
+    if (event.request.signal.aborted) throw error
+  }
+  const previous = event.replacesClientId && await self.clients.get(event.replacesClientId)
+  const target = new URL(event.request.url)
+  if (event.request.isReloadNavigation || (previous && previous.url.split('#')[0] === target.href.split('#')[0])) {
+    return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+  }
+  return response || Response.error()
+}
 
 function privateFilePath(request) {
   const url = new URL(request.url)

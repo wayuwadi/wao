@@ -176,3 +176,11 @@ for (const [index, { path }] of editors.entries()) {
       : ['this.props?.onPointerUp?.(s,t),', 'this.props?.onPointerUp?.(s,t,r,()=>pickTextLink(this,t,yt)),'],
   ])
 }
+
+// Imported screenshots often contain small text. Keep the original bytes when they
+// already fit the editor's file budget. Larger files retain the native resize path.
+for (const [index, { path }] of editors.entries()) {
+  patchHooks(path, [index === 0
+    ? ['imageFile = await resizeImageFile(imageFile, {', 'if (imageFile.size > MAX_ALLOWED_FILE_BYTES) imageFile = await resizeImageFile(imageFile, {']
+    : ['t=await wa(t,{maxWidthOrHeight:Lh})', 't.size>Zd&&(t=await wa(t,{maxWidthOrHeight:Lh}))']])
+}

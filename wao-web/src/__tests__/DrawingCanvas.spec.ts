@@ -145,7 +145,7 @@ it('隐藏页签不抢占当前页面的保存快捷键', () => {
 it('吸附偏好优先于文件网格设置，切换时不修改草图或撤销栈', async () => {
   const wrapper = mount(DrawingCanvas, {
     props: {
-      sceneJson: '{"appState":{"gridModeEnabled":true}}',
+      sceneJson: '{"appState":{"gridModeEnabled":true,"shouldCacheIgnoreZoom":true}}',
       sceneKey: 'legacy',
       name: '旧草图',
       snapMode: 'objects',
@@ -158,7 +158,7 @@ it('吸附偏好优先于文件网格设置，切换时不修改草图或撤销�
   }>
   const updateScene = vi.fn()
   props.excalidrawAPI({ updateScene })
-  expect(props.initialData.appState).toEqual({ objectsSnapModeEnabled: true, gridModeEnabled: false })
+  expect(props.initialData.appState).toEqual({ objectsSnapModeEnabled: true, gridModeEnabled: false, shouldCacheIgnoreZoom: false })
   props.onChange([], props.initialData.appState, {})
 
   await wrapper.setProps({ snapMode: 'grid' })

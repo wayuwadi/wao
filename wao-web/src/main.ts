@@ -14,6 +14,10 @@ import { retireUnusedStorage } from './utils/retireUnusedStorage'
 import { prepareNoteDraftStorage } from './utils/noteDraftStorage'
 import { installStandalonePhoneViewport } from './utils/standalonePhoneViewport'
 
+// Load the exact fonts shipped with the editor from the WAO release, including Chinese subsets.
+Object.assign(window, { EXCALIDRAW_ASSET_PATH: import.meta.env.DEV
+  ? '/node_modules/@excalidraw/excalidraw/dist/prod/' : import.meta.env.BASE_URL + 'assets/' })
+
 const disposePhoneViewport = installStandalonePhoneViewport()
 if (import.meta.hot) import.meta.hot.dispose(disposePhoneViewport)
 

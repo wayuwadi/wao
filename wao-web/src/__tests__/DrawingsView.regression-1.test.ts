@@ -212,7 +212,7 @@ describe('草图保存与文件管理回归', () => {
     expect(w.text()).toContain('列表不可用')
   })
 
-  it('保存失败应拒绝更新刷新请求', async () => {
+  it('云端失败但本机已记录时允许刷新', async () => {
     vi.mocked(saveDrawing).mockRejectedValue(new Error('离线'))
     const w = await open()
     change(w, scene('pending'))
@@ -227,7 +227,50 @@ describe('草图保存与文件管理回归', () => {
         },
       }),
     )
-    await expect(pending).rejects.toThrow()
+    await expect(pending).resolves.toBeUndefined()
+  })
+
+  it('离线保持原画布，草稿落盘后允许刷新，联网自动从原版本提交最新修改', async () => {
+    const w = await open()
+    const original = w.get('.canvas-stub').element
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+    const stored = deferred<void>()
+    vi.mocked(writeDrawingDraft).mockReturnValue(stored.promise)
+    change(w, scene('含原图的草稿'))
+    await w.vm.$nextTick()
+    await w.get('.save-button').trigger('click')
+    const guard = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(guard()).toBe(true)
+    stored.resolve()
+    await flushPromises()
+    expect(guard()).toBe(false)
+    expect(saveDrawing).not.toHaveBeenCalled()
+    expect(w.get('.canvas-stub').element).toBe(original)
+    expect(w.text()).toContain('连接恢复后自动同步')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('a', scene('含原图的草稿'), 1)
+    expect(w.get('.canvas-stub').element).toBe(original)
+    expect(w.text()).toContain('已保存到账号')
+  })
+
+  it('网络指示仍在线时退避重试原快照，再用新版本保存后续编辑', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.mocked(saveDrawing).mockRejectedValueOnce(Object.assign(new Error('gateway timeout'), { status: 504 }))
+    const w = await open()
+    change(w, scene('first'))
+    await w.vm.$nextTick()
+    await w.get('.save-button').trigger('click')
+    await flushPromises()
+    change(w, scene('second'))
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(vi.mocked(saveDrawing).mock.calls).toEqual([
+      ['a', scene('first'), 1], ['a', scene('first'), 1], ['a', scene('second'), 2],
+    ])
+    expect(w.text()).toContain('已保存到账号')
   })
 
   it('导入内容与云端一致时使用云端最新版本号', async () => {
@@ -271,8 +314,10 @@ describe('草图保存与文件管理回归', () => {
     await w.vm.$nextTick()
     await w.get('.save-button').trigger('click')
     await flushPromises()
+    expect(writeDrawingDraft).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(writeDrawingDraft).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(removeDrawingDraft).mock.invocationCallOrder[0]!)
     await vi.advanceTimersByTimeAsync(500)
-    expect(writeDrawingDraft).not.toHaveBeenCalled()
+    expect(writeDrawingDraft).toHaveBeenCalledTimes(1)
     expect(removeDrawingDraft).toHaveBeenCalledWith('member-a', 'a')
   })
 
