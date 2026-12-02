@@ -103,14 +103,14 @@ function harness(overrides = {}) {
     return new Response('cloud same release', { headers: { 'content-type': 'text/javascript' } })
   }
   vm.runInNewContext(readFileSync(new URL('../public/edge-static-worker.js', import.meta.url), 'utf8'),
-    { self, fetch, URL, Response, Headers, ReadableStream, Uint8Array, TextDecoder, AbortController, crypto: webcrypto, setTimeout, clearTimeout })
+    { self, fetch, caches: overrides.caches, URL, Response, Headers, ReadableStream, Uint8Array, TextDecoder, AbortController, AbortSignal, crypto: webcrypto, setTimeout, clearTimeout })
   return {
     calls,
     request(url = origin + path, options = {}) {
       let pending
       const request = new Request(url, options)
       if (options.destination) Object.defineProperty(request, 'destination', { value: options.destination })
-      if (options.drawingReload) Object.defineProperty(request, 'mode', { value: 'navigate' })
+      if (options.drawingReload || options.coldNavigation) Object.defineProperty(request, 'mode', { value: 'navigate' })
       listeners.get('fetch')({ request, replacesClientId: options.drawingReload ? 'previous' : '', respondWith(value) { pending = value } })
       return pending
     },
@@ -239,4 +239,15 @@ test('草图原页刷新断线保留当前页面，成功响应与权限拒绝�
   }
   const h = harness({ previous: { url }, respond: () => new Response('', { status: 503 }) })
   assert.equal((await h.request(origin + '/drawings?drawing=other', { drawingReload: true })).status, 503)
+})
+
+test('离线冷启动可以打开预装的阅读器，服务端拒绝访问时仍传递真实响应', async () => {
+  const cached = new Response('offline reader')
+  for (const status of [403, 404, 503]) {
+    const h = harness({ caches: { match: async () => cached }, respond: () => new Response('origin', { status }) })
+    const response = await h.request(origin + '/drawings', { coldNavigation: true })
+    assert.equal(await response.clone().text(), status === 503 ? 'offline reader' : 'origin')
+    assert.equal(response.status, status === 503 ? 200 : status)
+    assert.equal(h.request(origin + '/vault', { coldNavigation: true }), undefined)
+  }
 })

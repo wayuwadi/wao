@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
+import { acknowledgeDrawingDraft, readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
 
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()))
 afterEach(() => vi.unstubAllGlobals())
@@ -47,16 +47,28 @@ it('旧草稿仅在个人文件授权成功后迁移一次，共享画板不读�
   expect(await readDrawingDraft('a', draft.id, true)).toBeNull()
 })
 
-it('最近场景与未保存草稿独立，同账号替换后只保留当前画板', async () => {
+it('最近场景与未保存草稿独立，保留同账号的多个画板并独立释放', async () => {
   await writeDrawingDraft(draft)
-  await writeDrawingSnapshot('account:a', draft)
+  const snapshot = { id: draft.id, revision: 3, sceneJson: draft.sceneJson, title: '甲' }
+  await writeDrawingSnapshot('account:a', snapshot)
   expect(await readDrawingSnapshot('account:a', draft.id)).toMatchObject({ revision: 3, sceneJson: draft.sceneJson })
   expect(await readDrawingSnapshot('account:b', draft.id)).toBeUndefined()
-  await writeDrawingSnapshot('account:a', { ...draft, id: 'next' })
+  await writeDrawingSnapshot('account:a', { ...snapshot, id: 'next' })
+  expect(await readDrawingSnapshot('account:a', draft.id)).toMatchObject({ id: draft.id })
   await forgetDrawingSnapshot('account:a', draft.id)
   expect(await readDrawingSnapshot('account:a', draft.id)).toBeUndefined()
   expect(await readDrawingSnapshot('account:a', 'next')).toBeDefined()
   await forgetDrawingSnapshot('account:a', 'next')
   expect(await readDrawingSnapshot('account:a', 'next')).toBeUndefined()
   expect(await readDrawingDraft('a', draft.id)).toMatchObject(draft)
+})
+
+it('后台续传完成时只清除已确认的那一笔，保留另一窗口的新编辑', async () => {
+  await writeDrawingDraft(draft)
+  const next = { ...draft, updatedAt: 2, sceneJson: '更新的草稿' }
+  await writeDrawingDraft(next)
+  expect(await acknowledgeDrawingDraft(draft)).toBe(false)
+  expect(await readDrawingDraft('a', draft.id)).toMatchObject(next)
+  expect(await acknowledgeDrawingDraft(next)).toBe(true)
+  expect(await readDrawingDraft('a', draft.id)).toBeNull()
 })

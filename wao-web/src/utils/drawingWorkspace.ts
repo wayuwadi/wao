@@ -27,3 +27,18 @@ export function drawingWorkspace(account: string | undefined, member: string) {
   }
   return { read, write }
 }
+
+const identityKey = 'wao:drawing-offline-owner'
+export function setOfflineDrawingOwner(account?: string, member?: string) {
+  try {
+    if (account && member) localStorage.setItem(identityKey, JSON.stringify([account, member]))
+    else localStorage.removeItem(identityKey)
+  } catch { /* private browsing may disable persistent storage */ }
+}
+
+export function offlineDrawingOwner(): [string, string] | undefined {
+  try {
+    const pair = JSON.parse(localStorage.getItem(identityKey) ?? 'null')
+    if (Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === 'string' && v)) return [pair[0], pair[1]]
+  } catch { /* no authorized local workspace */ }
+}

@@ -6,6 +6,8 @@ import vue from '@vitejs/plugin-vue'
 import { webUpdateNotice } from '@plugin-web-update-notification/vite'
 import vueDevTools from 'vite-plugin-vue-devtools'
 // @ts-expect-error Build-only JavaScript helper, exercised through node:test.
+import { offlineDrawingsBuild } from './scripts/offline-drawings-build.mjs'
+// @ts-expect-error Build-only JavaScript helper.
 import { edgeBuildPlugin } from './scripts/edge-build.mjs'
 // @ts-expect-error Build-only JavaScript helper, exercised through node:test.
 import { releaseHighlightsPlugin } from './scripts/release-highlights.mjs'
@@ -41,7 +43,9 @@ const archive = [...confirmedGuides, ...releaseHistory].filter((item, index, all
 // https://vite.dev/config/
 export default defineConfig({
   base: buildCommitSha ? `/releases/${buildCommitSha}/` : '/',
+  build: { rollupOptions: { input: { index: 'index.html', offlineDrawings: 'src/offlineDrawingsEntry.ts' } } },
   plugins: [
+    offlineDrawingsBuild(),
     vue(),
     gameAssetsDevPlugin(),
     // 调试插件按需开启，避免真实数据页面的调试采集拖慢浏览器验收。

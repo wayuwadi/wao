@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { offlineDrawingOwner } from '@/utils/drawingWorkspace'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 const route = useRoute()
@@ -10,6 +11,11 @@ const target = computed(() => {
   const value = route.query.redirect
   return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
     && !value.startsWith('/connection-recovery') ? value : '/'
+})
+const OfflineDrawings = defineAsyncComponent(() => import('@/components/drawings/OfflineDrawings.vue'))
+const offlineTarget = computed(() => {
+  const url = new URL(target.value, location.origin)
+  return url.pathname === '/drawings' && session.connectionRetryable && offlineDrawingOwner() ? url : null
 })
 const pauses = [1500, 5000, 15000, 30000]
 let attempt = 0
@@ -25,6 +31,7 @@ function resume() {
   if (session.connectionRetryable && !document.hidden && navigator.onLine !== false) { attempt = 0; void reconnect() }
 }
 onMounted(() => {
+  if (offlineTarget.value) return
   window.addEventListener('online', resume)
   document.addEventListener('visibilitychange', resume)
   schedule()
@@ -50,7 +57,8 @@ async function reconnect() {
 </script>
 
 <template>
-  <main class="connection-page">
+  <OfflineDrawings v-if="offlineTarget" :requested="offlineTarget.searchParams.get('drawing') ?? undefined" />
+  <main v-else class="connection-page">
     <section aria-labelledby="connection-heading">
       <h1 id="connection-heading">暂时无法连接 WAO</h1>
       <p>还无法确认登录状态，不代表你已经退出登录。请检查网络后重试，连接恢复后会继续打开原页面。</p>
