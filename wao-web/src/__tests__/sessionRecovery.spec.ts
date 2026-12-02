@@ -39,7 +39,7 @@ it('并发初始化共享请求，403不能当成未登录', async () => {
   expect(store.initialized).toBe(false)
   expect(store.connectionError).not.toBe('')
 })
-it('恢复页重试后回原地址并保留查询参数', async () => {
+it.each(['button', 'online'])('恢复页通过 %s 重试后回原地址并保留查询参数', async (trigger) => {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/connection-recovery', component: ConnectionRecoveryView },
     { path: '/todo', component: { template: '<div>待办</div>' } },
@@ -47,9 +47,11 @@ it('恢复页重试后回原地址并保留查询参数', async () => {
   await router.push('/connection-recovery?redirect=%2Ftodo%3Ffilter%3Dmine')
   const store = useSessionStore()
   store.connectionError = '断网'
+  store.connectionRetryable = true
   vi.mocked(auth.getSession).mockResolvedValue(account)
   const wrapper = mount(ConnectionRecoveryView, { global: { plugins: [router] } })
-  await wrapper.get('button').trigger('click')
+  if (trigger === 'online') window.dispatchEvent(new Event('online'))
+  else await wrapper.get('button').trigger('click')
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe('/todo?filter=mine')
   wrapper.unmount()

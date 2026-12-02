@@ -108,7 +108,7 @@ function initialData(): ExcalidrawInitialDataState {
     ...scene,
     libraryItems: props.libraryItems === undefined ? scene?.libraryItems : undefined,
     scrollToContent: !viewport?.initial,
-    appState: { ...scene?.appState, ...viewport?.initial, ...fontState(), ...snapState(props.snapMode) },
+    appState: { ...scene?.appState, shouldCacheIgnoreZoom: false, ...viewport?.initial, ...fontState(), ...snapState(props.snapMode) },
   }
 }
 

@@ -1,5 +1,5 @@
 import { fileURLToPath, URL } from 'node:url'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
 
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -56,6 +56,21 @@ export default defineConfig({
       checkOnLoadFileError: false,
       logVersion: false,
     }),
+    {
+      name: 'wao-drawing-fonts',
+      apply: 'build',
+      generateBundle() {
+        const fonts = new URL('./node_modules/@excalidraw/excalidraw/dist/prod/fonts/', import.meta.url)
+        for (const family of readdirSync(fonts, { withFileTypes: true })) {
+          if (!family.isDirectory()) continue
+          for (const file of readdirSync(new URL(family.name + '/', fonts))) {
+            if (!file.endsWith('.woff2')) continue
+            const path = family.name + '/' + file
+            this.emitFile({ type: 'asset', fileName: 'assets/fonts/' + path, source: readFileSync(new URL(path, fonts)) })
+          }
+        }
+      },
+    },
     edgeBuildPlugin(buildCommitSha),
     gitReleasePlugin(gitRelease),
     releaseHighlightsPlugin(gitRelease.edition, [gitRelease.edition, ...archive.filter(item => item.id !== gitRelease.edition.id)]),

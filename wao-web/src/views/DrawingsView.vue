@@ -78,6 +78,7 @@ const DrawingTidyDialog = defineAsyncComponent(() => import('@/components/drawin
 const DrawingPhotoDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingPhotoDialog.vue'))
 import { drawingWorkspace } from '@/utils/drawingWorkspace'
 import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft, type DrawingDraft } from '@/utils/drawingDrafts'
+import { createReadRecovery, isTransientReadFailure } from '@/utils/readRecovery'
 import { sameDrawingContent } from '@/utils/drawingScene'
 import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
@@ -107,6 +108,10 @@ const listError = ref('')
 const versionsError = ref('')
 const draftError = ref('')
 const draftScene = ref('')
+let durableRevision = 0
+let durablePending: DrawingDraft['pendingSave']
+const connected = ref(navigator.onLine !== false)
+const waitingForNetwork = ref(false)
 const transitioning = ref(false)
 const deletingId = ref('')
 const conflict = ref(false)
@@ -214,7 +219,12 @@ async function loadGroups() {
     groups.value = result.groups
     assignments.value = Object.fromEntries(result.assignments.map(item => [item.fileId, item.groupId]))
     order.value = result.order ?? []; orderRevision.value = result.revision ?? 0
-  } catch { groupError.value = '分组读取失败，请重试' }
+  } catch (cause) {
+    if (sameOwner()) {
+      groupError.value = '分组读取失败，请重试'
+      recovery.queue('groups', cause)
+    }
+  }
   finally { groupLoading.value = false }
 }
 function showDialog(mode: 'new-group' | 'rename-group' | 'rename-file', id = '', name = '') {
@@ -356,6 +366,23 @@ const sidebarOpen = ref(!props.embedded)
 const syncState = ref<SyncState>('loading')
 const error = ref('')
 const dirty = ref(false)
+const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups'>({
+  pending: new Set(),
+  identity: () => sameOwner() ? owner : '',
+  available: () => connected.value && sameOwner() && !document.hidden,
+  failed: job => {
+    if (job === 'directory') return !!listError.value && !loadingList.value
+    if (job === 'groups') return !!groupError.value && !groupLoading.value
+    if (job === 'open') return !!openFailure.value && !transitioning.value
+    return dirty.value && !conflict.value && waitingForNetwork.value
+  },
+  retry: async job => {
+    if (job === 'directory') await loadDirectory()
+    else if (job === 'groups') await loadGroups()
+    else if (job === 'open') { if (openFailure.value) await openFile(openFailure.value.id) }
+    else await saveNow()
+  },
+})
 const page = ref<HTMLElement | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 const editingTitle = ref(false)
@@ -507,7 +534,10 @@ async function loadDirectory() {
     }
     return loaded
   } catch (cause) {
-    if (sameOwner()) listError.value = message(cause, '草图文件列表读取失败')
+    if (sameOwner()) {
+      listError.value = message(cause, '草图文件列表读取失败')
+      recovery.queue('directory', cause)
+    }
     return null
   } finally {
     loadingList.value = false
@@ -631,6 +661,9 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     pendingSave = pendingConfirmed ? undefined : targetPendingSave
     revision.value = draft && targetDirty && !pendingConfirmed ? draft.revision : remote.revision
     draftScene.value = draft?.sceneJson ?? ''
+    durableRevision = draft?.revision ?? 0
+    durablePending = draft?.pendingSave
+    waitingForNetwork.value = false
     draftError.value = ''
     error.value = ''
     ++versionsRequest
@@ -656,6 +689,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     const status = (cause as { status?: number })?.status
     if (status === 403 || status === 404) releaseTab(id)
     openFailure.value = { id, message: message(cause, '草图文件读取失败') }
+    recovery.queue('open', cause)
   } finally {
     request.abort()
     if (openingRequest === request) openingRequest = undefined
@@ -764,6 +798,8 @@ function persistDraft() {
       () => {
         if (activeId.value === id && sceneJson.value === capturedScene) {
           draftScene.value = capturedScene
+          durableRevision = capturedRevision
+          durablePending = capturedPending
           draftError.value = ''
         }
         return true
@@ -856,13 +892,22 @@ async function saveNow() {
   }
 
   const id = current.value.id
+  if (!connected.value) {
+    waitingForNetwork.value = true
+    syncState.value = 'dirty'
+    await persistDraft()
+    return
+  }
   savePromise = (async () => {
     while (sameOwner() && current.value?.id === id && dirty.value && !conflict.value) {
       // Retry the exact unconfirmed snapshot first. Sending newer edits with its
       // old revision would conflict with our own successful but timed-out save.
       const capturedScene = pendingSave?.sceneJson ?? sceneJson.value
       const capturedRevision = pendingSave?.revision ?? revision.value
-      pendingSave = { sceneJson: capturedScene, revision: capturedRevision }
+      if (!pendingSave) {
+        pendingSave = { sceneJson: capturedScene, revision: capturedRevision }
+        void persistDraft()
+      }
       const capturedTitle = current.value.title
       syncState.value = 'saving'
       error.value = ''
@@ -870,6 +915,8 @@ async function saveNow() {
         const saved = await saveDrawing(id, capturedScene, capturedRevision)
         if (!sameOwner() || activeId.value !== id || !current.value) return
         pendingSave = undefined
+        waitingForNetwork.value = false
+        recovery.succeeded('save')
         // A rename may finish while the scene response is in flight.
         if (current.value.title !== capturedTitle) saved.title = current.value.title
         updateSummary(saved)
@@ -893,11 +940,13 @@ async function saveNow() {
         error.value = message(cause, '草图保存失败')
         const status = cause as { response?: { status?: number }; status?: number }
         const code = status?.response?.status ?? status?.status
-        if (code && code < 500) pendingSave = undefined
+        if (code && code < 500 && code !== 408 && code !== 429) pendingSave = undefined
         conflict.value =
           status?.response?.status === 409 ||
           status?.status === 409 ||
           /其它页面|其他页面|版本冲突/.test(error.value)
+        waitingForNetwork.value = !conflict.value && isTransientReadFailure(cause)
+        if (waitingForNetwork.value) recovery.queue('save', cause)
         syncState.value = conflict.value ? 'conflict' : 'error'
         await persistDraft()
         return
@@ -1180,14 +1229,49 @@ async function useCloudVersion() {
   }
 }
 
+function hasDurableScene() {
+  return !dirty.value || (!!owner && !draftError.value && draftScene.value === sceneJson.value &&
+    durableRevision === revision.value && durablePending === pendingSave)
+}
+
+function hasVolatileEdits() {
+  return !hasDurableScene() || (editingTitle.value && titleDraft.value !== current.value?.title)
+}
+
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (!library.pending && !dirty.value && (!editingTitle.value || titleDraft.value === current.value?.title)) return
+  if (!hasVolatileEdits() && !library.pending) return
   event.preventDefault()
   event.returnValue = ''
 }
 
+function retainOfflineCanvas(event: NavigateEvent) {
+  if (event.navigationType === 'reload' && event.cancelable && current.value && pageVisible.value &&
+      !props.embedded && sameOwner() && !connected.value) {
+    event.preventDefault()
+    if (dirty.value) void persistDraft()
+    resumeDrawing()
+  }
+}
+
+function offline() {
+  connected.value = false
+  if (dirty.value && !conflict.value) waitingForNetwork.value = true
+  clearTimeout(saveTimer)
+  if (dirty.value) void persistDraft()
+}
+
+function resumeDrawing() {
+  const wasOffline = !connected.value
+  connected.value = navigator.onLine !== false
+  if (!connected.value || !sameOwner() || document.hidden) return
+  refreshLibrary()
+  recovery.resume()
+  if ((wasOffline || waitingForNetwork.value) && dirty.value && !conflict.value && !savePromise) void saveNow()
+  else if (wasOffline && !dirty.value && pageVisible.value) void refreshOnReturn()
+}
+
 function refreshLibrary() {
-  if (sameOwner() && pageVisible.value && !document.hidden) void library.sync()
+  if (connected.value && sameOwner() && pageVisible.value && !document.hidden) void library.sync()
 }
 
 function checkLibraryInstallLink() {
@@ -1242,8 +1326,10 @@ onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('hashchange', checkLibraryInstallLink)
   window.addEventListener('focus', refreshLibrary)
-  window.addEventListener('online', refreshLibrary)
-  document.addEventListener('visibilitychange', refreshLibrary)
+  window.navigation?.addEventListener('navigate', retainOfflineCanvas)
+  window.addEventListener('offline', offline)
+  window.addEventListener('online', resumeDrawing)
+  document.addEventListener('visibilitychange', resumeDrawing)
   document.addEventListener('fullscreenchange', fullscreenChanged)
   refreshLibrary()
   checkLibraryInstallLink()
@@ -1264,8 +1350,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('hashchange', checkLibraryInstallLink)
   window.removeEventListener('focus', refreshLibrary)
-  window.removeEventListener('online', refreshLibrary)
-  document.removeEventListener('visibilitychange', refreshLibrary)
+  window.navigation?.removeEventListener('navigate', retainOfflineCanvas)
+  window.removeEventListener('offline', offline)
+  window.removeEventListener('online', resumeDrawing)
+  recovery.dispose()
+  document.removeEventListener('visibilitychange', resumeDrawing)
   document.removeEventListener('fullscreenchange', fullscreenChanged)
 })
 watch(
@@ -1373,7 +1462,12 @@ watch(() => [localRoute?.query.drawing, loadingList.value, transitioning.value, 
 })
 watch(() => localRoute?.query.drawing, requested => { if (!requested) handledRouteDrawing = '' })
 useSaveBeforeRefresh(async () => {
-  if (!(await settleEdits())) throw new Error('草图尚未保存，请先处理保存失败或版本冲突')
+  if (dirty.value || editingTitle.value) {
+    if (connected.value && !waitingForNetwork.value) await settleEdits()
+    if (dirty.value) await persistDraft()
+    if (hasVolatileEdits())
+      throw new Error('本机仍有未记录的修改，请先保存或备份')
+  }
   if (library.pending) {
     await library.sync()
     if (library.pending) throw new Error('素材未同步到账号，请先重试同步。')
@@ -1646,11 +1740,11 @@ defineExpose({ flush: flushEmbedded })
         <button
           v-if="dirty && syncState !== 'conflict'"
           class="save-button"
-          aria-label="立即保存"
+          :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
           :disabled="syncState === 'saving'"
           @click="saveNow"
         >
-          <i class="ri-save-3-line"></i>立即保存
+          <i class="ri-save-3-line"></i>{{ waitingForNetwork ? '重试保存' : '立即保存' }}
         </button>
         <button
           v-if="current && owner && sameOwner() && (current.canShare ?? !current.docId)"
@@ -1688,6 +1782,11 @@ defineExpose({ flush: flushEmbedded })
         </button>
       </header>
 
+      <div v-if="current && !conflict && !draftError && (!connected || waitingForNetwork)" class="drawing-network-status error-banner" role="status">
+        <i class="ri-wifi-off-line" aria-hidden="true"></i>
+        <span>{{ dirty ? (draftScene === sceneJson && !draftError ? '本机草稿已记录，连接恢复后自动同步' : '连接中断，正在保留本机修改') : '连接中断，仍可查看和编辑当前草图' }}</span>
+        <button v-if="dirty && connected && !conflict" @click="useCloudVersion">重新读取云端</button>
+      </div>
       <div v-if="exportError" class="error-banner" role="alert">
         <span>{{ exportError }}</span>
         <button type="button" @click="exportError = ''">关闭</button>
@@ -1713,7 +1812,7 @@ defineExpose({ flush: flushEmbedded })
         <button type="button" @click="loadList">重试读取</button>
       </div>
       <div
-        v-if="error"
+        v-if="error && (!waitingForNetwork || conflict)"
         class="error-banner"
         :class="{ conflict: syncState === 'conflict' }"
         role="alert"
@@ -1820,6 +1919,7 @@ defineExpose({ flush: flushEmbedded })
 </template>
 
 <style scoped>
+.drawing-network-status { display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1) var(--wao-space-2); color: var(--wao-text-2); font-size: var(--wao-font-help); }
 .drawing-meta { display:flex; align-items:center; gap:var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 .drawing-meta a { color:var(--wao-primary-text); }
 .edited-at { white-space:nowrap; }

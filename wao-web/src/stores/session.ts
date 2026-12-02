@@ -1,3 +1,4 @@
+import { isTransientReadFailure } from '@/utils/readRecovery'
 import { setDesktopCacheMember } from '@/api/desktopCache'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
@@ -23,6 +24,7 @@ export const useSessionStore = defineStore('session', () => {
   const pendingClaim = ref<AuthResolution | null>(null)
   const initialized = ref(false)
   const connectionError = ref('')
+  const connectionRetryable = ref(false)
   const recoveryRequired = ref(false)
   let initializePromise: Promise<void> | null = null
 
@@ -66,6 +68,7 @@ export const useSessionStore = defineStore('session', () => {
     setDesktopCacheMember(session.member.id)
     account.value = session
     connectionError.value = ''
+    connectionRetryable.value = false
     initialized.value = true
     pendingClaim.value = null
     recoveryRequired.value = false
@@ -109,6 +112,7 @@ export const useSessionStore = defineStore('session', () => {
     if (initialized.value) return
     if (!initializePromise) {
       connectionError.value = ''
+      connectionRetryable.value = false
       initializePromise = getSession()
         .then((value) => {
           accept(value)
@@ -121,6 +125,7 @@ export const useSessionStore = defineStore('session', () => {
             account.value = null
             initialized.value = true
           } else {
+            connectionRetryable.value = isTransientReadFailure(error)
             connectionError.value = error instanceof Error ? error.message : '暂时无法连接服务器'
           }
         })
@@ -161,6 +166,7 @@ export const useSessionStore = defineStore('session', () => {
     pendingClaim,
     initialized,
     connectionError,
+    connectionRetryable,
     recoveryRequired,
     authed,
     userId,

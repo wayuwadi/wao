@@ -86,7 +86,7 @@ test('unsafe inline downloads fall back once; body failures after headers never 
 function harness(overrides = {}) {
   const listeners = new Map()
   const calls = []
-  const self = { location: { origin }, addEventListener: (name, fn) => listeners.set(name, fn) }
+  const self = { clients: { get: async () => overrides.previous }, location: { origin }, addEventListener: (name, fn) => listeners.set(name, fn) }
   const fetch = async (input, options) => {
     const url = typeof input === 'string' ? input : input.url
     calls.push({ url, options })
@@ -110,7 +110,8 @@ function harness(overrides = {}) {
       let pending
       const request = new Request(url, options)
       if (options.destination) Object.defineProperty(request, 'destination', { value: options.destination })
-      listeners.get('fetch')({ request, respondWith(value) { pending = value } })
+      if (options.drawingReload) Object.defineProperty(request, 'mode', { value: 'navigate' })
+      listeners.get('fetch')({ request, replacesClientId: options.drawingReload ? 'previous' : '', respondWith(value) { pending = value } })
       return pending
     },
   }
@@ -224,4 +225,18 @@ test('an unresponsive connection aborts early while a responding slow body keeps
   assert.equal(result.bytes[0], 42)
   assert.equal(delays[0], 1500)
   assert.ok(delays[1] > 10000)
+})
+
+test('草图原页刷新断线保留当前页面，成功响应与权限拒绝正常送达', async () => {
+  const url = origin + '/drawings?drawing=first'
+  for (const status of [200, 403, 503, 0]) {
+    const h = harness({ previous: { url }, respond: () => {
+      if (!status) throw new TypeError('Failed to fetch')
+      return new Response('', { status })
+    } })
+    assert.equal((await h.request(url, { drawingReload: true })).status, [0, 503].includes(status) ? 204 : status)
+    assert.equal(h.request(origin + '/todo', { drawingReload: true }), undefined)
+  }
+  const h = harness({ previous: { url }, respond: () => new Response('', { status: 503 }) })
+  assert.equal((await h.request(origin + '/drawings?drawing=other', { drawingReload: true })).status, 503)
 })

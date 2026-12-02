@@ -221,7 +221,8 @@ http.interceptors.response.use(
         )
       }
       const config = error.config as RetriableRequestConfig | undefined
-      if (error.response?.status === 401 && isProtectedRequest(config?.url ?? ''))
+      // Edge sessions expire independently. Only the main site's 401 expires the workspace.
+      if (!config?.waoEdgeOrigin && error.response?.status === 401 && isProtectedRequest(config?.url ?? ''))
         requireSessionRecovery()
       if (config?.waoEdgeOrigin) {
         // Cancellation and authorization failures are never transport failover.
