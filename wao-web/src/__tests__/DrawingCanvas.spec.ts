@@ -201,6 +201,7 @@ it('刷新及页签重新挂载时分别恢复视野，后台事件和缩放平�
   window.dispatchEvent(new Event('pagehide'))
   a.unmount()
   b.unmount()
+  sessionStorage.clear() // Closing the browser tab discards its window storage.
   for (const [id, view] of [['a', aView], ['b', bView]] as const) {
     const restored = open('account:member:' + id)
     expect(editor().initialData.scrollToContent).toBe(false)

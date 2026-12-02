@@ -11,7 +11,7 @@ export function drawingViewport(scope: string) {
   const key = 'wao:drawing-viewport:' + scope
   let last: Viewport | undefined
   try {
-    const stored = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? localStorage.getItem(key) ?? 'null')
     if (valid(stored)) last = { scrollX: stored.scrollX, scrollY: stored.scrollY, zoom: { value: stored.zoom.value } }
   } catch { /* A missing or unreadable preference uses the normal initial view. */ }
   const initial = last
@@ -21,7 +21,9 @@ export function drawingViewport(scope: string) {
     if (pending === undefined) return
     clearTimeout(pending)
     pending = undefined
-    try { sessionStorage.setItem(key, JSON.stringify(last)) } catch { /* Drawing remains available without storage. */ }
+    const raw = JSON.stringify(last)
+    try { localStorage.setItem(key, raw) } catch { /* optional across windows */ }
+    try { sessionStorage.setItem(key, raw) } catch { /* Drawing remains available without storage. */ }
   }
 
   function track(view: Viewport) {

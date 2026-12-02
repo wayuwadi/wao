@@ -1,4 +1,4 @@
-/* Public assets and explicit authenticated media GETs; no write replay or HTML hosting. */
+/* Public release assets, a static offline drawing reader, and authenticated media GETs. */
 const ORIGINS = new Set(['https://linux2.wayuwa.cn:9443'])
 const MAX_ASSET_BYTES = 32 * 1024 * 1024
 let routing = null
@@ -104,16 +104,69 @@ async function routeAsset(request, asset) {
   return fetch(request)
 }
 
+const readerPrefix = 'wao-offline-drawings-v1-'
+const readerMetadata = 'wao-offline-drawings-index-v1'
+const readerDocument = '/__offline_drawing_reader'
+let preparingReader
+
+async function prepareReader(base) {
+  const metadata = await caches.open(readerMetadata)
+  const previous = await metadata.match(readerDocument)
+  if (previous?.headers.get('X-Drawing-Release') === base) return
+  const response = await fetch(base + 'assets/offline-drawings.json', { credentials: 'omit', redirect: 'error' })
+  if (!response.ok) throw new Error('Missing reader manifest')
+  const { entry, styles, files } = await response.json()
+  const safe = path => typeof path === 'string' && /^assets\/[a-zA-Z0-9_./-]+$/.test(path) && !path.includes('..')
+  if (!Array.isArray(files) || !files.every(safe) || !files.includes(entry) ||
+      !Array.isArray(styles) || !styles.every(path => files.includes(path))) throw new Error('Invalid reader manifest')
+  const cacheName = readerPrefix + base.split('/')[2]
+  const cache = await caches.open(cacheName)
+  const queue = [...files]
+  async function download() {
+    while (queue.length) {
+      const path = base + queue.shift()
+      if (await cache.match(path)) continue
+      const asset = await fetch(path, { credentials: 'omit', redirect: 'error' })
+      if (!asset.ok || asset.headers.get('content-type')?.includes('text/html')) throw new Error('Reader resource unavailable')
+      await cache.put(path, asset)
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, download))
+  const links = styles.map(path => '<link rel="stylesheet" href="' + base + path + '">').join('')
+  const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>离线草图 · WAO</title>' +
+    links + '<body style="margin:0"><div id="app"></div><script type="module" src="' + base + entry + '"></script></body></html>'
+  await metadata.put(readerDocument, new Response(html, { headers: {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Drawing-Release': base,
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; object-src 'none'; frame-src 'none'; base-uri 'none'",
+  } }))
+  for (const name of await caches.keys()) {
+    if (name.startsWith(readerPrefix) && name !== cacheName &&
+        name !== readerPrefix + previous?.headers.get('X-Drawing-Release')?.split('/')[2]) await caches.delete(name)
+  }
+}
+self.addEventListener('message', event => {
+  const base = event.data?.base
+  if (event.data?.type !== 'prepare-drawing-reader' || !/^\/releases\/[0-9a-f]{40}\/$/.test(base)) return
+  preparingReader ??= prepareReader(base).finally(() => { preparingReader = undefined })
+  event.waitUntil(preparingReader)
+})
+
+async function readerAsset(request, asset) {
+  const cacheName = readerPrefix + asset.release
+  const cached = typeof caches !== 'undefined' && await caches.match(request, { cacheName }).catch(() => undefined)
+  return cached || routeAsset(request, asset)
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
   const url = new URL(request.url)
   if (request.method === 'GET' && request.mode === 'navigate' && url.origin === self.location.origin &&
-      url.pathname === '/drawings' && (event.replacesClientId || request.isReloadNavigation)) {
+      (url.pathname === '/drawings' || url.pathname === '/')) {
     event.respondWith(reloadDrawing(event))
     return
   }
   const asset = assetPath(event.request)
-  if (asset) event.respondWith(routeAsset(event.request, asset))
+  if (asset) event.respondWith(readerAsset(event.request, asset))
   else {
     const image = publicImagePath(event.request)
     if (image) event.respondWith(routePublicImage(event.request, image))
@@ -127,19 +180,21 @@ self.addEventListener('fetch', (event) => {
 // A 204 navigation keeps the original document, including its full-resolution canvas.
 // Only retain the current drawing page on a failed reload. Never cache private HTML or API data.
 async function reloadDrawing(event) {
+  const reader = typeof caches !== 'undefined' && await caches.match(readerDocument, { cacheName: readerMetadata }).catch(() => undefined)
   let response
   try {
-    response = await fetch(event.request)
-    if (![502, 503, 504].includes(response.status)) return response
+    const options = reader && typeof AbortSignal.any === 'function' ? { signal: AbortSignal.any([event.request.signal, AbortSignal.timeout(3500)]) } : undefined
+    response = await fetch(event.request, options)
+    if (![500, 502, 503, 504].includes(response.status)) return response
   } catch (error) {
     if (event.request.signal.aborted) throw error
   }
-  const previous = event.replacesClientId && await self.clients.get(event.replacesClientId)
+  const previous = event.replacesClientId ? await self.clients.get(event.replacesClientId) : undefined
   const target = new URL(event.request.url)
-  if (event.request.isReloadNavigation || (previous && previous.url.split('#')[0] === target.href.split('#')[0])) {
+  if (target.pathname === '/drawings' && ((event.request.isReloadNavigation && !reader) || previous?.url.split('#')[0] === target.href.split('#')[0])) {
     return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
   }
-  return response || Response.error()
+  return reader || response || Response.error()
 }
 
 function privateFilePath(request) {

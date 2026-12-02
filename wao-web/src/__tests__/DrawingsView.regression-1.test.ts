@@ -15,7 +15,7 @@ import {
   renameDrawing,
   type DrawingFile,
 } from '@/api/drawings'
-import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
+import { type DrawingDraft, acknowledgeDrawingDraft, readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft } from '@/utils/drawingDrafts'
 
 vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ userId: 'member-a' }) }))
 vi.mock('@/api/drawings', () => ({
@@ -32,6 +32,7 @@ vi.mock('@/api/drawings', () => ({
   saveDrawing: vi.fn(),
 }))
 vi.mock('@/utils/drawingDrafts', () => ({
+  acknowledgeDrawingDraft: vi.fn().mockResolvedValue(true),
   readDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
   writeDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
   forgetDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
@@ -254,6 +255,29 @@ describe('草图保存与文件管理回归', () => {
     expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('a', scene('含原图的草稿'), 1)
     expect(w.get('.canvas-stub').element).toBe(original)
     expect(w.text()).toContain('已保存到账号')
+  })
+
+  it('断网切到另一张已打开的画板，重连后自动提交后台页签的草稿', async () => {
+    const drafts = new Map<string, DrawingDraft>()
+    vi.mocked(readDrawingDraft).mockImplementation(async (_, id) => drafts.get(id) ?? null)
+    vi.mocked(writeDrawingDraft).mockImplementation(async draft => { drafts.set(draft.id, draft) })
+    const w = await open()
+    await w.findAll('.file-open')[1]!.trigger('click')
+    await flushPromises()
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+    change(w, scene('乙图离线修改'))
+    await w.findAll('[data-drawing-tab]')[0]!.trigger('click')
+    await flushPromises()
+    expect(w.get('[aria-selected="true"]').text()).toBe('草图 a')
+    expect(drafts.get('b')?.sceneJson).toBe(scene('乙图离线修改'))
+    expect(saveDrawing).not.toHaveBeenCalled()
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('b', scene('乙图离线修改'), 1)
+    expect(acknowledgeDrawingDraft).toHaveBeenCalledWith(drafts.get('b'))
+    expect(w.get('[aria-selected="true"]').text()).toBe('草图 a')
   })
 
   it('网络指示仍在线时退避重试原快照，再用新版本保存后续编辑', async () => {

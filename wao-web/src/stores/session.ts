@@ -1,3 +1,4 @@
+import { setOfflineDrawingOwner } from '@/utils/drawingWorkspace'
 import { isTransientReadFailure } from '@/utils/readRecovery'
 import { setDesktopCacheMember } from '@/api/desktopCache'
 import { computed, ref } from 'vue'
@@ -65,6 +66,7 @@ export const useSessionStore = defineStore('session', () => {
     ) {
       throw new Error('请使用原账号重新登录，当前页面和草稿已保留。')
     }
+    setOfflineDrawingOwner(session.accountId, session.member.id)
     setDesktopCacheMember(session.member.id)
     account.value = session
     connectionError.value = ''
@@ -96,6 +98,7 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function requireRecovery() {
+    setOfflineDrawingOwner()
     if (!account.value) {
       resumeSessionRequests()
       return
@@ -121,6 +124,7 @@ export const useSessionStore = defineStore('session', () => {
           const status =
             (error as { status?: number; response?: { status?: number } })?.status ??
             (error as { response?: { status?: number } })?.response?.status
+          if (status === 401 || status === 403) setOfflineDrawingOwner()
           if (status === 401) {
             account.value = null
             initialized.value = true
@@ -152,6 +156,7 @@ export const useSessionStore = defineStore('session', () => {
     try {
       await logoutSession()
     } finally {
+      setOfflineDrawingOwner()
       setDesktopCacheMember('')
       account.value = null
       pendingClaim.value = null

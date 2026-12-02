@@ -77,7 +77,7 @@ const DrawingCanvas = defineAsyncComponent({
 const DrawingTidyDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingTidyDialog.vue'))
 const DrawingPhotoDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingPhotoDialog.vue'))
 import { drawingWorkspace } from '@/utils/drawingWorkspace'
-import { readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft, type DrawingDraft } from '@/utils/drawingDrafts'
+import { acknowledgeDrawingDraft, readDrawingSnapshot, writeDrawingSnapshot, forgetDrawingSnapshot, readDrawingDraft, removeDrawingDraft, writeDrawingDraft, type DrawingDraft } from '@/utils/drawingDrafts'
 import { createReadRecovery, isTransientReadFailure } from '@/utils/readRecovery'
 import { sameDrawingContent } from '@/utils/drawingScene'
 import type { DrawingImageFormat } from '@/utils/drawingImageExport'
@@ -366,18 +366,27 @@ const sidebarOpen = ref(!props.embedded)
 const syncState = ref<SyncState>('loading')
 const error = ref('')
 const dirty = ref(false)
-const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups'>({
+const parked = new Set(restored.ids)
+let replaying: Promise<void> | undefined
+let replayId = ''
+let openingId = ''
+const localView = ref(false)
+const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups' | 'parked' | 'local'>({
   pending: new Set(),
   identity: () => sameOwner() ? owner : '',
   available: () => connected.value && sameOwner() && !document.hidden,
   failed: job => {
+    if (job === 'parked') return parked.size > 0
+    if (job === 'local') return localView.value
     if (job === 'directory') return !!listError.value && !loadingList.value
     if (job === 'groups') return !!groupError.value && !groupLoading.value
     if (job === 'open') return !!openFailure.value && !transitioning.value
     return dirty.value && !conflict.value && waitingForNetwork.value
   },
   retry: async job => {
-    if (job === 'directory') await loadDirectory()
+    if (job === 'parked') await syncParked()
+    else if (job === 'local') await refreshOnReturn()
+    else if (job === 'directory') await loadDirectory()
     else if (job === 'groups') await loadGroups()
     else if (job === 'open') { if (openFailure.value) await openFile(openFailure.value.id) }
     else await saveNow()
@@ -439,7 +448,7 @@ watch(canvasKey, () => {
 }, { flush: 'sync' })
 watch(current, (file, previous) => {
   if (!file) cancelTidy()
-  else if (sameOwner() && !props.embedded && (file.id !== previous?.id || file.revision !== previous.revision)) {
+  else if (sameOwner() && !props.embedded && (file.id !== previous?.id || file.revision !== previous.revision || file.title !== previous.title)) {
     void writeDrawingSnapshot(snapshotScope, file).catch(() => {})
   }
 })
@@ -537,10 +546,32 @@ async function loadDirectory() {
     if (sameOwner()) {
       listError.value = message(cause, '草图文件列表读取失败')
       recovery.queue('directory', cause)
+      if (!files.value.length && !restored.legacy && isTransientReadFailure(cause)) {
+        const stored = await Promise.all(openIds.value.map(id => readDrawingSnapshot(snapshotScope, id).catch(() => undefined)))
+        if (sameOwner()) for (const file of stored) {
+          if (file?.title && file.createdAt && file.updatedAt && openIds.value.includes(file.id) && !files.value.some(f => f.id === file.id)) updateSummary(file as DrawingFile)
+        }
+      }
     }
     return null
   } finally {
     loadingList.value = false
+  }
+}
+
+// Earlier versions kept just the most recent scene. Populate missing copies of the
+// restored tabs after the directory confirms access, without delaying the active canvas.
+async function warmRestoredTabs(allowed: Set<string>) {
+  for (const id of restored.ids) {
+    const eligible = () => sameOwner() && connected.value && allowed.has(id) && openIds.value.includes(id) &&
+      id !== activeId.value && id !== openingId
+    if (!eligible()) continue
+    try {
+      const known = await readDrawingSnapshot(snapshotScope, id)
+      if (known?.title || !eligible()) continue
+      const remote = await fetchDrawing(id, undefined, known)
+      if (eligible()) await writeDrawingSnapshot(snapshotScope, remote)
+    } catch { /* a later online visit retries missing copies */ }
   }
 }
 
@@ -556,6 +587,7 @@ async function loadList() {
   const directory = loadDirectory().then(loaded => {
     if (loaded && sameOwner()) {
       const allowed = new Set(loaded.map(file => file.id))
+      if ('serviceWorker' in navigator) void warmRestoredTabs(allowed)
       for (const id of [...openIds.value]) {
         if (!allowed.has(id) && id !== remembered && id !== current.value?.id) releaseTab(id)
       }
@@ -602,16 +634,31 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   clearTimeout(saveTimer)
   void loadCanvas().catch(() => undefined)
 
-  const settled = settleEdits()
+  openingId = id
+  const settled = settleEdits(true)
   const cached = cachedDrawings.get(id)
   const remoteRequest = (async () => {
-    const known = cached?.file ?? (!props.embedded && id === rememberedId
+    if (replayId === id) await replaying
+    const known = cached?.file ?? (!props.embedded && openIds.value.includes(id)
       ? await readDrawingSnapshot(snapshotScope, id).catch(() => undefined) : undefined)
     if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-    return known ? fetchDrawing(id, request.signal, known) : fetchDrawing(id, request.signal)
+    const canReadLocal = !!known?.title && !!known.createdAt && !!known.updatedAt &&
+      openIds.value.includes(id) && !props.embedded && !(restored.legacy && id === restored.active)
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      if (!connected.value || canReadLocal && waitingForNetwork.value) throw new Error('网络离线')
+      const fetchFile = known ? fetchDrawing(id, request.signal, known) : fetchDrawing(id, request.signal)
+      const file = await (canReadLocal ? Promise.race([fetchFile, new Promise<never>((_, reject) => {
+        fallbackTimer = setTimeout(() => reject(new Error('读取云端超时')), 1200)
+      })]) : fetchFile)
+      return { file, local: false }
+    } catch (cause) {
+      if (!isTransientReadFailure(cause) || !canReadLocal) throw cause
+      return { file: known as DrawingFile, local: true }
+    } finally { clearTimeout(fallbackTimer) }
   })()
   const mayMigrate = Promise.all([remoteRequest, settled, eligible]).then(
-    ([remote, saved, allowed]) => saved && allowed && !remote.docId && sameOwner() && !request.signal.aborted,
+    ([remote, saved, allowed]) => saved && allowed && !remote.local && !remote.file.docId && sameOwner() && !request.signal.aborted,
     () => false,
   )
   const draftRequest = readDrawingDraft(owner, id, mayMigrate).catch(() => null)
@@ -624,14 +671,14 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     const loaded = await target
     if ('cause' in loaded) throw loaded.cause
     if (token !== loadToken || !sameOwner()) return
-    const { remote, draft } = loaded
+    const { remote: { file: remote, local }, draft } = loaded
     const targetScene = draft?.sceneJson ?? remote.sceneJson
     const targetDirty = !!draft && !sameDrawingContent(targetScene, remote.sceneJson)
     const targetPendingSave = targetDirty ? draft?.pendingSave : undefined
     const pendingConfirmed = !!targetPendingSave && sameDrawingContent(targetPendingSave.sceneJson, remote.sceneJson)
 
-    if (draft && !targetDirty) await clearDraft(id)
-    if ((dirty.value || editingTitle.value) && !(await settleEdits())) return
+    if (draft && !targetDirty && !local) await clearDraft(id)
+    if ((dirty.value || editingTitle.value) && !(await settleEdits(true))) return
     if (token !== loadToken || !sameOwner()) return
     const mounted = cachedDrawings.get(id)?.canvas
     const reusable = cached && mounted && mounted === cached.canvas && !targetDirty &&
@@ -642,6 +689,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     cachedDrawings.delete(id)
     if (!props.embedded) {
       if (current.value) {
+        if (dirty.value) parked.add(current.value.id)
         cachedDrawings.set(current.value.id, {
           file: current.value,
           canvas: outgoing && { ...outgoing, tidy: tidyCanvas.value },
@@ -663,7 +711,10 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     draftScene.value = draft?.sceneJson ?? ''
     durableRevision = draft?.revision ?? 0
     durablePending = draft?.pendingSave
-    waitingForNetwork.value = false
+    localView.value = local
+    if (local) recovery.queue('local', new Error('offline'))
+    parked.delete(id)
+    waitingForNetwork.value = local && targetDirty
     draftError.value = ''
     error.value = ''
     ++versionsRequest
@@ -696,6 +747,8 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     if (token === loadToken) {
       loadingFile.value = false
       transitioning.value = false
+      openingId = ''
+      if (connected.value && parked.size) void syncParked()
     }
   }
 }
@@ -739,6 +792,10 @@ function resetActiveDrawing() {
 async function closeDrawingTab(id: string) {
   if (!sameOwner() || tabsBusy.value) return
   if (id !== activeId.value) {
+    if (await readDrawingDraft(owner, id).catch(() => null)) {
+      backgroundNotice.value = '这张草图还有本机修改，同步完成后可以关闭页签。'
+      return
+    }
     releaseTab(id)
     if (openFailure.value?.id === id) openFailure.value = undefined
     return
@@ -916,6 +973,7 @@ async function saveNow() {
         if (!sameOwner() || activeId.value !== id || !current.value) return
         pendingSave = undefined
         waitingForNetwork.value = false
+        localView.value = false
         recovery.succeeded('save')
         // A rename may finish while the scene response is in flight.
         if (current.value.title !== capturedTitle) saved.title = current.value.title
@@ -960,15 +1018,64 @@ async function saveNow() {
   }
 }
 
-async function settleEdits() {
+// Parked tabs keep their own optimistic base and exact unconfirmed upload.
+function syncParked() {
+  if (replaying || !connected.value || !sameOwner() || props.embedded) return replaying
+  replaying = (async () => {
+    for (const id of [...parked]) {
+      const eligible = () => sameOwner() && openIds.value.includes(id) && id !== activeId.value && id !== openingId
+      if (!eligible()) continue
+      replayId = id
+      try {
+        let draft = await readDrawingDraft(owner, id)
+        if (!eligible()) continue
+        if (draft) {
+          let remote = await fetchDrawing(id)
+          while (draft && eligible()) {
+            if (sameDrawingContent(remote.sceneJson, draft.sceneJson)) {
+              await writeDrawingSnapshot(snapshotScope, remote)
+              if (eligible()) cachedDrawings.set(id, { file: remote })
+              await acknowledgeDrawingDraft(draft)
+              break
+            }
+            const pending = draft.pendingSave
+            if (pending && sameDrawingContent(remote.sceneJson, pending.sceneJson)) {
+              const next: DrawingDraft = { ...draft, pendingSave: undefined, revision: remote.revision }
+              if (!await acknowledgeDrawingDraft(draft, next)) break
+              draft = next
+              continue
+            }
+            if (remote.revision !== (pending?.revision ?? draft.revision)) break
+            remote = await saveDrawing(id, pending?.sceneJson ?? draft.sceneJson, remote.revision)
+            if (!sameOwner()) return
+            await writeDrawingSnapshot(snapshotScope, remote)
+            updateSummary(remote)
+          }
+        }
+        parked.delete(id)
+      } catch (cause) {
+        if (isTransientReadFailure(cause)) recovery.queue('parked', cause)
+        // Keep unsynced data. Opening the tab shows any conflict or permission error.
+      }
+    }
+  })().finally(() => { replaying = undefined; replayId = '' })
+  return replaying
+}
+
+async function settleEdits(allowOfflineSwitch = false) {
   if (editingTitle.value) {
     await saveTitle()
     if (editingTitle.value) return false
   }
   if (savePromise) await savePromise
+  if (allowOfflineSwitch && dirty.value && !conflict.value && (!connected.value || waitingForNetwork.value)) {
+    await persistDraft()
+    return hasDurableScene()
+  }
   if (dirty.value && !conflict.value) await saveNow()
   if (!dirty.value) return true
   await persistDraft()
+  if (allowOfflineSwitch && waitingForNetwork.value && hasDurableScene()) return true
   error.value ||= '当前修改尚未保存。请重试保存，或下载备份后重新读取云端。'
   return false
 }
@@ -1266,6 +1373,7 @@ function resumeDrawing() {
   if (!connected.value || !sameOwner() || document.hidden) return
   refreshLibrary()
   recovery.resume()
+  void syncParked()
   if ((wasOffline || waitingForNetwork.value) && dirty.value && !conflict.value && !savePromise) void saveNow()
   else if (wasOffline && !dirty.value && pageVisible.value) void refreshOnReturn()
 }
@@ -1323,6 +1431,18 @@ watch(pageVisible, (visible) => {
 watch(() => localRoute?.hash, checkLibraryInstallLink)
 
 onMounted(() => {
+  if (!props.embedded && navigator.serviceWorker && import.meta.env.PROD) {
+    const prepare = () => navigator.serviceWorker.controller?.postMessage({ type: 'prepare-drawing-reader', base: import.meta.env.BASE_URL })
+    prepare()
+    navigator.serviceWorker.addEventListener('controllerchange', prepare)
+    window.addEventListener('online', prepare)
+    window.addEventListener('focus', prepare)
+    onBeforeUnmount(() => {
+      navigator.serviceWorker.removeEventListener('controllerchange', prepare)
+      window.removeEventListener('online', prepare)
+      window.removeEventListener('focus', prepare)
+    })
+  }
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('hashchange', checkLibraryInstallLink)
   window.addEventListener('focus', refreshLibrary)
@@ -1394,6 +1514,7 @@ async function refreshOnReturn() {
   try {
     const remote = await fetchDrawing(id, undefined, current.value)
     if (!sameOwner() || request !== backgroundRequest || !pageVisible.value || current.value?.id !== id || revision.value !== seenRevision || transitioning.value || renaming.value || editingTitle.value || savePromise) return
+    localView.value = false
     if (remote.revision !== seenRevision) {
       if (dirty.value && !sameDrawingContent(sceneJson.value, remote.sceneJson)) {
         conflict.value = true; syncState.value = 'conflict'
@@ -1419,6 +1540,7 @@ async function refreshOnReturn() {
       titleDraft.value = remote.title; updateSummary(remote)
     }
   } catch (cause) {
+    if (localView.value && sameOwner()) recovery.queue('local', cause)
     if (sameOwner() && request === backgroundRequest && pageVisible.value && current.value?.id === id) {
       const status = (cause as { status?: number }).status
       if ((status === 403 || status === 404) && !dirty.value && !savePromise) {
@@ -1473,7 +1595,7 @@ useSaveBeforeRefresh(async () => {
     if (library.pending) throw new Error('素材未同步到账号，请先重试同步。')
   }
 })
-if (localRouter) onBeforeRouteLeave(settleEdits)
+if (localRouter) onBeforeRouteLeave(() => settleEdits(!props.embedded))
 async function flushEmbedded() {
   if (!(await settleEdits())) throw new Error(error.value || '画板尚未保存，请重试')
   await persistDraft()
@@ -1782,7 +1904,7 @@ defineExpose({ flush: flushEmbedded })
         </button>
       </header>
 
-      <div v-if="current && !conflict && !draftError && (!connected || waitingForNetwork)" class="drawing-network-status error-banner" role="status">
+      <div v-if="current && !conflict && !draftError && (!connected || waitingForNetwork || localView)" class="drawing-network-status error-banner" role="status">
         <i class="ri-wifi-off-line" aria-hidden="true"></i>
         <span>{{ dirty ? (draftScene === sceneJson && !draftError ? '本机草稿已记录，连接恢复后自动同步' : '连接中断，正在保留本机修改') : '连接中断，仍可查看和编辑当前草图' }}</span>
         <button v-if="dirty && connected && !conflict" @click="useCloudVersion">重新读取云端</button>
