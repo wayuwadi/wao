@@ -167,3 +167,12 @@ for (const [index, { path }] of editors.entries()) {
   ])
   copyFileSync(new URL('./excalidraw-font-family.mjs', import.meta.url), new URL('./wao-font-family.mjs', new URL(path, packageRoot)))
 }
+
+for (const [index, { path }] of editors.entries()) {
+  patchHooks(path, [
+    [familyImport, familyImport + 'import {pickTextLink} from "./wao-drawing-text-style.mjs";\n'],
+    index === 0
+      ? ['this.props?.onPointerUp?.(activeTool, pointerDownState);', 'this.props?.onPointerUp?.(activeTool, pointerDownState, childEvent, () => pickTextLink(this, pointerDownState, getElementAbsoluteCoords));']
+      : ['this.props?.onPointerUp?.(s,t),', 'this.props?.onPointerUp?.(s,t,r,()=>pickTextLink(this,t,yt)),'],
+  ])
+}

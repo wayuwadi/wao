@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { paintStyledText, pickTextLink } from '@/utils/drawingTextStyle.mjs'
 import { createTextInput } from '../../node_modules/@excalidraw/excalidraw/dist/prod/wao-rich-input.mjs'
 import { installTextActions, removeTextPreview, syncTextPreview } from '../../node_modules/@excalidraw/excalidraw/dist/prod/wao-text-controls.mjs'
 
@@ -72,4 +73,25 @@ describe('画布原生文字操作', () => {
     expect(size.perform([element], state, { preview: 107 }, app)).toEqual({ size: 107, captureUpdate: 'eventually' })
     expect(size.perform([element], state, 107, app)).toEqual({ size: 107, captureUpdate: 'immediate' })
   })
+})
+
+it('根据实际换行与居中位置点击绑定文字，拖动和未链接的文字不会打开链接', () => {
+  const href = 'https://example.com/topic'
+  const text = { id: 'label', type: 'text', text: '甲乙\n丙丁', originalText: '甲乙丙丁', fontSize: 20, lineHeight: 1.25,
+    textAlign: 'center', width: 60, height: 50, angle: 0, strokeColor: '#000000',
+    customData: { waoTextStyle: { source: '甲乙丙丁', runs: [{ start: 1, end: 3, href }] } } }
+  const context = { font: '20px sans-serif', save() {}, restore() {}, fillRect() {}, fillText() {},
+    measureText: value => ({ width: value.length * 10 }) }
+  paintStyledText(context, text, text.text.split('\n'), 30, 25, 20, false)
+  const app = { scene: { getNonDeletedElementsMap: () => new Map([[text.id, text]]) } }
+  const down = { hit: { element: { type: 'rectangle', boundElements: [{ type: 'text', id: text.id }] } },
+    drag: { hasOccurred: false }, boxSelection: { hasOccurred: false }, resize: {}, origin: { x: 125, y: 235 } }
+  const pick = () => pickTextLink(app, down, () => [100, 200])
+  expect(pick()).toEqual({ id: text.id, offset: 2, href })
+  down.origin.x = 135
+  expect(pick()).toBeUndefined()
+  down.origin.y = 210
+  expect(pick()).toEqual({ id: text.id, offset: 1, href })
+  down.drag.hasOccurred = true
+  expect(pick()).toBeUndefined()
 })

@@ -12,8 +12,39 @@ export function contrastingText(color) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > Math.sqrt(0.0525) - 0.05 ? '#000000' : '#ffffff'
 }
 
+export function safeTextHref(value) {
+  if (typeof value !== 'string') return undefined
+  const href = value.trim()
+  if (!/^https?:\/\//i.test(href) || /[\u0000-\u0020\u007f\\]/.test(href)) return undefined
+  try {
+    const url = new URL(href)
+    return url.hostname && !url.username && !url.password ? url.href : undefined
+  } catch { return undefined }
+}
+
+export function textLinkRange(runs, start, end) {
+  // A caret inside a link edits its full extent, including differently styled words.
+  const linked = runs.filter(run => run.href)
+  if (start === end) {
+    let index = linked.findIndex(run => run.start <= start && start < run.end)
+    if (index < 0) index = linked.findIndex(run => run.end === start)
+    if (index < 0) return { start, end }
+    const { href } = linked[index]
+    let first = index, last = index
+    while (first > 0 && linked[first - 1].end === linked[first].start && linked[first - 1].href === href) first--
+    while (last + 1 < linked.length && linked[last].end === linked[last + 1].start && linked[last + 1].href === href) last++
+    return { start: linked[first].start, end: linked[last].end, href }
+  }
+  const overlaps = linked.filter(run => run.start < end && run.end > start)
+  const same = overlaps.length && overlaps[0].start <= start && overlaps.at(-1).end >= end &&
+    overlaps.every((r, i) => r.href === overlaps[0].href && (!i || r.start === overlaps[i - 1].end))
+  return { start, end, href: same ? overlaps[0].href : undefined }
+}
+
 function attributes(run) {
   const style = {}
+  const href = safeTextHref(run.href)
+  if (href) style.href = href
   if (isColor(run.color)) style.color = run.color
   if (run.bold === true) style.bold = true
   if (run.italic === true) style.italic = true
@@ -34,7 +65,7 @@ export function formatTextRange(runs, start, end, patch) {
     const style = from >= start && to <= end ? attributes(patch ? { ...old, ...patch } : {}) : attributes(old)
     if (!Object.keys(style).length) continue
     const last = result.at(-1)
-    if (last?.end === from && ['color', 'bold', 'italic', 'fontSize'].every(key => last[key] === style[key])) last.end = to
+    if (last?.end === from && ['color', 'bold', 'italic', 'fontSize', 'href'].every(key => last[key] === style[key])) last.end = to
     else result.push({ start: from, end: to, ...style })
   }
   return result
@@ -113,7 +144,7 @@ function styledLines(style, lines) {
     const offset = style.source.indexOf(line, cursor)
     if (offset < 0) return []
     cursor = offset + line.length
-    return textSegments(line, style.runs, offset)
+    return textSegments(line, style.runs, offset).map(part => ({ ...part, lineOffset: offset }))
   })
 }
 
@@ -192,10 +223,32 @@ function backgroundBox(element) {
   return { x: -pad, y: -pad / 2, width: element.width + 2 * pad, height: element.height + pad }
 }
 
+const paintedLinks = new WeakMap()
+const linkBlue = '#1971c2'
+
+// Use the same measured rectangles for underlines and hit testing at any canvas zoom.
+export function pickTextLink(app, down, bounds) {
+  const hit = down.hit.element
+  if (!hit || down.drag.hasOccurred || down.boxSelection.hasOccurred || down.resize.handleType) return
+  const map = app.scene.getNonDeletedElementsMap()
+  const text = hit.type === 'text' ? hit : map.get(hit.boundElements?.find(b => b.type === 'text')?.id)
+  const boxes = text && paintedLinks.get(text.customData?.[textStyleKey])
+  if (!boxes?.length) return
+  const [x, y] = bounds(text, map)
+  const dx = down.origin.x - x - text.width / 2, dy = down.origin.y - y - text.height / 2
+  const angle = text.angle, cos = Math.cos(angle), sin = Math.sin(angle)
+  const px = dx * cos + dy * sin + text.width / 2, py = dy * cos - dx * sin + text.height / 2
+  const box = boxes.find(b => px >= b.left && px < b.right && py >= b.top && py < b.bottom)
+  if (box) return { id: text.id, offset: box.offset, href: box.href }
+}
+
 export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rtl) {
   if (!element.customData?.[textStyleKey]) return false
   const style = readTextStyle(element)
-  if (!style.background && !style.runs.length) return false
+  if (!style.background && !style.runs.length) {
+    paintedLinks.delete(element.customData[textStyleKey])
+    return false
+  }
   const base = textForeground(element.strokeColor, style)
   if (style.background) {
     const box = backgroundBox(element)
@@ -203,6 +256,7 @@ export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rt
     ctx.fillRect(box.x, box.y, box.width, box.height)
   }
   const segments = styledLines(style, lines)
+  const linkBoxes = []
   const baseFont = ctx.font
   let top = 0
   lines.forEach((line, index) => {
@@ -210,7 +264,7 @@ export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rt
     const scale = rowScale(runs, element)
     const y = top + scale * baseline
     top += scale * lineHeight
-    if (runs.some(typography)) {
+    if (runs.some(part => typography(part) || part.href)) {
       ctx.save()
       const widths = runs.map(part => {
         ctx.font = richFont(baseFont, part)
@@ -222,8 +276,14 @@ export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rt
       ctx.textAlign = rtl ? 'right' : 'left'
       runs.forEach((part, i) => {
         ctx.font = richFont(baseFont, part)
-        ctx.fillStyle = part.color ?? base
+        ctx.fillStyle = part.color ?? (part.href ? linkBlue : base)
         ctx.fillText(part.text, cursor, y)
+        if (part.href) {
+          const left = rtl ? cursor - widths[i] : cursor
+          ctx.fillRect(left, y + 1, widths[i], Math.max(1, (part.fontSize ?? element.fontSize) / 16))
+          linkBoxes.push({ left, right: left + widths[i], top: top - scale * lineHeight, bottom: top,
+            href: part.href, offset: part.start + part.lineOffset })
+        }
         cursor += rtl ? -widths[i] : widths[i]
       })
       ctx.restore()
@@ -254,6 +314,8 @@ export function paintStyledText(ctx, element, lines, x, lineHeight, baseline, rt
       ctx.restore()
     }
   })
+  if (linkBoxes.length) paintedLinks.set(element.customData[textStyleKey], linkBoxes)
+  else paintedLinks.delete(element.customData[textStyleKey])
   return true
 }
 
@@ -279,15 +341,25 @@ export function styleSvgText(node, element, lines) {
       line.setAttribute('y', String(top + baseline * scale))
       top += element.fontSize * element.lineHeight * scale
     }
-    if (!runs.some(run => run.color || typography(run))) return
+    if (!runs.some(run => run.color || run.href || typography(run))) return
     line.replaceChildren(...runs.map(run => {
-      if (!run.color && !typography(run)) return node.ownerDocument.createTextNode(run.text)
+      if (!run.color && !run.href && !typography(run)) return node.ownerDocument.createTextNode(run.text)
       const span = make('tspan')
       if (run.color) span.setAttribute('fill', run.color)
       if (run.bold) span.setAttribute('font-weight', 'bold')
       if (run.italic) span.setAttribute('font-style', 'italic')
       if (run.fontSize) span.setAttribute('font-size', run.fontSize + 'px')
       span.textContent = run.text
+      if (run.href) {
+        span.setAttribute('text-decoration', 'underline')
+        span.setAttribute('fill', run.color ?? linkBlue)
+        const anchor = make('a')
+        anchor.setAttribute('href', run.href)
+        anchor.setAttribute('target', '_blank')
+        anchor.setAttribute('rel', 'noopener noreferrer')
+        anchor.append(span)
+        return anchor
+      }
       return span
     }))
   })
