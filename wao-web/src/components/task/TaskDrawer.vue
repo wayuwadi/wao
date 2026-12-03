@@ -309,7 +309,11 @@ function isEditing(comment: Comment, index: number) {
   const edit = editingComment.value
   return edit?.original.id ? comment.id === edit.original.id : edit?.index === index
 }
+function canEditComment(comment: Comment) {
+  return comment.who === session.currentUser.id && !editingComment.value && !savingEdit.value
+}
 async function startEditComment(comment: Comment, index: number) {
+  if (!canEditComment(comment)) return
   editingComment.value = { index, original: { ...comment } }
   editingText.value = comment.text
   await nextTick()
@@ -1324,7 +1328,7 @@ async function uploadAttachment(event: Event) {
                     <b>{{ cm.name }}</b><span class="c-time" :title="cm.fullTime">{{ cm.time }}</span>
                     <span class="spacer"></span>
                     <template v-if="cm.mine && !isEditing(cm.comment, cm.index)">
-                      <button type="button" class="c-op" title="修改评论" aria-label="修改评论" :disabled="savingEdit" @click="startEditComment(cm.comment, cm.index)"><i class="ri-edit-line"></i></button>
+                      <button type="button" class="c-op" title="修改评论" aria-label="修改评论" :disabled="!canEditComment(cm.comment)" @click="startEditComment(cm.comment, cm.index)"><i class="ri-edit-line"></i></button>
                       <button type="button" class="c-op danger" title="删除评论" aria-label="删除评论" :disabled="savingEdit" @click="removeComment(cm.index)"><i class="ri-delete-bin-line"></i></button>
                     </template>
                   </div>
@@ -1335,7 +1339,12 @@ async function uploadAttachment(event: Event) {
                       <button class="text-btn small primary" :disabled="savingEdit || !editingText.trim()" @click="saveComment">保存</button>
                     </div>
                   </div>
-                  <div v-else class="c-text"><template v-for="(part, partIndex) in commentParts(cm.text)" :key="partIndex"><img v-if="part.image" :src="part.image" alt="评论图片" loading="lazy" /><span v-else>{{ part.text }}</span></template></div>
+                  <div v-else class="c-text">
+                    <template v-for="(part, partIndex) in commentParts(cm.text)" :key="partIndex">
+                      <img v-if="part.image" :src="part.image" alt="评论图片" loading="lazy" />
+                      <span v-else :title="canEditComment(cm.comment) ? '双击编辑评论' : undefined" @dblclick="startEditComment(cm.comment, cm.index)">{{ part.text }}</span>
+                    </template>
+                  </div>
                 </div>
               </div>
             </div>

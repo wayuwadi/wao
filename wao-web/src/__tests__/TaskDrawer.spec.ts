@@ -531,6 +531,32 @@ describe('TaskDrawer', () => {
     expect(w.find('.comment-input textarea').attributes('disabled')).toBeUndefined()
   })
 
+  it('双击本人评论正文直接聚焦编辑框，保留正在编辑的草稿', async () => {
+    useSessionStore().accept({ accountId: 'test-account', member: { id: 'author', name: '测试成员', initial: '测', role: '', color: '' }, identities: [], createdAt: '' })
+    data.taskById(taskId)!.comments = [
+      { id: 'older', who: 'author', time: '2026-01-01', text: '第一条' },
+      { id: 'other', who: 'other', time: '2026-01-02', text: '其他成员的进展' },
+      { id: 'latest', who: 'author', time: '2026-01-03', text: '最新进展' },
+    ]
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    await flushPromises()
+    const [mine, theirs, older] = w.findAll('.c-text span')
+    await theirs!.trigger('dblclick')
+    await mine!.trigger('click')
+    expect(w.find('.c-edit-input').exists()).toBe(false)
+    await mine!.trigger('dblclick')
+    const editor = w.get('textarea[aria-label="编辑评论内容"]')
+    expect(document.activeElement).toBe(editor.element)
+    expect(editor.element).toHaveProperty('value', '最新进展')
+    await editor.setValue('待保存的进展')
+    await older!.trigger('dblclick')
+    expect(editor.element).toHaveProperty('value', '待保存的进展')
+    await editor.trigger('keydown', { key: 'Escape' })
+    expect(w.find('.c-edit-input').exists()).toBe(false)
+    expect(w.get('.c-text').text()).toBe('最新进展')
+  })
+
   it('一次即可进入本人评论的编辑框，保存失败保留修改，重试后更新原评论', async () => {
     const member = { id: 'comment-author', name: '测试成员', initial: '测', role: '', color: '' }
     useSessionStore().accept({ accountId: 'test-account', member, identities: [], createdAt: '' })
