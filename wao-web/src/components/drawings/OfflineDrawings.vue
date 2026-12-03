@@ -67,7 +67,7 @@ async function show(id: string) {
 }
 
 async function reconnect() {
-  if (disposed || probing || document.hidden || navigator.onLine === false) return
+  if (disposed || probing || document.hidden) return
   probing = true
   try {
     const options = { cache: 'no-store', signal: AbortSignal.timeout(6000) } as const

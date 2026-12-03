@@ -374,7 +374,7 @@ const localView = ref(false)
 const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups' | 'parked' | 'local'>({
   pending: new Set(),
   identity: () => sameOwner() ? owner : '',
-  available: () => connected.value && sameOwner() && !document.hidden,
+  available: () => sameOwner() && !document.hidden && (connected.value || !!openFailure.value || localView.value),
   failed: job => {
     if (job === 'parked') return parked.size > 0
     if (job === 'local') return localView.value
@@ -533,6 +533,7 @@ async function loadDirectory() {
   try {
     const loaded = await fetchDrawings()
     if (!sameOwner()) return null
+    confirmDrawingConnection()
     files.value = loaded.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     if (current.value) {
       const summary = loaded.find((file) => file.id === current.value?.id)
@@ -646,15 +647,16 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
       openIds.value.includes(id) && !props.embedded && !(restored.legacy && id === restored.active)
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined
     try {
-      if (!connected.value || canReadLocal && waitingForNetwork.value) throw new Error('网络离线')
       const fetchFile = known ? fetchDrawing(id, request.signal, known) : fetchDrawing(id, request.signal)
       const file = await (canReadLocal ? Promise.race([fetchFile, new Promise<never>((_, reject) => {
         fallbackTimer = setTimeout(() => reject(new Error('读取云端超时')), 1200)
       })]) : fetchFile)
       return { file, local: false }
     } catch (cause) {
-      if (!isTransientReadFailure(cause) || !canReadLocal) throw cause
-      return { file: known as DrawingFile, local: true }
+      if (!isTransientReadFailure(cause)) throw cause
+      if (canReadLocal) return { file: known as DrawingFile, local: true }
+      if (!connected.value) throw new Error('网络暂时不可用，本机没有可用的草图副本。可重试读取。')
+      throw cause
     } finally { clearTimeout(fallbackTimer) }
   })()
   const mayMigrate = Promise.all([remoteRequest, settled, eligible]).then(
@@ -713,6 +715,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     durablePending = draft?.pendingSave
     localView.value = local
     if (local) recovery.queue('local', new Error('offline'))
+    else confirmDrawingConnection()
     parked.delete(id)
     waitingForNetwork.value = local && targetDirty
     draftError.value = ''
@@ -1356,7 +1359,7 @@ function retainOfflineCanvas(event: NavigateEvent) {
       !props.embedded && sameOwner() && !connected.value) {
     event.preventDefault()
     if (dirty.value) void persistDraft()
-    resumeDrawing()
+    if (!loadingList.value) void loadDirectory()
   }
 }
 
@@ -1367,10 +1370,24 @@ function offline() {
   if (dirty.value) void persistDraft()
 }
 
+// Browser connectivity is a hint. A successful authenticated read also restores
+// syncing on machines that never emit an online event.
+function confirmDrawingConnection() {
+  if (connected.value) return
+  connected.value = true
+  recovery.resume()
+  if (!transitioning.value && dirty.value && !conflict.value) scheduleSave()
+  void syncParked()
+}
+
 function resumeDrawing() {
+  if (!sameOwner() || document.hidden) return
+  if (!connected.value && navigator.onLine === false) {
+    if (!props.embedded && !loadingList.value) void loadDirectory()
+    return
+  }
   const wasOffline = !connected.value
-  connected.value = navigator.onLine !== false
-  if (!connected.value || !sameOwner() || document.hidden) return
+  connected.value = true
   refreshLibrary()
   recovery.resume()
   void syncParked()
@@ -1506,7 +1523,7 @@ watch(
 let backgroundRequest = 0
 async function refreshOnReturn() {
   if (props.embedded || !current.value || loadingFile.value || transitioning.value || !sameOwner()) return
-  if (pendingSave && dirty.value && !conflict.value) {
+  if (connected.value && pendingSave && dirty.value && !conflict.value) {
     await saveNow()
     return
   }
@@ -1514,6 +1531,11 @@ async function refreshOnReturn() {
   try {
     const remote = await fetchDrawing(id, undefined, current.value)
     if (!sameOwner() || request !== backgroundRequest || !pageVisible.value || current.value?.id !== id || revision.value !== seenRevision || transitioning.value || renaming.value || editingTitle.value || savePromise) return
+    confirmDrawingConnection()
+    if (pendingSave && dirty.value && !conflict.value) {
+      await saveNow()
+      return
+    }
     localView.value = false
     if (remote.revision !== seenRevision) {
       if (dirty.value && !sameDrawingContent(sceneJson.value, remote.sceneJson)) {

@@ -170,6 +170,44 @@ describe('草图保存与文件管理回归', () => {
     expect(saveDrawing).not.toHaveBeenCalled()
   })
 
+  it('浏览器仍报离线时，刷新可读取没有本机副本的草图并保存修改', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const w = await open()
+    expect(fetchDrawing).toHaveBeenCalledWith('a', expect.any(AbortSignal))
+    expect(w.getComponent({ name: 'DrawingCanvas' }).props('sceneJson')).toBe(scene('a'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    change(w, scene('重新打开后的修改'))
+    await w.vm.$nextTick()
+    await w.get('.save-button').trigger('click')
+    await flushPromises()
+    expect(saveDrawing).toHaveBeenCalledWith('a', scene('重新打开后的修改'), 1)
+  })
+
+  it('离线且没有本机副本时保留目标，再次读取可直接恢复同一画布', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    vi.mocked(fetchDrawings).mockRejectedValue(new Error('Network Error'))
+    vi.mocked(fetchDrawing).mockRejectedValueOnce(new Error('Network Error'))
+    const w = await open()
+    expect(w.text()).toContain('本机没有可用的草图副本')
+    expect(w.find('.canvas-stub').exists()).toBe(false)
+    await w.findAll('button').find(button => button.text() === '重试读取' && button.element.closest('.error-banner'))!.trigger('click')
+    await flushPromises()
+    expect(fetchDrawing).toHaveBeenCalledTimes(2)
+    expect(w.getComponent({ name: 'DrawingCanvas' }).props('sceneJson')).toBe(scene('a'))
+  })
+
+  it('没有联网事件时也会自动重试暂时失败的正文请求', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    vi.mocked(fetchDrawings).mockRejectedValue(new Error('Network Error'))
+    vi.mocked(fetchDrawing).mockRejectedValueOnce(new Error('Network Error'))
+    const w = await open()
+    expect(w.find('.canvas-stub').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(w.getComponent({ name: 'DrawingCanvas' }).props('sceneJson')).toBe(scene('a'))
+  })
+
   it('读取单个文件失败时重试同一文件', async () => {
     vi.mocked(fetchDrawing).mockRejectedValueOnce(new Error('读取超时'))
     const w = await open()
@@ -266,6 +304,7 @@ describe('草图保存与文件管理回归', () => {
     await flushPromises()
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     window.dispatchEvent(new Event('offline'))
+    vi.mocked(fetchDrawing).mockRejectedValueOnce(new Error('Network Error'))
     change(w, scene('乙图离线修改'))
     await w.findAll('[data-drawing-tab]')[0]!.trigger('click')
     await flushPromises()
