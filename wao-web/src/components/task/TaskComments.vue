@@ -12,7 +12,7 @@ const imageUploads = reactive(new Set<string>())
 </script>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
@@ -184,7 +184,18 @@ function locate(comment: Comment) {
     item.who === comment.who && item.time === comment.time && item.text === comment.text)
   return matches.length === 1 ? matches[0]!.index : -1
 }
-function beginEdit(comment: Comment) { editing.value = { ...comment }; editingText.value = comment.text; errors.delete(key) }
+const commentEditors = ref<HTMLTextAreaElement[]>([])
+function canEditComment(comment: Comment) {
+  return comment.who === member && !editing.value && !busy.value
+}
+async function beginEdit(comment: Comment) {
+  if (!canEditComment(comment)) return
+  editing.value = { ...comment }
+  editingText.value = comment.text
+  errors.delete(key)
+  await nextTick()
+  commentEditors.value[0]?.focus()
+}
 async function saveEdit() {
   const comment = editing.value
   const text = editingText.value.trim()
@@ -261,10 +272,15 @@ function requestDelete(comment: Comment) {
           </template>
         </div>
         <template v-if="isEditing(comment)">
-          <textarea v-model="editingText" aria-label="修改评论内容" rows="2" :disabled="busy" />
+          <textarea ref="commentEditors" v-model="editingText" aria-label="修改评论内容" rows="2" :disabled="busy" />
           <div class="comment-edit-actions"><WaoButton variant="ghost" :disabled="busy" @click="editing = null">取消</WaoButton><WaoButton variant="primary" :disabled="!editingText.trim() || busy" @click="saveEdit">保存</WaoButton></div>
         </template>
-        <p v-else class="comment-body"><template v-for="(part, partIndex) in commentParts(comment.text)" :key="partIndex"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /><span v-else>{{ part.text }}</span></template></p>
+        <p v-else class="comment-body">
+          <template v-for="(part, partIndex) in commentParts(comment.text)" :key="partIndex">
+            <CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" />
+            <span v-else :title="canEditComment(comment) ? '双击编辑评论' : undefined" @dblclick="beginEdit(comment)">{{ part.text }}</span>
+          </template>
+        </p>
       </article>
     </div>
     <div v-if="editingMissing" class="missing-comment-edit" role="status">
