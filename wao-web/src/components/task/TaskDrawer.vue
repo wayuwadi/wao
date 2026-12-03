@@ -97,6 +97,12 @@ function setWorkItemType(kind: 'task' | 'requirement' | 'bug') {
   menu.value = null
 }
 const commentText = ref('')
+const composerExpanded = ref(false)
+function leaveCommentSection(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !(event.currentTarget as HTMLElement).contains(event.relatedTarget)) {
+    composerExpanded.value = false
+  }
+}
 const commentImageInput = ref<HTMLInputElement | null>(null)
 const commentImageUploading = ref(false)
 async function uploadCommentImage(file: File) {
@@ -164,7 +170,6 @@ watch(
     aiLauncherOpen.value = false
     aiLauncherSubId.value = null
     relationOpen.value = false
-    editingComment.value = null
     aiRuns.value = []
     aiRunsLoaded.value = false
     aiRunsUnchangedRounds = 0
@@ -271,7 +276,7 @@ const comments = computed(() =>
   commentSource.value.map((c, index) => {
     const m = session.memberById(c.who)
     return {
-      index, name: m.name, initial: m.initial, color: m.color,
+      comment: c, index, name: m.name, initial: m.initial, color: m.color,
       time: showTime(c.time), fullTime: absoluteTime(c.time), text: c.text,
       // 只有自己的评论能改能删，服务端同样会拦
       mine: c.who === session.currentUser.id,
@@ -290,13 +295,25 @@ function insertMention(name: string) {
 }
 
 // ---- 评论的修改 / 删除 ----
-/** 正在编辑的评论下标；null 表示没有在编辑。 */
-const editingComment = ref<number | null>(null)
+const editingComment = ref<{ index: number; original: Comment } | null>(null)
 const editingText = ref('')
 
-function startEditComment(index: number, text: string) {
-  editingComment.value = index
-  editingText.value = text
+const commentEditors = ref<HTMLTextAreaElement[]>([])
+const savingEdit = ref(false)
+watch([() => ui.openTaskId, openSubId], () => {
+  composerExpanded.value = false
+  cancelEditComment()
+})
+
+function isEditing(comment: Comment, index: number) {
+  const edit = editingComment.value
+  return edit?.original.id ? comment.id === edit.original.id : edit?.index === index
+}
+async function startEditComment(comment: Comment, index: number) {
+  editingComment.value = { index, original: { ...comment } }
+  editingText.value = comment.text
+  await nextTick()
+  commentEditors.value[0]?.focus()
 }
 function cancelEditComment() {
   editingComment.value = null
@@ -309,23 +326,34 @@ function writeSubComments(next: Comment[]) {
 }
 async function saveComment() {
   const t = task.value
-  const index = editingComment.value
-  if (!t || index === null) return
+  const edit = editingComment.value
+  if (!t || !edit || savingEdit.value || !editingText.value.trim()) return
+  const { original } = edit
+  const index = original.id ? commentSource.value.findIndex(item => item.id === original.id) : edit.index
+  const current = commentSource.value[index]
+  if (!current || current.who !== session.currentUser.id || current.time !== original.time || current.text !== original.text) {
+    toast('评论已变化，请重新选择后编辑', 'ri-error-warning-line')
+    return
+  }
   if (openSub.value) {
     const text = editingText.value.trim()
     if (text) writeSubComments(commentSource.value.map((item, i) => (i === index ? { ...item, text } : item)))
     cancelEditComment()
     return
   }
-  const ok = await data.updateTaskComment(t.id, index, editingText.value)
-  cancelEditComment()
-  toast(ok ? '评论已更新' : '评论修改失败，请重试', ok ? 'ri-check-line' : 'ri-error-warning-line')
+  savingEdit.value = true
+  try {
+    const ok = await data.updateTaskComment(t.id, index, editingText.value)
+    if (ok && editingComment.value === edit) cancelEditComment()
+    toast(ok ? '评论已更新' : '评论修改失败，请重试', ok ? 'ri-check-line' : 'ri-error-warning-line')
+  } finally { savingEdit.value = false }
 }
 async function removeComment(index: number) {
   const t = task.value
   if (!t) return
   if (!window.confirm('删除这条评论？此操作不可恢复。')) return
-  if (editingComment.value === index) cancelEditComment()
+  const target = commentSource.value[index]
+  if (target && isEditing(target, index)) cancelEditComment()
   if (openSub.value) {
     writeSubComments(commentSource.value.filter((_, i) => i !== index))
     toast('评论已删除', 'ri-delete-bin-line')
@@ -1272,9 +1300,9 @@ async function uploadAttachment(event: Event) {
         </template>
         <template #comments>
           <!-- 评论：跟着当前查看的任务 / 子任务 -->
-          <div class="task-comments" :class="{ 'has-draft': commentText.length > 0 }">
+          <div class="task-comments" :class="{ 'composer-expanded': composerExpanded || commentText.length > 0 }" @focusout="leaveCommentSection">
             <h3 class="comments-title">评论<span v-if="comments.length" class="side-count wao-tabular">{{ comments.length }}</span></h3>
-            <div class="comment-input">
+            <div class="comment-input" @focusin="composerExpanded = true">
               <div class="ci-wrap">
                 <textarea v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写条评论，记录最新进展…" @focus="mentionOpen = true" @input="mentionOpen = true" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
                 <div v-if="!openSub && mentionOpen && mentionCandidates.length" class="mention-menu">
@@ -1289,22 +1317,22 @@ async function uploadAttachment(event: Event) {
             </div>
             <p class="comment-help">Enter 发送 · Shift + Enter 换行<span v-if="!openSub"> · @成员名 通知对方</span></p>
             <div v-if="comments.length" class="comment-list">
-              <div v-for="cm in comments" :key="cm.index" class="comment">
+              <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment">
                 <span class="c-av" :style="{ background: cm.color }">{{ cm.initial }}</span>
                 <div class="c-main">
                   <div class="c-head">
                     <b>{{ cm.name }}</b><span class="c-time" :title="cm.fullTime">{{ cm.time }}</span>
                     <span class="spacer"></span>
-                    <template v-if="cm.mine && editingComment !== cm.index">
-                      <button class="c-op" title="修改评论" @click="startEditComment(cm.index, cm.text)"><i class="ri-edit-line"></i></button>
-                      <button class="c-op danger" title="删除评论" @click="removeComment(cm.index)"><i class="ri-delete-bin-line"></i></button>
+                    <template v-if="cm.mine && !isEditing(cm.comment, cm.index)">
+                      <button type="button" class="c-op" title="修改评论" aria-label="修改评论" :disabled="savingEdit" @click="startEditComment(cm.comment, cm.index)"><i class="ri-edit-line"></i></button>
+                      <button type="button" class="c-op danger" title="删除评论" aria-label="删除评论" :disabled="savingEdit" @click="removeComment(cm.index)"><i class="ri-delete-bin-line"></i></button>
                     </template>
                   </div>
-                  <div v-if="editingComment === cm.index" class="c-edit">
-                    <textarea v-model="editingText" class="c-edit-input" rows="2" @keydown.esc.stop="cancelEditComment"></textarea>
+                  <div v-if="isEditing(cm.comment, cm.index)" class="c-edit">
+                    <textarea ref="commentEditors" v-model="editingText" aria-label="编辑评论内容" :readonly="savingEdit" class="c-edit-input" rows="2" @keydown.esc.stop="!savingEdit && cancelEditComment()"></textarea>
                     <div class="c-edit-ops">
-                      <button class="text-btn small" @click="cancelEditComment">取消</button>
-                      <button class="text-btn small primary" :disabled="!editingText.trim()" @click="saveComment">保存</button>
+                      <button class="text-btn small" :disabled="savingEdit" @click="cancelEditComment">取消</button>
+                      <button class="text-btn small primary" :disabled="savingEdit || !editingText.trim()" @click="saveComment">保存</button>
                     </div>
                   </div>
                   <div v-else class="c-text"><template v-for="(part, partIndex) in commentParts(cm.text)" :key="partIndex"><img v-if="part.image" :src="part.image" alt="评论图片" loading="lazy" /><span v-else>{{ part.text }}</span></template></div>
@@ -1641,8 +1669,8 @@ async function uploadAttachment(event: Event) {
 .optional-props > summary { padding: 12px 0; font-size: var(--wao-font-help); color: var(--wao-text-3); cursor: pointer; }
 /* 评论操作 / 编辑态 */
 .c-op {
-  width: 22px;
-  height: 22px;
+  width: 32px;
+  height: 32px;
   border: none;
   background: none;
   border-radius: 6px;
@@ -2860,13 +2888,13 @@ async function uploadAttachment(event: Event) {
 .task-comments .c-av { width: 32px; height: 32px; font-size: var(--wao-font-help, 13px); }
 .task-comments .ci-wrap { min-width: 0; align-items: flex-end; }
 .task-comments .ci-wrap textarea { box-sizing: border-box; flex: 1; min-width: 0; min-height: 42px; resize: vertical; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
-.task-comments:focus-within .ci-wrap textarea, .task-comments.has-draft .ci-wrap textarea { min-height: 88px; }
+.task-comments.composer-expanded .ci-wrap textarea { min-height: 88px; }
 .task-comments .ci-wrap textarea:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .task-comments .ci-wrap textarea::placeholder { color: var(--wao-text-3); }
 .task-comments .send { min-height: 36px; font-size: var(--wao-font-body); border-radius: var(--wao-radius-control); }
 .task-comments .mention-menu { right: 0; bottom: 100%; max-height: 200px; overflow: auto; }
 .comment-help { margin: var(--wao-space-1) 0 0; color: var(--wao-text-3); font-size: var(--wao-font-help, 13px); }
-.task-comments:not(:focus-within):not(.has-draft) .comment-help { display: none; }
+.task-comments:not(.composer-expanded) .comment-help { display: none; }
 .comment:focus-within .c-op { opacity: 1; }
 .c-op:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .c-edit-input { color: var(--wao-text); background: var(--wao-bg-card); font-size: var(--wao-font-body); }
