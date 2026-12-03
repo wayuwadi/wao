@@ -531,6 +531,42 @@ describe('TaskDrawer', () => {
     expect(w.find('.comment-input textarea').attributes('disabled')).toBeUndefined()
   })
 
+  it('一次即可进入本人评论的编辑框，保存失败保留修改，重试后更新原评论', async () => {
+    const member = { id: 'comment-author', name: '测试成员', initial: '测', role: '', color: '' }
+    useSessionStore().accept({ accountId: 'test-account', member, identities: [], createdAt: '' })
+    data.apiLive = false
+    const task = data.taskById(taskId)!
+    task.comments = [{ id: 'owned', who: member.id, time: '2026-01-01T08:00:00', text: '原进展' }]
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    await flushPromises()
+    const section = w.get('.task-comments')
+    const pencil = section.get('button[aria-label="修改评论"]')
+    ;(pencil.element as HTMLButtonElement).focus()
+    expect(section.classes()).not.toContain('composer-expanded')
+    await pencil.trigger('click')
+    const editor = section.get('textarea[aria-label="编辑评论内容"]')
+    expect(document.activeElement).toBe(editor.element)
+    await editor.setValue('更新后的进展')
+    const save = vi.spyOn(data, 'updateTaskComment').mockResolvedValueOnce(false)
+    await section.get('.c-edit-ops .primary').trigger('click')
+    await flushPromises()
+    expect((editor.element as HTMLTextAreaElement).value).toBe('更新后的进展')
+    task.comments.unshift({ id: 'older', who: 'another', time: '2025-12-31', text: '更早的记录' })
+    await w.vm.$nextTick()
+    await section.get('.c-edit-ops .primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith(taskId, 1, '更新后的进展')
+    expect(task.comments.map(item => item.text)).toEqual(['更早的记录', '更新后的进展'])
+    expect(section.find('.c-edit-input').exists()).toBe(false)
+    ;(section.get('textarea[aria-label="评论内容"]').element as HTMLTextAreaElement).focus()
+    await w.vm.$nextTick()
+    expect(section.classes()).toContain('composer-expanded')
+    ;(section.get('button[aria-label="修改评论"]').element as HTMLButtonElement).focus()
+    await w.vm.$nextTick()
+    expect(section.classes()).toContain('composer-expanded')
+  })
+
   it('多行评论保留换行，中文输入确认和 Shift+Enter 不触发发送，失败保留草稿', async () => {
     const addComment = vi.spyOn(data, 'addTaskComment').mockResolvedValue(false)
     data.taskById(taskId)!.comments = [{ who: 'demo', time: '昨天', text: '上一条进展' }]
