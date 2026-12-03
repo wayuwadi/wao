@@ -2167,10 +2167,10 @@ export const useDataStore = defineStore('data', () => {
     persistTask(id)
   }
 
-  /** 新建任务负载：核心字段 + 可选描述 / 内嵌图片 / 落点分组。 */
+  /** 新建任务负载：核心字段 + 可选描述 / 内嵌图片 / 落点分组 / 初始子任务与状态。 */
   type NewTaskPayload = Pick<Task, 'title' | 'project' | 'pr' | 'owner' | 'due'> &
     Pick<Task, 'desc' | 'images' | 'groupId' | 'startAt' | 'endAt'> &
-    Partial<Pick<Task, 'start' | 'pdcaCycles' | 'docs' | 'workItemType'>>
+    Partial<Pick<Task, 'start' | 'pdcaCycles' | 'docs' | 'workItemType' | 'status' | 'subs' | 'schedulePeriod' | 'waiting'>>
 
   /** 新建任务的即时本地记录与最终落库结果。 */
   interface NewTaskResult {
@@ -2193,10 +2193,10 @@ export const useDataStore = defineStore('data', () => {
    * @return 即时本地任务和最终是否落库
    */
   async function addTask(payload: NewTaskPayload, taskId = uid('t')): Promise<NewTaskResult> {
-    const { desc = '', images = [], pdcaCycles = [], ...core } = payload
+    const { desc = '', images = [], pdcaCycles = [], subs: payloadSubs, status: payloadStatus, ...core } = payload
     const createdAt = nowIso()
     const local: Task = {
-      id: taskId, status: '待办', createdAt, createdBy: useSessionStore().userId, parts: [], desc, steps: [], subs: [], files: [],
+      id: taskId, status: payloadStatus || '待办', createdAt, createdBy: useSessionStore().userId, parts: [], desc, steps: [], subs: payloadSubs ?? [], files: [],
       docs: [], linkTasks: [], comments: [], custom: [], images,
       pdcaCycles,
       activity: [{ icon: 'ri-add-line', color: '#9A9DA9', text: '创建了任务', time: createdAt, by: currentAuthor() }],

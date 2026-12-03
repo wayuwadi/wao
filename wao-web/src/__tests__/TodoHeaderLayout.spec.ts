@@ -28,6 +28,7 @@ it('移除顶部筛选和快速属性行，外观、搜索、批量与视图菜�
   await wrapper.get('[aria-label="搜索任务"]').setValue('名称')
   expect(wrapper.emitted('update:query')?.[0]).toEqual(['名称'])
   await wrapper.get('[aria-label="批量选择"]').trigger('click');expect(wrapper.emitted('batch')).toHaveLength(1)
+  await wrapper.get('[aria-label="AI 自然语言新建任务"]').trigger('click');expect(wrapper.emitted('ai-create')).toHaveLength(1)
   await wrapper.setProps({batchMode:true})
   expect(wrapper.get('[aria-label="批量选择"]').attributes('aria-pressed')).toBe('true')
   expect(wrapper.get('.batch-label').text()).toBe('批量选择')
