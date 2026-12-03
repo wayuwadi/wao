@@ -1,5 +1,14 @@
 # 接口入口
 
+## 待办自然语言 AI 解析（2026-12-03）
+
+浏览器登录会话可调用以下接口进行只读自然语言解析，不写入任务或标签数据（需用户预览确认后经既有 `/api/tasks/**` 与 `/api/task-labels/**` 链路写入）：
+
+- `POST /api/task-nl/jobs`：接收 `{requestId, mode, instruction, taskId?, subId?, defaultProjectId?, aiCapabilityId?}`。`requestId` 为 32 位小写十六进制幂等键，`mode` 为 `CREATE | UPDATE`，`instruction` 最多 4000 字。`UPDATE` 模式强制校验目标任务与子任务可见权限；同一成员相同 `requestId` 与内容重复提交返回同一任务，内容变更返回 409。返回 `{id, status, mode, capabilityId, capabilityLabel, error, createProposal, updateProposal}`。
+- `GET /api/task-nl/jobs/{id}`：仅返回当前成员自己的解析任务状态（`QUEUED | RUNNING | SUCCEEDED | FAILED`）；终态成功时由服务端结合实时任务/项目权限与严格历法校验输出结构化 `createProposal` 或 `updateProposal`。
+
+能力说明见 [待办自然语言 AI 规范](specs/task-nl-ai-2026-12-03.md)。本功能不新增工作区 MCP 工具或 CLI 命令，不扩展既有工作区令牌权限。
+
 ## 拍照转草图（2026-11-20）
 
 登录后使用 `POST /api/reference-images` 上传照片，再调用 `POST /api/drawings/photo-jobs` 传入 `referenceId` 和 `requestId`。两个标识都是 32 位小写十六进制字符串。服务只接受当前成员的照片，同一成员和请求号重复提交返回同一任务。

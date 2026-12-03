@@ -3,6 +3,7 @@ import TaskTimelineTrack from './TaskTimelineTrack.vue'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
 import TaskTimeSettings from './TaskTimeSettings.vue'
+import TaskNlCommandDialog from './TaskNlCommandDialog.vue'
 import { deadlineFeedback } from '@/composables/taskChangeFeedback'
 import { useTaskPinsStore } from '@/stores/taskPins'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
@@ -477,7 +478,8 @@ async function changePriority(priority: Priority | undefined) {
 }
 watch(() => props.query, () => { detailOnlySelection.value = false })
 const statusAnchor = ref<HTMLElement | null>(null)
-watch(selectedId, () => { propertyMenu.value = null })
+const aiUpdateOpen = ref(false)
+watch(selectedId, () => { propertyMenu.value = null; aiUpdateOpen.value = false })
 async function changeStatus(status: TaskStatus) {
   propertyMenu.value = null
   if (selected.value) await actions.status(selected.value.id, status)
@@ -840,6 +842,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 
         <TaskLabelEditor compact :key="selected.id" :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id" :sub-id="props.itemRefs[selected.id]?.subId" />
         <TaskTimeSettings v-if="!source.subId && selected.workItemType!=='note'" :key="source.taskId" :task-id="source.taskId" />
+        <WaoButton variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
         </div>
         <section v-if="directChildren.length" class="detail-subtasks" aria-label="直属子任务">
           <div v-for="child in directChildren" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
@@ -874,6 +877,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
     </Teleport>
   </div>
   <TaskContextMenu ref="contextMenu" :inline-selection="!popupDetail" @changed="detailOnlySelection=false" @created="selectedId=$event;detailOnlySelection=!popupDetail" :item-refs="itemRefs" @date-changing="pendingDateChanges.add($event)" />
+  <TaskNlCommandDialog v-if="aiUpdateOpen && selected" mode="UPDATE" :task-id="source.taskId" :sub-id="source.subId" @close="aiUpdateOpen = false" @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
   <SettingsDialogShell v-if="deleteTarget" :title="deleteTarget.subId ? '删除子任务' : '删除任务'" icon="ri-delete-bin-line" width="460px" height="auto" :close-disabled="deleting" @close="deleteTarget = null">
     <div class="delete-content">
       <p class="delete-description">确定删除「{{ deleteTarget.title }}」？</p>

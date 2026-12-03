@@ -8,7 +8,7 @@ const props=withDefaults(defineProps<{ saved?:boolean; batchMode?:boolean; headi
 const query=defineModel<string>('query',{default:''})
 const completed=defineModel<boolean>('completed',{default:false})
 const quick=defineModel<string>('quick',{required:true})
-const emit=defineEmits<{ batch:[]; navigation:[]; add:[]; templates:[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[] }>()
+const emit=defineEmits<{ batch:[]; navigation:[]; add:[]; templates:[]; 'ai-create':[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[] }>()
 const composition=useInputComposition(),quickInput=ref<HTMLInputElement>(),quickForm=ref<HTMLFormElement>()
 const searchInput=ref<HTMLInputElement>()
 const searchComposition=useInputComposition()
@@ -42,6 +42,7 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
     <h1>{{heading}}</h1><span class="count">{{count}}</span>
     <button v-if="!['completed','abandoned'].includes(selection)" class="completed-toggle" :aria-pressed="completed" @click="completed=!completed"><i class="ri-checkbox-circle-line" aria-hidden="true" />{{completed?'返回未完成':'已完成'}}</button>
     <button v-if="!['completed','abandoned'].includes(selection)" type="button" aria-label="使用任务模板" title="使用任务模板" @click="$emit('templates')"><i class="ri-file-copy-line" aria-hidden="true" /></button>
+    <button v-if="!['completed','abandoned'].includes(selection)" type="button" class="ai-create-toggle" aria-label="AI 自然语言新建任务" title="用自然语言让 AI 解析并新建任务" @click="$emit('ai-create')"><i class="ri-sparkling-2-line" aria-hidden="true" /><span>AI 新建</span></button>
    </div>
    <div class="toolbar-line">
     <div class="task-search" role="search" aria-label="待办任务">
@@ -60,7 +61,9 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
  </div>
 </template>
 <style scoped>
-.completed-toggle { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.completed-toggle,.ai-create-toggle { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.ai-create-toggle { color:var(--wao-primary-text); }
+.ai-create-toggle:hover { background:var(--wao-primary-soft); }
 .task-search {
  display:flex; align-items:center; gap:calc(var(--wao-space-1) / 2); flex:0 1 240px; min-width:0;
  min-height:var(--wao-control-height); margin-inline-end:auto; padding-inline:var(--wao-space-1);

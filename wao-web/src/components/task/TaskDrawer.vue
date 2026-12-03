@@ -18,6 +18,7 @@ import InlineSubtasks from '@/components/task/InlineSubtasks.vue'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 import TaskTimeSettings from './TaskTimeSettings.vue'
+import TaskNlCommandDialog from './TaskNlCommandDialog.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -135,6 +136,7 @@ const mentionOpen = ref(false)
 const sendingComment = ref(false)
 const aiStarting = ref(false)
 const aiLauncherOpen = ref(false)
+const aiUpdateOpen = ref(false)
 const relationOpen = ref(false)
 const attachmentInput = ref<HTMLInputElement | null>(null)
 const attachmentUploading = ref(false)
@@ -168,6 +170,7 @@ watch(
     commentText.value = ''
     openSubId.value = null
     aiLauncherOpen.value = false
+    aiUpdateOpen.value = false
     aiLauncherSubId.value = null
     relationOpen.value = false
     aiRuns.value = []
@@ -1169,6 +1172,7 @@ async function uploadAttachment(event: Event) {
                 </CellMenu>
               </div>
               <TaskLabelEditor :key="task.id + (openSubId ?? '')" :task-id="task.id" :sub-id="openSubId ?? undefined" inline />
+              <WaoButton class="ai-update-trigger" variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
             </div>
         </template>
         <template #summary="{ propertiesOpen }">
@@ -1652,6 +1656,14 @@ async function uploadAttachment(event: Event) {
       @toggle="toggleRelation"
       @retry-pages="data.refreshHostedPages"
       @close="relationOpen = false"
+    />
+    <TaskNlCommandDialog
+      v-if="aiUpdateOpen"
+      mode="UPDATE"
+      :task-id="task.id"
+      :sub-id="openSubId ?? undefined"
+      @close="aiUpdateOpen = false"
+      @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')"
     />
   </template>
 </template>
@@ -2880,7 +2892,8 @@ async function uploadAttachment(event: Event) {
 }
 .side-relations .attach-list { margin: 4px 0 2px; }
 .side-relations .attach { padding: 6px 8px; }
-.detail-kicker { display: flex; align-items: center; gap: var(--wao-space-1); min-width: 0; }
+.detail-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wao-space-1); min-width: 0; }
+.detail-kicker .ai-update-trigger { flex-shrink: 0; white-space: nowrap; }
 .detail-kicker .type-line { margin: 0; flex-shrink: 0; font-size: var(--wao-font-body); color: var(--wao-text-3); }
 .detail-kicker :deep(.task-labels) { flex: 1; min-width: 0; margin: 0; flex-wrap: nowrap; }
 .detail-kicker :deep(.task-labels > button) { color: var(--wao-text-3); }
