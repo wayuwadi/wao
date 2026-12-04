@@ -6,7 +6,12 @@ import type { TaskNlJobResult } from '@/api/taskNl'
 
 const apiMock = vi.hoisted(() => ({
   fetchAiCapabilities: vi.fn(),
-  waitForTaskNlJob: vi.fn(),
+}))
+
+const queueMock = vi.hoisted(() => ({
+  submitAsync: vi.fn(),
+  resolve: vi.fn(),
+  retryInstruction: vi.fn(),
 }))
 
 vi.mock('@/api/assistant', () => ({
@@ -18,7 +23,6 @@ vi.mock('@/api/taskNl', async (importOriginal) => {
   return {
     ...original,
     newTaskNlRequestId: () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-    waitForTaskNlJob: apiMock.waitForTaskNlJob,
   }
 })
 
@@ -34,6 +38,9 @@ vi.mock('@/stores/data', () => ({
 }))
 vi.mock('@/stores/taskLabels', () => ({
   useTaskLabelsStore: () => labelsStore,
+}))
+vi.mock('@/stores/taskNlQueue', () => ({
+  useTaskNlQueueStore: () => queueMock,
 }))
 
 const stubs = {
@@ -67,7 +74,7 @@ beforeEach(() => {
         schedulePeriod: null,
         desc: '初始背景',
         subs: [{ id: 's1', text: '复现弱网', done: false }],
-        editVersion: 'ev1',
+        editVersion: 'ev2',
       },
     ],
     taskConflicts: {} as Record<string, boolean>,
@@ -78,11 +85,6 @@ beforeEach(() => {
       dataStore.taskById(taskId)?.subs?.find((s: any) => s.id === subId),
     taskSaveState: (id: string) => dataStore.taskSaveStates[id] ?? 'saved',
     taskSaveError: (id: string) => dataStore.taskSaveErrors[id] ?? '',
-    addTask: vi.fn(async (payload: any, id: string) => {
-      dataStore.tasks.push({ id, ...payload, editVersion: 'ev-new' })
-      dataStore.taskSaveStates[id] = 'saved'
-      return { task: { id }, persisted: true }
-    }),
     patchTask: vi.fn((id: string, patch: any) => {
       const task = dataStore.taskById(id)
       if (task) Object.assign(task, patch)
@@ -116,6 +118,7 @@ beforeEach(() => {
       message: '已就绪',
     },
   ])
+  queueMock.retryInstruction.mockImplementation((job: TaskNlJobResult) => job.instructionPreview)
 })
 
 afterEach(() => {
@@ -123,53 +126,25 @@ afterEach(() => {
 })
 
 describe('TaskNlCommandDialog', () => {
-  it('CREATE 模式支持多任务与子任务预览、部分失败锁定已创建项并幂等重试', async () => {
-    const createJob: TaskNlJobResult = {
-      id: 'tnl1',
-      status: 'SUCCEEDED',
+  it('CREATE 模式保存后立即入队并关闭弹窗，不阻断用户操作', async () => {
+    const queuedJob: TaskNlJobResult = {
+      id: 'tnlaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      status: 'QUEUED',
       mode: 'CREATE',
+      taskId: null,
+      subId: null,
+      instructionPreview: '明天下午3点联调，另外下周二上午预约体检',
       capabilityId: 'local-codex',
       capabilityLabel: '本机 Codex',
+      summary: null,
       error: null,
+      createdAt: '2026-12-04T07:00:00Z',
+      finishedAt: null,
+      appliedResult: null,
+      createProposal: null,
       updateProposal: null,
-      createProposal: {
-        summary: '识别到 2 条任务',
-        warnings: [],
-        tasks: [
-          {
-            title: '完成接口联调',
-            project: 'p1',
-            projectName: '产品迭代',
-            pr: 'P1',
-            status: '待办',
-            due: '2026-12-05',
-            start: '2026-12-04',
-            startAt: '2026-12-04T15:00',
-            endAt: '2026-12-04T16:00',
-            schedulePeriod: null,
-            desc: '联调说明',
-            tags: ['联调'],
-            subtasks: [{ title: '回归接口', pr: 'P1', due: '', done: false }],
-          },
-          {
-            title: '预约体检',
-            project: '',
-            projectName: '收集箱',
-            pr: 'P2',
-            status: '待办',
-            due: '',
-            start: '2026-12-08',
-            startAt: '',
-            endAt: '',
-            schedulePeriod: 'MORNING',
-            desc: '',
-            tags: [],
-            subtasks: [],
-          },
-        ],
-      },
     }
-    apiMock.waitForTaskNlJob.mockResolvedValue(createJob)
+    queueMock.submitAsync.mockResolvedValue(queuedJob)
 
     const wrapper = mount(TaskNlCommandDialog, {
       props: { mode: 'CREATE', defaultProjectId: 'p1', defaultProjectName: '产品迭代' },
@@ -178,42 +153,40 @@ describe('TaskNlCommandDialog', () => {
     await flushPromises()
 
     await wrapper.get('textarea').setValue('明天下午3点联调，另外下周二上午预约体检')
-    await findButton(wrapper, 'AI 解析').trigger('click')
+    await findButton(wrapper, '保存，后台处理').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('识别到 2 条任务')
-    expect(wrapper.findAll('.create-card')).toHaveLength(2)
-
-    dataStore.addTask
-      .mockResolvedValueOnce({ task: { id: 't1' }, persisted: true })
-      .mockResolvedValueOnce({ task: { id: 't2' }, persisted: false })
-
-    await findButton(wrapper, '确认创建（2 项）').trigger('click')
-    await flushPromises()
-
-    expect(dataStore.addTask).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('已创建')
-    expect(wrapper.text()).toContain('重试未创建项（1 项）')
-
-    dataStore.addTask.mockResolvedValueOnce({ task: { id: 't2' }, persisted: true })
-    await findButton(wrapper, '重试未创建项（1 项）').trigger('click')
-    await flushPromises()
-
-    // 第 1 条已锁定，重试时只调用第 2 条
-    expect(dataStore.addTask).toHaveBeenCalledTimes(3)
-    expect(labelsStore.save).toHaveBeenCalledTimes(1)
-    expect(wrapper.emitted('applied')?.[0]?.[0]).toMatchObject({ mode: 'CREATE' })
+    expect(queueMock.submitAsync).toHaveBeenCalledWith({
+      requestId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      mode: 'CREATE',
+      instruction: '明天下午3点联调，另外下周二上午预约体检',
+      taskId: null,
+      subId: null,
+      defaultProjectId: 'p1',
+      aiCapabilityId: 'local-codex',
+      autoApply: true,
+    })
+    expect(wrapper.emitted('submitted')?.[0]?.[0]).toEqual(queuedJob)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(localStorage.getItem('wao-task-nl-draft:acc1:me:CREATE::')).toBeNull()
     wrapper.unmount()
   })
 
-  it('UPDATE 模式默认发评论，分步失败重试不重复修改字段，并拦截图版本冲突', async () => {
-    const updateJob: TaskNlJobResult = {
+  it('CONFLICT 核对模式允许用户手动确认应用并分步幂等重试，且支持忽略建议', async () => {
+    const conflictJob: TaskNlJobResult = {
       id: 'tnl2',
-      status: 'SUCCEEDED',
+      status: 'CONFLICT',
       mode: 'UPDATE',
+      taskId: 't-exist',
+      subId: null,
+      instructionPreview: '状态改进行中，延期到11号',
       capabilityId: 'local-codex',
       capabilityLabel: '本机 Codex',
-      error: null,
+      summary: '延后截止并记录进展',
+      error: '后台解析期间任务已被更新',
+      createdAt: '2026-12-04T07:00:00Z',
+      finishedAt: '2026-12-04T07:00:10Z',
+      appliedResult: null,
       createProposal: null,
       updateProposal: {
         taskId: 't-exist',
@@ -233,59 +206,54 @@ describe('TaskNlCommandDialog', () => {
         tagsToRemove: ['旧标签'],
       },
     }
-    apiMock.waitForTaskNlJob.mockResolvedValue(updateJob)
+    queueMock.resolve.mockResolvedValue({ ...conflictJob, status: 'APPLIED' })
 
     const wrapper = mount(TaskNlCommandDialog, {
-      props: { mode: 'UPDATE', taskId: 't-exist' },
+      props: { mode: 'UPDATE', reviewJob: conflictJob },
       global: { stubs },
     })
     await flushPromises()
 
-    await wrapper.get('textarea').setValue('状态改进行中，延期到11号，记一条已定位根因进展')
-    await findButton(wrapper, 'AI 解析').trigger('click')
-    await flushPromises()
-
     expect(wrapper.text()).toContain('延后截止并记录进展')
-    expect((wrapper.find('input[value="COMMENT"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.text()).toContain('后台解析期间该任务已被修改')
 
-    // 验证可切换为追加描述再切回评论
-    await wrapper.find('input[value="DESC_APPEND"]').setValue(true)
-    await wrapper.find('input[value="COMMENT"]').setValue(true)
-
-    // 模拟评论发送失败一次，验证重试不重复 patchTask / addSub / saveLabels
     dataStore.addTaskComment.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     await findButton(wrapper, '确认应用').trigger('click')
     await flushPromises()
 
     expect(dataStore.patchTask).toHaveBeenCalledTimes(1)
-    expect(labelsStore.save).toHaveBeenCalledWith({
-      taskId: 't-exist',
-      subId: '',
-      revision: 1,
-      tags: ['根因明确'],
-    })
+    expect(labelsStore.save).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('任务评论发送失败')
 
     await findButton(wrapper, '重试未完成步骤').trigger('click')
     await flushPromises()
 
     expect(dataStore.patchTask).toHaveBeenCalledTimes(1)
-    expect(labelsStore.save).toHaveBeenCalledTimes(1)
     expect(dataStore.addTaskComment).toHaveBeenCalledTimes(2)
+    expect(queueMock.resolve).toHaveBeenCalledWith('tnl2', 'APPLIED')
     expect(wrapper.emitted('applied')?.[0]?.[0]).toEqual({
       mode: 'UPDATE',
       createdIds: [],
       taskId: 't-exist',
     })
     wrapper.unmount()
+
+    // 验证忽略建议
+    queueMock.resolve.mockResolvedValueOnce({ ...conflictJob, status: 'DISMISSED' })
+    const dismissWrapper = mount(TaskNlCommandDialog, {
+      props: { mode: 'UPDATE', reviewJob: conflictJob },
+      global: { stubs },
+    })
+    await flushPromises()
+    await findButton(dismissWrapper, '忽略此建议').trigger('click')
+    await flushPromises()
+    expect(queueMock.resolve).toHaveBeenCalledWith('tnl2', 'DISMISSED')
+    expect(dismissWrapper.emitted('close')).toHaveLength(1)
+    dismissWrapper.unmount()
   })
 
-  it('版本变化冲突阻止直接应用，切换账号中止进行中解析并隔离草稿', async () => {
-    let capturedSignal: AbortSignal | undefined
-    apiMock.waitForTaskNlJob.mockImplementation((_payload: any, opts: any) => {
-      capturedSignal = opts.signal
-      return new Promise(() => {})
-    })
+  it('尊重输入法组合键保护，并在入队失败与切换账号时保留草稿隔离', async () => {
+    queueMock.submitAsync.mockRejectedValue(new Error('服务繁忙，请稍后重试'))
 
     const wrapper = mount(TaskNlCommandDialog, {
       props: { mode: 'UPDATE', taskId: 't-exist' },
@@ -295,24 +263,22 @@ describe('TaskNlCommandDialog', () => {
 
     const textarea = wrapper.get('textarea')
     await textarea.setValue('延后到下周')
-    // 中文输入法组合期间 Ctrl+Enter 不提交
     await textarea.trigger('compositionstart')
     await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
-    expect(apiMock.waitForTaskNlJob).not.toHaveBeenCalled()
+    expect(queueMock.submitAsync).not.toHaveBeenCalled()
+
     await textarea.trigger('compositionend')
     await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
     await flushPromises()
 
-    expect(apiMock.waitForTaskNlJob).toHaveBeenCalledTimes(1)
-    expect(capturedSignal?.aborted).toBe(false)
+    expect(queueMock.submitAsync).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('服务繁忙，请稍后重试')
+    expect(localStorage.getItem('wao-task-nl-draft:acc1:me:UPDATE:t-exist:')).toBe('延后到下周')
 
-    // 切换账号立即中止请求并恢复空草稿
     session.userId = 'other'
     await nextTick()
     await flushPromises()
-    expect(capturedSignal?.aborted).toBe(true)
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('')
-    expect(localStorage.getItem('wao-task-nl-draft:acc1:me:UPDATE:t-exist:')).toBe('延后到下周')
     wrapper.unmount()
   })
 })

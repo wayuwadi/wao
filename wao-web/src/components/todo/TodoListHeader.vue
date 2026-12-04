@@ -43,6 +43,7 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
     <button v-if="!['completed','abandoned'].includes(selection)" class="completed-toggle" :aria-pressed="completed" @click="completed=!completed"><i class="ri-checkbox-circle-line" aria-hidden="true" />{{completed?'返回未完成':'已完成'}}</button>
     <button v-if="!['completed','abandoned'].includes(selection)" type="button" aria-label="使用任务模板" title="使用任务模板" @click="$emit('templates')"><i class="ri-file-copy-line" aria-hidden="true" /></button>
     <button v-if="!['completed','abandoned'].includes(selection)" type="button" class="ai-create-toggle" aria-label="AI 自然语言新建任务" title="用自然语言让 AI 解析并新建任务" @click="$emit('ai-create')"><i class="ri-sparkling-2-line" aria-hidden="true" /><span>AI 新建</span></button>
+    <slot name="ai-queue" />
    </div>
    <div class="toolbar-line">
     <div class="task-search" role="search" aria-label="待办任务">

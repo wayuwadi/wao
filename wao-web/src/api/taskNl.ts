@@ -2,7 +2,15 @@ import { http, type ApiResponse } from './http'
 import type { Priority, TaskStatus } from '@/types'
 
 export type TaskNlMode = 'CREATE' | 'UPDATE'
-export type TaskNlJobStatus = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+export type TaskNlJobStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'APPLIED'
+  | 'CONFLICT'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'DISMISSED'
+export type TaskNlResolveAction = 'APPLIED' | 'DISMISSED'
 
 export interface TaskNlSubtaskDraft {
   title: string
@@ -87,13 +95,33 @@ export interface TaskNlUpdateProposal {
   tagsToRemove: string[]
 }
 
+export interface TaskNlAppliedTaskRef {
+  id: string
+  title: string
+}
+
+export interface TaskNlAppliedResult {
+  createdTasks: TaskNlAppliedTaskRef[]
+  updatedTaskId: string | null
+  updatedTaskTitle: string | null
+  appliedChanges: string[]
+  warnings: string[]
+}
+
 export interface TaskNlJobResult {
   id: string
   status: TaskNlJobStatus
   mode: TaskNlMode
+  taskId: string | null
+  subId: string | null
+  instructionPreview: string
   capabilityId: string
   capabilityLabel: string
+  summary: string | null
   error: string | null
+  createdAt: string
+  finishedAt: string | null
+  appliedResult: TaskNlAppliedResult | null
   createProposal: TaskNlCreateProposal | null
   updateProposal: TaskNlUpdateProposal | null
 }
@@ -106,6 +134,7 @@ export interface TaskNlSubmitPayload {
   subId?: string | null
   defaultProjectId?: string
   aiCapabilityId?: string
+  autoApply?: boolean
 }
 
 export const newTaskNlRequestId = () => crypto.randomUUID().replace(/-/g, '')
@@ -114,11 +143,17 @@ async function readData<T>(request: Promise<{ data: ApiResponse<T> }>): Promise<
   return (await request).data.data
 }
 
+export const fetchTaskNlJobs = () =>
+  readData<TaskNlJobResult[]>(http.get('/api/task-nl/jobs'))
+
 export const submitTaskNlJob = (payload: TaskNlSubmitPayload) =>
   readData<TaskNlJobResult>(http.post('/api/task-nl/jobs', payload))
 
 export const fetchTaskNlJob = (id: string) =>
   readData<TaskNlJobResult>(http.get(`/api/task-nl/jobs/${encodeURIComponent(id)}`))
+
+export const resolveTaskNlJob = (id: string, action: TaskNlResolveAction) =>
+  readData<TaskNlJobResult>(http.post(`/api/task-nl/jobs/${encodeURIComponent(id)}/resolve`, { action }))
 
 export interface WaitTaskNlOptions {
   signal?: AbortSignal

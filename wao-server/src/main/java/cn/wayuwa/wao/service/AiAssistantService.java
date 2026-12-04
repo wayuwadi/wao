@@ -95,6 +95,9 @@ public class AiAssistantService {
     @Autowired(required = false)
     private DigitalMemberService digitalMembers;
 
+    @Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<TaskNlService> taskNl;
+
     @Autowired
     private LocalCodexModelService localModels;
 
@@ -878,14 +881,26 @@ public class AiAssistantService {
                     claimed.setResponseText(response);
                     claimed.setClaimToken(null);
                     conversationService.appendAssistantReply(claimed, response);
+                    if (claimed.getConversationId() == null) notifyTaskNl(claimed.getId());
                 }
             } catch (RuntimeException exception) {
                 mapper.completeProviderFailed(claimed.getId(), claimToken,
                         limit(text(exception.getMessage(), "AI Provider 执行失败"), 2_000));
+                if (claimed.getConversationId() == null) notifyTaskNl(claimed.getId());
             }
             return true;
         }
         return false;
+    }
+
+    private void notifyTaskNl(String runId) {
+        if (taskNl == null) return;
+        try {
+            TaskNlService service = taskNl.getIfAvailable();
+            if (service != null) service.onAiRunFinished(runId);
+        } catch (RuntimeException ignored) {
+            // 异步回调失败由后续查询补偿收口，不打断 Provider 队列线程。
+        }
     }
 
     /** 清理 API Provider 的排队与执行超时，保证同步等待最终一定进入终态。 */
