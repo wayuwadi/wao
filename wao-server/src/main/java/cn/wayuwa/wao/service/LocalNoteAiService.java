@@ -48,6 +48,8 @@ public class LocalNoteAiService {
     private ObjectProvider<NoteAiCompanionService> companion;
     @Autowired(required=false)
     private ObjectProvider<NoteVisualRecapService> visualRecaps;
+    @Autowired(required=false)
+    private ObjectProvider<TaskNlService> taskNl;
     private static final Logger log = LoggerFactory.getLogger(LocalNoteAiService.class);
     private final AiAssistantRunMapper runs;
     private final ImageService images;
@@ -286,6 +288,7 @@ public class LocalNoteAiService {
             if (completed == 1 && companion != null) companion.getObject().captureRun(run, response);
             if (completed == 1 && visualRecaps != null && "NOTE_VISUAL_RECAP".equals(run.getUsagePurpose()))
                 visualRecaps.getObject().capture(run.getMemberId(), run.getId(), response);
+            if (completed == 1 && run.getConversationId() == null) notifyTaskNl(run.getId());
             if (completed == 0) orphanImageId = storedImageId;
         } catch (Exception exception) {
             discoveryError = "CALL_FAILED";
@@ -293,6 +296,7 @@ public class LocalNoteAiService {
             String error = exception instanceof IllegalStateException || exception instanceof BadRequestException || exception instanceof cn.wayuwa.wao.common.ConflictException || exception instanceof cn.wayuwa.wao.common.NotFoundException ? exception.getMessage()
                     : "本机 AI 执行中断或结果无效；原文已保留，请检查本机 Codex 后点击重试";
             runs.completeProviderFailed(run.getId(), claim, error);
+            if (run.getConversationId() == null) notifyTaskNl(run.getId());
             if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
         } finally {
             if (discoveries != null) {
@@ -353,6 +357,16 @@ public class LocalNoteAiService {
         return LocalNoteCodexProcess.execute(environment.getProperty("wao.ai.local-notes.executable", "codex"),
                 model, effort, prompt, directory, timeout, image, references,
                 () -> managedNotes!=null&&managedNotes.getObject().cancellationRequested(run.getId()));
+    }
+
+    private void notifyTaskNl(String runId) {
+        if (taskNl == null) return;
+        try {
+            TaskNlService service = taskNl.getIfAvailable();
+            if (service != null) service.onAiRunFinished(runId);
+        } catch (RuntimeException error) {
+            log.warn("通知任务自然语言异步结果失败：{}", error.getClass().getSimpleName());
+        }
     }
 
     /** 仅停止本实例创建的进程和 worker，保留未领取的持久队列。 */

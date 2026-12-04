@@ -1,13 +1,15 @@
 # 接口入口
 
-## 待办自然语言 AI 解析（2026-12-03）
+## 待办自然语言 AI 异步解析与执行（2026-12-04）
 
-浏览器登录会话可调用以下接口进行只读自然语言解析，不写入任务或标签数据（需用户预览确认后经既有 `/api/tasks/**` 与 `/api/task-labels/**` 链路写入）：
+浏览器登录会话可调用以下接口提交自然语言任务创建/更新指令并追踪后台执行状态；默认 `autoApply=true` 在 AI 完成后于独立事务内经既有 `TaskService`、`TaskLabelService` 与 `TaskChangeStream` 自动落库，仅在 `UPDATE` 遇到并发版本冲突时暂停为 `CONFLICT` 交由用户核对：
 
-- `POST /api/task-nl/jobs`：接收 `{requestId, mode, instruction, taskId?, subId?, defaultProjectId?, aiCapabilityId?}`。`requestId` 为 32 位小写十六进制幂等键，`mode` 为 `CREATE | UPDATE`，`instruction` 最多 4000 字。`UPDATE` 模式强制校验目标任务与子任务可见权限；同一成员相同 `requestId` 与内容重复提交返回同一任务，内容变更返回 409。返回 `{id, status, mode, capabilityId, capabilityLabel, error, createProposal, updateProposal}`。
-- `GET /api/task-nl/jobs/{id}`：仅返回当前成员自己的解析任务状态（`QUEUED | RUNNING | SUCCEEDED | FAILED`）；终态成功时由服务端结合实时任务/项目权限与严格历法校验输出结构化 `createProposal` 或 `updateProposal`。
+- `GET /api/task-nl/jobs`：返回当前登录成员最近 15 条解析与自动执行作业（按创建时间倒序）。
+- `POST /api/task-nl/jobs`：接收 `{requestId, mode, instruction, taskId?, subId?, defaultProjectId?, aiCapabilityId?, autoApply?}`。`requestId` 为 32 位小写十六进制幂等键，`mode` 为 `CREATE | UPDATE`，`instruction` 最多 4000 字，`autoApply` 默认 `true`。`UPDATE` 模式强制校验目标任务与子任务可见权限，并保存提交时刻的 `base_edit_version`；同一成员相同 `requestId` 与内容重复提交返回同一任务，内容变更返回 409。返回 `{id, status, mode, taskId, subId, instructionPreview, capabilityId, capabilityLabel, summary, error, createdAt, finishedAt, appliedResult, createProposal, updateProposal}`。
+- `GET /api/task-nl/jobs/{id}`：仅返回当前成员自己的作业状态（`QUEUED | RUNNING | APPLIED | CONFLICT | SUCCEEDED | FAILED | DISMISSED`）及执行摘要/提案。
+- `POST /api/task-nl/jobs/{id}/resolve`：接收 `{action: "APPLIED" | "DISMISSED"}`，将处于 `CONFLICT` 的作业标记为已人工应用或已忽略；状态不匹配时返回冲突错误。
 
-能力说明见 [待办自然语言 AI 规范](specs/task-nl-ai-2026-12-03.md)。本功能不新增工作区 MCP 工具或 CLI 命令，不扩展既有工作区令牌权限。
+能力说明见 [待办自然语言 AI 规范](specs/task-nl-ai-2026-12-03.md)。V219 为 `task_nl_job` 增量补充异步执行字段，保留既有数据。本功能不新增工作区 MCP 工具或 CLI 命令，不扩展既有工作区令牌权限。
 
 ## 拍照转草图（2026-11-20）
 

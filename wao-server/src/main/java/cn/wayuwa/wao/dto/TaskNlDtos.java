@@ -5,7 +5,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 
-/** 待办自然语言 AI 解析的请求与结构化提案 DTO。 */
+/** 待办自然语言 AI 解析与异步自动执行的请求和结构化结果 DTO。 */
 public final class TaskNlDtos {
 
     private TaskNlDtos() { }
@@ -18,16 +18,53 @@ public final class TaskNlDtos {
             @Size(max = 64) String taskId,
             @Size(max = 64) String subId,
             @Size(max = 64) String defaultProjectId,
-            @Size(max = 64) String aiCapabilityId) { }
+            @Size(max = 64) String aiCapabilityId,
+            Boolean autoApply) {
 
-    /** 解析任务轮询结果。 */
+        public SubmitRequest(
+                String requestId,
+                String mode,
+                String instruction,
+                String taskId,
+                String subId,
+                String defaultProjectId,
+                String aiCapabilityId) {
+            this(requestId, mode, instruction, taskId, subId, defaultProjectId, aiCapabilityId, Boolean.TRUE);
+        }
+    }
+
+    /** 冲突解决请求（已人工处理或忽略）。 */
+    public record ResolveRequest(
+            @NotBlank @Pattern(regexp = "APPLIED|DISMISSED") String action) { }
+
+    /** 后台自动落库后的任务引用。 */
+    public record AppliedTaskRef(
+            String id,
+            String title) { }
+
+    /** 后台自动创建或更新的结果摘要。 */
+    public record AppliedResult(
+            List<AppliedTaskRef> createdTasks,
+            String updatedTaskId,
+            String updatedTaskTitle,
+            List<String> appliedChanges,
+            List<String> warnings) { }
+
+    /** 异步解析任务状态及结构化结果。 */
     public record JobResult(
             String id,
             String status,
             String mode,
+            String taskId,
+            String subId,
+            String instructionPreview,
             String capabilityId,
             String capabilityLabel,
+            String summary,
             String error,
+            String createdAt,
+            String finishedAt,
+            AppliedResult appliedResult,
             CreateProposal createProposal,
             UpdateProposal updateProposal) { }
 
@@ -88,7 +125,7 @@ public final class TaskNlDtos {
             String mode,
             String text) { }
 
-    /** 阶段进展/结论记录（默认落评论，前端可切换为追加描述）。 */
+    /** 阶段进展/结论记录（默认落评论，人工冲突核对时可切换为追加描述）。 */
     public record ProgressNote(
             String text,
             String defaultTarget) { }

@@ -7,9 +7,7 @@ import WaoField from '@/components/ui/WaoField.vue'
 import { fetchAiCapabilities, type AiCapability } from '@/api/assistant'
 import {
   newTaskNlRequestId,
-  waitForTaskNlJob,
-  type TaskNlCreateDraft,
-  type TaskNlJobStatus,
+  type TaskNlJobResult,
   type TaskNlMode,
   type TaskNlSubtaskDraft,
   type TaskNlUpdateProposal,
@@ -18,6 +16,7 @@ import { useInputComposition } from '@/composables/inputComposition'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
+import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { nowIso } from '@/utils/time'
 import type { Priority, Task, TaskStatus, TaskStep } from '@/types'
 
@@ -28,50 +27,34 @@ const props = withDefaults(
     defaultProjectName?: string
     taskId?: string
     subId?: string
+    initialInstruction?: string
+    reviewJob?: TaskNlJobResult | null
   }>(),
   {
     defaultProjectId: '',
     defaultProjectName: '收集箱',
     taskId: '',
     subId: '',
+    initialInstruction: '',
+    reviewJob: null,
   },
 )
 
 const emit = defineEmits<{
   close: []
+  submitted: [job: TaskNlJobResult]
   applied: [payload: { mode: TaskNlMode; createdIds: string[]; taskId?: string }]
 }>()
 
 const data = useDataStore()
 const session = useSessionStore()
 const labels = useTaskLabelsStore()
+const taskNlQueue = useTaskNlQueueStore()
 const composition = useInputComposition()
 
 type Stage = 'input' | 'preview'
 interface EditableSubtask extends TaskNlSubtaskDraft {
   checked: boolean
-}
-interface EditableCreateItem {
-  clientTaskId: string
-  selected: boolean
-  title: string
-  project: string
-  pr: Priority
-  status: TaskStatus
-  due: string
-  start: string
-  startAt: string
-  endAt: string
-  schedulePeriod: 'MORNING' | 'AFTERNOON' | 'EVENING' | null
-  desc: string
-  descExpanded: boolean
-  tagsText: string
-  subtasks: EditableSubtask[]
-  newSubTitle: string
-  taskPersisted: boolean
-  labelsSaved: boolean
-  statusState: 'idle' | 'saving' | 'saved' | 'error'
-  error: string
 }
 
 interface EditableFieldChange {
@@ -133,62 +116,62 @@ const capabilities = ref<AiCapability[]>([])
 const capabilitiesLoading = ref(false)
 const capabilitiesError = ref('')
 const selectedCapabilityId = ref('')
-const analyzing = ref(false)
-const analyzeStatus = ref<TaskNlJobStatus | ''>('')
-const analyzeError = ref('')
+const submitting = ref(false)
+const submitError = ref('')
 const applying = ref(false)
 const applyError = ref('')
+const dismissing = ref(false)
 
-const createSummary = ref('')
-const createWarnings = ref<string[]>([])
-const createItems = ref<EditableCreateItem[]>([])
 const updateState = ref<EditableUpdateState | null>(null)
 
 let generation = 0
-let abortController: AbortController | null = null
 
 const identity = computed(() => `${session.account?.accountId ?? ''}:${session.userId}`)
+const resolvedTaskId = computed(() => props.reviewJob?.taskId || props.taskId)
+const resolvedSubId = computed(() => props.reviewJob?.subId || props.subId)
+const isConflictReview = computed(
+  () => props.mode === 'UPDATE' && props.reviewJob?.status === 'CONFLICT' && !!props.reviewJob.updateProposal,
+)
 const draftKey = computed(
-  () => `wao-task-nl-draft:${identity.value}:${props.mode}:${props.taskId}:${props.subId}`,
+  () => `wao-task-nl-draft:${identity.value}:${props.mode}:${resolvedTaskId.value}:${resolvedSubId.value}`,
 )
 const capabilityStorageKey = computed(() => `wao-task-nl-capability:${identity.value}`)
 
 const openProjects = computed(() => data.projects.filter((project) => project.status !== '已完成'))
-const targetTask = computed(() => (props.taskId ? data.taskById(props.taskId) : undefined))
+const targetTask = computed(() => (resolvedTaskId.value ? data.taskById(resolvedTaskId.value) : undefined))
 const targetSub = computed(() =>
-  props.taskId && props.subId ? data.subById(props.taskId, props.subId) : undefined,
+  resolvedTaskId.value && resolvedSubId.value
+    ? data.subById(resolvedTaskId.value, resolvedSubId.value)
+    : undefined,
 )
 
 const dialogTitle = computed(() => {
   if (stage.value === 'preview') {
-    if (props.mode === 'CREATE') return 'AI 新建预览'
     const num = targetTask.value?.number != null ? `#${targetTask.value.number} ` : ''
     const title = targetSub.value?.text || targetTask.value?.title || '当前任务'
-    return `AI 更新预览 · ${num}${title}`
+    return `核对并发冲突 · ${num}${title}`
   }
   return props.mode === 'CREATE' ? 'AI 指令新建任务' : 'AI 指令更新任务'
 })
 
 const dialogDescription = computed(() => {
   if (stage.value === 'preview') {
-    return props.mode === 'CREATE'
-      ? `识别到 ${createItems.value.length} 条任务 · 确认前可勾选或直接修改字段`
-      : '只应用勾选的变更；未涉及的字段保持原样'
+    return '后台解析期间原任务已被修改；请核对以下勾选变更，确认后再写入任务'
   }
   return props.mode === 'CREATE'
-    ? '描述你想做的事、时间或步骤，AI 会解析为结构化任务供你确认'
-    : '录入排期调整、推进结果或状态变化，AI 会对照当前任务生成修改方案'
+    ? '描述你想做的事、时间或步骤，保存后将在后台自动解析并创建任务'
+    : '录入排期调整、推进结果或状态变化，保存后将在后台自动应用到当前任务'
 })
 
 const contextBanner = computed(() => {
   if (props.mode === 'CREATE') {
     const dest = props.defaultProjectName || '收集箱'
-    return `默认落入「${dest}」（若指令里提到具体清单会自动匹配）`
+    return `默认落入「${dest}」（若指令里提到具体清单会自动匹配；保存后不阻断当前操作）`
   }
   const num = targetSub.value?.number ?? targetTask.value?.number
   const prefix = num != null ? `#${num} ` : ''
   const title = targetSub.value?.text || targetTask.value?.title || '未命名任务'
-  return `当前目标${props.subId ? '子任务' : '任务'}：${prefix}${title}`
+  return `当前目标${resolvedSubId.value ? '子任务' : '任务'}：${prefix}${title}`
 })
 
 const examples = computed(() =>
@@ -210,24 +193,13 @@ const hasAvailableCapability = computed(() =>
   capabilities.value.some((item) => item.id === selectedCapabilityId.value && item.available),
 )
 
-const updateConflict = computed(() => {
+const updateConflictError = computed(() => {
   if (props.mode !== 'UPDATE' || !updateState.value || !targetTask.value) return ''
   if (data.taskConflicts[targetTask.value.id]) {
-    return '该任务在另一窗口已有版本冲突，请先处理冲突后再应用 AI 更新。'
-  }
-  if (
-    updateState.value.baseEditVersion &&
-    targetTask.value.editVersion &&
-    updateState.value.baseEditVersion !== targetTask.value.editVersion
-  ) {
-    return '解析期间任务已被更新，为避免覆盖最新内容，请返回重新解析或刷新任务后核对。'
+    return '该任务在另一窗口已有未决同步冲突，请先处理后再应用 AI 更新。'
   }
   return ''
 })
-
-const selectedCreatePendingCount = computed(
-  () => createItems.value.filter((item) => item.selected && item.statusState !== 'saved').length,
-)
 
 const selectedUpdateChangeCount = computed(() => {
   const state = updateState.value
@@ -252,27 +224,26 @@ const hasAnyAppliedUpdateStep = computed(() => {
   return !!steps && (steps.taskFields || steps.labels || steps.comment)
 })
 
-function cancelAnalyze() {
-  abortController?.abort()
-  abortController = null
-  analyzing.value = false
-  analyzeStatus.value = ''
-}
-
 function resetAllState() {
   generation++
-  cancelAnalyze()
   stage.value = 'input'
-  analyzeError.value = ''
+  submitting.value = false
+  submitError.value = ''
   applyError.value = ''
   applying.value = false
-  createSummary.value = ''
-  createWarnings.value = []
-  createItems.value = []
+  dismissing.value = false
   updateState.value = null
 }
 
 function loadDraft() {
+  if (props.reviewJob) {
+    instruction.value = taskNlQueue.retryInstruction(props.reviewJob)
+    return
+  }
+  if (props.initialInstruction) {
+    instruction.value = props.initialInstruction
+    return
+  }
   try {
     instruction.value = localStorage.getItem(draftKey.value) ?? ''
   } catch {
@@ -281,6 +252,7 @@ function loadDraft() {
 }
 
 function saveDraft() {
+  if (props.reviewJob) return
   try {
     if (instruction.value) localStorage.setItem(draftKey.value, instruction.value)
     else localStorage.removeItem(draftKey.value)
@@ -336,11 +308,23 @@ watch(
   },
 )
 
+function syncReviewJobState() {
+  if (isConflictReview.value && props.reviewJob?.updateProposal) {
+    updateState.value = toEditableUpdateState(props.reviewJob.updateProposal)
+    stage.value = 'preview'
+    applyError.value = ''
+  } else {
+    updateState.value = null
+    stage.value = 'input'
+  }
+}
+
 watch(
-  draftKey,
+  [draftKey, () => props.reviewJob?.id, () => props.initialInstruction],
   () => {
     resetAllState()
     loadDraft()
+    syncReviewJobState()
     void loadCapabilities()
   },
   { immediate: true, flush: 'sync' },
@@ -350,49 +334,23 @@ watch(instruction, saveDraft)
 
 onBeforeUnmount(() => {
   generation++
-  cancelAnalyze()
 })
 
 function handleTextareaKeydown(event: KeyboardEvent) {
   if (composition.guard(event)) return
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !analyzing.value) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !submitting.value) {
     event.preventDefault()
-    void analyze()
+    void submitCommand()
   }
 }
 
 function fillExample(text: string) {
-  if (analyzing.value) return
+  if (submitting.value) return
   instruction.value = text
 }
 
 function uidLike(prefix: string) {
   return `${prefix}${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
-}
-
-function toEditableCreateItem(draft: TaskNlCreateDraft): EditableCreateItem {
-  return {
-    clientTaskId: uidLike('t'),
-    selected: true,
-    title: draft.title,
-    project: draft.project || '',
-    pr: draft.pr || 'P2',
-    status: draft.status || '待办',
-    due: draft.due || '',
-    start: draft.start || '',
-    startAt: draft.startAt || '',
-    endAt: draft.endAt || '',
-    schedulePeriod: draft.schedulePeriod ?? null,
-    desc: draft.desc || '',
-    descExpanded: !!draft.desc,
-    tagsText: draft.tags.join(', '),
-    subtasks: draft.subtasks.map((sub) => ({ ...sub, checked: true })),
-    newSubTitle: '',
-    taskPersisted: false,
-    labelsSaved: false,
-    statusState: 'idle',
-    error: '',
-  }
 }
 
 function toEditableUpdateState(proposal: TaskNlUpdateProposal): EditableUpdateState {
@@ -427,85 +385,50 @@ function toEditableUpdateState(proposal: TaskNlUpdateProposal): EditableUpdateSt
   }
 }
 
-async function analyze() {
+async function submitCommand() {
   const text = instruction.value.trim()
-  if (!text || analyzing.value || !hasAvailableCapability.value) return
+  if (!text || submitting.value || !hasAvailableCapability.value) return
   const currentGen = generation
-  cancelAnalyze()
-  const controller = new AbortController()
-  abortController = controller
-  analyzing.value = true
-  analyzeStatus.value = 'QUEUED'
-  analyzeError.value = ''
-  applyError.value = ''
+  submitting.value = true
+  submitError.value = ''
   try {
-    const result = await waitForTaskNlJob(
-      {
-        requestId: newTaskNlRequestId(),
-        mode: props.mode,
-        instruction: text,
-        taskId: props.mode === 'UPDATE' ? props.taskId : null,
-        subId: props.mode === 'UPDATE' && props.subId ? props.subId : null,
-        defaultProjectId: props.mode === 'CREATE' ? props.defaultProjectId : '',
-        aiCapabilityId: selectedCapabilityId.value,
-      },
-      {
-        signal: controller.signal,
-        onStatus: (job) => {
-          if (currentGen === generation) analyzeStatus.value = job.status
-        },
-      },
-    )
+    const submitted = await taskNlQueue.submitAsync({
+      requestId: newTaskNlRequestId(),
+      mode: props.mode,
+      instruction: text,
+      taskId: props.mode === 'UPDATE' ? resolvedTaskId.value : null,
+      subId: props.mode === 'UPDATE' && resolvedSubId.value ? resolvedSubId.value : null,
+      defaultProjectId: props.mode === 'CREATE' ? props.defaultProjectId : '',
+      aiCapabilityId: selectedCapabilityId.value,
+      autoApply: true,
+    })
     if (currentGen !== generation) return
-    if (props.mode === 'CREATE' && result.createProposal) {
-      createSummary.value = result.createProposal.summary
-      createWarnings.value = result.createProposal.warnings
-      createItems.value = result.createProposal.tasks.map(toEditableCreateItem)
-      stage.value = 'preview'
-    } else if (props.mode === 'UPDATE' && result.updateProposal) {
-      updateState.value = toEditableUpdateState(result.updateProposal)
-      stage.value = 'preview'
-    } else {
-      analyzeError.value = 'AI 未返回可应用的提案，请重试'
-    }
+    clearDraft()
+    emit('submitted', submitted)
+    emit('close')
   } catch (error) {
     if (currentGen !== generation) return
-    if (error instanceof Error && error.name === 'AbortError') return
-    analyzeError.value = error instanceof Error ? error.message : 'AI 解析失败，原文已保留，请重试'
+    submitError.value = error instanceof Error && error.message ? error.message : '提交失败，原文已保留，请重试'
   } finally {
-    if (currentGen === generation) {
-      abortController = null
-      analyzing.value = false
-      analyzeStatus.value = ''
-    }
+    if (currentGen === generation) submitting.value = false
   }
 }
 
-function addInlineSubtask(item: EditableCreateItem) {
-  const title = item.newSubTitle.trim()
-  if (!title || item.statusState === 'saved') return
-  item.subtasks.push({ title, pr: 'P2', due: '', done: false, checked: true })
-  item.newSubTitle = ''
-}
-
-function removeInlineSubtask(item: EditableCreateItem, idx: number) {
-  if (item.statusState === 'saved') return
-  item.subtasks.splice(idx, 1)
-}
-
-function parseTags(raw: string): string[] {
-  return [...new Set(raw.split(/[,，\n]/).map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean))]
-}
-
-function formatCreateScheduleDisplay(item: EditableCreateItem) {
-  if (item.startAt) {
-    return item.endAt ? `${item.startAt.replace('T', ' ')} ~ ${item.endAt.slice(11, 16)}` : item.startAt.replace('T', ' ')
+async function dismissConflict() {
+  if (!props.reviewJob || dismissing.value || applying.value) return
+  const currentGen = generation
+  dismissing.value = true
+  applyError.value = ''
+  try {
+    await taskNlQueue.resolve(props.reviewJob.id, 'DISMISSED')
+    if (currentGen !== generation) return
+    emit('close')
+  } catch (error) {
+    if (currentGen !== generation) return
+    applyError.value = error instanceof Error && error.message ? error.message : '操作失败，请重试'
+  } finally {
+    if (currentGen === generation) dismissing.value = false
   }
-  if (item.start) {
-    const period = item.schedulePeriod === 'MORNING' ? ' · 早晨' : item.schedulePeriod === 'AFTERNOON' ? ' · 下午' : item.schedulePeriod === 'EVENING' ? ' · 晚上' : ''
-    return `${item.start}${period}`
-  }
-  return ''
 }
 
 function displayFieldValue(field: string, value: string, clear: boolean): string {
@@ -524,121 +447,10 @@ function displayFieldValue(field: string, value: string, clear: boolean): string
   return value
 }
 
-async function applyCreate() {
-  if (applying.value) return
-  const candidates = createItems.value.filter((item) => item.selected && item.statusState !== 'saved')
-  if (!candidates.length) return
-  const currentGen = generation
-  applying.value = true
-  applyError.value = ''
-  const createdIds: string[] = createItems.value
-    .filter((item) => item.statusState === 'saved')
-    .map((item) => item.clientTaskId)
-
-  try {
-    for (const item of candidates) {
-      if (currentGen !== generation) return
-      const title = item.title.trim()
-      if (!title) {
-        item.statusState = 'error'
-        item.error = '任务标题不能为空'
-        continue
-      }
-      if (item.startAt && item.endAt && item.endAt <= item.startAt) {
-        item.statusState = 'error'
-        item.error = '结束时间必须晚于开始时间'
-        continue
-      }
-      item.statusState = 'saving'
-      item.error = ''
-      try {
-        const tagList = parseTags(item.tagsText)
-        if (tagList.length > 20 || tagList.some((tag) => tag.length > 40)) {
-          throw new Error('最多 20 个标签，每个不超过 40 字')
-        }
-        if (!item.taskPersisted) {
-          const subs: TaskStep[] = item.subtasks
-            .filter((sub) => sub.checked && sub.title.trim())
-            .map((sub) => ({
-              id: uidLike('s'),
-              text: sub.title.trim(),
-              done: sub.done,
-              pr: sub.pr || 'P2',
-              due: sub.due || '',
-              owner: session.userId,
-              createdBy: session.userId,
-              createdAt: nowIso(),
-              desc: '',
-              images: [],
-            }))
-          const startDate = item.startAt ? item.startAt.slice(0, 10) : item.start
-          const existing = data.taskById(item.clientTaskId)
-          if (existing) {
-            await data.flushTask(existing.id)
-            if (data.taskSaveState(existing.id) !== 'saved') {
-              throw new Error(data.taskSaveError(existing.id) || '任务保存失败，请重试')
-            }
-          } else {
-            const res = await data.addTask(
-              {
-                title,
-                project: item.project,
-                pr: item.pr,
-                status: item.status,
-                owner: session.userId,
-                due: item.due || '',
-                start: startDate || '',
-                startAt: item.startAt || null,
-                endAt: item.startAt ? item.endAt || null : null,
-                schedulePeriod: item.startAt ? null : startDate ? item.schedulePeriod : null,
-                desc: item.desc || '',
-                images: [],
-                groupId: '',
-                subs,
-              },
-              item.clientTaskId,
-            )
-            if (!res.persisted) {
-              throw new Error(data.taskSaveError(item.clientTaskId) || '任务未能落库，请重试')
-            }
-          }
-          if (currentGen !== generation) return
-          item.taskPersisted = true
-        }
-        if (tagList.length && !item.labelsSaved) {
-          if (!labels.ready) await labels.load()
-          if (currentGen !== generation) return
-          if (!labels.ready) throw new Error('任务已创建，但标签读取失败，请重试')
-          await labels.save({ ...labels.get(item.clientTaskId), tags: tagList })
-          if (currentGen !== generation) return
-        }
-        item.labelsSaved = true
-        item.statusState = 'saved'
-        createdIds.push(item.clientTaskId)
-      } catch (error) {
-        if (currentGen !== generation) return
-        item.statusState = 'error'
-        item.error = error instanceof Error ? error.message : '创建失败，请重试'
-      }
-    }
-
-    if (currentGen !== generation) return
-    const hasPending = createItems.value.some((item) => item.selected && item.statusState !== 'saved')
-    if (hasPending) {
-      applyError.value = '部分任务未能完成创建，已创建条目已锁定，请修改或重试失败项。'
-      return
-    }
-    clearDraft()
-    emit('applied', { mode: 'CREATE', createdIds })
-  } finally {
-    if (currentGen === generation) applying.value = false
-  }
-}
-
 async function applyUpdate() {
   const state = updateState.value
   const task = targetTask.value
-  if (!state || !task || applying.value || updateConflict.value) return
+  if (!state || !task || applying.value || dismissing.value || updateConflictError.value) return
   const currentGen = generation
   applying.value = true
   applyError.value = ''
@@ -836,6 +648,10 @@ async function applyUpdate() {
       state.appliedSteps.comment = true
     }
 
+    if (props.reviewJob) {
+      await taskNlQueue.resolve(props.reviewJob.id, 'APPLIED')
+      if (currentGen !== generation) return
+    }
     clearDraft()
     emit('applied', { mode: 'UPDATE', createdIds: [], taskId: task.id })
   } catch (error) {
@@ -847,8 +663,7 @@ async function applyUpdate() {
 }
 
 function handleClose() {
-  if (applying.value) return
-  cancelAnalyze()
+  if (applying.value || submitting.value || dismissing.value) return
   emit('close')
 }
 </script>
@@ -860,7 +675,7 @@ function handleClose() {
     icon="ri-sparkling-2-line"
     width="700px"
     height="min(720px, calc(100dvh - 48px))"
-    :close-disabled="applying"
+    :close-disabled="applying || submitting || dismissing"
     @close="handleClose"
   >
     <div class="task-nl-dialog">
@@ -877,7 +692,7 @@ function handleClose() {
             <select
               v-model="selectedCapabilityId"
               aria-label="选择 AI 能力"
-              :disabled="analyzing || capabilitiesLoading || !capabilities.length"
+              :disabled="submitting || capabilitiesLoading || !capabilities.length"
             >
               <option v-if="!capabilities.length" value="">
                 {{ capabilitiesLoading ? '正在读取…' : '暂无可用能力' }}
@@ -902,7 +717,7 @@ function handleClose() {
 
         <WaoField
           label="输入任务描述、排期变化或进展情况"
-          :hint="'支持 Ctrl/⌘ + Enter 提交；解析前不会改动任何任务数据'"
+          :hint="'支持 Ctrl/⌘ + Enter 提交；保存后立即关闭，AI 将在后台自动解析并写入任务'"
         >
           <template #default="{ id, describedBy }">
             <textarea
@@ -911,7 +726,7 @@ function handleClose() {
               :aria-describedby="describedBy"
               rows="5"
               maxlength="4000"
-              :readonly="analyzing"
+              :readonly="submitting"
               :placeholder="mode === 'CREATE'
                 ? '例如：明天下午3点前完成登录态排查并给测试反馈，优先级 P1，拆成复现问题和补充回归用例两个子任务…'
                 : '例如：刚和前端联调完，已定位根因，状态改进行中，截止日期延到下周五…'"
@@ -929,215 +744,28 @@ function handleClose() {
             :key="sample"
             type="button"
             class="example-chip"
-            :disabled="analyzing"
+            :disabled="submitting"
             @click="fillExample(sample)"
           >
             {{ sample }}
           </button>
         </div>
 
-        <div v-if="analyzing" class="banner banner-progress" role="status">
-          <i class="ri-loader-4-line spin" aria-hidden="true" />
-          <span>
-            {{ analyzeStatus === 'RUNNING' ? '正在分析自然语言并生成结构化方案…' : '正在提交给 AI 分析…' }}
-            （{{ selectedCapability?.label || 'AI 助手' }}）
-          </span>
-          <WaoButton variant="ghost" @click="cancelAnalyze">取消分析</WaoButton>
-        </div>
-
-        <p v-if="analyzeError" class="banner banner-danger" role="alert">
+        <p v-if="submitError" class="banner banner-danger" role="alert">
           <i class="ri-error-warning-line" aria-hidden="true" />
-          <span>{{ analyzeError }}</span>
+          <span>{{ submitError }}</span>
         </p>
-      </template>
-
-      <template v-else-if="stage === 'preview' && mode === 'CREATE'">
-        <div class="summary-box">
-          <strong>AI 理解摘要：</strong>{{ createSummary }}
-        </div>
-
-        <div v-if="createWarnings.length" class="banner banner-warning" role="status">
-          <i class="ri-alert-line" aria-hidden="true" />
-          <ul>
-            <li v-for="warning in createWarnings" :key="warning">{{ warning }}</li>
-          </ul>
-        </div>
-
-        <p v-if="applyError" class="banner banner-danger" role="alert">
-          <i class="ri-error-warning-line" aria-hidden="true" />
-          <span>{{ applyError }}</span>
-        </p>
-
-        <div class="proposal-list">
-          <WaoCard v-for="(item, index) in createItems" :key="item.clientTaskId" class="create-card">
-            <div class="create-card-head">
-              <label class="check-label">
-                <input
-                  v-model="item.selected"
-                  type="checkbox"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-                <span>任务 {{ index + 1 }}</span>
-              </label>
-              <span class="state-pill" :class="`state-${item.statusState}`">
-                {{
-                  item.statusState === 'saved'
-                    ? '已创建'
-                    : item.statusState === 'saving'
-                      ? '创建中…'
-                      : item.statusState === 'error'
-                        ? '创建失败'
-                        : '待创建'
-                }}
-              </span>
-            </div>
-
-            <p v-if="item.error" class="item-error" role="alert">{{ item.error }}</p>
-
-            <div class="create-grid">
-              <label class="full-row">
-                <span>标题</span>
-                <input
-                  v-model="item.title"
-                  type="text"
-                  maxlength="200"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-              </label>
-              <label>
-                <span>所属清单</span>
-                <select v-model="item.project" :disabled="applying || item.statusState === 'saved'">
-                  <option value="">收集箱</option>
-                  <option v-for="proj in openProjects" :key="proj.id" :value="proj.id">
-                    {{ proj.name }}
-                  </option>
-                </select>
-              </label>
-              <label>
-                <span>优先级</span>
-                <select v-model="item.pr" :disabled="applying || item.statusState === 'saved'">
-                  <option v-for="p in ['P0', 'P1', 'P2', 'P3']" :key="p" :value="p">{{ p }}</option>
-                </select>
-              </label>
-              <label>
-                <span>状态</span>
-                <select v-model="item.status" :disabled="applying || item.statusState === 'saved'">
-                  <option value="待办">待办</option>
-                  <option value="进行中">进行中</option>
-                  <option value="待验证">待验证</option>
-                  <option value="已完成">已完成</option>
-                </select>
-              </label>
-              <label>
-                <span>截止日期</span>
-                <input
-                  v-model="item.due"
-                  type="date"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-              </label>
-              <label>
-                <span>执行日期</span>
-                <input
-                  v-model="item.start"
-                  type="date"
-                  :disabled="applying || item.statusState === 'saved' || !!item.startAt"
-                />
-              </label>
-              <label>
-                <span>执行时段（精确）</span>
-                <div class="datetime-pair">
-                  <input
-                    v-model="item.startAt"
-                    type="datetime-local"
-                    aria-label="开始时间"
-                    :disabled="applying || item.statusState === 'saved'"
-                  />
-                  <input
-                    v-model="item.endAt"
-                    type="datetime-local"
-                    aria-label="结束时间"
-                    :disabled="applying || item.statusState === 'saved' || !item.startAt"
-                  />
-                </div>
-              </label>
-              <label class="full-row">
-                <span>标签（逗号分隔）</span>
-                <input
-                  v-model="item.tagsText"
-                  type="text"
-                  placeholder="例如：排查, 登录态"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-              </label>
-            </div>
-
-            <div v-if="formatCreateScheduleDisplay(item)" class="schedule-summary">
-              执行安排：{{ formatCreateScheduleDisplay(item) }}（上海时间）
-            </div>
-
-            <div class="subtask-block">
-              <div class="subtask-head">
-                <span>内嵌子任务（{{ item.subtasks.filter((s) => s.checked).length }}）</span>
-              </div>
-              <div v-for="(sub, subIdx) in item.subtasks" :key="subIdx" class="subtask-row">
-                <input
-                  v-model="sub.checked"
-                  type="checkbox"
-                  :aria-label="`勾选子任务 ${sub.title}`"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-                <input
-                  v-model="sub.title"
-                  type="text"
-                  class="sub-title-input"
-                  :disabled="applying || item.statusState === 'saved'"
-                />
-                <span v-if="sub.due" class="sub-due">{{ sub.due }}</span>
-                <button
-                  type="button"
-                  class="icon-mini"
-                  aria-label="移除子任务"
-                  :disabled="applying || item.statusState === 'saved'"
-                  @click="removeInlineSubtask(item, subIdx)"
-                >
-                  <i class="ri-close-line" aria-hidden="true" />
-                </button>
-              </div>
-              <div v-if="item.statusState !== 'saved'" class="add-sub-row">
-                <input
-                  v-model="item.newSubTitle"
-                  type="text"
-                  placeholder="补充一条子任务，回车添加"
-                  :disabled="applying"
-                  @keydown.enter.prevent="addInlineSubtask(item)"
-                />
-                <WaoButton variant="ghost" :disabled="!item.newSubTitle.trim() || applying" @click="addInlineSubtask(item)">
-                  添加
-                </WaoButton>
-              </div>
-            </div>
-
-            <details class="desc-details" :open="item.descExpanded">
-              <summary @click.prevent="item.descExpanded = !item.descExpanded">
-                描述（{{ item.desc ? `${item.desc.length} 字` : '点击展开填写' }}）
-              </summary>
-              <textarea
-                v-model="item.desc"
-                rows="3"
-                maxlength="4000"
-                placeholder="补充任务背景或详细说明…"
-                :disabled="applying || item.statusState === 'saved'"
-              />
-            </details>
-          </WaoCard>
-        </div>
       </template>
 
       <template v-else-if="stage === 'preview' && mode === 'UPDATE' && updateState">
-        <p v-if="updateConflict" class="banner banner-danger" role="alert">
+        <p v-if="updateConflictError" class="banner banner-danger" role="alert">
           <i class="ri-error-warning-line" aria-hidden="true" />
-          <span>{{ updateConflict }}</span>
+          <span>{{ updateConflictError }}</span>
+        </p>
+
+        <p v-else-if="isConflictReview" class="banner banner-warning" role="status">
+          <i class="ri-alert-line" aria-hidden="true" />
+          <span>AI 后台解析期间该任务已被修改；为避免覆盖最新内容，请核对以下变更后确认应用，或选择忽略此建议。</span>
         </p>
 
         <div class="summary-box">
@@ -1344,57 +972,33 @@ function handleClose() {
         <span class="footer-status">
           {{ instruction.trim() ? '本机草稿已保护' : '等待输入' }}
         </span>
-        <WaoButton variant="secondary" :disabled="applying" @click="handleClose">取消</WaoButton>
+        <WaoButton variant="secondary" :disabled="submitting" @click="handleClose">取消</WaoButton>
         <WaoButton
           variant="primary"
-          :loading="analyzing"
-          :disabled="!instruction.trim() || !hasAvailableCapability || analyzing"
-          @click="analyze"
+          :loading="submitting"
+          :disabled="!instruction.trim() || !hasAvailableCapability || submitting"
+          @click="submitCommand"
         >
-          {{ analyzing ? '解析中…' : 'AI 解析' }}
-        </WaoButton>
-      </template>
-
-      <template v-else-if="stage === 'preview' && mode === 'CREATE'">
-        <WaoButton
-          variant="ghost"
-          :disabled="applying"
-          @click="stage = 'input'; applyError = ''"
-        >
-          ← 返回修改指令
-        </WaoButton>
-        <span class="footer-status" />
-        <WaoButton variant="secondary" :disabled="applying" @click="handleClose">取消</WaoButton>
-        <WaoButton
-          variant="primary"
-          :loading="applying"
-          :disabled="applying || selectedCreatePendingCount === 0"
-          @click="applyCreate"
-        >
-          {{
-            applying
-              ? '创建中…'
-              : createItems.some((item) => item.statusState === 'error')
-                ? `重试未创建项（${selectedCreatePendingCount} 项）`
-                : `确认创建（${selectedCreatePendingCount} 项）`
-          }}
+          {{ submitting ? '提交中…' : '保存，后台处理' }}
         </WaoButton>
       </template>
 
       <template v-else-if="stage === 'preview' && mode === 'UPDATE'">
         <WaoButton
+          v-if="isConflictReview"
           variant="ghost"
-          :disabled="applying || hasAnyAppliedUpdateStep"
-          @click="stage = 'input'; applyError = ''"
+          :loading="dismissing"
+          :disabled="applying || dismissing || hasAnyAppliedUpdateStep"
+          @click="dismissConflict"
         >
-          ← 返回修改指令
+          忽略此建议
         </WaoButton>
         <span class="footer-status" />
-        <WaoButton variant="secondary" :disabled="applying" @click="handleClose">取消</WaoButton>
+        <WaoButton variant="secondary" :disabled="applying || dismissing" @click="handleClose">取消</WaoButton>
         <WaoButton
           variant="primary"
           :loading="applying"
-          :disabled="applying || !!updateConflict || selectedUpdateChangeCount === 0"
+          :disabled="applying || dismissing || !!updateConflictError || selectedUpdateChangeCount === 0"
           @click="applyUpdate"
         >
           {{
