@@ -47,6 +47,15 @@ public class MacSync {
         catch (Exception e) { throw new IllegalStateException(e); }
     }
 
+    @org.springframework.beans.factory.annotation.Value("${wao.mac.sync-members:}")
+    private String syncMembers = "";
+
+    public String partner(String member) {
+        var allowed = Arrays.stream(syncMembers.split(",")).map(String::trim).distinct().toList();
+        if (allowed.size()!=2 || !allowed.contains(member)) return "";
+        return allowed.stream().filter(id -> !id.equals(member) && id.matches("[a-zA-Z0-9_-]{1,13}")).findFirst().orElse("");
+    }
+
     private Item task(TaskDto t) {
         return new Item("task", t.id(), t.title(), t.desc(), t.status(), t.project(), t.parentTaskId(), null,
                 digest(Arrays.asList(t.editVersion(), t.title(), t.desc(), t.status(), t.project(), t.parentTaskId(), t.due())),
@@ -59,7 +68,7 @@ public class MacSync {
     }
 
     private Item kb(KbDto k, String member) {
-        return new Item("kb", k.id(), k.name(), k.desc(), null, null,
+        return new Item("kb", k.id(), k.name(), k.desc(), k.perm(), null,
                 k.folders().isEmpty() ? null : k.folders().get(0).id(), null, digest(k), !member.equals(k.ownerId()), null);
     }
 
@@ -69,7 +78,11 @@ public class MacSync {
 
     private Item doc(DocDto d, String member) {
         boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
-        boolean shared = !member.equals(note ? d.author() : knowledge.getKb(d.kbId()).ownerId());
+        return doc(d,!member.equals(note ? d.author() : knowledge.getKb(d.kbId()).ownerId()));
+    }
+
+    private Item doc(DocDto d, boolean shared) {
+        boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
         StringJoiner lines = new StringJoiner("\n");
         if (d.blocks() != null) for (var b : d.blocks()) {
             for (var text : Arrays.asList(b.h(), b.p(), b.call())) if (text != null) lines.add(text);
@@ -95,7 +108,7 @@ public class MacSync {
         if (kind.equals("doc") || kind.equals("note")) {
             Map<String,String> owners = new HashMap<>();
             for (var k : knowledge.listKbs()) owners.put(k.id(), k.ownerId());
-            for (DocDto d : knowledge.listDocCatalog()) {
+            for (DocDto d : knowledge.catalog(false)) {
                 boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
                 if (note && !member.equals(d.author())) continue;
                 if (note != kind.equals("note") || "drawing".equals(d.pageType()) || "spreadsheet".equals(d.pageType())) continue;
@@ -103,7 +116,7 @@ public class MacSync {
                 removed.remove(d.id());
                 boolean shared = !member.equals(note ? d.author() : owners.get(d.kbId()));
                 if (docVersion(d, shared).equals(known.get(d.id()))) continue;
-                if (++changed <= 30) changes.add(doc(d.bodyLoaded() ? d : knowledge.getDoc(d.id()), member));
+                if (++changed <= 30) changes.add(doc(d.bodyLoaded() ? d : knowledge.getDoc(d.id()), shared));
             }
         } else if (kind.equals("drawing")) {
             for (var d : drawings.list(member)) {
@@ -190,6 +203,17 @@ public class MacSync {
             if (status != null && !Set.of("已完成","待办").contains(status)) throw new BadRequestException("不支持的状态");
             return task(tasks.patch(id, new PatchTaskRequest(merge(base.title(),current.title(),title),status,null,null,
                     merge(base.body(),current.body(),v.body()),null,merge(base.due(),current.due(),v.due())), member));
+        }
+        if ("kb".equals(v.kind())) {
+            db.queryForList("SELECT id FROM kb WHERE id=? FOR UPDATE",id);
+            var old = knowledge.getKb(id);
+            requireVersion(base,kb(old,member));
+            var peer = partner(member);
+            if (!member.equals(old.ownerId()) || Boolean.TRUE.equals(old.auto()) || Boolean.TRUE.equals(old.notes())
+                    || peer.isEmpty() || !Set.of("仅自己","双人:"+peer).contains(old.perm())
+                    || !Objects.equals(v.status(),"仅自己") && !Objects.equals(v.status(),"双人:"+peer))
+                throw new ForbiddenException("无法变更该知识库的共享范围");
+            return kb(knowledge.setPairPermission(id,member,old.perm(),v.status()),member);
         }
         if ("project".equals(v.kind())) {
             db.queryForList("SELECT id FROM project WHERE id=? FOR UPDATE", id);

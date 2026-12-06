@@ -43,7 +43,7 @@ public class MacController {
     @PostMapping("/sync/status")
     public ApiResponse<?> status(@RequestBody Request r, HttpServletRequest http) {
         verify(r,http,syncMembers);
-        return ApiResponse.ok(Map.of("device",r.device(),"protocol",1,"receipts",
+        return ApiResponse.ok(Map.of("device",r.device(),"protocol",1,"partner",sync.partner(r.member()),"receipts",
                 db.queryForObject("SELECT COUNT(*) FROM mac_sync_receipt WHERE account_id=? AND member_id=? AND device=?",
                         Long.class,r.account(),r.member(),r.device())));
     }
@@ -74,7 +74,7 @@ public class MacController {
     public ApiResponse<?> backups(@RequestBody Request r, HttpServletRequest http) {
         verify(r,http,backupMembers);
         if (r.digest()==null) return ApiResponse.ok(db.queryForList("""
-            SELECT digest,created_at AS created,OCTET_LENGTH(ciphertext) AS size FROM mac_backup
+            SELECT digest,created_at AS created,COALESCE(total_bytes,OCTET_LENGTH(ciphertext)) AS size, total_bytes IS NOT NULL AS chunked FROM mac_backup
             WHERE account_id=? AND member_id=? ORDER BY created_at DESC
             """,r.account(),r.member()));
         if (!r.digest().matches("[0-9a-f]{64}")) throw new BadRequestException("无效摘要");
@@ -94,6 +94,64 @@ public class MacController {
         return ApiResponse.ok(r.digest());
     }
 
+    public record Piece(String account, String member, String device, String digest, int index, byte[] data) {}
+    private static final int PART = 1024 * 1024;
+
+    @PostMapping("/backups/{action:put|finish|get}")
+    @org.springframework.transaction.annotation.Transactional
+    public ApiResponse<?> piece(@PathVariable String action, @RequestBody Piece p, HttpServletRequest http) {
+        var r = new Request(p.account(),p.member(),p.device(),null,null,null,p.digest(),null);
+        verify(r,http,backupMembers);
+        if (p.digest()==null || !p.digest().matches("[a-f0-9]{64}") || p.index()<0 || p.index()>=16384)
+            throw new BadRequestException("分片参数无效");
+        if ("get".equals(action)) {
+            var bytes = db.query("""
+                SELECT p.ciphertext FROM mac_backup_piece p JOIN mac_backup b
+                  ON b.account_id=p.account_id AND b.member_id=p.member_id AND b.device=p.device AND b.digest=p.digest
+                WHERE p.account_id=? AND p.member_id=? AND p.digest=? AND p.part_no=?
+                """, (rs,i)->rs.getBytes(1), p.account(),p.member(),p.digest(),p.index());
+            if (bytes.isEmpty()) throw new NotFoundException("备份分片不存在");
+            return ApiResponse.ok(bytes.get(0));
+        }
+        // Published ciphertext is immutable. Retried requests return the original digest.
+        if (db.queryForList("SELECT digest FROM mac_backup WHERE account_id=? AND member_id=? AND digest=? FOR UPDATE",
+                p.account(),p.member(),p.digest()).size()>0) return ApiResponse.ok(p.digest());
+        if ("put".equals(action)) {
+            if (p.data()==null || p.data().length==0 || p.data().length>PART)
+                throw new BadRequestException("分片大小无效");
+            if (p.index()==0) db.update("""
+                DELETE FROM mac_backup_piece WHERE account_id=? AND member_id=? AND device=? AND created_at<?
+                AND NOT EXISTS (SELECT 1 FROM mac_backup b WHERE b.account_id=mac_backup_piece.account_id
+                    AND b.member_id=mac_backup_piece.member_id AND b.digest=mac_backup_piece.digest AND b.device=mac_backup_piece.device)
+                """,p.account(),p.member(),p.device(),java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(86400)));
+            db.update("""
+                INSERT INTO mac_backup_piece(account_id,member_id,device,digest,part_no,ciphertext)
+                VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE ciphertext=?
+                """,p.account(),p.member(),p.device(),p.digest(),p.index(),p.data(),p.data());
+            return ApiResponse.ok(p.index());
+        }
+        java.security.MessageDigest sha;
+        try { sha=java.security.MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        long size=0;
+        for (int i=0;i<=p.index();i++) {
+            var bytes=db.query("""
+                SELECT ciphertext FROM mac_backup_piece WHERE account_id=? AND member_id=? AND device=?
+                    AND digest=? AND part_no=? FOR UPDATE
+                """,(rs,n)->rs.getBytes(1),p.account(),p.member(),p.device(),p.digest(),i);
+            if (bytes.isEmpty() || (i<p.index() && bytes.get(0).length!=PART)) throw new BadRequestException("缺少备份分片");
+            sha.update(bytes.get(0));
+            size+=bytes.get(0).length;
+        }
+        if (size<4096 || !HexFormat.of().formatHex(sha.digest()).equals(p.digest()))
+            throw new BadRequestException("备份摘要不匹配");
+        db.update("""
+            INSERT INTO mac_backup(account_id,member_id,device,digest,ciphertext,total_bytes) VALUES (?,?,?,?,?,?)
+            """,p.account(),p.member(),p.device(),p.digest(),new byte[0],size);
+        retain(r);
+        return ApiResponse.ok(p.digest());
+    }
+
     private record Snapshot(String digest,LocalDate day) {}
 
     private void retain(Request request) {
@@ -109,9 +167,12 @@ public class MacController {
             boolean daily=days.size()<30 && days.add(day);
             boolean weekly=weeks.size()<12 && weeks.add(day.with(DayOfWeek.MONDAY));
             boolean monthly=months.size()<12 && months.add(YearMonth.from(day));
-            if (!daily && !weekly && !monthly && !request.digest().equals(snapshot.digest()))
+            if (!daily && !weekly && !monthly && !request.digest().equals(snapshot.digest())) {
+                db.update("DELETE FROM mac_backup_piece WHERE account_id=? AND member_id=? AND device=? AND digest=?",
+                        request.account(),request.member(),request.device(),snapshot.digest());
                 db.update("DELETE FROM mac_backup WHERE account_id=? AND member_id=? AND device=? AND digest=?",
                         request.account(),request.member(),request.device(),snapshot.digest());
+            }
         }
     }
 }

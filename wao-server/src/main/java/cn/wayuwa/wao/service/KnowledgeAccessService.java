@@ -46,7 +46,8 @@ public class KnowledgeAccessService {
         if (kb == null || member == null || member.isBlank()) return false;
         // Notes have their own author-level behavior; they are not a user-created knowledge base.
         if (Boolean.TRUE.equals(kb.getNotes())) return true;
-        return Objects.equals(member, kb.getOwnerId()) || "成员可编辑".equals(kb.getPerm());
+        return Objects.equals(member, kb.getOwnerId()) || "成员可编辑".equals(kb.getPerm())
+                || ("双人:" + member).equals(kb.getPerm());
     }
 
     public boolean visible(String kbId, String member) { return kbId != null && visible(kbs.selectById(kbId), member); }

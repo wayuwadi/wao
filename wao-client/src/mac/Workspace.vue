@@ -34,6 +34,8 @@ type Session = {
   online: boolean;
   folder?: string;
   lastBackup?: string;
+  lastServer?: string;
+  serverEnabled?: string;
 };
 const updater = createUpdater(import.meta.env.PROD);
 updater.state.message = "检查经过签名验证的 Mac 客户端更新";
@@ -85,7 +87,7 @@ const call = <T = void,>(action: string, args: unknown = {}) =>
 const recovery = ref(""),
   restoreKey = ref(""),
   preview = ref<Row[]>([]),
-  backups = ref<{ created: string; digest: string }[]>([]);
+  backups = ref<Backup[]>([]);
 const backupStatus = ref(""),
   shortcut = ref(
     localStorage.getItem("mac-quick") || "CommandOrControl+Shift+J",
@@ -230,6 +232,7 @@ async function open(args: object) {
   } finally {
     busy.value = false;
   }
+  void probeCloud().catch(fail);
   void automaticBackup();
 }
 async function lock() {
@@ -250,6 +253,8 @@ async function lock() {
   preview.value = [];
   backups.value = [];
   backupStatus.value = "";
+  partner.value = "";
+  cloudStatus.value = 0;
   error.value = "";
   syncing.value = false;
 }
@@ -263,8 +268,11 @@ async function sync() {
   try {
     await writes;
     check();
-    const status = await call<{ protocol: number }>("sync/status");
+    const status = await call<{ protocol: number; partner?: string }>(
+      "sync/status",
+    );
     check();
+    partner.value = status.partner || "";
     if (status.protocol !== 1) throw Error("需要匹配版本的 WAO 服务");
     for (const kind of [
       "kb",
@@ -530,32 +538,57 @@ async function exportRow(r: Row) {
     }).catch(fail);
   reader.readAsDataURL(new Blob([r.value.body || ""]));
 }
-async function backup() {
-  if (busy.value || failure.value) return;
+type Backup = {
+  created: string;
+  digest: string;
+  size: number;
+  chunked: boolean | number;
+};
+const partner = ref(""),
+  cloudStatus = ref(0);
+function share(row: Row) {
+  const revoke = row.value.status?.startsWith("双人:");
+  if (
+    !partner.value ||
+    !window.confirm(
+      revoke
+        ? "停止共享整个知识库？对方下次同步时生效，已离线的设备最多还能访问 7 天。"
+        : `允许成员 ${partner.value} 查看和编辑整个知识库及其中的文档？`,
+    )
+  )
+    return;
+  edit(row, { status: revoke ? "仅自己" : "双人:" + partner.value });
+  void sync();
+}
+async function probeCloud() {
+  const run = generation;
+  if (!session.value?.lastBackup) return;
+  const result = await call<number>("cloud_status");
+  if (run === generation) cloudStatus.value = result;
+}
+async function backup(manual = true) {
+  const s = session.value;
+  if (!s || busy.value || failure.value) return;
+  const cloud =
+    !!s.folder && (manual || seconds() - Number(s.lastBackup || 0) >= 86400);
+  const server =
+    s.online &&
+    (manual ||
+      (s.serverEnabled === "1" &&
+        seconds() - Number(s.lastServer || 0) >= 86400));
+  if (!cloud && !server) {
+    if (manual) backupStatus.value = "请先选择云盘文件夹或联网登录";
+    return;
+  }
   busy.value = true;
   try {
     await writes;
     if (failure.value) return;
     backupStatus.value = "正在创建加密备份";
-    const b = await call<{ digest: string; data?: string; cloud: boolean }>(
-      "backup",
-    );
-    backupStatus.value = b.cloud
-      ? "已写入文件夹，云端上传待核实"
-      : "文件夹写入失败";
-    if (b.cloud) session.value!.lastBackup = String(seconds());
-    if (b.data) {
-      try {
-        const digest = await call<string>("backups", {
-          data: b.data,
-          digest: b.digest,
-        });
-        backupStatus.value +=
-          digest === b.digest ? " · 服务器已接收" : " · 摘要错误";
-      } catch (e) {
-        backupStatus.value += " · 服务器失败 " + String(e);
-      }
-    } else backupStatus.value += " · 服务器未上传（离线或超过 32 MiB）";
+    if (cloud) cloudStatus.value = 0;
+    backupStatus.value = await call<string>("backup", { cloud, server });
+    session.value = await call<Session>("info");
+    await probeCloud();
   } catch (e) {
     backupStatus.value = String(e);
   } finally {
@@ -563,21 +596,15 @@ async function backup() {
   }
 }
 async function automaticBackup() {
-  if (
-    session.value?.folder &&
-    seconds() - Number(session.value.lastBackup || 0) >= 86400
-  )
-    await backup();
+  await backup(false);
 }
-async function restore(digest?: string) {
+async function restore(backup?: Backup) {
   busy.value = true;
   try {
     preview.value = [];
-    const data = digest ? await call<string>("backups", { digest }) : undefined;
     preview.value = await call<Row[]>("preview", {
       password: restoreKey.value,
-      digest,
-      data,
+      ...backup,
     });
     restoreKey.value = "";
     backupStatus.value =
@@ -696,7 +723,10 @@ onMounted(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     void sync();
   }, 30000);
-  setInterval(() => void automaticBackup(), 3600000);
+  setInterval(() => void automaticBackup(), 300000);
+  setInterval(() => {
+    if (settings.value) void probeCloud().catch(fail);
+  }, 15000);
   setInterval(() => {
     if (rows.value.some((r) => r.deadline && r.deadline <= seconds()))
       rows.value = rows.value.filter(
@@ -815,7 +845,7 @@ onMounted(() => {
       <WaoButton v-else @click="updater.find">检查更新</WaoButton>
       <h3>加密备份</h3>
       <p>
-        请先将恢复密钥单独离线保管。选定文件夹后，应用运行期间每天备份一次。
+        请先将恢复密钥单独离线保管。选好文件夹后每日备份。联网点击「立即备份」同时开启每日服务器备份，两个目标独立重试。
       </p>
       <WaoButton
         @click="
@@ -833,11 +863,26 @@ onMounted(() => {
         "
         >选择云盘文件夹</WaoButton
       >
-      <WaoButton :disabled="busy" @click="backup">立即备份</WaoButton>
+      <WaoButton :disabled="busy" @click="backup()">立即备份</WaoButton>
       <p v-if="recovery">
         <code>{{ recovery }}</code> <button @click="recovery = ''">隐藏</button>
       </p>
       <p>{{ session.folder || "未设置文件夹" }}　{{ backupStatus }}</p>
+      <p v-if="session.lastBackup">
+        文件夹 ·
+        {{ new Date(Number(session.lastBackup) * 1000).toLocaleString() }} ·
+        {{
+          cloudStatus === 1
+            ? "iCloud 已上传"
+            : cloudStatus === -1
+              ? "iCloud 上传失败"
+              : "云端上传待核实"
+        }}
+      </p>
+      <p v-if="session.lastServer">
+        服务器已校验 ·
+        {{ new Date(Number(session.lastServer) * 1000).toLocaleString() }}
+      </p>
       <h3>从备份恢复</h3>
       <p>
         先预览，再按条恢复为新副本。恢复个人正文与本机附件，不会覆盖现有内容。
@@ -858,7 +903,7 @@ onMounted(() => {
         >服务器备份</WaoButton
       >
       <div v-for="b in backups" :key="b.digest">
-        <button @click="restore(b.digest)">{{ b.created }} · 预览</button>
+        <button @click="restore(b)">{{ b.created }} · 预览</button>
       </div>
       <details v-for="r in preview" :key="r.key">
         <summary>{{ labels[r.value.kind] }} · {{ r.value.title }}</summary>
@@ -964,6 +1009,22 @@ onMounted(() => {
             v-if="current.value.kind === 'kb'"
             @click="add('doc', current)"
             >添加文档</WaoButton
+          >
+          <WaoButton
+            v-if="
+              current.value.kind === 'kb' &&
+              current.base &&
+              !current.value.shared &&
+              partner &&
+              ['仅自己', '双人:' + partner].includes(current.value.status || '')
+            "
+            :disabled="syncing || current.dirty"
+            @click="share(current)"
+            >{{
+              current.value.status === "仅自己"
+                ? "与 " + partner + " 共享"
+                : "停止双人共享"
+            }}</WaoButton
           >
           <WaoButton
             v-if="current.value.kind === 'project'"

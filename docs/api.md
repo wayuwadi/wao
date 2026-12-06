@@ -216,9 +216,14 @@ V200 为远端明细新增独立可空列。远端同步替换明细，包括清
 
 | 路径 | 额外请求字段 | data |
 |---|---|---|
-| `/api/sync/status` | 无 | 设备、协议号、回执数 |
+| `/api/sync/status` | 无 | 设备、协议号、回执数、配置为两人时的协作成员 partner |
 | `/api/sync/bootstrap` 和 `/api/sync/pull` | `kind` 为 kb、doc、note、task、project、drawing 之一，`known` 为远端 ID 到版本字符串的映射 | `items,removed,more,total`。初次传空映射，按页落库后带上已确认的版本继续拉取。移除与权限收回统一处理 |
 | `/api/sync/push` | `changes` 每批 1 至 30 个 `{operation,value,base,deleted}`，operation 为 32 位小写十六进制，创建时不带 base | 按输入次序返回记录 ID、版本、共享属性及目录归属，或逐条报告 conflict、missing、invalid |
-| `/api/backups` | 不带摘要列出备份，传 SHA-256 `digest` 下载，另带 Base64 `data` 上传 | 元数据列表、Base64 密文或已校验的摘要。解码后单包上限 32 MiB |
+| `/api/backups` | 不带摘要列出备份，传 SHA-256 `digest` 下载，另带 Base64 `data` 上传 | 元数据列表、Base64 密文或已校验的摘要。兼容旧单包 32 MiB，列表中 chunked 标记分片备份 |
+| `/api/backups/put` | `digest,index,data`，index 从 0 开始，每片 1 MiB，尾片可短 | 分片序号，已发布时返回完整摘要 |
+| `/api/backups/finish` | `digest,index`（最后一片序号） | 按序校验整个 SHA-256 后发布，最多 16384 片 |
+| `/api/backups/get` | `digest,index` | 已发布的本人密文分片，Base64 编码，恢复端再次校验 |
+
+仅当同步配置恰有两名成员时，普通私有知识库的所有者可以在带基础版本的 kb 写入中将 status 改为 `双人:<partner>`，或改回 `仅自己`。协作者只能编辑内容。变更工作区全员可编辑的库仍通过已有管理入口处理。
 
 投影 `Item` 包含 kind、id、title、body、status、parent、folder、rich、version、shared、due。文档的 parent 和 folder 为知识库及目录，任务的对应字段为项目及上级任务。旧版本操作应带完整基线。账号、设备及操作号相同的重放只返回原标识回执，禁止更改请求体。对应操作与回执同事务提交。超时沿用原操作，权限错误不可自动覆盖。服务未启用时拒绝访问。

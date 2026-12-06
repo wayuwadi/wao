@@ -17,3 +17,16 @@ int wao_unlock(void) {
         return ok ? 1 : 0;
     }
 }
+
+// Only iCloud can attest to a completed upload. Other sync folders stay unconfirmed.
+int wao_cloud_status(const char *path) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        NSNumber *uploaded = nil;
+        NSError *problem = nil;
+        [url getResourceValue:&problem forKey:NSURLUbiquitousItemUploadingErrorKey error:NULL];
+        if (problem) return -1;
+        [url getResourceValue:&uploaded forKey:NSURLUbiquitousItemIsUploadedKey error:NULL];
+        return uploaded.boolValue ? 1 : 0;
+    }
+}

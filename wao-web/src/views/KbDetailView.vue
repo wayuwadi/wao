@@ -1876,7 +1876,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
         <KnowledgeIconPicker v-model="kbSettings.icon" :disabled="kbSettingsBusy" :initially-expanded="kbIconPickerExpanded" />
         <label>名称<input :disabled="kbSettingsBusy" v-model="kbSettings.name" maxlength="128" required /></label>
         <label>简介<textarea :disabled="kbSettingsBusy" v-model="kbSettings.desc" maxlength="2000" rows="3"></textarea></label>
-        <label>共享范围<select v-model="kbSettings.perm" :disabled="kbSettingsBusy"><option value="仅自己">仅自己：只有我可以查看和编辑</option><option value="成员可编辑">共享：组织内成员可以查看和编辑</option></select></label>
+        <label>共享范围<select v-model="kbSettings.perm" :disabled="kbSettingsBusy"><option v-if="kbSettings.perm.startsWith('双人:')" :value="kbSettings.perm">{{ kbSettings.perm }}</option><option value="仅自己">仅自己：只有我可以查看和编辑</option><option value="成员可编辑">共享：组织内成员可以查看和编辑</option></select></label>
         <p v-if="kbSettingsError" class="dialog-error" role="alert">{{ kbSettingsError }}</p>
       </form>
       <template #footer><div class="knowledge-dialog-actions"><WaoButton v-if="!kb.notes" variant="danger" :disabled="kbSettingsBusy" @click="removeKb">删除知识库</WaoButton><span></span><WaoButton :disabled="kbSettingsBusy" @click="kbSettingsOpen = false">取消</WaoButton><WaoButton type="submit" form="knowledge-settings-form" variant="primary" :loading="kbSettingsBusy" :disabled="!kbSettings.name.trim()">保存</WaoButton></div></template>

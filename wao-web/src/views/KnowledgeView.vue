@@ -67,8 +67,8 @@ function docCount(k: KnowledgeBase) {
 }
 
 function matchesScope(kb: KnowledgeBase) {
-  if (scope.value === 'shared') return kb.perm === '成员可编辑'
-  if (scope.value === 'personal') return !kb.auto && kb.perm !== '成员可编辑'
+  if (scope.value === 'shared') return kb.perm === '成员可编辑' || !!kb.perm?.startsWith('双人:')
+  if (scope.value === 'personal') return !kb.auto && kb.perm !== '成员可编辑' && !kb.perm?.startsWith('双人:')
   return true
 }
 
@@ -322,7 +322,7 @@ useOverlayDismiss(() => newKbOpen.value, closeNewKb)
           <div class="kb-meta">
             <i class="ri-file-text-line"></i>{{ docCount(k) }} 篇文档
             <span v-if="k.auto" class="tag auto">自动</span>
-            <span v-if="k.perm === '成员可编辑'" class="tag shared">已共享</span>
+            <span v-if="k.perm === '成员可编辑' || k.perm?.startsWith('双人:')" class="tag shared">已共享</span>
             <span class="spacer"></span>
             <button v-if="canManage(k)" class="gear" title="知识库设置" @click.stop="openCfg(k)"><i class="ri-settings-3-line"></i></button>
           </div>
@@ -379,6 +379,7 @@ useOverlayDismiss(() => newKbOpen.value, closeNewKb)
           </div>
 
           <label class="f-label">权限</label>
+          <p v-if="cfgKb.perm?.startsWith('双人:')">当前为双人共享，协作成员 {{ cfgKb.perm.slice(3) }}</p>
           <div class="perms">
             <button
               v-for="p in [

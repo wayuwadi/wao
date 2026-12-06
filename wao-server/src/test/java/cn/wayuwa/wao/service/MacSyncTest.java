@@ -29,7 +29,7 @@ class MacSyncTest {
 
     @BeforeEach void setup() {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V220__mac_sync.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V220__mac_sync.sql"),new ClassPathResource("db/migration/V221__mac_backup_parts.sql")).execute(ds);
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         sync = new MacSync(null,null,tasks,null,jdbc,new ObjectMapper(),null);
@@ -76,5 +76,43 @@ class MacSyncTest {
         assertThat((byte[])controller.backups(get,http).data()).isEqualTo(bytes);
         when(members.id(http)).thenReturn("other");
         assertThatThrownBy(()->controller.backups(get,http)).isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test void pairAccessDoesNotExtendToTheOrganization() {
+        var access = new KnowledgeAccessService(null,null);
+        var kb = new cn.wayuwa.wao.domain.KbEntity();
+        kb.setOwnerId("first");
+        kb.setPerm("双人:second");
+        assertThat(access.visible(kb,"first")).isTrue();
+        assertThat(access.visible(kb,"second")).isTrue();
+        assertThat(access.visible(kb,"third")).isFalse();
+        kb.setPerm("仅自己");
+        assertThat(access.visible(kb,"second")).isFalse();
+    }
+
+    @Test void publishOnlyCompleteBackupsAndRestoreOnAnotherDevice() {
+        var members = mock(CurrentMember.class);
+        var http = new MockHttpServletRequest();
+        var c = new MacController(members,sync,jdbc);
+        when(members.id(http)).thenReturn("m");
+        when(members.accountId(http)).thenReturn("a");
+        org.springframework.test.util.ReflectionTestUtils.setField(c,"backupMembers","m,other");
+        byte[] file=new byte[1024*1024+4096];
+        file[file.length-1]=13;
+        String digest=MacSync.hash(file);
+        var first=new MacController.Piece("a","m",device,digest,0,Arrays.copyOf(file,1024*1024));
+        var last=new MacController.Piece("a","m",device,digest,1,Arrays.copyOfRange(file,1024*1024,file.length));
+        var get=new MacController.Piece("a","m","c".repeat(32),digest,1,null);
+        c.piece("put",first,http);
+        assertThatThrownBy(()->c.piece("finish",last,http)).isInstanceOf(cn.wayuwa.wao.common.BadRequestException.class);
+        assertThatThrownBy(()->c.piece("get",get,http)).isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
+        c.piece("put",last,http);
+        c.piece("put",last,http);
+        assertThat(c.piece("finish",last,http).data().toString()).isEqualTo(digest);
+        assertThat((byte[])c.piece("get",get,http).data()).isEqualTo(last.data());
+        when(members.id(http)).thenReturn("other");
+        when(members.accountId(http)).thenReturn("b");
+        var other=new MacController.Piece("b","other",device,digest,1,null);
+        assertThatThrownBy(()->c.piece("get",other,http)).isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
     }
 }

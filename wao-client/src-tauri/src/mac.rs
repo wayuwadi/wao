@@ -20,6 +20,7 @@ const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
 extern "C" {
     fn wao_unlock() -> i32;
+    fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
 }
 
 fn random() -> Result<String> {
@@ -223,9 +224,91 @@ fn rotate(dir: &Path, device: &str) -> Result<()> {
     }
     let keep = retained(&mut files.iter().map(|f| f.0).collect::<Vec<_>>());
     for (ts, digest, path) in files {
-        if !keep.contains(&ts) && hash(&fs::read(&path)?) == digest {
+        if !keep.contains(&ts) && file_hash(&path)? == digest {
             fs::remove_file(path)?
         }
+    }
+    Ok(())
+}
+
+const PART: u64 = 1024 * 1024;
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn file_hash(path: &Path) -> Result<String> {
+    let mut sha = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut sha)?;
+    Ok(hex::encode(sha.finalize()))
+}
+fn cloud_copy(temp: &Path, dir: &Path, device: &str, digest: &str) -> Result<PathBuf> {
+    let target = dir.join(format!("WAO-{device}-{}-{digest}.waobak", now()));
+    let partial = Scratch(target.with_extension("partial"));
+    let mut out = fs::File::create_new(&partial.0)?;
+    std::io::copy(&mut fs::File::open(temp)?, &mut out)?;
+    out.sync_all()?;
+    if file_hash(&partial.0)? != digest {
+        return Err("备份副本校验失败".into());
+    }
+    fs::rename(&partial.0, &target)?;
+    Ok(target)
+}
+fn cloud_status(path: &Path) -> Result<i32> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    Ok(unsafe { wao_cloud_status(path.as_ptr()) })
+}
+fn backup_payload(id: &Value, digest: &str) -> Value {
+    json!({"account":id["account"],"member":id["member"],"device":id["device"],"digest":digest})
+}
+fn upload(c: &Client, id: &Value, path: &Path, digest: &str) -> Result<()> {
+    use std::io::Read;
+    let mut input = fs::File::open(path)?;
+    let size = input.metadata()?.len();
+    if size > PART * 16384 {
+        return Err("备份超过服务器 16 GiB 限制".into());
+    }
+    let mut payload = backup_payload(id, digest);
+    for index in 0..size.div_ceil(PART) {
+        let mut bytes = vec![0; (size - index * PART).min(PART) as usize];
+        input.read_exact(&mut bytes)?;
+        payload["index"] = json!(index);
+        payload["data"] = json!(STANDARD.encode(bytes));
+        let result = request(c, "backups/put", &payload)?;
+        if result == digest {
+            return Ok(());
+        }
+        if result != index {
+            return Err("分片回执无效".into());
+        }
+    }
+    payload["data"] = Value::Null;
+    if request(c, "backups/finish", &payload)? != digest {
+        return Err("服务器摘要不匹配".into());
+    }
+    Ok(())
+}
+fn download(c: &Client, id: &Value, path: &Path, args: &Value) -> Result<()> {
+    use std::io::Write;
+    let digest = text(args, "digest")?;
+    let size = args["size"]
+        .as_u64()
+        .filter(|s| (4096..=16384 * PART).contains(s))
+        .ok_or("备份大小无效")?;
+    let mut payload = backup_payload(id, digest);
+    let mut file = fs::File::create_new(path)?;
+    let chunks = args["chunked"] == true || args["chunked"] == 1;
+    for index in 0..if chunks { size.div_ceil(PART) } else { 1 } {
+        payload["index"] = json!(index);
+        let response = request(c, if chunks { "backups/get" } else { "backups" }, &payload)?;
+        let bytes = STANDARD.decode(response.as_str().ok_or("备份数据无效")?)?;
+        file.write_all(&bytes)?;
+    }
+    file.sync_all()?;
+    if file.metadata()?.len() != size || file_hash(path)? != digest {
+        return Err("服务端备份校验失败".into());
     }
     Ok(())
 }
@@ -329,6 +412,9 @@ fn info(v: &Vault) -> Result<Value> {
     identity["online"] = json!(v.client.is_some());
     identity["folder"] = json!(read(&v.db, "folder")?);
     identity["lastBackup"] = json!(read(&v.db, "lastBackup")?);
+    for k in ["lastServer", "serverEnabled"] {
+        identity[k] = json!(read(&v.db, k)?);
+    }
     Ok(identity)
 }
 
@@ -387,32 +473,12 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             set(db, "folder", dir.to_str().ok_or("路径无效")?)?;
             return info(v);
         }
-        "backup" => {
-            let key = secret(&format!("recovery-{}", v.profile), false)?;
-            let dir = PathBuf::from(read(db, "folder")?.ok_or("请先选择云盘目录")?);
-            let temp = v.root.join(format!("{}.partial", random()?));
-            snapshot(db, &temp, &key)?;
-            let bytes = fs::read(&temp)?;
-            let digest = hash(&bytes);
-            let device = read(db, "device")?.ok_or("设备标识缺失")?;
-            let target = dir.join(format!("WAO-{device}-{}-{}.waobak", now(), digest));
-            let cloud = (|| -> Result<()> {
-                let partial = target.with_extension("partial");
-                fs::copy(&temp, &partial)?;
-                if hash(&fs::read(&partial)?) != digest {
-                    return Err("备份副本校验失败".into());
-                }
-                fs::rename(partial, target)?;
-                Ok(())
-            })();
-            fs::remove_file(temp)?;
-            if cloud.is_ok() {
-                set(db, "lastBackup", &now().to_string())?;
-                rotate(&dir, &device)?
-            }
-            return Ok(
-                json!({"cloud":cloud.is_ok(),"digest":digest,"data":if v.client.is_some() && bytes.len()<=32*1024*1024 {Some(STANDARD.encode(bytes))}else{None}}),
-            );
+        "info" => return info(v),
+        "cloud_status" => {
+            return Ok(json!(match read(db, "lastPath")? {
+                Some(path) => cloud_status(Path::new(&path))?,
+                None => 0,
+            }))
         }
         "recover" => {
             let source = v.preview.as_ref().ok_or("请重新预览")?;
@@ -441,31 +507,26 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
         }
         "preview" => {
             v.preview = None;
-            let file = if let Some(data) = a["data"].as_str() {
-                let bytes = STANDARD.decode(data)?;
-                if hash(&bytes) != text(a, "digest")? {
-                    return Err("服务端备份摘要不匹配".into());
-                }
-                let path = v.root.join(format!("{}.restore", random()?));
-                fs::write(&path, bytes)?;
-                path
+            let file = if let Some(path) = a["verified"].as_str() {
+                PathBuf::from(path)
             } else {
                 let path = rfd::FileDialog::new()
                     .add_filter("WAO", &["waobak"])
                     .pick_file()
                     .ok_or("已取消")?;
+                let digest = file_hash(&path)?;
                 if !path
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.ends_with(&hash(&fs::read(&path).unwrap_or_default())))
+                    .is_some_and(|s| s.ends_with(&digest))
                 {
                     return Err("文件摘要不匹配".into());
                 }
                 path
             };
             let source = connect(&file, text(a, "password")?, true)?;
-            if a["data"].is_string() {
-                fs::remove_file(&file)?
+            if source.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
+                return Err("恢复完整性检查失败".into());
             }
             if v.profile != "local" && read(&source, "profile")?.as_deref() != Some(&v.profile) {
                 return Err("备份不属于当前工作区".into());
@@ -600,6 +661,79 @@ async fn workspace(
                 }
             }
             return Ok(Value::Null);
+        }
+        if action == "backup" {
+            let key = secret(&format!("recovery-{}", v.profile), false)?;
+            let id = info(v)?;
+            let device = text(&id, "device")?;
+            let dir = read(&v.db, "folder")?.map(PathBuf::from);
+            let client = v.client.clone().filter(|_| args["server"] == true);
+            let cloud = args["cloud"] == true && dir.is_some();
+            if !cloud && client.is_none() {
+                return Err("请先选择云盘目录或联网登录".into());
+            }
+            let temp = Scratch(v.root.join(format!("{}.partial", random()?)));
+            snapshot(&v.db, &temp.0, &key)?;
+            if client.is_some() {
+                set(&v.db, "serverEnabled", "1")?;
+            }
+            drop(guard);
+            let digest = file_hash(&temp.0)?;
+            let mut status = vec![];
+            if let Some(dir) = dir.filter(|_| cloud) {
+                match cloud_copy(&temp.0, &dir, device, &digest) {
+                    Ok(target) => {
+                        let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                        let vault = guard
+                            .as_mut()
+                            .filter(|v| v.profile == profile)
+                            .ok_or("账号已切换")?;
+                        set(&vault.db, "lastBackup", &now().to_string())?;
+                        set(&vault.db, "lastPath", target.to_str().ok_or("无效路径")?)?;
+                        drop(guard);
+                        status.push("已写入文件夹".to_owned());
+                        if rotate(&dir, device).is_err() {
+                            status.push("旧副本清理失败".into());
+                        }
+                    }
+                    Err(e) => status.push(format!("文件夹写入失败 {e}")),
+                }
+            }
+            if let Some(c) = client {
+                match upload(&c, &id, &temp.0, &digest) {
+                    Ok(()) => {
+                        let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                        let vault = guard
+                            .as_mut()
+                            .filter(|v| v.profile == profile)
+                            .ok_or("账号已切换")?;
+                        set(&vault.db, "lastServer", &now().to_string())?;
+                        status.push("服务器已校验".into());
+                    }
+                    Err(e) => status.push(format!("服务器备份失败 {e}")),
+                }
+            }
+            return Ok(json!(status.join(" · ")));
+        }
+        if action == "preview" && args["digest"].is_string() {
+            let temp = Scratch(v.root.join(format!("{}.restore", random()?)));
+            let client = v.client.clone().ok_or("请联网登录")?;
+            let id = info(v)?;
+            drop(guard);
+            download(&client, &id, &temp.0, &args)?;
+            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let vault = guard
+                .as_mut()
+                .filter(|v| v.profile == profile)
+                .ok_or("账号已切换")?;
+            return handle(
+                vault,
+                "preview",
+                &json!({"password":args["password"],"verified":temp.0}),
+            );
+        }
+        if action == "preview" && !args["verified"].is_null() {
+            return Err("请使用系统文件选择器".into());
         }
         if action == "fetch_asset" || action == "send_asset" {
             let client = v.client.clone().ok_or("请重新登录")?;
@@ -820,6 +954,52 @@ mod tests {
         assert_eq!(list(&connect(&copy, &recovery, true)?, "西湖")?, vec![row]);
         drop(db);
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires an explicit disposable iCloud probe directory"]
+    fn cloud_roundtrip() -> Result<()> {
+        let dir = PathBuf::from(std::env::var("WAO_PROBE_DIR")?);
+        let local = PathBuf::from(std::env::var("WAO_PROBE_LOCAL")?);
+        let recovery = local.join("key");
+        if !recovery.exists() {
+            let key = random()?;
+            fs::write(&recovery, &key)?;
+            let mut db = connect(&local.join("scratch.db"), &random()?, false)?;
+            let row = json!({"key":"probe","value":{"id":"probe","kind":"note","title":"WAO 离线恢复验证","body":"虚构的待同步草稿","shared":false},"dirty":true,"deadline":0,"files":[]});
+            commit(&mut db, &json!([row]))?;
+            let bytes = vec![123u8; 2 * 1024 * 1024];
+            db.execute("INSERT INTO assets VALUES (?,?)", (hash(&bytes), bytes))?;
+            let temp = local.join("snapshot");
+            snapshot(&db, &temp, &key)?;
+            let digest = file_hash(&temp)?;
+            let target = cloud_copy(&temp, &dir, &random()?[..32], &digest)?;
+            fs::write(local.join("target"), target.to_str().unwrap())?;
+        }
+        let source = PathBuf::from(fs::read_to_string(local.join("target"))?);
+        let path = if let Ok(path) = std::env::var("WAO_VERIFY_COPY") {
+            PathBuf::from(path)
+        } else {
+            source.clone()
+        };
+        let digest = file_hash(&path)?;
+        assert!(source
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(&digest));
+        let db = connect(&path, &fs::read_to_string(recovery)?, true)?;
+        let rows = list(&db, "虚构")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["dirty"], true);
+        let data: Vec<u8> = db.query_row("SELECT data FROM assets", [], |r| r.get(0))?;
+        assert_eq!(data, vec![123u8; 2 * 1024 * 1024]);
+        println!(
+            "sha256={digest} cloud_status={} rows=1 bytes={}",
+            cloud_status(&source)?,
+            data.len()
+        );
         Ok(())
     }
 }
