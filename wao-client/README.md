@@ -29,7 +29,7 @@ npm ci --prefix wao-client
 bash wao-client/scripts/build-mac.sh local
 ```
 
-输出目录为 `wao-client/src-tauri/target/release/bundle`。local 只做本机临时签名。release 模式只在维护者受信任的 Mac 上从审核后的 main 运行。需要 Developer ID Application、Apple 公证凭据和匹配更新公钥的私钥，脚本会检查签名、公证和 DMG 校验结果。更新通道为 `/downloads/mac/latest.json`，仅在验证签名和回退后发布对应平台的更新清单。使用签名整包更新。不要运行历史 Windows 客户端发布流程。
+输出目录为 `wao-client/src-tauri/target/release/bundle`。local 只做本机临时签名。release 模式只在维护者受信任的 Mac 上从审核后的 main 运行。需要 Developer ID Application、Apple 公证凭据和匹配更新公钥的私钥，脚本会检查签名、公证和 DMG 校验结果。Mac 更新清单为 `/api/desktop-updates/mac/latest.json`，仅在验证签名和回退后发布对应平台的更新清单。使用签名整包更新。不要运行历史 Windows 客户端发布流程。
 
 Windows x64 试用包使用独立标识 `cn.wayuwa.wao.desktop`，密钥保存在当前 Windows 用户的本机凭据管理器。安装 Node、Rust MSVC、Visual Studio C++ 工具链和 Perl 后，在根目录安装 wao-game、wao-web、wao-client 的 npm 依赖，进入 wao-client 执行 `npm run tauri build -- --bundles nsis`。公开工作流仅使用隔离的临时环境，验证安装、登录页加载和本地加密恢复。试用安装包未使用正式代码签名。Windows 云盘仅确认本地文件夹写入。
 
