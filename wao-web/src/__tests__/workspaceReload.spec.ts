@@ -69,3 +69,13 @@ describe('更新并打开功能的保存屏障', () => {
     expect(consumeReleaseExperience('new1234', 'member-a')).toBeNull()
   })
 })
+
+it('桌面升级只执行保存屏障，失败时不重启，成功时不刷新网页', async () => {
+  const flush = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+  const reload = vi.fn()
+  const save = createWorkspaceReloader({ flush, reload, member: () => 'member-a', saveOnly: true })
+  expect(await save()).toBe(false)
+  expect(await save()).toBe(true)
+  expect(flush).toHaveBeenCalledTimes(3)
+  expect(reload).not.toHaveBeenCalled()
+})

@@ -352,7 +352,10 @@ fn snapshot(db: &Connection, dest: &Path, password: &str) -> Result<()> {
     Ok(())
 }
 
+type PreparedUpdate = (tauri_plugin_updater::Update, Vec<u8>);
 struct Vault {
+    cookies: Arc<reqwest::cookie::Jar>,
+    prepared: Option<PreparedUpdate>,
     profile: String,
     db: Connection,
     client: Option<Client>,
@@ -387,9 +390,10 @@ fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     Ok(v["data"].clone())
 }
 fn open(root: PathBuf, args: &Value) -> Result<Vault> {
+    let cookies = Arc::new(reqwest::cookie::Jar::default());
     let (profile, client, identity) = if args["email"].is_string() {
         let c = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(cookies.clone())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(45))
             .build()?;
@@ -428,6 +432,8 @@ fn open(root: PathBuf, args: &Value) -> Result<Vault> {
     }
     set(&db, "profile", &profile)?;
     Ok(Vault {
+        cookies,
+        prepared: None,
         profile,
         db,
         client,
@@ -589,6 +595,56 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     }
     Ok(Value::Null)
 }
+// Keep the login cookie and verified bytes out of the webview. Never forward a
+// session to a mirror, redirected URL or a different platform's installer.
+async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) -> Result<Value> {
+    use tauri_plugin_updater::UpdaterExt;
+    let cookies = {
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let v = guard
+            .as_ref()
+            .filter(|v| v.profile == profile && v.client.is_some())
+            .ok_or("请联网登录")?;
+        if let Some((u, _)) = &v.prepared {
+            return Ok(json!({"version":u.version, "notes":u.body}));
+        }
+        v.cookies.clone()
+    };
+    let platform = if cfg!(windows) { "windows" } else { "mac" };
+    let base = format!("{HOST}/desktop-updates/{platform}/");
+    let jar = cookies.clone();
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![format!("{base}latest.json").parse()?])?
+        .configure_client(move |client| {
+            client
+                .cookie_provider(jar.clone())
+                .redirect(reqwest::redirect::Policy::none())
+        })
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let Some(mut update) = updater.check().await? else {
+        return Ok(Value::Null);
+    };
+    let suffix = if cfg!(windows) {
+        "-setup.exe"
+    } else {
+        ".app.tar.gz"
+    };
+    if update.download_url.as_str() != format!("{base}WAO-{}{suffix}", update.version) {
+        return Err("更新来源不匹配".into());
+    }
+    update.timeout = Some(Duration::from_secs(600));
+    let bytes = update.download(|_, _| {}, || {}).await?;
+    let meta = json!({"version":update.version,"notes":update.body});
+    let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+    let v = guard
+        .as_mut()
+        .filter(|v| Arc::ptr_eq(&cookies, &v.cookies))
+        .ok_or("账号已切换")?;
+    v.prepared = Some((update, bytes));
+    Ok(meta)
+}
 #[tauri::command]
 async fn workspace(
     window: tauri::WebviewWindow,
@@ -603,6 +659,11 @@ async fn workspace(
         return Err("此窗口仅供阅读".into());
     }
     let state = state.inner().clone();
+    if action == "prepare_update" {
+        return prepare_update(&app, &state, &profile)
+            .await
+            .map_err(|_| "暂时无法获取或验证更新，请稍后重试".to_owned());
+    }
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         if action == "read" {
@@ -662,6 +723,12 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        if action == "install_update" {
+            let (update, bytes) = v.prepared.take().ok_or("请重新检查更新")?;
+            drop(guard);
+            update.install(bytes)?;
+            return Ok(Value::Null);
+        }
         if action == "reader" {
             let id = text(&args, "key")?;
             if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {

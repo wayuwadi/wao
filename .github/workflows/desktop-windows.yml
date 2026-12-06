@@ -37,22 +37,59 @@ jobs:
         run: |
           $bundle = 'wao-client/src-tauri/target/release/bundle'
           if (Test-Path $bundle) { Move-Item $bundle (Join-Path $env:RUNNER_TEMP 'cached-wao-bundle') }
+      - name: Install an isolated prior version for the upgrade check
+        shell: pwsh
+        working-directory: wao-client
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Join-Path $env:RUNNER_TEMP 'wao-previous.json'
+          Set-Content $config '{"version":"2.0.0-alpha.6"}' -Encoding utf8NoBOM
+          node node_modules/@tauri-apps/cli/tauri.js build --bundles nsis --config $config
+          if ($LASTEXITCODE) { throw 'Prior version build failed' }
+          $prior = Get-Item src-tauri/target/release/bundle/nsis/*.exe
+          $dir = Join-Path $env:RUNNER_TEMP 'wao-smoke'
+          $result = Start-Process $prior.FullName -ArgumentList "/S /D=$dir" -Wait -PassThru
+          if ($result.ExitCode) { throw "Install failed $($result.ExitCode)" }
+          (Get-FileHash "$dir/wao-client.exe").Hash | Set-Content "$env:RUNNER_TEMP/previous.hash"
+          Move-Item src-tauri/target/release/bundle (Join-Path $env:RUNNER_TEMP 'prior-bundle')
+          $data = Join-Path $env:LOCALAPPDATA 'cn.wayuwa.wao.desktop'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content "$data/upgrade.marker" 'preserve'
       - run: npm run tauri build -- --bundles nsis
         working-directory: wao-client
       - run: cargo test --release --locked --lib
         working-directory: wao-client/src-tauri
-      - name: Verify installed workspace starts and loads the shared login
+      - name: Verify passive in-place update, automatic restart and shared login
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Get-Item wao-client/src-tauri/target/release/bundle/nsis/*.exe
           if (@($installer).Count -ne 1) { throw 'Expected one installer' }
           $dir = Join-Path $env:RUNNER_TEMP 'wao-smoke'
-          $result = Start-Process $installer.FullName -ArgumentList "/S /D=$dir" -Wait -PassThru
-          if ($result.ExitCode) { throw "Install failed $($result.ExitCode)" }
-          $exe = Get-Item "$dir/wao-client.exe"
+          # Tauri patches the PE with the NSIS bundle type only while packaging.
+          # Compare the installed bytes against the actual payload in the NSIS file.
+          $unpacked = Join-Path $env:RUNNER_TEMP 'wao-nsis-payload'
+          & 7z x $installer.FullName "-o$unpacked" -y | Out-Null
+          if ($LASTEXITCODE) { throw 'Cannot inspect NSIS payload' }
+          $payload = @(Get-ChildItem -LiteralPath $unpacked -Recurse -Filter 'wao-client.exe' -File)
+          if ($payload.Count -ne 1) { throw 'Expected one bundled application' }
+          $expected = (Get-FileHash -LiteralPath $payload[0].FullName).Hash
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--force-renderer-accessibility"
-          $proc = Start-Process $exe.FullName -PassThru
+          # Same flags as tauri-plugin-updater's Windows passive NSIS restart.
+          $result = Start-Process $installer.FullName -ArgumentList "/P /UPDATE /R /ARGS" -PassThru
+          if (!$result.WaitForExit(120000) -or $result.ExitCode) { throw 'Update failed or required interaction' }
+          $exe = Get-Item "$dir/wao-client.exe"
+          $hash = (Get-FileHash $exe.FullName).Hash
+          if ($hash -eq (Get-Content "$env:RUNNER_TEMP/previous.hash")) { throw 'The old binary was not replaced' }
+          if ($hash -ne $expected) { throw "Unexpected installed binary: $hash vs $expected" }
+          if ((Get-Content "$env:LOCALAPPDATA/cn.wayuwa.wao.desktop/upgrade.marker") -ne 'preserve') { throw 'Local data lost' }
+          $proc = $null
+          for ($i=0; $i -lt 30 -and !$proc; $i++) {
+            Start-Sleep 1
+            $proc = Get-Process -Name wao-client -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe.FullName } | Select-Object -First 1
+          }
+          if (!$proc) { throw 'Updated app did not automatically restart' }
+          Write-Host 'Installed binary replaced, local marker retained and app restarted'
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
           try {
             for ($i=0; $i -lt 60; $i++) {
