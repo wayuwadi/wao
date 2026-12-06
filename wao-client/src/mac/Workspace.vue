@@ -530,7 +530,8 @@ async function backup(manual = true) {
       (s.serverEnabled === "1" &&
         seconds() - Number(s.lastServer || 0) >= 86400));
   if (!cloud && !server) {
-    if (manual) backupStatus.value = "请先选择云盘文件夹或联网登录";
+    if (manual)
+      backupStatus.value = "请联网登录以备份到服务器，或选择备份文件夹";
     return;
   }
   busy.value = true;
@@ -890,9 +891,7 @@ defineExpose({
       >
       <WaoButton v-else @click="updater.find">检查更新</WaoButton>
       <h3>加密备份</h3>
-      <p>
-        请先将恢复密钥单独离线保管。选好文件夹后每日备份。联网点击「立即备份」同时开启每日服务器备份，两个目标独立重试。
-      </p>
+      <p>请先单独保管恢复密钥。换电脑恢复时需要它。</p>
       <WaoButton
         @click="
           call<string>('recovery')
@@ -901,19 +900,38 @@ defineExpose({
         "
         >查看恢复密钥</WaoButton
       >
+      <p v-if="recovery">
+        <code>{{ recovery }}</code> <button @click="recovery = ''">隐藏</button>
+      </p>
+      <p v-if="session.online">
+        {{
+          session.serverEnabled === "1"
+            ? "已开启每日服务器备份。"
+            : "点击「立即备份」并确认，即可开启每日服务器备份。"
+        }}
+        <span v-if="!session.folder">只备份到 WAO 服务器，无需选文件夹。</span>
+      </p>
+      <p v-else>当前离线，仅可备份到所选文件夹。</p>
+      <WaoButton
+        :disabled="busy || (!session.online && !session.folder)"
+        @click="backup()"
+        >立即备份</WaoButton
+      >
+      <p role="status" v-if="backupStatus">{{ backupStatus }}</p>
+      <h4>备份文件夹（可选）</h4>
+      <p>
+        每天额外保存一份加密副本。可选已挂载的另一台电脑共享目录、外置硬盘或云盘同步文件夹。
+      </p>
       <WaoButton
         @click="
           call<Session>('folder')
             .then((v) => (session = v))
             .catch(fail)
         "
-        >选择云盘文件夹</WaoButton
+        >{{ session.folder ? "更换备份文件夹" : "选择备份文件夹" }}</WaoButton
       >
-      <WaoButton :disabled="busy" @click="backup()">立即备份</WaoButton>
-      <p v-if="recovery">
-        <code>{{ recovery }}</code> <button @click="recovery = ''">隐藏</button>
-      </p>
-      <p>{{ session.folder || "未设置文件夹" }}　{{ backupStatus }}</p>
+
+      <p v-if="session.folder">{{ session.folder }}</p>
       <p v-if="session.lastBackup">
         文件夹 ·
         {{ new Date(Number(session.lastBackup) * 1000).toLocaleString() }} ·
@@ -922,7 +940,7 @@ defineExpose({
             ? "iCloud 已上传"
             : cloudStatus === -1
               ? "iCloud 上传失败"
-              : "云端上传待核实"
+              : "已写入目录，使用云盘时请在对应客户端确认上传"
         }}
       </p>
       <p v-if="session.lastServer">
