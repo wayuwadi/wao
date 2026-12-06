@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
 import { macSession } from '@/api/mac'
 
 const session = useSessionStore()
+const workspace = useDataStore()
 const partner = ref(''), title = ref(''), message = ref(''), busy = ref(false)
 type Client = ReturnType<typeof macSession>
 const pairs = ref<Awaited<ReturnType<Client['libraries']>>>([])
@@ -12,13 +14,14 @@ async function run(action: (client: Client) => Promise<string>) {
   busy.value = true
   message.value = '正在核验…'
   try { message.value = await action(macSession(session.account)) }
-  catch (e) { message.value = e instanceof Error ? e.message : '请检查网络及 Mac 权限' }
+  catch (e) { message.value = e instanceof Error ? e.message : '请检查网络及桌面同步权限' }
   finally { busy.value = false }
 }
 async function inspect(client: Client) {
   partner.value = (await client.status()).partner
   const rows = await client.libraries()
   pairs.value = rows.filter(k => k.status?.startsWith('双人:'))
+  await workspace.hydrate(['knowledge'])
   return `同步正常 · 可见知识库 ${rows.length} · 双人共享 ${pairs.value.length} · 服务器备份 ${(await client.backups()).length}`
 }
 function upload(event: Event) {
@@ -36,8 +39,8 @@ async function create(client: Client) {
 
 <template>
   <div class="card">
-    <div class="card-title">WAO Mac · 同步与备份</div>
-    <button class="btn-ghost" :disabled="busy" @click="run(inspect)">检查 Mac 同步</button>
+    <div class="card-title">桌面端 · 同步与备份</div>
+    <button class="btn-ghost" :disabled="busy" @click="run(inspect)">检查桌面同步</button>
     <p class="hint" role="status" style="overflow-wrap:anywhere">{{ message }}</p>
     <template v-if="partner">
       <div class="hint">新库仅你和 {{ session.memberById(partner).name }}（{{ partner }}）可以查看和编辑。</div>
@@ -51,7 +54,7 @@ async function create(client: Client) {
           @click="run(async client => { await client.revoke(row); return inspect(client) })">停止共享</button>
       </div>
     </template>
-    <label class="hint">将加密备份另存到当前账号的服务器备份区，并下载回读校验。网页支持 64 MiB 以内的文件，更大备份请使用 Mac 客户端。
+    <label class="hint">将加密备份另存到当前账号的服务器备份区，并下载回读校验。网页支持 64 MiB 以内的文件，更大备份请使用桌面客户端。
       <input type="file" accept=".waobak" :disabled="busy" @change="upload" />
     </label>
   </div>

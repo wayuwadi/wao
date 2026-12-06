@@ -1,0 +1,189 @@
+// Keep executable UI local. Only the main webview can use the current account's HTTP client.
+use super::*;
+use tauri::http::{Request, Response};
+type Reply = Response<Vec<u8>>;
+
+fn error(status: u16, message: &str) -> Reply {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(
+            json!({"code":status,"message":message,"data":null})
+                .to_string()
+                .into_bytes(),
+        )
+        .unwrap()
+}
+
+// Resolve cached attachments only via a currently readable record, never by bare hash.
+fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
+    let mut stmt = db.prepare(
+        "SELECT payload FROM records WHERE (deadline=0 OR deadline>?) AND instr(payload,?)>0",
+    )?;
+    let mut rows = stmt.query(params![now(), path])?;
+    while let Some(row) = rows.next()? {
+        let item: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if item["deleted"] == true {
+            continue;
+        }
+        let Some(id) = item["files"]
+            .as_array()
+            .and_then(|files| files.iter().find(|f| f["path"] == path))
+            .and_then(|f| f["hash"].as_str())
+        else {
+            continue;
+        };
+        let bytes: Vec<u8> =
+            db.query_row("SELECT data FROM assets WHERE hash=?", [id], |r| r.get(0))?;
+        if hash(&bytes) != id {
+            return Err("附件校验失败".into());
+        }
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(&[255, 216, 255]) {
+            "image/jpeg"
+        } else if bytes.starts_with(b"GIF8") {
+            "image/gif"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            "application/octet-stream"
+        };
+        return Ok(Some(
+            Response::builder()
+                .header("Content-Type", mime)
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes)?,
+        ));
+    }
+    Ok(None)
+}
+
+fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
+    let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str();
+    let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
+    if dest.host_str() != Some("wao.wayuwa.cn") || !dest.path().starts_with("/api/") {
+        return Ok(error(400, "路径无效"));
+    }
+    let state = app.state::<State>();
+    if req.method() == "GET"
+        && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
+    {
+        if let Some(v) = state.lock().map_err(|_| "工作区锁定")?.as_ref() {
+            if v.client.is_none() {
+                if let Some(asset) = cached_asset(&v.db, dest.path())? {
+                    return Ok(asset);
+                }
+            }
+        }
+    }
+    let Some((profile, client)) = state
+        .lock()
+        .map_err(|_| "工作区锁定")?
+        .as_ref()
+        .and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c)))
+    else {
+        return Ok(if dest.path() == "/api/auth/session" {
+            error(401, "请登录")
+        } else {
+            error(503, "离线工作中，此功能需要联网登录")
+        });
+    };
+    // A session-changing request must go through open(), which switches the encrypted vault, too.
+    if dest.path().starts_with("/api/auth/")
+        && !matches!(dest.path(), "/api/auth/session" | "/api/auth/logout")
+    {
+        return Ok(error(403, "桌面端请使用现有邮箱登录"));
+    }
+    let mut remote = client.request(req.method().clone(), dest);
+    for (name, value) in req.headers() {
+        if matches!(
+            name.as_str(),
+            "content-type"
+                | "accept"
+                | "range"
+                | "if-match"
+                | "if-none-match"
+                | "if-modified-since"
+                | "idempotency-key"
+        ) || name.as_str().starts_with("x-wao-")
+        {
+            remote = remote.header(name, value);
+        }
+    }
+    let asset = req.method() == "GET"
+        && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
+    let asset_path = req.uri().path().to_owned();
+    let response = match remote.body(req.into_body()).send() {
+        Ok(response) => response,
+        Err(e) => {
+            if asset {
+                let guard = state.lock().map_err(|_| "工作区锁定")?;
+                if let Some(v) = guard.as_ref().filter(|v| v.profile == profile) {
+                    if let Some(reply) = cached_asset(&v.db, &asset_path)? {
+                        return Ok(reply);
+                    }
+                }
+            }
+            return Err(e.into());
+        }
+    };
+    let mut out = Response::builder()
+        .status(response.status())
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox");
+    for (name, value) in response.headers() {
+        if matches!(
+            name.as_str(),
+            "content-type"
+                | "content-range"
+                | "content-disposition"
+                | "accept-ranges"
+                | "etag"
+                | "last-modified"
+        ) {
+            out = out.header(name, value);
+        }
+    }
+    let bytes = response.bytes()?.to_vec();
+    if !state
+        .lock()
+        .map_err(|_| "工作区锁定")?
+        .as_ref()
+        .is_some_and(|v| v.profile == profile)
+    {
+        return Ok(error(409, "工作区已切换"));
+    }
+    Ok(out.body(bytes)?)
+}
+pub(super) fn serve(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    req: Request<Vec<u8>>,
+    reply: tauri::UriSchemeResponder,
+) {
+    let app = ctx.app_handle().clone();
+    let path = req.uri().path().to_owned();
+    let main = ctx.webview_label() == "main";
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = if path.starts_with("/api/") {
+            if main {
+                forward(&app, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
+            } else {
+                error(403, "无权访问此资源")
+            }
+        } else if let Some(asset) = app.asset_resolver().get(path) {
+            let mut out = Response::builder().header("Content-Type", asset.mime_type());
+            if let Some(csp) = asset.csp_header() {
+                out = out.header("Content-Security-Policy", csp);
+            }
+            out.body(asset.bytes().to_vec()).unwrap()
+        } else {
+            error(404, "本机资源不存在")
+        };
+        reply.respond(response);
+    });
+}

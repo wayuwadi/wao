@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { desktopHost } from '@/utils/desktopHost'
 import { useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
@@ -46,6 +47,27 @@ import {
 } from '@/utils/desktopToolbar'
 import type { ModuleId } from '@/types'
 
+const localHost = desktopHost()
+function quickAction(event: Event) {
+  const action = (event as CustomEvent).detail
+  if (action === 'note') newNote()
+  if (action === 'task') ui.openNewTask()
+}
+async function refreshDesktop(event: Event) {
+  const changed = new Set((event as CustomEvent<string[]>).detail)
+  const domains: import('@/stores/data').DataDomain[] = []
+  if (changed.has('task')) domains.push('tasks')
+  if (changed.has('project')) domains.push('projects')
+  if (changed.has('kb')) domains.push('knowledge')
+  if (domains.length) await data.hydrate(domains)
+  if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
+}
+if (localHost) {
+  onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
+  onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
+  onMounted(() => window.addEventListener('wao-local-quick', quickAction))
+  onBeforeUnmount(() => window.removeEventListener('wao-local-quick', quickAction))
+}
 const desktopToolbar = hasDesktopToolbar()
 const legacyDesktopToolbar = hasLegacyDesktopToolbar()
 const toolbarRef = ref<HTMLElement | null>(null)
@@ -349,6 +371,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <i class="ri-file-add-line" aria-hidden="true"></i><span class="action-label">小记</span>
           </button>
 
+          <button v-if="localHost" class="plus ghost" aria-label="同步与备份" :title="localHost.status" @click="localHost.details()">
+            <i :class="localHost.status.includes('失败') || localHost.status.includes('异常') || localHost.status.includes('冲突') ? 'ri-error-warning-line' : 'ri-cloud-line'" aria-hidden="true"></i>
+          </button>
           <GlobalToolsMenu />
           <FloatingChat :show-trigger="false" />
         </div>

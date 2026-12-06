@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { desktopHost } from '@/utils/desktopHost'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
@@ -132,9 +133,9 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', visibility)
   const practice = consumeAuthPractice()
   if (practice) stage.value?.restore(practice)
-  if (route.query.redirect && !session.authed) {
+  if ((route.query.redirect || desktopHost()) && !session.authed) {
     await nextTick()
-    openAuth()
+    openAuth(!!desktopHost())
   }
 })
 </script>

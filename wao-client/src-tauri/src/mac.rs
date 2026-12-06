@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -15,9 +16,24 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
+#[path = "web_protocol.rs"]
+mod web_protocol;
+
+#[cfg(windows)]
+#[path = "windows_vault.rs"]
+mod windows_vault;
+#[cfg(windows)]
+use windows_vault::secret;
+#[cfg(windows)]
+fn cloud_status(_: &Path) -> Result<i32> {
+    Ok(0)
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(target_os = "macos")]
 const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
+#[cfg(target_os = "macos")]
 extern "C" {
     fn wao_unlock() -> i32;
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
@@ -40,6 +56,7 @@ fn now() -> i64 {
 fn valid(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
+#[cfg(target_os = "macos")]
 fn secret(id: &str, new: bool) -> Result<String> {
     match get_generic_password(SERVICE, id) {
         Ok(b) => Ok(String::from_utf8(b)?),
@@ -249,12 +266,14 @@ fn cloud_copy(temp: &Path, dir: &Path, device: &str, digest: &str) -> Result<Pat
     let mut out = fs::File::create_new(&partial.0)?;
     std::io::copy(&mut fs::File::open(temp)?, &mut out)?;
     out.sync_all()?;
+    drop(out);
     if file_hash(&partial.0)? != digest {
         return Err("备份副本校验失败".into());
     }
     fs::rename(&partial.0, &target)?;
     Ok(target)
 }
+#[cfg(target_os = "macos")]
 fn cloud_status(path: &Path) -> Result<i32> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
@@ -342,17 +361,26 @@ struct Vault {
 }
 type State = Arc<Mutex<Option<Vault>>>;
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
-    let response = client
-        .post(format!("{HOST}/{endpoint}"))
-        .json(data)
-        .send()?;
+    let mut request = client.post(format!("{HOST}/{endpoint}")).json(data);
+    if matches!(endpoint, "sync/bootstrap" | "sync/pull") {
+        request = request.timeout(Duration::from_secs(300));
+    }
+    let response = request.send()?;
     if response.status().as_u16() == 401 {
         return Err("会话过期，请重新登录".into());
     }
     if !response.status().is_success() {
         return Err(format!("服务请求失败 {}", response.status()).into());
     }
-    let v: Value = response.json()?;
+    let bytes = response.bytes().map_err(|e| {
+        if e.is_timeout() {
+            "下载超时，已保存进度，下次继续"
+        } else {
+            "下载中断，已保存进度，下次继续"
+        }
+    })?;
+    let v: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "服务返回了无效数据，已保留同步进度")?;
     if v["code"] != 0 {
         return Err("服务拒绝请求，请核对登录和版本".into());
     }
@@ -371,13 +399,16 @@ fn open(root: PathBuf, args: &Value) -> Result<Vault> {
         (
             hash(format!("{account}\0{member}").as_bytes()),
             Some(c),
-            Some(json!({"account":account,"member":member,"name":auth["member"]["name"]})),
+            Some(
+                json!({"account":account,"member":member,"name":auth["member"]["name"],"auth":auth}),
+            ),
         )
     } else {
         let id = text(args, "profile")?;
         if id != "local" && !valid(id) {
             return Err("无效工作区".into());
         }
+        #[cfg(target_os = "macos")]
         if unsafe { wao_unlock() } != 1 {
             return Err("本机解锁已取消".into());
         }
@@ -421,6 +452,13 @@ fn info(v: &Vault) -> Result<Value> {
 fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
+        "preference" => {
+            let key = format!("pref:{}", text(a, "key")?);
+            if let Some(value) = a["value"].as_str() {
+                set(db, &key, value)?;
+            }
+            return Ok(json!(read(db, &key)?));
+        }
         "list" => return Ok(json!(list(db, a["query"].as_str().unwrap_or(""))?)),
         "commit" => commit(db, &a["rows"])?,
         "export" => {
@@ -524,7 +562,13 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
                 }
                 path
             };
-            let source = connect(&file, text(a, "password")?, true)?;
+            let password = text(a, "password")?;
+            let key = if password.is_empty() {
+                secret(&format!("recovery-{}", v.profile), false)?
+            } else {
+                password.to_string()
+            };
+            let source = connect(&file, &key, true)?;
             if source.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
                 return Err("恢复完整性检查失败".into());
             }
@@ -577,6 +621,10 @@ async fn workspace(
             return Ok(json!({"title":row["value"]["title"],"body":row["value"]["body"]}));
         }
         if action == "open" {
+            #[cfg(windows)]
+            if !args["email"].is_string() {
+                windows_vault::unlock(&window)?;
+            }
             let v = open(root, &args)?;
             let response = info(&v)?;
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
@@ -595,6 +643,9 @@ async fn workspace(
         }
         if action == "tray" {
             if let Some(tray) = app.tray_by_id("mac") {
+                #[cfg(windows)]
+                tray.set_tooltip(args["title"].as_str())?;
+                #[cfg(target_os = "macos")]
                 tray.set_title(args["title"].as_str())?;
             }
             if args["alert"] == true {
@@ -611,26 +662,6 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
-        if action == "web" {
-            drop(guard);
-            if let Some(w) = app.get_webview_window("online") {
-                w.show()?;
-                w.set_focus()?;
-            } else {
-                let origin: tauri::Url = "https://wao.wayuwa.cn/".parse()?;
-                tauri::WebviewWindowBuilder::new(
-                    &app,
-                    "online",
-                    tauri::WebviewUrl::External(origin.clone()),
-                )
-                .on_navigation(move |url| url.origin() == origin.origin())
-                .incognito(true)
-                .title("WAO · 在线服务")
-                .inner_size(1180., 800.)
-                .build()?;
-            }
-            return Ok(Value::Null);
-        }
         if action == "reader" {
             let id = text(&args, "key")?;
             if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -656,7 +687,7 @@ async fn workspace(
             *guard = None;
             drop(guard);
             for (label, w) in app.webview_windows() {
-                if label.starts_with("reader-") || label == "online" {
+                if label.starts_with("reader-") {
                     let _ = w.destroy();
                 }
             }
@@ -765,6 +796,7 @@ async fn workspace(
                 drop(guard);
                 let response = client
                     .get(format!("https://wao.wayuwa.cn{path}"))
+                    .timeout(Duration::from_secs(300))
                     .send()?
                     .error_for_status()?;
                 if response
@@ -856,6 +888,16 @@ async fn workspace(
 pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
+        .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
+                .on_navigation(|_, url| {
+                    let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                        || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
+                    local && !url.path().starts_with("/api/")
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -903,6 +945,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("WAO 启动失败")
         .run(|app, event| {
+            #[cfg(windows)]
+            let _ = (app, event);
+            #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();

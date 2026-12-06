@@ -154,6 +154,7 @@ http.interceptors.request.use(async (config: RetriableRequestConfig) => {
   assertSessionRequest(url)
   if (/^\/api\/auth\//.test(url)) edgeApiRouting.reset()
   if (
+    !window.waoDesktop &&
     !config.waoEdgeFallback &&
     !config.waoEdgeOrigin &&
     (!config.baseURL || config.baseURL === '/')

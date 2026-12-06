@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { mount, flushPromises } from "@vue/test-utils";
+import { mount } from "@vue/test-utils";
 import { it, expect, vi, afterEach } from "vitest";
 import Workspace from "./Workspace.vue";
 import { clone, type Row } from "./sync";
+import { readLocal, writeLocal, type Host } from "./transport";
 const remote = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: remote,
@@ -12,7 +13,7 @@ afterEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
 });
-it("独立空间写入、锁定、重新打开、磁盘失败与重试", async () => {
+it("网页小记、知识库、待办和草图经同一接口离线提交，锁定并重新打开后可读", async () => {
   const data = new Map<string, Row>();
   let fail = false;
   remote.mockImplementation(async (_cmd: string, { action, args }) => {
@@ -20,39 +21,135 @@ it("独立空间写入、锁定、重新打开、磁盘失败与重试", async (
     if (action === "list") return clone([...data.values()]);
     if (action === "commit") {
       if (fail) throw Error("磁盘空间不足");
-      for (const r of args.rows) data.set(r.key, clone(r));
+      for (const row of args.rows)
+        if (row.purge) data.delete(row.key);
+        else data.set(row.key, clone(row));
     }
   });
-  const view = mount(Workspace, {
-    global: { stubs: { Editor: true, Canvas: true } },
-  });
-  const click = async (text: string) => {
-    const btn = view.findAll("button").find((b) => b.text().includes(text));
-    expect(btn, text).toBeTruthy();
-    await btn!.trigger("click");
-    await flushPromises();
+  const view = mount(Workspace);
+  const host = view.vm as unknown as Host;
+  await host.open({ profile: "local" });
+  expect(view.text()).not.toContain("网页版");
+  const note = {
+    title: "离线小记",
+    blocks: [{ p: "正文" }],
+    content: { version: 1, document: null, markdown: "正文" },
   };
-  await click("独立本地空间");
-  await click("新建小记");
-  await view.get(".title").setValue("断网记录");
-  await flushPromises();
-  expect(view.text()).toContain("已保存到本机");
-  await click("切换账号");
-  expect(view.text()).not.toContain("断网记录");
-  await click("独立本地空间");
-  expect((view.get(".title").element as HTMLInputElement).value).toBe(
-    "断网记录",
-  );
+  await writeLocal(host, "put", "/api/docs/notes/n1", note);
+  await writeLocal(host, "put", "/api/docs/notes/n1", note);
+  const kb = await writeLocal(host, "post", "/api/kbs", { name: "文档库" });
+  await writeLocal(host, "post", "/api/docs", {
+    kbId: kb!.id,
+    folderId: kb!.folders[0].id,
+    ...note,
+  });
+  await writeLocal(host, "put", "/api/tasks/t1/operations/op1", {
+    accountId: "local",
+    task: { id: "t1", pr: "P1", title: "买菜", status: "待办" },
+  });
+  await writeLocal(host, "post", "/api/drawings", {
+    title: "画板",
+    sceneJson: "{}",
+  });
+  expect(data.size).toBe(5);
+  await host.lock();
+  expect(host.rows).toHaveLength(0);
+  await host.open({ profile: "local" });
+  expect(readLocal(host, "/api/docs/catalog")).toHaveLength(2);
+  expect(readLocal(host, "/api/docs/n1")).toMatchObject({
+    title: "离线小记",
+    content: note.content,
+  });
+  expect(readLocal(host, "/api/tasks")).toMatchObject([
+    { id: "t1", pr: "P1", title: "买菜" },
+  ]);
+  expect(readLocal(host, "/api/drawings")).toMatchObject([{ title: "画板" }]);
   fail = true;
-  await view.get(".title").setValue("保留失败输入");
-  await flushPromises();
-  expect(view.text()).toContain("磁盘空间不足");
-  expect([...data.values()][0].value.title).toBe("断网记录");
-  fail = false;
-  await click("重试");
-  expect([...data.values()][0].value.title).toBe("保留失败输入");
+  await expect(
+    writeLocal(host, "patch", "/api/docs/n1", { title: "失败输入" }),
+  ).rejects.toThrow("磁盘空间不足");
+  expect([...data.values()][0].value.title).toBe("离线小记");
   expect(remote.mock.calls.some(([, p]) => p.action.startsWith("sync/"))).toBe(
     false,
   );
   view.unmount();
 });
+
+it("独立空间重开四象限偏好，不把失败的线上请求伪装成空数据", async () => {
+  const { installTransport } = await import("./transport");
+  const axios = (await import("../../../wao-web/node_modules/axios/index.js"))
+    .default;
+  const network = vi.fn();
+  const http = axios.create();
+  const prefs = new Map<string, string>();
+  const host = {
+    account: { accountId: "local", member: { id: "local" } },
+    rows: [],
+    online: false,
+    offline: true,
+    async preference(key: string, value?: string) {
+      if (value !== undefined) prefs.set(key, value);
+      return prefs.get(key) ?? null;
+    },
+  } as unknown as Host;
+  installTransport(http, host, network);
+  const path = "/api/preferences/todo-display-v1";
+  await http.put(path, { value: "quadrant" });
+  expect((await http.get(path)).data.data.value).toBe("quadrant");
+  await expect(http.get("/api/unknown")).rejects.toThrow("联网");
+  expect(network).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "首次备份可取消，确认后只写入已配置的目标，配置文件夹 %s",
+  async (folder) => {
+    const session = {
+      profile: "a".repeat(64),
+      account: "a",
+      member: "m",
+      online: true,
+      folder: folder ? "demo" : undefined,
+      lastBackup: String(Math.floor(Date.now() / 1000)),
+    };
+    const backup = vi.fn();
+    remote.mockImplementation(async (_cmd: string, { action, args }) => {
+      if (action === "open" || action === "info") return session;
+      if (action === "list") return [];
+      if (action === "sync/status") return { protocol: 1, partner: "other" };
+      if (action === "sync/bootstrap")
+        return { items: [], removed: [], more: false, total: 0 };
+      if (action === "backup") {
+        backup(args);
+        return folder ? "已写入文件夹 · 服务器已校验" : "服务器已校验";
+      }
+    });
+    const view = mount(Workspace);
+    for (const dialog of view.findAll("dialog")) {
+      Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+    }
+    const host = view.vm as unknown as Host & { details(): Promise<void> };
+    await host.open({ email: "a@example.invalid" });
+    await host.details();
+    const click = async (text: string) =>
+      view
+        .findAll("button")
+        .find((b) => b.text() === text)!
+        .trigger("click");
+    if (!folder) expect(view.text()).toContain("无需选文件夹");
+    await click("立即备份");
+    expect(view.get(".decision").text()).toContain("单独保存恢复密钥");
+    await click("取消");
+    expect(backup).not.toHaveBeenCalled();
+    await click("立即备份");
+    await click("确认继续");
+    await (await import("@vue/test-utils")).flushPromises();
+    expect(backup).toHaveBeenCalledExactlyOnceWith({
+      cloud: folder,
+      server: true,
+    });
+    expect(view.text()).toContain(
+      folder ? "已写入文件夹 · 服务器已校验" : "服务器已校验",
+    );
+    view.unmount();
+  },
+);
