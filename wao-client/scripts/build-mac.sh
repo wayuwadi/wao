@@ -22,6 +22,7 @@ npm run tauri build -- --bundles app --config "$config"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO Mac.app"
 codesign --verify --deep --strict "$app"
+cmp src-tauri/icons/icon-macos.icns "$app/Contents/Resources/icon-macos.icns"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 arch=$(uname -m)
 mkdir -p "$out/dmg"

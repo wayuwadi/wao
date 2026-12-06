@@ -614,7 +614,7 @@ async fn workspace(
                 let path = text(&args, "path")?;
                 let parts: Vec<_> = path.split('/').collect();
                 if parts.len() != 5
-                    || parts[0] != ""
+                    || !parts[0].is_empty()
                     || parts[1] != "api"
                     || !matches!(
                         (parts[2], parts[4]),
