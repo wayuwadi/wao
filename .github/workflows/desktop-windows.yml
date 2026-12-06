@@ -32,6 +32,11 @@ jobs:
       - run: npm ci --prefix wao-web
       - run: npm ci --prefix wao-client
       - run: npm test --prefix wao-client
+      - name: Isolate previously cached installers
+        shell: pwsh
+        run: |
+          $bundle = 'wao-client/src-tauri/target/release/bundle'
+          if (Test-Path $bundle) { Move-Item $bundle (Join-Path $env:RUNNER_TEMP 'cached-wao-bundle') }
       - run: npm run tauri build -- --bundles nsis
         working-directory: wao-client
       - run: cargo test --release --locked --lib
