@@ -5,6 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
+import { references, attachmentQueue } from "./attachments";
 import type { Account } from "./transport";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
@@ -119,15 +120,34 @@ async function persist(batch: Row[]) {
   await store(batch);
   if (failure.value) throw Error(failure.value);
 }
-function resolveConflict(r: Row, remote: boolean) {
+// WKWebView does not guarantee a JavaScript confirm panel. Keep every decision inside WAO.
+const confirmation = ref<HTMLDialogElement>();
+const promptText = ref("");
+let answer: ((ok: boolean) => void) | undefined;
+function ask(text: string) {
+  if (answer || !confirmation.value) return Promise.resolve(false);
+  promptText.value = text;
+  confirmation.value.showModal();
+  return new Promise<boolean>((resolve) => {
+    answer = resolve;
+  });
+}
+function finishDecision(ok: boolean) {
+  const resolve = answer;
+  answer = undefined;
+  confirmation.value?.close();
+  resolve?.(ok);
+}
+async function resolveConflict(r: Row, remote: boolean) {
   if (
-    !window.confirm(
+    !(await ask(
       remote
         ? "使用远端版本并放弃本地修改？"
         : "保留本机内容为新副本，并恢复远端版本？",
-    )
+    ))
   )
     return;
+  if (!rows.value.includes(r)) return fail("资料已有更新，请重新核对冲突");
   const changes: Row[] = [];
   if (!remote) {
     const copy = create(r.value.kind);
@@ -173,6 +193,7 @@ async function open(args: object) {
     generation++;
     syncing.value = false;
     assetCount.value = 0;
+    assetFailed.value = 0;
     if (s.profile !== "local") {
       last.value = s.profile;
       localStorage.setItem("mac-profile", s.profile);
@@ -195,6 +216,7 @@ async function lock() {
   await call("lock");
   session.value = undefined;
   rows.value = [];
+  if (answer) finishDecision(false);
   popup.value?.close?.();
   message.value = "";
   settings.value = false;
@@ -420,68 +442,57 @@ function notifyWorkspace(kinds: Kind[]) {
   window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
 }
 let downloading = -1;
-const assetCount = ref(0);
-async function downloadAssets(run: number) {
-  if (downloading === run) return;
-  downloading = run;
-  try {
-    const queue = rows.value
-      .filter(
-        (r) =>
-          !r.deleted &&
-          !r.dirty &&
-          (r.value.kind === "doc" || r.value.kind === "note"),
-      )
-      .flatMap((r) =>
-        references(r)
-          .filter(
-            (path) =>
-              path.startsWith("/api/images/") ||
-              pins.value.includes(r.value.parent || ""),
-          )
-          .map((path) => ({ r, path })),
-      );
-    assetCount.value = queue.length;
-    const worker = async () => {
-      while (run === generation && queue.length && !offline.value) {
-        const { r, path } = queue.pop()!;
-        await fetchFile(r, path, run);
-        if (run === generation) assetCount.value--;
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-  } finally {
-    if (downloading === run) {
-      downloading = -1;
-      assetCount.value = 0;
-    }
-  }
-}
-function references(row: Row) {
-  const links =
-    JSON.stringify(row.value).match(
-      /\/api\/(?:images\/[a-zA-Z0-9_-]+\/raw|files\/[a-zA-Z0-9_-]+\/download)/g,
-    ) || [];
-  return [...new Set(links)].filter(
-    (path) => !row.files.some((f) => f.path === path),
-  );
-}
+const assetCount = ref(0),
+  assetFailed = ref(0);
 const pins = ref<string[]>([]),
   startup = ref(false);
-async function fetchFile(row: Row, path: string, run = generation) {
+async function downloadAssets(run: number) {
+  if (downloading === run || run !== generation || offline.value) return;
+  downloading = run;
   try {
-    const hash = await call<string>("fetch_asset", { key: row.key, path });
-    if (run !== generation) return;
-    const live = rows.value.find((r) => r.key === row.key);
-    if (live && references(live).includes(path))
-      await store([
-        {
-          ...live,
-          files: [...live.files, { name: path.split("/")[3], hash, path }],
-        },
-      ]);
-  } catch (e) {
-    if (run === generation) fail("附件下载失败，可点击重试 · " + String(e));
+    const queue = Array.from(attachmentQueue(rows.value, pins.value));
+    assetCount.value = queue.length;
+    assetFailed.value = 0;
+    const worker = async () => {
+      while (
+        run === generation &&
+        queue.length &&
+        !offline.value &&
+        !failure.value
+      ) {
+        const [path, keys] = queue.pop()!;
+        const targets = () =>
+          rows.value.filter(
+            (r) =>
+              keys.includes(r.key) &&
+              !r.deleted &&
+              (!r.deadline || r.deadline > seconds()) &&
+              references(r).includes(path),
+          );
+        try {
+          const first = targets()[0];
+          if (first) {
+            const hash = await call<string>("fetch_asset", {
+              key: first.key,
+              path,
+            });
+            if (run !== generation) return;
+            await persist(
+              targets().map((r) => ({
+                ...r,
+                files: [...r.files, { name: path.split("/")[3], hash, path }],
+              })),
+            );
+          }
+          if (run === generation) assetCount.value--;
+        } catch {
+          if (run === generation) assetFailed.value++;
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  } finally {
+    if (downloading === run) downloading = -1;
   }
 }
 type Backup = {
@@ -505,11 +516,12 @@ async function backup(manual = true) {
     manual &&
     s.online &&
     !s.serverEnabled &&
-    !confirm(
+    !(await ask(
       "将当前账号的加密快照上传到 WAO 服务器，并启用每日服务器备份。请确认已单独保存恢复密钥。",
-    )
+    ))
   )
     return;
+  if (s !== session.value || busy.value) return;
   const cloud =
     !!s.folder && (manual || seconds() - Number(s.lastBackup || 0) >= 86400);
   const server =
@@ -712,7 +724,7 @@ async function share(row: Row) {
   )
     return;
   if (
-    !confirm(
+    !(await ask(
       active
         ? "允许 " +
             partner.value +
@@ -720,10 +732,12 @@ async function share(row: Row) {
             row.value.title +
             "」？"
         : "停止共享「" + row.value.title + "」？",
-    )
+    ))
   )
     return;
   try {
+    if (!personalLibraries.value.includes(row) || syncing.value || busy.value)
+      return fail("资料正在更新，请稍后再试");
     await persist([
       {
         ...row,
@@ -748,18 +762,7 @@ function pin(row: Row) {
     "pin-" + session.value!.profile,
     JSON.stringify(pins.value),
   );
-  if (pins.value.includes(id)) void downloadPinned(id);
-}
-async function downloadPinned(id: string) {
-  const run = generation;
-  for (const item of rows.value.filter(
-    (r) => r.value.parent === id && !r.deleted,
-  )) {
-    for (const path of references(item)) {
-      if (run !== generation || !pins.value.includes(id)) return;
-      await fetchFile(item, path, run);
-    }
-  }
+  void downloadAssets(generation);
 }
 defineExpose({
   preference,
@@ -797,6 +800,12 @@ defineExpose({
       <p v-if="session.online">
         本机 {{ rows.length }} 条 · 待提交 {{ pending.length }} 条 · 待下载附件
         {{ assetCount }} 个
+        <span v-if="assetFailed"
+          >（其中 {{ assetFailed }} 个失败，下一轮自动重试）</span
+        >
+      </p>
+      <p v-if="session.online && (syncing || assetCount)">
+        当前快照仅含已落库的资料和附件。下载完成后请再次备份。
       </p>
       <WaoButton v-if="failure" @click="store([...unsaved.values()])"
         >重试保存</WaoButton
@@ -949,8 +958,21 @@ defineExpose({
       </details>
     </template>
   </dialog>
+  <dialog
+    ref="confirmation"
+    class="storage decision"
+    aria-label="确认操作"
+    @cancel.prevent="finishDecision(false)"
+  >
+    <p>{{ promptText }}</p>
+    <WaoButton @click="finishDecision(false)">取消</WaoButton>
+    <WaoButton @click="finishDecision(true)">确认继续</WaoButton>
+  </dialog>
 </template>
 <style scoped>
+.storage.decision {
+  width: min(420px, 90vw);
+}
 .storage {
   border: 1px solid var(--wao-line);
   border-radius: 16px;

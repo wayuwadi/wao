@@ -99,3 +99,48 @@ it("独立空间重开四象限偏好，不把失败的线上请求伪装成空�
   await expect(http.get("/api/unknown")).rejects.toThrow("联网");
   expect(network).not.toHaveBeenCalled();
 });
+
+it("首次服务器备份使用应用内确认，取消不写入，确认后同时校验两个目标", async () => {
+  const session = {
+    profile: "a".repeat(64),
+    account: "a",
+    member: "m",
+    online: true,
+    folder: "demo",
+    lastBackup: String(Math.floor(Date.now() / 1000)),
+  };
+  const backup = vi.fn();
+  remote.mockImplementation(async (_cmd: string, { action, args }) => {
+    if (action === "open" || action === "info") return session;
+    if (action === "list") return [];
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap")
+      return { items: [], removed: [], more: false, total: 0 };
+    if (action === "backup") {
+      backup(args);
+      return "已写入文件夹 · 服务器已校验";
+    }
+  });
+  const view = mount(Workspace);
+  for (const dialog of view.findAll("dialog")) {
+    Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+  }
+  const host = view.vm as unknown as Host & { details(): Promise<void> };
+  await host.open({ email: "a@example.invalid" });
+  await host.details();
+  const click = async (text: string) =>
+    view
+      .findAll("button")
+      .find((b) => b.text() === text)!
+      .trigger("click");
+  await click("立即备份");
+  expect(view.get(".decision").text()).toContain("单独保存恢复密钥");
+  await click("取消");
+  expect(backup).not.toHaveBeenCalled();
+  await click("立即备份");
+  await click("确认继续");
+  await (await import("@vue/test-utils")).flushPromises();
+  expect(backup).toHaveBeenCalledExactlyOnceWith({ cloud: true, server: true });
+  expect(view.text()).toContain("已写入文件夹 · 服务器已校验");
+  view.unmount();
+});

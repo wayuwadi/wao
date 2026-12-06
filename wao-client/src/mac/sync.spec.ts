@@ -133,3 +133,27 @@ it("超时重放原任务快照，迟到回执只推进版本且不覆盖离线�
   });
   expect(() => taskSaved(row, { id: "different", editVersion: "v" })).toThrow();
 });
+
+it("相同图片只拉取一次，失败项下轮保留，过期、删除或已落库的引用不再下载", async () => {
+  const { attachmentQueue } = await import("./attachments");
+  const first = create("doc"),
+    second = create("note");
+  const path = "/api/images/image-a/raw";
+  first.value.body = second.value.body =
+    path + " " + path + " /api/files/f/download";
+  first.value.parent = "library";
+  const rows = [
+    first,
+    second,
+    { ...first, key: "expired", deadline: 1 },
+    { ...first, key: "deleted", deleted: true },
+  ];
+  expect([...attachmentQueue(rows, [])]).toEqual([
+    [path, [first.key, second.key]],
+  ]);
+  expect(attachmentQueue(rows, ["library"]).size).toBe(2);
+  first.files.push({ path, name: "a", hash: "hash" });
+  expect(attachmentQueue(rows, []).get(path)).toEqual([second.key]);
+  second.files.push({ path, name: "a", hash: "hash" });
+  expect(attachmentQueue(rows, []).size).toBe(0);
+});

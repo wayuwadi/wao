@@ -796,6 +796,7 @@ async fn workspace(
                 drop(guard);
                 let response = client
                     .get(format!("https://wao.wayuwa.cn{path}"))
+                    .timeout(Duration::from_secs(300))
                     .send()?
                     .error_for_status()?;
                 if response
