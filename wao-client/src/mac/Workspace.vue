@@ -9,6 +9,8 @@ import type { Account } from "./transport";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
+  taskEnvelope,
+  taskSaved,
   create,
   seconds,
   clone,
@@ -34,8 +36,9 @@ type Session = {
   lastServer?: string;
   serverEnabled?: string;
 };
+const windows = /Windows/.test(navigator.userAgent);
 const updater = createUpdater(import.meta.env.PROD);
-updater.state.message = "检查经过签名验证的 Mac 客户端更新";
+updater.state.message = "检查经过签名验证的桌面客户端更新";
 const session = ref<Session>(),
   error = ref(""),
   message = ref(""),
@@ -168,6 +171,8 @@ async function open(args: object) {
     error.value = "";
     pins.value = JSON.parse(localStorage.getItem("pin-" + s.profile) || "[]");
     generation++;
+    syncing.value = false;
+    assetCount.value = 0;
     if (s.profile !== "local") {
       last.value = s.profile;
       localStorage.setItem("mac-profile", s.profile);
@@ -203,6 +208,43 @@ async function lock() {
   error.value = "";
   syncing.value = false;
 }
+async function pushTask(row: Row, check: () => void) {
+  const taskFlight = taskEnvelope(row);
+  await persist([{ ...row, taskFlight }]);
+  check();
+  const response = await fetch(
+    "/api/tasks/" +
+      encodeURIComponent(row.value.id) +
+      "/operations/" +
+      encodeURIComponent(taskFlight.operation),
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accountId: account.value!.accountId,
+        task: taskFlight.task,
+      }),
+    },
+  );
+  const result = await response.json();
+  check();
+  const live = rows.value.find((r) => r.key === row.key);
+  if (!live) return;
+  if ([400, 403, 404, 409, 422].includes(response.status)) {
+    await persist([
+      {
+        ...live,
+        taskFlight: undefined,
+        blocked: response.status === 409 ? "版本冲突" : "任务未获确认",
+        refresh: true,
+      },
+    ]);
+    return;
+  }
+  if (!response.ok || result.code !== 0)
+    throw Error("任务未确认，将按原操作重试");
+  await persist([taskSaved(live, result.data)]);
+}
 async function sync() {
   if (!session.value?.online || syncing.value || failure.value) return;
   syncing.value = true;
@@ -220,6 +262,7 @@ async function sync() {
     partner.value = status.partner || "";
     offline.value = false;
     if (status.protocol !== 1) throw Error("需要匹配版本的 WAO 服务");
+    const updated = new Set<Kind>();
     for (const kind of [
       "kb",
       "project",
@@ -228,6 +271,7 @@ async function sync() {
       "task",
       "drawing",
     ] as Kind[]) {
+      if (kind === "drawing") void downloadAssets(run);
       message.value = "同步" + labels[kind];
       for (const key of pending.value
         .filter((r) => r.value.kind === kind)
@@ -289,6 +333,10 @@ async function sync() {
           if (!r) continue;
         }
         if (r.deadline && r.deadline <= seconds()) continue;
+        if (kind === "task" && (r.taskFlight || r.web?.localOperation)) {
+          await pushTask(r, check);
+          continue;
+        }
         const flight = outgoing(r);
         await store([{ ...r, flight }]);
         check();
@@ -317,7 +365,9 @@ async function sync() {
         const known = Object.fromEntries(
           existing.map((r) => [
             r.value.id,
-            r.refresh ? "" : (r.conflict?.version ?? r.base?.version ?? ""),
+            r.refresh || (!r.web && ["task", "kb", "project"].includes(kind))
+              ? ""
+              : (r.conflict?.version ?? r.base?.version ?? ""),
           ]),
         );
         const page = await call<Page>(
@@ -326,6 +376,7 @@ async function sync() {
         );
         check();
         const changes = reconcile(rows.value, kind, page);
+        if (page.items.length || page.removed.length) updated.add(kind);
         for (const item of page.items) seen[item.id] = item.version!;
         if (!page.more) {
           const changed = new Set(changes.map((r) => r.key));
@@ -343,32 +394,67 @@ async function sync() {
         }
         await store(changes);
         check();
-        for (const change of changes) {
-          if (change.purge || change.deadline < 0 || change.dirty) continue;
-          for (const path of references(change)) {
-            if (
-              path.startsWith("/api/images/") ||
-              pins.value.includes(change.value.parent || "")
-            )
-              await fetchFile(change, path, run);
-            check();
-          }
-        }
+        if (page.removed.length) notifyWorkspace([kind]);
         message.value =
           labels[kind] + " · " + Object.keys(seen).length + " / " + page.total;
-        if (!page.more) break;
+        if (!page.more) {
+          if (updated.delete(kind)) notifyWorkspace([kind]);
+          break;
+        }
       }
     }
+
     message.value = "上次同步 " + new Date().toLocaleTimeString();
   } catch (e) {
     if (run === generation) {
       offline.value =
         !navigator.onLine ||
         /error sending request|网络不可用|连接失败/.test(String(e));
-      message.value = "同步异常 · " + String(e);
+      message.value = "同步异常 · " + message.value + " · " + String(e);
     }
   } finally {
     if (run === generation) syncing.value = false;
+  }
+}
+function notifyWorkspace(kinds: Kind[]) {
+  window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
+}
+let downloading = -1;
+const assetCount = ref(0);
+async function downloadAssets(run: number) {
+  if (downloading === run) return;
+  downloading = run;
+  try {
+    const queue = rows.value
+      .filter(
+        (r) =>
+          !r.deleted &&
+          !r.dirty &&
+          (r.value.kind === "doc" || r.value.kind === "note"),
+      )
+      .flatMap((r) =>
+        references(r)
+          .filter(
+            (path) =>
+              path.startsWith("/api/images/") ||
+              pins.value.includes(r.value.parent || ""),
+          )
+          .map((path) => ({ r, path })),
+      );
+    assetCount.value = queue.length;
+    const worker = async () => {
+      while (run === generation && queue.length && !offline.value) {
+        const { r, path } = queue.pop()!;
+        await fetchFile(r, path, run);
+        if (run === generation) assetCount.value--;
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  } finally {
+    if (downloading === run) {
+      downloading = -1;
+      assetCount.value = 0;
+    }
   }
 }
 function references(row: Row) {
@@ -415,6 +501,15 @@ async function probeCloud() {
 async function backup(manual = true) {
   const s = session.value;
   if (!s || busy.value || failure.value) return;
+  if (
+    manual &&
+    s.online &&
+    !s.serverEnabled &&
+    !confirm(
+      "将当前账号的加密快照上传到 WAO 服务器，并启用每日服务器备份。请确认已单独保存恢复密钥。",
+    )
+  )
+    return;
   const cloud =
     !!s.folder && (manual || seconds() - Number(s.lastBackup || 0) >= 86400);
   const server =
@@ -552,10 +647,15 @@ onMounted(() => {
     if (settings.value) void probeCloud().catch(fail);
   }, 15000);
   setInterval(() => {
-    if (rows.value.some((r) => r.deadline && r.deadline <= seconds()))
+    const expired = rows.value.filter(
+      (r) => r.deadline && r.deadline <= seconds(),
+    );
+    if (expired.length) {
       rows.value = rows.value.filter(
         (r) => !r.deadline || r.deadline > seconds(),
       );
+      notifyWorkspace(expired.map((r) => r.value.kind));
+    }
   }, 1000);
 });
 const status = computed(
@@ -588,7 +688,81 @@ async function leave() {
     fail(e);
   }
 }
+function preference(key: string, value?: string) {
+  return call<string | null>("preference", { key, value });
+}
+const personalLibraries = computed(() =>
+  rows.value.filter(
+    (r) =>
+      r.value.kind === "kb" &&
+      r.base &&
+      !r.dirty &&
+      !r.deleted &&
+      !r.value.shared &&
+      ["仅自己", "双人:" + partner.value].includes(r.value.status || ""),
+  ),
+);
+async function share(row: Row) {
+  const active = row.value.status === "仅自己";
+  if (
+    !partner.value ||
+    !personalLibraries.value.includes(row) ||
+    syncing.value ||
+    busy.value
+  )
+    return;
+  if (
+    !confirm(
+      active
+        ? "允许 " +
+            partner.value +
+            " 查看并编辑整个知识库「" +
+            row.value.title +
+            "」？"
+        : "停止共享「" + row.value.title + "」？",
+    )
+  )
+    return;
+  try {
+    await persist([
+      {
+        ...row,
+        dirty: true,
+        value: {
+          ...row.value,
+          status: active ? "双人:" + partner.value : "仅自己",
+        },
+      },
+    ]);
+    await sync();
+  } catch (e) {
+    fail(e);
+  }
+}
+function pin(row: Row) {
+  const id = row.value.id;
+  pins.value = pins.value.includes(id)
+    ? pins.value.filter((x) => x !== id)
+    : [...pins.value, id];
+  localStorage.setItem(
+    "pin-" + session.value!.profile,
+    JSON.stringify(pins.value),
+  );
+  if (pins.value.includes(id)) void downloadPinned(id);
+}
+async function downloadPinned(id: string) {
+  const run = generation;
+  for (const item of rows.value.filter(
+    (r) => r.value.parent === id && !r.deleted,
+  )) {
+    for (const path of references(item)) {
+      if (run !== generation || !pins.value.includes(id)) return;
+      await fetchFile(item, path, run);
+    }
+  }
+}
 defineExpose({
+  preference,
   open,
   lock,
   online,
@@ -603,7 +777,15 @@ defineExpose({
 });
 </script>
 <template>
-  <dialog ref="popup" class="storage" @close="settings = false">
+  <dialog
+    ref="popup"
+    class="storage"
+    @close="
+      settings = false;
+      recovery = restoreKey = '';
+      preview = [];
+    "
+  >
     <template v-if="session && settings">
       <header>
         <strong>同步与备份</strong
@@ -612,6 +794,10 @@ defineExpose({
         </button>
       </header>
       <p role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
+      <p v-if="session.online">
+        本机 {{ rows.length }} 条 · 待提交 {{ pending.length }} 条 · 待下载附件
+        {{ assetCount }} 个
+      </p>
       <WaoButton v-if="failure" @click="store([...unsaved.values()])"
         >重试保存</WaoButton
       >
@@ -632,6 +818,36 @@ defineExpose({
           <WaoButton @click="resolveConflict(row, true)">采用远端</WaoButton>
         </template>
       </details>
+      <details v-if="session.online && partner">
+        <summary>双人共享 · {{ partner }}</summary>
+        <p>仅对方可协作。停止共享后，对方下次联网时移除缓存。</p>
+        <div v-for="r in personalLibraries" :key="r.key">
+          {{ r.value.title }}
+          <WaoButton :disabled="syncing || busy || offline" @click="share(r)">{{
+            r.value.status === "仅自己" ? "共享给 " + partner : "停止共享"
+          }}</WaoButton>
+        </div>
+      </details>
+      <details v-if="session.online">
+        <summary>离线附件</summary>
+        <p>自动下载内嵌图片。勾选后再下载正文中引用的文件。</p>
+        <div
+          v-for="r in rows.filter(
+            (r) =>
+              r.base && !r.deleted && ['kb', 'project'].includes(r.value.kind),
+          )"
+          :key="r.key"
+        >
+          <label
+            ><input
+              type="checkbox"
+              :checked="pins.includes(r.value.id)"
+              @change="pin(r)"
+            />
+            {{ r.value.title }}</label
+          >
+        </div>
+      </details>
       <h3>桌面偏好</h3>
       <label
         ><input
@@ -649,7 +865,7 @@ defineExpose({
       快速小记 <input v-model="shortcut" /><WaoButton @click="shortcuts"
         >应用</WaoButton
       >
-      <p>快速任务　⌘ ⇧ U</p>
+      <p>快速任务　{{ windows ? "Ctrl + Shift + U" : "⌘ ⇧ U" }}</p>
       <h3>版本更新</h3>
       <p>{{ updater.state.message }}</p>
       <WaoButton
@@ -710,7 +926,7 @@ defineExpose({
       </p>
       <input
         v-model="restoreKey"
-        placeholder="输入独立恢复密钥"
+        placeholder="本机可留空，换机输入恢复密钥"
         type="password"
       />
       <WaoButton :disabled="busy" @click="restore()">选择本机备份</WaoButton>

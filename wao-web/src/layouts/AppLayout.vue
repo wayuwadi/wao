@@ -53,7 +53,18 @@ function quickAction(event: Event) {
   if (action === 'note') newNote()
   if (action === 'task') ui.openNewTask()
 }
+async function refreshDesktop(event: Event) {
+  const changed = new Set((event as CustomEvent<string[]>).detail)
+  const domains: import('@/stores/data').DataDomain[] = []
+  if (changed.has('task')) domains.push('tasks')
+  if (changed.has('project')) domains.push('projects')
+  if (changed.has('kb')) domains.push('knowledge')
+  if (domains.length) await data.hydrate(domains)
+  if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
+}
 if (localHost) {
+  onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
+  onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))
   onBeforeUnmount(() => window.removeEventListener('wao-local-quick', quickAction))
 }

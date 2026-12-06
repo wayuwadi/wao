@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskExecutionLabel } from '@/utils/taskSchedule'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
 import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
@@ -204,6 +205,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <span v-if="task.contextOnly" class="save-hint" title="仅展示父子关系，不计入本象限数量">父任务</span>
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>
               <div class="quadrant-meta">
+                <span v-if="task.start || task.startAt" class="quadrant-execution">{{ taskExecutionLabel(task, data.today) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
                 <span v-if="task.status !== '待办' && task.status !== '已完成'" class="quadrant-status">{{ task.status }}</span>
                 <button v-if="itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent(task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>

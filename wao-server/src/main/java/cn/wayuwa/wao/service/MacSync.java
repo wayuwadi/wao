@@ -35,7 +35,7 @@ public class MacSync {
                        String folder, RichDocContentDto rich, String version, boolean shared, String due) {}
     public record Change(String operation, Item value, Item base, boolean deleted) {}
     public record Receipt(String operation, String id, String version, String folder, boolean shared) {}
-    public record Page(List<Item> items, Set<String> removed, boolean more, int total) {}
+    public record Page(List<Item> items, Set<String> removed, boolean more, int total, Map<String,Object> web) {}
 
     public static String hash(byte[] input) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input)); }
@@ -103,6 +103,7 @@ public class MacSync {
     public Page pull(String member, String kind, Map<String,String> known) {
         Set<String> removed = new HashSet<>(known.keySet());
         List<Item> changes = new ArrayList<>();
+        Map<String,Object> web = new HashMap<>();
         int total = 0, changed = 0;
         // Each next request carries the versions committed locally, including the last partial page.
         if (kind.equals("doc") || kind.equals("note")) {
@@ -116,31 +117,45 @@ public class MacSync {
                 removed.remove(d.id());
                 boolean shared = !member.equals(note ? d.author() : owners.get(d.kbId()));
                 if (docVersion(d, shared).equals(known.get(d.id()))) continue;
-                if (++changed <= 30) changes.add(doc(d.bodyLoaded() ? d : knowledge.getDoc(d.id()), shared));
+                if (++changed <= 30) {
+                    changes.add(doc(d.bodyLoaded() ? d : knowledge.getDoc(d.id()), shared));
+                    // Preserve navigation metadata without duplicating the rich document payload.
+                    var metadata = json.valueToTree(d);
+                    ((com.fasterxml.jackson.databind.node.ObjectNode)metadata).remove(List.of("content","blocks"));
+                    web.put(d.id(), metadata);
+                }
             }
         } else if (kind.equals("drawing")) {
             for (var d : drawings.list(member)) {
                 total++;
                 removed.remove(d.id());
                 if (digest(Arrays.asList(d.revision(), d.title(), d.kbId())).equals(known.get(d.id()))) continue;
-                if (++changed <= 3) changes.add(drawing(drawings.get(d.id(), member)));
+                // One drawing can contain up to 50 MB of embedded images. Cap each page independently.
+                if (++changed == 1) {
+                    changes.add(drawing(drawings.get(d.id(), member)));
+                    web.put(d.id(), Map.of("revision",d.revision()));
+                }
             }
-            return new Page(changes, removed, changed > 3, total);
+            return new Page(changes, removed, changed > 1, total, web);
         } else {
+            Map<String,Object> visible = new HashMap<>();
             List<Item> items = switch (kind) {
-                case "kb" -> knowledge.listKbs().stream().filter(k -> !Boolean.TRUE.equals(k.notes())).map(k -> kb(k, member)).toList();
-                case "task" -> tasks.list(member).stream().map(this::task).toList();
-                case "project" -> projects.list(member).stream().map(p -> project(p, member)).toList();
+                case "kb" -> knowledge.listKbs().stream().filter(k -> !Boolean.TRUE.equals(k.notes())).peek(k -> visible.put(k.id(), k)).map(k -> kb(k, member)).toList();
+                case "task" -> tasks.list(member).stream().peek(t -> visible.put(t.id(), t)).map(this::task).toList();
+                case "project" -> projects.list(member).stream().peek(p -> visible.put(p.id(), p)).map(p -> project(p, member)).toList();
                 default -> throw new BadRequestException("无法同步该类型");
             };
             for (Item i : items) {
                 total++;
                 removed.remove(i.id());
                 if (i.version().equals(known.get(i.id()))) continue;
-                if (++changed <= 30) changes.add(i);
+                if (++changed <= 30) {
+                    changes.add(i);
+                    web.put(i.id(), visible.get(i.id()));
+                }
             }
         }
-        return new Page(changes, removed, changed > 30, total);
+        return new Page(changes, removed, changed > 30, total, web);
     }
 
     @Transactional

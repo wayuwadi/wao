@@ -56,7 +56,7 @@ pub(super) fn unlock(window: &tauri::WebviewWindow) -> Result<()> {
             &HSTRING::from("解锁 WAO 本地资料"),
         )?
     };
-    if op.get()? != UserConsentVerificationResult::Verified {
+    if op.join()? != UserConsentVerificationResult::Verified {
         return Err("解锁已取消或未配置 Windows Hello".into());
     }
     Ok(())

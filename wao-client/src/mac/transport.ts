@@ -23,6 +23,7 @@ export type Host = {
   account?: Account;
   online: boolean;
   rows: Row[];
+  preference(key: string, value?: string): Promise<string | null>;
   persist(rows: Row[]): Promise<void>;
   offline: boolean;
   sync(): Promise<void>;
@@ -163,9 +164,13 @@ export function readLocal(host: Host, path: string) {
   if (path === "/api/drawings/groups") return { groups: [], assignments: [] };
   if (lists.includes(path)) return [];
   const [, , domain, id, extra, operation] = path.split("/");
-  if (domain === 'tasks' && extra === 'operations' && operation) {
-    const row = host.rows.find(r=>visible(r)&&r.value.kind==='task'&&r.value.id===id)
-    return row?.web?.localOperation===operation ? {status:'COMMITTED',task:webRow(row,host.rows,user.id)}:{status:'UNCONFIRMED',task:null}
+  if (domain === "tasks" && extra === "operations" && operation) {
+    const row = host.rows.find(
+      (r) => visible(r) && r.value.kind === "task" && r.value.id === id,
+    );
+    return row?.web?.localOperation === operation
+      ? { status: "COMMITTED", task: webRow(row, host.rows, user.id) }
+      : { status: "UNCONFIRMED", task: null };
   }
   if (!kinds[domain] || extra) return undefined;
   const rows = host.rows.filter(
@@ -222,6 +227,7 @@ export async function writeLocal(
   if (taskOp) {
     if (data.accountId !== host.account!.accountId || data.task?.id !== id)
       throw Error("任务账号或编号不匹配");
+    if (old?.base && !old.web?.editVersion) throw Error("请先联网更新任务版本");
     if (old?.web?.localOperation === op) return webRow(old, host.rows, user.id);
     data = { ...data.task, localOperation: op };
   }
@@ -244,11 +250,11 @@ export async function writeLocal(
   if (kind === "kb" && old) throw Error("知识库权限和目录管理需要联网");
   if (
     host.account!.accountId !== "local" &&
+    !taskOp &&
     (data.tags?.length ||
       data.links?.length ||
       data.images?.length ||
-      data.sourceInputIds?.length ||
-      taskOp)
+      data.sourceInputIds?.length)
   )
     throw Error("此项含需要联网的字段，输入已保留");
   const row = old ? clone(old) : create(kind, parent);
@@ -274,7 +280,20 @@ export async function writeLocal(
   };
   const v = row.value;
   if (note) v.id = extra;
-  if (taskOp) v.id = id;
+  if (taskOp) {
+    v.id = id;
+    v.parent = data.project || null;
+    v.folder = data.parentTaskId || null;
+    if (v.parent && !parent) throw Error("请先下载所属项目");
+    if (
+      v.parent &&
+      !v.parent.startsWith("local-") &&
+      host.account!.accountId !== "local"
+    ) {
+      v.shared = true;
+      row.deadline = old?.deadline || parent?.deadline || seconds() + 604800;
+    }
+  }
   if (kind === "kb" && !old) v.folder = "f-" + v.id;
   if (data.content) v.rich = data.content;
   v.body =
@@ -325,9 +344,55 @@ export function installTransport(
     }
     if (!host.account || !path.startsWith("/api/")) return network(config);
     const local = () => readLocal(host, path);
+    const preference = /^\/api\/preferences\/[^/]+$/.test(path);
+    const session = host.account;
+    const isolated = session.accountId === "local";
+    const offlinePreference = async () => {
+      if (method === "get") return ok({ value: await host.preference(path) });
+      if (method === "put" && isolated) {
+        await host.preference(path, body().value);
+        return ok(null);
+      }
+      // Existing web preference composables keep a per-account pending marker on failed writes.
+      throw Error("偏好已暂存在本机，联网后请重试同步");
+    };
+    if (preference && (!host.online || host.offline || !navigator.onLine))
+      return offlinePreference();
+    if (
+      method === "put" &&
+      /^\/api\/tasks\/[^/]+\/operations\/[^/]+$/.test(path) &&
+      (host.offline ||
+        !navigator.onLine ||
+        host.rows.some(
+          (r) =>
+            r.dirty &&
+            r.value.kind === "task" &&
+            r.value.id === body().task?.id,
+        ))
+    ) {
+      const result = await writeLocal(host, method, path, body());
+      if (host.online && !host.offline) void host.sync();
+      return ok(result);
+    }
     if (host.online && !host.offline && navigator.onLine) {
       try {
         const result = await network(config);
+        if (
+          session.accountId !== host.account?.accountId ||
+          session.member.id !== host.account?.member.id
+        )
+          throw Error("账号已切换");
+        if (preference && result.status === 200) {
+          const envelope =
+            typeof result.data === "string"
+              ? JSON.parse(result.data)
+              : result.data;
+          if (envelope?.code === 0)
+            await host.preference(
+              path,
+              method === "put" ? body().value : (envelope.data?.value ?? ""),
+            );
+        }
         if (
           method !== "get" &&
           /^\/api\/(docs|tasks|drawings|projects|kbs)\b/.test(path)
@@ -337,7 +402,14 @@ export function installTransport(
       } catch (e) {
         const status = (e as { response?: { status?: number } }).response
           ?.status;
-        if (method !== "get" || (status && status !== 503)) throw e;
+        if (
+          session.accountId !== host.account?.accountId ||
+          session.member.id !== host.account?.member.id ||
+          method !== "get" ||
+          (status && status !== 503)
+        )
+          throw e;
+        if (preference) return offlinePreference();
         const saved = local();
         if (saved === undefined) throw e;
         return ok(saved);

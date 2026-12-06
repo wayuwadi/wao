@@ -37,12 +37,14 @@ export type Row = {
   refresh?: boolean;
   dirty?: boolean;
   deleted?: boolean;
+  taskFlight?: { operation: string; task: Record<string, any> };
   flight?: Change;
   conflict?: Item | null;
   blocked?: string;
   purge?: boolean;
 };
 export type Page = {
+  web?: Record<string, Record<string, any>>;
   items: Item[];
   renewed?: Row[];
   removed: string[];
@@ -202,10 +204,64 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
           old?.files.filter(
             (f) => !f.path || JSON.stringify(item).includes(f.path),
           ) || [],
+        web: page.web?.[item.id],
         base: item,
         value: item,
         deadline,
       });
   }
   return changes;
+}
+
+// A task may have been edited again while the previous frozen request was in flight.
+export function taskEnvelope(row: Row) {
+  if (row.taskFlight) return row.taskFlight;
+  const { localOperation, ...task } = row.web!;
+  if (!localOperation || task.id !== row.value.id)
+    throw Error("缺少原始任务操作");
+  return clone({
+    operation: localOperation as string,
+    task: {
+      ...task,
+      project: row.value.parent || "",
+      parentTaskId: row.value.folder || null,
+    },
+  });
+}
+export function taskSaved(row: Row, saved: Record<string, any>): Row {
+  const sent = row.taskFlight;
+  if (!sent || !saved.editVersion || saved.id !== row.value.id)
+    throw Error("任务回执无效，原操作已保留");
+  const dirty = row.web?.localOperation !== sent.operation;
+  const web = dirty
+    ? {
+        ...row.web,
+        editVersion: saved.editVersion,
+        subtaskVersion: saved.subtaskVersion,
+        number: saved.number,
+        createdBy: saved.createdBy,
+        createdAt: saved.createdAt,
+      }
+    : saved;
+  const base = {
+    ...row.value,
+    title: saved.title,
+    body: saved.desc,
+    status: saved.status,
+    parent: saved.project,
+    folder: saved.parentTaskId,
+    due: saved.due,
+    shared: !!saved.project,
+    version: "",
+  };
+  return {
+    ...row,
+    web,
+    taskFlight: undefined,
+    base,
+    value: dirty ? row.value : base,
+    deadline: lease(base),
+    dirty,
+    refresh: true,
+  };
 }

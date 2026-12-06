@@ -16,6 +16,52 @@ fn error(status: u16, message: &str) -> Reply {
         .unwrap()
 }
 
+// Resolve cached attachments only via a currently readable record, never by bare hash.
+fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
+    let mut stmt = db.prepare(
+        "SELECT payload FROM records WHERE (deadline=0 OR deadline>?) AND instr(payload,?)>0",
+    )?;
+    let mut rows = stmt.query(params![now(), path])?;
+    while let Some(row) = rows.next()? {
+        let item: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if item["deleted"] == true {
+            continue;
+        }
+        let Some(id) = item["files"]
+            .as_array()
+            .and_then(|files| files.iter().find(|f| f["path"] == path))
+            .and_then(|f| f["hash"].as_str())
+        else {
+            continue;
+        };
+        let bytes: Vec<u8> =
+            db.query_row("SELECT data FROM assets WHERE hash=?", [id], |r| r.get(0))?;
+        if hash(&bytes) != id {
+            return Err("附件校验失败".into());
+        }
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(&[255, 216, 255]) {
+            "image/jpeg"
+        } else if bytes.starts_with(b"GIF8") {
+            "image/gif"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            "application/octet-stream"
+        };
+        return Ok(Some(
+            Response::builder()
+                .header("Content-Type", mime)
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes)?,
+        ));
+    }
+    Ok(None)
+}
+
 fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
     let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str();
     let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
@@ -23,6 +69,17 @@ fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
         return Ok(error(400, "路径无效"));
     }
     let state = app.state::<State>();
+    if req.method() == "GET"
+        && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
+    {
+        if let Some(v) = state.lock().map_err(|_| "工作区锁定")?.as_ref() {
+            if v.client.is_none() {
+                if let Some(asset) = cached_asset(&v.db, dest.path())? {
+                    return Ok(asset);
+                }
+            }
+        }
+    }
     let Some((profile, client)) = state
         .lock()
         .map_err(|_| "工作区锁定")?
@@ -57,7 +114,23 @@ fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
             remote = remote.header(name, value);
         }
     }
-    let response = remote.body(req.into_body()).send()?;
+    let asset = req.method() == "GET"
+        && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
+    let asset_path = req.uri().path().to_owned();
+    let response = match remote.body(req.into_body()).send() {
+        Ok(response) => response,
+        Err(e) => {
+            if asset {
+                let guard = state.lock().map_err(|_| "工作区锁定")?;
+                if let Some(v) = guard.as_ref().filter(|v| v.profile == profile) {
+                    if let Some(reply) = cached_asset(&v.db, &asset_path)? {
+                        return Ok(reply);
+                    }
+                }
+            }
+            return Err(e.into());
+        }
+    };
     let mut out = Response::builder()
         .status(response.status())
         .header("Cache-Control", "no-store")

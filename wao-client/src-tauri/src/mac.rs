@@ -266,6 +266,7 @@ fn cloud_copy(temp: &Path, dir: &Path, device: &str, digest: &str) -> Result<Pat
     let mut out = fs::File::create_new(&partial.0)?;
     std::io::copy(&mut fs::File::open(temp)?, &mut out)?;
     out.sync_all()?;
+    drop(out);
     if file_hash(&partial.0)? != digest {
         return Err("备份副本校验失败".into());
     }
@@ -360,17 +361,26 @@ struct Vault {
 }
 type State = Arc<Mutex<Option<Vault>>>;
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
-    let response = client
-        .post(format!("{HOST}/{endpoint}"))
-        .json(data)
-        .send()?;
+    let mut request = client.post(format!("{HOST}/{endpoint}")).json(data);
+    if matches!(endpoint, "sync/bootstrap" | "sync/pull") {
+        request = request.timeout(Duration::from_secs(300));
+    }
+    let response = request.send()?;
     if response.status().as_u16() == 401 {
         return Err("会话过期，请重新登录".into());
     }
     if !response.status().is_success() {
         return Err(format!("服务请求失败 {}", response.status()).into());
     }
-    let v: Value = response.json()?;
+    let bytes = response.bytes().map_err(|e| {
+        if e.is_timeout() {
+            "下载超时，已保存进度，下次继续"
+        } else {
+            "下载中断，已保存进度，下次继续"
+        }
+    })?;
+    let v: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "服务返回了无效数据，已保留同步进度")?;
     if v["code"] != 0 {
         return Err("服务拒绝请求，请核对登录和版本".into());
     }
@@ -442,6 +452,13 @@ fn info(v: &Vault) -> Result<Value> {
 fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
+        "preference" => {
+            let key = format!("pref:{}", text(a, "key")?);
+            if let Some(value) = a["value"].as_str() {
+                set(db, &key, value)?;
+            }
+            return Ok(json!(read(db, &key)?));
+        }
         "list" => return Ok(json!(list(db, a["query"].as_str().unwrap_or(""))?)),
         "commit" => commit(db, &a["rows"])?,
         "export" => {
@@ -545,7 +562,13 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
                 }
                 path
             };
-            let source = connect(&file, text(a, "password")?, true)?;
+            let password = text(a, "password")?;
+            let key = if password.is_empty() {
+                secret(&format!("recovery-{}", v.profile), false)?
+            } else {
+                password.to_string()
+            };
+            let source = connect(&file, &key, true)?;
             if source.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
                 return Err("恢复完整性检查失败".into());
             }
@@ -869,10 +892,7 @@ pub fn run() {
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
                 .on_navigation(|_, url| {
                     let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-                        || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
-                        || (cfg!(debug_assertions)
-                            && url.host_str() == Some("localhost")
-                            && url.port() == Some(1430));
+                        || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
                     local && !url.path().starts_with("/api/")
                 })
                 .build(),

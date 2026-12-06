@@ -5,41 +5,97 @@ import Workspace from "./Workspace.vue";
 import { clone, type Row } from "./sync";
 import { readLocal, writeLocal, type Host } from "./transport";
 const remote = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({invoke: remote,isTauri: () => false}));
-afterEach(()=>{vi.clearAllMocks();localStorage.clear()});
-it("网页小记、知识库、待办和草图经同一接口离线提交，锁定并重新打开后可读",async()=>{
-  const data=new Map<string,Row>();
-  let fail=false;
-  remote.mockImplementation(async (_cmd:string,{action,args})=>{
-    if(action==="open")return {profile:"local",online:false}
-    if(action==="list")return clone([...data.values()])
-    if(action==="commit"){
-      if(fail)throw Error("磁盘空间不足")
-      for(const row of args.rows)if(row.purge)data.delete(row.key);else data.set(row.key,clone(row))
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: remote,
+  isTauri: () => false,
+}));
+afterEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+});
+it("网页小记、知识库、待办和草图经同一接口离线提交，锁定并重新打开后可读", async () => {
+  const data = new Map<string, Row>();
+  let fail = false;
+  remote.mockImplementation(async (_cmd: string, { action, args }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (action === "list") return clone([...data.values()]);
+    if (action === "commit") {
+      if (fail) throw Error("磁盘空间不足");
+      for (const row of args.rows)
+        if (row.purge) data.delete(row.key);
+        else data.set(row.key, clone(row));
     }
-  })
-  const view=mount(Workspace)
-  const host=view.vm as unknown as Host
-  await host.open({profile:'local'})
-  expect(view.text()).not.toContain('网页版')
-  const note={title:'离线小记',blocks:[{p:'正文'}],content:{version:1,document:null,markdown:'正文'}}
-  await writeLocal(host,'put','/api/docs/notes/n1',note)
-  await writeLocal(host,'put','/api/docs/notes/n1',note)
-  const kb=await writeLocal(host,'post','/api/kbs',{name:'文档库'})
-  await writeLocal(host,'post','/api/docs',{kbId:kb!.id,folderId:kb!.folders[0].id,...note})
-  await writeLocal(host,'put','/api/tasks/t1/operations/op1',{accountId:'local',task:{id:'t1',pr:'P1',title:'买菜',status:'待办'}})
-  await writeLocal(host,'post','/api/drawings',{title:'画板',sceneJson:'{}'})
-  expect(data.size).toBe(5)
-  await host.lock()
-  expect(host.rows).toHaveLength(0)
-  await host.open({profile:'local'})
-  expect(readLocal(host,'/api/docs/catalog')).toHaveLength(2)
-  expect(readLocal(host,'/api/docs/n1')).toMatchObject({title:'离线小记',content:note.content})
-  expect(readLocal(host,'/api/tasks')).toMatchObject([{id:'t1',pr:'P1',title:'买菜'}])
-  expect(readLocal(host,'/api/drawings')).toMatchObject([{title:'画板'}])
-  fail=true
-  await expect(writeLocal(host,'patch','/api/docs/n1',{title:'失败输入'})).rejects.toThrow('磁盘空间不足')
-  expect([...data.values()][0].value.title).toBe('离线小记')
-  expect(remote.mock.calls.some(([,p])=>p.action.startsWith("sync/"))).toBe(false)
-  view.unmount()
-})
+  });
+  const view = mount(Workspace);
+  const host = view.vm as unknown as Host;
+  await host.open({ profile: "local" });
+  expect(view.text()).not.toContain("网页版");
+  const note = {
+    title: "离线小记",
+    blocks: [{ p: "正文" }],
+    content: { version: 1, document: null, markdown: "正文" },
+  };
+  await writeLocal(host, "put", "/api/docs/notes/n1", note);
+  await writeLocal(host, "put", "/api/docs/notes/n1", note);
+  const kb = await writeLocal(host, "post", "/api/kbs", { name: "文档库" });
+  await writeLocal(host, "post", "/api/docs", {
+    kbId: kb!.id,
+    folderId: kb!.folders[0].id,
+    ...note,
+  });
+  await writeLocal(host, "put", "/api/tasks/t1/operations/op1", {
+    accountId: "local",
+    task: { id: "t1", pr: "P1", title: "买菜", status: "待办" },
+  });
+  await writeLocal(host, "post", "/api/drawings", {
+    title: "画板",
+    sceneJson: "{}",
+  });
+  expect(data.size).toBe(5);
+  await host.lock();
+  expect(host.rows).toHaveLength(0);
+  await host.open({ profile: "local" });
+  expect(readLocal(host, "/api/docs/catalog")).toHaveLength(2);
+  expect(readLocal(host, "/api/docs/n1")).toMatchObject({
+    title: "离线小记",
+    content: note.content,
+  });
+  expect(readLocal(host, "/api/tasks")).toMatchObject([
+    { id: "t1", pr: "P1", title: "买菜" },
+  ]);
+  expect(readLocal(host, "/api/drawings")).toMatchObject([{ title: "画板" }]);
+  fail = true;
+  await expect(
+    writeLocal(host, "patch", "/api/docs/n1", { title: "失败输入" }),
+  ).rejects.toThrow("磁盘空间不足");
+  expect([...data.values()][0].value.title).toBe("离线小记");
+  expect(remote.mock.calls.some(([, p]) => p.action.startsWith("sync/"))).toBe(
+    false,
+  );
+  view.unmount();
+});
+
+it("独立空间重开四象限偏好，不把失败的线上请求伪装成空数据", async () => {
+  const { installTransport } = await import("./transport");
+  const axios = (await import("../../../wao-web/node_modules/axios/index.js"))
+    .default;
+  const network = vi.fn();
+  const http = axios.create();
+  const prefs = new Map<string, string>();
+  const host = {
+    account: { accountId: "local", member: { id: "local" } },
+    rows: [],
+    online: false,
+    offline: true,
+    async preference(key: string, value?: string) {
+      if (value !== undefined) prefs.set(key, value);
+      return prefs.get(key) ?? null;
+    },
+  } as unknown as Host;
+  installTransport(http, host, network);
+  const path = "/api/preferences/todo-display-v1";
+  await http.put(path, { value: "quadrant" });
+  expect((await http.get(path)).data.data.value).toBe("quadrant");
+  await expect(http.get("/api/unknown")).rejects.toThrow("联网");
+  expect(network).not.toHaveBeenCalled();
+});

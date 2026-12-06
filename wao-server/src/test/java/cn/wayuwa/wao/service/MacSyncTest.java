@@ -47,6 +47,9 @@ class MacSyncTest {
         var page = sync.pull("m","task",Map.of("revoked","v1"));
         assertThat(page.removed()).containsExactly("revoked");
         assertThat(page.items().get(0).shared()).isTrue();
+        assertThat(page.web()).containsOnly(entry("t1", task));
+        assertThat(sync.pull("m","task",Map.of("t1",page.items().get(0).version())).web()).isEmpty();
+        assertThat(sync.pull("other","task",Map.of("t1","v1")).web()).isEmpty();
         assertThat(sync.pull("m","task",Map.of("t1",page.items().get(0).version())).items()).isEmpty();
     }
 

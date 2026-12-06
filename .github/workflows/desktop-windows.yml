@@ -46,6 +46,7 @@ jobs:
           $result = Start-Process $installer.FullName -ArgumentList "/S /D=$dir" -Wait -PassThru
           if ($result.ExitCode) { throw "Install failed $($result.ExitCode)" }
           $exe = Get-Item "$dir/wao-client.exe"
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--force-renderer-accessibility"
           $proc = Start-Process $exe.FullName -PassThru
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
           try {
@@ -56,7 +57,7 @@ jobs:
               if (!$proc.MainWindowHandle) { continue }
               $win = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
               $children = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-              if ($children.Current.Name -match '独立本地空间|本地空间|邮箱登录|本机解锁') { Write-Host 'Shared login rendered'; return }
+              if (($children | ForEach-Object { $_.Current.Name }) -match '独立本地空间|本地空间|邮箱登录|本机解锁') { Write-Host 'Shared login rendered'; return }
             }
             throw 'Shared login did not render'
           } finally {
