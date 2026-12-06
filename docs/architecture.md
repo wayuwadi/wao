@@ -4,6 +4,8 @@ Vue 3 浏览器界面通过 Spring Cloud Gateway 访问 Spring Boot 业务服务
 
 ```mermaid
 flowchart LR
+  Mac[Mac / wao-client] --> Local[(每账号 SQLCipher)]
+  Mac --> Gateway
   Browser[浏览器 / wao-web] --> Gateway[wao-gateway]
   Gateway --> Server[wao-server]
   Server --> Database[(MySQL)]
@@ -16,7 +18,7 @@ flowchart LR
 
 后端使用 Java 17、Spring Boot 3.2.4、MyBatis-Plus、Flyway；前端使用 Vue 3、Vite、TypeScript、Pinia、Vue Router、Ant Design Vue。接口以 `/api/` 为前缀，统一返回 `ApiResponse<T>`。
 
-`wao-game` 提供浏览器放松和练习内容；`wao-cli` 使用用户自己的工作区令牌；`agent-server` / `agent-web` 是可选内容工作台。历史客户端源码保留，当前不构建或发布新客户端。
+`wao-game` 提供浏览器放松和练习内容；`wao-cli` 使用用户自己的工作区令牌；`agent-server` / `agent-web` 是可选内容工作台。Mac 试用版通过本地 Tauri 命令读写加密库，联网后由 Rust 使用成员会话访问网关。其他历史客户端仅供追溯。详见 [Mac 架构与验收](../wao-client/README.md)。
 
 生产使用 Windows 原生服务和云端 HTTPS 入口。主机、私有路径、凭据和运行状态由服务器管理，旧 Linux 节点方案不再作为部署步骤。
 

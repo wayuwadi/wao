@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MacAccountPanel from "@/components/settings/MacAccountPanel.vue"
 import AgentMemoryPanel from '@/components/settings/AgentMemoryPanel.vue'
 import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
@@ -510,6 +511,7 @@ async function bindFeishu() {
         <!-- 账号与登录 -->
         <template v-else-if="tab === 'account'">
           <div class="s-h1">账号与登录</div>
+          <MacAccountPanel :key="session.userId" />
           <div class="card">
             <div class="card-title">已绑定的登录方式</div>
             <div v-for="identity in identities" :key="identity.provider" class="mem-row">

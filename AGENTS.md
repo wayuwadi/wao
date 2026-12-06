@@ -1,6 +1,6 @@
 # WAO 开发约定
 
-唯一维护仓库是 `https://github.com/wayuwadi/wao.git`。当前只维护浏览器产品；历史客户端源码和标签用于追溯，不默认恢复原生发布。
+唯一维护仓库是 `https://github.com/wayuwadi/wao.git`。维护浏览器产品与 wao-client 中的 Mac 离线试用版。其他历史客户端仅供追溯。Mac 使用独立构建与签名流程，禁止在公开 CI 使用发布凭据。
 
 先阅读 `README.md`、`docs/architecture.md` 和相关当前规范，再修改代码。旧方案在 Git 历史中查看，不据此操作生产。
 

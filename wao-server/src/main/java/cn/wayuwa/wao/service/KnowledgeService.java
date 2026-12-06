@@ -309,6 +309,18 @@ public class KnowledgeService {
         return toDto(e, List.of(folder), Map.of());
     }
 
+    // MacSync holds the library lock and validates the configured collaborator.
+    KbDto setPairPermission(String id, String owner, String expected, String next) {
+        if (access == null) throw new ForbiddenException("缺少知识库权限");
+        access.requireOwner(requireKb(id));
+        var update = new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KbEntity>()
+                .eq(KbEntity::getId, id).eq(KbEntity::getOwnerId, owner)
+                .eq(KbEntity::getPerm, expected).isNull(KbEntity::getDeletedAt)
+                .set(KbEntity::getPerm, next);
+        if (kbMapper.update(null, update) != 1) throw new ConflictException("权限已变化");
+        return getKb(id);
+    }
+
     /** 局部更新知识库（自动化知识库的名称与简介不可改）。 */
     public KbDto updateKb(String id, PatchKbRequest req) {
         KbEntity e = requireKb(id);
@@ -330,7 +342,7 @@ public class KnowledgeService {
             e.setGroupId(req.group().isBlank() ? null : req.group());
         }
         if (req.perm() != null && !req.perm().isBlank()) {
-            if (!Set.of("仅自己", "成员可编辑").contains(req.perm())) throw new BadRequestException("不支持的知识库权限");
+            if (!req.perm().equals(e.getPerm()) && !Set.of("仅自己", "成员可编辑").contains(req.perm())) throw new BadRequestException("不支持的知识库权限");
             e.setPerm(req.perm());
         }
         kbMapper.updateById(e);
@@ -475,6 +487,10 @@ public class KnowledgeService {
      * 小记列表需要正文展示与全文筛选，因此单独批量读取小记，避免预取全库聊天归档正文。
      */
     public List<DocDto> listDocCatalog() {
+        return catalog(true);
+    }
+
+    List<DocDto> catalog(boolean loadNotes) {
         List<DocEntity> entries = docMapper.selectList(activeDocs().select(
                 DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
                 DocEntity::getAuthorId, DocEntity::getAuto, DocEntity::getSystemGenerated, DocEntity::getCreatedLabel,
@@ -482,7 +498,7 @@ public class KnowledgeService {
                 DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId));
         List<String> noteKbIds = kbMapper.selectList(aliveKbs()).stream()
                 .filter(kb -> Boolean.TRUE.equals(kb.getNotes())).map(KbEntity::getId).toList();
-        Map<String, DocEntity> notes = noteKbIds.isEmpty() ? Map.of()
+        Map<String, DocEntity> notes = !loadNotes || noteKbIds.isEmpty() ? Map.of()
                 : docMapper.selectList(activeDocs().in(DocEntity::getKbId, noteKbIds)).stream()
                     .collect(Collectors.toMap(DocEntity::getId, doc -> doc));
         return visibleDocs(entries).stream().map(entry -> {
