@@ -18,7 +18,8 @@ import curatedRelease from './src/data/currentRelease.json'
 // @ts-expect-error Development-only JavaScript helper; serves an independently built game.
 import { gameAssetsDevPlugin } from './scripts/game-dev-assets.mjs'
 
-const buildCommitSha = process.env.WAO_GIT_SHA?.trim()
+const desktop = process.env.WAO_BUNDLED_WORKSPACE === '1'
+const buildCommitSha = desktop ? undefined : process.env.WAO_GIT_SHA?.trim()
 const buildVersion = buildCommitSha ? buildCommitSha.slice(0, 7) : undefined
 if (buildCommitSha && !/^[0-9a-f]{40}$/.test(buildCommitSha))
   throw new Error('WAO_GIT_SHA must be a full Git SHA')
@@ -45,12 +46,23 @@ export default defineConfig({
   base: buildCommitSha ? `/releases/${buildCommitSha}/` : '/',
   build: { rollupOptions: { input: { index: 'index.html', offlineDrawings: 'src/offlineDrawingsEntry.ts' } } },
   plugins: [
-    offlineDrawingsBuild(),
+    desktop && {
+      name: 'wao-desktop-entry',
+      transformIndexHtml: {
+        order: 'pre' as const,
+        handler: () => readFileSync(new URL('../wao-client/index.html', import.meta.url), 'utf8')
+          .replace('/src/main.ts', '/@desktop-entry'),
+      },
+      resolveId(id: string) {
+        if (id === '/@desktop-entry') return fileURLToPath(new URL('../wao-client/src/desktop-entry.js', import.meta.url))
+      },
+    },
+    !desktop && offlineDrawingsBuild(),
     vue(),
     gameAssetsDevPlugin(),
     // 调试插件按需开启，避免真实数据页面的调试采集拖慢浏览器验收。
     process.env.WAO_VUE_DEVTOOLS === 'true' ? vueDevTools() : undefined,
-    webUpdateNotice({
+    !desktop && webUpdateNotice({
       injectFileBase: '/',
       ...(buildVersion
         ? { versionType: 'custom', customVersion: buildVersion }
@@ -75,9 +87,9 @@ export default defineConfig({
         }
       },
     },
-    edgeBuildPlugin(buildCommitSha),
+    !desktop && edgeBuildPlugin(buildCommitSha),
     gitReleasePlugin(gitRelease),
-    releaseHighlightsPlugin(gitRelease.edition, [gitRelease.edition, ...archive.filter(item => item.id !== gitRelease.edition.id)]),
+    !desktop && releaseHighlightsPlugin(gitRelease.edition, [gitRelease.edition, ...archive.filter(item => item.id !== gitRelease.edition.id)]),
   ],
   // Excalidraw 用该常量在 React / Preact 运行时间选择；WAO 使用 React 岛。
   define: {

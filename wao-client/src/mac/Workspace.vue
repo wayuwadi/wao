@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, defineAsyncComponent, onMounted, watch } from "vue";
+import { ref, computed, nextTick, onMounted, watch } from "vue";
 import { createUpdater } from "../updater";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
-import brand from "../../../wao-web/public/brand/wao-soft-loop-v4.svg?url";
+import type { Account } from "./transport";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
@@ -22,14 +22,11 @@ import {
   type Receipt,
   type Item,
 } from "./sync";
-const Editor = defineAsyncComponent(
-  () => import("../../../wao-web/src/components/mac/MacEditor.vue"),
-);
-const Canvas = defineAsyncComponent(
-  () => import("../../../wao-web/src/components/mac/MacDrawing.vue"),
-);
 type Session = {
   profile: string;
+  auth?: Account;
+  member?: string;
+  account?: string;
   name?: string;
   online: boolean;
   folder?: string;
@@ -40,44 +37,36 @@ type Session = {
 const updater = createUpdater(import.meta.env.PROD);
 updater.state.message = "检查经过签名验证的 Mac 客户端更新";
 const session = ref<Session>(),
-  email = ref(""),
-  password = ref(""),
   error = ref(""),
   message = ref(""),
-  query = ref(""),
-  search = ref<HTMLInputElement>();
+  offline = ref(false);
 const busy = ref(false),
   syncing = ref(false),
   settings = ref(false),
-  section = ref<Kind>("note"),
-  active = ref(""),
-  rows = ref<Row[]>([]),
-  matches = ref<string[]>([]);
+  rows = ref<Row[]>([]);
 const last = ref(localStorage.getItem("mac-profile") || "");
-const icons = {
-  note: "quill-pen",
-  kb: "book-2",
-  doc: "article",
-  task: "checkbox-circle",
-  project: "folder-3",
-  drawing: "pencil-ruler-2",
-  ai: "sparkling",
-};
-const current = computed(() => rows.value.find((r) => r.key === active.value));
+const popup = ref<HTMLDialogElement>();
+const account = computed<Account | undefined>(() => {
+  const s = session.value;
+  if (!s) return;
+  if (s.auth) return s.auth;
+  const name = s.name || "本机";
+  return {
+    accountId: s.account || "local",
+    member: {
+      id: s.member || "local",
+      name,
+      initial: name.slice(0, 1),
+      color: "#4358D6",
+      role: "member",
+    },
+    identities: [],
+    createdAt: "",
+  };
+});
 const pending = computed(() =>
   rows.value.filter((r) => r.dirty && r.value.kind !== "ai"),
 );
-const visible = computed(() =>
-  rows.value.filter(
-    (r) =>
-      (!r.deleted || r.blocked) &&
-      (query.value
-        ? matches.value.includes(r.key)
-        : r.value.kind === section.value),
-  ),
-);
-const parentName = (r: Row) =>
-  rows.value.find((p) => p.value.id === r.value.parent)?.value.title;
 const call = <T = void,>(action: string, args: unknown = {}) =>
   invoke<T>("workspace", {
     action,
@@ -123,53 +112,9 @@ function store(batch: Row[]) {
   });
   return writes;
 }
-function choose(key: string) {
-  active.value = key;
-  settings.value = false;
-  if (session.value) localStorage.setItem("last-" + session.value.profile, key);
-}
-function tab(kind: Kind) {
-  query.value = "";
-  section.value = kind;
-  choose(visible.value[0]?.key || "");
-}
-function add(kind: Kind, parent?: Row) {
-  if (!session.value || busy.value) return;
-  if (kind === "doc" && !parent) {
-    parent = rows.value.find((r) => r.value.kind === "kb");
-    if (!parent) {
-      tab("kb");
-      error.value = "请先新建一个知识库，再添加文档";
-      return;
-    }
-  }
-  const r = create(kind, parent);
-  store([r]);
-  tab(kind);
-  choose(r.key);
-}
-function edit(r: Row, patch: Partial<Item>) {
-  if (r.deadline && r.deadline <= seconds()) return;
-  store([
-    {
-      ...r,
-      dirty: true,
-      blocked: r.conflict !== undefined ? r.blocked : undefined,
-      value: { ...r.value, ...patch },
-    },
-  ]);
-}
-function remove(r: Row) {
-  if (
-    !window.confirm(
-      r.base
-        ? "将此内容移到回收站？"
-        : "移除本机草稿？尚未上传的内容只能从已有备份找回。",
-    )
-  )
-    return;
-  store([{ ...r, deleted: true, dirty: true, purge: !r.base && !r.flight }]);
-  tab(r.value.kind);
+async function persist(batch: Row[]) {
+  await store(batch);
+  if (failure.value) throw Error(failure.value);
 }
 function resolveConflict(r: Row, remote: boolean) {
   if (
@@ -203,16 +148,24 @@ function resolveConflict(r: Row, remote: boolean) {
     });
   else changes.push({ ...r, purge: true });
   store(changes);
-  tab(r.value.kind);
 }
 async function open(args: object) {
-  if (busy.value) return;
+  if (busy.value || failure.value) throw Error(failure.value || "请稍后重试");
+  await writes;
+  if (failure.value) throw Error(failure.value);
   busy.value = true;
-  error.value = "";
   try {
     const s = await call<Session>("open", args);
-    password.value = "";
+
     session.value = s;
+    offline.value = !s.online;
+    rows.value = [];
+    preview.value = [];
+    backups.value = [];
+    recovery.value = "";
+    restoreKey.value = "";
+    message.value = "";
+    error.value = "";
     pins.value = JSON.parse(localStorage.getItem("pin-" + s.profile) || "[]");
     generation++;
     if (s.profile !== "local") {
@@ -221,32 +174,24 @@ async function open(args: object) {
     }
     rows.value = await call<Row[]>("list");
     error.value = "";
-    const selected = rows.value.find(
-      (r) => r.key === localStorage.getItem("last-" + s.profile) && !r.deleted,
-    );
-    tab(selected?.value.kind || "note");
-    if (selected) choose(selected.key);
     if (s.online) void sync();
-  } catch (e) {
-    fail(e);
   } finally {
     busy.value = false;
   }
   void probeCloud().catch(fail);
   void automaticBackup();
+  return account.value!;
 }
 async function lock() {
-  if (busy.value) return;
   await writes;
-  if (failure.value || saving.value || busy.value) return;
+  if (failure.value || saving.value || busy.value)
+    throw Error(failure.value || "请等待保存完成");
   generation++;
   await call("lock");
   session.value = undefined;
   rows.value = [];
-  active.value = "";
+  popup.value?.close?.();
   message.value = "";
-  query.value = "";
-  matches.value = [];
   settings.value = false;
   recovery.value = "";
   restoreKey.value = "";
@@ -273,6 +218,7 @@ async function sync() {
     );
     check();
     partner.value = status.partner || "";
+    offline.value = false;
     if (status.protocol !== 1) throw Error("需要匹配版本的 WAO 服务");
     for (const kind of [
       "kb",
@@ -415,37 +361,14 @@ async function sync() {
     }
     message.value = "上次同步 " + new Date().toLocaleTimeString();
   } catch (e) {
-    if (run === generation) message.value = "同步异常 · " + String(e);
+    if (run === generation) {
+      offline.value =
+        !navigator.onLine ||
+        /error sending request|网络不可用|连接失败/.test(String(e));
+      message.value = "同步异常 · " + String(e);
+    }
   } finally {
     if (run === generation) syncing.value = false;
-  }
-}
-async function attach(files: FileList | null) {
-  const row = current.value,
-    run = generation;
-  if (!row || !files || settings.value || row.value.kind === "kb") return;
-  for (const file of Array.from(files)) {
-    try {
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = reject;
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.readAsDataURL(file);
-      });
-      if (run !== generation) return;
-      const hash = await call<string>("attach", { data });
-      const r = rows.value.find((r) => r.key === row.key);
-      if (r && run === generation && !r.files.some((f) => f.hash === hash))
-        await store([
-          {
-            ...r,
-            dirty: r.dirty || ["doc", "note"].includes(r.value.kind),
-            files: [...r.files, { name: file.name, hash }],
-          },
-        ]);
-    } catch (e) {
-      fail(e);
-    }
   }
 }
 function references(row: Row) {
@@ -458,8 +381,7 @@ function references(row: Row) {
   );
 }
 const pins = ref<string[]>([]),
-  startup = ref(false),
-  images = ref<Record<string, string>>({});
+  startup = ref(false);
 async function fetchFile(row: Row, path: string, run = generation) {
   try {
     const hash = await call<string>("fetch_asset", { key: row.key, path });
@@ -476,68 +398,6 @@ async function fetchFile(row: Row, path: string, run = generation) {
     if (run === generation) fail("附件下载失败，可点击重试 · " + String(e));
   }
 }
-async function pin(row: Row) {
-  const id = row.value.id;
-  pins.value = pins.value.includes(id)
-    ? pins.value.filter((x) => x !== id)
-    : [...pins.value, id];
-  localStorage.setItem(
-    "pin-" + session.value?.profile,
-    JSON.stringify(pins.value),
-  );
-  if (pins.value.includes(id)) {
-    const run = generation;
-    for (const child of rows.value.filter((r) => r.value.parent === id))
-      for (const path of references(child)) {
-        if (run !== generation) return;
-        await fetchFile(child, path, run);
-      }
-  }
-}
-watch(
-  () => [active.value, current.value?.files.map((f) => f.hash).join(",")],
-  async () => {
-    const row = current.value,
-      run = generation;
-    images.value = {};
-    if (!row) return;
-    for (const f of row.files) {
-      if (
-        !f.path?.includes("/images/") &&
-        !/\.(png|jpe?g|webp|gif)$/i.test(f.name)
-      )
-        continue;
-      try {
-        const data = await call<string>("asset", {
-          key: row.key,
-          hash: f.hash,
-        });
-        if (run === generation && active.value === row.key)
-          images.value[f.hash] = "data:image/png;base64," + data;
-      } catch (e) {
-        if (run === generation) fail(e);
-      }
-    }
-  },
-);
-async function exportFile(row: Row, file: Row["files"][number]) {
-  try {
-    const data = await call<string>("asset", { key: row.key, hash: file.hash });
-    await call("export", { name: file.name, data });
-  } catch (e) {
-    fail(e);
-  }
-}
-async function exportRow(r: Row) {
-  const reader = new FileReader();
-  reader.onload = () =>
-    void call("export", {
-      name:
-        r.value.title + (r.value.kind === "drawing" ? ".excalidraw" : ".md"),
-      data: String(reader.result).split(",")[1],
-    }).catch(fail);
-  reader.readAsDataURL(new Blob([r.value.body || ""]));
-}
 type Backup = {
   created: string;
   digest: string;
@@ -546,20 +406,6 @@ type Backup = {
 };
 const partner = ref(""),
   cloudStatus = ref(0);
-function share(row: Row) {
-  const revoke = row.value.status?.startsWith("双人:");
-  if (
-    !partner.value ||
-    !window.confirm(
-      revoke
-        ? "停止共享整个知识库？对方下次同步时生效，已离线的设备最多还能访问 7 天。"
-        : `允许成员 ${partner.value} 查看和编辑整个知识库及其中的文档？`,
-    )
-  )
-    return;
-  edit(row, { status: revoke ? "仅自己" : "双人:" + partner.value });
-  void sync();
-}
 async function probeCloud() {
   const run = generation;
   if (!session.value?.lastBackup) return;
@@ -628,7 +474,6 @@ async function recover(row: Row) {
     copy.files = await call<Row["files"]>("recover", { key: row.key });
     if (run !== generation) return;
     await store([copy]);
-    tab(copy.value.kind);
   } catch (e) {
     fail(e);
   }
@@ -637,7 +482,7 @@ async function quick(kind: string) {
   const w = getCurrentWindow();
   await w.show();
   await w.setFocus();
-  if (kind === "note" || kind === "task") add(kind);
+  window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 async function shortcuts() {
   try {
@@ -653,17 +498,6 @@ async function shortcuts() {
     fail("快捷键注册失败，请修改组合键");
   }
 }
-watch(query, async (q) => {
-  if (!q) return;
-  const run = generation;
-  try {
-    const found = await call<Row[]>("list", { query: q });
-    if (query.value === q && run === generation)
-      matches.value = found.map((r) => r.key);
-  } catch (e) {
-    fail(e);
-  }
-});
 const today = ref(new Date().toLocaleDateString("sv-SE"));
 const todayTasks = computed(
   () =>
@@ -704,21 +538,11 @@ onMounted(() => {
     .then((v) => (startup.value = v))
     .catch(fail);
   void shortcuts();
-  window.addEventListener("keydown", (e) => {
-    if (e.metaKey && e.key === "k") {
-      e.preventDefault();
-      search.value?.focus();
-    }
-    if (e.metaKey && e.key === "n") {
-      e.preventDefault();
-      add(section.value);
-    }
+  window.addEventListener("offline", () => {
+    offline.value = true;
   });
   window.addEventListener("online", () => void sync());
   window.addEventListener("focus", () => void sync());
-  window.addEventListener("paste", (e) => {
-    if (e.clipboardData?.files.length) void attach(e.clipboardData.files);
-  });
   setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     void sync();
@@ -734,84 +558,81 @@ onMounted(() => {
       );
   }, 1000);
 });
+const status = computed(
+  () =>
+    failure.value ||
+    error.value ||
+    (saving.value
+      ? "保存中"
+      : rows.value.some((r) => r.blocked)
+        ? "存在冲突"
+        : session.value?.profile === "local"
+          ? "仅保存在本机"
+          : offline.value
+            ? "离线工作"
+            : pending.value.length
+              ? "已保存到本机，等待同步"
+              : message.value || "正在连接"),
+);
+const online = computed(() => !!session.value?.online);
+async function details() {
+  settings.value = true;
+  await nextTick();
+  popup.value?.showModal();
+}
+async function leave() {
+  try {
+    await lock();
+    location.replace("/");
+  } catch (e) {
+    fail(e);
+  }
+}
+defineExpose({
+  open,
+  lock,
+  online,
+  offline,
+  account,
+  rows,
+  persist,
+  last,
+  status,
+  details,
+  sync,
+});
 </script>
 <template>
-  <div v-if="!session" class="welcome">
-    <form @submit.prevent="open({ email, password })">
-      <img class="mark" :src="brand" alt="" />
-      <h1>WAO</h1>
-      <p>你的本地工作区</p>
-      <input
-        v-model="email"
-        type="email"
-        placeholder="WAO 邮箱"
-        required
-        autocomplete="username"
-      />
-      <input
-        v-model="password"
-        type="password"
-        placeholder="密码"
-        required
-        autocomplete="current-password"
-      />
-      <WaoButton type="submit" variant="primary" :disabled="busy"
-        >登录并同步</WaoButton
-      >
-      <WaoButton v-if="last" :disabled="busy" @click="open({ profile: last })"
-        >离线解锁上次的工作区</WaoButton
-      >
-      <WaoButton
-        variant="ghost"
-        :disabled="busy"
-        @click="open({ profile: 'local' })"
-        >打开独立本地空间</WaoButton
-      >
-      <small>独立空间仅保存在本机，不会自动并入线上账号。</small>
-      <p v-if="error" class="warning">{{ error }}</p>
-    </form>
-  </div>
-  <div v-else class="workspace">
-    <nav>
-      <h2><img class="mark" :src="brand" alt="" /> WAO</h2>
-      <input
-        v-model="query"
-        ref="search"
-        placeholder="搜索本机　⌘ K"
-        @input="settings = false"
-      />
-      <button
-        v-for="(name, k) in labels"
-        :key="k"
-        :class="{ selected: !settings && !query && section === k }"
-        @click="tab(k)"
-      >
-        <i :class="'ri-' + icons[k] + '-line'" />{{ name }}
-      </button>
-      <button @click="call('web').catch(fail)">
-        <i class="ri-global-line" />网页版 · 需联网
-      </button>
-      <div class="bottom">
-        <small>{{ session.name || "独立本地空间" }}</small>
-        <button v-if="session.online" @click="sync" :disabled="syncing">
-          <i class="ri-refresh-line" />{{ message || "立即同步" }}
+  <dialog ref="popup" class="storage" @close="settings = false">
+    <template v-if="session && settings">
+      <header>
+        <strong>同步与备份</strong
+        ><button type="button" aria-label="关闭" @click="popup?.close()">
+          <i class="ri-close-line" />
         </button>
-        <small v-else>{{
-          session.profile === "local" ? "仅本机使用" : "离线解锁 · 登录后可同步"
-        }}</small>
-        <small v-if="pending.length && session.profile !== 'local'"
-          >{{ pending.length }} 项待处理</small
-        >
-        <button @click="settings = true">
-          <i class="ri-settings-3-line" />设置与备份
-        </button>
-        <button :disabled="busy || !!failure" @click="lock">
-          <i class="ri-lock-line" />锁定 / 切换账号
-        </button>
-      </div>
-    </nav>
-    <main v-if="settings" class="settings">
-      <h1>设置与备份</h1>
+      </header>
+      <p role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
+      <WaoButton v-if="failure" @click="store([...unsaved.values()])"
+        >重试保存</WaoButton
+      >
+      <WaoButton v-if="session.online" :disabled="syncing" @click="sync"
+        >立即同步</WaoButton
+      >
+      <WaoButton :disabled="busy || !!failure" @click="leave"
+        >锁定 / 切换账号</WaoButton
+      >
+      <details v-for="row in rows.filter((r) => r.blocked)" :key="row.key">
+        <summary>{{ row.value.title }} · {{ row.blocked }}</summary>
+        <pre>本机 · {{ row.value.body }}</pre>
+        <template v-if="row.conflict !== undefined">
+          <pre>远端 · {{ row.conflict?.body || "已删除或不可见" }}</pre>
+          <WaoButton @click="resolveConflict(row, false)"
+            >另存本机副本</WaoButton
+          >
+          <WaoButton @click="resolveConflict(row, true)">采用远端</WaoButton>
+        </template>
+      </details>
+      <h3>桌面偏好</h3>
       <label
         ><input
           type="checkbox"
@@ -910,258 +731,60 @@ onMounted(() => {
         <pre>{{ r.value.body }}</pre>
         <WaoButton @click="recover(r)">恢复为副本</WaoButton>
       </details>
-    </main>
-    <template v-else>
-      <aside>
-        <header>
-          <strong
-            >{{ query ? "搜索结果" : labels[section] }} ·
-            {{ visible.length }}</strong
-          ><button title="新建 ⌘ N" @click="add(section)">
-            <i class="ri-add-line" />
-          </button>
-        </header>
-        <button
-          v-for="r in visible"
-          :key="r.key"
-          :class="{ selected: r.key === active }"
-          @click="choose(r.key)"
-        >
-          <b
-            >{{ r.blocked ? "⚠ " : ""
-            }}{{ r.value.status === "已完成" ? "✓ " : ""
-            }}{{ r.value.title || "未命名" }}</b
-          >
-          <small
-            >{{ parentName(r) || labels[r.value.kind] }}　{{
-              r.value.kind === "drawing" ? "" : r.value.body?.slice(0, 42)
-            }}</small
-          >
-        </button>
-        <p v-if="!visible.length">
-          {{ query ? "没有匹配的本机内容" : "暂无内容" }}
-        </p>
-      </aside>
-      <main
-        v-if="current"
-        @dragover.prevent
-        @drop.prevent="attach($event.dataTransfer?.files || null)"
-      >
-        <header>
-          <small
-            >{{ labels[current.value.kind] }}　{{ parentName(current) }}</small
-          >
-          <small :class="{ warning: current.blocked || failure }">{{
-            failure
-              ? "保存失败"
-              : saving
-                ? "保存中…"
-                : current.blocked ||
-                  (!current.dirty
-                    ? "已同步"
-                    : session.profile === "local" || current.value.kind === "ai"
-                      ? "已保存到本机"
-                      : "已保存到本机，等待同步")
-          }}</small>
-          <button
-            v-if="current.value.kind !== 'drawing'"
-            @click="call('reader', { key: current.key }).catch(fail)"
-          >
-            新窗口阅读
-          </button>
-          <button @click="exportRow(current)">导出</button>
-          <button
-            v-if="
-              ['note', 'doc'].includes(current.value.kind) && !current.blocked
-            "
-            @click="remove(current)"
-          >
-            删除
-          </button>
-        </header>
-        <article :class="{ wide: current.value.kind === 'drawing' }">
-          <details v-if="current.conflict !== undefined" open>
-            <summary>请处理冲突</summary>
-            <pre>{{
-              current.conflict
-                ? current.conflict.title + "\n" + current.conflict.body
-                : "远端已删除或失去访问权限"
-            }}</pre>
-            <WaoButton @click="resolveConflict(current, false)"
-              >另存本机副本</WaoButton
-            >
-            <WaoButton @click="resolveConflict(current, true)"
-              >采用远端</WaoButton
-            >
-          </details>
-          <input
-            class="title"
-            maxlength="128"
-            :value="current.value.title"
-            :readonly="current.value.kind === 'kb' && !!current.base"
-            @input="
-              edit(current, {
-                title: ($event.target as HTMLInputElement).value,
-              })
-            "
-          />
-          <WaoButton
-            v-if="current.value.kind === 'kb'"
-            @click="add('doc', current)"
-            >添加文档</WaoButton
-          >
-          <WaoButton
-            v-if="
-              current.value.kind === 'kb' &&
-              current.base &&
-              !current.value.shared &&
-              partner &&
-              ['仅自己', '双人:' + partner].includes(current.value.status || '')
-            "
-            :disabled="syncing || current.dirty"
-            @click="share(current)"
-            >{{
-              current.value.status === "仅自己"
-                ? "与 " + partner + " 共享"
-                : "停止双人共享"
-            }}</WaoButton
-          >
-          <WaoButton
-            v-if="current.value.kind === 'project'"
-            @click="add('task', current)"
-            >添加任务</WaoButton
-          >
-          <button
-            v-for="child in rows.filter(
-              (r) =>
-                (r.value.parent === current?.value.id ||
-                  r.value.folder === current?.value.id) &&
-                !r.deleted,
-            )"
-            :key="child.key"
-            class="child"
-            @click="choose(child.key)"
-          >
-            ↳ {{ child.value.title }}
-          </button>
-          <WaoButton
-            v-if="current.value.kind === 'task'"
-            @click="add('task', current)"
-            >添加子任务</WaoButton
-          >
-          <WaoButton
-            v-if="current.value.kind === 'task'"
-            @click="
-              edit(current, {
-                status: current.value.status === '已完成' ? '待办' : '已完成',
-              })
-            "
-            >{{
-              current.value.status === "已完成"
-                ? "✓ 已完成 · 重新打开"
-                : "标记完成"
-            }}</WaoButton
-          >
-          <label v-if="current.value.kind === 'task'"
-            >截止日期
-            <input
-              type="date"
-              :value="current.value.due || ''"
-              @change="
-                edit(current, {
-                  due: ($event.target as HTMLInputElement).value,
-                })
-              "
-          /></label>
-          <Canvas
-            v-if="current.value.kind === 'drawing'"
-            :key="current.key + current.value.version"
-            :body="current.value.body || '{}'"
-            @edit="(body) => current && edit(current, { body })"
-          />
-          <Editor
-            v-else-if="['doc', 'note'].includes(current.value.kind)"
-            :key="current.key + current.value.version"
-            :document="current.value.rich?.document"
-            :body="current.value.body || ''"
-            @edit="
-              (document, markdown) =>
-                current &&
-                edit(current, {
-                  body: markdown,
-                  rich: { version: 1, document, markdown },
-                })
-            "
-          />
-          <textarea
-            v-else
-            :value="current.value.body || ''"
-            :readonly="current.value.kind === 'kb' && !!current.base"
-            placeholder="写点什么…"
-            @input="
-              edit(current, {
-                body: ($event.target as HTMLTextAreaElement).value,
-              })
-            "
-          />
-          <footer>
-            <WaoButton
-              v-if="
-                ['project', 'kb'].includes(current.value.kind) && current.base
-              "
-              @click="pin(current)"
-              >{{
-                pins.includes(current.value.id)
-                  ? "取消自动下载"
-                  : "整组附件离线可用"
-              }}</WaoButton
-            >
-            <div v-for="path in references(current)" :key="path">
-              <button @click="fetchFile(current, path)">
-                下载附件 · {{ path.split("/")[3] }}
-              </button>
-            </div>
-            <img
-              v-for="(url, hash) in images"
-              :key="hash"
-              :src="url"
-              alt="本机图片"
-              style="max-width: 100%; display: block"
-            />
-            <label v-if="current.value.kind !== 'kb'"
-              >＋
-              {{
-                session.profile !== "local" &&
-                ["note", "doc"].includes(current.value.kind)
-                  ? "附件（联网后上传）"
-                  : "本机附件"
-              }}<input
-                type="file"
-                hidden
-                multiple
-                @change="attach(($event.target as HTMLInputElement).files)"
-            /></label>
-            <button
-              v-for="f in current.files"
-              :key="f.hash"
-              @click="exportFile(current, f)"
-            >
-              {{ f.name }}
-            </button>
-          </footer>
-        </article>
-      </main>
-      <main v-else class="empty">
-        <h2>{{ query ? "选择搜索结果" : labels[section] }}</h2>
-        <WaoButton v-if="!query" variant="primary" @click="add(section)"
-          >新建{{ labels[section] }}　⌘ N</WaoButton
-        >
-      </main>
     </template>
-    <div class="alert" v-if="failure || error">
-      {{ failure || error }}
-      <button v-if="failure" @click="store([...unsaved.values()])">重试</button
-      ><button v-else @click="error = ''">关闭</button>
-    </div>
-  </div>
+  </dialog>
 </template>
+<style scoped>
+.storage {
+  border: 1px solid var(--wao-line);
+  border-radius: 16px;
+  background: var(--wao-bg, #fff);
+  color: var(--wao-text);
+  width: min(560px, 90vw);
+  max-height: 80vh;
+  margin: auto;
+  padding: 24px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  box-shadow: 0 16px 60px #11182720;
+}
+.storage::backdrop {
+  background: rgb(21 28 50 / 25%);
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 17px;
+}
+header button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+h3 {
+  font-size: 15px;
+  margin: 18px 0 6px;
+}
+p {
+  margin: 8px 0;
+  color: var(--wao-text-secondary);
+}
+input:not([type="checkbox"]) {
+  border: 1px solid var(--wao-line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 6px 8px;
+}
+button {
+  margin: 4px 6px 4px 0;
+}
+pre {
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+}
+</style>

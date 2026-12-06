@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && node scripts/build-workspace.mjs",
     "test": "vitest run",
     "tauri": "tauri",
     "desktop:dev": "node scripts/desktop.mjs dev",

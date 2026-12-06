@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { desktopHost } from '@/utils/desktopHost'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { startFeishuLogin } from '@/api/feishu'
@@ -23,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ opened: []; authenticated: []; closed: []; claim: [] }>()
 const router = useRouter(),
   session = useSessionStore()
+const desktop = desktopHost()
 const method = ref<'feishu' | 'email'>('feishu')
 const authorizationFirst = ref(false)
 const showPassword = ref(false)
@@ -103,7 +105,7 @@ async function openAuth() {
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   emit('opened')
   measureViewport()
-  method.value = isInFeishu() ? 'feishu' : preferredLoginMethod()
+  method.value = desktop ? 'email' : isInFeishu() ? 'feishu' : preferredLoginMethod()
   authorizationFirst.value = !!props.recovery || !!prefersFeishuAuthorization()
   error.value = ''
   qrError.value = ''
@@ -174,6 +176,20 @@ async function authorizeFeishu() {
   } finally {
     authorizationBusy.value = false
   }
+}
+async function unlockDesktop(profile: string) {
+  if (!desktop || busy.value || props.recovery) return
+  busy.value = true
+  error.value = ''
+  try {
+    await desktop.open({ profile })
+    await session.recover()
+    dialog.value?.close()
+    emit('authenticated')
+    await router.replace(props.target === '/breathe' ? '/' : safeAuthTarget(props.target))
+  } catch (reason) {
+    error.value = String(reason)
+  } finally { busy.value = false }
 }
 async function submitEmail() {
   if (busy.value) return
@@ -402,7 +418,11 @@ onBeforeUnmount(() => {
       </template>
 
       </div>
-      <div class="other-methods">
+      <div v-if="desktop && !recovery" class="other-methods">
+        <button v-if="desktop.last" type="button" :disabled="working" @click="unlockDesktop(desktop.last)">离线解锁</button>
+        <button type="button" :disabled="working" @click="unlockDesktop('local')">独立本地空间</button>
+      </div>
+      <div v-else-if="!desktop" class="other-methods">
         <span>其他登录方式</span>
         <button
           :disabled="working"
@@ -421,7 +441,8 @@ onBeforeUnmount(() => {
           <i class="ri-mail-line"></i>邮箱
         </button>
       </div>
-      <p class="foot">
+      <p v-if="desktop" class="foot">使用已有账号登录后自动同步。独立本地空间仅保存在此设备。</p>
+      <p v-else class="foot">
         已有 WAO
         账号？请选择已绑定的登录方式。首次使用第三方登录时，按提示确认成员身份；登录后可在账号设置中绑定其他方式。
       </p>

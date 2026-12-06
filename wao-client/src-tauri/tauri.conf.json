@@ -4,8 +4,7 @@
   "version": "1.1.10",
   "identifier": "cn.wayuwa.wao.client",
   "build": {
-    "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1430",
+    "beforeDevCommand": "npm run build",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },

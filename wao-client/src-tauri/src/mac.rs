@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -15,9 +16,24 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
+#[path = "web_protocol.rs"]
+mod web_protocol;
+
+#[cfg(windows)]
+#[path = "windows_vault.rs"]
+mod windows_vault;
+#[cfg(windows)]
+use windows_vault::secret;
+#[cfg(windows)]
+fn cloud_status(_: &Path) -> Result<i32> {
+    Ok(0)
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+#[cfg(target_os = "macos")]
 const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
+#[cfg(target_os = "macos")]
 extern "C" {
     fn wao_unlock() -> i32;
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
@@ -40,6 +56,7 @@ fn now() -> i64 {
 fn valid(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
+#[cfg(target_os = "macos")]
 fn secret(id: &str, new: bool) -> Result<String> {
     match get_generic_password(SERVICE, id) {
         Ok(b) => Ok(String::from_utf8(b)?),
@@ -255,6 +272,7 @@ fn cloud_copy(temp: &Path, dir: &Path, device: &str, digest: &str) -> Result<Pat
     fs::rename(&partial.0, &target)?;
     Ok(target)
 }
+#[cfg(target_os = "macos")]
 fn cloud_status(path: &Path) -> Result<i32> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
@@ -371,13 +389,16 @@ fn open(root: PathBuf, args: &Value) -> Result<Vault> {
         (
             hash(format!("{account}\0{member}").as_bytes()),
             Some(c),
-            Some(json!({"account":account,"member":member,"name":auth["member"]["name"]})),
+            Some(
+                json!({"account":account,"member":member,"name":auth["member"]["name"],"auth":auth}),
+            ),
         )
     } else {
         let id = text(args, "profile")?;
         if id != "local" && !valid(id) {
             return Err("无效工作区".into());
         }
+        #[cfg(target_os = "macos")]
         if unsafe { wao_unlock() } != 1 {
             return Err("本机解锁已取消".into());
         }
@@ -577,6 +598,10 @@ async fn workspace(
             return Ok(json!({"title":row["value"]["title"],"body":row["value"]["body"]}));
         }
         if action == "open" {
+            #[cfg(windows)]
+            if !args["email"].is_string() {
+                windows_vault::unlock(&window)?;
+            }
             let v = open(root, &args)?;
             let response = info(&v)?;
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
@@ -595,6 +620,9 @@ async fn workspace(
         }
         if action == "tray" {
             if let Some(tray) = app.tray_by_id("mac") {
+                #[cfg(windows)]
+                tray.set_tooltip(args["title"].as_str())?;
+                #[cfg(target_os = "macos")]
                 tray.set_title(args["title"].as_str())?;
             }
             if args["alert"] == true {
@@ -611,26 +639,6 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
-        if action == "web" {
-            drop(guard);
-            if let Some(w) = app.get_webview_window("online") {
-                w.show()?;
-                w.set_focus()?;
-            } else {
-                let origin: tauri::Url = "https://wao.wayuwa.cn/".parse()?;
-                tauri::WebviewWindowBuilder::new(
-                    &app,
-                    "online",
-                    tauri::WebviewUrl::External(origin.clone()),
-                )
-                .on_navigation(move |url| url.origin() == origin.origin())
-                .incognito(true)
-                .title("WAO · 在线服务")
-                .inner_size(1180., 800.)
-                .build()?;
-            }
-            return Ok(Value::Null);
-        }
         if action == "reader" {
             let id = text(&args, "key")?;
             if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -656,7 +664,7 @@ async fn workspace(
             *guard = None;
             drop(guard);
             for (label, w) in app.webview_windows() {
-                if label.starts_with("reader-") || label == "online" {
+                if label.starts_with("reader-") {
                     let _ = w.destroy();
                 }
             }
@@ -856,6 +864,19 @@ async fn workspace(
 pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
+        .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
+                .on_navigation(|_, url| {
+                    let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                        || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
+                        || (cfg!(debug_assertions)
+                            && url.host_str() == Some("localhost")
+                            && url.port() == Some(1430));
+                    local && !url.path().starts_with("/api/")
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -903,6 +924,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("WAO 启动失败")
         .run(|app, event| {
+            #[cfg(windows)]
+            let _ = (app, event);
+            #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();

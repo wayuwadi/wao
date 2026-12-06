@@ -1,18 +1,18 @@
 {
   "identifier": "cn.wayuwa.wao.mac",
   "productName": "WAO Mac",
-  "version": "2.0.0-alpha.3",
+  "version": "2.0.0-alpha.4",
   "app": {
     "macOSPrivateApi": false,
     "windows": [
       {
-        "label": "main", "title": "WAO · 本地工作区",
+        "label": "main", "title": "WAO Life OS",
         "width": 1250, "height": 820, "minWidth": 800, "minHeight": 540,
         "center": true, "decorations": true, "visible": true, "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob:; worker-src 'self' blob:"
     }
   },
   "plugins": {"updater": {"endpoints": ["https://wao.wayuwa.cn/downloads/mac/latest.json"]}},

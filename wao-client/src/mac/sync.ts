@@ -28,6 +28,7 @@ export type Change = {
   deleted?: boolean;
 };
 export type Row = {
+  web?: Record<string, any>;
   key: string;
   value: Item;
   base?: Item;
