@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, watch } from "vue";
-import { createUpdater } from "../updater";
+import { autoUpdate } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -38,8 +38,7 @@ type Session = {
   serverEnabled?: string;
 };
 const windows = /Windows/.test(navigator.userAgent);
-const updater = createUpdater(import.meta.env.PROD);
-updater.state.message = "检查经过签名验证的桌面客户端更新";
+
 const session = ref<Session>(),
   error = ref(""),
   message = ref(""),
@@ -90,6 +89,37 @@ const saving = ref(0),
   unsaved = new Map<string, Row>();
 let writes = Promise.resolve(),
   generation = 0;
+let saveWorkspace: (() => Promise<boolean>) | undefined;
+function bindUpdateGuard(save?: () => Promise<boolean>) {
+  saveWorkspace = save;
+}
+const updater = autoUpdate({
+  online: () =>
+    import.meta.env.PROD && !!session.value?.online && navigator.onLine,
+  prepare: () => call("prepare_update"),
+  save: async () => {
+    if (
+      !saveWorkspace ||
+      busy.value ||
+      failure.value ||
+      !(await saveWorkspace())
+    )
+      return false;
+    await writes;
+    return !saving.value && !failure.value && !busy.value && !syncing.value;
+  },
+  install: () => call("install_update"),
+});
+const updating = computed(() => updater.state.phase === "installing");
+const blocking = ref<HTMLDialogElement>();
+watch(
+  updating,
+  (active) => {
+    if (active) blocking.value?.showModal();
+    else blocking.value?.close();
+  },
+  { flush: "sync" },
+);
 function fail(e: unknown) {
   error.value = String(e);
 }
@@ -180,6 +210,7 @@ async function open(args: object) {
   try {
     const s = await call<Session>("open", args);
 
+    updater.reset();
     session.value = s;
     offline.value = !s.online;
     rows.value = [];
@@ -200,7 +231,10 @@ async function open(args: object) {
     }
     rows.value = await call<Row[]>("list");
     error.value = "";
-    if (s.online) void sync();
+    if (s.online) {
+      void sync();
+      void updater.check();
+    }
   } finally {
     busy.value = false;
   }
@@ -214,6 +248,7 @@ async function lock() {
     throw Error(failure.value || "请等待保存完成");
   generation++;
   await call("lock");
+  updater.reset();
   session.value = undefined;
   rows.value = [];
   if (answer) finishDecision(false);
@@ -268,7 +303,13 @@ async function pushTask(row: Row, check: () => void) {
   await persist([taskSaved(live, result.data)]);
 }
 async function sync() {
-  if (!session.value?.online || syncing.value || failure.value) return;
+  if (
+    updating.value ||
+    !session.value?.online ||
+    syncing.value ||
+    failure.value
+  )
+    return;
   syncing.value = true;
   const run = generation;
   const check = () => {
@@ -511,7 +552,7 @@ async function probeCloud() {
 }
 async function backup(manual = true) {
   const s = session.value;
-  if (!s || busy.value || failure.value) return;
+  if (!s || updating.value || busy.value || failure.value) return;
   if (
     manual &&
     s.online &&
@@ -649,8 +690,15 @@ onMounted(() => {
   window.addEventListener("offline", () => {
     offline.value = true;
   });
-  window.addEventListener("online", () => void sync());
-  window.addEventListener("focus", () => void sync());
+  window.addEventListener("online", () => {
+    void sync();
+    void updater.check();
+  });
+  window.addEventListener("focus", () => {
+    void sync();
+    void updater.check();
+  });
+  setInterval(() => void updater.check(), 15 * 60000);
   setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     void sync();
@@ -766,6 +814,9 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  bindUpdateGuard,
+  update: updater.state,
+  restartUpdate: updater.restart,
   preference,
   open,
   lock,
@@ -781,6 +832,9 @@ defineExpose({
 });
 </script>
 <template>
+  <dialog ref="blocking" class="storage" aria-label="正在升级" @cancel.prevent>
+    <p role="status">{{ updater.state.message }}</p>
+  </dialog>
   <dialog
     ref="popup"
     class="storage"
@@ -878,18 +932,17 @@ defineExpose({
       <p>快速任务　{{ windows ? "Ctrl + Shift + U" : "⌘ ⇧ U" }}</p>
       <h3>版本更新</h3>
       <p>{{ updater.state.message }}</p>
-      <WaoButton
-        v-if="updater.state.phase === 'available'"
-        @click="updater.download"
-        >下载并验签</WaoButton
+      <WaoButton v-if="updater.state.phase === 'ready'" @click="updater.restart"
+        >重启 APP 升级</WaoButton
       >
       <WaoButton
-        v-else-if="updater.state.phase === 'ready'"
-        :disabled="!!saving || !!failure || syncing || busy"
-        @click="updater.install"
-        >安装并重启</WaoButton
+        v-else
+        :disabled="
+          !session.online || updating || updater.state.phase === 'checking'
+        "
+        @click="updater.check(true)"
+        >检查更新</WaoButton
       >
-      <WaoButton v-else @click="updater.find">检查更新</WaoButton>
       <h3>加密备份</h3>
       <p>请先单独保管恢复密钥。换电脑恢复时需要它。</p>
       <WaoButton

@@ -1,6 +1,12 @@
-# WAO 桌面版 · 2.0.0-alpha.6
+# WAO 桌面版 · 2.0.0-alpha.7
 
 面向两位维护者的内部试用版。正式切换前继续保留网页版和现有备份。首轮请使用测试资料。
+
+## 后台升级
+
+从 alpha.7 开始，联网登录后后台检查并下载已签名的更新。验签成功才出现顶栏「新版本」。点击「重启 APP 升级」会先保存草稿、检查本机写入及同步备份状态，失败时保留页面。关闭提示后可再点开。每四小时检查，失败后十五分钟重试，重新登录会重新检查。下载只保留在本次进程内。旧试用版需先退出一次，用相同应用标识的新版覆盖安装，无需卸载或删除数据。Mac 请从可写的应用目录启动，不要在只读 DMG 里升级。重启后仍需按现有策略解锁或登录。
+
+更新渠道仅供授权成员。使用与受信任 main 对应的 Mac arm64 的 WAO Mac.app 归档及 Windows x64 NSIS，按 WAO-版本.app.tar.gz 和 WAO-版本-setup.exe 命名，使用原有 Tauri 签名服务生成相邻 .sig。维护者 Jenkins 在装有 minisign 的受信任节点运行 `python3 deploy/jenkins/client/prepare-private-updates.py RAW NEW_STAGE --notes "改动说明"`。验证通过后由发布任务先落不可变安装包，再原子替换各平台 latest.json，目标为服务端配置的 wao.desktop.release-dir，默认位于运行账号的 ~/.wao/desktop-releases。保留上一份清单和包，回退只停止后续推送，已安装版本需向前修复。禁止给 PR 下发密钥或使用旧 Linux 全站发布脚本。未签名试用包不可直接当成升级源。
 
 ## 试用
 

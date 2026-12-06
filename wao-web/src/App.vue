@@ -21,10 +21,11 @@ const componentTheme = computed(() => ({
   token: { colorPrimary: effective.value === 'dark' ? '#5365d8' : '#4358d6' },
 }))
 watch(() => useSessionStore().userId, clearToasts, { flush: 'sync' })
-const reloadWorkspace = createWorkspaceReloader({
+const saveOptions = {
   flush: () => useDataStore().flushWorkspace(),
   member: () => useSessionStore().userId,
-})
+}
+const reloadWorkspace = createWorkspaceReloader(saveOptions)
 function openTask(event: Event) {
   const id = (event as CustomEvent<unknown>).detail
   if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)) useUiStore().openTask(id)
@@ -49,6 +50,7 @@ function recoverSession() {
   useSessionStore().requireRecovery()
 }
 onMounted(() => {
+  window.waoDesktop?.bindUpdateGuard?.(createWorkspaceReloader({ ...saveOptions, saveOnly: true }))
   window.addEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.addEventListener('wao-workspace-reload', reloadWorkspace)
   window.addEventListener('wao-open-chat', openChat)
@@ -56,6 +58,7 @@ onMounted(() => {
   window.addEventListener('storage', legacyPetOpen)
 })
 onBeforeUnmount(() => {
+  window.waoDesktop?.bindUpdateGuard?.()
   window.removeEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.removeEventListener('wao-workspace-reload', reloadWorkspace)
   window.removeEventListener('wao-open-chat', openChat)

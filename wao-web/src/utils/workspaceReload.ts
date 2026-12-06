@@ -7,15 +7,16 @@ export function createWorkspaceReloader(options: {
   flush: () => Promise<boolean>
   member: () => string
   reload?: () => void
+  saveOnly?: boolean
 }) {
   let refreshing = false
   const reload = options.reload ?? (() => window.location.reload())
   return async (event?: Event) => {
-    if (refreshing) return
+    if (refreshing) return false
     refreshing = true
     const detail = (event as CustomEvent<WorkspaceReloadDetail> | undefined)?.detail
     const member = options.member()
-    reportWorkspaceReloadState({ state: 'saving' })
+    if (!options.saveOnly) reportWorkspaceReloadState({ state: 'saving' })
     try {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       await nextTick()
@@ -29,15 +30,18 @@ export function createWorkspaceReloader(options: {
       if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
         throw new Error('当前编辑尚未保存，请处理页面中的保存提示后重试')
       if (member !== options.member()) throw new Error('登录状态已变化，请重新读取更新说明')
+      if (options.saveOnly) return true
       // 入口与版本同时写入；存储失败不会刷新后丢失用户选择。
       rememberReleaseReload(detail?.targetVersion || '', member, detail?.experience)
       reportWorkspaceReloadState({ state: 'reloading' })
       reload()
+      return true
     } catch (error) {
-      clearReleaseReload()
+      if (!options.saveOnly) clearReleaseReload()
       const message = error instanceof Error ? error.message : '保存失败，当前内容已保留'
-      reportWorkspaceReloadState({ state: 'failed', message })
+      if (!options.saveOnly) reportWorkspaceReloadState({ state: 'failed', message })
       toast(message, 'ri-error-warning-line')
+      return false
     } finally { refreshing = false }
   }
 }

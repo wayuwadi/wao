@@ -1,7 +1,7 @@
 {
   "identifier": "cn.wayuwa.wao.mac",
   "productName": "WAO Mac",
-  "version": "2.0.0-alpha.6",
+  "version": "2.0.0-alpha.7",
   "app": {
     "macOSPrivateApi": false,
     "windows": [
@@ -15,7 +15,7 @@
       "csp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob:; worker-src 'self' blob:"
     }
   },
-  "plugins": {"updater": {"endpoints": ["https://wao.wayuwa.cn/downloads/mac/latest.json"]}},
+  "plugins": {"updater": {"endpoints": ["https://wao.wayuwa.cn/api/desktop-updates/mac/latest.json"]}},
   "bundle": {
     "createUpdaterArtifacts": false,
     "targets": ["app", "dmg"],
