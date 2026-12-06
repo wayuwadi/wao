@@ -66,6 +66,14 @@ jobs:
           $installer = Get-Item wao-client/src-tauri/target/release/bundle/nsis/*.exe
           if (@($installer).Count -ne 1) { throw 'Expected one installer' }
           $dir = Join-Path $env:RUNNER_TEMP 'wao-smoke'
+          # Tauri patches the PE with the NSIS bundle type only while packaging.
+          # Compare the installed bytes against the actual payload in the NSIS file.
+          $unpacked = Join-Path $env:RUNNER_TEMP 'wao-nsis-payload'
+          & 7z x $installer.FullName "-o$unpacked" -y | Out-Null
+          if ($LASTEXITCODE) { throw 'Cannot inspect NSIS payload' }
+          $payload = @(Get-ChildItem -LiteralPath $unpacked -Recurse -Filter 'wao-client.exe' -File)
+          if ($payload.Count -ne 1) { throw 'Expected one bundled application' }
+          $expected = (Get-FileHash -LiteralPath $payload[0].FullName).Hash
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--force-renderer-accessibility"
           # Same flags as tauri-plugin-updater's Windows passive NSIS restart.
           $result = Start-Process $installer.FullName -ArgumentList "/P /UPDATE /R /ARGS" -PassThru
@@ -73,7 +81,7 @@ jobs:
           $exe = Get-Item "$dir/wao-client.exe"
           $hash = (Get-FileHash $exe.FullName).Hash
           if ($hash -eq (Get-Content "$env:RUNNER_TEMP/previous.hash")) { throw 'The old binary was not replaced' }
-          if ($hash -ne (Get-FileHash 'wao-client/src-tauri/target/release/wao-client.exe').Hash) { throw 'Unexpected installed binary' }
+          if ($hash -ne $expected) { throw "Unexpected installed binary: $hash vs $expected" }
           if ((Get-Content "$env:LOCALAPPDATA/cn.wayuwa.wao.desktop/upgrade.marker") -ne 'preserve') { throw 'Local data lost' }
           $proc = $null
           for ($i=0; $i -lt 30 -and !$proc; $i++) {
