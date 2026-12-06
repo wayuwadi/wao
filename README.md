@@ -1,6 +1,6 @@
 # WAO
 
-WAO 是一个用于工作和生活的浏览器系统，把任务、项目、小记、知识库、文件、日历和 AI 协作放在同一处。当前只维护浏览器产品。
+WAO 是一个用于工作和生活的浏览器系统，把任务、项目、小记、知识库、文件、日历和 AI 协作放在同一处。浏览器版继续维护，[Mac 离线版](wao-client/README.md)处于内部试用阶段。
 
 唯一主仓库：[wayuwadi/wao](https://github.com/wayuwadi/wao)。维护者与社区贡献者在这里修改同一份源码，生产部署使用独立私有配置。
 
@@ -54,7 +54,7 @@ python scripts/local-dev.py web
 | `deploy` | 部署工具和兼容资源接口 |
 | `docs` | 当前有效的说明与规范 |
 
-历史 Windows、macOS、iOS、Android 客户端源码和版本标签保留用于追溯，当前不开发或发布新客户端。使用系统无需安装独立客户端。
+Mac 试用版在 `wao-client` 独立构建。历史 Windows、iOS、Android 客户端与旧远程页面外壳保留用于追溯。网页版仍可独立使用。
 
 ## 开发与部署
 

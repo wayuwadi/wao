@@ -1,0 +1,268 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: var(--wao-text);
+  background: var(--wao-bg-page);
+  font:
+    14px/1.6 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+}
+input,
+button,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+}
+button,
+label,
+summary {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:not(.wao-button):not(.excalidraw button) {
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+button:not(.wao-button):hover {
+  background: var(--wao-bg-hover);
+}
+input {
+  background: var(--wao-bg-page);
+  border: 1px solid var(--wao-line);
+  padding: 7px 11px;
+  border-radius: 8px;
+  min-width: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.welcome,
+.empty {
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+.welcome {
+  height: 100vh;
+  background: radial-gradient(
+    ellipse at top,
+    var(--wao-primary-soft),
+    transparent 72%
+  );
+}
+.welcome form {
+  display: grid;
+  gap: 14px;
+  width: 340px;
+  padding: 24px;
+}
+.welcome h1,
+.welcome p {
+  margin: 0;
+}
+.welcome p {
+  margin-bottom: 10px;
+  color: var(--wao-text-3);
+}
+.mark {
+  vertical-align: middle;
+  color: white;
+  display: inline-grid;
+  place-items: center;
+  font-weight: 800;
+  width: 29px;
+  height: 29px;
+  border-radius: 9px;
+}
+.welcome .mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  justify-self: center;
+  font-size: 30px;
+}
+.workspace {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: clamp(164px, 17vw, 220px) clamp(
+      205px,
+      23vw,
+      330px
+    ) minmax(0, 1fr);
+}
+nav,
+aside,
+main {
+  overflow: auto;
+  min-width: 0;
+}
+nav,
+aside {
+  padding: 15px 12px;
+  border-right: 1px solid var(--wao-line);
+}
+nav {
+  background: var(--wao-bg-side);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+nav h2 {
+  margin: 4px 6px 18px;
+  letter-spacing: 0.04em;
+}
+nav input {
+  margin-bottom: 14px;
+}
+nav i {
+  font-size: 17px;
+  margin-right: 10px;
+  vertical-align: middle;
+}
+nav button,
+aside > button,
+.child {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.bottom {
+  margin-top: auto;
+  display: grid;
+  gap: 4px;
+}
+.bottom small {
+  padding: 0 10px;
+}
+small,
+aside p,
+footer {
+  color: var(--wao-text-3);
+  font-size: 12px;
+}
+.selected,
+.format button:hover {
+  background: var(--wao-primary-soft) !important;
+  color: var(--wao-primary-text);
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 6px;
+}
+header > :first-child {
+  margin-right: auto;
+}
+aside > button {
+  margin: 5px 0;
+  padding: 11px !important;
+}
+aside b,
+aside small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+aside b {
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+main > header {
+  position: sticky;
+  top: 0;
+  background: var(--wao-bg-page);
+  border-bottom: 1px solid var(--wao-line);
+  padding: 10px 22px;
+  z-index: 2;
+}
+article {
+  padding: 38px clamp(22px, 5vw, 90px);
+  margin: auto;
+  max-width: 960px;
+}
+article.wide {
+  padding: 10px;
+  max-width: none;
+}
+.title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  font-size: 26px;
+  font-weight: 650;
+  margin-bottom: 18px;
+}
+.format {
+  color: var(--wao-text-3);
+  border-bottom: 1px solid var(--wao-line);
+  padding: 6px 0;
+  margin-bottom: 18px;
+}
+.tiptap,
+article textarea {
+  display: block;
+  font-size: 16px;
+  line-height: 1.85;
+  min-height: 42vh;
+  width: 100%;
+  resize: vertical;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+article textarea {
+  margin-top: 12px;
+}
+pre,
+code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--wao-bg-sub);
+  padding: 10px;
+}
+footer {
+  border-top: 1px solid var(--wao-line);
+  margin-top: 20px;
+  padding: 12px;
+}
+.settings {
+  grid-column: 2/4;
+  padding: 34px 7%;
+  line-height: 2;
+}
+.settings h3 {
+  margin-top: 34px;
+  border-top: 1px solid var(--wao-line);
+  padding-top: 18px;
+}
+.settings button {
+  margin: 5px;
+}
+.alert {
+  position: fixed;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-danger-line);
+  border-radius: 10px;
+  padding: 12px 18px;
+  z-index: 10;
+}
+.alert,
+.warning {
+  color: var(--wao-danger) !important;
+}

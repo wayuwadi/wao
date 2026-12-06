@@ -71,11 +71,13 @@ describe("release artifacts", () => {
     expect(capability.remote).toBeUndefined();
     expect(capability.windows).toBeUndefined();
   });
-  it("places Mac workspace controls in the overlaid window titlebar", () => {
+  it("starts the bundled Mac workspace in a native window without remote script access", () => {
     const config = JSON.parse(
       readFileSync(resolve("src-tauri/tauri.macos.conf.json"), "utf8"),
     );
     const main = config.app.windows.find((window: { label: string }) => window.label === "main");
-    expect(main).toMatchObject({ decorations: true, transparent: true, titleBarStyle: "Overlay", hiddenTitle: true });
+    expect(config.app.security.csp).not.toContain("https:");
+    expect(config.identifier).toBe("cn.wayuwa.wao.mac");
+    expect(main).toMatchObject({ decorations: true, visible: true });
   });
 });
