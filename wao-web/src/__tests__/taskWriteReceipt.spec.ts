@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Task } from '@/types'
 import { saveTaskWithReceipt, taskWriteKey, TaskWriteUnconfirmed, type TaskWriteTransport } from '@/api/taskWriteReceipt'
 
@@ -9,6 +10,7 @@ function transport(): TaskWriteTransport {
   return { lookup: vi.fn().mockResolvedValue({ status: 'UNCONFIRMED', task: null }), write: vi.fn().mockResolvedValue(saved) }
 }
 beforeEach(() => localStorage.clear())
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('持久任务操作回执', () => {
   it('任务已删除的明确拒绝不当成网络未确认，也不再查回执重放', async () => {
@@ -89,5 +91,43 @@ describe('持久任务操作回执', () => {
     await expect(saveTaskWithReceipt(task, 'account-a', api, owner)).rejects.toThrow('conflict')
     expect(localStorage.getItem(taskWriteKey('account-a', task.id))).toBeNull()
     expect(task.desc).toBe('正文')
+  })
+
+  it.each(['browser', 'desktop'])('%s 存储配额用尽时仍先持久化，丢失响应后只对账一次', async platform => {
+    const api = transport()
+    const records = new Map<string, string>()
+    const key = taskWriteKey(owner(), task.id)
+    if (platform === 'desktop') vi.stubGlobal('waoDesktop', {
+      async taskRecord(account: string, name: string, value?: string) {
+        expect(account).toBe(owner())
+        if (value !== undefined) records.set(name, value)
+        return records.get(name) || null
+      },
+    })
+    else vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    vi.mocked(api.write).mockRejectedValueOnce(new Error('offline'))
+    const large = { ...task, desc: '图片与说明'.repeat(100000) }
+    await expect(saveTaskWithReceipt(large, owner(), api, owner)).rejects.toBeInstanceOf(TaskWriteUnconfirmed)
+    const operation = vi.mocked(api.write).mock.calls[0]![1]
+    if (platform === 'desktop') expect(JSON.parse(records.get(key)!).operation).toBe(operation)
+    vi.mocked(api.lookup).mockResolvedValue({ status: 'COMMITTED', task: saved })
+    await expect(saveTaskWithReceipt(large, owner(), api, owner)).resolves.toEqual(saved)
+    expect(api.lookup).toHaveBeenLastCalledWith(task.id, operation)
+    expect(api.write).toHaveBeenCalledTimes(1)
+    expect(records.get(key)).toBeFalsy()
+    await saveTaskWithReceipt(task, owner(), api, owner)
+    expect(api.lookup).toHaveBeenCalledTimes(2)
+  })
+  it('升级后先核对旧存储中的操作，再迁移到新存储', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    const api = transport()
+    const key = taskWriteKey(owner(), task.id)
+    localStorage.setItem(key, JSON.stringify({ operation: 'legacy', snapshot: task }))
+    vi.mocked(api.lookup).mockResolvedValue({ status: 'COMMITTED', task: saved })
+    await saveTaskWithReceipt(task, owner(), api, owner)
+    expect(api.lookup).toHaveBeenCalledWith(task.id, 'legacy')
+    expect(api.write).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBeNull()
   })
 })

@@ -24,6 +24,7 @@ export type Host = {
   online: boolean;
   rows: Row[];
   preference(key: string, value?: string): Promise<string | null>;
+  hasUnsaved?(key: string): boolean;
   persist(rows: Row[]): Promise<void>;
   offline: boolean;
   sync(): Promise<void>;
@@ -168,6 +169,7 @@ export function readLocal(host: Host, path: string) {
     const row = host.rows.find(
       (r) => visible(r) && r.value.kind === "task" && r.value.id === id,
     );
+    if (row && host.hasUnsaved?.(row.key)) throw Error("等待本机保存");
     return row?.web?.localOperation === operation
       ? { status: "COMMITTED", task: webRow(row, host.rows, user.id) }
       : { status: "UNCONFIRMED", task: null };
@@ -228,7 +230,10 @@ export async function writeLocal(
     if (data.accountId !== host.account!.accountId || data.task?.id !== id)
       throw Error("任务账号或编号不匹配");
     if (old?.base && !old.web?.editVersion) throw Error("请先联网更新任务版本");
-    if (old?.web?.localOperation === op) return webRow(old, host.rows, user.id);
+    if (old?.web?.localOperation === op) {
+      if (host.hasUnsaved?.(old.key)) await host.persist([old]);
+      return webRow(old, host.rows, user.id);
+    }
     data = { ...data.task, localOperation: op };
   }
   if (!old && !(note || taskOp || (!id && method === "post")))

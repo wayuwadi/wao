@@ -153,3 +153,37 @@ it.each([false, true])(
     view.unmount();
   },
 );
+
+it("本机落库失败不能返回已确认，磁盘恢复后自动补存", async () => {
+  vi.useFakeTimers();
+  let full = true;
+  const committed: Row[] = [];
+  remote.mockImplementation(async (_cmd: string, { action, args }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (action === "list") return [];
+    if (action === "commit") {
+      if (full) throw Error("磁盘空间不足");
+      committed.push(...args.rows);
+    }
+  });
+  const view = mount(Workspace);
+  try {
+    const host = view.vm as unknown as Host;
+    await host.open({ profile: "local" });
+    const path = "/api/tasks/t2/operations/op2";
+    await expect(writeLocal(host, "put", path, {
+      accountId: "local",
+      task: { id: "t2", title: "等待磁盘恢复", status: "待办" },
+    })).rejects.toThrow("磁盘空间不足");
+    expect(() => readLocal(host, path)).toThrow("等待本机保存");
+    full = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(committed).toHaveLength(1);
+    expect(readLocal(host, path)).toMatchObject({
+      status: "COMMITTED", task: { title: "等待磁盘恢复" },
+    });
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
