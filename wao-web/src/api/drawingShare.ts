@@ -16,6 +16,7 @@ export interface SharedDrawing {
   revision: number
   updatedAt: string
   expiresAt: string | null
+  partial?: boolean
   scene: ExcalidrawInitialDataState | null
 }
 
@@ -37,14 +38,4 @@ export function drawingShareUrl(token: string) {
   const url = new URL('/s/drawing', publicOrigin())
   url.hash = token
   return url.href
-}
-
-export async function readSharedDrawing(token: string, knownRevision: number, signal: AbortSignal) {
-  const response = await http.get<ApiResponse<SharedDrawing>>('/api/share/drawings/current', {
-    headers: { 'X-Drawing-Share-Token': token },
-    params: { knownRevision },
-    timeout: 120_000,
-    signal,
-  })
-  return response.data.data
 }

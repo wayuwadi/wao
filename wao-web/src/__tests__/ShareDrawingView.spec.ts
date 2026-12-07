@@ -1,11 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ShareDrawingView from '@/views/ShareDrawingView.vue'
-import { readSharedDrawing, type SharedDrawing } from '@/api/drawingShare'
+import { readSharedDrawing, type SharedDrawing } from '@/api/publicDrawing'
 
 const token = 'ds_' + 'a'.repeat(43)
 vi.mock('vue-router', () => ({ useRoute: () => ({ hash: '#' + token }) }))
-vi.mock('@/api/drawingShare', () => ({ readSharedDrawing: vi.fn() }))
+vi.mock('@/api/publicDrawing', () => ({ readSharedDrawing: vi.fn() }))
 vi.mock('@/components/drawings/SharedDrawingCanvas.vue', () => ({
   default: { template: '<div class="test-shared-canvas"></div>' },
 }))
@@ -67,4 +67,41 @@ it('链接到期时即使仍在同步也会清除画布', async () => {
   } finally {
     wrapper.unmount()
   }
+})
+
+it('原图下载期间持续检查权限，撤销后丢弃迟到的响应', async () => {
+  let resolve!: (value: SharedDrawing) => void
+  read.mockResolvedValueOnce({ ...saved, partial: true })
+    .mockReturnValueOnce(new Promise(done => { resolve = done }))
+    .mockRejectedValueOnce({ status: 404 })
+  const wrapper = mount(ShareDrawingView)
+  try {
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    expect(wrapper.find('.test-shared-canvas').exists()).toBe(true)
+    expect(read).toHaveBeenLastCalledWith(token, 0, expect.any(AbortSignal), true)
+    const signal = read.mock.calls[1]![2]
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(signal.aborted).toBe(true)
+    resolve(saved)
+    await flushPromises()
+    expect(wrapper.find('.test-shared-canvas').exists()).toBe(false)
+    expect(wrapper.get('h1').text()).toBe('草图链接已失效')
+  } finally { wrapper.unmount() }
+})
+
+it('原图临时失败保留预览，下一次轮询重试且不重建画布', async () => {
+  read.mockResolvedValueOnce({ ...saved, partial: true }).mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce({ ...saved, scene: null }).mockResolvedValueOnce(saved)
+  const wrapper = mount(ShareDrawingView)
+  try {
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    const canvas = wrapper.get('.test-shared-canvas').element
+    expect(wrapper.text()).toContain('正在加载原图')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(wrapper.text()).not.toContain('正在加载原图')
+    expect(wrapper.get('.test-shared-canvas').element).toBe(canvas)
+  } finally { wrapper.unmount() }
 })

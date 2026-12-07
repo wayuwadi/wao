@@ -20,6 +20,9 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Semaphore;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -41,7 +44,7 @@ public class DrawingPublicShareService {
     private final KnowledgeAccessService knowledgeAccess;
 
     public record Entry(String id, Instant createdAt, Instant expiresAt, String token) {}
-    public record PublicScene(String title, int revision, Instant updatedAt, Instant expiresAt, ObjectNode scene) {}
+    public record PublicScene(String title, int revision, Instant updatedAt, Instant expiresAt, ObjectNode scene, boolean partial) {}
 
     public DrawingPublicShareService(DrawingPublicShareMapper mapper, ObjectMapper json, VaultCryptoService crypto,
                                      KnowledgeAccessService knowledgeAccess) {
@@ -99,13 +102,89 @@ public class DrawingPublicShareService {
         if (mapper.revoke(id, drawingId, ownerId, now()) == 0) throw unavailable();
     }
 
-    public PublicScene read(String token, int knownRevision) {
+    public PublicScene read(String token, int knownRevision, boolean preview) {
         if (token == null || !TOKEN.matcher(token).matches()) throw unavailable();
         var saved = mapper.read(hash(token), Math.max(knownRevision, 0), now());
         if (saved == null || !canAccessKnowledge(saved.kbId(), saved.ownerId())) throw unavailable();
+        ObjectNode scene = saved.sceneJson() == null ? null : readOnlyScene(saved.sceneJson());
+        boolean partial = preview && scene != null && shrinkImages(scene);
         return new PublicScene(saved.title(), saved.revision(),
                 saved.updatedAt().atZone(ZoneId.systemDefault()).toInstant(), utc(saved.expiresAt()),
-                saved.sceneJson() == null ? null : readOnlyScene(saved.sceneJson()));
+                scene, partial);
+    }
+
+    // Cache only bounded derived bytes, never a link, permission result or complete scene.
+    private final Map<String, String> thumbnails = new LinkedHashMap<>(64, 0.75f, true);
+    private final Semaphore decoders = new Semaphore(2);
+
+    private String thumbnail(String original, String type) {
+        if (original.length() > 8_000_000 || !List.of("image/png", "image/jpeg", "image/bmp").contains(type))
+            return "";
+        String key = hash(original);
+        synchronized (thumbnails) {
+            String cached = thumbnails.get(key);
+            if (cached != null) return cached;
+        }
+        if (!decoders.tryAcquire()) return "";
+        try {
+            byte[] bytes = Base64.getDecoder().decode(original.substring(original.indexOf(',') + 1));
+            var image = ResourceImagePreview.create(type, bytes, 144);
+            if (image.content().length > 18_000 || image.content() == bytes) return "";
+            String data = "data:" + image.contentType() + ";base64," + Base64.getEncoder().encodeToString(image.content());
+            synchronized (thumbnails) {
+                thumbnails.put(key, data);
+                if (thumbnails.size() > 384) thumbnails.remove(thumbnails.keySet().iterator().next());
+            }
+            return data;
+        } catch (IllegalArgumentException invalidImage) {
+            return "";
+        } finally {
+            decoders.release();
+        }
+    }
+
+    // Always start from the sanitized scene. Distinct preview IDs avoid stale pixels in
+    // Excalidraw's decoded-file cache when the originals replace thumbnails in place.
+    private boolean shrinkImages(ObjectNode scene) {
+        var files = (ObjectNode) scene.get("files");
+        int budget = 160_000;
+        long total = 0;
+        for (var file : files) total += file.path("dataURL").asText().length();
+        if (total <= budget) return false;
+        var previews = scene.putObject("files");
+        var ids = new java.util.HashMap<String, String>();
+        int attempts = 0;
+        long start = System.nanoTime();
+        for (var node : scene.path("elements")) {
+            if (!"image".equals(node.path("type").asText())) continue;
+            ObjectNode element = (ObjectNode) node;
+            String id = element.path("fileId").asText();
+            if (!ids.containsKey(id)) {
+                var source = files.path(id);
+                String data = source.path("dataURL").asText();
+                if (data.length() > 8_000) {
+                    data = budget > 0 && attempts++ < 32 && System.nanoTime() - start < 350_000_000L
+                            ? thumbnail(data, source.path("mimeType").asText()) : "";
+                }
+                if (data.isEmpty() || data.length() > budget) {
+                    ids.put(id, null);
+                } else {
+                    budget -= data.length();
+                    String previewId = UUID.randomUUID().toString();
+                    ids.put(id, previewId);
+                    previews.putObject(previewId).put("id", previewId).put("dataURL", data)
+                            .put("mimeType", data.substring(5, data.indexOf(';')))
+                            .put("created", source.path("created").asLong());
+                }
+            }
+            if (ids.get(id) != null) element.put("fileId", ids.get(id));
+            else {
+                element.remove(List.of("fileId", "status", "scale", "crop"));
+                element.put("type", "rectangle").put("fillStyle", "solid")
+                        .put("backgroundColor", "#e9ecf2").put("strokeColor", "#cdd3de");
+            }
+        }
+        return true;
     }
 
     private ObjectNode readOnlyScene(String saved) {

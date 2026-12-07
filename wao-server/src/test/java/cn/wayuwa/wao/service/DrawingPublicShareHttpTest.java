@@ -96,6 +96,32 @@ class DrawingPublicShareHttpTest {
                 .build();
     }
 
+    @Test void previewIsBoundedAndSanitizedWhileOriginalStillRequiresALiveLink() throws Exception {
+        var token = create("7d").path("token").asText();
+        var image = new java.awt.image.BufferedImage(640, 480, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "bmp", out);
+        String big = "data:image/bmp;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+        db.update("UPDATE drawing_file SET scene_json=? WHERE id='personal'", SCENE.replace("data:image/png;base64,AAAA", big));
+        var preview = mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token).param("preview", "true"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(jsonPath("$.data.partial").value(true))
+                .andExpect(jsonPath("$.data.scene.elements.length()").value(2))
+                .andExpect(jsonPath("$.data.scene.elements[0].link").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.files.inline").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(preview).contains("data:image/").doesNotContain("unused", "private", "example.test").hasSizeLessThan(160000);
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token).param("preview", "true").param("knownRevision", "1"))
+                .andExpect(jsonPath("$.data.scene").doesNotExist());
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token))
+                .andExpect(jsonPath("$.data.partial").value(false))
+                .andExpect(jsonPath("$.data.scene.files.inline.dataURL").value(big));
+        db.update("UPDATE drawing_public_share SET revoked_at=CURRENT_TIMESTAMP");
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token).param("preview", "true")).andExpect(status().isNotFound());
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token)).andExpect(status().isNotFound());
+    }
+
     @Test void sameLinkReadsLatestCommittedContentAndSkipsUnchangedScene() throws Exception {
         var created = create("7d");
         var token = created.path("token").asText();

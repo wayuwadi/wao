@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { readSharedDrawing, type SharedDrawing } from '@/api/drawingShare'
+import { readSharedDrawing, type SharedDrawing } from '@/api/publicDrawing'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import DrawingOverview from '@/components/drawings/DrawingOverview.vue'
 
-const SharedDrawingCanvas = defineAsyncComponent(() =>
-  import('@/components/drawings/SharedDrawingCanvas.vue').then((module) => module.default),
-)
-const route = useRoute()
-const token = computed(() => route.hash.slice(1))
+const loadCanvas = () => import('@/components/drawings/SharedDrawingCanvas.vue').then((module) => module.default)
+const SharedDrawingCanvas = defineAsyncComponent(loadCanvas)
+const props = defineProps<{ standalone?: boolean }>()
+const route = props.standalone ? undefined : useRoute()
+const fragment = ref(location.hash)
+function changeHash() { fragment.value = location.hash }
+const token = computed(() => (route?.hash ?? fragment.value).slice(1))
+const partial = ref(false)
+let original: AbortController | undefined
 const metadata = shallowRef<SharedDrawing>()
 const scene = shallowRef<NonNullable<SharedDrawing['scene']>>()
 const unavailable = ref(false)
@@ -23,6 +28,9 @@ let expiryTimer: ReturnType<typeof setTimeout> | undefined
 function stop() {
   clearTimeout(pollTimer)
   clearTimeout(expiryTimer)
+  original?.abort()
+  original = undefined
+  partial.value = false
   request?.abort()
   request = undefined
 }
@@ -43,6 +51,31 @@ function checkExpiry(expiresAt: string | null) {
   else if (remaining <= 2_147_000_000) expiryTimer = setTimeout(invalidate, remaining)
 }
 
+function denied(cause: unknown) {
+  const error = cause as { status?: number; response?: { status?: number } }
+  const status = error?.status ?? error?.response?.status
+  return status === 404 || status === 410 || status === 403
+}
+
+// Keep permission polling independent of a potentially slow full-resolution transfer.
+async function loadOriginal(revision: number) {
+  if (original || !partial.value) return
+  const active = new AbortController()
+  original = active
+  try {
+    const full = await readSharedDrawing(token.value, 0, active.signal, true)
+    if (active.signal.aborted || full.revision !== revision || !full.scene || full.partial) return
+    scene.value = full.scene
+    partial.value = false
+    checkExpiry(full.expiresAt)
+  } catch (cause) {
+    if (!active.signal.aborted && denied(cause)) invalidate()
+    // On transient failures the next successful poll retries while retaining the preview.
+  } finally {
+    if (original === active) original = undefined
+  }
+}
+
 async function refresh() {
   if (request || unavailable.value || document.hidden) return
   clearTimeout(pollTimer)
@@ -52,14 +85,18 @@ async function refresh() {
     const latest = await readSharedDrawing(token.value, metadata.value?.revision ?? 0, active.signal)
     if (active.signal.aborted) return
     failed.value = false
-    if (latest.scene) scene.value = latest.scene
+    if (latest.scene) {
+      original?.abort()
+      original = undefined
+      partial.value = !!latest.partial
+      scene.value = latest.scene
+    }
     metadata.value = latest
     checkExpiry(latest.expiresAt)
+    void loadOriginal(latest.revision)
   } catch (cause) {
     if (active.signal.aborted) return
-    const error = cause as { status?: number; response?: { status?: number } }
-    const status = error?.status ?? error?.response?.status
-    if (status === 404 || status === 410 || status === 403) invalidate()
+    if (denied(cause)) invalidate()
     else failed.value = true
   } finally {
     if (request === active) {
@@ -104,6 +141,7 @@ onMounted(() => {
   openLink()
   document.addEventListener('visibilitychange', visibilityChanged)
   document.addEventListener('fullscreenchange', fullscreenChanged)
+  if (props.standalone) window.addEventListener('hashchange', changeHash)
   window.addEventListener('online', refresh)
 })
 watch(token, openLink)
@@ -111,6 +149,7 @@ onBeforeUnmount(() => {
   stop()
   document.removeEventListener('visibilitychange', visibilityChanged)
   document.removeEventListener('fullscreenchange', fullscreenChanged)
+  window.removeEventListener('hashchange', changeHash)
   window.removeEventListener('online', refresh)
 })
 </script>
@@ -120,7 +159,7 @@ onBeforeUnmount(() => {
     <header v-if="metadata" class="share-drawing-header">
       <div class="share-drawing-title">
         <h1>{{ metadata.title }}</h1>
-        <p>只读 · 更新于 {{ new Date(metadata.updatedAt).toLocaleString() }}</p>
+        <p>只读 · 更新于 {{ new Date(metadata.updatedAt).toLocaleString() }}{{ partial ? ' · 正在加载原图' : '' }}</p>
       </div>
       <WaoButton v-if="scene && canFullscreen" variant="ghost" @click="toggleFullscreen">
         {{ fullscreen ? '退出全屏' : '全屏' }}
@@ -133,7 +172,7 @@ onBeforeUnmount(() => {
     <div v-if="scene" class="share-drawing-body">
       <Suspense>
         <SharedDrawingCanvas :scene="scene" />
-        <template #fallback><p class="share-drawing-state" role="status">正在加载画布…</p></template>
+        <template #fallback><DrawingOverview :scene="scene" /></template>
       </Suspense>
     </div>
     <div v-else-if="unavailable" class="share-drawing-state" role="status">
