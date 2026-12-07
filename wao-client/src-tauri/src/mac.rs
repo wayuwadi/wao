@@ -952,6 +952,11 @@ async fn workspace(
     .map_err(|e| e.to_string())
 }
 
+// AppKit uses the small brand mark's alpha mask and supplies the menu bar tint.
+#[cfg(target_os = "macos")]
+const MENU_BAR_MARK: tauri::image::Image<'static> =
+    tauri::include_image!("../../wao-web/public/brand/wao-soft-loop-64-v4.png");
+
 pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
@@ -987,9 +992,12 @@ pub fn run() {
                 .separator()
                 .quit()
                 .build()?;
-            TrayIconBuilder::with_id("mac")
-                .icon(app.default_window_icon().unwrap().clone())
-                .menu(&menu)
+            let tray = TrayIconBuilder::with_id("mac");
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(MENU_BAR_MARK);
+            #[cfg(windows)]
+            let tray = tray.icon(app.default_window_icon().unwrap().clone());
+            tray.menu(&menu)
                 .on_menu_event(|app, event| {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.show();
@@ -1027,6 +1035,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_bar_mark_has_a_transparent_background_and_visible_strokes() {
+        let mark = MENU_BAR_MARK;
+        let pixels = mark.rgba().chunks_exact(4);
+        let opaque = pixels.clone().filter(|p| p[3] > 200).count();
+        let clear = pixels.clone().filter(|p| p[3] == 0).count();
+        assert!(opaque > pixels.len() / 8);
+        assert!(clear > pixels.len() / 2);
+    }
+
     #[test]
     fn retention_covers_days_weeks_and_months() {
         let mut times: Vec<_> = (0..420).map(|day| 1_800_000_000 - day * 86400).collect();
