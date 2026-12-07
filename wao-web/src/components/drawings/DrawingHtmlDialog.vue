@@ -2,12 +2,11 @@
 import { ref } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import { htmlAddress, htmlLimit, isLocalHtml, localHtmlLink, type HtmlInput } from '@/utils/drawingHtml'
-import { isDesktopWorkspace } from '@/utils/desktopWorkspace'
+import { staticDesktopHtml, htmlAddress, htmlLimit, isLocalHtml, localHtmlLink, type HtmlInput } from '@/utils/drawingHtml'
 
 const props = defineProps<{ initial: HtmlInput; file?: File }>()
 const emit = defineEmits<{ close: []; apply: [input: HtmlInput] }>()
-const desktop = isDesktopWorkspace()
+const desktop = staticDesktopHtml()
 const local = !props.initial.link || isLocalHtml(props.initial.link)
 const mode = ref(local || desktop ? '文件' : '网址')
 const address = ref(local ? '' : props.initial.link)
@@ -64,7 +63,7 @@ async function submit() {
         </label>
         <label v-if="mode === '源码'">HTML 源码<textarea v-model="source" rows="7" placeholder="粘贴完整页面" /></label>
         <label>页内定位（可选）<input v-model="hash" placeholder="#C01" @keydown.enter.prevent="submit" /></label>
-        <p>页面副本随画板保存，限 5 MB。请将图片和样式内嵌到文件中。{{ desktop ? '桌面版仅静态预览，定位将在网页版激活后生效。' : '双击运行内联脚本，仅打开可信内容。' }}</p>
+        <p>页面副本随画板保存，限 5 MB。请将图片和样式内嵌到文件中。{{ desktop ? 'Windows 版仅静态预览，定位将在网页版激活后生效。' : '双击运行内联脚本，仅打开可信内容。' }}</p>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>

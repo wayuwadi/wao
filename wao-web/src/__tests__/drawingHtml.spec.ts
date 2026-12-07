@@ -53,3 +53,45 @@ describe('HTML 画板', () => {
     } finally { root.unmount() }
   })
 })
+
+describe('Mac 画板独立页面容器', () => {
+  it.each([true, false])('双击前不发送内容，激活后仅向匹配窗口的一次性通道传入页面 local=%s', (local) => {
+    vi.stubGlobal('location', new URL('tauri://localhost/drawings'))
+    vi.stubGlobal('waoDesktop', {})
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const element = local ? embed : { ...embed, link: 'https://demo.example/view', customData: {} }
+    const render = (active: boolean) => flushSync(() => root.render(renderHtmlEmbed(element, {
+      activeEmbeddable: active ? { element, state: 'active' } : null,
+    } as AppState)))
+    try {
+      render(false)
+      expect(host.querySelector('iframe[src]')).toBeNull()
+      render(true)
+      const frame = host.querySelector('iframe')!
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(frame.getAttribute('src')).toMatch(/^\/_wao\/drawing-frame#[\d-]+$/)
+      expect(frame.hasAttribute('srcdoc')).toBe(false)
+      const token = frame.getAttribute('src')!.split('#')[1]
+      const port = { postMessage: vi.fn(), close: vi.fn() }
+      function signal(source: Window, drawingFrame?: string) {
+        const event = new MessageEvent('message', { source, data: { drawingFrame } })
+        Object.defineProperty(event, 'ports', { value: [port] })
+        window.dispatchEvent(event)
+      }
+      signal(window, token)
+      signal(frame.contentWindow!, 'wrong')
+      expect(port.postMessage).not.toHaveBeenCalled()
+      signal(frame.contentWindow!, token)
+      signal(frame.contentWindow!, token)
+      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(local
+        ? { html: expect.stringContaining('location.hash="#C01"') } : { url: element.link })
+      expect(port.close).toHaveBeenCalledOnce()
+    } finally {
+      root.unmount()
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+})
