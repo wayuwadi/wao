@@ -251,3 +251,34 @@ test('离线冷启动可以打开预装的阅读器，服务端拒绝访问时�
     assert.equal(h.request(origin + '/vault', { coldNavigation: true }), undefined)
   }
 })
+
+test('anonymous drawing paints before the app and removes the preview on link change', async () => {
+  const source = readFileSync(new URL('../src/api/drawingFirstPaint.js', import.meta.url), 'utf8')
+  const handlers = new Map()
+  let mounted = false
+  const ctx = new Proxy({}, { get: () => () => {} })
+  const canvas = { style: {}, setAttribute() {}, getContext: () => ctx, remove() { mounted = false } }
+  const window = {
+    addEventListener: (name, handler) => handlers.set(name, handler),
+    removeEventListener: name => handlers.delete(name),
+  }
+  const token = 'ds_' + 'b'.repeat(43)
+  const context = { window, AbortController, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 2,
+    location: { pathname: '/s/drawing', hash: '#' + token }, setTimeout() {}, clearTimeout() {},
+    document: { createElement: () => canvas, getElementById: () => ({ append() { mounted = true } }) },
+    fetch: async (url, opts) => {
+      assert.equal(url, '/api/share/drawings/current?knownRevision=0&preview=true')
+      assert.equal(opts.credentials, 'omit')
+      assert.equal(opts.headers['X-Drawing-Share-Token'], token)
+      return { ok: true, json: async () => ({ code: 0, data: { scene: {
+        elements: [{ type: 'rectangle', x: 0, y: 0, width: 18, height: 30 }],
+      } } }) }
+    } }
+  vm.runInNewContext(source, context)
+  await window.waoFirstDrawing.result
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mounted, true)
+  handlers.get('hashchange')()
+  assert.equal(mounted, false)
+  assert.equal(window.waoFirstDrawing, undefined)
+})

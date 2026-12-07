@@ -51,7 +51,7 @@ export default defineConfig({
       transformIndexHtml: {
         order: 'pre' as const,
         handler: () => readFileSync(new URL('../wao-client/index.html', import.meta.url), 'utf8')
-          .replace('/src/browserEntry.ts', '/@desktop-entry'),
+          .replace('/src/main.ts', '/@desktop-entry'),
       },
       resolveId(id: string) {
         if (id === '/@desktop-entry') return fileURLToPath(new URL('../wao-client/src/desktop-entry.js', import.meta.url))
