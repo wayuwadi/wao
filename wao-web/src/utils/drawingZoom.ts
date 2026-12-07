@@ -1,3 +1,4 @@
+import './drawingZoom.css'
 import type { AppState, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 
 type View = Pick<AppState, 'scrollX' | 'scrollY' | 'zoom'>
@@ -15,37 +16,78 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
   let frame = 0
   let settle: ReturnType<typeof setTimeout> | undefined
   let target: View | undefined
-  let animation: { from: View; start: number; x: number; y: number } | undefined
-  let cached = false
+  let start: View | undefined
+  let pinch: { value: number; x: number; y: number } | undefined
+  let layer: HTMLCanvasElement | null = null
+  let hitArea: HTMLCanvasElement | null = null
+  let label: HTMLElement | null = null
+  let animated = false
 
-  function finish() {
+  function finish(commit = true) {
     cancelAnimationFrame(frame)
     clearTimeout(settle)
     frame = 0
-    target = animation = undefined
-    if (cached) api.updateScene({ appState: { shouldCacheIgnoreZoom: false } })
-    cached = false
+    const final = target
+    target = start = pinch = undefined
+    if (layer) {
+      layer.style.removeProperty('transition')
+      layer.style.removeProperty('transform')
+      layer.style.removeProperty('transform-origin')
+      layer.style.removeProperty('will-change')
+    }
+    hitArea?.style.removeProperty('opacity')
+    label?.removeAttribute('data-wao-zoom')
+    layer = hitArea = label = null
+    // Never pass the full AppState or elements through the editor for a viewport change.
+    if (commit && final) api.updateScene({ appState: { ...final, shouldCacheIgnoreZoom: false } })
   }
 
-  function paint(now: number) {
+  function paint() {
     frame = 0
-    if (!target) return
-    let view = target
-    if (animation) {
-      const { start, from, x, y } = animation
-      const t = Math.min(1, Math.max(0, (now - start) / 145))
-      if (t < 1) {
-        const ratio = target.zoom.value / from.zoom.value
-        view = anchored(from, from.zoom.value * ratio ** (1 - (1 - t) ** 3), x, y)
-        frame = requestAnimationFrame(paint)
-      }
+    if (!target || !start) return
+    if (!layer) {
+      layer = host.querySelector('canvas.excalidraw__canvas.static')
+      if (!layer) return finish()
+      hitArea = host.querySelector('canvas.excalidraw__canvas.interactive')
+      label = host.querySelector('.reset-zoom-button')
+      // Keep the original pointer surface in place even when zooming out.
+      if (hitArea) hitArea.style.opacity = '0'
+      layer.style.transformOrigin = '0 0'
+      layer.style.willChange = 'transform'
     }
-    // Only move the viewport. Reuse Excalidraw's rasterized elements until idle.
-    cached = true
-    api.updateScene({ appState: { ...view, shouldCacheIgnoreZoom: true } })
-    if (!frame) {
-      target = animation = undefined
-      settle = setTimeout(finish, 105)
+    const z = target.zoom.value
+    const dx = (target.scrollX - start.scrollX) * z
+    const dy = (target.scrollY - start.scrollY) * z
+    layer.style.transition = animated ? 'transform 130ms ease-out' : 'none'
+    layer.style.transform = `translate3d(${dx}px,${dy}px,0) scale(${z / start.zoom.value})`
+    label?.setAttribute('data-wao-zoom', Math.round(z * 100) + '%')
+    // A native WebKit pinch has its own end event. Keep a watchdog for cancelled gestures.
+    settle = setTimeout(finish, pinch ? 1200 : animated ? 145 : 85)
+  }
+
+  function queue(base: View, next: number, x: number, y: number, animate: boolean) {
+    clearTimeout(settle)
+    start ??= { scrollX: base.scrollX, scrollY: base.scrollY, zoom: base.zoom }
+    target = anchored(base, next, x, y)
+    animated = animate && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (!frame) frame = requestAnimationFrame(paint)
+  }
+
+  // WKWebView sends GestureEvents instead of the ctrl-wheel stream used by Chromium.
+  function gesture(event: Event) {
+    const e = event as MouseEvent & { scale: number }
+    if (e.type === 'gesturestart') {
+      if (!(e.target instanceof HTMLCanvasElement) || navigator.maxTouchPoints > 1) return
+      const state = api.getAppState()
+      if (state.isLoading || state.editingTextElement || state.newElement) return
+      pinch = { value: (target ?? state).zoom.value, x: e.clientX - state.offsetLeft, y: e.clientY - state.offsetTop }
+    }
+    if (!pinch) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.type === 'gestureend') return finish()
+    if (e.type === 'gesturechange' && Number.isFinite(e.scale) && e.scale > 0) {
+      queue(target ?? api.getAppState(), clamp(pinch.value * e.scale), pinch.x, pinch.y, false)
     }
   }
 
@@ -65,11 +107,7 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
     event.preventDefault()
     event.stopPropagation()
     if (next === z) return
-    clearTimeout(settle)
-    target = anchored(base, next, x, y)
-    animation = wheel || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      ? undefined : { from: state, start: performance.now(), x, y }
-    if (!frame) frame = requestAnimationFrame(paint)
+    queue(base, next, x, y, !wheel)
   }
 
   function click(event: MouseEvent) {
@@ -80,21 +118,28 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
     else if (button.matches('.reset-zoom-button')) zoom(event, 'reset')
   }
   function wheel(event: WheelEvent) {
+    if (pinch) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     if ((event.metaKey || event.ctrlKey) && event.target instanceof HTMLCanvasElement && event.cancelable)
       zoom(event, 'wheel')
-    else if (cached || frame) finish()
+    else if (target) finish()
   }
   function interrupt(event: Event) {
     if (event.target instanceof Element && event.target.closest('.zoom-button')) return
-    if (frame || cached) finish()
+    if (target) finish()
   }
+  const gestures = ['gesturestart', 'gesturechange', 'gestureend']
+  for (const type of gestures) host.addEventListener(type, gesture, { capture: true, passive: false })
   host.addEventListener('click', click, true)
   host.addEventListener('wheel', wheel, { capture: true, passive: false })
   host.addEventListener('pointerdown', interrupt, true)
   host.addEventListener('keydown', interrupt, true)
   return () => {
-    cancelAnimationFrame(frame)
-    clearTimeout(settle)
+    finish(false)
+    for (const type of gestures) host.removeEventListener(type, gesture, true)
     host.removeEventListener('click', click, true)
     host.removeEventListener('wheel', wheel, true)
     host.removeEventListener('pointerdown', interrupt, true)

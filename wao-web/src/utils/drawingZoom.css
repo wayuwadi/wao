@@ -1,0 +1,13 @@
+.excalidraw .reset-zoom-button[data-wao-zoom] {
+  position: relative;
+  color: transparent;
+}
+.excalidraw .reset-zoom-button[data-wao-zoom]::after {
+  content: attr(data-wao-zoom);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--wao-text);
+  pointer-events: none;
+}
