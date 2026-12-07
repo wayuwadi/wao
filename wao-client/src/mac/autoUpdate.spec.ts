@@ -91,3 +91,63 @@ it("本机包验签失败不能安装，也不阻塞官方更新", async () => {
   await u.check(true);
   expect(u.state.version).toBe("2.0.1");
 });
+
+it("点击后等待同步完成再保存，期间只处理一次", async () => {
+  const { ref } = await import("vue");
+  const { waitForIdle } = await import("./autoUpdate");
+  const busy = ref(true);
+  const opts = setup();
+  const u = autoUpdate({ ...opts, wait: () => waitForIdle(() => busy.value) });
+  await u.check();
+  const first = u.restart();
+  await u.restart();
+  expect(opts.save).not.toHaveBeenCalled();
+  busy.value = false;
+  await first;
+  expect(opts.save).toHaveBeenCalledOnce();
+  expect(opts.install).toHaveBeenCalledWith("2.0.1");
+  expect(relaunch).toHaveBeenCalledOnce();
+});
+
+it("等待超时后保留原因和升级入口，不绕过保存保护", async () => {
+  vi.useFakeTimers();
+  try {
+    const { waitForIdle } = await import("./autoUpdate");
+    const opts = setup();
+    const u = autoUpdate({ ...opts, wait: () => waitForIdle(() => true) });
+    await u.check();
+    const pending = u.restart();
+    await vi.advanceTimersByTimeAsync(30000);
+    await pending;
+    expect(u.state.phase).toBe("ready");
+    expect(u.state.message).toContain("同步或备份");
+    expect(opts.install).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it("已就绪仍检查本机新包，检查期间点击不能静默换版", async () => {
+  const opts = setup();
+  const prepareLocal = vi.fn().mockResolvedValueOnce({version: "2.0.2"}).mockResolvedValueOnce({version: "2.0.3"}).mockResolvedValue(null);
+  const u = autoUpdate({ ...opts, prepareLocal });
+  await u.check();
+  const refresh = u.check(true);
+  await Promise.all([refresh, u.restart()]);
+  expect(opts.install).not.toHaveBeenCalled();
+  expect(u.state.version).toBe("2.0.3");
+  await u.check(true);
+  expect(u.state.version).toBe("2.0.3");
+  await u.restart();
+  expect(opts.install).toHaveBeenCalledWith("2.0.3");
+});
+
+it("安装完成但重启失败时只重试重启，不会再次替换应用", async () => {
+  const u = setup();
+  await u.check();
+  vi.mocked(relaunch).mockRejectedValueOnce(Error("restart"));
+  await u.restart();
+  expect(u.state.message).toContain("正常退出");
+  await u.restart();
+  expect(u.install).toHaveBeenCalledOnce();
+  expect(relaunch).toHaveBeenCalledTimes(2);
+});

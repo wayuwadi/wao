@@ -1114,6 +1114,16 @@ async function settleEdits(allowOfflineSwitch = false) {
   return false
 }
 
+// A one-shot desktop request stays in the active workspace, never in a URL or history.
+const quickDrawing = inject<import('vue').Ref<boolean> | null>('wao-quick-drawing', null)
+if (quickDrawing && !props.embedded) {
+  watch([quickDrawing, pageVisible, loadingList, transitioning], ([requested, visible, loading, moving]) => {
+    if (!requested || !visible || loading || moving) return
+    quickDrawing.value = false
+    void newFile()
+  }, { immediate: true })
+}
+
 async function newFile(groupId?: string) {
   if (
     creating.value ||

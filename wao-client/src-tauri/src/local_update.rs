@@ -64,8 +64,8 @@ impl Release {
         Ok(())
     }
 
-    pub fn install(self, bytes: Vec<u8>, home: &Path) -> Result<()> {
-        self.check_bytes(&bytes)?;
+    pub fn install(&self, bytes: &[u8], home: &Path) -> Result<()> {
+        self.check_bytes(bytes)?;
         let target = Path::new("/Applications/WAO Mac.app");
         if std::env::current_exe()? != target.join("Contents/MacOS/wao-client")
             || target.is_symlink()
@@ -131,14 +131,24 @@ impl Release {
             return Err("无法备份旧版".into());
         }
         fs::rename(archive, backup.join("previous.zip"))?;
-        let old = CString::new(target.as_os_str().as_encoded_bytes())?;
-        let new = CString::new(app.as_os_str().as_encoded_bytes())?;
-        // Both paths are NUL-terminated and valid until renamex_np returns.
-        if unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_SWAP) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(())
+        swap_contents(target, &app)
     }
+}
+
+// Keep the application directory (including its Dock bookmark) at the same inode.
+fn swap_contents(target: &Path, app: &Path) -> Result<()> {
+    let target = target.join("Contents");
+    let app = app.join("Contents");
+    if target.is_symlink() || app.is_symlink() || !target.is_dir() || !app.is_dir() {
+        return Err("安装包目录异常".into());
+    }
+    let old = CString::new(target.as_os_str().as_encoded_bytes())?;
+    let new = CString::new(app.as_os_str().as_encoded_bytes())?;
+    // Both paths are NUL-terminated and valid until renamex_np returns.
+    if unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -149,6 +159,30 @@ mod tests {
         signature::{Ed25519KeyPair, KeyPair},
     };
     use serde_json::json;
+    #[test]
+    fn upgrade_keeps_dock_target_and_swaps_complete_contents() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.app");
+        let new = dir.path().join("new.app");
+        for path in [&old, &new] {
+            fs::create_dir_all(path.join("Contents")).unwrap();
+        }
+        fs::write(old.join("Contents/version"), "old").unwrap();
+        fs::write(new.join("Contents/version"), "new").unwrap();
+        let inode = old.metadata().unwrap().ino();
+        swap_contents(&old, &new).unwrap();
+        assert_eq!(old.metadata().unwrap().ino(), inode);
+        assert_eq!(
+            fs::read_to_string(old.join("Contents/version")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(new.join("Contents/version")).unwrap(),
+            "old"
+        );
+    }
+
     #[test]
     fn only_newer_signed_payload_and_matching_archive_are_accepted() {
         let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();

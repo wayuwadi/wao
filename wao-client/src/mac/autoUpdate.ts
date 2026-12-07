@@ -1,5 +1,16 @@
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { relaunch } from "@tauri-apps/plugin-process";
+
+// Stop scheduling new syncs before waiting for the current writer to finish.
+export function waitForIdle(busy: () => boolean, timeout = 30000) {
+  if (!busy()) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => { stop(); resolve(false); }, timeout);
+    const stop = watch(busy, (active) => {
+      if (!active) { clearTimeout(timer); stop(); resolve(true); }
+    });
+  });
+}
 
 type Release = { version: string; notes?: string };
 export function autoUpdate(options: {
@@ -7,7 +18,8 @@ export function autoUpdate(options: {
   prepareLocal?: () => Promise<Release | null>;
   prepare: () => Promise<Release | null>;
   save: () => Promise<boolean>;
-  install: () => Promise<void>;
+  install: (version: string) => Promise<void>;
+  wait?: () => Promise<boolean>;
 }) {
   const state = reactive({
     phase: "idle" as "idle" | "checking" | "ready" | "installing" | "error",
@@ -19,10 +31,12 @@ export function autoUpdate(options: {
     next = 0,
     nextLocal = 0,
     checking = false;
+  let pending: Promise<void> | undefined;
+  let installed = false;
   function reset() {
     epoch++;
     next = nextLocal = 0;
-    checking = false;
+    checking = installed = false;
     Object.assign(state, {
       phase: "idle",
       version: "",
@@ -30,14 +44,20 @@ export function autoUpdate(options: {
       message: "联网登录后会自动检查并下载签名更新",
     });
   }
-  async function check(manual = false) {
-    if (checking || !["idle", "error"].includes(state.phase)) return;
+  function check(manual = false) {
+    if (checking) return pending;
+    return pending = refresh(manual);
+  }
+  const isInstalling = () => state.phase === "installing";
+  async function refresh(manual: boolean) {
+    if (installed || state.phase === "installing") return;
+    const ready = state.phase === "ready";
     const local = options.prepareLocal && (manual || Date.now() >= nextLocal);
-    const remote = options.online() && (manual || Date.now() >= next);
+    const remote = !ready && options.online() && (manual || Date.now() >= next);
     if (!local && !remote) return;
     const run = epoch;
     checking = true;
-    if (manual || remote) {
+    if (!ready && (manual || remote)) {
       state.phase = "checking";
       state.message = "正在后台检查、下载并验证更新…";
     }
@@ -56,6 +76,8 @@ export function autoUpdate(options: {
         }
         if (run !== epoch) return;
       }
+      // The native cache keeps the verified bytes until a newer signed release wins.
+      if (ready && (!release || release.version === state.version)) return;
       if (!release && remote) {
         release = await options.prepare();
         if (run !== epoch) return;
@@ -67,9 +89,10 @@ export function autoUpdate(options: {
         return;
       }
       if (!release && !remote && !manual) return;
-      state.phase = release ? "ready" : "idle";
       state.version = release?.version || "";
       state.notes = release?.notes?.trim() || "";
+      if (isInstalling()) return;
+      state.phase = release ? "ready" : "idle";
       state.message = release
         ? "新版本已就绪 · " + release.version
         : "暂无可用更新";
@@ -87,24 +110,40 @@ export function autoUpdate(options: {
   async function restart() {
     if (state.phase !== "ready") return;
     const run = epoch;
+    const requested = state.version;
     state.phase = "installing";
-    state.message = "正在保存工作内容…";
-    let installing = false;
+    state.message = "正在等待同步和备份完成…";
+    let reason = "同步或备份仍在进行，请稍后重试。";
     try {
+      if (checking) await pending;
+      if (run !== epoch) return;
+      if (requested !== state.version) {
+        state.message = "检测到更新的版本，请确认版本后再次点击升级。";
+        state.phase = "ready";
+        return;
+      }
+      if (options.wait && !(await options.wait())) throw Error();
+      if (run !== epoch) return;
+      state.message = "正在保存工作内容…";
+      reason = "当前内容尚未保存，请处理保存提示后重试。";
       if (!(await options.save())) throw Error();
       if (run !== epoch) return;
-      installing = true;
-      state.message = "正在安装更新…";
-      await options.install();
+      reason = "安装失败，请在同步与备份中重新检查更新。";
+      if (!installed) {
+        state.message = "正在安装更新…";
+        await options.install(requested);
+        installed = true;
+      }
+      reason = "新版本已写入，请正常退出后重新打开 WAO。";
+      state.message = "正在重新启动 WAO…";
       await relaunch();
-    } catch {
+    } catch (error) {
       if (run !== epoch) return;
-      state.phase = installing ? "error" : "ready";
-      state.message = installing
-        ? "升级未完成，请重新打开应用并检查版本"
-        : "请等待保存、同步或备份完成后重试";
-      if (installing) next = nextLocal = 0;
+      state.message = error instanceof UpdateBlocked ? error.message : reason;
+      state.phase = "ready";
     }
   }
   return { state, reset, check, restart };
 }
+
+export class UpdateBlocked extends Error {}

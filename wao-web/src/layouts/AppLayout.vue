@@ -4,8 +4,8 @@ import { useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
 const { keyboardOpen } = useMobileVisualViewport()
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
 import NavigationContext from '@/components/nav/NavigationContext.vue'
 import SideNav from '@/components/nav/SideNav.vue'
@@ -48,8 +48,17 @@ import {
 import type { ModuleId } from '@/types'
 
 const localHost = desktopHost()
-function quickAction(event: Event) {
+const router = useRouter()
+const quickDrawing = ref(false)
+if (localHost) provide('wao-quick-drawing', quickDrawing)
+async function quickAction(event: Event) {
   const action = (event as CustomEvent).detail
+  if (action === 'settings') await router.push('/settings')
+  if (action === 'drawing') {
+    if (ui.taskComposerLocked || ui.modal) return
+    if (route.path !== '/drawings') await router.push('/drawings')
+    if (route.path === '/drawings') quickDrawing.value = true
+  }
   if (action === 'note') newNote()
   if (action === 'task') ui.openNewTask()
 }
@@ -77,6 +86,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => stopDesktopToolbar?.())
 const route = useRoute()
+watch(() => route.path, path => { if (path !== '/drawings') quickDrawing.value = false })
 const compactWorkspaceFooter = computed(() => ['todo', 'calendar', 'focus', 'projects', 'knowledge'].includes(String(route.meta.module || '')))
 const mobileMenuOpen = ref(false)
 const mobileMenuButton = ref<HTMLButtonElement>()

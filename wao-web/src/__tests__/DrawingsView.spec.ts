@@ -130,6 +130,26 @@ describe('个人草图优化', () => {
     ])
   })
 
+  it('桌面快速画图等目录就绪，只在可见的主画布新建一次', async () => {
+    const request = ref(true)
+    const visible = ref(false)
+    vi.mocked(createDrawing).mockResolvedValue(drawing({ id: 'new1' }))
+    const wrapper = mount(DrawingsView, { global: { provide: { 'wao-quick-drawing': request, [pageVisibleKey]: visible } } })
+    try {
+      await flushPromises()
+      expect(createDrawing).not.toHaveBeenCalled()
+      visible.value = true
+      await flushPromises()
+      expect(request.value).toBe(false)
+      expect(createDrawing).toHaveBeenCalledTimes(1)
+      visible.value = false
+      await flushPromises()
+      visible.value = true
+      await flushPromises()
+      expect(createDrawing).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('草图工具栏默认对象吸附并记住本机模式', async () => {
     const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true } })
     await flushPromises()
