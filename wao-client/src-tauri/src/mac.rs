@@ -356,7 +356,25 @@ fn snapshot(db: &Connection, dest: &Path, password: &str) -> Result<()> {
     Ok(())
 }
 
-type PreparedUpdate = (tauri_plugin_updater::Update, Vec<u8>);
+#[cfg(target_os = "macos")]
+#[path = "local_update.rs"]
+mod local_update;
+
+enum PreparedUpdate {
+    Server(Box<tauri_plugin_updater::Update>, Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Local(local_update::Release, Vec<u8>),
+}
+
+impl PreparedUpdate {
+    fn metadata(&self) -> Value {
+        match self {
+            Self::Server(u, _) => json!({"version":u.version, "notes":u.body}),
+            #[cfg(target_os = "macos")]
+            Self::Local(u, _) => json!({"version":u.version, "notes":u.notes}),
+        }
+    }
+}
 struct Vault {
     cookies: Arc<reqwest::cookie::Jar>,
     prepared: Option<PreparedUpdate>,
@@ -651,8 +669,8 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
             .as_ref()
             .filter(|v| v.profile == profile && v.client.is_some())
             .ok_or("请联网登录")?;
-        if let Some((u, _)) = &v.prepared {
-            return Ok(json!({"version":u.version, "notes":u.body}));
+        if let Some(u) = &v.prepared {
+            return Ok(u.metadata());
         }
         v.cookies.clone()
     };
@@ -688,7 +706,7 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
         .as_mut()
         .filter(|v| Arc::ptr_eq(&cookies, &v.cookies))
         .ok_or("账号已切换")?;
-    v.prepared = Some((update, bytes));
+    v.prepared = Some(PreparedUpdate::Server(Box::new(update), bytes));
     Ok(meta)
 }
 // Records are serialized once by commit(). Avoid parsing, cloning and encoding every
@@ -754,6 +772,24 @@ async fn workspace(
     }
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
+        #[cfg(target_os = "macos")]
+        if action == "prepare_local_update" {
+            let cookies = {
+                let guard = state.lock().map_err(|_| "工作区已锁定")?;
+                let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("请先解锁")?;
+                if let Some(u) = &v.prepared {
+                    return Ok(u.metadata());
+                }
+                v.cookies.clone()
+            };
+            let Some((release, bytes)) = local_update::prepare(&app.path().home_dir()?, &app.package_info().version)? else {
+                return Ok(Value::Null);
+            };
+            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let v = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)).ok_or("账号已切换")?;
+            let update = v.prepared.get_or_insert(PreparedUpdate::Local(release, bytes));
+            return Ok(update.metadata());
+        }
         if action == "read" {
             let key = label.strip_prefix("reader-").ok_or("阅读窗口无效")?;
             let guard = state.lock().map_err(|_| "本机已锁定")?;
@@ -826,9 +862,13 @@ async fn workspace(
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
         if action == "install_update" {
-            let (update, bytes) = v.prepared.take().ok_or("请重新检查更新")?;
+            let prepared = v.prepared.take().ok_or("请重新检查更新")?;
             drop(guard);
-            update.install(bytes)?;
+            match prepared {
+                PreparedUpdate::Server(update, bytes) => update.install(bytes)?,
+                #[cfg(target_os = "macos")]
+                PreparedUpdate::Local(release, bytes) => release.install(bytes, &app.path().home_dir()?)?,
+            }
             return Ok(Value::Null);
         }
         if action == "reader" {

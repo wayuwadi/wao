@@ -4,8 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo '需要 macOS' >&2; exit 1; }
 mode=${1:-local}
+unset WAO_LOCAL_UPDATE_PIN
 case "$mode" in
   local) config='{}' ;;
+  local-update)
+    config='{}'
+    WAO_LOCAL_UPDATE_PIN=$(node scripts/local-mac-update.mjs public)
+    export WAO_LOCAL_UPDATE_PIN ;;
   release)
     : "${APPLE_SIGNING_IDENTITY:?缺少 Developer ID Application}"
     : "${TAURI_SIGNING_PRIVATE_KEY:?缺少更新签名密钥}"
@@ -14,7 +19,7 @@ case "$mode" in
       [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" && -n "${APPLE_API_KEY_PATH:-}" ]] ||
       { echo '缺少公证凭据' >&2; exit 2; }
     config=$(node -p 'JSON.stringify({bundle:{createUpdaterArtifacts:true,macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}})') ;;
-  *) echo '使用 local 或 release' >&2; exit 2 ;;
+  *) echo '使用 local、local-update 或 release' >&2; exit 2 ;;
 esac
 npm test
 (cd src-tauri && cargo test --locked --lib)
@@ -46,3 +51,6 @@ if [[ "$mode" == release ]]; then
 fi
 hdiutil verify "$dmg"
 shasum -a 256 "$dmg"
+if [[ "$mode" == local-update ]]; then
+  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-}"
+fi

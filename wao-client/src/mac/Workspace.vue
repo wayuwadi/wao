@@ -5,6 +5,7 @@ import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import { autoUpdate } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
@@ -97,7 +98,11 @@ let saveWorkspace: (() => Promise<boolean>) | undefined;
 function bindUpdateGuard(save?: () => Promise<boolean>) {
   saveWorkspace = save;
 }
+const installedVersion = ref("");
 const updater = autoUpdate({
+  prepareLocal: !windows && import.meta.env.PROD
+    ? () => session.value ? call("prepare_local_update") : Promise.resolve(null)
+    : undefined,
   online: () =>
     import.meta.env.PROD && !!session.value?.online && navigator.onLine,
   prepare: () => call("prepare_update"),
@@ -259,16 +264,21 @@ const savedLogin = windows ? undefined : {
   forget: () => call("forget_login"),
   notice: "",
 };
+const waitingForLogin = ref(false);
 let checkedLogin = false;
 async function resumeLogin() {
   if (!savedLogin || checkedLogin || session.value) return;
   checkedLogin = true;
+  const slowLogin = setTimeout(() => (waitingForLogin.value = true), 2000);
   try {
     const hint = await savedLogin.hint();
     if (!hint?.auto || !navigator.onLine || session.value) return;
     return await open({ email: hint.email, automatic: true, saved: true });
   } catch {
     savedLogin.notice = "自动登录未成功，请检查网络或重新输入密码。";
+  } finally {
+    clearTimeout(slowLogin);
+    waitingForLogin.value = false;
   }
 }
 async function open(args: object) {
@@ -310,10 +320,8 @@ async function open(args: object) {
       if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
     } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
-    if (s.online) {
-      void sync();
-      void updater.check();
-    }
+    if (s.online) void sync();
+    void updater.check();
   } finally {
     busy.value = false;
   }
@@ -780,7 +788,10 @@ onMounted(() => {
     void sync();
     void updater.check();
   });
-  setInterval(() => void updater.check(), 15 * 60000);
+  void getVersion().then((v) => (installedVersion.value = v)).catch(() => {});
+  setInterval(() => {
+    if (session.value) void updater.check();
+  }, windows ? 15 * 60000 : 60000);
   setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     void sync();
@@ -936,6 +947,9 @@ defineExpose({
 });
 </script>
 <template>
+  <p v-if="waitingForLogin" role="status" class="login-progress">
+    正在打开工作区。如 macOS 提示访问钥匙串，请先完成系统验证。
+  </p>
   <dialog ref="blocking" class="storage" aria-label="正在升级" @cancel.prevent>
     <p role="status">{{ updater.state.message }}</p>
   </dialog>
@@ -1033,14 +1047,15 @@ defineExpose({
       >
       <p>快速任务　{{ windows ? "Ctrl + Shift + U" : "⌘ ⇧ U" }}</p>
       <h3>版本更新</h3>
+      <p v-if="installedVersion">当前版本 {{ installedVersion }}</p>
       <p>{{ updater.state.message }}</p>
       <WaoButton v-if="updater.state.phase === 'ready'" @click="updater.restart"
-        >重启 APP 升级</WaoButton
+        >重启并升级</WaoButton
       >
       <WaoButton
         v-else
         :disabled="
-          !session.online || updating || updater.state.phase === 'checking'
+          (windows && !session.online) || updating || updater.state.phase === 'checking'
         "
         @click="updater.check(true)"
         >检查更新</WaoButton
@@ -1143,6 +1158,13 @@ defineExpose({
   </dialog>
 </template>
 <style scoped>
+.login-progress {
+  position: fixed;
+  inset: 45% var(--wao-space-2) auto;
+  text-align: center;
+  color: var(--wao-text-secondary);
+  pointer-events: none;
+}
 .storage.decision {
   width: min(420px, 90vw);
 }

@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { Popover } from 'ant-design-vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
-defineProps<{ host: NonNullable<Window['waoDesktop']> }>()
+const props = defineProps<{ host: NonNullable<Window['waoDesktop']> }>()
 const open = ref(false)
+watch(() => props.host.update.phase, phase => {
+  open.value = phase === 'ready'
+}, { immediate: true })
 </script>
 
 <template>
@@ -13,13 +16,13 @@ const open = ref(false)
       <i class="ri-arrow-up-circle-fill" aria-hidden="true"></i>新版本
     </button>
     <template #content>
-      <section class="ready-card" aria-label="桌面版本更新" @keydown.esc="open = false">
+      <section class="ready-card" aria-label="桌面版本更新" aria-live="polite" @keydown.esc="open = false">
         <header><i class="ri-arrow-up-circle-fill" aria-hidden="true"></i><strong>新版本已就绪</strong>
           <button type="button" aria-label="关闭更新提示" @click="open = false"><i class="ri-close-line"></i></button>
         </header>
         <p>{{ host.update.version }}{{ host.update.notes ? ' · ' + host.update.notes : '' }}</p>
         <p v-if="host.update.message.startsWith('请等待')" role="status">{{ host.update.message }}</p>
-        <WaoButton class="restart" @click="host.restartUpdate()">重启 APP 升级</WaoButton>
+        <WaoButton class="restart" @click="host.restartUpdate()">重启并升级</WaoButton>
       </section>
     </template>
   </Popover>
