@@ -12,6 +12,21 @@ vi.mock('@/api/system', () => ({
 }))
 
 describe('网站备案页脚', () => {
+  it('客户端不渲染网站页脚，也不请求备案信息', async () => {
+    const { fetchPublicSiteInfo } = await import('@/api/system')
+    vi.mocked(fetchPublicSiteInfo).mockClear()
+    vi.stubGlobal('waoDesktop', {})
+    try {
+      const wrapper = mount(SiteFooter, { props: { showBrand: true, reserveMobileActions: true } })
+      await flushPromises()
+      expect(wrapper.find('footer').exists()).toBe(false)
+      expect(fetchPublicSiteInfo).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('展示网站名称、简介和可点击的备案号', async () => {
     const wrapper = mount(SiteFooter)
     await flushPromises()
@@ -37,7 +52,7 @@ describe('网站备案页脚', () => {
     await flushPromises()
 
     expect(wrapper.find('footer').exists()).toBe(true)
-    expect(wrapper.get('a[href="/download"]').text()).toBe('下载 WAO')
+    expect(wrapper.get('a[href="/download"]').text()).toBe('浏览器使用')
     expect(wrapper.find('a[href="https://beian.miit.gov.cn"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('ICP备')
   })

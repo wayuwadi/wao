@@ -352,7 +352,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 <template>
   <div
     class="shell"
-    :class="{ 'desktop-shell': desktopToolbar, 'legacy-desktop-shell': legacyDesktopToolbar, 'mobile-keyboard-open': keyboardOpen }"
+    :class="{ 'native-app': !!localHost, 'desktop-shell': desktopToolbar, 'legacy-desktop-shell': legacyDesktopToolbar, 'mobile-keyboard-open': keyboardOpen }"
     :data-control-style="preferences.effectiveControlStyle"
     :data-page-layout="preferences.pageLayoutStyle"
   >
@@ -729,33 +729,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .bell i {
   font-size: 16px;
 }
-.content:has(.cal),
-.content:has(.drawings-page),
-.content:has(.vault) {
+/* Cached tabs stay mounted. Only the visible tab may lock outer scrolling. */
+.content:has(.tab-visible :is(.cal, .drawings-page, .vault, .bounded-workspace, .detail-quadrant)) {
   overflow: hidden;
 }
-.page-stage:has(.drawings-page),
-.page-stage:has(.vault) {
+.page-stage:has(.tab-visible :is(.cal, .drawings-page, .vault, .bounded-workspace, .detail-quadrant)) {
   flex: 1 1 0;
   min-height: 0;
   align-items: stretch;
   overflow: hidden;
 }
-.page-body:has(.drawings-page),
-.page-body:has(.vault) {
+.page-body:has(.tab-visible :is(.cal, .drawings-page, .vault, .bounded-workspace, .detail-quadrant)) {
   min-height: 0;
   overflow: hidden;
 }
-.page-stage:has(.cal) {
-  flex: 1 1 0;
-  min-height: 0;
-  align-items: stretch;
-  overflow: hidden;
-}
-.page-body:has(.cal) {
-  min-height: 0;
-  overflow: hidden;
-}
+.page-body:has(.tab-visible :is(.bounded-workspace, .detail-quadrant)) { display: flex; }
 .content {
   flex: 1;
   overflow-y: auto;
@@ -777,7 +765,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   width: auto;
   flex: 1 1 0;
 }
-.page-stage:has(.home) { align-items: stretch; }
+.page-stage:has(.tab-visible .home) { align-items: stretch; }
 @media (min-width: 821px) {
   .content.focus-content {
     overflow: hidden;
@@ -794,27 +782,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   }
 }
 @container app-main (min-width: 1101px) {
-  .content:has(.notes-page) {
+  .content:has(.tab-visible .notes-page) {
     overflow: hidden;
   }
-  .page-stage:has(.notes-page) {
+  .page-stage:has(.tab-visible .notes-page) {
     flex: 1 1 0;
     min-height: 0;
     align-items: stretch;
     overflow: hidden;
   }
-  .page-body:has(.notes-page) {
+  .page-body:has(.tab-visible .notes-page) {
     min-height: 0;
     overflow: hidden;
   }
 }
 /* 四象限占据可用视口，列表分别滚动；不让某一格的长清单撑走其他象限。 */
-.page-stage:has(.quadrant-view) {
+.page-stage:has(.tab-visible .quadrant-view) {
   flex: 1 1 0;
   min-height: 360px;
   align-items: stretch;
 }
-.page-body:has(.quadrant-view) {
+.page-body:has(.tab-visible .quadrant-view) {
   display: flex;
   min-height: 0;
 }
@@ -972,10 +960,4 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   .header .quick-actions :deep(.tools-trigger) { border-radius: 8px; }
   .header .quick-actions :deep(.tools-trigger:not(.has-update)) { border-color: transparent; }
 }
-</style>
-
-<style scoped>
-.content:has(.bounded-workspace, .detail-quadrant) { overflow:hidden; }
-.page-stage:has(.bounded-workspace, .detail-quadrant) { flex:1 1 0; min-height:0; overflow:hidden; align-items:stretch; }
-.page-body:has(.bounded-workspace, .detail-quadrant) { display:flex; min-height:0; overflow:hidden; }
 </style>

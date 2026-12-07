@@ -66,3 +66,33 @@
 /* Password workspace keeps its content padding while aligning its left edge with navigation. */
 .shell[data-page-layout] .page-body .wao-page-frame.vault,
 .tab-page-window.floating[data-page-layout] .window-content .wao-page-frame.vault { max-width: none; padding: 0; }
+
+/* Installed clients have no website footer. Keep floating windows and web pages independent. */
+@media (min-width: 761px) {
+  .shell.native-app[data-page-layout] {
+    --wao-header-h: 46px;
+    --wao-page-gutter: clamp(12px, 2cqi, var(--wao-space-3));
+  }
+
+  .shell.native-app .page-body .wao-page-frame.notes-page {
+    padding-block: var(--wao-space-2) 12px;
+  }
+
+  .shell.native-app .bounded-workspace .todo-list-header { padding-bottom: var(--wao-space-1); }
+  .shell.native-app .bounded-workspace .todo-list-header > header { margin-bottom: var(--wao-space-1); }
+  .shell.native-app .drawings-page:not(.embedded, :fullscreen) .drawing-toolbar {
+    padding-block: 4px;
+    min-height: 46px;
+  }
+
+  /* A hidden, cached tab must not set the height of the current page. */
+  .shell.native-app .page-stage:has(.tab-visible > .window-content > :is(.kb-detail, .quick-link-host, .external-host, .chat-page)) {
+    flex: 1 1 0;
+    min-height: 0;
+    align-items: stretch;
+  }
+  .shell.native-app .tab-visible > .window-content > :is(.kb-detail, .quick-link-host, .external-host, .chat-page) {
+    height: 100%;
+    min-height: 0;
+  }
+}
