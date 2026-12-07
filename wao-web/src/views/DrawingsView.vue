@@ -28,6 +28,7 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import { loadOfficialDrawingLibrary, officialDrawingLibraryUrl } from '@/utils/drawingLibraryCatalog'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
+import WaoLogo from '@/components/WaoLogo.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -54,12 +55,17 @@ function loadCanvas() {
     .then((module) => module.default)
     .catch((cause: unknown) => { canvasModule = undefined; throw cause })
 }
+function warmCanvas() {
+  if (!canvasModule) void loadCanvas().catch(() => undefined)
+}
 const DrawingCanvas = defineAsyncComponent({
   loader: loadCanvas,
-  loadingComponent: {
-    render: () => h('div', { class: 'canvas-loading', role: 'status' }, '正在加载画布…'),
-  },
   errorComponent: {
+    mounted() {
+      // Let the retry action take the place of the opening indicator.
+      awaitingCanvas.value = false
+      coverCanvasKey.value = ''
+    },
     render: () =>
       h('div', { class: 'canvas-loading', role: 'alert' }, [
         h('p', '画布加载失败，草图内容已保留。'),
@@ -67,6 +73,7 @@ const DrawingCanvas = defineAsyncComponent({
           'button',
           {
             onClick: () => {
+              awaitingCanvas.value = true
               canvasKey.value = `${activeId.value}:${++canvasGeneration}`
             },
           },
@@ -376,7 +383,7 @@ const dirty = ref(false)
 const parked = new Set(restored.ids)
 let replaying: Promise<void> | undefined
 let replayId = ''
-let openingId = ''
+const openingId = ref('')
 const localView = ref(false)
 const recovery = createReadRecovery<'probe' | 'save' | 'open' | 'directory' | 'groups' | 'parked' | 'local'>({
   pending: new Set(),
@@ -446,6 +453,11 @@ const tabs = computed(() => {
 const tabPanelId = useId()
 const tabsBusy = computed(() => transitioning.value || !!deletingId.value || restoringVersion.value !== null || renaming.value)
 const coverCanvasKey = ref('')
+const awaitingCanvas = ref(false)
+const openingCanvas = computed(() => loadingFile.value || awaitingCanvas.value)
+const openingTitle = computed(() => openingId.value
+  ? files.value.find(file => file.id === openingId.value)?.title
+  : current.value?.title)
 const canvasLayers = computed(() => [
   ...Array.from(cachedDrawings.values(), drawing => drawing.canvas), activeCanvas.value,
 ].filter(layer => layer !== undefined))
@@ -588,7 +600,7 @@ async function loadDirectory() {
 async function warmRestoredTabs(allowed: Set<string>) {
   for (const id of restored.ids) {
     const eligible = () => sameOwner() && connected.value && allowed.has(id) && openIds.value.includes(id) &&
-      id !== activeId.value && id !== openingId
+      id !== activeId.value && id !== openingId.value
     if (!eligible()) continue
     try {
       const known = await readDrawingSnapshot(snapshotScope, id)
@@ -656,9 +668,9 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   loadingFile.value = true
   openFailure.value = undefined
   clearTimeout(saveTimer)
-  void loadCanvas().catch(() => undefined)
+  warmCanvas()
 
-  openingId = id
+  openingId.value = id
   const settled = settleEdits(true)
   const cached = cachedDrawings.get(id)
   const localFile = localDrawings()?.file(id)
@@ -754,6 +766,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     versionsError.value = ''
     loadingVersions.value = false
     canvasKey.value = reusable?.key ?? `${id}:${++canvasGeneration}`
+    awaitingCanvas.value = !reusable
     if (reusable) canvasReady(reusable.key, reusable.tidy)
     else if (cover && canvasLayers.value.some(layer => layer.key === cover)) coverCanvasKey.value = cover
     updateSummary(remote)
@@ -779,7 +792,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     if (token === loadToken) {
       loadingFile.value = false
       transitioning.value = false
-      openingId = ''
+      openingId.value = ''
       if (instant && current.value?.id === id && sameOwner() && connected.value) void refreshOnReturn()
       if (connected.value && parked.size) void syncParked()
     }
@@ -788,7 +801,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
 
 function syncDrawingLink(id: string) {
   if (!localRouter || !localRoute?.query.drawing || localRoute.query.drawing === id || !pageVisible.value) return
-  handledRouteDrawing = id
+  // Keep the old query marked as handled until the router publishes the new one.
   void localRouter.replace({ path: localRoute.path, query: { ...localRoute.query, drawing: id || undefined }, hash: localRoute.hash })
 }
 
@@ -812,6 +825,7 @@ function resetActiveDrawing() {
   activeId.value = ''
   current.value = null
   sceneJson.value = ''
+  awaitingCanvas.value = false
   canvasKey.value = 'empty'
   syncState.value = 'saved'
   dirty.value = false
@@ -944,6 +958,7 @@ function canvasChanged(nextScene: string) {
 function canvasReady(key: string, canvas?: DrawingTidyCanvas) {
   if (key !== canvasKey.value) return
   tidyCanvas.value = canvas
+  awaitingCanvas.value = false
   readyCanvasKey = key
   if (current.value?.id === photoFitId.value) photoFitId.value = undefined
   coverCanvasKey.value = ''
@@ -1057,7 +1072,7 @@ function syncParked() {
   if (replaying || !connected.value || !sameOwner() || props.embedded) return replaying
   replaying = (async () => {
     for (const id of [...parked]) {
-      const eligible = () => sameOwner() && openIds.value.includes(id) && id !== activeId.value && id !== openingId
+      const eligible = () => sameOwner() && openIds.value.includes(id) && id !== activeId.value && id !== openingId.value
       if (!eligible()) continue
       replayId = id
       try {
@@ -1515,7 +1530,7 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', fullscreenChanged)
   refreshLibrary()
   checkLibraryInstallLink()
-  if (desktopHost() && !props.embedded) void loadCanvas().catch(() => undefined)
+  if (desktopHost() && !props.embedded) warmCanvas()
   void loadList()
   void loadGroups()
 })
@@ -1816,6 +1831,8 @@ defineExpose({ flush: flushEmbedded })
             :title="file.title"
             :aria-current="activeId === file.id ? 'true' : undefined"
             :disabled="transitioning || !!deletingId || restoringVersion !== null"
+            @pointerenter="warmCanvas"
+            @focus="warmCanvas"
             @click="openFile(file.id)"
           >
             <i class="ri-artboard-line file-icon" aria-hidden="true"></i>
@@ -2046,7 +2063,7 @@ defineExpose({ flush: flushEmbedded })
       <div class="canvas-shell" :id="tabs.length ? tabPanelId : undefined"
         :role="activeId && tabs.length ? 'tabpanel' : undefined"
         :aria-labelledby="activeId && tabs.length ? `${tabPanelId}-${activeId}` : undefined"
-        :aria-busy="loadingFile || !!coverCanvasKey">
+        :aria-busy="openingCanvas">
           <div
             v-for="layer in (canvasVisited ? canvasLayers : [])"
             :key="layer.key"
@@ -2070,13 +2087,10 @@ defineExpose({ flush: flushEmbedded })
               @save="layer.key === canvasKey && saveNow()"
             />
           </div>
-          <div v-if="current && (loadingFile || coverCanvasKey)" class="canvas-switch-status" role="status">
-            <i class="ri-loader-4-line spin" aria-hidden="true"></i>
-            <span>正在打开草图</span>
-          </div>
-        <div v-else-if="!current && loadingFile" class="canvas-loading" role="status">
-          <i class="ri-loader-4-line spin"></i>
-          <span>正在打开草图</span>
+        <div v-if="openingCanvas" class="canvas-switch-status" role="status" aria-atomic="true">
+          <WaoLogo aria-hidden="true" />
+          <span class="opening-title">{{ openingTitle ? `正在打开「${openingTitle}」` : '正在打开草图' }}</span>
+          <span class="opening-track" aria-hidden="true"></span>
         </div>
         <div v-else-if="!current && !embedded && !loadingList && !error && !openFailure && !listError" class="canvas-empty">
           <span><i class="ri-draft-line"></i></span>
@@ -2089,6 +2103,8 @@ defineExpose({ flush: flushEmbedded })
               :key="file.id"
               class="recent-file"
               :disabled="transitioning"
+              @pointerenter="warmCanvas"
+              @focus="warmCanvas"
               @click="openFile(file.id)"
             >
               <i class="ri-draft-line"></i><span>{{ file.title }}</span
@@ -2622,18 +2638,52 @@ defineExpose({ flush: flushEmbedded })
 }
 .canvas-switch-status {
   position: absolute;
+  inset: 0;
   z-index: 2;
-  inset-block-start: var(--wao-space-2);
-  inset-inline-end: var(--wao-space-2);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: var(--wao-space-1);
-  padding: var(--wao-space-1);
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
+  justify-content: center;
+  gap: var(--wao-space-2);
   background: var(--wao-bg-card);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-help);
+  pointer-events: none;
+  animation: opening-appear 140ms ease-out 120ms backwards;
+}
+.opening-title {
+  max-width: min(80%, 28em);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.opening-track {
+  width: min(42%, 164px);
+  height: 3px;
+  border-radius: var(--wao-radius-control);
+  overflow: hidden;
+  background: var(--wao-primary-soft);
+}
+.opening-track::after {
+  content: '';
+  display: block;
+  height: 100%;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--wao-primary);
+  animation: opening-sweep 950ms ease-in-out infinite alternate;
+}
+@keyframes opening-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes opening-sweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(150%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-switch-status { animation-duration: 0s; }
+  .opening-track::after { animation: none; width: 100%; }
 }
 .canvas-loading,
 .canvas-empty {
