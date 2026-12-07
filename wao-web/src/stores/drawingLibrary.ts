@@ -1,7 +1,8 @@
 import type { LibraryItem, LibraryItems } from '@excalidraw/excalidraw/types'
 import { defineStore } from 'pinia'
-import { ref, shallowRef, watch } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { fetchDrawingLibrary, updateDrawingLibrary } from '@/api/drawings'
+import { createReadRecovery, isTransientReadFailure } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
 
 export function sameLibraryItem(a: LibraryItem, b: LibraryItem) {
@@ -27,8 +28,17 @@ export const useDrawingLibraryStore = defineStore('drawingLibrary', () => {
     }
   }
   let context = newContext()
+  const recovery = createReadRecovery<'library'>({
+    pending: new Set(),
+    identity: () => session.userId || '',
+    available: () => !document.hidden,
+    failed: () => true,
+    retry: () => sync(),
+  })
+  onScopeDispose(recovery.dispose)
 
   watch(() => [session.account?.accountId, session.userId], () => {
+    recovery.reset()
     context.controller.abort()
     context = newContext()
     items.value = []
@@ -63,10 +73,16 @@ export const useDrawingLibraryStore = defineStore('drawingLibrary', () => {
           }
           items.value = withChanges(remote, active.changes)
           pending.value = active.changes.size > 0
+          recovery.succeeded('library')
           error.value = ''
         } while (active.changes.size)
       } catch (cause) {
         if (active !== context) return
+        if (isTransientReadFailure(cause)) {
+          recovery.queue('library', cause)
+          // Unsynced library edits only live in memory. Keep their warning visible.
+          if (!pending.value) { error.value = ''; return }
+        } else recovery.succeeded('library')
         const detail = cause as { response?: { status?: number; data?: { message?: string } } }
         error.value = detail.response?.status === 400 && detail.response.data?.message
           ? detail.response.data.message
