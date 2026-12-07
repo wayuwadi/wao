@@ -16,5 +16,6 @@
 - HTTP API、工作区 MCP 和 CLI 能力说明随功能同步，不把新能力自动授予旧令牌。
 - 界面沿用 `docs/design/wao-ui-system.md`、现有主题 token 和公共组件；设置布局遵循 `docs/design/settings-ui-pattern.md`。
 - 编辑功能覆盖草稿、保存失败和并发修改；按需求完成真实链路验收，不把“合并”报告为“已上线”。
+- 本机 WAO 升级以 Mac App 为主要验收端。共享界面改动在同一批次核对网页和 Mac，基于同一份业务代码更新 Mac 版本、构建并升级本机应用，核对实际运行版本和关键功能。保留旧包，保护未保存的编辑，禁止强退。Windows 走独立构建与升级验证。分别报告各端的上线、安装和验证状态，不把网页发布或安装包构建当作客户端已升级。
 
 提交前运行相称测试。Windows 发布输入测试：`pwsh -NoProfile -File tests/deployment/WindowsBuildInputs.Tests.ps1`。页面修改运行类型检查、相关 Vitest 和 UI 规范检查。
