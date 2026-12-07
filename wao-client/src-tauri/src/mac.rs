@@ -367,6 +367,14 @@ enum PreparedUpdate {
 }
 
 impl PreparedUpdate {
+    fn version(&self) -> &str {
+        match self {
+            Self::Server(u, _) => &u.version,
+            #[cfg(target_os = "macos")]
+            Self::Local(u, _) => &u.version,
+        }
+    }
+
     fn metadata(&self) -> Value {
         match self {
             Self::Server(u, _) => json!({"version":u.version, "notes":u.body}),
@@ -774,20 +782,27 @@ async fn workspace(
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         #[cfg(target_os = "macos")]
         if action == "prepare_local_update" {
-            let cookies = {
+            let (cookies, minimum) = {
                 let guard = state.lock().map_err(|_| "工作区已锁定")?;
                 let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("请先解锁")?;
-                if let Some(u) = &v.prepared {
-                    return Ok(u.metadata());
-                }
-                v.cookies.clone()
+                let minimum = match &v.prepared {
+                    Some(update) => semver::Version::parse(update.version())?,
+                    None => app.package_info().version.clone(),
+                };
+                (v.cookies.clone(), minimum)
             };
-            let Some((release, bytes)) = local_update::prepare(&app.path().home_dir()?, &app.package_info().version)? else {
+            // Verify only the small manifest on each poll. Read the archive only for a newer version.
+            let Some((release, bytes)) = local_update::prepare(&app.path().home_dir()?, &minimum)? else {
                 return Ok(Value::Null);
             };
             let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
             let v = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)).ok_or("账号已切换")?;
-            let update = v.prepared.get_or_insert(PreparedUpdate::Local(release, bytes));
+            if let Some(cached) = &v.prepared {
+                if semver::Version::parse(&release.version)?.cmp_precedence(&semver::Version::parse(cached.version())?).is_le() {
+                    return Ok(cached.metadata());
+                }
+            }
+            let update = v.prepared.insert(PreparedUpdate::Local(release, bytes));
             return Ok(update.metadata());
         }
         if action == "read" {
@@ -862,12 +877,25 @@ async fn workspace(
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
         if action == "install_update" {
+            if v.prepared.as_ref().ok_or("请重新检查更新")?.version() != text(&args, "version")? {
+                return Err("版本已变化，请重新检查更新".into());
+            }
+            #[cfg(target_os = "macos")]
+            let home = app.path().home_dir()?;
+            let cookies = v.cookies.clone();
             let prepared = v.prepared.take().ok_or("请重新检查更新")?;
             drop(guard);
-            match prepared {
-                PreparedUpdate::Server(update, bytes) => update.install(bytes)?,
+            let result: Result<()> = match &prepared {
+                PreparedUpdate::Server(update, bytes) => update.install(bytes).map_err(Into::into),
                 #[cfg(target_os = "macos")]
-                PreparedUpdate::Local(release, bytes) => release.install(bytes, &app.path().home_dir()?)?,
+                PreparedUpdate::Local(release, bytes) => release.install(bytes, &home),
+            };
+            if let Err(error) = result {
+                let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                if let Some(v) = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+                    v.prepared.get_or_insert(prepared);
+                }
+                return Err(error);
             }
             return Ok(Value::Null);
         }
@@ -1130,6 +1158,18 @@ pub fn run() {
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                let menu = app.menu().ok_or("应用菜单不可用")?;
+                let items = menu.items()?;
+                let app_menu = items.first().and_then(|item| item.as_submenu()).ok_or("应用菜单不可用")?;
+                let settings = tauri::menu::MenuItem::with_id(
+                    app, "wao-settings", "设置…", true, Some("Cmd+Comma"),
+                )?;
+                app_menu.insert(&settings, 2)?;
+                app_menu.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 3)?;
+            }
+            #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
                 main.with_webview(|view| {
                     extern "C" {
@@ -1143,6 +1183,7 @@ pub fn run() {
                 .text("open", "打开 WAO")
                 .text("note", "快速小记")
                 .text("task", "添加任务")
+                .text("drawing", "新建草图")
                 .separator()
                 .quit()
                 .build()?;
@@ -1153,10 +1194,16 @@ pub fn run() {
             let tray = tray.icon(app.default_window_icon().unwrap().clone());
             tray.menu(&menu)
                 .on_menu_event(|app, event| {
+                    let action = match event.id().as_ref() {
+                        "wao-settings" => "settings",
+                        id @ ("open" | "task" | "note" | "drawing") => id,
+                        _ => return,
+                    };
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.show();
+                        let _ = w.unminimize();
                         let _ = w.set_focus();
-                        let _ = w.emit("quick", event.id().as_ref());
+                        let _ = w.emit("quick", action);
                     }
                 })
                 .build(app)?;
@@ -1179,6 +1226,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
                     let _ = w.show();
                     let _ = w.set_focus();
                 }

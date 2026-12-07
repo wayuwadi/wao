@@ -3,12 +3,12 @@ import { ref, shallowRef, computed, nextTick, onMounted, watch } from "vue";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
-import { autoUpdate } from "./autoUpdate";
+import { autoUpdate, waitForIdle, UpdateBlocked } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
+import { commands, readShortcuts, applyShortcuts } from "./shortcuts";
 import { references, attachmentQueue } from "./attachments";
 import type { Account } from "./transport";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
@@ -85,10 +85,10 @@ const recovery = ref(""),
   restoreKey = ref(""),
   preview = ref<Row[]>([]),
   backups = ref<Backup[]>([]);
-const backupStatus = ref(""),
-  shortcut = ref(
-    localStorage.getItem("mac-quick") || "CommandOrControl+Shift+J",
-  );
+const backupStatus = ref("");
+const shortcutKeys = ref(readShortcuts());
+const shortcutStatus = ref("");
+const bindingKeys = ref(false);
 const saving = ref(0),
   failure = ref(""),
   unsaved = new Map<string, Row>();
@@ -106,6 +106,7 @@ const updater = autoUpdate({
   online: () =>
     import.meta.env.PROD && !!session.value?.online && navigator.onLine,
   prepare: () => call("prepare_update"),
+  wait: () => waitForIdle(() => syncing.value || busy.value || saving.value > 0),
   save: async () => {
     if (
       !saveWorkspace ||
@@ -117,15 +118,30 @@ const updater = autoUpdate({
     await writes;
     return !saving.value && !failure.value && !busy.value && !syncing.value;
   },
-  install: () => call("install_update"),
+  install: async (version) => {
+    try { await call("install_update", { version }); }
+    catch (error) {
+      if (typeof error === "string" && /^(无法|请|安装包|更新包|版本)/.test(error))
+        throw new UpdateBlocked(error);
+      throw error;
+    }
+  },
 });
 const updating = computed(() => updater.state.phase === "installing");
 const blocking = ref<HTMLDialogElement>();
+const updateProblem = ref<HTMLDialogElement>();
+const updateReason = ref("");
 watch(
   updating,
   (active) => {
     if (active) blocking.value?.showModal();
-    else blocking.value?.close();
+    else {
+      blocking.value?.close();
+      if (updater.state.phase === "ready") {
+        updateReason.value = updater.state.message;
+        updateProblem.value?.showModal();
+      }
+    }
   },
   { flush: "sync" },
 );
@@ -720,21 +736,22 @@ async function recover(row: Row) {
 async function quick(kind: string) {
   const w = getCurrentWindow();
   await w.show();
+  await w.unminimize();
   await w.setFocus();
+  if (updating.value || !session.value) return;
+  if (kind === "settings" && settings.value && !busy.value) popup.value?.close();
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 async function shortcuts() {
+  if (bindingKeys.value) return;
+  bindingKeys.value = true;
   try {
-    await unregisterAll();
-    await register(shortcut.value, (e) => {
-      if (e.state === "Pressed") void quick("note");
-    });
-    await register("CommandOrControl+Shift+U", (e) => {
-      if (e.state === "Pressed") void quick("task");
-    });
-    localStorage.setItem("mac-quick", shortcut.value);
+    const errors = await applyShortcuts([...shortcutKeys.value], (id) => void quick(id));
+    shortcutStatus.value = errors || "快捷键已生效";
   } catch {
-    fail("快捷键注册失败，请修改组合键");
+    shortcutStatus.value = "快捷键注册失败，请稍后重试";
+  } finally {
+    bindingKeys.value = false;
   }
 }
 const today = ref(new Date().toLocaleDateString("sv-SE"));
@@ -950,6 +967,11 @@ defineExpose({
   <p v-if="waitingForLogin" role="status" class="login-progress">
     正在打开工作区。如 macOS 提示访问钥匙串，请先完成系统验证。
   </p>
+  <dialog ref="updateProblem" class="storage" aria-label="升级未完成">
+    <strong>升级未完成</strong>
+    <p role="alert">{{ updateReason }}</p>
+    <WaoButton @click="updateProblem?.close()">知道了</WaoButton>
+  </dialog>
   <dialog ref="blocking" class="storage" aria-label="正在升级" @cancel.prevent>
     <p role="status">{{ updater.state.message }}</p>
   </dialog>
@@ -1042,10 +1064,15 @@ defineExpose({
         登录系统时启动 WAO</label
       >
       <h3>快捷键</h3>
-      快速小记 <input v-model="shortcut" /><WaoButton @click="shortcuts"
-        >应用</WaoButton
-      >
-      <p>快速任务　{{ windows ? "Ctrl + Shift + U" : "⌘ ⇧ U" }}</p>
+      <p v-if="!windows">在 WAO 内按 ⌘ , 打开设置。</p>
+      <p>解锁后可在其他应用中使用。留空并应用可停用对应快捷键。</p>
+      <p v-if="!windows">CommandOrControl 表示 ⌘，Alt 表示 ⌥，Shift 表示 ⇧。</p>
+      <label class="shortcut-row" v-for="(command, index) in commands" :key="command.id">
+        {{ command.label }}
+        <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
+      </label>
+      <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
+      <p role="status">{{ shortcutStatus }}</p>
       <h3>版本更新</h3>
       <p v-if="installedVersion">当前版本 {{ installedVersion }}</p>
       <p>{{ updater.state.message }}</p>
@@ -1165,6 +1192,14 @@ defineExpose({
   color: var(--wao-text-secondary);
   pointer-events: none;
 }
+.shortcut-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--wao-space-2);
+  margin-block: var(--wao-space-1);
+}
+.shortcut-row input { min-width: 0; }
 .storage.decision {
   width: min(420px, 90vw);
 }
