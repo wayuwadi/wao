@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { desktopHost } from '@/utils/desktopHost'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import {
   computed,
@@ -120,19 +121,25 @@ const reloadingCloud = ref(false)
 let disposed = false
 let draftQueue: Promise<unknown> = Promise.resolve()
 const sameOwner = () => !disposed && session.userId === owner && session.account?.accountId === accountId
-const files = ref<DrawingFileSummary[]>([])
+function localDrawings() {
+  if (!sameOwner() || props.embedded || !owner) return
+  return desktopHost()?.localDrawings?.(accountId ?? '', owner)
+}
+const files = ref<DrawingFileSummary[]>(localDrawings()?.list() ?? [])
+const hasNativeDirectory = files.value.length > 0
+const initialGroups = localDrawings()?.groups
 const visibleFiles = computed(() =>
   files.value.filter((file) =>
     file.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()),
   ),
 )
 const recentFiles = computed(() => files.value.slice().sort((a, b) => byOrder('f', a, b)).slice(0, 3))
-const groups = ref<DrawingGroup[]>([])
-const assignments = ref<Record<string, string>>({})
+const groups = ref<DrawingGroup[]>(initialGroups?.groups.slice() ?? [])
+const assignments = ref<Record<string, string>>(Object.fromEntries((initialGroups?.assignments ?? []).map(item => [item.fileId, item.groupId])))
 const groupError = ref(''), groupLoading = ref(false), actionBusy = ref(false), backgroundNotice = ref('')
 const groupCollapsed = ref<Record<string, boolean>>({})
 const sidebarWidth = ref(280)
-const order = ref<string[]>([]), orderRevision = ref(0)
+const order = ref<string[]>(initialGroups?.order?.slice() ?? []), orderRevision = ref(initialGroups?.revision ?? 0)
 const dragging = ref<{ kind: 'file' | 'group'; id: string } | null>(null)
 const dropKey = ref('')
 const pageVisible = usePageVisibility()
@@ -449,7 +456,7 @@ watch(canvasKey, () => {
 watch(current, (file, previous) => {
   if (!file) cancelTidy()
   else if (sameOwner() && !props.embedded && (file.id !== previous?.id || file.revision !== previous.revision || file.title !== previous.title)) {
-    void writeDrawingSnapshot(snapshotScope, file).catch(() => {})
+    if (file.createdAt) void writeDrawingSnapshot(snapshotScope, file).catch(() => {})
   }
 })
 onBeforeUnmount(cancelTidy)
@@ -501,8 +508,8 @@ const syncMeta = computed(
         text: draftScene.value === sceneJson.value ? '待同步 · 本机草稿已记录' : '尚未保存',
         icon: 'ri-edit-circle-line',
       },
-      saving: { text: '正在保存到账号', icon: 'ri-loader-4-line' },
-      saved: { text: '已保存到账号', icon: 'ri-cloud-line' },
+      saving: { text: draftScene.value === sceneJson.value && !draftError.value ? '已存本机 · 后台同步' : '正在记录修改', icon: 'ri-cloud-line' },
+      saved: { text: localView.value ? '本机副本' : '已保存到账号', icon: 'ri-cloud-line' },
       error: {
         text:
           draftScene.value === sceneJson.value
@@ -638,7 +645,13 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   openingId = id
   const settled = settleEdits(true)
   const cached = cachedDrawings.get(id)
+  const localFile = localDrawings()?.file(id)
+  const summary = files.value.find(file => file.id === id)
+  const instant = localFile && (!summary || summary.revision === localFile.revision)
+    && !(restored.legacy && id === restored.active) && replayId !== id
+    ? { ...localFile, ...summary, sceneJson: localFile.sceneJson } : undefined
   const remoteRequest = (async () => {
+    if (instant) return { file: instant, local: true }
     if (replayId === id) await replaying
     const known = cached?.file ?? (!props.embedded && openIds.value.includes(id)
       ? await readDrawingSnapshot(snapshotScope, id).catch(() => undefined) : undefined)
@@ -713,11 +726,11 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     draftScene.value = draft?.sceneJson ?? ''
     durableRevision = draft?.revision ?? 0
     durablePending = draft?.pendingSave
-    localView.value = local
-    if (local) recovery.queue('local', new Error('offline'))
-    else confirmDrawingConnection()
+    localView.value = local && (!instant || !connected.value)
+    if (!local) confirmDrawingConnection()
+    else if (!instant || !connected.value) recovery.queue('local', new Error('offline'))
     parked.delete(id)
-    waitingForNetwork.value = local && targetDirty
+    waitingForNetwork.value = localView.value && targetDirty
     draftError.value = ''
     error.value = ''
     ++versionsRequest
@@ -751,6 +764,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
       loadingFile.value = false
       transitioning.value = false
       openingId = ''
+      if (instant && current.value?.id === id && sameOwner() && connected.value) void refreshOnReturn()
       if (connected.value && parked.size) void syncParked()
     }
   }
@@ -1470,6 +1484,7 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', fullscreenChanged)
   refreshLibrary()
   checkLibraryInstallLink()
+  if (desktopHost() && !props.embedded) void loadCanvas().catch(() => undefined)
   void loadList()
   void loadGroups()
 })
@@ -1557,11 +1572,14 @@ async function refreshOnReturn() {
       titleDraft.value = remote.title; updateSummary(remote)
       canvasKey.value = `${id}:${++canvasGeneration}`
       void loadVersions(id)
-    } else if (remote.title !== current.value.title) {
-      current.value = { ...current.value, title: remote.title, updatedAt: remote.updatedAt }
+    } else if (remote.title !== current.value.title || !current.value.createdAt || remote.canShare !== current.value.canShare) {
+      current.value = { ...current.value, title: remote.title, createdAt: remote.createdAt, updatedAt: remote.updatedAt, canShare: remote.canShare }
       titleDraft.value = remote.title; updateSummary(remote)
     }
   } catch (cause) {
+    if (sameOwner() && request === backgroundRequest && current.value?.id === id && isTransientReadFailure(cause) && localDrawings()?.file(id)) {
+      localView.value = true
+    }
     if (localView.value && sameOwner()) recovery.queue('local', cause)
     if (sameOwner() && request === backgroundRequest && pageVisible.value && current.value?.id === id) {
       const status = (cause as { status?: number }).status
@@ -1617,7 +1635,19 @@ useSaveBeforeRefresh(async () => {
     if (library.pending) throw new Error('素材未同步到账号，请先重试同步。')
   }
 })
-if (localRouter) onBeforeRouteLeave(() => settleEdits(!props.embedded))
+// TabWorkspace keeps this editor mounted. An outstanding cloud PUT may take two
+// minutes, but switching modules only requires the latest recoverable local draft.
+if (localRouter) onBeforeRouteLeave(async to => {
+  if (props.embedded || !to.meta.tabKind || to.meta.public) return settleEdits(!props.embedded)
+  if (editingTitle.value) {
+    await saveTitle()
+    if (editingTitle.value) return false
+  }
+  if (!hasDurableScene()) await persistDraft()
+  // An edit or a server acknowledgement can advance the base during the local write.
+  if (!hasDurableScene() && !draftError.value && sameOwner()) await persistDraft()
+  return hasDurableScene()
+})
 async function flushEmbedded() {
   if (!(await settleEdits())) throw new Error(error.value || '画板尚未保存，请重试')
   await persistDraft()
@@ -1676,7 +1706,7 @@ defineExpose({ flush: flushEmbedded })
         <div>
           <strong>我的草图</strong>
           <span>{{
-            loadingList
+            loadingList && !files.length
               ? '正在读取…'
               : listError
                 ? '暂时无法读取'
@@ -1713,7 +1743,7 @@ defineExpose({ flush: flushEmbedded })
         ><input v-model="search" type="search" aria-label="搜索草图" placeholder="搜索草图"
       /></label>
 
-      <div v-if="loadingList" class="list-state">
+      <div v-if="loadingList && !files.length" class="list-state">
         <i class="ri-loader-4-line spin"></i>正在读取文件
       </div>
       <div v-else-if="listError" class="list-state empty-list" role="alert">
@@ -1731,9 +1761,9 @@ defineExpose({ flush: flushEmbedded })
       </div>
       <div v-if="backgroundNotice" class="group-error" role="status">{{ backgroundNotice }} <button type="button" @click="refreshDirectoryOnReturn">重试</button></div>
       <div v-if="groupError" class="group-error" role="alert">{{ groupError }} <button type="button" @click="loadGroups">重试</button></div>
-      <div v-else-if="groupLoading" class="group-error" role="status">正在读取分组…</div>
+      <div v-else-if="groupLoading && !initialGroups && !files.length" class="list-state" role="status">正在读取分组…</div>
       <button type="button" class="group-create" :disabled="groupLoading || !!groupError || actionBusy" @click="showDialog('new-group')"><i class="ri-folder-add-line"></i>新建分组</button>
-      <div v-if="!loadingList && !listError" class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
+      <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
        <section v-for="group in fileGroups" :key="group.id || 'ungrouped'" class="drawing-group">
         <div class="group-header" :class="{ 'drop-target': dropKey === `g:${group.id}` }" :draggable="!!group.id && !search.trim()" @dragstart.stop="group.id && startDrag($event, 'group', group.id)" @dragend.stop="endDrag" @dragover.stop="dragOver($event, `g:${group.id}`)" @drop.stop="dropOnGroup($event, group.id)" @contextmenu.prevent.stop="group.id && openGroupMenu($event, group)">
           <button type="button" class="group-toggle" :aria-expanded="groupCollapsed[group.id] !== true || !!search.trim()" @click="groupCollapsed[group.id] = !groupCollapsed[group.id]"><i :class="groupCollapsed[group.id] && !search.trim() ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i><i class="ri-folder-line"></i>{{ group.name }} <span>{{ group.files.length }}</span></button>
@@ -1877,15 +1907,14 @@ defineExpose({ flush: flushEmbedded })
           :title="syncMeta.text"
         >
           <i
-            :class="[syncMeta.icon, { spin: syncState === 'loading' || syncState === 'saving' }]"
+            :class="[syncMeta.icon, { spin: syncState === 'loading' }]"
           ></i>
           <span>{{ syncMeta.text }}</span>
         </div>
         <button
-          v-if="dirty && syncState !== 'conflict'"
+          v-if="dirty && syncState !== 'conflict' && syncState !== 'saving'"
           class="save-button"
           :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
-          :disabled="syncState === 'saving'"
           @click="saveNow"
         >
           <i class="ri-save-3-line"></i>{{ waitingForNetwork ? '重试保存' : '立即保存' }}
@@ -1926,7 +1955,7 @@ defineExpose({ flush: flushEmbedded })
         </button>
       </header>
 
-      <div v-if="current && !conflict && !draftError && (!connected || waitingForNetwork || localView)" class="drawing-network-status error-banner" role="status">
+      <div v-if="current && !conflict && !draftError && (!connected || (waitingForNetwork && syncState !== 'saving'))" class="drawing-network-status error-banner" role="status">
         <i class="ri-wifi-off-line" aria-hidden="true"></i>
         <span>{{ dirty ? (draftScene === sceneJson && !draftError ? '本机草稿已记录，连接恢复后自动同步' : '连接中断，正在保留本机修改') : '连接中断，仍可查看和编辑当前草图' }}</span>
         <button v-if="dirty && connected && !conflict" @click="useCloudVersion">重新读取云端</button>

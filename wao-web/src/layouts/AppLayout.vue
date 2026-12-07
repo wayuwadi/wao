@@ -307,6 +307,25 @@ function openLocatedTask() {
 }
 watch(() => route.query.task, openLocatedTask)
 
+// Warm only list metadata, after the initial view. The stores coalesce concurrent navigation.
+if (localHost?.previewRows) {
+  let docsTimer: number | undefined
+  let imagesTimer: number | undefined
+  onMounted(() => {
+    const owner = session.account?.accountId
+    const current = () => owner && owner === session.account?.accountId && !document.hidden
+    // Load the bundled task view while idle, before the first switch from notes.
+    if (route.meta.module !== 'todo') void import('@/views/TodoView.vue').catch(() => {})
+    docsTimer = window.setTimeout(() => {
+      if (current() && data.loadStates.docs === 'idle') void data.ensureDocsLoaded()
+    }, 500)
+    imagesTimer = window.setTimeout(() => {
+      if (current() && data.loadStates.images === 'idle') void data.refreshImages()
+    }, 2500)
+  })
+  onBeforeUnmount(() => { window.clearTimeout(docsTimer); window.clearTimeout(imagesTimer) })
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   void session.refreshDirectory()

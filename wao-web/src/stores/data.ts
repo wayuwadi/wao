@@ -4,13 +4,14 @@ import { saveTaskMenuOperation, type TaskMenuAction, type TaskMenuRequest } from
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
 import type { IdentitySelection } from '@/api/digitalMembers'
-import { reactive, ref, watch, onScopeDispose } from 'vue'
+import { reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
 import { connectTaskChanges } from '@/api/taskChanges'
 import { PreviousTodoWriteRecovered } from '@/api/dayWorkspace'
 import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, type CompanionTicket } from '@/composables/quietCompanions'
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { firstMarkdownTextLine } from '@/utils/markdownTitle'
 import { directoryParents } from '@/utils/knowledgeDirectory'
+import { desktopHost } from '@/utils/desktopHost'
 import { taskDraftWindowId, readTaskDrafts, writeTaskDraft, removeTaskDraft, isTaskDraftDeleted, markTaskDraftDeleted } from '@/utils/taskDraftStorage'
 import { defineStore } from 'pinia'
 import {
@@ -97,7 +98,7 @@ import { legacyProjection, resolvedRichContent } from '@/utils/richDoc'
 import { readDocumentDraft, removeDocumentDraft, writeDocumentDraft, type DocumentDraft } from '@/utils/documentDrafts'
 import { nowIso, todayIso } from '@/utils/time'
 import { mergeSubtasks } from '@/utils/subtaskMerge'
-import { mergeServerList } from '@/utils/mergeServerList'
+import { sameJson, mergeServerList } from '@/utils/mergeServerList'
 import { createResourceListLoader } from '@/utils/resourceListLoader'
 import { createReadRecovery } from '@/utils/readRecovery'
 import { isSessionPaused } from '@/utils/sessionRecovery'
@@ -232,6 +233,7 @@ export const useDataStore = defineStore('data', () => {
   const taskDraftWindow = taskDraftWindowId()
   const taskDrafts = ref<Record<string, Task>>(loadTaskDrafts())
   let taskDataMember = useSessionStore().userId
+  let taskDataAccount = useSessionStore().account?.accountId
   /** 用户自建知识库分组（个人库归入其中）。 */
   const myGroups = ref<{ id: string; name: string }[]>([])
 
@@ -326,7 +328,7 @@ export const useDataStore = defineStore('data', () => {
     const requestMember = useSessionStore().userId
     const requestGeneration = dataLoadGeneration
     const requestCurrent = () => requestGeneration === dataLoadGeneration && requestMember === useSessionStore().userId
-    if (taskDataMember !== requestMember) {
+    if (taskDataMember !== requestMember || taskDataAccount !== useSessionStore().account?.accountId) {
       for (const domain of DATA_DOMAINS) {
         loadStates[domain] = EAGER_DATA_DOMAINS.includes(domain) ? 'loading' : 'idle'
         delete loadErrors[domain]
@@ -347,6 +349,20 @@ export const useDataStore = defineStore('data', () => {
       apiLive.value = false
       taskDrafts.value = loadTaskDrafts()
       taskDataMember = requestMember
+      taskDataAccount = useSessionStore().account?.accountId
+    }
+    if (!domains && !tasks.value.length && !projects.value.length && !kbs.value.length) {
+      const preview = localPreview('workspace')
+      if (preview) {
+        projects.value = preview.projects
+        kbs.value = preview.kbs
+        tasks.value = preview.tasks.filter(task => !taskDeletionBlocked(task.id))
+        rememberSubBases(tasks.value, new Set())
+        for (const task of tasks.value) {
+          const draft = taskDrafts.value[task.id]
+          if (draft) Object.assign(task, clone(draft))
+        }
+      }
     }
     const requestedKnowledge = JSON.stringify(kbs.value)
     // 已经进入过知识库 / 图床后，手动“重新加载”要继续刷新这些可见数据；首次启动仍保持按需。
@@ -423,7 +439,7 @@ export const useDataStore = defineStore('data', () => {
           }
           if (!taskSubBases[id]) {
             const remote = loadedTasks.find((task) => task.id === id)
-            if (remote) taskSubBases[id] = clone(remote.subs ?? [])
+            if (remote) taskSubBases[id] = copyTaskData(remote.subs ?? [])
           }
         }
         taskLoadState.value = 'loaded'
@@ -499,7 +515,10 @@ export const useDataStore = defineStore('data', () => {
   let lastServerSyncFingerprint = ''
 
   function serverSyncFingerprint(projectList: Project[], taskList: Task[]) {
-    return JSON.stringify([projectList, taskList])
+    // This fingerprint controls polling cadence only. Always merge the actual response.
+    return JSON.stringify([projectList, taskList.map(task => task.editVersion
+      ? [task.id, task.editVersion, task.subtaskVersion, task.updatedAt, task.status]
+      : task)])
   }
 
   function scheduleSync() {
@@ -1559,10 +1578,23 @@ export const useDataStore = defineStore('data', () => {
     return loadDocs()
   }
 
+  function localPreview(domain: 'notes' | 'workspace') {
+    const session = useSessionStore()
+    if (!session.account?.accountId || !session.userId) return
+    try { return desktopHost()?.previewRows?.(session.account.accountId, session.userId, domain) }
+    catch { return undefined } // A missing/unreadable preview must not stop the real request.
+  }
+
   function loadDocs(): Promise<boolean> {
     if (docsRequest) return docsRequest
     const generation = docMemberGeneration
     const catalogVersion = knowledgeCatalogVersion
+    if (loadStates.docs === 'idle') {
+      const preview = localPreview('notes')
+      for (const note of preview?.notes ?? []) {
+        if (!docs[note.id] && !docPending(note.id)) docs[note.id] = note
+      }
+    }
     const lifecycles = { ...docLifecycleVersions }
     const requested = { ...docs }
     loadStates.docs = 'loading'
@@ -1663,11 +1695,16 @@ export const useDataStore = defineStore('data', () => {
     return member ? `${TASK_DRAFT_KEY}:${member}` : TASK_DRAFT_KEY
   }
 
+  function nativeTaskStorage() {
+    const session = useSessionStore()
+    return desktopHost()?.taskStorage?.(session.account?.accountId ?? '', session.userId)
+  }
+
   function loadTaskDrafts(): Record<string, Task> {
     let recovered: Record<string, Task> = {}
     try {
       const member = useSessionStore().userId
-      recovered = readTaskDrafts(member, taskDraftWindow)
+      recovered = readTaskDrafts(member, taskDraftWindow, nativeTaskStorage())
       const legacyKey = taskDraftStorageKey()
       const legacy = JSON.parse(localStorage.getItem(legacyKey) || '{}') as Record<string, Task>
       // 旧的无成员集合只认明确创建人；无法确认归属的旧记录留在原处。
@@ -1714,6 +1751,9 @@ export const useDataStore = defineStore('data', () => {
   let saveGeneration = 0
   function stopTaskRetries() {
     saveGeneration++
+    localSaved.clear()
+    localWrites.clear()
+    for (const id of Object.keys(taskDraftErrors)) delete taskDraftErrors[id]
     for (const timer of Object.values(taskPersistTimers)) clearTimeout(timer)
     taskRetries.clear()
   }
@@ -1752,7 +1792,11 @@ export const useDataStore = defineStore('data', () => {
   const taskConflictRetries: Record<string, number> = {}
 
   function rememberSubBases(remote: Task[], protectedIds: Set<string>) {
-    for (const task of remote) if (!protectedIds.has(task.id)) taskSubBases[task.id] = clone(task.subs ?? [])
+    for (const task of remote) {
+      if (protectedIds.has(task.id)) continue
+      const subs = task.subs ?? []
+      if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = copyTaskData(subs)
+    }
   }
 
   /**
@@ -1769,17 +1813,45 @@ export const useDataStore = defineStore('data', () => {
     // 没有基线（例如首次加载前就有旧草稿）时以空基线合并：两边的条目都保留，宁可多留不丢
     current.subs = mergeSubtasks(taskSubBases[id] ?? [], current.subs, latest.subs ?? [])
     current.subtaskVersion = latest.subtaskVersion
-    taskSubBases[id] = clone(latest.subs ?? [])
+    taskSubBases[id] = copyTaskData(latest.subs ?? [])
     storeTaskDraft(current)
     return true
   }
 
-  function storeTaskDraft(task: Task) {
-    taskDrafts.value = { ...taskDrafts.value, [task.id]: clone(task) }
+  const localWrites = new Map<string, symbol>()
+  const localSaved = reactive(new Set<string>())
+  function writeLocal(id: string, save: boolean, operation: () => void | Promise<void>) {
+    const token = Symbol()
+    const generation = saveGeneration
+    localWrites.set(id, token)
+    localSaved.delete(id)
+    const finish = (success: boolean) => {
+      if (localWrites.get(id) !== token || generation !== saveGeneration) return
+      localWrites.delete(id)
+      if (!success) taskDraftErrors[id] = true
+      else {
+        delete taskDraftErrors[id]
+        if (save) localSaved.add(id)
+      }
+    }
     try {
-      writeTaskDraft(useSessionStore().userId, taskDraftWindow, task)
-      delete taskDraftErrors[task.id]
-    } catch { taskDraftErrors[task.id] = true }
+      const result = operation()
+      if (result) void result.then(() => finish(true), () => finish(false))
+      else finish(true)
+    } catch { finish(false) }
+  }
+
+  // Clone mutable fields while sharing immutable strings (notably multi-MB inline images).
+  function copyTaskData<T>(value: T): T {
+    if (!value || typeof value !== 'object') return value
+    const raw = toRaw(value)
+    if (Array.isArray(raw)) return raw.map(copyTaskData) as T
+    return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, copyTaskData(v)])) as T
+  }
+
+  function storeTaskDraft(task: Task) {
+    taskDrafts.value = { ...taskDrafts.value, [task.id]: copyTaskData(task) }
+    writeLocal(task.id, true, () => writeTaskDraft(useSessionStore().userId, taskDraftWindow, task, nativeTaskStorage()))
   }
 
   function clearTaskDraft(id: string) {
@@ -1787,10 +1859,7 @@ export const useDataStore = defineStore('data', () => {
     clearTimeout(taskPersistTimers[id])
     const { [id]: _saved, ...rest } = taskDrafts.value
     taskDrafts.value = rest
-    try {
-      removeTaskDraft(useSessionStore().userId, taskDraftWindow, id)
-      delete taskDraftErrors[id]
-    } catch { taskDraftErrors[id] = true }
+    writeLocal(id, false, () => removeTaskDraft(useSessionStore().userId, taskDraftWindow, id, nativeTaskStorage()))
   }
 
   /** 刚被本地改过的任务 id → 时刻。 */
@@ -1837,7 +1906,7 @@ export const useDataStore = defineStore('data', () => {
     const task = taskById(id)
     if (!task) return
     const version = taskPersistVersions[id] ?? 0
-    const snapshot = clone(task)
+    const snapshot = copyTaskData(task)
     const requestMember = useSessionStore().userId
     const generation = saveGeneration
     clearTimeout(taskPersistTimers[id])
@@ -1851,12 +1920,13 @@ export const useDataStore = defineStore('data', () => {
       task.subtaskVersion = saved.subtaskVersion
       task.number = saved.number
       task.updatedAt = saved.updatedAt
-      taskSubBases[id] = clone(saved.subs ?? snapshot.subs)
+      taskSubBases[id] = copyTaskData(saved.subs ?? snapshot.subs)
       taskConflictRetries[id] = 0
       taskRetries.delete(id)
       delete taskSaveErrors[id]
+      const bySubId = new Map(saved.subs?.map(sub => [sub.id, sub]))
       for (const sub of task.subs) {
-        const canonical = saved.subs?.find(s => s.id === sub.id)
+        const canonical = bySubId.get(sub.id)
         if (canonical && sub.id) sub.number = canonical.number
       }
       if ((taskPersistVersions[id] ?? 0) === version) {
@@ -1916,7 +1986,7 @@ export const useDataStore = defineStore('data', () => {
       clearTaskDraft(id)
       delete taskConflicts[id]
       delete taskSaveErrors[id]
-      taskSubBases[id] = clone(remote.subs ?? [])
+      taskSubBases[id] = copyTaskData(remote.subs ?? [])
       taskSaveStates[id] = 'saved'
       taskSavedAts[id] = nowIso()
       return true
@@ -1959,7 +2029,7 @@ export const useDataStore = defineStore('data', () => {
               if (remote && member === useSessionStore().userId && taskById(id) === task
                 && (taskPersistVersions[id] ?? 0) === version && !taskDrafts.value[id]) {
                 Object.assign(task, remote)
-                taskSubBases[id] = clone(remote.subs ?? [])
+                taskSubBases[id] = copyTaskData(remote.subs ?? [])
               }
             }
             throw cause
@@ -1977,7 +2047,7 @@ export const useDataStore = defineStore('data', () => {
             if (JSON.stringify(task[key]) === JSON.stringify(base[key])) Object.assign(fields, { [key]: remote[key] })
           }
           Object.assign(task, fields, { editVersion: remote.editVersion, subtaskVersion: remote.subtaskVersion })
-          taskSubBases[id] = clone(remote.subs ?? [])
+          taskSubBases[id] = copyTaskData(remote.subs ?? [])
           taskTouchedAt[id] = Date.now()
           if ((taskPersistVersions[id] ?? 0) !== version) storeTaskDraft(task)
         }
@@ -2055,7 +2125,7 @@ export const useDataStore = defineStore('data', () => {
       if (member !== useSessionStore().userId || account !== useSessionStore().account?.accountId || taskById(id) !== task
           || (taskPersistVersions[id] ?? 0) !== version || taskDrafts.value[id] || taskPersisting[id]) return
       Object.assign(task, remote)
-      taskSubBases[id] = clone(remote.subs ?? [])
+      taskSubBases[id] = copyTaskData(remote.subs ?? [])
     } catch { /* 读取失败时保留原版本；后续保存由版本校验保护。 */ }
   }
 
@@ -3082,7 +3152,7 @@ export const useDataStore = defineStore('data', () => {
     addKb, updateKb, deleteKb, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
-    taskMenuOperation, taskRetrying, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
+    taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
     movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,

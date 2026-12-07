@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, watch } from "vue";
+import { ref, shallowRef, computed, nextTick, onMounted, watch } from "vue";
+import { localPreview } from "./transport";
+import { drawingCache } from "./drawingCache";
+import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import { autoUpdate } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -46,7 +49,8 @@ const session = ref<Session>(),
 const busy = ref(false),
   syncing = ref(false),
   settings = ref(false),
-  rows = ref<Row[]>([]);
+  // Commits replace the array. Keep large immutable record payloads out of deep reactivity.
+  rows = shallowRef<Row[]>([]);
 const last = ref(localStorage.getItem("mac-profile") || "");
 const popup = ref<HTMLDialogElement>();
 const account = computed<Account | undefined>(() => {
@@ -212,13 +216,70 @@ async function resolveConflict(r: Row, remote: boolean) {
   else changes.push({ ...r, purge: true });
   store(changes);
 }
+let taskCopies = new Map<string, string>();
+let draftQueue = Promise.resolve();
+function taskStorage(owner: string, member: string) {
+  if (windows || !owner || account.value?.accountId !== owner || account.value.member.id !== member) return;
+  const copies = taskCopies;
+  function commit(key: string, value?: string, revision?: string) {
+    const result = draftQueue.then(async () => {
+      if (copies !== taskCopies || account.value?.accountId !== owner || account.value.member.id !== member)
+        throw Error("账号已切换");
+      await call("task_draft", { key, value, revision });
+    });
+    draftQueue = result.catch(() => {});
+    return result;
+  }
+  return {
+    copies,
+    put(key: string, raw: string) {
+      copies.set(key, raw);
+      return commit(key, raw);
+    },
+    remove(key: string, revision: string) {
+      const raw = copies.get(key);
+      if (raw && JSON.parse(raw).revision === revision) copies.delete(key);
+      return commit(key, undefined, revision);
+    },
+  };
+}
+let drawingGroups: DrawingGroupIndex | undefined;
+function localDrawings(accountId: string, member: string) {
+  if (account.value?.accountId !== accountId || account.value.member.id !== member) return;
+  return drawingCache(rows.value, drawingGroups);
+}
+function cacheDrawingGroups(index: DrawingGroupIndex) {
+  if (!Array.isArray(index?.groups) || !Array.isArray(index.assignments)) return;
+  drawingGroups = index;
+  void preference("drawing-groups-v1", JSON.stringify(index)).catch(() => {});
+}
+type LoginHint = { email: string; auto: boolean };
+const savedLogin = windows ? undefined : {
+  hint: () => call<LoginHint | null>("login_hint"),
+  forget: () => call("forget_login"),
+  notice: "",
+};
+let checkedLogin = false;
+async function resumeLogin() {
+  if (!savedLogin || checkedLogin || session.value) return;
+  checkedLogin = true;
+  try {
+    const hint = await savedLogin.hint();
+    if (!hint?.auto || !navigator.onLine || session.value) return;
+    return await open({ email: hint.email, automatic: true, saved: true });
+  } catch {
+    savedLogin.notice = "自动登录未成功，请检查网络或重新输入密码。";
+  }
+}
 async function open(args: object) {
   if (busy.value || failure.value) throw Error(failure.value || "请稍后重试");
   await writes;
   if (failure.value) throw Error(failure.value);
   busy.value = true;
   try {
+    checkedLogin = true;
     const s = await call<Session>("open", args);
+    if (savedLogin) savedLogin.notice = "";
 
     updater.reset();
     session.value = s;
@@ -239,7 +300,15 @@ async function open(args: object) {
       last.value = s.profile;
       localStorage.setItem("mac-profile", s.profile);
     }
-    rows.value = await call<Row[]>("list");
+    drawingGroups = undefined;
+    const groups = preference("drawing-groups-v1").catch(() => null);
+    taskCopies = new Map(windows ? [] : await call<[string, string][]>("task_drafts"));
+    const snapshot = await invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile });
+    rows.value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshot));
+    try {
+      const index = JSON.parse((await groups) || "null");
+      if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
+    } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
     if (s.online) {
       void sync();
@@ -253,6 +322,7 @@ async function open(args: object) {
   return account.value!;
 }
 async function lock() {
+  await draftQueue;
   await writes;
   if (failure.value || saving.value || busy.value)
     throw Error(failure.value || "请等待保存完成");
@@ -260,6 +330,8 @@ async function lock() {
   await call("lock");
   updater.reset();
   session.value = undefined;
+  taskCopies = new Map();
+  drawingGroups = undefined;
   rows.value = [];
   if (answer) finishDecision(false);
   popup.value?.close?.();
@@ -438,7 +510,7 @@ async function sync() {
         const known = Object.fromEntries(
           existing.map((r) => [
             r.value.id,
-            r.refresh || (!r.web && ["task", "kb", "project"].includes(kind))
+            r.refresh || (!r.web && ["task", "kb", "project", "note"].includes(kind))
               ? ""
               : (r.conflict?.version ?? r.base?.version ?? ""),
           ]),
@@ -824,12 +896,27 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  previewRows(owner: string, member: string, domain: "notes" | "workspace") {
+    if (windows || !owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
+    return localPreview(rows.value, member, domain);
+  },
+  taskStorage,
+  localDrawings,
+  cacheDrawingGroups,
+  savedLogin,
+  resumeLogin,
   hasUnsaved(key: string) {
     return unsaved.has(key);
   },
   async taskRecord(owner: string, key: string, value?: string) {
     if (owner !== account.value?.accountId) throw Error("账号已切换");
-    return preference(key, value);
+    if (value === undefined) return preference(key);
+    await call("task_record_write", { key, value });
+    return null;
+  },
+  async clearTaskRecord(owner: string, key: string, operation: string) {
+    if (owner !== account.value?.accountId) throw Error("账号已切换");
+    await call("task_record_clear", { key, operation });
   },
   bindUpdateGuard,
   update: updater.state,

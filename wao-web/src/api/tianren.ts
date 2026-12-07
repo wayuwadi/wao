@@ -1,3 +1,4 @@
+import { publicOrigin } from '@/utils/share'
 import { http, streamTextEvents, type ApiResponse } from './http'
 
 export interface TianrenTrigram {
@@ -102,7 +103,7 @@ export const fetchCalendarTianrenReadings = (from: string, to: string) =>
 
 export async function createTianrenShareLink(readingId: string): Promise<string> {
   const { token } = await data<{ token: string }>(http.post(`/api/tianren/readings/${readingId}/share`))
-  return `${window.location.origin}/s/tianren/${token}`
+  return `${publicOrigin()}/s/tianren/${token}`
 }
 
 export const fetchSharedTianrenReading = (token: string) =>

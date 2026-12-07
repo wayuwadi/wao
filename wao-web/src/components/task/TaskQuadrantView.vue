@@ -56,19 +56,21 @@ function locateParent(id: string) {
 }
 const contextMenu = ref<InstanceType<typeof TaskContextMenu> | null>(null)
 const { decoTask } = useDeco()
-const { begin, cancel, isSettling } = useSettle()
+const { begin, cancel, isSettling } = useSettle(450)
 const dragId = ref<string | null>(null)
 const dropTarget = ref<Priority | null>(null)
 const expanded = ref<Priority | null>(null)
 const savingIds = ref<string[]>([])
-const touchedIds = ref<string[]>([])
+// Completion changes are queued per source task. Other children can be checked
+// while the preceding revision is still in flight. Structural moves stay exclusive.
+const completionLocked = (id: string) => !!data.movingSubtasks || !!data.movingTask || !!data.taskConflicts[sourceId(id)]
 const finished = isTaskFinished
 const doneCount = computed(() => props.tasks.filter(finished).length)
 const busy = (id: string) => savingIds.value.includes(id) || itemActions.busy(id)
 // 完成请求未落库或失败时仍留在原象限，始终提供重试入口。
 const treeRows = computed(() => {
   const matches = props.tasks.filter(task => task.workItemType!=='note' && task.status!=='已放弃' && ( props.showDone || !finished(task) || isSettling(task.id)
-    || busy(task.id) || data.taskSaveState(sourceId(task.id)) === 'error'))
+    || (busy(task.id) && !data.localSaved.has(sourceId(task.id))) || data.taskSaveState(sourceId(task.id)) === 'error'))
   const visible = withProjectAncestors(matches, props.contextTasks ?? props.tasks)
   const manual = order.sort(orderScope.value, visible, t => t.id)
   const sorted = pins.sort(props.oldestFollowUpFirst ? sortByOldestFollowUp(manual) : manual)
@@ -96,11 +98,18 @@ const scrollRoot = ref<HTMLElement | null>(null)
 const rememberScroll = useTaskScrollMemory(scrollRoot, () => props.stateKey ?? `project:${props.projectId ?? 'all'}:quadrant`, () => sections.value.map(s => s.tasks.length).join(','))
 const isChild = (id: string) => treeRows.value.some(task => task.id === id && task.rootId !== id)
 async function save(id: string, change?: () => void) {
-  if (!data.taskById(sourceId(id)) || busy(id)) return
+  if (!data.taskById(sourceId(id))) return
+  if (change) {
+    if (completionLocked(id)) return
+    const queued = data.taskSaveState(sourceId(id)) === 'saving'
+    change()
+    // persistTask already scheduled a drain, including edits made during a PUT.
+    if (!queued) void data.flushTask(sourceId(id))
+    return
+  }
+  if (busy(id)) return
   savingIds.value.push(id)
-  if (!touchedIds.value.includes(id)) touchedIds.value.push(id)
   try {
-    change?.()
     await data.flushTask(sourceId(id))
   } finally { savingIds.value = savingIds.value.filter((value) => value !== id) }
 }
@@ -158,7 +167,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
     if (event.target instanceof Element && event.target.closest('input:not([type=checkbox]), textarea, [contenteditable="true"]')) return
   }
   contextMenu.value?.openAt(event, task, [
-    { id:'complete',label:task.status==='已完成'?'重新打开任务':'完成任务',icon:'ri-checkbox-circle-line',separatorBefore:true,disabled:busy(id),run:()=>toggleComplete(id) },
+    { id:'complete',label:task.status==='已完成'?'重新打开任务':'完成任务',icon:'ri-checkbox-circle-line',separatorBefore:true,disabled:completionLocked(id),run:()=>toggleComplete(id) },
   ])
 }
 </script>
@@ -195,7 +204,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <button v-else class="quadrant-complete" :aria-label="`${task.status === '已完成' ? '重新打开' : '完成任务'} ${task.title}`"
-              :aria-pressed="task.status === '已完成'" :disabled="busy(task.id)" @click="toggleComplete(task.id)"><i :class="task.status === '已完成' ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
+              :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)"><i :class="task.status === '已完成' ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <div class="quadrant-task-body" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
               <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
                 <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span v-if="itemRefs?.[task.id]?.parentKey" aria-label="子任务">↳ </span>{{ task.title }}</button>
@@ -211,9 +220,11 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 <button v-if="itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent(task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
                 <span v-else-if="!hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
               </div>
-              <div v-if="busy(task.id) || data.taskSaveState(sourceId(task.id)) === 'error' || touchedIds.includes(task.id)" class="quadrant-save" aria-live="polite">
-                <SaveHint :saving="busy(task.id)" :failed="data.taskSaveState(sourceId(task.id)) === 'error'" :saved-at="data.taskSavedAt(sourceId(task.id))" />
-                <button v-if="data.taskSaveState(sourceId(task.id)) === 'error'" :disabled="busy(task.id)" @click="save(task.id)">重试保存</button>
+              <div v-if="data.taskSaveState(sourceId(task.id)) === 'error' || (data.taskDraftErrors[sourceId(task.id)] && data.taskSaveState(sourceId(task.id)) === 'saving')" class="quadrant-save" aria-live="polite">
+                <span v-if="data.taskDraftErrors[sourceId(task.id)]" role="alert">本机草稿写入失败，请勿退出应用</span>
+                <button v-else-if="data.taskConflicts[sourceId(task.id)]" @click="openItem(task.id)">查看版本冲突</button>
+                <SaveHint v-else :saving="false" :failed="true" />
+                <button v-if="!busy(task.id) && !data.taskConflicts[sourceId(task.id)]" @click="save(task.id)">重试保存</button>
               </div>
             </div>
             <label v-if="!customized && !isChild(task.id)" class="quadrant-move" title="移动到其他象限">

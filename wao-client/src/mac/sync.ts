@@ -183,6 +183,7 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
   }
   for (const item of page.items) {
     const old = byId.get(item.id);
+    let serialized: string | undefined;
     const deadline = lease(item);
     if (old?.dirty) {
       if (
@@ -202,7 +203,7 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
         key: old?.key || uid(),
         files:
           old?.files.filter(
-            (f) => !f.path || JSON.stringify(item).includes(f.path),
+            (f) => !f.path || (serialized ??= JSON.stringify(item)).includes(f.path),
           ) || [],
         web: page.web?.[item.id],
         base: item,

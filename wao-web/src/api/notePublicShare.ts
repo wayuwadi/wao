@@ -1,3 +1,4 @@
+import { publicOrigin } from '@/utils/share'
 import { http, type ApiResponse } from './http'
 import type { SharedDoc } from '@/types'
 export interface NoteShareEntry { id: string; createdAt: string; expiresAt: string }
@@ -15,5 +16,5 @@ export async function readPublicNote(token: string): Promise<{ doc: SharedDoc; e
   return (await http.get<ApiResponse<{ doc: SharedDoc; expiresAt: string }>>(`/api/share/notes/${encodeURIComponent(token)}`)).data.data
 }
 export function publicNoteUrl(token: string, markdown = false): string {
-  return new URL(markdown ? `/api/share/notes/${encodeURIComponent(token)}.md` : `/s/n/${encodeURIComponent(token)}`, window.location.origin).href
+  return new URL(markdown ? `/api/share/notes/${encodeURIComponent(token)}.md` : `/s/n/${encodeURIComponent(token)}`, publicOrigin()).href
 }

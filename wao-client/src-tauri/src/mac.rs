@@ -16,6 +16,10 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
+#[cfg(target_os = "macos")]
+#[path = "saved_login.rs"]
+mod saved_login;
+
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
@@ -365,6 +369,9 @@ struct Vault {
 type State = Arc<Mutex<Option<Vault>>>;
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     let mut request = client.post(format!("{HOST}/{endpoint}")).json(data);
+    if endpoint == "auth/email/login" {
+        request = request.timeout(Duration::from_secs(12));
+    }
     if matches!(endpoint, "sync/bootstrap" | "sync/pull") {
         request = request.timeout(Duration::from_secs(300));
     }
@@ -458,6 +465,45 @@ fn info(v: &Vault) -> Result<Value> {
 fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
+        "task_drafts" => {
+            let mut stmt =
+                db.prepare("SELECT id,v FROM settings WHERE id GLOB 'wao-task-draft-v2:*'")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            return Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?));
+        }
+        "task_draft" => {
+            let key = text(a, "key")?;
+            if !key.starts_with("wao-task-draft-v2:") {
+                return Err("无效的草稿标识".into());
+            }
+            if let Some(value) = a["value"].as_str() {
+                set(db, key, value)?;
+            } else {
+                db.execute(
+                    "DELETE FROM settings WHERE id=? AND json_extract(v,'$.revision')=?",
+                    (key, text(a, "revision")?),
+                )?;
+            }
+            return Ok(Value::Null);
+        }
+        "task_record_write" | "task_record_clear" => {
+            let name = text(a, "key")?;
+            if !name.starts_with("wao-task-write-operation-v1:") {
+                return Err("无效的任务回执标识".into());
+            }
+            let key = format!("pref:{name}");
+            if action == "task_record_write" {
+                set(db, &key, text(a, "value")?)?;
+            } else {
+                // Compare and remove atomically without sending the entire task back over IPC.
+                db.execute(
+                    "DELETE FROM settings WHERE id=? AND json_extract(v,'$.operation')=?",
+                    (&key, text(a, "operation")?),
+                )?;
+            }
+            return Ok(Value::Null);
+        }
         "preference" => {
             let key = format!("pref:{}", text(a, "key")?);
             if let Some(value) = a["value"].as_str() {
@@ -645,6 +691,48 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
     v.prepared = Some((update, bytes));
     Ok(meta)
 }
+// Records are serialized once by commit(). Avoid parsing, cloning and encoding every
+// rich document again on unlock. Only the main window may read the current profile.
+fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
+    let mut query = db.prepare(
+        "SELECT payload FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
+    )?;
+    let mut rows = query.query([now()])?;
+    let mut bytes = vec![b'['];
+    while let Some(row) = rows.next()? {
+        if bytes.len() > 1 {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(row.get_ref(0)?.as_str()?.as_bytes());
+    }
+    bytes.push(b']');
+    Ok(bytes)
+}
+
+#[tauri::command]
+async fn workspace_snapshot(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, State>,
+    profile: String,
+) -> std::result::Result<tauri::ipc::Response, String> {
+    if window.label() != "main" {
+        return Err("此窗口仅供阅读".into());
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>> {
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let vault = guard
+            .as_ref()
+            .filter(|v| v.profile == profile)
+            .ok_or("请先解锁当前工作区")?;
+        workspace_bytes(&vault.db)
+    })
+    .await
+    .map_err(|_| "本地操作中断".to_string())?
+    .map(tauri::ipc::Response::new)
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn workspace(
     window: tauri::WebviewWindow,
@@ -681,12 +769,26 @@ async fn workspace(
             }
             return Ok(json!({"title":row["value"]["title"],"body":row["value"]["body"]}));
         }
+        #[cfg(target_os = "macos")]
+        let login_service = format!("{}.login", app.config().identifier);
+        #[cfg(target_os = "macos")]
+        match action.as_str() {
+            "login_hint" => return saved_login::hint(&root, &login_service),
+            "forget_login" => {
+                saved_login::forget(&root, &login_service)?;
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
         if action == "open" {
             #[cfg(windows)]
             if !args["email"].is_string() {
                 windows_vault::unlock(&window)?;
             }
+            #[cfg(windows)]
             let v = open(root, &args)?;
+            #[cfg(target_os = "macos")]
+            let v = saved_login::login(&root, &login_service, &args, &profile)?;
             let response = info(&v)?;
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
             return Ok(response);
@@ -751,6 +853,8 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "lock" {
+            #[cfg(target_os = "macos")]
+            saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
             for (label, w) in app.webview_windows() {
@@ -952,6 +1056,11 @@ async fn workspace(
     .map_err(|e| e.to_string())
 }
 
+// AppKit uses the small brand mark's alpha mask and supplies the menu bar tint.
+#[cfg(target_os = "macos")]
+const MENU_BAR_MARK: tauri::image::Image<'static> =
+    tauri::include_image!("../../wao-web/public/brand/wao-soft-loop-64-v4.png");
+
 pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
@@ -977,7 +1086,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![workspace])
+        .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             let menu = MenuBuilder::new(app)
@@ -987,9 +1096,12 @@ pub fn run() {
                 .separator()
                 .quit()
                 .build()?;
-            TrayIconBuilder::with_id("mac")
-                .icon(app.default_window_icon().unwrap().clone())
-                .menu(&menu)
+            let tray = TrayIconBuilder::with_id("mac");
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(MENU_BAR_MARK);
+            #[cfg(windows)]
+            let tray = tray.icon(app.default_window_icon().unwrap().clone());
+            tray.menu(&menu)
                 .on_menu_event(|app, event| {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.show();
@@ -1027,6 +1139,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_bar_mark_has_a_transparent_background_and_visible_strokes() {
+        let mark = MENU_BAR_MARK;
+        let pixels = mark.rgba().chunks_exact(4);
+        let opaque = pixels.clone().filter(|p| p[3] > 200).count();
+        let clear = pixels.clone().filter(|p| p[3] == 0).count();
+        assert!(opaque > pixels.len() / 8);
+        assert!(clear > pixels.len() / 2);
+    }
+
     #[test]
     fn retention_covers_days_weeks_and_months() {
         let mut times: Vec<_> = (0..420).map(|day| 1_800_000_000 - day * 86400).collect();
@@ -1035,6 +1158,57 @@ mod tests {
         assert!(keep.len() <= 54 && keep.len() > 30);
         assert!(times[300..360].iter().any(|s| keep.contains(s)));
         assert!(!keep.contains(&times[419]));
+    }
+    #[test]
+    fn large_task_draft_survives_restart_and_stale_cleanup() -> Result<()> {
+        let root = std::env::temp_dir().join(random()?);
+        fs::create_dir(&root)?;
+        let file = root.join("workspace.db");
+        let key = random()?;
+        let reopen = || -> Result<Vault> {
+            Ok(Vault {
+                cookies: Arc::default(),
+                prepared: None,
+                profile: "test".into(),
+                db: connect(&file, &key, false)?,
+                client: None,
+                root: root.clone(),
+                preview: None,
+            })
+        };
+        let mut vault = reopen()?;
+        let journal = "wao-task-write-operation-v1:user:task";
+        let entry = json!({"operation":"new","snapshot":{"desc":"A".repeat(6_000_000)}}).to_string();
+        let write = json!({"key":journal,"value":entry});
+        assert!(handle(&mut vault, "task_record_write", &write)?.is_null());
+        let clear = |op: &str| json!({"key":journal,"operation":op});
+        handle(&mut vault, "task_record_clear", &clear("old"))?;
+        let stored_key = format!("pref:{journal}");
+        assert_eq!(read(&vault.db, &stored_key)?, Some(entry));
+        handle(&mut vault, "task_record_clear", &clear("new"))?;
+        assert!(read(&vault.db, &stored_key)?.is_none());
+        let id = "wao-task-draft-v2:user:task:window";
+        let raw =
+            json!({"revision":"new","task":{"subs":[{"desc":"A".repeat(6_000_000)}]}}).to_string();
+        handle(&mut vault, "task_draft", &json!({"key":id,"value":raw}))?;
+        drop(vault);
+        let mut vault = reopen()?;
+        handle(
+            &mut vault,
+            "task_draft",
+            &json!({"key":id,"revision":"old"}),
+        )?;
+        let restored = handle(&mut vault, "task_drafts", &Value::Null)?;
+        assert!(restored[0][1] == raw);
+        handle(
+            &mut vault,
+            "task_draft",
+            &json!({"key":id,"revision":"new"}),
+        )?;
+        assert_eq!(handle(&mut vault, "task_drafts", &Value::Null)?, json!([]));
+        drop(vault);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     #[test]
     fn encrypted_restart_search_expiry_and_recovery() -> Result<()> {
@@ -1057,6 +1231,8 @@ mod tests {
             .any(|w| w == "旅行计划".as_bytes()));
         assert!(connect(&file, &recovery, true).is_err());
         let db = connect(&file, &key, false)?;
+        let initial: Vec<Value> = serde_json::from_slice(&workspace_bytes(&db)?)?;
+        assert_eq!(initial, list(&db, "")?);
         for q in ["", "杭州", "杭州西湖", "旅行"] {
             assert_eq!(list(&db, q)?, vec![row.clone()]);
         }

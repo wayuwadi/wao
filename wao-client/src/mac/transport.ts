@@ -1,3 +1,4 @@
+import { toRaw } from "vue";
 import { clone, create, seconds, type Row, type Kind } from "./sync";
 import type {
   AxiosInstance,
@@ -19,6 +20,9 @@ export type Account = {
 };
 export type Host = {
   open(args: object): Promise<Account>;
+  localDrawings?(accountId: string, member: string): ReturnType<typeof import("./drawingCache").drawingCache> | undefined;
+  cacheDrawingGroups?(index: import("../../../wao-web/src/types/drawingDirectory").DrawingGroupIndex): void;
+  resumeLogin?(): Promise<Account | undefined>;
   lock(): Promise<void>;
   account?: Account;
   online: boolean;
@@ -158,11 +162,36 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
     kbId: v.parent,
   };
 }
+// Only use versioned, clean snapshots as a first paint. They are never a server acknowledgement.
+// Do not share mutable task arrays or editor objects with the native sync model.
+export function localPreview(rows: Row[], member: string, domain: "notes" | "workspace") {
+  const notes: Data[] = [], kbs: Data[] = [], projects: Data[] = [], tasks: Data[] = [];
+  const now = seconds();
+  for (const item of rows) {
+    const r = toRaw(item);
+    const v = r.value;
+    if ((domain === "notes" ? v.kind !== "note" : !["kb", "project", "task"].includes(v.kind)) ||
+        !r.base || !r.web || r.web.id !== v.id || r.dirty || r.deleted || r.purge || r.refresh ||
+        r.blocked || r.flight || r.taskFlight || r.conflict || (v.shared && !r.deadline) ||
+        (r.deadline && r.deadline <= now)) continue;
+    if (v.kind === "note") {
+      if (r.web.author !== member || v.shared || !r.web.rev) continue;
+      notes.push({ ...webRow(r, [], member), detailLoaded: false });
+    } else if (v.kind === "task") {
+      if (r.web.editVersion && Array.isArray(r.web.subs)) tasks.push(r.web);
+    } else if (v.kind === "project") projects.push(r.web);
+    else if (Array.isArray(r.web.folders)) kbs.push(r.web);
+  }
+  const snapshot = { notes, tasks, projects, kbs };
+  try { return structuredClone(snapshot); }
+  catch { return clone(snapshot); } // Nested Vue proxies after a local commit.
+}
+
 export function readLocal(host: Host, path: string) {
   const user = host.account!.member;
   if (path === "/api/members") return [user];
   if (path === "/api/org") return { id: "local", name: "本机", memberCount: 1 };
-  if (path === "/api/drawings/groups") return { groups: [], assignments: [] };
+  if (path === "/api/drawings/groups") return host.localDrawings?.(host.account!.accountId, user.id)?.groups ?? { groups: [], assignments: [] };
   if (lists.includes(path)) return [];
   const [, , domain, id, extra, operation] = path.split("/");
   if (domain === "tasks" && extra === "operations" && operation) {
@@ -340,7 +369,8 @@ export function installTransport(
         : config.data || {};
     if (path === "/api/auth/email/login") return ok(await host.open(body()));
     if (path === "/api/auth/session") {
-      if (host.account) return ok(host.account);
+      const current = host.account ?? await host.resumeLogin?.();
+      if (current) return ok(current);
       throw Object.assign(Error("请登录"), { status: 401 });
     }
     if (path === "/api/auth/logout") {
@@ -387,6 +417,10 @@ export function installTransport(
           session.member.id !== host.account?.member.id
         )
           throw Error("账号已切换");
+        if (method === "get" && path === "/api/drawings/groups" && result.status === 200) {
+          const envelope = typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+          if (envelope?.code === 0) host.cacheDrawingGroups?.(envelope.data);
+        }
         if (preference && result.status === 200) {
           const envelope =
             typeof result.data === "string"

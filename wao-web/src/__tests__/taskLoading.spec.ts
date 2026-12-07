@@ -41,6 +41,41 @@ describe('任务真实数据加载', () => {
     resolveAreas = undefined
   })
 
+  it('本机待办先于远端请求展示，服务器确认后替换旧版本并移除已撤销任务', async () => {
+    useSessionStore().accept({ accountId: 'a', member: { id: 'm', name: 'm', initial: 'm', role: '', color: '' }, identities: [], createdAt: '' })
+    const task = { ...TASKS[0]!, id: 'preview', title: '本机版本' }
+    const previewRows = vi.fn(() => ({ notes: [], tasks: [task, { ...task, id: 'removed' }], projects: [], kbs: [] }))
+    vi.stubGlobal('waoDesktop', { previewRows })
+    try {
+      fetchTasks.mockResolvedValue([{ ...task, title: '最新版本' }])
+      const data = useDataStore()
+      const job = data.hydrate()
+      expect(previewRows).toHaveBeenCalledWith('a', 'm', 'workspace')
+      expect(data.taskById('preview')?.title).toBe('本机版本')
+      expect(data.taskLoadState).toBe('loading')
+      resolveAreas?.([])
+      await job
+      expect(data.taskById('preview')?.title).toBe('最新版本')
+      expect(data.taskById('removed')).toBeFalsy()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('Mac 在远端目录返回前展示本机小记，随后移除远端已删除项', async () => {
+    useSessionStore().accept({ accountId: 'a', member: { id: 'm', name: 'm', initial: 'm', role: '', color: '' }, identities: [], createdAt: '' })
+    const previewRows = vi.fn(() => ({ notes: [{ id: 'n', title: '本机', kbId: 'kb-notes', rev: 2 }], projects: [], tasks: [], kbs: [] }))
+    vi.stubGlobal('waoDesktop', { previewRows })
+    try {
+      const data = useDataStore()
+      const job = data.ensureDocsLoaded()
+      expect(previewRows).toHaveBeenCalledWith('a', 'm', 'notes')
+      expect(data.docs.n?.title).toBe('本机')
+      expect(data.loadStates.docs).toBe('loading')
+      await job
+      expect(data.docs.n).toBeUndefined()
+      expect(data.loadStates.docs).toBe('loaded')
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('初始化期间新建仍请求服务器，失败任务在同步与刷新后保留', async () => {
     const data = useDataStore()
     fetchTasks.mockResolvedValue([])

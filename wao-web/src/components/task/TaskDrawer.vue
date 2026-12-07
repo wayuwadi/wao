@@ -482,7 +482,11 @@ const PR_OPTS: { key: Priority; sub: string }[] = [
 const PROP_TYPES = ['文本', '数字', '单选', '链接']
 
 function close() {
-  if (task.value) data.flushTask(task.value.id)
+  const id = task.value?.id
+  if (id && (saveState.value === 'saving' || saveState.value === 'error') && !data.taskConflicts[id]) {
+    void data.flushTask(id)
+    toast(data.taskDraftErrors[id] ? '后台继续保存，完成前请勿退出应用' : '已转到后台继续保存')
+  }
   ui.closeTask()
 }
 /**
@@ -1133,7 +1137,7 @@ async function uploadAttachment(event: Event) {
       </div>
 
       <div v-if="data.taskDraftErrors[task.id]" class="task-save-conflict" role="alert">
-        本机草稿无法保存，请保持页面打开。服务器保存仍会尝试。
+        本机草稿暂未写入，可以关闭详情。后台会继续尝试保存，完成前请勿退出应用。
         <button v-if="saveState === 'error' && !data.taskRetrying(task.id) && !data.taskConflicts[task.id]" type="button" @click="data.flushTask(task.id)">重试服务器保存</button>
         <button type="button" @click="copyLocalTask">复制本机内容</button>
       </div>
@@ -1180,6 +1184,7 @@ async function uploadAttachment(event: Event) {
           <button v-if="!propertiesOpen" type="button" class="detail-meta" aria-label="编辑优先级" @click="detailLayout?.openProperties()">{{ openSub ? openSub.pr || '未设置优先级' : task.pr }}</button>
           <button v-if="!propertiesOpen" type="button" class="detail-meta" aria-label="编辑负责人" @click="detailLayout?.openProperties()">负责人 {{ session.memberById(openSub ? openSub.owner || '' : task.owner).name || '未设置' }}</button>
           <span v-if="data.taskRetrying(task.id)" role="status">{{ data.taskSaveError(task.id) }}</span>
+          <span v-else-if="data.localSaved.has(task.id) && (saveState === 'saving' || data.taskRetrying(task.id))" role="status">已保存到本机，后台同步中</span>
           <SaveHint v-else :saving="saveState === 'saving'" :saved-at="savedAt" :failed="saveState === 'error' && !data.taskDraftErrors[task.id]" :error-message="data.taskSaveError(task.id)" />
           <button v-if="saveState === 'error' && !data.taskConflicts[task.id] && !data.taskRetrying(task.id) && !data.taskDraftErrors[task.id]" type="button" class="text-btn small" @click="data.flushTask(task.id)">重试保存</button>
         </template>

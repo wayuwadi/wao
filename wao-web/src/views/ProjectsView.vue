@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { publicOrigin } from '@/utils/share'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue'
 import { useBrowsingState, validSearch, validPage } from '@/composables/browsingState'
 import { useClientPagination } from '@/composables/clientPagination'
@@ -195,7 +196,7 @@ function renameGroup(groupId: string) {
 }
 async function copyProjectLink(projectId: string) {
   try {
-    await navigator.clipboard.writeText(new URL(`/projects/${projectId}`, location.origin).toString())
+    await navigator.clipboard.writeText(new URL(`/projects/${projectId}`, publicOrigin()).toString())
     notice.value = '项目链接已复制。'
   } catch { notice.value = '浏览器未允许复制链接，请从地址栏复制项目地址。' }
   closeContextMenu()

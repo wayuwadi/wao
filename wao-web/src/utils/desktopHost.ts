@@ -1,10 +1,39 @@
+import type { DrawingFile, DrawingFileSummary, DrawingGroupIndex } from '@/api/drawings'
+import type { Doc, KnowledgeBase, Task, Project } from '@/types'
 import type { AuthSession } from '@/api/auth'
+
+export interface DesktopTaskStorage {
+  copies: ReadonlyMap<string, string>
+  put(key: string, raw: string): Promise<void>
+  remove(key: string, revision: string): Promise<void>
+}
 
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
     waoDesktop?: {
-      open(args: {profile:string} | {email:string;password:string}): Promise<AuthSession>
+      open(args: { profile: string } | {
+        email: string
+        password?: string
+        saved?: boolean
+        remember?: boolean
+        auto?: boolean
+      }): Promise<AuthSession>
+      previewRows?(accountId: string, member: string, domain: 'notes' | 'workspace'): {
+        notes: Doc[]; kbs: KnowledgeBase[]; tasks: Task[]; projects: Project[]
+      } | undefined
+      localDrawings?(accountId: string, member: string): {
+        list(): DrawingFileSummary[]
+        groups?: DrawingGroupIndex
+        file(id: string): DrawingFile | undefined
+      } | undefined
+      savedLogin?: {
+        hint(): Promise<{ email: string; auto: boolean } | null>
+        forget(): Promise<void>
+        notice: string
+      }
+      taskStorage?(account: string, member: string): DesktopTaskStorage | undefined
+      clearTaskRecord?(account: string, key: string, operation: string): Promise<void>
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string

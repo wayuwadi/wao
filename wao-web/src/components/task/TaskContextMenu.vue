@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { publicOrigin } from '@/utils/share'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -88,7 +89,7 @@ async function uploadAttachment(event:Event) {
 function outputTask(kind:'download'|'print') {
  try {
   const snapshot=exportTaskSelection(data.tasks,source.value.taskId,source.value.subId,{
-   origin:window.location.origin,
+   origin:publicOrigin(),
    projectName:id=>data.projectById(id)?.name ?? (id || '收集箱'),
    memberName:id=>session.memberById(id).name,
   })

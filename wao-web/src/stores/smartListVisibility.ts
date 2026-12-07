@@ -1,3 +1,4 @@
+import { desktopHost } from '@/utils/desktopHost'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchSmartListVisibility, saveSmartListVisibility } from '@/api/smartListVisibility'
@@ -181,6 +182,8 @@ export const useSmartListVisibility = defineStore('smart-list-visibility', () =>
   watch(identity, () => {
     generation++; revision++; loading.value = false; saving.value = ''; ready.value = false; loaded.value = false; readError.value = ''; remoteConflicts.value = {}
     values.value = readValues(); pending.value = {}; candidates.value = {}; reconcileDrafts()
+    // Render with this member’s cached choices immediately. Only loaded allows writes.
+    if (session.userId && desktopHost()) ready.value = true
     if (session.userId) void load()
   }, { immediate: true, flush: 'sync' })
   const refresh = () => { if (!document.hidden && session.userId && !saving.value) void load() }

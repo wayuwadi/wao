@@ -30,6 +30,43 @@ const authorizationFirst = ref(false)
 const showPassword = ref(false)
 const email = ref(''),
   password = ref('')
+const savedEmail = ref('')
+const remember = ref(false)
+const automatic = ref(false)
+const canReuse = computed(() => !!savedEmail.value && email.value === savedEmail.value && !password.value)
+async function loadSavedLogin() {
+  if (!desktop?.savedLogin) return
+  busy.value = true
+  try {
+    const hint = await desktop.savedLogin.hint()
+    if (disposed || !opened.value) return
+    savedEmail.value = hint?.email ?? ''
+    email.value = savedEmail.value
+    remember.value = !!hint
+    automatic.value = !!hint?.auto
+    error.value = desktop.savedLogin.notice
+  } catch {
+    error.value = '无法访问钥匙串，仍可手动登录。'
+  } finally { busy.value = false }
+}
+function changeEmail() {
+  password.value = ''
+  remember.value = false
+  automatic.value = false
+}
+async function forgetLogin() {
+  if (!desktop?.savedLogin || working.value) return
+  busy.value = true
+  try {
+    await desktop.savedLogin.forget()
+    desktop.savedLogin.notice = ''
+    savedEmail.value = ''
+    email.value = ''
+    changeEmail()
+    error.value = ''
+  } catch { error.value = '无法清除已保存的密码，请检查钥匙串权限。' }
+  finally { busy.value = false }
+}
 const busy = ref(false),
   error = ref(''),
   qrError = ref(''),
@@ -124,11 +161,13 @@ async function openAuth() {
   await nextTick()
   if (disposed || !opened.value) return
   dialog.value?.showModal()
+  if (desktop?.savedLogin) await loadSavedLogin()
   if (isInFeishu()) await tryInApp()
   else if (method.value === 'feishu' && !authorizationFirst.value) await loadQr()
 }
 function onClose() {
   opened.value = false
+  if (desktop?.savedLogin) password.value = ''
   showPassword.value = false
   recoveryAbort?.abort()
   stopQr()
@@ -196,7 +235,12 @@ async function submitEmail() {
   error.value = ''
   busy.value = true
   try {
-    await session.emailLogin(email.value, password.value)
+    if (desktop?.savedLogin) {
+      const credentials = canReuse.value ? { saved: true } : { password: password.value }
+      session.accept(await desktop.open({
+        email: email.value, ...credentials, remember: remember.value, auto: remember.value && automatic.value,
+      }))
+    } else await session.emailLogin(email.value, password.value)
     rememberLoginMethod('email')
     password.value = ''
     if (disposed || !opened.value) return
@@ -205,7 +249,7 @@ async function submitEmail() {
     if (!props.recovery && props.target !== '/breathe')
       await router.replace(safeAuthTarget(props.target))
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '登录失败，请稍后重试。'
+    error.value = reason instanceof Error ? reason.message : desktop && typeof reason === 'string' ? reason : '登录失败，请稍后重试。'
   } finally {
     busy.value = false
   }
@@ -388,6 +432,7 @@ onBeforeUnmount(() => {
             >邮箱<input
               :disabled="working"
               v-model.trim="email"
+              @input="desktop?.savedLogin && changeEmail()"
               type="email"
               autocomplete="email"
               required
@@ -400,18 +445,25 @@ onBeforeUnmount(() => {
               :type="showPassword ? 'text' : 'password'"
               autocomplete="current-password"
               minlength="8"
-              required
-              placeholder="输入账号密码"
+              :required="!canReuse"
+              :placeholder="canReuse ? '已存入钥匙串，可直接登录' : '输入账号密码'"
           /></label>
           <button
             class="switch"
             type="button"
             :disabled="working"
+            v-if="!canReuse"
             :aria-pressed="showPassword"
             @click="showPassword = !showPassword"
           >
             {{ showPassword ? '隐藏密码' : '显示密码' }}
           </button>
+          <div v-if="desktop?.savedLogin" class="login-options">
+            <label><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
+            <label><input v-model="automatic" type="checkbox" :disabled="working" @change="automatic && (remember = true)" />下次自动登录</label>
+            <button v-if="savedEmail" type="button" :disabled="working" @click="forgetLogin">清除已存密码</button>
+            <small v-if="remember">仅将最近登录的账号和密码保存在本机钥匙串。</small>
+          </div>
           <div v-if="error" class="error" role="alert">{{ error }}</div>
           <button class="primary" :disabled="working">{{ busy ? '正在登录…' : '登录' }}</button>
         </form>
@@ -593,6 +645,42 @@ onBeforeUnmount(() => {
   padding: 12px;
   color: var(--wao-text);
   border-radius: 10px;
+}
+.login-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 12px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+}
+.login-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--wao-text);
+  cursor: pointer;
+}
+.login-options input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--wao-primary);
+}
+.login-options button {
+  color: var(--wao-text-weak);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin-left: auto;
+  cursor: pointer;
+}
+.login-options small {
+  flex-basis: 100%;
+  font-size: var(--wao-font-caption);
 }
 .email-form .primary {
   width: 100%;

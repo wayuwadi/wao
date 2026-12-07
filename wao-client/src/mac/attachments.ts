@@ -1,12 +1,18 @@
 import { seconds, type Row } from "./sync";
 
+// Sync replaces snapshots on commit. Never cache a mutable draft or the set of downloaded files.
+const paths = new WeakMap<Row["value"], string[]>();
 export function references(row: Row) {
-  const links =
-    JSON.stringify(row.value).match(
+  const cacheable = row.base?.version === row.value.version && !!row.value.version && !row.dirty;
+  let links = cacheable ? paths.get(row.value) : undefined;
+  if (!links) {
+    links = [...new Set(JSON.stringify(row.value).match(
       /\/api\/(?:images\/[a-zA-Z0-9_-]+\/raw|files\/[a-zA-Z0-9_-]+\/download)/g,
-    ) || [];
+    ) || [])];
+    if (cacheable) paths.set(row.value, links);
+  }
   const present = new Set(row.files.map((f) => f.path));
-  return [...new Set(links)].filter((path) => !present.has(path));
+  return links.filter((path) => !present.has(path));
 }
 
 // One network read per path. Keep all currently authorized references for the local commit.

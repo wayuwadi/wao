@@ -5,14 +5,22 @@ export const SUBTASK_DRAG_TYPE = 'application/x-wao-subtask'
 export function subtaskRows(taskId: string, subs: TaskStep[]) {
   const result: { sub: TaskStep; idx: number; key: string; depth: number }[] = []
   const visited = new Set<string>()
+  const children = new Map<string | null, number[]>()
+  subs.forEach((sub, idx) => {
+    const parent = sub.parentId || null
+    const indices = children.get(parent) ?? []
+    indices.push(idx)
+    children.set(parent, indices)
+  })
   function visit(parent: string | null, depth: number) {
-    subs.forEach((sub, idx) => {
+    for (const idx of children.get(parent) ?? []) {
+      const sub = subs[idx]!
       const key = sub.id || `${taskId}#${idx}`
-      if ((sub.parentId || null) !== parent || visited.has(key)) return
+      if (visited.has(key)) continue
       visited.add(key)
       result.push({ sub, idx, key, depth })
       visit(key, depth + 1)
-    })
+    }
   }
   visit(null, 0)
   subs.forEach((sub, idx) => {

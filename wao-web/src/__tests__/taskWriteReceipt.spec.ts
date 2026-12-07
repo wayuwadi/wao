@@ -93,6 +93,18 @@ describe('持久任务操作回执', () => {
     expect(task.desc).toBe('正文')
   })
 
+  it('桌面端确认成功只传操作号清理记录，不再读回整份图片', async () => {
+    const api = transport()
+    const taskRecord = vi.fn().mockResolvedValue(null)
+    const clearTaskRecord = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('waoDesktop', { taskRecord, clearTaskRecord })
+    vi.mocked(api.write).mockResolvedValue(saved)
+    await saveTaskWithReceipt({ ...task, desc: 'A'.repeat(6_000_000) }, owner(), api, owner)
+    expect(taskRecord).toHaveBeenCalledTimes(2)
+    expect(clearTaskRecord).toHaveBeenCalledExactlyOnceWith(owner(), taskWriteKey(owner(), task.id),
+      vi.mocked(api.write).mock.calls[0]![1])
+  })
+
   it.each(['browser', 'desktop'])('%s 存储配额用尽时仍先持久化，丢失响应后只对账一次', async platform => {
     const api = transport()
     const records = new Map<string, string>()
