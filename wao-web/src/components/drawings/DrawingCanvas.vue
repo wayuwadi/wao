@@ -18,6 +18,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { drawingFontPreference } from '@/composables/drawingFontPreference'
+import { canExtendFlow, createFlowNode, extendFlow, flowPresets, type FlowDirection, type FlowPreset } from '@/utils/drawingFlow'
 import { appendMindMapTopic, createMindMap, mindMapTarget } from '@/utils/drawingMindMap'
 import { sameJson } from '@/utils/mergeServerList'
 import { drawingViewport } from '@/utils/drawingViewport'
@@ -52,7 +53,11 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement | null>(null)
-const placingMap = ref(false)
+const placing = ref<'思维导图' | FlowPreset>()
+const flowMenu = ref<HTMLElement>()
+const flowOpen = ref(false)
+const flowSourceId = ref('')
+const direction = ref<FlowDirection | 'free'>('free')
 const placement = ref<HTMLButtonElement>()
 const textStyleEditor = ref<{ element: ExcalidrawTextElement; value: DrawingTextStyle; version: number; nonce: number }>()
 type HitLink = { id: string; offset: number; href: string }
@@ -240,24 +245,60 @@ function canAlign(elements: readonly OrderedExcalidrawElement[]) {
   return groups.size > 1
 }
 
-function beginMindMap() {
+function openFlow() {
+  const api = editableCanvas()
+  if (!api) return
+  const selected = selectedElements(api.getAppState().selectedElementIds)
+  const source = selected.length === 1 ? selected[0] : undefined
+  flowSourceId.value = source && canExtendFlow(source) ? source.id : ''
+  direction.value = 'free'
+  flowOpen.value = true
+  void nextTick(() => flowMenu.value?.focus({ preventScroll: true }))
+}
+
+function chooseFlow(preset: FlowPreset) {
+  flowOpen.value = false
+  const api = editableCanvas()
+  if (!api) return
+  if (direction.value === 'free') {
+    beginPlacement(preset)
+    return
+  }
+  const elements = api.getSceneElementsIncludingDeleted()
+  const source = elements.find(e => e.id === flowSourceId.value)
+  if (!source || !canExtendFlow(source) || !api.getAppState().selectedElementIds[source.id]) return
+  const next = extendFlow(elements, source, preset, direction.value, fontPreference?.font.value ?? 2)
+  insertNodes(api, next.elements, next.selectedId)
+  const child = next.elements.find(e => e.id === next.selectedId)!
+  const state = api.getAppState()
+  if (child.x + child.width > state.width / state.zoom.value - state.scrollX ||
+      child.y + child.height > state.height / state.zoom.value - state.scrollY) api.scrollToContent(child)
+}
+
+function beginPlacement(item: '思维导图' | FlowPreset) {
   if (!editableCanvas()) return
-  placingMap.value = true
+  placing.value = item
   void nextTick(() => placement.value?.focus({ preventScroll: true }))
 }
 
-function placeMindMap(event: MouseEvent) {
-  if (!placingMap.value) return
-  placingMap.value = false
+function placeObject(event: MouseEvent) {
+  const item = placing.value
+  if (!item) return
+  placing.value = undefined
   const api = editableCanvas()
   if (!api) return
   const state = api.getAppState()
   const point = event.detail ? event : { clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2 }
   const { x, y } = viewportCoordsToSceneCoords(point, state)
-  const map = createMindMap(x, y, state.currentItemFontFamily)
+  const object = item === '思维导图' ? createMindMap(x, y, state.currentItemFontFamily)
+    : createFlowNode(item, { x, y }, fontPreference?.font.value ?? 2)
+  insertNodes(api, [...api.getSceneElementsIncludingDeleted(), ...object.elements], object.selectedId)
+}
+
+function insertNodes(api: ExcalidrawImperativeAPI, elements: readonly OrderedExcalidrawElement[], selectedId: string) {
   api.setActiveTool({ type: 'selection' })
-  api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), ...map.elements],
-    appState: { selectedElementIds: { [map.selectedId]: true }, selectedGroupIds: {}, editingGroupId: null },
+  api.updateScene({ elements,
+    appState: { selectedElementIds: { [selectedId]: true }, selectedGroupIds: {}, editingGroupId: null },
     captureUpdate: CaptureUpdateAction.IMMEDIATELY })
   host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
 }
@@ -280,28 +321,37 @@ function addMindMapTopic() {
   host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
 }
 
-function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: CenterAction) => void) {
+function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: CenterAction | 'bindText' | 'wrapTextInContainer') => void) {
   if (state.viewModeEnabled || state.editingTextElement) return null
   const button = (label: string, icon: string, title: string, onClick: () => void, compact = false) =>
     createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick },
-      createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : label)
+      createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : createElement('span', null, label))
   const selection = selectedElements(state.selectedElementIds)
   const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
     button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
     selectedText(selection) && button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, true),
     selectedText(selection) && button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
-  if (selectedText(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
+  const flow = button('流程图', 'ri-flow-chart', '插入流程节点或连接下一步', openFlow, mobile)
+  const text = selectedText(selection)
+  if (text) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    !text.containerId && execute
+      ? button('文字加框', 'ri-shape-line', '在文字外创建绑定方框', () => execute('wrapTextInContainer'), mobile)
+      : flow,
     button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
     button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
-  if (!execute || !canAlign(selection)) return button('思维导图', 'ri-node-tree', '在画布上放置思维导图', beginMindMap, mobile)
+  if (!execute || !canAlign(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile))
+  const bindable = selection.length === 2 && selection.some(e => e.type === 'text' && !e.containerId) &&
+    selection.some(e => ['rectangle', 'diamond', 'ellipse'].includes(e.type) && !e.boundElements?.some(b => b.type === 'text'))
   const align = (action: CenterAction) => {
     const api = editableCanvas()
     if (api && canAlign(selectedElements(api.getAppState().selectedElementIds))) execute(action)
   }
   return createElement('div', { role: 'group', 'aria-label': '选区对齐', className: 'wao-drawing-selection-tools' },
-    button('列居中', 'ri-align-center', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered')),
-    button('行居中', 'ri-align-vertically', '行居中（对齐到同一横线）', () => align('alignVerticallyCentered')))
+    bindable && button('绑定文字', 'ri-link', '将文字绑定到图形中央', () => execute('bindText'), mobile),
+    button('列居中', 'ri-align-center', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered'), bindable || mobile),
+    button('行居中', 'ri-align-vertically', '行居中（对齐到同一横线）', () => align('alignVerticallyCentered'), bindable || mobile))
 }
 
 function openTextLink(hit?: HitLink) {
@@ -493,7 +543,7 @@ function render() {
     additiveSelectionPointer = null
     flushViewport()
     viewport = props.viewportScope ? drawingViewport(props.viewportScope) : undefined
-    placingMap.value = false
+    placing.value = undefined; flowOpen.value = false
     dismissLinks()
     mountedKey = props.sceneKey
     ready = false
@@ -531,14 +581,14 @@ if (fontPreference) watch(fontPreference.font, (family) => {
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
-  if (inactive) { placingMap.value = false; textStyleEditor.value = undefined; dismissLinks() }
+  if (inactive) { placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() }
   else {
     applySnapMode(props.snapMode)
     syncCanvasLibrary()
   }
 })
 watch(pageVisible, (visible) => { if (visible) syncCanvasLibrary(true) })
-watch(pageVisible, (visible) => { if (!visible) { placingMap.value = false; textStyleEditor.value = undefined; dismissLinks() } })
+watch(pageVisible, (visible) => { if (!visible) { placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() } })
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
   if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
@@ -589,9 +639,26 @@ onBeforeUnmount(() => {
     </div>
     <DrawingTextLinkDialog v-if="linkEditor" :style-value="linkEditor.style" :start="linkEditor.start" :end="linkEditor.end"
       @close="dismissLinks" @apply="saveTextLink" />
-    <div v-if="placingMap" class="map-placement" @keydown.esc.stop.prevent="placingMap = false">
-      <button ref="placement" type="button" class="map-placement-area" aria-label="放置思维导图，按回车放在画布中央" @click="placeMindMap"></button>
-      <div class="map-placement-hint"><span>点击画布放置思维导图</span><button type="button" @click="placingMap = false">取消</button></div>
+    <div v-if="flowOpen" class="map-placement" @pointerdown.self="flowOpen = false" @keydown.esc.stop.prevent="flowOpen = false">
+      <section ref="flowMenu" class="flow-menu" role="dialog" aria-label="流程图节点" tabindex="-1" @keydown.stop @keydown.esc="flowOpen = false">
+        <header><strong>流程图</strong><button type="button" aria-label="关闭流程图" @click="flowOpen = false"><i class="ri-close-line" /></button></header>
+        <div v-if="flowSourceId" class="flow-direction">
+          <button type="button" :aria-pressed="direction === 'free'" @click="direction = 'free'">自由放置</button>
+          <button type="button" :aria-pressed="direction === 'right'" @click="direction = 'right'">向右连接</button>
+          <button type="button" :aria-pressed="direction === 'down'" @click="direction = 'down'">向下连接</button>
+        </div>
+        <div class="flow-options">
+          <button v-for="preset in flowPresets" :key="preset.kind" type="button" @click="chooseFlow(preset)">
+            <span aria-hidden="true" :class="['flow-shape', preset.kind]" :style="{ backgroundColor: preset.fill, borderColor: preset.stroke }" />
+            {{ preset.title }}
+          </button>
+        </div>
+        <span class="flow-tip">双击节点改字，拖动时文字随框移动</span>
+      </section>
+    </div>
+    <div v-if="placing" class="map-placement" @keydown.esc.stop.prevent="placing = undefined">
+      <button ref="placement" type="button" class="map-placement-area" :aria-label="`放置${typeof placing === 'string' ? placing : placing.title}，按回车放在画布中央`" @click="placeObject"></button>
+      <div class="map-placement-hint"><span>点击画布放置{{ typeof placing === 'string' ? placing : placing.title }}</span><button type="button" @click="placing = undefined">取消</button></div>
     </div>
     <DrawingTextStyleDialog v-if="textStyleEditor" :value="textStyleEditor.value" :stroke-color="textStyleEditor.element.strokeColor"
       @close="textStyleEditor = undefined" @apply="applyTextStyle" />
@@ -599,9 +666,28 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.drawing-canvas { position: relative; }
+.drawing-canvas { position: relative; container: drawing-surface / inline-size; }
 .drawing-link-popover { position: absolute; z-index: 5; display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-sm); }
 .drawing-link-popover a, .drawing-link-popover button { padding: var(--wao-space-1); border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
+.flow-menu {
+  position: absolute; top: 68px; right: var(--wao-space-2); width: min(300px, calc(100% - 32px));
+  max-height: calc(100% - 84px); overflow: auto; box-sizing: border-box; outline: none;
+  display: grid; gap: var(--wao-space-2); padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card);
+  color: var(--wao-text); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-sm);
+}
+.flow-menu header, .flow-direction { display: flex; align-items: center; justify-content: space-between; }
+.flow-menu button { background: transparent; color: inherit; cursor: pointer; border: 0; font: inherit; padding: var(--wao-space-1); border-radius: var(--wao-radius-control); }
+.flow-menu button:hover, .flow-menu button[aria-pressed="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.flow-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--wao-space-1); }
+.flow-options button { display: grid; justify-items: center; align-items: center; grid-template-rows: 38px auto; gap: var(--wao-space-1); white-space: nowrap; }
+.flow-shape { box-sizing: border-box; width: 48px; height: 24px; border: 1px solid; border-radius: var(--wao-radius-control); }
+.flow-shape.terminal { border-radius: 50%; }
+.flow-shape.label { height: 16px; border-radius: var(--wao-radius-pill); }
+.flow-shape.decision { width: 24px; border-radius: var(--wao-radius-checkbox); transform: rotate(45deg); }
+.flow-shape.database { width: 32px; height: 30px; position: relative; border-radius: var(--wao-radius-control); }
+.flow-shape.database::before { content: ''; position: absolute; inset: -1px -1px auto; height: 9px; border: 1px solid; border-color: inherit; border-radius: 50%; }
+.flow-tip { color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
 .map-placement { position: absolute; inset: 0; z-index: 5; }
 .map-placement-area { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; cursor: crosshair; }
 .map-placement-hint { position: absolute; top: var(--wao-space-2); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: var(--wao-space-2); padding: var(--wao-space-1) var(--wao-space-2); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); white-space: nowrap; }
@@ -644,4 +730,15 @@ onBeforeUnmount(() => {
 .drawing-host :deep(.wao-drawing-text-format:hover) { background: var(--wao-primary-soft); }
 .drawing-host :deep(.wao-drawing-text-format:focus-visible) { outline: 2px solid var(--wao-primary); }
 .drawing-host :deep(.wao-drawing-selection-tools) { display: flex; align-items: center; gap: var(--wao-space-1); }
+@container drawing-surface (max-width: 1080px) {
+  .drawing-host :deep(.wao-drawing-text-format) { padding-inline: var(--wao-space-1); }
+  .drawing-host :deep(.wao-drawing-text-format:not(:first-child) span) { display: none; }
+}
+@container drawing-surface (max-width: 880px) {
+  .drawing-host :deep(.wao-drawing-text-format span) { display: none; }
+}
+@container drawing-surface (max-width: 315px) {
+  .flow-options { grid-template-columns: repeat(2, 1fr); }
+  .flow-direction { flex-wrap: wrap; }
+}
 </style>

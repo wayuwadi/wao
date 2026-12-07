@@ -36,7 +36,8 @@ class DrawingPublicShareHttpTest {
     private static final String SCENE = """
             {
               "elements": [
-                {"id":"shape","type":"rectangle","link":"https://example.test","customData":{"secret":"private"}},
+                {"id":"shape","type":"rectangle","link":"https://example.test","customData":{"secret":"private","waoFlow":"private"}},
+                {"id":"database","type":"rectangle","customData":{"secret":"private","waoFlow":"database"}},
                 {"id":"deleted","type":"rectangle","isDeleted":true},
                 {"id":"embed","type":"embeddable","link":"https://example.test"},
                 {"id":"picture","type":"image","fileId":"inline"},
@@ -107,7 +108,7 @@ class DrawingPublicShareHttpTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "private, no-store"))
                 .andExpect(jsonPath("$.data.partial").value(true))
-                .andExpect(jsonPath("$.data.scene.elements.length()").value(2))
+                .andExpect(jsonPath("$.data.scene.elements.length()").value(3))
                 .andExpect(jsonPath("$.data.scene.elements[0].link").doesNotExist())
                 .andExpect(jsonPath("$.data.scene.files.inline").doesNotExist())
                 .andReturn().getResponse().getContentAsString();
@@ -136,9 +137,11 @@ class DrawingPublicShareHttpTest {
                 .andExpect(header().string("Cache-Control", "private, no-store"))
                 .andExpect(header().string("Referrer-Policy", "no-referrer"))
                 .andExpect(jsonPath("$.data.title").value("Old title"))
-                .andExpect(jsonPath("$.data.scene.elements.length()").value(2))
+                .andExpect(jsonPath("$.data.scene.elements.length()").value(3))
                 .andExpect(jsonPath("$.data.scene.elements[0].link").doesNotExist())
                 .andExpect(jsonPath("$.data.scene.elements[0].customData").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.elements[1].customData.waoFlow").value("database"))
+                .andExpect(jsonPath("$.data.scene.elements[1].customData.secret").doesNotExist())
                 .andExpect(jsonPath("$.data.scene.files.inline.dataURL").value("data:image/png;base64,AAAA"))
                 .andExpect(jsonPath("$.data.scene.files.unused").doesNotExist());
         db.update("UPDATE drawing_file SET title='Renamed' WHERE id='personal'");

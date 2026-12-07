@@ -184,3 +184,24 @@ for (const [index, { path }] of editors.entries()) {
     ? ['imageFile = await resizeImageFile(imageFile, {', 'if (imageFile.size > MAX_ALLOWED_FILE_BYTES) imageFile = await resizeImageFile(imageFile, {']
     : ['t=await wa(t,{maxWidthOrHeight:Lh})', 't.size>Zd&&(t=await wa(t,{maxWidthOrHeight:Lh}))']])
 }
+
+// Double-clicking inside an empty transparent shape also edits its bound label.
+// Alt-double-click still requests independent text.
+for (const [index, { path }] of editors.entries()) {
+  const dev = index === 0
+  const flowImport = 'import {insideFlowShape} from "./wao-flow.mjs";\n'
+  const linkImport = 'import {pickTextLink} from "./wao-drawing-text-style.mjs";\n'
+  patchHooks(path, [
+    [linkImport, linkImport + flowImport],
+    dev ? ['if (hasBoundTextElement(container) || !isTransparent(container.backgroundColor)', 'if (insideFlowShape(container, sceneX, sceneY) || hasBoundTextElement(container) || !isTransparent(container.backgroundColor)']
+      : ['if(s&&(ut(s)||!Jr(s.backgroundColor)', 'if(s&&(insideFlowShape(s,n,i)||ut(s)||!Jr(s.backgroundColor)'],
+  ])
+  copyFileSync(new URL('./excalidraw-flow.mjs', import.meta.url), new URL('./wao-flow.mjs', new URL(path, packageRoot)))
+  const cylinderImport = 'import {databasePath} from "./wao-flow.mjs";\n'
+  patchHooks(targets[index].path, [
+    [backgroundRenderImport, backgroundRenderImport + cylinderImport],
+    dev ? ['let shape;\n      if (element.roundness) {\n        const w = element.width;',
+      'let shape;\n      if (element.customData?.waoFlow === "database") return generator.path(databasePath(element), generateRoughOptions(element, true));\n      if (element.roundness) {\n        const w = element.width;']
+      : ['case"embeddable":{let i;if(e.roundness){let a=e.width', 'case"embeddable":{let i;if(e.customData?.waoFlow==="database")return t.path(databasePath(e),rt(e,!0));if(e.roundness){let a=e.width'],
+  ])
+}

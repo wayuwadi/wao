@@ -8,6 +8,8 @@ MySQL 只读 MCP 使用 `wao connections mysql authorize` 和 `wao connections m
 
 开发服务授权接续使用 `wao connections codeup status PR编号` 与本机 stdio 工具 `codeup_pr_status`，复用已配置的 Codeup CLI 授权。密码本的 `wao vault find` 和 `wao vault save` 分别要求显式 `vault_lookup`、`vault_save` CLI 授权，由服务端识别条目归属。已有工作区令牌保持原范围，密码本操作使用专用 HTTP 路由，工作区 MCP 工具目录与本机 stdio MCP 均无凭据读取或保存工具。见 [密码本 CLI API](../api.md#密码本-cli) 和 [CLI 使用说明](../../wao-cli/README.md#开发服务授权与密码本)。
 
+2026-12-07 [流程图节点](drawings.md#流程图)沿用草图场景格式和只读分享权限。节点放置、连接与文字绑定依赖画布选区，未新增 CLI 命令或 MCP 权限。开放独立草图写入能力时再评估批量生成。
+
 2026-12-07 [草图只读分享](drawings.md) 的轻量预览沿用现有分享令牌，仅优化匿名网页读取，不增加 CLI 命令、MCP 工具或授权范围。
 
 2026-11-24：[独立草图回收站](drawings.md) 沿用草图浏览器会话和成员权限。工作区 MCP 尚无独立草图读写范围，CLI 不增加草图删除或恢复命令。增加草图成员级授权时再评估终端操作。
