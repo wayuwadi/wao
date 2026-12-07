@@ -10,6 +10,29 @@ vi.mock('@/api/board', async original => ({ ...await original<typeof import('@/a
 describe('任务本机存储失败', () => {
   beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.useFakeTimers(); vi.mocked(apiPutTask).mockReset() })
   afterEach(() => { vi.restoreAllMocks(); vi.clearAllTimers(); vi.useRealTimers() })
+  it('超过浏览器配额的图片先存到 Mac，关闭详情后自动重试，收到回执再清理', async () => {
+    const copies = new Map<string, string>()
+    const native = { copies, put: async (key: string, raw: string) => { copies.set(key, raw) },
+      remove: async (key: string) => { copies.delete(key) } }
+    vi.stubGlobal('waoDesktop', { taskStorage: () => native })
+    try {
+      const data = useDataStore()
+      data.tasks = JSON.parse(JSON.stringify([TASKS[0]!]))
+      const id = data.tasks[0]!.id
+      const desc = 'data:image/png;base64,' + 'A'.repeat(6_000_000)
+      vi.mocked(apiPutTask).mockRejectedValueOnce(new TaskWriteUnconfirmed()).mockImplementation(async (_, task) => task)
+      data.patchTask(id, { desc })
+      expect(data.localSaved.has(id)).toBe(false)
+      await data.flushTask(id)
+      expect(data.localSaved.has(id)).toBe(true)
+      expect(JSON.parse([...copies.values()][0]!).task.desc === desc).toBe(true)
+      expect(data.taskDraftErrors[id]).toBeFalsy()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(apiPutTask).toHaveBeenCalledTimes(2)
+      expect(copies.size).toBe(0)
+      expect(data.taskSaveState(id)).toBe('saved')
+    } finally { vi.unstubAllGlobals() }
+  })
   it('本机存储拒绝写入也会排队保存服务器，不能沿用已保存状态', async () => {
     const data = useDataStore(); data.tasks = JSON.parse(JSON.stringify([TASKS[0]!]))
     const id = data.tasks[0]!.id

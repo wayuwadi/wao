@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, watch } from "vue";
+import { drawingCache } from "./drawingCache";
+import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import { autoUpdate } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -212,6 +214,43 @@ async function resolveConflict(r: Row, remote: boolean) {
   else changes.push({ ...r, purge: true });
   store(changes);
 }
+let taskCopies = new Map<string, string>();
+let draftQueue = Promise.resolve();
+function taskStorage(owner: string, member: string) {
+  if (windows || !owner || account.value?.accountId !== owner || account.value.member.id !== member) return;
+  const copies = taskCopies;
+  function commit(key: string, value?: string, revision?: string) {
+    const result = draftQueue.then(async () => {
+      if (copies !== taskCopies || account.value?.accountId !== owner || account.value.member.id !== member)
+        throw Error("账号已切换");
+      await call("task_draft", { key, value, revision });
+    });
+    draftQueue = result.catch(() => {});
+    return result;
+  }
+  return {
+    copies,
+    put(key: string, raw: string) {
+      copies.set(key, raw);
+      return commit(key, raw);
+    },
+    remove(key: string, revision: string) {
+      const raw = copies.get(key);
+      if (raw && JSON.parse(raw).revision === revision) copies.delete(key);
+      return commit(key, undefined, revision);
+    },
+  };
+}
+let drawingGroups: DrawingGroupIndex | undefined;
+function localDrawings(accountId: string, member: string) {
+  if (account.value?.accountId !== accountId || account.value.member.id !== member) return;
+  return drawingCache(rows.value, drawingGroups);
+}
+function cacheDrawingGroups(index: DrawingGroupIndex) {
+  if (!Array.isArray(index?.groups) || !Array.isArray(index.assignments)) return;
+  drawingGroups = index;
+  void preference("drawing-groups-v1", JSON.stringify(index)).catch(() => {});
+}
 type LoginHint = { email: string; auto: boolean };
 const savedLogin = windows ? undefined : {
   hint: () => call<LoginHint | null>("login_hint"),
@@ -259,7 +298,14 @@ async function open(args: object) {
       last.value = s.profile;
       localStorage.setItem("mac-profile", s.profile);
     }
+    drawingGroups = undefined;
+    const groups = preference("drawing-groups-v1").catch(() => null);
+    taskCopies = new Map(windows ? [] : await call<[string, string][]>("task_drafts"));
     rows.value = await call<Row[]>("list");
+    try {
+      const index = JSON.parse((await groups) || "null");
+      if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
+    } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
     if (s.online) {
       void sync();
@@ -273,6 +319,7 @@ async function open(args: object) {
   return account.value!;
 }
 async function lock() {
+  await draftQueue;
   await writes;
   if (failure.value || saving.value || busy.value)
     throw Error(failure.value || "请等待保存完成");
@@ -280,6 +327,8 @@ async function lock() {
   await call("lock");
   updater.reset();
   session.value = undefined;
+  taskCopies = new Map();
+  drawingGroups = undefined;
   rows.value = [];
   if (answer) finishDecision(false);
   popup.value?.close?.();
@@ -844,6 +893,9 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  taskStorage,
+  localDrawings,
+  cacheDrawingGroups,
   savedLogin,
   resumeLogin,
   hasUnsaved(key: string) {

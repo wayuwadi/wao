@@ -67,6 +67,24 @@ function drawing(patch: Partial<DrawingFile> = {}): DrawingFile {
 }
 
 describe('个人草图优化', () => {
+  it('Mac 的目录、分组和画布在三个远端请求都挂起时可见', async () => {
+    vi.stubGlobal('waoDesktop', { localDrawings: () => ({
+      list: () => [drawing()], file: () => drawing(),
+      groups: { groups: [{ id: 'g', name: '本机分组' }], assignments: [{ groupId: 'g', fileId: 'dr1' }] },
+    }) })
+    vi.mocked(fetchDrawings).mockReturnValueOnce(new Promise(() => {}))
+    vi.mocked(fetchDrawingGroups).mockReturnValueOnce(new Promise(() => {}))
+    vi.mocked(fetchDrawing).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mount(DrawingsView)
+    try {
+      await flushPromises()
+      expect(wrapper.get('.file-open').text()).toContain('测试草图')
+      expect(wrapper.text()).toContain('本机分组')
+      expect(wrapper.find('.drawing-canvas-stub').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('正在读取文件')
+      expect(fetchDrawing).toHaveBeenCalled()
+    } finally { wrapper.unmount(); vi.unstubAllGlobals() }
+  })
   it('内嵌个人画板支持改名，关闭前保存名称，失败不丢输入', async () => {
     const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true } })
     await flushPromises()

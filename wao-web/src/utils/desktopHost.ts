@@ -1,4 +1,11 @@
+import type { DrawingFile, DrawingFileSummary, DrawingGroupIndex } from '@/api/drawings'
 import type { AuthSession } from '@/api/auth'
+
+export interface DesktopTaskStorage {
+  copies: ReadonlyMap<string, string>
+  put(key: string, raw: string): Promise<void>
+  remove(key: string, revision: string): Promise<void>
+}
 
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
@@ -11,11 +18,17 @@ declare global {
         remember?: boolean
         auto?: boolean
       }): Promise<AuthSession>
+      localDrawings?(accountId: string, member: string): {
+        list(): DrawingFileSummary[]
+        groups?: DrawingGroupIndex
+        file(id: string): DrawingFile | undefined
+      } | undefined
       savedLogin?: {
         hint(): Promise<{ email: string; auto: boolean } | null>
         forget(): Promise<void>
         notice: string
       }
+      taskStorage?(account: string, member: string): DesktopTaskStorage | undefined
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string

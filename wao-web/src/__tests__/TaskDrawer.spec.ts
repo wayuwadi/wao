@@ -118,6 +118,17 @@ describe('TaskDrawer', () => {
     useToastHost().items.splice(0)
   })
 
+  it('保存请求尚未完成时点击关闭，立即回到列表并保留后台写入', async () => {
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    const flush = vi.spyOn(data, 'flushTask').mockReturnValue(new Promise(() => {}))
+    data.patchTask(taskId, { desc: '带图片的描述' })
+    await w.get('[title="关闭（Esc）"]').trigger('click')
+    expect(ui.openTaskId).toBeFalsy()
+    expect(flush).toHaveBeenCalledWith(taskId)
+    w.unmount()
+  })
+
   it('属性菜单开关不增加重复标题或改变属性行内容', async () => {
     ui.openTask(taskId)
     const w = mountDrawer()

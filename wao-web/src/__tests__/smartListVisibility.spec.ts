@@ -21,6 +21,19 @@ beforeEach(() => {
 })
 
 describe('智能清单显示设置', () => {
+  it('Mac 读本机显示设置，不等网络也可显示任务，但确认前禁止修改', async () => {
+    vi.stubGlobal('waoDesktop', {})
+    try {
+      localStorage.setItem('wao-smart-list-visibility-v1:one:one', JSON.stringify({ hidden: '0' }))
+      fetch.mockReturnValueOnce(new Promise(() => {}))
+      const store = useSmartListVisibility()
+      expect(store.ready).toBe(true)
+      expect(store.loaded).toBe(false)
+      expect(store.isVisible('hidden')).toBe(false)
+      await store.setVisible('hidden', true)
+      expect(save).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
   it('默认显示，每个清单独立保存；重开和切换账号读取各自选择', async () => {
     const store = useSmartListVisibility(); await flushPromises()
     expect(store.isVisible('a')).toBe(true)

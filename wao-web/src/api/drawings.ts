@@ -1,20 +1,8 @@
 import { http, type ApiResponse } from './http'
 import type { LibraryItems } from '@excalidraw/excalidraw/types'
 
-export interface DrawingFileSummary {
-  kbId?: string | null
-  docId?: string | null
-  id: string
-  title: string
-  revision: number
-  createdAt: string
-  updatedAt: string
-}
-
-export interface DrawingFile extends DrawingFileSummary {
-  sceneJson: string
-  canShare?: boolean
-}
+import type { DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
+export type { DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
 
 export interface DrawingFileVersion {
   revision: number
@@ -91,8 +79,6 @@ export const renameDrawing = (id: string, title: string) =>
 export const deleteDrawing = (id: string) =>
   data(http.post<ApiResponse<null>>(`/api/drawings/${id}/trash`))
 
-export interface DrawingGroup { id: string; name: string }
-export interface DrawingGroupIndex { groups: DrawingGroup[]; assignments: { fileId: string; groupId: string }[]; order?: string[]; revision?: number }
 export const fetchDrawingGroups = () => data(http.get<ApiResponse<DrawingGroupIndex>>('/api/drawings/groups'))
 export const createDrawingGroup = (name: string) => data(http.post<ApiResponse<DrawingGroup>>('/api/drawings/groups', { name }))
 export const renameDrawingGroup = (id: string, name: string) => data(http.patch<ApiResponse<void>>(`/api/drawings/groups/${encodeURIComponent(id)}`, { name }))

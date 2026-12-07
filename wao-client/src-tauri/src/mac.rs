@@ -465,6 +465,28 @@ fn info(v: &Vault) -> Result<Value> {
 fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
+        "task_drafts" => {
+            let mut stmt =
+                db.prepare("SELECT id,v FROM settings WHERE id GLOB 'wao-task-draft-v2:*'")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            return Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?));
+        }
+        "task_draft" => {
+            let key = text(a, "key")?;
+            if !key.starts_with("wao-task-draft-v2:") {
+                return Err("无效的草稿标识".into());
+            }
+            if let Some(value) = a["value"].as_str() {
+                set(db, key, value)?;
+            } else {
+                db.execute(
+                    "DELETE FROM settings WHERE id=? AND json_extract(v,'$.revision')=?",
+                    (key, text(a, "revision")?),
+                )?;
+            }
+            return Ok(Value::Null);
+        }
         "preference" => {
             let key = format!("pref:{}", text(a, "key")?);
             if let Some(value) = a["value"].as_str() {
@@ -1077,6 +1099,47 @@ mod tests {
         assert!(keep.len() <= 54 && keep.len() > 30);
         assert!(times[300..360].iter().any(|s| keep.contains(s)));
         assert!(!keep.contains(&times[419]));
+    }
+    #[test]
+    fn large_task_draft_survives_restart_and_stale_cleanup() -> Result<()> {
+        let root = std::env::temp_dir().join(random()?);
+        fs::create_dir(&root)?;
+        let file = root.join("workspace.db");
+        let key = random()?;
+        let reopen = || -> Result<Vault> {
+            Ok(Vault {
+                cookies: Arc::default(),
+                prepared: None,
+                profile: "test".into(),
+                db: connect(&file, &key, false)?,
+                client: None,
+                root: root.clone(),
+                preview: None,
+            })
+        };
+        let mut vault = reopen()?;
+        let id = "wao-task-draft-v2:user:task:window";
+        let raw =
+            json!({"revision":"new","task":{"subs":[{"desc":"A".repeat(6_000_000)}]}}).to_string();
+        handle(&mut vault, "task_draft", &json!({"key":id,"value":raw}))?;
+        drop(vault);
+        let mut vault = reopen()?;
+        handle(
+            &mut vault,
+            "task_draft",
+            &json!({"key":id,"revision":"old"}),
+        )?;
+        let restored = handle(&mut vault, "task_drafts", &Value::Null)?;
+        assert!(restored[0][1] == raw);
+        handle(
+            &mut vault,
+            "task_draft",
+            &json!({"key":id,"revision":"new"}),
+        )?;
+        assert_eq!(handle(&mut vault, "task_drafts", &Value::Null)?, json!([]));
+        drop(vault);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     #[test]
     fn encrypted_restart_search_expiry_and_recovery() -> Result<()> {

@@ -11,6 +11,7 @@ import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, 
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { firstMarkdownTextLine } from '@/utils/markdownTitle'
 import { directoryParents } from '@/utils/knowledgeDirectory'
+import { desktopHost } from '@/utils/desktopHost'
 import { taskDraftWindowId, readTaskDrafts, writeTaskDraft, removeTaskDraft, isTaskDraftDeleted, markTaskDraftDeleted } from '@/utils/taskDraftStorage'
 import { defineStore } from 'pinia'
 import {
@@ -232,6 +233,7 @@ export const useDataStore = defineStore('data', () => {
   const taskDraftWindow = taskDraftWindowId()
   const taskDrafts = ref<Record<string, Task>>(loadTaskDrafts())
   let taskDataMember = useSessionStore().userId
+  let taskDataAccount = useSessionStore().account?.accountId
   /** 用户自建知识库分组（个人库归入其中）。 */
   const myGroups = ref<{ id: string; name: string }[]>([])
 
@@ -326,7 +328,7 @@ export const useDataStore = defineStore('data', () => {
     const requestMember = useSessionStore().userId
     const requestGeneration = dataLoadGeneration
     const requestCurrent = () => requestGeneration === dataLoadGeneration && requestMember === useSessionStore().userId
-    if (taskDataMember !== requestMember) {
+    if (taskDataMember !== requestMember || taskDataAccount !== useSessionStore().account?.accountId) {
       for (const domain of DATA_DOMAINS) {
         loadStates[domain] = EAGER_DATA_DOMAINS.includes(domain) ? 'loading' : 'idle'
         delete loadErrors[domain]
@@ -347,6 +349,7 @@ export const useDataStore = defineStore('data', () => {
       apiLive.value = false
       taskDrafts.value = loadTaskDrafts()
       taskDataMember = requestMember
+      taskDataAccount = useSessionStore().account?.accountId
     }
     const requestedKnowledge = JSON.stringify(kbs.value)
     // 已经进入过知识库 / 图床后，手动“重新加载”要继续刷新这些可见数据；首次启动仍保持按需。
@@ -1663,11 +1666,16 @@ export const useDataStore = defineStore('data', () => {
     return member ? `${TASK_DRAFT_KEY}:${member}` : TASK_DRAFT_KEY
   }
 
+  function nativeTaskStorage() {
+    const session = useSessionStore()
+    return desktopHost()?.taskStorage?.(session.account?.accountId ?? '', session.userId)
+  }
+
   function loadTaskDrafts(): Record<string, Task> {
     let recovered: Record<string, Task> = {}
     try {
       const member = useSessionStore().userId
-      recovered = readTaskDrafts(member, taskDraftWindow)
+      recovered = readTaskDrafts(member, taskDraftWindow, nativeTaskStorage())
       const legacyKey = taskDraftStorageKey()
       const legacy = JSON.parse(localStorage.getItem(legacyKey) || '{}') as Record<string, Task>
       // 旧的无成员集合只认明确创建人；无法确认归属的旧记录留在原处。
@@ -1714,6 +1722,9 @@ export const useDataStore = defineStore('data', () => {
   let saveGeneration = 0
   function stopTaskRetries() {
     saveGeneration++
+    localSaved.clear()
+    localWrites.clear()
+    for (const id of Object.keys(taskDraftErrors)) delete taskDraftErrors[id]
     for (const timer of Object.values(taskPersistTimers)) clearTimeout(timer)
     taskRetries.clear()
   }
@@ -1774,12 +1785,32 @@ export const useDataStore = defineStore('data', () => {
     return true
   }
 
+  const localWrites = new Map<string, symbol>()
+  const localSaved = reactive(new Set<string>())
+  function writeLocal(id: string, save: boolean, operation: () => void | Promise<void>) {
+    const token = Symbol()
+    const generation = saveGeneration
+    localWrites.set(id, token)
+    localSaved.delete(id)
+    const finish = (success: boolean) => {
+      if (localWrites.get(id) !== token || generation !== saveGeneration) return
+      localWrites.delete(id)
+      if (!success) taskDraftErrors[id] = true
+      else {
+        delete taskDraftErrors[id]
+        if (save) localSaved.add(id)
+      }
+    }
+    try {
+      const result = operation()
+      if (result) void result.then(() => finish(true), () => finish(false))
+      else finish(true)
+    } catch { finish(false) }
+  }
+
   function storeTaskDraft(task: Task) {
     taskDrafts.value = { ...taskDrafts.value, [task.id]: clone(task) }
-    try {
-      writeTaskDraft(useSessionStore().userId, taskDraftWindow, task)
-      delete taskDraftErrors[task.id]
-    } catch { taskDraftErrors[task.id] = true }
+    writeLocal(task.id, true, () => writeTaskDraft(useSessionStore().userId, taskDraftWindow, task, nativeTaskStorage()))
   }
 
   function clearTaskDraft(id: string) {
@@ -1787,10 +1818,7 @@ export const useDataStore = defineStore('data', () => {
     clearTimeout(taskPersistTimers[id])
     const { [id]: _saved, ...rest } = taskDrafts.value
     taskDrafts.value = rest
-    try {
-      removeTaskDraft(useSessionStore().userId, taskDraftWindow, id)
-      delete taskDraftErrors[id]
-    } catch { taskDraftErrors[id] = true }
+    writeLocal(id, false, () => removeTaskDraft(useSessionStore().userId, taskDraftWindow, id, nativeTaskStorage()))
   }
 
   /** 刚被本地改过的任务 id → 时刻。 */
@@ -3082,7 +3110,7 @@ export const useDataStore = defineStore('data', () => {
     addKb, updateKb, deleteKb, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
-    taskMenuOperation, taskRetrying, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
+    taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
     movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,

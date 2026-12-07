@@ -1,7 +1,7 @@
 import { desktopHost } from '@/utils/desktopHost'
 
 export class TaskWriteStorageUnavailable extends Error {
-  constructor() { super('暂时无法记录本次修改，本次尚未发送，请保持窗口打开') }
+  constructor() { super('暂时无法记录本次修改，本次尚未发送') }
 }
 
 // Resolve only after transaction commit. Request success alone can precede a quota abort.

@@ -19,6 +19,8 @@ export type Account = {
 };
 export type Host = {
   open(args: object): Promise<Account>;
+  localDrawings?(accountId: string, member: string): ReturnType<typeof import("./drawingCache").drawingCache> | undefined;
+  cacheDrawingGroups?(index: import("../../../wao-web/src/types/drawingDirectory").DrawingGroupIndex): void;
   resumeLogin?(): Promise<Account | undefined>;
   lock(): Promise<void>;
   account?: Account;
@@ -163,7 +165,7 @@ export function readLocal(host: Host, path: string) {
   const user = host.account!.member;
   if (path === "/api/members") return [user];
   if (path === "/api/org") return { id: "local", name: "本机", memberCount: 1 };
-  if (path === "/api/drawings/groups") return { groups: [], assignments: [] };
+  if (path === "/api/drawings/groups") return host.localDrawings?.(host.account!.accountId, user.id)?.groups ?? { groups: [], assignments: [] };
   if (lists.includes(path)) return [];
   const [, , domain, id, extra, operation] = path.split("/");
   if (domain === "tasks" && extra === "operations" && operation) {
@@ -389,6 +391,10 @@ export function installTransport(
           session.member.id !== host.account?.member.id
         )
           throw Error("账号已切换");
+        if (method === "get" && path === "/api/drawings/groups" && result.status === 200) {
+          const envelope = typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+          if (envelope?.code === 0) host.cacheDrawingGroups?.(envelope.data);
+        }
         if (preference && result.status === 200) {
           const envelope =
             typeof result.data === "string"

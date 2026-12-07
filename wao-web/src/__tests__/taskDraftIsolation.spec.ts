@@ -1,6 +1,26 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { readTaskDrafts, writeTaskDraft, removeTaskDraft, markTaskDraftDeleted } from '@/utils/taskDraftStorage'
 import { TASKS } from '@/data/fixtures'
+it('加密草稿跨启动恢复，并保留另一窗口的后续输入', async () => {
+  localStorage.clear()
+  const copies = new Map<string, string>()
+  const native = {
+    copies, put: async (key: string, raw: string) => { copies.set(key, raw) },
+    remove: async (key: string, revision: string) => {
+      if (JSON.parse(copies.get(key)!).revision === revision) copies.delete(key)
+    },
+  }
+  const draft = { ...TASKS[0]!, id: 'parent', desc: 'image' }
+  await writeTaskDraft('m1', 'A', draft, native)
+  expect(readTaskDrafts('m2', 'B', native)).toEqual({})
+  expect(readTaskDrafts('m1', 'B', native).parent?.desc).toBe('image')
+  await writeTaskDraft('m1', 'A', { ...draft, desc: 'second' }, native)
+  await removeTaskDraft('m1', 'B', draft.id, native)
+  expect(readTaskDrafts('m1', 'C', native).parent?.desc).toBe('second')
+  await removeTaskDraft('m1', 'C', draft.id, native)
+  expect(copies.size).toBe(0)
+})
+
 describe('按任务、成员和窗口隔离草稿', () => {
   beforeEach(() => localStorage.clear())
   it('同一旧稿的多窗口副本一起确认，独立修改仍然保留', () => {
