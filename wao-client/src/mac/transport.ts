@@ -1,3 +1,4 @@
+import { toRaw } from "vue";
 import { clone, create, seconds, type Row, type Kind } from "./sync";
 import type {
   AxiosInstance,
@@ -161,6 +162,31 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
     kbId: v.parent,
   };
 }
+// Only use versioned, clean snapshots as a first paint. They are never a server acknowledgement.
+// Do not share mutable task arrays or editor objects with the native sync model.
+export function localPreview(rows: Row[], member: string, domain: "notes" | "workspace") {
+  const notes: Data[] = [], kbs: Data[] = [], projects: Data[] = [], tasks: Data[] = [];
+  const now = seconds();
+  for (const item of rows) {
+    const r = toRaw(item);
+    const v = r.value;
+    if ((domain === "notes" ? v.kind !== "note" : !["kb", "project", "task"].includes(v.kind)) ||
+        !r.base || !r.web || r.web.id !== v.id || r.dirty || r.deleted || r.purge || r.refresh ||
+        r.blocked || r.flight || r.taskFlight || r.conflict || (v.shared && !r.deadline) ||
+        (r.deadline && r.deadline <= now)) continue;
+    if (v.kind === "note") {
+      if (r.web.author !== member || v.shared || !r.web.rev) continue;
+      notes.push({ ...webRow(r, [], member), detailLoaded: false });
+    } else if (v.kind === "task") {
+      if (r.web.editVersion && Array.isArray(r.web.subs)) tasks.push(r.web);
+    } else if (v.kind === "project") projects.push(r.web);
+    else if (Array.isArray(r.web.folders)) kbs.push(r.web);
+  }
+  const snapshot = { notes, tasks, projects, kbs };
+  try { return structuredClone(snapshot); }
+  catch { return clone(snapshot); } // Nested Vue proxies after a local commit.
+}
+
 export function readLocal(host: Host, path: string) {
   const user = host.account!.member;
   if (path === "/api/members") return [user];

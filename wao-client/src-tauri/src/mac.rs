@@ -674,6 +674,48 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
     v.prepared = Some((update, bytes));
     Ok(meta)
 }
+// Records are serialized once by commit(). Avoid parsing, cloning and encoding every
+// rich document again on unlock. Only the main window may read the current profile.
+fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
+    let mut query = db.prepare(
+        "SELECT payload FROM records WHERE deadline=0 OR deadline>? ORDER BY rowid DESC",
+    )?;
+    let mut rows = query.query([now()])?;
+    let mut bytes = vec![b'['];
+    while let Some(row) = rows.next()? {
+        if bytes.len() > 1 {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(row.get_ref(0)?.as_str()?.as_bytes());
+    }
+    bytes.push(b']');
+    Ok(bytes)
+}
+
+#[tauri::command]
+async fn workspace_snapshot(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, State>,
+    profile: String,
+) -> std::result::Result<tauri::ipc::Response, String> {
+    if window.label() != "main" {
+        return Err("此窗口仅供阅读".into());
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>> {
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let vault = guard
+            .as_ref()
+            .filter(|v| v.profile == profile)
+            .ok_or("请先解锁当前工作区")?;
+        workspace_bytes(&vault.db)
+    })
+    .await
+    .map_err(|_| "本地操作中断".to_string())?
+    .map(tauri::ipc::Response::new)
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn workspace(
     window: tauri::WebviewWindow,
@@ -1027,7 +1069,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![workspace])
+        .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             let menu = MenuBuilder::new(app)
@@ -1162,6 +1204,8 @@ mod tests {
             .any(|w| w == "旅行计划".as_bytes()));
         assert!(connect(&file, &recovery, true).is_err());
         let db = connect(&file, &key, false)?;
+        let initial: Vec<Value> = serde_json::from_slice(&workspace_bytes(&db)?)?;
+        assert_eq!(initial, list(&db, "")?);
         for q in ["", "杭州", "杭州西湖", "旅行"] {
             assert_eq!(list(&db, q)?, vec![row.clone()]);
         }

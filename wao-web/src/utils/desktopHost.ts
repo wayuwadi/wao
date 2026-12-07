@@ -1,4 +1,5 @@
 import type { DrawingFile, DrawingFileSummary, DrawingGroupIndex } from '@/api/drawings'
+import type { Doc, KnowledgeBase, Task, Project } from '@/types'
 import type { AuthSession } from '@/api/auth'
 
 export interface DesktopTaskStorage {
@@ -18,6 +19,9 @@ declare global {
         remember?: boolean
         auto?: boolean
       }): Promise<AuthSession>
+      previewRows?(accountId: string, member: string, domain: 'notes' | 'workspace'): {
+        notes: Doc[]; kbs: KnowledgeBase[]; tasks: Task[]; projects: Project[]
+      } | undefined
       localDrawings?(accountId: string, member: string): {
         list(): DrawingFileSummary[]
         groups?: DrawingGroupIndex

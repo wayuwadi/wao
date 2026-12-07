@@ -1,3 +1,14 @@
+/** Compare JSON data without repeatedly allocating megabyte-sized strings for inline images. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameJson(v, b[i]))
+  if (Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(k => Object.prototype.hasOwnProperty.call(b, k)
+    && sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
 /** 仅用于 API 返回的 JSON 数据；保持未变化字段的引用，避免轮询触发无效的深层更新。 */
 export function assignChangedFields<T extends object>(local: T, remote: T): void {
   for (const key of Object.keys(remote) as (keyof T)[]) {
@@ -6,7 +17,7 @@ export function assignChangedFields<T extends object>(local: T, remote: T): void
     if (previous === next) continue
     if (previous !== null && next !== null
       && typeof previous === 'object' && typeof next === 'object'
-      && JSON.stringify(previous) === JSON.stringify(next)) continue
+      && sameJson(previous, next)) continue
     local[key] = next
   }
 }

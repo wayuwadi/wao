@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, watch } from "vue";
+import { ref, shallowRef, computed, nextTick, onMounted, watch } from "vue";
+import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import { autoUpdate } from "./autoUpdate";
@@ -48,7 +49,8 @@ const session = ref<Session>(),
 const busy = ref(false),
   syncing = ref(false),
   settings = ref(false),
-  rows = ref<Row[]>([]);
+  // Commits replace the array. Keep large immutable record payloads out of deep reactivity.
+  rows = shallowRef<Row[]>([]);
 const last = ref(localStorage.getItem("mac-profile") || "");
 const popup = ref<HTMLDialogElement>();
 const account = computed<Account | undefined>(() => {
@@ -301,7 +303,8 @@ async function open(args: object) {
     drawingGroups = undefined;
     const groups = preference("drawing-groups-v1").catch(() => null);
     taskCopies = new Map(windows ? [] : await call<[string, string][]>("task_drafts"));
-    rows.value = await call<Row[]>("list");
+    const snapshot = await invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile });
+    rows.value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshot));
     try {
       const index = JSON.parse((await groups) || "null");
       if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
@@ -507,7 +510,7 @@ async function sync() {
         const known = Object.fromEntries(
           existing.map((r) => [
             r.value.id,
-            r.refresh || (!r.web && ["task", "kb", "project"].includes(kind))
+            r.refresh || (!r.web && ["task", "kb", "project", "note"].includes(kind))
               ? ""
               : (r.conflict?.version ?? r.base?.version ?? ""),
           ]),
@@ -893,6 +896,10 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  previewRows(owner: string, member: string, domain: "notes" | "workspace") {
+    if (windows || !owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
+    return localPreview(rows.value, member, domain);
+  },
   taskStorage,
   localDrawings,
   cacheDrawingGroups,

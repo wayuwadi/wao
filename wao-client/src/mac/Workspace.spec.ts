@@ -18,7 +18,7 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
   let fail = false;
   remote.mockImplementation(async (_cmd: string, { action, args }) => {
     if (action === "open") return { profile: "local", online: false };
-    if (action === "list") return clone([...data.values()]);
+    if (_cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify([...data.values()])).buffer;
     if (action === "commit") {
       if (fail) throw Error("磁盘空间不足");
       for (const row of args.rows)
@@ -69,7 +69,7 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
     writeLocal(host, "patch", "/api/docs/n1", { title: "失败输入" }),
   ).rejects.toThrow("磁盘空间不足");
   expect([...data.values()][0].value.title).toBe("离线小记");
-  expect(remote.mock.calls.some(([, p]) => p.action.startsWith("sync/"))).toBe(
+  expect(remote.mock.calls.some(([, p]) => p.action?.startsWith("sync/"))).toBe(
     false,
   );
   view.unmount();
@@ -114,7 +114,7 @@ it.each([false, true])(
     const backup = vi.fn();
     remote.mockImplementation(async (_cmd: string, { action, args }) => {
       if (action === "open" || action === "info") return session;
-      if (action === "list") return [];
+      if (_cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
       if (action === "sync/status") return { protocol: 1, partner: "other" };
       if (action === "sync/bootstrap")
         return { items: [], removed: [], more: false, total: 0 };
@@ -160,7 +160,7 @@ it("本机落库失败不能返回已确认，磁盘恢复后自动补存", asyn
   const committed: Row[] = [];
   remote.mockImplementation(async (_cmd: string, { action, args }) => {
     if (action === "open") return { profile: "local", online: false };
-    if (action === "list") return [];
+    if (_cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     if (action === "commit") {
       if (full) throw Error("磁盘空间不足");
       committed.push(...args.rows);
@@ -200,7 +200,7 @@ it.each(["success", "failed", "paused"])(
         if (mode === "failed") throw Error("网络异常");
         return { profile: "test", member: "sample", account: "sample", online: false };
       }
-      if (action === "list") return [];
+      if (_cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     });
     const view = mount(Workspace);
     const host = view.vm as unknown as Host;

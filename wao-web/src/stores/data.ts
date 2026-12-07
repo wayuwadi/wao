@@ -98,7 +98,7 @@ import { legacyProjection, resolvedRichContent } from '@/utils/richDoc'
 import { readDocumentDraft, removeDocumentDraft, writeDocumentDraft, type DocumentDraft } from '@/utils/documentDrafts'
 import { nowIso, todayIso } from '@/utils/time'
 import { mergeSubtasks } from '@/utils/subtaskMerge'
-import { mergeServerList } from '@/utils/mergeServerList'
+import { sameJson, mergeServerList } from '@/utils/mergeServerList'
 import { createResourceListLoader } from '@/utils/resourceListLoader'
 import { createReadRecovery } from '@/utils/readRecovery'
 import { isSessionPaused } from '@/utils/sessionRecovery'
@@ -351,6 +351,19 @@ export const useDataStore = defineStore('data', () => {
       taskDataMember = requestMember
       taskDataAccount = useSessionStore().account?.accountId
     }
+    if (!domains && !tasks.value.length && !projects.value.length && !kbs.value.length) {
+      const preview = localPreview('workspace')
+      if (preview) {
+        projects.value = preview.projects
+        kbs.value = preview.kbs
+        tasks.value = preview.tasks.filter(task => !taskDeletionBlocked(task.id))
+        rememberSubBases(tasks.value, new Set())
+        for (const task of tasks.value) {
+          const draft = taskDrafts.value[task.id]
+          if (draft) Object.assign(task, clone(draft))
+        }
+      }
+    }
     const requestedKnowledge = JSON.stringify(kbs.value)
     // 已经进入过知识库 / 图床后，手动“重新加载”要继续刷新这些可见数据；首次启动仍保持按需。
     const reloadDocs = !domains && loadStates.docs === 'loaded'
@@ -502,7 +515,10 @@ export const useDataStore = defineStore('data', () => {
   let lastServerSyncFingerprint = ''
 
   function serverSyncFingerprint(projectList: Project[], taskList: Task[]) {
-    return JSON.stringify([projectList, taskList])
+    // This fingerprint controls polling cadence only. Always merge the actual response.
+    return JSON.stringify([projectList, taskList.map(task => task.editVersion
+      ? [task.id, task.editVersion, task.subtaskVersion, task.updatedAt, task.status]
+      : task)])
   }
 
   function scheduleSync() {
@@ -1562,10 +1578,23 @@ export const useDataStore = defineStore('data', () => {
     return loadDocs()
   }
 
+  function localPreview(domain: 'notes' | 'workspace') {
+    const session = useSessionStore()
+    if (!session.account?.accountId || !session.userId) return
+    try { return desktopHost()?.previewRows?.(session.account.accountId, session.userId, domain) }
+    catch { return undefined } // A missing/unreadable preview must not stop the real request.
+  }
+
   function loadDocs(): Promise<boolean> {
     if (docsRequest) return docsRequest
     const generation = docMemberGeneration
     const catalogVersion = knowledgeCatalogVersion
+    if (loadStates.docs === 'idle') {
+      const preview = localPreview('notes')
+      for (const note of preview?.notes ?? []) {
+        if (!docs[note.id] && !docPending(note.id)) docs[note.id] = note
+      }
+    }
     const lifecycles = { ...docLifecycleVersions }
     const requested = { ...docs }
     loadStates.docs = 'loading'
@@ -1763,7 +1792,11 @@ export const useDataStore = defineStore('data', () => {
   const taskConflictRetries: Record<string, number> = {}
 
   function rememberSubBases(remote: Task[], protectedIds: Set<string>) {
-    for (const task of remote) if (!protectedIds.has(task.id)) taskSubBases[task.id] = clone(task.subs ?? [])
+    for (const task of remote) {
+      if (protectedIds.has(task.id)) continue
+      const subs = task.subs ?? []
+      if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = clone(subs)
+    }
   }
 
   /**

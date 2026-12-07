@@ -22,8 +22,16 @@ export function projectWorkItems(tasks: readonly Task[]) {
     refs[task.id] = { taskId: task.id, parentKey: parent?.id, parentTitle: parent?.title }
     items.push(task)
     const rows = subtaskRows(task.id, task.subs)
+    const byKey = new Map(rows.map(row => [row.key, row]))
+    const children = new Map<string, Task['subs']>()
+    for (const { sub } of rows) {
+      if (!sub.parentId) continue
+      const siblings = children.get(sub.parentId) ?? []
+      siblings.push(sub)
+      children.set(sub.parentId, siblings)
+    }
     for (const { sub, key } of rows) {
-      const parentSub = rows.find(row => row.key === sub.parentId)
+      const parentSub = sub.parentId ? byKey.get(sub.parentId) : undefined
       const parentKey = parentSub ? subItemKey(task.id, parentSub.key) : task.id
       const id = subItemKey(task.id, key)
       refs[id] = { taskId: task.id, subId: key, parentKey, parentTitle: parentSub?.sub.text ?? task.title, priorityUnset: !sub.pr }
@@ -35,7 +43,7 @@ export function projectWorkItems(tasks: readonly Task[]) {
         start: sub.startAt?.slice(0, 10), startAt: sub.startAt, endAt: sub.endAt,
         due: sub.due ?? '', desc: sub.desc ?? '', parts: [], steps: [],
         // 仅保留直接后代的完成语义，避免已完成父事项隐藏未完成后代。
-        subs: rows.filter(row => row.sub.parentId === key).map(row => row.sub),
+        subs: children.get(key) ?? [],
         files: [], docs: sub.docs ?? [], linkTasks: [], comments: sub.comments ?? [], custom: [], activity: [],
       })
     }
