@@ -1,4 +1,4 @@
-# WAO 桌面版 · Mac 2.0.0-alpha.12 / Windows 2.0.0-alpha.8
+# WAO 桌面版 · Mac 2.0.0-alpha.14 / Windows 2.0.0-alpha.8
 
 Mac 菜单栏使用透明底的 WAO 标志，颜色跟随系统菜单栏自动切换。Dock 和访达继续使用白底彩色图标。
 

@@ -18,6 +18,7 @@ import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { drawingFontPreference } from '@/composables/drawingFontPreference'
 import { appendMindMapTopic, createMindMap, mindMapTarget } from '@/utils/drawingMindMap'
+import { sameJson } from '@/utils/mergeServerList'
 import { drawingViewport } from '@/utils/drawingViewport'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import type { DrawingSnapMode } from '@/composables/drawingSnapMode'
@@ -74,7 +75,9 @@ let ready = false
 let mountedKey = ''
 let viewport: ReturnType<typeof drawingViewport> | undefined
 function flushViewport() { viewport?.flush() }
-let lastScene = props.sceneJson
+let lastContent = ''
+let lastElements = ''
+let lastFiles: BinaryFiles = {}
 let sceneGridModeEnabled = false
 let lastSnapMode: DrawingSnapMode | null = null
 let canvasLibrary: LibraryItems = []
@@ -134,11 +137,17 @@ function changed(
     if (element.type !== 'text' || !element.customData?.[textStyleKey]) return element
     return { ...element, customData: { ...element.customData, [textStyleKey]: readTextStyle(element) } }
   })
+  // Panning, zoom and selection must not encode all embedded images. Track
+  // the actual elements (including in-place edits) and flat binary file records.
+  const elementsKey = JSON.stringify([snapshot, appState.viewBackgroundColor ?? '#ffffff'])
+  if (ready && mode === lastSnapMode && elementsKey === lastElements && sameJson(files, lastFiles)) return
   const sceneJson = serializeAsJSON(snapshot, { ...appState, gridModeEnabled: sceneGridModeEnabled }, files, 'local')
+  lastElements = elementsKey
+  lastFiles = Object.fromEntries(Object.entries(files).map(([id, file]) => [id, { ...file }]))
   if (!ready) {
     // Excalidraw calls onChange after loading and normalizing initialData.
     // Its API callback runs earlier, before that normalization has completed.
-    lastScene = sceneJson
+    lastContent = persistedContent(sceneJson)
     ready = true
     lastSnapMode = mode
     applySnapMode(props.snapMode)
@@ -156,11 +165,11 @@ function changed(
     lastSnapMode = mode
     if (mode !== props.snapMode) emit('update:snapMode', mode)
   }
-  if (persistedContent(sceneJson) === persistedContent(lastScene)) {
-    lastScene = sceneJson
-    return
-  }
-  lastScene = sceneJson
+  // Viewport-only events are frequent. Compare against the previous normalized
+  // content without reparsing its elements and image payloads on every pan.
+  const content = persistedContent(sceneJson)
+  if (content === lastContent) return
+  lastContent = content
   emit('change', sceneJson)
 }
 
@@ -483,7 +492,9 @@ function render() {
     dismissLinks()
     mountedKey = props.sceneKey
     ready = false
-    lastScene = props.sceneJson
+    lastContent = ''
+    lastElements = ''
+    lastFiles = {}
     textStyleEditor.value = undefined
   }
   const key = mountedKey

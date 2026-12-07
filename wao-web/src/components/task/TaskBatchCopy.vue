@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { publicOrigin } from '@/utils/share'
 import { computed, ref } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
@@ -26,7 +27,7 @@ async function copySnapshot() {
 function generate() {
   if (!props.tasks.length || pending.value || copying.value) return
   preview.value = exportTasksMarkdown(props.tasks, {
-    origin: window.location.origin,
+    origin: publicOrigin(),
     projectName: (id) => data.projectById(id)?.name ?? id,
     memberName: (id) => session.memberById(id).name,
   })

@@ -4,7 +4,7 @@ import { saveTaskMenuOperation, type TaskMenuAction, type TaskMenuRequest } from
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
 import type { IdentitySelection } from '@/api/digitalMembers'
-import { reactive, ref, watch, onScopeDispose } from 'vue'
+import { reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
 import { connectTaskChanges } from '@/api/taskChanges'
 import { PreviousTodoWriteRecovered } from '@/api/dayWorkspace'
 import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, type CompanionTicket } from '@/composables/quietCompanions'
@@ -439,7 +439,7 @@ export const useDataStore = defineStore('data', () => {
           }
           if (!taskSubBases[id]) {
             const remote = loadedTasks.find((task) => task.id === id)
-            if (remote) taskSubBases[id] = clone(remote.subs ?? [])
+            if (remote) taskSubBases[id] = copyTaskData(remote.subs ?? [])
           }
         }
         taskLoadState.value = 'loaded'
@@ -1795,7 +1795,7 @@ export const useDataStore = defineStore('data', () => {
     for (const task of remote) {
       if (protectedIds.has(task.id)) continue
       const subs = task.subs ?? []
-      if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = clone(subs)
+      if (!sameJson(taskSubBases[task.id], subs)) taskSubBases[task.id] = copyTaskData(subs)
     }
   }
 
@@ -1813,7 +1813,7 @@ export const useDataStore = defineStore('data', () => {
     // 没有基线（例如首次加载前就有旧草稿）时以空基线合并：两边的条目都保留，宁可多留不丢
     current.subs = mergeSubtasks(taskSubBases[id] ?? [], current.subs, latest.subs ?? [])
     current.subtaskVersion = latest.subtaskVersion
-    taskSubBases[id] = clone(latest.subs ?? [])
+    taskSubBases[id] = copyTaskData(latest.subs ?? [])
     storeTaskDraft(current)
     return true
   }
@@ -1841,8 +1841,16 @@ export const useDataStore = defineStore('data', () => {
     } catch { finish(false) }
   }
 
+  // Clone mutable fields while sharing immutable strings (notably multi-MB inline images).
+  function copyTaskData<T>(value: T): T {
+    if (!value || typeof value !== 'object') return value
+    const raw = toRaw(value)
+    if (Array.isArray(raw)) return raw.map(copyTaskData) as T
+    return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, copyTaskData(v)])) as T
+  }
+
   function storeTaskDraft(task: Task) {
-    taskDrafts.value = { ...taskDrafts.value, [task.id]: clone(task) }
+    taskDrafts.value = { ...taskDrafts.value, [task.id]: copyTaskData(task) }
     writeLocal(task.id, true, () => writeTaskDraft(useSessionStore().userId, taskDraftWindow, task, nativeTaskStorage()))
   }
 
@@ -1898,7 +1906,7 @@ export const useDataStore = defineStore('data', () => {
     const task = taskById(id)
     if (!task) return
     const version = taskPersistVersions[id] ?? 0
-    const snapshot = clone(task)
+    const snapshot = copyTaskData(task)
     const requestMember = useSessionStore().userId
     const generation = saveGeneration
     clearTimeout(taskPersistTimers[id])
@@ -1912,12 +1920,13 @@ export const useDataStore = defineStore('data', () => {
       task.subtaskVersion = saved.subtaskVersion
       task.number = saved.number
       task.updatedAt = saved.updatedAt
-      taskSubBases[id] = clone(saved.subs ?? snapshot.subs)
+      taskSubBases[id] = copyTaskData(saved.subs ?? snapshot.subs)
       taskConflictRetries[id] = 0
       taskRetries.delete(id)
       delete taskSaveErrors[id]
+      const bySubId = new Map(saved.subs?.map(sub => [sub.id, sub]))
       for (const sub of task.subs) {
-        const canonical = saved.subs?.find(s => s.id === sub.id)
+        const canonical = bySubId.get(sub.id)
         if (canonical && sub.id) sub.number = canonical.number
       }
       if ((taskPersistVersions[id] ?? 0) === version) {
@@ -1977,7 +1986,7 @@ export const useDataStore = defineStore('data', () => {
       clearTaskDraft(id)
       delete taskConflicts[id]
       delete taskSaveErrors[id]
-      taskSubBases[id] = clone(remote.subs ?? [])
+      taskSubBases[id] = copyTaskData(remote.subs ?? [])
       taskSaveStates[id] = 'saved'
       taskSavedAts[id] = nowIso()
       return true
@@ -2020,7 +2029,7 @@ export const useDataStore = defineStore('data', () => {
               if (remote && member === useSessionStore().userId && taskById(id) === task
                 && (taskPersistVersions[id] ?? 0) === version && !taskDrafts.value[id]) {
                 Object.assign(task, remote)
-                taskSubBases[id] = clone(remote.subs ?? [])
+                taskSubBases[id] = copyTaskData(remote.subs ?? [])
               }
             }
             throw cause
@@ -2038,7 +2047,7 @@ export const useDataStore = defineStore('data', () => {
             if (JSON.stringify(task[key]) === JSON.stringify(base[key])) Object.assign(fields, { [key]: remote[key] })
           }
           Object.assign(task, fields, { editVersion: remote.editVersion, subtaskVersion: remote.subtaskVersion })
-          taskSubBases[id] = clone(remote.subs ?? [])
+          taskSubBases[id] = copyTaskData(remote.subs ?? [])
           taskTouchedAt[id] = Date.now()
           if ((taskPersistVersions[id] ?? 0) !== version) storeTaskDraft(task)
         }
@@ -2116,7 +2125,7 @@ export const useDataStore = defineStore('data', () => {
       if (member !== useSessionStore().userId || account !== useSessionStore().account?.accountId || taskById(id) !== task
           || (taskPersistVersions[id] ?? 0) !== version || taskDrafts.value[id] || taskPersisting[id]) return
       Object.assign(task, remote)
-      taskSubBases[id] = clone(remote.subs ?? [])
+      taskSubBases[id] = copyTaskData(remote.subs ?? [])
     } catch { /* 读取失败时保留原版本；后续保存由版本校验保护。 */ }
   }
 

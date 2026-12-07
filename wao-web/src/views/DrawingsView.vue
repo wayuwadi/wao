@@ -508,8 +508,8 @@ const syncMeta = computed(
         text: draftScene.value === sceneJson.value ? '待同步 · 本机草稿已记录' : '尚未保存',
         icon: 'ri-edit-circle-line',
       },
-      saving: { text: '正在保存到账号', icon: 'ri-loader-4-line' },
-      saved: { text: '已保存到账号', icon: 'ri-cloud-line' },
+      saving: { text: draftScene.value === sceneJson.value && !draftError.value ? '已存本机 · 后台同步' : '正在记录修改', icon: 'ri-cloud-line' },
+      saved: { text: localView.value ? '本机副本' : '已保存到账号', icon: 'ri-cloud-line' },
       error: {
         text:
           draftScene.value === sceneJson.value
@@ -1635,7 +1635,19 @@ useSaveBeforeRefresh(async () => {
     if (library.pending) throw new Error('素材未同步到账号，请先重试同步。')
   }
 })
-if (localRouter) onBeforeRouteLeave(() => settleEdits(!props.embedded))
+// TabWorkspace keeps this editor mounted. An outstanding cloud PUT may take two
+// minutes, but switching modules only requires the latest recoverable local draft.
+if (localRouter) onBeforeRouteLeave(async to => {
+  if (props.embedded || !to.meta.tabKind || to.meta.public) return settleEdits(!props.embedded)
+  if (editingTitle.value) {
+    await saveTitle()
+    if (editingTitle.value) return false
+  }
+  if (!hasDurableScene()) await persistDraft()
+  // An edit or a server acknowledgement can advance the base during the local write.
+  if (!hasDurableScene() && !draftError.value && sameOwner()) await persistDraft()
+  return hasDurableScene()
+})
 async function flushEmbedded() {
   if (!(await settleEdits())) throw new Error(error.value || '画板尚未保存，请重试')
   await persistDraft()
@@ -1895,15 +1907,14 @@ defineExpose({ flush: flushEmbedded })
           :title="syncMeta.text"
         >
           <i
-            :class="[syncMeta.icon, { spin: syncState === 'loading' || syncState === 'saving' }]"
+            :class="[syncMeta.icon, { spin: syncState === 'loading' }]"
           ></i>
           <span>{{ syncMeta.text }}</span>
         </div>
         <button
-          v-if="dirty && syncState !== 'conflict'"
+          v-if="dirty && syncState !== 'conflict' && syncState !== 'saving'"
           class="save-button"
           :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
-          :disabled="syncState === 'saving'"
           @click="saveNow"
         >
           <i class="ri-save-3-line"></i>{{ waitingForNetwork ? '重试保存' : '立即保存' }}
@@ -1944,7 +1955,7 @@ defineExpose({ flush: flushEmbedded })
         </button>
       </header>
 
-      <div v-if="current && !conflict && !draftError && (!connected || waitingForNetwork || localView)" class="drawing-network-status error-banner" role="status">
+      <div v-if="current && !conflict && !draftError && (!connected || (waitingForNetwork && syncState !== 'saving'))" class="drawing-network-status error-banner" role="status">
         <i class="ri-wifi-off-line" aria-hidden="true"></i>
         <span>{{ dirty ? (draftScene === sceneJson && !draftError ? '本机草稿已记录，连接恢复后自动同步' : '连接中断，正在保留本机修改') : '连接中断，仍可查看和编辑当前草图' }}</span>
         <button v-if="dirty && connected && !conflict" @click="useCloudVersion">重新读取云端</button>

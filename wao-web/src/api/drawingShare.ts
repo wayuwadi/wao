@@ -1,3 +1,4 @@
+import { publicOrigin } from '@/utils/share'
 import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
 import { http, type ApiResponse } from './http'
 
@@ -33,7 +34,7 @@ export async function revokeDrawingShare(id: string, shareId: string) {
 }
 
 export function drawingShareUrl(token: string) {
-  const url = new URL('/s/drawing', window.location.origin)
+  const url = new URL('/s/drawing', publicOrigin())
   url.hash = token
   return url.href
 }

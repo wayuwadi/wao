@@ -7,4 +7,19 @@ import { installTransport } from './mac/transport'
 const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))
 window.waoDesktop = host
 installTransport(http, host, axios.getAdapter(http.defaults.adapter))
-void import('../../wao-web/src/main')
+void import('../../wao-web/src/main').then(() => {
+  // Parse local chunks while session restoration is waiting for I/O. No views
+  // are mounted and no account data is fetched by this warm-up.
+  const idle = window.requestIdleCallback?.bind(window) ?? (run => setTimeout(run, 50))
+  const pages = [
+    () => import('../../wao-web/src/views/TodoView.vue'),
+    () => import('../../wao-web/src/views/NotesView.vue'),
+    () => import('../../wao-web/src/views/FilesView.vue'),
+    () => import('../../wao-web/src/views/CalendarView.vue'),
+  ]
+  function next() {
+    const load = pages.shift()
+    if (load) idle(() => { void load().catch(() => {}).then(next) })
+  }
+  next()
+})

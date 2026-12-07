@@ -11,8 +11,8 @@ vi.mock('@excalidraw/excalidraw', () => ({
   Excalidraw: () => null,
   FONT_FAMILY: { Excalifont: 5, Nunito: 6 },
   newElementWith: (_element: unknown, update: unknown) => update,
-  serializeAsJSON: (elements: unknown[], appState: unknown, files: unknown) =>
-    JSON.stringify({ elements, appState, files }),
+  serializeAsJSON: vi.fn((elements: unknown[], appState: unknown, files: unknown) =>
+    JSON.stringify({ elements, appState, files })),
 }))
 vi.mock('react-dom/client', () => ({ createRoot: () => ({ render, unmount: vi.fn() }) }))
 vi.mock('@/utils/drawingTidyClient', () => ({ calculateDrawingTidy: calculate }))
@@ -232,4 +232,24 @@ it('新文字字体按账号成员保存，同成员打开的画布同步默认�
   const restored = mountCanvas('reload', 'font-member-C')
   expect(render.mock.lastCall![0].props.initialData.appState.currentItemFontFamily).toBe(6)
   for (const wrapper of [first, second, third, restored]) wrapper.unmount()
+})
+
+it('平移和选择不重复序列化图片，原地换图和编辑仍保存', async () => {
+  const { serializeAsJSON } = await import('@excalidraw/excalidraw')
+  const wrapper = mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: 'large', name: '图片画布', snapMode: 'off' },
+  })
+  const { onChange } = render.mock.lastCall![0].props
+  const files = { image: { dataURL: 'data:image/png;base64,' + 'a'.repeat(6000000) } }
+  const elements = [{ id: 'shape', x: 1 }]
+  onChange(elements, {}, files)
+  vi.mocked(serializeAsJSON).mockClear()
+  onChange(elements, { scrollX: 80, selectedElementIds: { shape: true } }, files)
+  expect(serializeAsJSON).not.toHaveBeenCalled()
+  files.image.dataURL = 'data:image/png;base64,AA=='
+  onChange(elements, {}, files)
+  elements[0]!.x = 9
+  onChange(elements, {}, files)
+  expect(wrapper.emitted('change')).toHaveLength(2)
+  wrapper.unmount()
 })

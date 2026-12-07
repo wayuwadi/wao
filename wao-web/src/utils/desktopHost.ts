@@ -33,6 +33,7 @@ declare global {
         notice: string
       }
       taskStorage?(account: string, member: string): DesktopTaskStorage | undefined
+      clearTaskRecord?(account: string, key: string, operation: string): Promise<void>
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string

@@ -55,6 +55,10 @@ export function taskWriteJournal(account: string, key: string, storage?: Storage
       old = false
     },
     async clear(operation: string) {
+      if (!old && !storage && native?.taskRecord && native.clearTaskRecord) {
+        await native.clearTaskRecord(account, key, operation)
+        return
+      }
       const raw = old ? legacy().getItem(key) : await record()
       if (!raw || JSON.parse(raw).operation !== operation) return
       if (old) legacy().removeItem(key)

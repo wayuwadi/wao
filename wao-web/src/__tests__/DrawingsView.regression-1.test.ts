@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DrawingsView from '@/views/DrawingsView.vue'
 import { ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { pageVisibleKey } from '@/composables/pageVisibility'
 import {
@@ -105,6 +106,54 @@ describe('草图保存与文件管理回归', () => {
     wrappers.splice(0).forEach((w) => w.unmount())
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  async function routedCanvas() {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/drawings', component: DrawingsView, meta: { tabKind: 'module' } },
+      { path: '/todo', component: { template: '<p>待办列表</p>' }, meta: { tabKind: 'module' } },
+    ] })
+    await router.push('/drawings?drawing=a')
+    const w = mount({ template: '<router-view v-slot="{ Component }"><keep-alive><component :is="Component" /></keep-alive></router-view>' },
+      { global: { plugins: [router] } })
+    wrappers.push(w)
+    await flushPromises()
+    await vi.waitFor(() => expect(w.find(".canvas-stub").exists()).toBe(true))
+    return { w, router }
+  }
+
+  it('云端保存挂起时可进入待办，后台按回执版本补交最后一笔', async () => {
+    const pending = deferred<DrawingFile>()
+    vi.mocked(saveDrawing).mockReturnValueOnce(pending.promise)
+    const { w, router } = await routedCanvas()
+    change(w, scene('first'))
+    await w.vm.$nextTick()
+    await w.get('.save-button').trigger('click')
+    change(w, scene('latest'))
+    const navigating = router.push('/todo')
+    await flushPromises()
+    expect(writeDrawingDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      sceneJson: scene('latest'), pendingSave: { sceneJson: scene('first'), revision: 1 },
+    }))
+    expect(w.text()).toContain('待办列表')
+    expect(saveDrawing).toHaveBeenCalledTimes(1)
+    pending.resolve(file('a', { sceneJson: scene('first'), revision: 2 }))
+    await navigating
+    await flushPromises()
+    expect(saveDrawing).toHaveBeenLastCalledWith('a', scene('latest'), 2)
+  })
+
+  it('本机草稿写入失败且云端未确认时保留画布和错误提示', async () => {
+    vi.mocked(writeDrawingDraft).mockRejectedValue(new Error('磁盘不足'))
+    vi.mocked(saveDrawing).mockReturnValueOnce(new Promise(() => {}))
+    const { w, router } = await routedCanvas()
+    change(w, scene('keep'))
+    await w.vm.$nextTick()
+    await w.get('.save-button').trigger('click')
+    void router.push('/todo')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/drawings')
+    expect(w.text()).toContain('本机草稿未能写入')
   })
 
   it('保存中继续编辑后切换文件，先保存最后一笔', async () => {

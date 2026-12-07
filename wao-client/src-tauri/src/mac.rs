@@ -487,6 +487,23 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             }
             return Ok(Value::Null);
         }
+        "task_record_write" | "task_record_clear" => {
+            let name = text(a, "key")?;
+            if !name.starts_with("wao-task-write-operation-v1:") {
+                return Err("无效的任务回执标识".into());
+            }
+            let key = format!("pref:{name}");
+            if action == "task_record_write" {
+                set(db, &key, text(a, "value")?)?;
+            } else {
+                // Compare and remove atomically without sending the entire task back over IPC.
+                db.execute(
+                    "DELETE FROM settings WHERE id=? AND json_extract(v,'$.operation')=?",
+                    (&key, text(a, "operation")?),
+                )?;
+            }
+            return Ok(Value::Null);
+        }
         "preference" => {
             let key = format!("pref:{}", text(a, "key")?);
             if let Some(value) = a["value"].as_str() {
@@ -1160,6 +1177,16 @@ mod tests {
             })
         };
         let mut vault = reopen()?;
+        let journal = "wao-task-write-operation-v1:user:task";
+        let entry = json!({"operation":"new","snapshot":{"desc":"A".repeat(6_000_000)}}).to_string();
+        let write = json!({"key":journal,"value":entry});
+        assert!(handle(&mut vault, "task_record_write", &write)?.is_null());
+        let clear = |op: &str| json!({"key":journal,"operation":op});
+        handle(&mut vault, "task_record_clear", &clear("old"))?;
+        let stored_key = format!("pref:{journal}");
+        assert_eq!(read(&vault.db, &stored_key)?, Some(entry));
+        handle(&mut vault, "task_record_clear", &clear("new"))?;
+        assert!(read(&vault.db, &stored_key)?.is_none());
         let id = "wao-task-draft-v2:user:task:window";
         let raw =
             json!({"revision":"new","task":{"subs":[{"desc":"A".repeat(6_000_000)}]}}).to_string();

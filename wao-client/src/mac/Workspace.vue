@@ -910,7 +910,13 @@ defineExpose({
   },
   async taskRecord(owner: string, key: string, value?: string) {
     if (owner !== account.value?.accountId) throw Error("账号已切换");
-    return preference(key, value);
+    if (value === undefined) return preference(key);
+    await call("task_record_write", { key, value });
+    return null;
+  },
+  async clearTaskRecord(owner: string, key: string, operation: string) {
+    if (owner !== account.value?.accountId) throw Error("账号已切换");
+    await call("task_record_clear", { key, operation });
   },
   bindUpdateGuard,
   update: updater.state,

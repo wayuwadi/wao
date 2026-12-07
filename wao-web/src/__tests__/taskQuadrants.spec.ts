@@ -131,6 +131,19 @@ describe('TODO 四象限', () => {
     wrapper.unmount()
   })
 
+  it('云端写入挂起时不显示整组保存提示，允许立即撤销勾选', async () => {
+    const data = useDataStore()
+    const flush = vi.spyOn(data, 'flushTask').mockReturnValue(new Promise(() => {}))
+    const wrapper = mountQuadrants()
+    await wrapper.get('[aria-label="完成任务 任务0"]').trigger('click')
+    expect(wrapper.text()).not.toContain('保存中')
+    expect(wrapper.find('.quadrant-save').exists()).toBe(false)
+    await wrapper.get('[aria-label="重新打开 任务0"]').trigger('click')
+    expect(data.tasks[0]!.status).toBe('待办')
+    expect(flush).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('保存中禁止重复修改，失败保留本地值并支持重试', async () => {
     const data = useDataStore()
     const state = ref<'idle' | 'saving' | 'error' | 'saved'>('idle')

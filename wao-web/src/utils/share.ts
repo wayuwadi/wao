@@ -1,9 +1,16 @@
 /** 任务分享链接的构造。复制动作见 utils/clipboard。 */
 
+/** Bundled clients run under a private WebView origin. Only outgoing links use the public site. */
+export function publicOrigin(): string {
+  return window.waoDesktop || window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost'
+    ? 'https://wao.wayuwa.cn'
+    : window.location.origin
+}
+
 /** 把站内相对地址补成可公网访问的绝对地址（分享出去的内容不能带相对路径）。 */
 export function absoluteUrl(path: string): string {
   if (/^(https?:)?\/\/|^data:/.test(path)) return path
-  return new URL(path, window.location.origin).toString()
+  return new URL(path, publicOrigin()).toString()
 }
 
 /**
@@ -50,8 +57,8 @@ export function docShareMarkdownUrl(docId: string): string {
 /** Recognize only same-origin task shares; external links retain normal browser behavior. */
 export function taskShareTarget(href: string): { taskId: string; subId?: string } | null {
   try {
-    const url = new URL(href, window.location.origin)
-    if (url.origin !== window.location.origin) return null
+    const url = new URL(href, publicOrigin())
+    if (url.origin !== publicOrigin()) return null
     const match =
       url.pathname.match(/^\/s\/t\/([^/]+)(?:\/([^/]+))?\/?$/) ??
       url.pathname.match(/^\/api\/share\/tasks\/([^/]+?)(?:\/subs\/([^/]+?))?(?:\.md)?$/)
@@ -68,8 +75,8 @@ export function taskShareTarget(href: string): { taskId: string; subId?: string 
 /** Recognize only same-origin document / note shares for in-workspace navigation. */
 export function docShareTarget(href: string): { docId: string } | null {
   try {
-    const url = new URL(href, window.location.origin)
-    if (url.origin !== window.location.origin) return null
+    const url = new URL(href, publicOrigin())
+    if (url.origin !== publicOrigin()) return null
     const match =
       url.pathname.match(/^\/s\/d\/([^/]+)\/?$/) ??
       url.pathname.match(/^\/api\/share\/docs\/([^/]+?)(?:\.md)?$/)
