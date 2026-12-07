@@ -22,6 +22,7 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
   let hitArea: HTMLCanvasElement | null = null
   let label: HTMLElement | null = null
   let animated = false
+  let embeds: HTMLElement[] = []
 
   function finish(commit = true) {
     cancelAnimationFrame(frame)
@@ -35,6 +36,12 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
       layer.style.removeProperty('transform-origin')
       layer.style.removeProperty('will-change')
     }
+    for (const embed of embeds) {
+      embed.style.removeProperty('translate')
+      embed.style.removeProperty('scale')
+      embed.style.removeProperty('transition')
+    }
+    embeds = []
     hitArea?.style.removeProperty('opacity')
     label?.removeAttribute('data-wao-zoom')
     layer = hitArea = label = null
@@ -48,6 +55,7 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
     if (!layer) {
       layer = host.querySelector('canvas.excalidraw__canvas.static')
       if (!layer) return finish()
+      embeds = Array.from(host.querySelectorAll<HTMLElement>('.excalidraw__embeddable-container'))
       hitArea = host.querySelector('canvas.excalidraw__canvas.interactive')
       label = host.querySelector('.reset-zoom-button')
       // Keep the original pointer surface in place even when zooming out.
@@ -60,12 +68,20 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
     const dy = (target.scrollY - start.scrollY) * z
     layer.style.transition = animated ? 'transform 130ms ease-out' : 'none'
     layer.style.transform = `translate3d(${dx}px,${dy}px,0) scale(${z / start.zoom.value})`
+    // Individual transforms compose before the editor's own translate/scale.
+    // Avoid replacing its transform or reloading a running iframe during a pinch.
+    for (const embed of embeds) {
+      embed.style.transition = animated ? 'translate 130ms ease-out, scale 130ms ease-out' : 'none'
+      embed.style.translate = dx + 'px ' + dy + 'px'
+      embed.style.scale = String(z / start.zoom.value)
+    }
     label?.setAttribute('data-wao-zoom', Math.round(z * 100) + '%')
     // A native WebKit pinch has its own end event. Keep a watchdog for cancelled gestures.
     settle = setTimeout(finish, pinch ? 1200 : animated ? 145 : 85)
   }
 
   function queue(base: View, next: number, x: number, y: number, animate: boolean) {
+    if (![next, x, y, base.scrollX, base.scrollY, base.zoom.value].every(Number.isFinite) || base.zoom.value <= 0) return
     clearTimeout(settle)
     start ??= { scrollX: base.scrollX, scrollY: base.scrollY, zoom: base.zoom }
     target = anchored(base, next, x, y)
@@ -80,6 +96,7 @@ export function installDrawingZoom(host: HTMLElement, api: ExcalidrawImperativeA
       if (!(e.target instanceof HTMLCanvasElement) || navigator.maxTouchPoints > 1) return
       const state = api.getAppState()
       if (state.isLoading || state.editingTextElement || state.newElement) return
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
       pinch = { value: (target ?? state).zoom.value, x: e.clientX - state.offsetLeft, y: e.clientY - state.offsetTop }
     }
     if (!pinch) return

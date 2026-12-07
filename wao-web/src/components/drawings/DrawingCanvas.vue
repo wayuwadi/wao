@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DrawingHtmlDialog from './DrawingHtmlDialog.vue'
-import { htmlAddress, isLocalHtml, persistedEmbed, readHtmlPage, renderHtmlEmbed, type HtmlInput } from '@/utils/drawingHtml'
+import { staticDesktopHtml, htmlAddress, isLocalHtml, persistedEmbed, readHtmlPage, renderHtmlEmbed, type HtmlInput } from '@/utils/drawingHtml'
 import { installDrawingZoom } from '@/utils/drawingZoom'
 import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElementWith, serializeAsJSON, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
@@ -86,6 +86,7 @@ let viewport: ReturnType<typeof drawingViewport> | undefined
 function flushViewport() { viewport?.flush() }
 let lastContent = ''
 let lastElements = ''
+let lastSources: string[] = []
 let lastFiles: BinaryFiles = {}
 let sceneGridModeEnabled = false
 let lastSnapMode: DrawingSnapMode | null = null
@@ -140,6 +141,8 @@ function changed(
 ) {
   if (props.inactive) return
   if (pageVisible.value && !appState.isLoading) viewport?.track(appState)
+  if (focusedPage.value && (appState.activeEmbeddable?.state !== 'active' ||
+      appState.activeEmbeddable.element.id !== focusedPage.value.id)) focusedPage.value = undefined
   const mode = appState.gridModeEnabled ? 'grid' : appState.objectsSnapModeEnabled ? 'objects' : 'off'
   // Excalidraw exports its grid flag. Retain the file's original value so preferences stay local.
   const snapshot = elements.map(element => {
@@ -149,11 +152,22 @@ function changed(
   })
   // Panning, zoom and selection must not encode all embedded images. Track
   // the actual elements (including in-place edits) and flat binary file records.
-  const elementsKey = JSON.stringify([snapshot, appState.viewBackgroundColor ?? '#ffffff'])
-  if (ready && mode === lastSnapMode && elementsKey === lastElements && sameJson(files, lastFiles)) return
+  // Keep large HTML strings out of the per-frame JSON comparison, but detect
+  // same-length replacements, including in-place edits without a version bump.
+  const sources: string[] = []
+  const comparable = snapshot.map(el => {
+    if (el.type !== 'embeddable' || typeof el.customData?.waoHtml?.source !== 'string') return el
+    const page = el.customData.waoHtml
+    sources.push(page.source)
+    return { ...el, customData: { ...el.customData, waoHtml: { ...page, source: null } } }
+  })
+  const elementsKey = JSON.stringify([comparable, appState.viewBackgroundColor ?? '#ffffff'])
+  const fileContent = Object.fromEntries(Object.entries(files).map(([id, file]) => [id, { ...file, lastRetrieved: undefined }]))
+  if (ready && mode === lastSnapMode && elementsKey === lastElements && sameJson(sources, lastSources) && sameJson(fileContent, lastFiles)) return
   const sceneJson = serializeAsJSON(snapshot, { ...appState, gridModeEnabled: sceneGridModeEnabled }, files, 'local')
   lastElements = elementsKey
-  lastFiles = Object.fromEntries(Object.entries(files).map(([id, file]) => [id, { ...file }]))
+  lastFiles = fileContent
+  lastSources = sources
   if (!ready) {
     // Excalidraw calls onChange after loading and normalizing initialData.
     // Its API callback runs earlier, before that normalization has completed.
@@ -325,6 +339,29 @@ function addMindMapTopic() {
 }
 
 const htmlEditor = ref<{ id?: string; initial: HtmlInput; file?: File }>()
+const focusedPage = ref<{ id: string; title: string }>()
+const pageScale = ref(100)
+
+function interactWithPage(element: ExcalidrawEmbeddableElement, expand: boolean) {
+  // Excalidraw checks reference equality when routing pointer events to the frame.
+  const live = canvasApi?.getSceneElements().find(item => item.id === element.id)
+  if (!canvasApi || live?.type !== 'embeddable') return
+  canvasApi.updateScene({
+    appState: { activeEmbeddable: { element: live, state: 'active' } },
+    captureUpdate: CaptureUpdateAction.NEVER,
+  })
+  if (expand) {
+    pageScale.value = 100
+    focusedPage.value = { id: element.id, title: readHtmlPage(element)?.name || element.link || 'HTML' }
+  }
+}
+
+function returnToCanvas() {
+  focusedPage.value = undefined
+  canvasApi?.updateScene({ appState: { activeEmbeddable: null }, captureUpdate: CaptureUpdateAction.NEVER })
+  host.value?.querySelector<HTMLElement>('.excalidraw')?.focus()
+}
+
 function openHtml(element?: ExcalidrawEmbeddableElement, file?: File) {
   if (!editableCanvas()) return
   const initial = element?.type === 'embeddable'
@@ -377,9 +414,17 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
       createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : createElement('span', null, label))
   const selection = selectedElements(state.selectedElementIds)
   const embed = selection.length === 1 ? selection[0] : undefined
-  if (embed?.type === 'embeddable') return createElement('div', { className: 'wao-drawing-selection-tools' },
-    button(isLocalHtml(embed.link ?? '') && !readHtmlPage(embed) ? '导入 HTML' : '编辑 HTML',
-      'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile))
+  if (embed?.type === 'embeddable') {
+    const missing = isLocalHtml(embed.link ?? '') && !readHtmlPage(embed)
+    const interactive = !missing && !staticDesktopHtml() && !!htmlAddress(embed.link ?? '')
+    const active = state.activeEmbeddable?.state === 'active' && state.activeEmbeddable.element.id === embed.id
+    return createElement('div', { className: 'wao-drawing-selection-tools wao-page-actions' },
+      interactive && (active
+        ? button('返回画板', 'ri-cursor-line', '退出页面操作，继续绘图', returnToCanvas, mobile)
+        : button('操作页面', 'ri-play-circle-line', '在画板内操作，也可以双击页面', () => interactWithPage(embed, false), mobile)),
+      interactive && button('放大查看', 'ri-expand-diagonal-line', '铺满画布并操作页面', () => interactWithPage(embed, true), mobile),
+      button(missing ? '导入 HTML' : '编辑 HTML', 'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile))
+  }
   const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
     button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
@@ -600,10 +645,12 @@ function render() {
     placing.value = undefined; flowOpen.value = false
     dismissLinks()
     htmlEditor.value = undefined
+    focusedPage.value = undefined
     mountedKey = props.sceneKey
     ready = false
     lastContent = ''
     lastElements = ''
+    lastSources = []
     lastFiles = {}
     textStyleEditor.value = undefined
   }
@@ -644,6 +691,7 @@ if (fontPreference) watch(fontPreference.font, (family) => {
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
+  if (inactive && focusedPage.value) returnToCanvas()
   if (inactive) { htmlEditor.value = undefined; placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() }
   else {
     applySnapMode(props.snapMode)
@@ -689,12 +737,22 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="drawing-canvas"
+    :class="{ 'page-focus': focusedPage }"
+    :style="focusedPage ? { '--page-scale': pageScale / 100 } : undefined"
+    @keydown.esc.capture="focusedPage && returnToCanvas()"
     :data-wao-font-preference="fontPreference ? '' : undefined"
     @wao-default-font="setDefaultFont"
     @pointerdown.capture="startAdditiveSelection"
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
   >
+    <div v-if="focusedPage" class="page-tools" role="group" aria-label="页面查看">
+      <button type="button" @click="returnToCanvas"><i class="ri-arrow-left-line" aria-hidden="true" />返回画板</button>
+      <strong :title="focusedPage.title">{{ focusedPage.title }}</strong>
+      <button type="button" aria-label="缩小页面" :disabled="pageScale <= 50" @click="pageScale -= 10"><i class="ri-subtract-line" /></button>
+      <button type="button" aria-label="重置页面比例" @click="pageScale = 100">{{ pageScale }}%</button>
+      <button type="button" aria-label="放大页面" :disabled="pageScale >= 200" @click="pageScale += 10"><i class="ri-add-line" /></button>
+    </div>
     <DrawingHtmlDialog v-if="htmlEditor" :initial="htmlEditor.initial" :file="htmlEditor.file"
       @close="htmlEditor = undefined" @apply="applyHtml" />
     <div ref="host" class="drawing-host" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
@@ -791,20 +849,62 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
 }
-.drawing-host :deep(.wao-drawing-text-format) {
-  display: inline-flex; align-items: center; gap: var(--wao-space-1); min-height: 44px;
-  padding: 0 var(--wao-space-2); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; white-space: nowrap; cursor: pointer;
+.drawing-host :deep(.excalidraw-container:has(.excalidraw__embeddable-container)) { overflow: clip; }
+.page-focus .drawing-host :deep(.layer-ui__wrapper) { visibility: hidden; }
+.page-focus .drawing-host :deep(.excalidraw__embeddable__outer:has(.wao-html-active)) { overflow: hidden; }
+.page-tools i { pointer-events: none; }
+/* Keep the same sandbox mounted so form values, page navigation and scroll survive. */
+.page-tools {
+  position: absolute; inset: 0 0 auto; height: 44px; z-index: 22; display: flex; align-items: center;
+  gap: var(--wao-space-1); padding-inline: var(--wao-space-2); background: var(--wao-bg-card);
+  border-bottom: 1px solid var(--wao-line);
 }
-.drawing-host :deep(.wao-drawing-text-format:hover) { background: var(--wao-primary-soft); }
+.page-tools strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--wao-text-2); }
+.page-focus .drawing-host :deep(.excalidraw__embeddable-container:has(.wao-html-active)) {
+  position: absolute; inset: 44px 0 0; z-index: 21; background: var(--wao-bg-card);
+  transform: none !important; opacity: 1 !important;
+}
+.page-focus .drawing-host :deep(.excalidraw__embeddable-container__inner:has(.wao-html-active)) {
+  width: 100% !important; height: 100% !important; transform: none !important;
+}
+.page-focus .drawing-host :deep(.wao-html-active) {
+  transform-origin: top left; transform: scale(var(--page-scale));
+  width: calc(100% / var(--page-scale)); height: calc(100% / var(--page-scale)); border-radius: 0;
+}
+.drawing-host :deep(.layer-ui__wrapper__top-right:has(.wao-drawing-selection-tools)) {
+  display: flex; width: max-content; align-items: center; gap: 0; padding: 3px; box-sizing: border-box;
+  background: var(--wao-bg-card); border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card); box-shadow: var(--wao-shadow-sm);
+}
+.drawing-host :deep(.wao-drawing-selection-tools) { display: flex; align-items: center; gap: 2px; }
+.page-tools button, .drawing-host :deep(.wao-drawing-text-format),
+.drawing-host :deep(.wao-drawing-selection-tools + .sidebar-trigger__label-element .default-sidebar-trigger) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 36px; min-width: 36px;
+  padding: 0 var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control);
+  background: transparent; color: var(--wao-text-2); font: inherit; font-size: var(--wao-font-help); white-space: nowrap; cursor: pointer;
+}
+.drawing-host :deep(.wao-drawing-selection-tools + .sidebar-trigger__label-element) { display: inline-flex; align-items: center; height: 36px; }
+.drawing-host :deep(.wao-page-actions .wao-drawing-text-format:first-child) { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+.drawing-host :deep(.wao-drawing-text-format i), .page-tools i { font-size: var(--wao-font-reading); }
+.page-tools button:first-child { color: var(--wao-primary-text); }
+.page-tools button:disabled { opacity: .45; cursor: default; }
+.page-tools button:hover, .drawing-host :deep(.wao-drawing-text-format:hover),
+.drawing-host :deep(.wao-drawing-selection-tools + label .default-sidebar-trigger:is(:hover, .selected)),
+.drawing-host :deep(.wao-drawing-selection-tools + label:has(input:checked) .default-sidebar-trigger) {
+  background: var(--wao-primary-soft); color: var(--wao-primary-text);
+}
 .drawing-host :deep(.wao-drawing-text-format:focus-visible) { outline: 2px solid var(--wao-primary); }
-.drawing-host :deep(.wao-drawing-selection-tools) { display: flex; align-items: center; gap: var(--wao-space-1); }
-@container drawing-surface (max-width: 1080px) {
-  .drawing-host :deep(.wao-drawing-text-format) { padding-inline: var(--wao-space-1); }
-  .drawing-host :deep(.wao-drawing-text-format:not(:first-child) span) { display: none; }
+@container drawing-surface ((min-width: 1021px) and (max-width: 1270px)) or (max-width: 620px) {
+  .drawing-host :deep(.wao-drawing-text-format span), .drawing-host :deep(.wao-drawing-selection-tools + label .sidebar-trigger__label) { display: none; }
 }
-@container drawing-surface (max-width: 880px) {
-  .drawing-host :deep(.wao-drawing-text-format span) { display: none; }
+@container drawing-surface (min-width: 1100px) and (max-width: 1270px) {
+  .drawing-host :deep(.wao-page-actions .wao-drawing-text-format:first-child span) { display: inline; }
+}
+@container drawing-surface (max-width: 1020px) {
+  .drawing-host :deep(.App-menu_top:has(.shapes-section) .layer-ui__wrapper__top-right:has(.wao-drawing-selection-tools)) {
+    position: absolute; top: 52px; right: 0;
+  }
+  .flow-menu { top: 118px; max-height: calc(100% - 132px); z-index: 6; }
 }
 @container drawing-surface (max-width: 315px) {
   .flow-options { grid-template-columns: repeat(2, 1fr); }

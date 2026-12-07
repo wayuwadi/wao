@@ -69,3 +69,32 @@ it('Mac 连续捏合的每一帧都不触发编辑器更新，结束后只重绘
   expect(100 / state.zoom.value - state.scrollX).toBeCloseTo(100 / 0.11)
   dispose()
 })
+
+it('页面层和画布同帧缩放，保留编辑器定位并在结束后清理临时变换', () => {
+  const { layer, button, updateScene, dispose } = setup()
+  const page = document.createElement('div')
+  page.className = 'excalidraw__embeddable-container'
+  page.style.transform = 'translate(50px, 80px) scale(0.11)'
+  layer.after(page)
+  button.click()
+  vi.advanceTimersByTime(20)
+  expect(Number(page.style.scale)).toBeCloseTo(.21 / .11)
+  expect(page.style.translate).toContain('px')
+  vi.advanceTimersByTime(180)
+  expect(page.style.translate).toBe('')
+  expect(page.style.scale).toBe('')
+  expect(page.style.transform).toBe('translate(50px, 80px) scale(0.11)')
+  expect(updateScene).toHaveBeenCalledTimes(1)
+  dispose()
+})
+
+it('不把异常的触控板坐标传给编辑器', () => {
+  const { canvas, updateScene, dispose } = setup()
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale: 2, clientX: NaN, clientY: 1 })
+    canvas.dispatchEvent(e)
+  }
+  vi.advanceTimersByTime(1500)
+  expect(updateScene).not.toHaveBeenCalled()
+  dispose()
+})

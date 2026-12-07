@@ -335,7 +335,8 @@ describe('草图保存与文件管理回归', () => {
     expect(guard()).toBe(false)
     expect(saveDrawing).not.toHaveBeenCalled()
     expect(w.get('.canvas-stub').element).toBe(original)
-    expect(w.text()).toContain('连接恢复后自动同步')
+    expect(w.get('.sync-details summary').text()).toBe('已存本机')
+    expect(w.find('.drawing-network-status').exists()).toBe(false)
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     window.dispatchEvent(new Event('online'))
     await flushPromises()
@@ -368,6 +369,30 @@ describe('草图保存与文件管理回归', () => {
     expect(w.get('[aria-selected="true"]').text()).toBe('草图 a')
   })
 
+  it('素材库首次读取超时自动重试，不弹出错误条', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.mocked(fetchDrawingLibrary).mockRejectedValueOnce(new Error('timeout'))
+    const w = await open()
+    expect(w.text()).not.toContain('账号素材库读取失败')
+    await vi.advanceTimersByTimeAsync(1050)
+    expect(fetchDrawingLibrary).toHaveBeenCalledTimes(2)
+  })
+
+  it('离线标识未恢复时通过成功的草图读取恢复上传，不替换本地编辑', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const w = await open()
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+    change(w, scene('offline edit'))
+    await vi.advanceTimersByTimeAsync(1150)
+    expect(saveDrawing).not.toHaveBeenCalled()
+    expect(w.get('.sync-details summary').text()).toBe('已存本机')
+    await vi.advanceTimersByTimeAsync(2300)
+    await flushPromises()
+    expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('a', scene('offline edit'), 1)
+    expect(w.get('.sync-pill').text()).toContain('已保存到账号')
+  })
+
   it('网络指示仍在线时退避重试原快照，再用新版本保存后续编辑', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.mocked(saveDrawing).mockRejectedValueOnce(Object.assign(new Error('gateway timeout'), { status: 504 }))
@@ -376,6 +401,9 @@ describe('草图保存与文件管理回归', () => {
     await w.vm.$nextTick()
     await w.get('.save-button').trigger('click')
     await flushPromises()
+    expect(w.find('.error-banner').exists()).toBe(false)
+    expect(w.find('.sync-details').attributes('open')).toBeUndefined()
+    expect(w.find('.sync-pill.error').exists()).toBe(false)
     change(w, scene('second'))
     await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
@@ -410,8 +438,9 @@ describe('草图保存与文件管理回归', () => {
     await w.get('.save-button').trigger('click')
     await flushPromises()
     vi.mocked(fetchDrawing).mockRejectedValue(new Error('云端不可达'))
+    await w.get('.sync-details summary').trigger('click')
     await w
-      .findAll('.error-banner button')
+      .findAll('.sync-popover button')
       .find((b) => b.text() === '重新读取云端')!
       .trigger('click')
     await flushPromises()

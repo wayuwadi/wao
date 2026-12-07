@@ -253,3 +253,19 @@ it('平移和选择不重复序列化图片，原地换图和编辑仍保存', a
   expect(wrapper.emitted('change')).toHaveLength(2)
   wrapper.unmount()
 })
+
+it('缩放和缓存访问不重写 HTML，等长源码替换仍保存', () => {
+  const wrapper = mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: 'embed', name: '嵌入页', snapMode: 'off' },
+  })
+  const { onChange } = render.mock.lastCall![0].props
+  const waoHtml = { name: 'demo.html', source: '<p>A</p>' }
+  const elements = [{ type: 'embeddable', link: 'https://wao-html.invalid/page', customData: { waoHtml } }]
+  onChange(elements, {}, { pic: { lastRetrieved: 1 } })
+  onChange(elements, { zoom: { value: 2 } }, { pic: { lastRetrieved: 2 } })
+  expect(wrapper.emitted('change')).toBeUndefined()
+  waoHtml.source = '<p>B</p>'
+  onChange(elements, {}, { pic: { lastRetrieved: 2 } })
+  expect(wrapper.emitted('change')).toHaveLength(1)
+  wrapper.unmount()
+})

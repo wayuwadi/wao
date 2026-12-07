@@ -378,11 +378,12 @@ let replaying: Promise<void> | undefined
 let replayId = ''
 let openingId = ''
 const localView = ref(false)
-const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups' | 'parked' | 'local'>({
+const recovery = createReadRecovery<'probe' | 'save' | 'open' | 'directory' | 'groups' | 'parked' | 'local'>({
   pending: new Set(),
   identity: () => sameOwner() ? owner : '',
-  available: () => sameOwner() && !document.hidden && (connected.value || !!openFailure.value || localView.value),
+  available: () => sameOwner() && !document.hidden && (connected.value || !!openFailure.value || localView.value || waitingForNetwork.value),
   failed: job => {
+    if (job === 'probe') return !connected.value && dirty.value && !conflict.value
     if (job === 'parked') return parked.size > 0
     if (job === 'local') return localView.value
     if (job === 'directory') return !!listError.value && !loadingList.value
@@ -391,7 +392,19 @@ const recovery = createReadRecovery<'save' | 'open' | 'directory' | 'groups' | '
     return dirty.value && !conflict.value && waitingForNetwork.value
   },
   retry: async job => {
-    if (job === 'parked') await syncParked()
+    if (job === 'probe') {
+      const file = current.value
+      if (file) {
+        try {
+          await fetchDrawing(file.id, undefined, file)
+        } catch (cause) {
+          // A rejected read is also evidence of connectivity. Let the write
+          // path report permission and version errors instead of retrying silently.
+          if (isTransientReadFailure(cause)) throw cause
+        }
+        if (sameOwner() && current.value?.id === file.id) confirmDrawingConnection()
+      }
+    } else if (job === 'parked') await syncParked()
     else if (job === 'local') await refreshOnReturn()
     else if (job === 'directory') await loadDirectory()
     else if (job === 'groups') await loadGroups()
@@ -500,6 +513,9 @@ let saveTimer: number | undefined
 let draftTimer: number | undefined
 let savePromise: Promise<void> | null = null
 
+// A recoverable transport error needs no action once the current edit is durable.
+const backgroundSync = computed(() => dirty.value && !conflict.value && !draftError.value &&
+  draftScene.value === sceneJson.value && waitingForNetwork.value)
 const syncMeta = computed(
   () =>
     ({
@@ -968,6 +984,7 @@ async function saveNow() {
   const id = current.value.id
   if (!connected.value) {
     waitingForNetwork.value = true
+    recovery.queue('probe', new Error('offline'))
     syncState.value = 'dirty'
     await persistDraft()
     return
@@ -1022,7 +1039,7 @@ async function saveNow() {
           /其它页面|其他页面|版本冲突/.test(error.value)
         waitingForNetwork.value = !conflict.value && isTransientReadFailure(cause)
         if (waitingForNetwork.value) recovery.queue('save', cause)
-        syncState.value = conflict.value ? 'conflict' : 'error'
+        syncState.value = conflict.value ? 'conflict' : waitingForNetwork.value ? 'dirty' : 'error'
         await persistDraft()
         return
       }
@@ -1379,7 +1396,10 @@ function retainOfflineCanvas(event: NavigateEvent) {
 
 function offline() {
   connected.value = false
-  if (dirty.value && !conflict.value) waitingForNetwork.value = true
+  if (dirty.value && !conflict.value) {
+    waitingForNetwork.value = true
+    recovery.queue('probe', new Error('offline'))
+  }
   clearTimeout(saveTimer)
   if (dirty.value) void persistDraft()
 }
@@ -1397,6 +1417,7 @@ function confirmDrawingConnection() {
 function resumeDrawing() {
   if (!sameOwner() || document.hidden) return
   if (!connected.value && navigator.onLine === false) {
+    recovery.resume()
     if (!props.embedded && !loadingList.value) void loadDirectory()
     return
   }
@@ -1898,8 +1919,19 @@ defineExpose({ flush: flushEmbedded })
             </button>
           </div>
         </details>
+        <details v-if="current && backgroundSync" class="sync-details" :key="current.id + '-sync'">
+          <summary class="sync-pill" title="已存本机，连接恢复后自动同步">
+            <i class="ri-cloud-line" aria-hidden="true"></i>已存本机
+          </summary>
+          <div class="sync-popover">
+            <span>本机草稿已记录，连接恢复后自动同步</span>
+            <button type="button" @click="connected ? saveNow() : recovery.resume()">重试保存</button>
+            <button type="button" @click="downloadDraft">下载备份</button>
+            <button v-if="connected" type="button" @click="useCloudVersion">重新读取云端</button>
+          </div>
+        </details>
         <div
-          v-if="current"
+          v-else-if="current"
           class="sync-pill"
           :class="syncState"
           role="status"
@@ -1912,7 +1944,7 @@ defineExpose({ flush: flushEmbedded })
           <span>{{ syncMeta.text }}</span>
         </div>
         <button
-          v-if="dirty && syncState !== 'conflict' && syncState !== 'saving'"
+          v-if="dirty && !backgroundSync && syncState !== 'conflict' && syncState !== 'saving'"
           class="save-button"
           :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
           @click="saveNow"
@@ -1955,11 +1987,6 @@ defineExpose({ flush: flushEmbedded })
         </button>
       </header>
 
-      <div v-if="current && !conflict && !draftError && (!connected || (waitingForNetwork && syncState !== 'saving'))" class="drawing-network-status error-banner" role="status">
-        <i class="ri-wifi-off-line" aria-hidden="true"></i>
-        <span>{{ dirty ? (draftScene === sceneJson && !draftError ? '本机草稿已记录，连接恢复后自动同步' : '连接中断，正在保留本机修改') : '连接中断，仍可查看和编辑当前草图' }}</span>
-        <button v-if="dirty && connected && !conflict" @click="useCloudVersion">重新读取云端</button>
-      </div>
       <div v-if="exportError" class="error-banner" role="alert">
         <span>{{ exportError }}</span>
         <button type="button" @click="exportError = ''">关闭</button>
@@ -2092,7 +2119,19 @@ defineExpose({ flush: flushEmbedded })
 </template>
 
 <style scoped>
-.drawing-network-status { display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1) var(--wao-space-2); color: var(--wao-text-2); font-size: var(--wao-font-help); }
+.sync-details { position: relative; }
+.sync-details summary { list-style: none; cursor: pointer; background: transparent; color: var(--wao-text-3); white-space: nowrap; }
+.sync-details summary::-webkit-details-marker { display: none; }
+.sync-details summary:hover, .sync-details[open] summary { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+.sync-popover {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: min(300px, 72cqw);
+  display: flex; flex-wrap: wrap; gap: var(--wao-space-1); padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line); background: var(--wao-bg-card); border-radius: var(--wao-radius-card);
+  box-shadow: var(--wao-shadow-sm); font-size: var(--wao-font-help); color: var(--wao-text-2);
+}
+.sync-popover span { flex-basis: 100%; }
+.sync-popover button { background: transparent; border: 0; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
+
 .drawing-meta { display:flex; align-items:center; gap:var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 .drawing-meta a { color:var(--wao-primary-text); }
 .edited-at { white-space:nowrap; }
@@ -2310,7 +2349,7 @@ defineExpose({ flush: flushEmbedded })
   .drawing-toolbar { gap: 4px; }
 }
 .drawing-toolbar {
-  min-height: 64px;
+  min-height: 54px;
   flex-shrink: 0;
   flex-wrap: wrap;
   padding: var(--wao-space-1) var(--wao-space-2);
