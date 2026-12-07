@@ -21,6 +21,10 @@ final class ResourceImagePreview {
     private ResourceImagePreview() { }
 
     static ImageService.Preview create(String type, byte[] original) {
+        return create(type, original, MAX_EDGE);
+    }
+
+    static ImageService.Preview create(String type, byte[] original, int edge) {
         // GIF/WebP/SVG keep animation/vector behavior and do not invoke unsupported decoders.
         if (!RASTER_TYPES.contains(type == null ? "" : type)) return new ImageService.Preview(type, original);
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(original))) {
@@ -35,12 +39,12 @@ final class ResourceImagePreview {
                 if (width < 1 || height < 1 || width > 32_768 || height > 32_768
                         || (long) width * height > MAX_SOURCE_PIXELS) return new ImageService.Preview(type, original);
                 int orientation = DigitalImageOrientation.orientation(original);
-                needsDimensionsOrOrientation = Math.max(width, height) > MAX_EDGE || orientation != 1;
-                if (Math.max(width, height) <= MAX_EDGE && original.length <= 220_000 && orientation == 1)
+                needsDimensionsOrOrientation = Math.max(width, height) > edge || orientation != 1;
+                if (Math.max(width, height) <= edge && original.length <= 220_000 && orientation == 1)
                     return new ImageService.Preview(type, original);
                 var parameters = reader.getDefaultReadParam();
-                // Decode at most approximately 1536 pixels per edge before final quality scaling.
-                int sample = Math.max(1, (int) Math.ceil(Math.max(width, height) / (MAX_EDGE * 2.0)));
+                // Decode at most twice the desired edge before final quality scaling.
+                int sample = Math.max(1, (int) Math.ceil(Math.max(width, height) / (edge * 2.0)));
                 parameters.setSourceSubsampling(sample, sample, 0, 0);
                 decoded = reader.read(0, parameters);
             } finally {
@@ -48,7 +52,7 @@ final class ResourceImagePreview {
             }
             boolean alpha = decoded.getColorModel().hasAlpha();
             decoded = DigitalImageOrientation.apply(decoded, original);
-            double scale = Math.min(1.0, (double) MAX_EDGE / Math.max(decoded.getWidth(), decoded.getHeight()));
+            double scale = Math.min(1.0, (double) edge / Math.max(decoded.getWidth(), decoded.getHeight()));
             int width = Math.max(1, (int) Math.round(decoded.getWidth() * scale));
             int height = Math.max(1, (int) Math.round(decoded.getHeight() * scale));
             var thumbnail = new BufferedImage(width, height, alpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);

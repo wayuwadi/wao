@@ -15,7 +15,7 @@ async function prepareStaticRouting() {
 }
 async function start() {
   // Registration itself may stall. Never make it a prerequisite for using WAO.
-  await Promise.race([prepareStaticRouting(), new Promise((resolve) => setTimeout(resolve, 2000))])
+  if (location.pathname !== '/s/drawing') await Promise.race([prepareStaticRouting(), new Promise((resolve) => setTimeout(resolve, 2000))])
   await Promise.all(styles.map((href) => new Promise((resolve, reject) => {
     const link = document.createElement('link')
     link.rel = 'stylesheet'

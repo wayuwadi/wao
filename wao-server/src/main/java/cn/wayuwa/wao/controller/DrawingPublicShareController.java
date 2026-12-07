@@ -39,7 +39,8 @@ public class DrawingPublicShareController {
     @GetMapping("/api/share/drawings/current")
     public ApiResponse<DrawingPublicShareService.PublicScene> read(
             @RequestHeader(name = "X-Drawing-Share-Token", required = false) String token,
-            @RequestParam(defaultValue = "0") int knownRevision) {
-        return ApiResponse.ok(service.read(token, knownRevision));
+            @RequestParam(defaultValue = "0") int knownRevision,
+            @RequestParam(defaultValue = "false") boolean preview) {
+        return ApiResponse.ok(service.read(token, knownRevision, preview));
     }
 }
