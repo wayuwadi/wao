@@ -187,3 +187,31 @@ it("本机落库失败不能返回已确认，磁盘恢复后自动补存", asyn
     vi.useRealTimers();
   }
 });
+
+it.each(["success", "failed", "paused"])(
+  "Mac 启动自动登录只尝试一次，退出后不自动重入：%s",
+  async (mode) => {
+    const email = "example@example.invalid";
+    const calls: object[] = [];
+    remote.mockImplementation(async (_cmd: string, { action, args }) => {
+      if (action === "login_hint") return { email, auto: mode !== "paused" };
+      if (action === "open") {
+        calls.push(args);
+        if (mode === "failed") throw Error("网络异常");
+        return { profile: "test", member: "sample", account: "sample", online: false };
+      }
+      if (action === "list") return [];
+    });
+    const view = mount(Workspace);
+    const host = view.vm as unknown as Host;
+    const result = await host.resumeLogin!();
+    if (mode === "success") {
+      expect(result?.accountId).toBe("sample");
+      await host.lock();
+    } else expect(result).toBeUndefined();
+    expect(await host.resumeLogin!()).toBeUndefined();
+    expect(calls).toEqual(mode === "paused" ? [] : [{ email, saved: true, automatic: true }]);
+    expect(JSON.stringify(localStorage)).not.toContain(email);
+    view.unmount();
+  },
+);

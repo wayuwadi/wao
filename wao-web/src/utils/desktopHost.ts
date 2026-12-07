@@ -4,7 +4,18 @@ import type { AuthSession } from '@/api/auth'
 declare global {
   interface Window {
     waoDesktop?: {
-      open(args: {profile:string} | {email:string;password:string}): Promise<AuthSession>
+      open(args: { profile: string } | {
+        email: string
+        password?: string
+        saved?: boolean
+        remember?: boolean
+        auto?: boolean
+      }): Promise<AuthSession>
+      savedLogin?: {
+        hint(): Promise<{ email: string; auto: boolean } | null>
+        forget(): Promise<void>
+        notice: string
+      }
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string

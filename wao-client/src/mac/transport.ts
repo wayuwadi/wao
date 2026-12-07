@@ -19,6 +19,7 @@ export type Account = {
 };
 export type Host = {
   open(args: object): Promise<Account>;
+  resumeLogin?(): Promise<Account | undefined>;
   lock(): Promise<void>;
   account?: Account;
   online: boolean;
@@ -340,7 +341,8 @@ export function installTransport(
         : config.data || {};
     if (path === "/api/auth/email/login") return ok(await host.open(body()));
     if (path === "/api/auth/session") {
-      if (host.account) return ok(host.account);
+      const current = host.account ?? await host.resumeLogin?.();
+      if (current) return ok(current);
       throw Object.assign(Error("请登录"), { status: 401 });
     }
     if (path === "/api/auth/logout") {

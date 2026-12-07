@@ -212,13 +212,33 @@ async function resolveConflict(r: Row, remote: boolean) {
   else changes.push({ ...r, purge: true });
   store(changes);
 }
+type LoginHint = { email: string; auto: boolean };
+const savedLogin = windows ? undefined : {
+  hint: () => call<LoginHint | null>("login_hint"),
+  forget: () => call("forget_login"),
+  notice: "",
+};
+let checkedLogin = false;
+async function resumeLogin() {
+  if (!savedLogin || checkedLogin || session.value) return;
+  checkedLogin = true;
+  try {
+    const hint = await savedLogin.hint();
+    if (!hint?.auto || !navigator.onLine || session.value) return;
+    return await open({ email: hint.email, automatic: true, saved: true });
+  } catch {
+    savedLogin.notice = "自动登录未成功，请检查网络或重新输入密码。";
+  }
+}
 async function open(args: object) {
   if (busy.value || failure.value) throw Error(failure.value || "请稍后重试");
   await writes;
   if (failure.value) throw Error(failure.value);
   busy.value = true;
   try {
+    checkedLogin = true;
     const s = await call<Session>("open", args);
+    if (savedLogin) savedLogin.notice = "";
 
     updater.reset();
     session.value = s;
@@ -824,6 +844,8 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  savedLogin,
+  resumeLogin,
   hasUnsaved(key: string) {
     return unsaved.has(key);
   },
