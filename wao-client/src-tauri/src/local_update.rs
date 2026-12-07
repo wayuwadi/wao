@@ -1,0 +1,175 @@
+// Only Mac builds explicitly enrolled by build-mac.sh local-update have a pin.
+// No path, public key or installer bytes are accepted from the webview.
+use super::Result;
+use ring::signature::{UnparsedPublicKey, ED25519};
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{ffi::CString, fs, path::Path, process::Command};
+
+#[derive(Deserialize)]
+struct Envelope {
+    payload: String,
+    signature: String,
+}
+#[derive(Deserialize)]
+pub struct Release {
+    pub version: String,
+    pub notes: String,
+    sha256: String,
+}
+
+fn verify(raw: &[u8], pin: &str, current: &Version) -> Result<Option<Release>> {
+    let signed: Envelope = serde_json::from_slice(raw)?;
+    UnparsedPublicKey::new(&ED25519, hex::decode(pin)?)
+        .verify(signed.payload.as_bytes(), &hex::decode(signed.signature)?)
+        .map_err(|_| "本机更新验签失败")?;
+    let release: Release = serde_json::from_str(&signed.payload)?;
+    Ok(Version::parse(&release.version)?
+        .cmp_precedence(current)
+        .is_gt()
+        .then_some(release))
+}
+
+pub fn prepare(home: &Path, current: &Version) -> Result<Option<(Release, Vec<u8>)>> {
+    let Some(pin) = option_env!("WAO_LOCAL_UPDATE_PIN") else {
+        return Ok(None);
+    };
+    let dir = home.join("Library/Application Support/WAO-Local-Updater");
+    let file = dir.join("latest.json");
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    if file.symlink_metadata()?.len() > 65536 || !file.symlink_metadata()?.is_file() {
+        return Err("更新清单异常".into());
+    }
+    let Some(release) = verify(&fs::read(file)?, pin, current)? else {
+        return Ok(None);
+    };
+    let archive = dir.join("update.zip");
+    let meta = archive.symlink_metadata()?;
+    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
+        return Err("更新包异常".into());
+    }
+    let bytes = fs::read(archive)?;
+    release.check_bytes(&bytes)?;
+    Ok(Some((release, bytes)))
+}
+
+impl Release {
+    fn check_bytes(&self, bytes: &[u8]) -> Result<()> {
+        if hex::encode(Sha256::digest(bytes)) != self.sha256 {
+            return Err("更新包校验失败".into());
+        }
+        Ok(())
+    }
+
+    pub fn install(self, bytes: Vec<u8>, home: &Path) -> Result<()> {
+        self.check_bytes(&bytes)?;
+        let target = Path::new("/Applications/WAO Mac.app");
+        if std::env::current_exe()? != target.join("Contents/MacOS/wao-client")
+            || target.is_symlink()
+        {
+            return Err("请从应用程序目录打开 WAO Mac".into());
+        }
+        // Extract the exact verified bytes on the target filesystem. A failed
+        // validation or swap leaves the running bundle intact.
+        let stage = tempfile::Builder::new()
+            .prefix(".wao-install-")
+            .tempdir_in("/Applications")?;
+        let zip = stage.path().join("verified.zip");
+        fs::write(&zip, bytes)?;
+        let app = stage.path().join("WAO Mac.app");
+        if !Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(zip)
+            .arg(stage.path())
+            .status()?
+            .success()
+            || app.is_symlink()
+            || !Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&app)
+                .status()?
+                .success()
+        {
+            return Err("无法验证应用包".into());
+        }
+        let info = |bundle: &Path, key: &str| -> Result<String> {
+            let out = Command::new("/usr/libexec/PlistBuddy")
+                .arg("-c")
+                .arg(format!("Print :{key}"))
+                .arg(bundle.join("Contents/Info.plist"))
+                .output()?;
+            if !out.status.success() {
+                return Err("无法读取应用版本".into());
+            }
+            Ok(String::from_utf8(out.stdout)?.trim().to_string())
+        };
+        if info(&app, "CFBundleIdentifier")? != "cn.wayuwa.wao.mac"
+            || info(&app, "CFBundleExecutable")? != "wao-client"
+            || info(&app, "CFBundleShortVersionString")? != self.version
+            || Version::parse(&self.version)?
+                .cmp_precedence(&Version::parse(&info(
+                    target,
+                    "CFBundleShortVersionString",
+                )?)?)
+                .is_le()
+        {
+            return Err("安装包身份或版本不符".into());
+        }
+        let backup = home.join("Library/Application Support/WAO-Local-Updater");
+        let tmp = tempfile::tempdir_in(&backup)?;
+        let archive = tmp.path().join("previous.zip");
+        if !Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--keepParent"])
+            .arg(target)
+            .arg(&archive)
+            .status()?
+            .success()
+        {
+            return Err("无法备份旧版".into());
+        }
+        fs::rename(archive, backup.join("previous.zip"))?;
+        let old = CString::new(target.as_os_str().as_encoded_bytes())?;
+        let new = CString::new(app.as_os_str().as_encoded_bytes())?;
+        // Both paths are NUL-terminated and valid until renamex_np returns.
+        if unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    use serde_json::json;
+    #[test]
+    fn only_newer_signed_payload_and_matching_archive_are_accepted() {
+        let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let pin = hex::encode(key.public_key());
+        let payload = json!({"version":"2.0.0-alpha.20","notes":"test","sha256":hex::encode(Sha256::digest(b"archive"))}).to_string();
+        let mut signed =
+            json!({"signature":hex::encode(key.sign(payload.as_bytes())), "payload":payload});
+        let raw = signed.to_string();
+        let read = |v: &str| verify(raw.as_bytes(), &pin, &Version::parse(v).unwrap()).unwrap();
+        let release = read("2.0.0-alpha.9").unwrap();
+        assert!(release.check_bytes(b"archive").is_ok());
+        assert!(release.check_bytes(b"changed").is_err());
+        assert!(read("2.0.0-alpha.20").is_none());
+        assert!(read("2.0.0").is_none());
+        signed["payload"] = json!(payload.replace("20", "21"));
+        assert!(verify(
+            signed.to_string().as_bytes(),
+            &pin,
+            &Version::parse("1.0.0").unwrap()
+        )
+        .is_err());
+    }
+}

@@ -57,3 +57,37 @@ it("换账号时丢弃前一个会话的下载结果和安装请求", async () =
   await retry;
   expect(u.install).not.toHaveBeenCalled();
 });
+it("本机更新不受服务器四小时缓存影响，离线也可提醒，点击前不安装", async () => {
+  vi.useFakeTimers();
+  try {
+    const prepare = vi.fn(async () => null);
+    const prepareLocal = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({version: "2.0.0-alpha.20"});
+    const opts = setup();
+    const u = autoUpdate({ ...opts, prepareLocal, prepare });
+    await u.check();
+    expect(prepare).toHaveBeenCalledOnce();
+    opts.online.mockReturnValue(false);
+    await u.check();
+    expect(prepareLocal).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60000);
+    await u.check();
+    expect(u.state.phase).toBe("ready");
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(opts.install).not.toHaveBeenCalled();
+    await u.restart();
+    expect(opts.install).toHaveBeenCalledOnce();
+    expect(relaunch).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+it("本机包验签失败不能安装，也不阻塞官方更新", async () => {
+  const opts = setup();
+  const prepareLocal = vi.fn().mockRejectedValue(Error("invalid"));
+  const u = autoUpdate({ ...opts, prepareLocal });
+  opts.online.mockReturnValueOnce(false);
+  await u.check();
+  expect(u.state.phase).toBe("error");
+  await u.restart();
+  expect(opts.install).not.toHaveBeenCalled();
+  await u.check(true);
+  expect(u.state.version).toBe("2.0.1");
+});
