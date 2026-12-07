@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { routeLocationKey } from 'vue-router'
+import { routerKey, routeLocationKey } from 'vue-router'
 import { pageVisibleKey } from '@/composables/pageVisibility'
 import DrawingsView from '@/views/DrawingsView.vue'
 import DrawingCanvas from '@/components/drawings/DrawingCanvas.vue'
@@ -384,11 +384,17 @@ describe('个人草图优化', () => {
     try {
       await flushPromises()
       const firstCanvas = wrapper.getComponent(DrawingCanvas)
+      expect(wrapper.get('.canvas-switch-status').text()).toContain('第一张')
+      expect(wrapper.get('.canvas-shell').attributes('aria-busy')).toBe('true')
       firstCanvas.vm.$emit('ready')
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.canvas-switch-status').exists()).toBe(false)
       await wrapper.get('button[title="第二张"]').trigger('click')
       await flushPromises()
       const secondCanvas = wrapper.findAllComponents(DrawingCanvas)[1]!
-      expect(wrapper.find('.canvas-switch-status').exists()).toBe(true)
+      firstCanvas.vm.$emit('ready')
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.canvas-switch-status').text()).toContain('第二张')
       secondCanvas.vm.$emit('ready')
       await wrapper.vm.$nextTick()
       expect(wrapper.get('.parked-canvas').attributes('inert')).toBeDefined()
@@ -405,9 +411,12 @@ describe('个人草图优化', () => {
       await wrapper.get('button[title="第一张"]').trigger('click')
       expect(fetchDrawing).toHaveBeenLastCalledWith('dr1', expect.any(AbortSignal), first)
       expect(wrapper.get('.title-trigger').text()).toBe('第二张')
+      expect(wrapper.get('.canvas-switch-status').text()).toContain('第一张')
       complete()
       await flushPromises()
       if (outcome === 'denied') {
+        expect(wrapper.get('.canvas-shell').attributes('aria-busy')).toBe('false')
+        expect(wrapper.find('.canvas-switch-status').exists()).toBe(false)
         expect(wrapper.get('.title-trigger').text()).toBe('第二张')
         expect(wrapper.text()).toContain('无权访问该草图')
         expect(wrapper.findComponent(DrawingCanvas).element).toBe(secondCanvas.element)
@@ -419,6 +428,30 @@ describe('个人草图优化', () => {
         expect(wrapper.findAllComponents(DrawingCanvas)[1]!.element).toBe(firstCanvas.element)
         expect(wrapper.find('.canvas-switch-status').exists()).toBe(false)
       }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('从链接进入后切换画板，地址更新前不重新打开旧画板', async () => {
+    const route = reactive({ query: { drawing: 'dr1' } })
+    const replace = vi.fn()
+    const files = ['dr1', 'dr2'].map(id => drawing({ id, title: id }))
+    vi.mocked(fetchDrawings).mockResolvedValue(files)
+    vi.mocked(fetchDrawing).mockImplementation(async id => files.find(file => file.id === id)!)
+    const wrapper = mount(DrawingsView, { global: { provide: {
+      [routeLocationKey as symbol]: route, [routerKey as symbol]: { replace },
+    } } })
+    try {
+      await flushPromises()
+      wrapper.getComponent(DrawingCanvas).vm.$emit('ready')
+      await wrapper.get('.file-open[title="dr2"]').trigger('click')
+      await flushPromises()
+      expect(replace).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('.title-trigger').text()).toBe('dr2')
+      route.query.drawing = 'dr2'
+      await flushPromises()
+      expect(vi.mocked(fetchDrawing).mock.calls.map(([id]) => id)).toEqual(['dr1', 'dr2'])
     } finally {
       wrapper.unmount()
     }
