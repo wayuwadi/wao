@@ -79,6 +79,17 @@ describe('悬浮页面工作区', () => {
     wrapper?.unmount()
     document.body.innerHTML = ''
   })
+  it('切回普通页签时后台画板仍挂载，但不再参与工作区高度计算', async () => {
+    const { router } = await setup()
+    await router.push('/drawings')
+    await flushPromises()
+    const board = wrapper.get('.tab-page-window.tab-visible').element
+    await router.push('/projects/one')
+    await flushPromises()
+    expect(board.isConnected).toBe(true)
+    expect(board.classList.contains('tab-visible')).toBe(false)
+    expect(wrapper.findAll('.tab-page-window.tab-visible')).toHaveLength(1)
+  })
   it('知识库切换页面保留实例，关闭页签才释放', async () => {
     const { router, tabs } = await setup()
     await router.push('/kb/one?filter=initial')

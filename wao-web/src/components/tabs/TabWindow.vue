@@ -48,7 +48,7 @@ function startDrag(event: PointerEvent) {
       v-show="visible"
       class="tab-page-window"
       :data-page-layout="preferences.pageLayoutStyle"
-      :class="{ floating, dragging }"
+      :class="{ floating, dragging, 'tab-visible': visible }"
       :style="windowStyle"
       :aria-label="floating ? `${label}悬浮窗口` : undefined"
       :role="floating ? 'dialog' : undefined"

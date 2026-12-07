@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { fetchPublicSiteInfo, type SiteInfo } from '@/api/system'
 import WaoLogo from '@/components/WaoLogo.vue'
+import { desktopHost } from '@/utils/desktopHost'
 import { useIsMobile } from '@/composables/viewport'
 
 const props = defineProps<{
@@ -12,12 +13,15 @@ const props = defineProps<{
   /** 任务工作区的手机页脚只保留浏览器入口与备案链接。 */
   compactMobile?: boolean
 }>()
+// Both packaged clients install the bridge before the shared app starts.
+const showSiteFooter = !desktopHost()
 const isMobile = useIsMobile()
 const compact = computed(() => props.compactMobile && isMobile.value)
 
 const site = ref<SiteInfo | null>(null)
 
 onMounted(async () => {
+  if (!showSiteFooter) return
   try {
     site.value = await fetchPublicSiteInfo()
   } catch {
@@ -28,6 +32,7 @@ onMounted(async () => {
 
 <template>
   <footer
+    v-if="showSiteFooter"
     class="site-footer"
     :class="{ 'reserve-mobile-actions': reserveMobileActions, 'has-brand': showBrand && !compact, 'compact-mobile': compact }"
     aria-label="网站备案信息"

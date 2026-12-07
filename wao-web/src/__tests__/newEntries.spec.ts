@@ -129,6 +129,19 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
+  it('桌面客户端通过本机桥接启用工作区布局，保留同步入口', async () => {
+    vi.stubGlobal('waoDesktop', { status: '已同步' })
+    try {
+      const wrapper = await mountLayout()
+      expect(wrapper.classes()).toContain('native-app')
+      expect(wrapper.find('.site-footer').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="同步与备份"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('知识库使用紧凑手机页脚，离开后恢复普通页面策略', async () => {
     const wrapper = await mountLayout()
     expect(wrapper.getComponent(SiteFooter).props('compactMobile')).toBe(false)
@@ -174,8 +187,9 @@ describe('新建任务的所属项目', () => {
 
     expect(wrapper.get('[aria-label="所属清单"]').element).toHaveProperty('value', '')
     expect(wrapper.find('[aria-label="负责人"]').exists()).toBe(false)
-    expect(wrapper.find('[aria-label="优先级"]').exists()).toBe(false)
-    expect(wrapper.get('.schedule-details').attributes('open')).toBeUndefined()
+    const details = wrapper.get('[aria-label="优先级"]').element.closest('details')
+    expect(details?.open).toBe(false)
+    expect(details?.querySelector('[aria-label="截止日期"]')).toBeTruthy()
     expect(wrapper.get('.foot').element.parentElement).toBe(wrapper.get('.modal').element)
 
     data.projects = [realProject]
