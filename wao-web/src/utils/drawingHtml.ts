@@ -1,7 +1,16 @@
-import { createElement, useEffect, useMemo, useState } from 'react'
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ExcalidrawEmbeddableElement } from '@excalidraw/excalidraw/element/types'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import { isDesktopWorkspace } from './desktopWorkspace'
+import { desktopHost } from './desktopHost'
+
+export function macDrawingFrame() {
+  return Boolean(desktopHost()) && location.protocol === 'tauri:' && location.hostname === 'localhost'
+}
+
+export function staticDesktopHtml() {
+  return !macDrawingFrame() && (Boolean(desktopHost()) || isDesktopWorkspace())
+}
 
 export const htmlLimit = 5 * 1024 * 1024
 const localPage = 'https://wao-html.invalid/page'
@@ -54,8 +63,30 @@ export function htmlDocument(source: string, interactive: boolean, hash: string)
     anchor + source.replace(/^\s*<!doctype html\s*>/i, '')
 }
 
+// srcdoc inherits the desktop shell's script policy. The Mac frame has a
+// separate response policy, no same-origin access, and no desktop bridge.
+function MacHtmlFrame({ html, link, title, className }: {
+  html?: string; link: string; title: string; className: string
+}) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const token = useMemo(() => crypto.getRandomValues(new Uint32Array(4)).join('-'), [html, link])
+  useLayoutEffect(() => {
+    function ready(event: MessageEvent) {
+      if (!frame.current || event.source !== frame.current.contentWindow ||
+          event.data?.drawingFrame !== token || !event.ports[0]) return
+      window.removeEventListener('message', ready)
+      event.ports[0].postMessage(html ? { html } : { url: link })
+      event.ports[0].close()
+    }
+    window.addEventListener('message', ready)
+    return () => window.removeEventListener('message', ready)
+  }, [token, html, link])
+  return createElement('iframe', { key: token, ref: frame, title, className,
+    sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', src: '/_wao/drawing-frame#' + token })
+}
+
 function HtmlFrame({ link, page, active }: { link: string; page?: HtmlPage; active: boolean }) {
-  const desktop = isDesktopWorkspace()
+  const desktop = staticDesktopHtml()
   const [started, setStarted] = useState<string>()
   const content = page?.source ?? link
   const interactive = !desktop && (active || started === content)
@@ -66,8 +97,11 @@ function HtmlFrame({ link, page, active }: { link: string; page?: HtmlPage; acti
   if (isLocalHtml(link) && !page) return hint('选中此框，点击「导入 HTML」选择本机文件')
   if (!page && desktop) return hint('桌面版仅预览本机 HTML，请在网页版打开在线页面')
   if (!page && !interactive) return hint('双击加载网页 · ' + new URL(link).hostname)
+  const className = active ? 'excalidraw__embeddable wao-html-active' : 'excalidraw__embeddable'
+  const title = page?.name ?? link
+  if (interactive && macDrawingFrame()) return createElement(MacHtmlFrame, { html: srcDoc, link, title, className })
   return createElement('iframe', {
-    className: active ? 'excalidraw__embeddable wao-html-active' : 'excalidraw__embeddable', title: page?.name ?? link,
+    className, title,
     sandbox: interactive ? 'allow-scripts' : '', referrerPolicy: 'no-referrer',
     key: interactive ? 'live' : 'preview',
     srcDoc, src: page ? undefined : link,

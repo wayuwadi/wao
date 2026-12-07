@@ -1089,6 +1089,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
+            #[cfg(target_os = "macos")]
+            if let Some(main) = app.get_webview_window("main") {
+                main.with_webview(|view| {
+                    extern "C" {
+                        fn wao_install_drawing_navigation(view: *mut std::ffi::c_void);
+                    }
+                    // Tauri runs this closure on the AppKit main thread.
+                    unsafe { wao_install_drawing_navigation(view.inner()) };
+                })?;
+            }
             let menu = MenuBuilder::new(app)
                 .text("open", "打开 WAO")
                 .text("note", "快速小记")

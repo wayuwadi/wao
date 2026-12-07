@@ -168,6 +168,20 @@ pub(super) fn serve(
     let app = ctx.app_handle().clone();
     let path = req.uri().path().to_owned();
     let main = ctx.webview_label() == "main";
+    // Fixed, sandboxed shell only. No user HTML, session or filesystem access here.
+    #[cfg(target_os = "macos")]
+    if main && path == "/_wao/drawing-frame" && req.method() == "GET" {
+        reply.respond(Response::builder()
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .header("Content-Security-Policy", concat!(
+                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; ",
+                "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; ",
+                "font-src data:; frame-src https: http:"))
+            .body(include_bytes!("drawing-frame.html").to_vec())
+            .unwrap());
+        return;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let response = if path.starts_with("/api/") {
             if main {
