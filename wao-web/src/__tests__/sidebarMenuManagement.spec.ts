@@ -11,11 +11,30 @@ import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['首页', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '番茄钟', '倒数日', '算一卦', '全部']
+const labels = ['首页', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  })
+  it('桌面版的升级按钮紧邻头像上方，切换侧栏时保持位置', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+    await router.push('/')
+    const host = { update: { phase: 'ready', version: '2.0.1', notes: '', message: '' }, restartUpdate: vi.fn() }
+    vi.stubGlobal('waoDesktop', host)
+    try {
+      const view = mount(SideNav, { global: { plugins: [router], stubs: { Popover: { template: '<slot />' } } } })
+      for (const compact of [true, false]) {
+        const button = view.get('.update-trigger')
+        expect(button.element.nextElementSibling).toBe(view.get('.user-row').element)
+        expect(button.classes().includes('compact')).toBe(compact)
+        await view.get('.side-collapse').trigger('click')
+      }
+      expect(host.restartUpdate).not.toHaveBeenCalled()
+      view.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('主菜单不再显示知识库或任务清单收藏', async () => {
     const data = seedDataStore()

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
+import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import { useIsMobile } from '@/composables/viewport'
@@ -14,6 +16,7 @@ const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 const isMobile = useIsMobile()
+const localHost = desktopHost()
 const desktopToolbar = hasDesktopToolbar()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
@@ -73,6 +76,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
         </template>
       </div>
     </nav>
+    <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
     <div class="user-row">
       <button
         class="user"
