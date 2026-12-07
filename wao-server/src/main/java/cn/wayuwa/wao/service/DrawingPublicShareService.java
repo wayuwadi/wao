@@ -200,6 +200,9 @@ public class DrawingPublicShareService {
                 if ("embeddable".equals(type) || "iframe".equals(type)) continue;
                 element.remove("link");
                 JsonNode custom = element.remove("customData");
+                if ("rectangle".equals(type) && custom != null && "database".equals(custom.path("waoFlow").asText())) {
+                    element.putObject("customData").put("waoFlow", "database");
+                }
                 if ("text".equals(type) && custom != null) addPublicTextStyle(element, custom.path("waoTextStyle"));
                 if ("image".equals(type)) {
                     String id = element.path("fileId").asText();

@@ -2297,12 +2297,17 @@ defineExpose({ flush: flushEmbedded })
   line-height: 1.5;
 }
 .drawing-workspace {
+  container: drawing-workspace / inline-size;
   min-height: 0;
   min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
   background: var(--wao-bg-card);
+}
+@container drawing-workspace (max-width: 1030px) {
+  .edited-at { display: none; }
+  .drawing-toolbar { gap: 4px; }
 }
 .drawing-toolbar {
   min-height: 64px;
