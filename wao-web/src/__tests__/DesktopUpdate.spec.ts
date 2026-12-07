@@ -1,23 +1,31 @@
 import { mount } from '@vue/test-utils'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 
 vi.mock('ant-design-vue', () => ({
-  Popover: { template: '<div><slot/><slot name="content"/></div>' },
+  Popover: { props: ['open'], template: '<div><slot/><slot v-if="open" name="content"/></div>' },
 }))
-it('顶栏只在验签完成后展示当前版本，关闭不会升级，重启显式触发', async () => {
+afterEach(() => { vi.useRealTimers() })
+
+it('新版本就绪才显示侧栏按钮，提示自动收起后仍可一键升级', async () => {
+  vi.useFakeTimers()
   const restartUpdate = vi.fn()
   const host = { update: { phase: 'checking', version: '2.0.1', notes: '优化使用体验', message: '' }, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
-  const view = mount(DesktopUpdate, { props: { host } })
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
   expect(view.find('button').exists()).toBe(false)
   await view.setProps({ host: { ...host, update: { ...host.update, phase: 'ready' } } })
-  expect(view.get('.update-trigger').attributes('aria-expanded')).toBe('true')
-  expect(view.text()).toContain('新版本已就绪')
   expect(view.text()).toContain('优化使用体验')
-  await view.get('[aria-label="关闭更新提示"]').trigger('click')
-  expect(view.get('.update-trigger').attributes('aria-expanded')).toBe('false')
+  const trigger = view.get('button')
+  expect(trigger.attributes('aria-label')).toBe('重启并升级到 2.0.1')
+  expect(trigger.text()).toBe('')
+  await vi.advanceTimersByTimeAsync(8000)
+  expect(view.find('[role="status"]').exists()).toBe(false)
   expect(restartUpdate).not.toHaveBeenCalled()
-  await view.get('.restart').trigger('click')
+  await trigger.trigger('click')
   expect(restartUpdate).toHaveBeenCalledOnce()
+  await view.setProps({ compact: false })
+  expect(trigger.text()).toBe('重启并升级')
+  await view.setProps({ host: { ...host, update: { ...host.update, phase: 'installing' } } })
+  expect(view.find('button').exists()).toBe(false)
   view.unmount()
 })

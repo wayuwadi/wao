@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import { useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
@@ -394,7 +393,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <button v-if="localHost" class="plus ghost" aria-label="同步与备份" :title="localHost.status" @click="localHost.details()">
             <i :class="localHost.status.includes('失败') || localHost.status.includes('异常') || localHost.status.includes('冲突') ? 'ri-error-warning-line' : 'ri-cloud-line'" aria-hidden="true"></i>
           </button>
-          <DesktopUpdate v-if="localHost?.update" :host="localHost" />
           <GlobalToolsMenu />
           <FloatingChat :show-trigger="false" />
         </div>

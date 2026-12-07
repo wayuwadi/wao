@@ -1,42 +1,76 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Popover } from 'ant-design-vue'
-import WaoButton from '@/components/ui/WaoButton.vue'
 
-const props = defineProps<{ host: NonNullable<Window['waoDesktop']> }>()
+const props = defineProps<{ host: NonNullable<Window['waoDesktop']>; compact: boolean }>()
+const update = computed(() => props.host.update)
 const open = ref(false)
-watch(() => props.host.update.phase, phase => {
-  open.value = phase === 'ready'
+let timer: ReturnType<typeof setTimeout> | undefined
+function show(visible: boolean) {
+  clearTimeout(timer)
+  open.value = visible
+}
+watch(() => [update.value.phase, update.value.version], ([phase]) => {
+  show(phase === 'ready')
+  if (open.value) timer = setTimeout(() => show(false), 8000)
 }, { immediate: true })
+onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <template>
-  <Popover v-if="host.update.phase === 'ready'" v-model:open="open" placement="bottomRight" trigger="click" :arrow="false">
-    <button class="update-trigger" type="button" :aria-expanded="open" @keydown.esc="open = false">
-      <i class="ri-arrow-up-circle-fill" aria-hidden="true"></i>新版本
+  <Popover v-if="update.phase === 'ready'" :open="open" placement="rightBottom" :trigger="['hover', 'focus']"
+    :arrow="false" @open-change="show">
+    <button type="button" class="update-trigger" :class="{ compact }"
+      :aria-label="`重启并升级到 ${update.version}`" @keydown.esc.stop="show(false)" @click="host.restartUpdate()">
+      <span class="update-icon" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 16V4m-5 5 5-5 5 5" />
+        </svg>
+      </span>
+      <span v-if="!compact">重启并升级</span>
     </button>
     <template #content>
-      <section class="ready-card" aria-label="桌面版本更新" aria-live="polite" @keydown.esc="open = false">
-        <header><i class="ri-arrow-up-circle-fill" aria-hidden="true"></i><strong>新版本已就绪</strong>
-          <button type="button" aria-label="关闭更新提示" @click="open = false"><i class="ri-close-line"></i></button>
-        </header>
-        <p>{{ host.update.version }}{{ host.update.notes ? ' · ' + host.update.notes : '' }}</p>
-        <p v-if="host.update.message.startsWith('请等待')" role="status">{{ host.update.message }}</p>
-        <WaoButton class="restart" @click="host.restartUpdate()">重启并升级</WaoButton>
-      </section>
+      <div class="update-tip" role="status">
+        <strong>重启并升级到 {{ update.version }}</strong>
+        <p v-if="update.message.startsWith('请等待')">{{ update.message }}</p>
+        <p v-else-if="update.notes">{{ update.notes }}</p>
+      </div>
     </template>
   </Popover>
 </template>
 
 <style scoped>
-.update-trigger, .ready-card header, .ready-card header button { display: flex; align-items: center; gap: 6px; color: var(--wao-text); }
-.update-trigger { white-space: nowrap; padding: 4px 10px; border-radius: var(--wao-radius-pill); border: 1px solid var(--wao-line); background: var(--wao-bg-card); cursor: pointer; font-size: var(--wao-font-help); }
-.update-trigger:hover { background: var(--wao-bg-hover); }
-.update-trigger i { font-size: var(--wao-font-section); }
-.ready-card { width: min(268px, 75vw); padding: 4px; }
-.ready-card header { font-size: var(--wao-font-section); }
-.ready-card header i { font-size: var(--wao-font-title); }
-.ready-card header button { margin-left: auto; cursor: pointer; border: none; background: transparent; color: var(--wao-text-3); }
-.ready-card p { max-height: 10em; overflow: auto; margin: 12px 0; color: var(--wao-text-3); white-space: pre-line; overflow-wrap: anywhere; }
-.ready-card .restart { width: 100%; height: 40px; background: var(--wao-text); color: var(--wao-bg-page); border: none; border-radius: var(--wao-radius-control); font-weight: 600; }
+.update-trigger {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-height: 40px;
+  margin: 0 10px var(--wao-space-1);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.update-trigger.compact { justify-content: center; }
+.update-icon {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+}
+.update-trigger:hover, .update-trigger:focus-visible { color: var(--wao-primary-text); }
+.update-trigger:hover .update-icon, .update-trigger:focus-visible .update-icon { border-color: currentColor; }
+.update-trigger:focus-visible { outline: 2px solid var(--wao-primary); }
+.update-tip { max-width: min(268px, 68vw); overflow-wrap: anywhere; color: var(--wao-text); }
+.update-tip p { margin: var(--wao-space-1) 0 0; white-space: pre-line; max-height: 10em; overflow: auto; color: var(--wao-text-3); }
 </style>
