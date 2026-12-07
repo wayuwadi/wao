@@ -205,3 +205,23 @@ for (const [index, { path }] of editors.entries()) {
       : ['case"embeddable":{let i;if(e.roundness){let a=e.width', 'case"embeddable":{let i;if(e.customData?.waoFlow==="database")return t.path(databasePath(e),rt(e,!0));if(e.roundness){let a=e.width'],
   ])
 }
+
+// WAO owns only display scheduling. Keep native files, insertion, export and
+// uninstrumented editors intact. Verify the pinned development and production builds.
+patchHooks(editors[0].path, [
+  ['this.props.onChange?.(elements, this.state, this.files);',
+    'this.props.onChange?.(elements, this.state, this.files, this.scene.getSceneNonce());'],
+  ['const uncachedImageElements = imageElements.filter(',
+    'if (this.props.onChange?.waoImages?.(this)) return;\n      const uncachedImageElements = imageElements.filter('],
+])
+patchHooks(editors[1].path, [
+  ['this.props.onChange?.(n,this.state,this.files)', 'this.props.onChange?.(n,this.state,this.files,this.scene.getSceneNonce())'],
+  ['let n=t.filter(i=>!i.isDeleted&&!this.imageCache.has(i.fileId));',
+    'if(this.props.onChange?.waoImages?.(this))return;let n=t.filter(i=>!i.isDeleted&&!this.imageCache.has(i.fileId));'],
+])
+patchHooks(targets[0].path, [
+  ['drawImagePlaceholder(element, context);', 'if (!renderConfig.imageCache.waoPaint?.(element, context)) drawImagePlaceholder(element, context);'],
+])
+patchHooks(targets[1].path, [
+  ['else Fm(e,n);break}default:if(k(e))', 'else if(!r.imageCache.waoPaint?.(e,n))Fm(e,n);break}default:if(k(e))'],
+])
