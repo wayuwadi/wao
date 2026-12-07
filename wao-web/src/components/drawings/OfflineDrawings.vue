@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { installDrawingZoom } from '@/utils/drawingZoom'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -21,6 +22,7 @@ const active = ref('')
 const status = ref('正在读取本机草图…')
 const tabs = computed(() => ids.filter(id => titles.value[id]))
 const host = ref<HTMLElement>()
+let disposeZoom: (() => void) | undefined
 let root: Root | undefined
 let viewport: ReturnType<typeof drawingViewport> | undefined
 let generation = 0
@@ -29,6 +31,7 @@ let probing = false
 let timer: ReturnType<typeof setTimeout>
 function flush() { viewport?.flush() }
 function conceal() {
+  disposeZoom?.()
   generation++
   root?.unmount()
   root = undefined
@@ -59,6 +62,10 @@ async function show(id: string) {
     const view = viewport
     root ??= createRoot(host.value)
     root.render(createElement(Excalidraw, {
+      excalidrawAPI: api => {
+        disposeZoom?.()
+        if (host.value) disposeZoom = installDrawingZoom(host.value, api)
+      },
       key: id, viewModeEnabled: true, zenModeEnabled: true, langCode: 'zh-CN',
       initialData: { ...scene, scrollToContent: !view.initial, appState: { ...scene.appState, ...view.initial, shouldCacheIgnoreZoom: false } },
       onChange: (_, state) => { if (generation === token && !state.isLoading) view.track(state) },
@@ -109,6 +116,7 @@ onMounted(async () => {
   else status.value = '本机没有已打开的草图，请联网后打开一次。'
 })
 onBeforeUnmount(() => {
+  disposeZoom?.()
   disposed = true
   clearTimeout(timer)
   flush()

@@ -128,7 +128,7 @@ public class DrawingPublicShareService {
         if (!decoders.tryAcquire()) return "";
         try {
             byte[] bytes = Base64.getDecoder().decode(original.substring(original.indexOf(',') + 1));
-            var image = ResourceImagePreview.create(type, bytes, 144);
+            var image = ResourceImagePreview.create(type, bytes, 96);
             if (image.content().length > 18_000 || image.content() == bytes) return "";
             String data = "data:" + image.contentType() + ";base64," + Base64.getEncoder().encodeToString(image.content());
             synchronized (thumbnails) {
@@ -147,7 +147,7 @@ public class DrawingPublicShareService {
     // Excalidraw's decoded-file cache when the originals replace thumbnails in place.
     private boolean shrinkImages(ObjectNode scene) {
         var files = (ObjectNode) scene.get("files");
-        int budget = 160_000;
+        int budget = 110_000;
         long total = 0;
         for (var file : files) total += file.path("dataURL").asText().length();
         if (total <= budget) return false;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { installDrawingZoom } from '@/utils/drawingZoom'
 import { CaptureUpdateAction, Excalidraw, restore } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
@@ -10,6 +11,7 @@ import { useTheme } from '@/composables/theme'
 const props = defineProps<{ scene: ExcalidrawInitialDataState }>()
 const host = ref<HTMLElement>()
 const { effective } = useTheme()
+let disposeZoom: (() => void) | undefined
 let root: Root | undefined
 let api: ExcalidrawImperativeAPI | undefined
 let ready = false
@@ -36,11 +38,16 @@ function updateCanvas() {
 function render() {
   root?.render(createElement(Excalidraw, {
     initialData: getInitialData,
-    excalidrawAPI: (value) => { api = value },
-    onChange: () => {
-      if (ready) return
+    excalidrawAPI: (value) => {
+      disposeZoom?.()
+      if (host.value) disposeZoom = installDrawingZoom(host.value, value)
+      api = value
+    },
+    onChange: (elements, state) => {
+      if (ready || state.isLoading) return
       ready = true
       updateCanvas()
+      if (elements.length) api?.scrollToContent(elements, { fitToViewport: true, viewportZoomFactor: 0.94 })
     },
     viewModeEnabled: true,
     validateEmbeddable: false,
@@ -65,6 +72,7 @@ onMounted(() => {
 watch(() => props.scene, updateCanvas)
 watch(effective, render)
 onBeforeUnmount(() => {
+  disposeZoom?.()
   root?.unmount()
   api = undefined
 })

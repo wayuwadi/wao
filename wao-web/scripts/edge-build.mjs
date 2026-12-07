@@ -18,7 +18,9 @@ export function edgeBuildPlugin(sha) {
     closeBundle() {
       if (!sha) return
       const path = resolve('dist/index.html')
-      writeFileSync(path, edgeBootstrapHtml(readFileSync(path, 'utf8')))
+      const firstPaint = readFileSync(resolve('src/api/drawingFirstPaint.js'), 'utf8')
+      const html = edgeBootstrapHtml(readFileSync(path, 'utf8'))
+      writeFileSync(path, html.replace('<div id="app"></div>', () => `<div id="app"></div><script>${firstPaint}</script>`))
     },
   }
 }

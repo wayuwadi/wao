@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { installDrawingZoom } from '@/utils/drawingZoom'
 import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElementWith, serializeAsJSON, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
 import type {
@@ -68,6 +69,7 @@ function fontState() {
   const family = fontPreference?.font.value
   return family ? { currentItemFontFamily: family } : {}
 }
+let disposeZoom: (() => void) | undefined
 let root: Root | null = null
 let canvasApi: ExcalidrawImperativeAPI | null = null
 let additiveSelectionPointer: number | null = null
@@ -174,6 +176,8 @@ function changed(
 }
 
 function setCanvasApi(api: ExcalidrawImperativeAPI) {
+  disposeZoom?.()
+  if (host.value) disposeZoom = installDrawingZoom(host.value, api)
   canvasApi = api
   syncCanvasLibrary(true)
 }
@@ -483,6 +487,7 @@ function render() {
   if (!host.value) return
   if (!root) root = createRoot(host.value)
   if (mountedKey !== props.sceneKey) {
+    disposeZoom?.()
     canvasApi = null
     canvasLibrary = []
     additiveSelectionPointer = null
@@ -557,6 +562,7 @@ onMounted(() => {
   render()
 })
 onBeforeUnmount(() => {
+  disposeZoom?.()
   flushViewport()
   viewport = undefined
   window.removeEventListener('pagehide', flushViewport)

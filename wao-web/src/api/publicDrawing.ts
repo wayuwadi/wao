@@ -24,7 +24,12 @@ async function download(token: string, revision: number, controller: AbortContro
 
 let first: { token: string; controller: AbortController; result: Promise<SharedDrawing> } | undefined
 
+declare global {
+  interface Window { waoFirstDrawing?: typeof first }
+}
+
 export function preloadDrawing() {
+  if (window.waoFirstDrawing) return
   const token = location.hash.slice(1)
   if (document.hidden || !/^ds_[A-Za-z0-9_-]{43}$/.test(token)) return
   const controller = new AbortController()
@@ -41,7 +46,8 @@ export function preloadDrawing() {
 }
 
 export async function readSharedDrawing(token: string, revision: number, signal: AbortSignal, full = false) {
-  const pending = first
+  const pending = window.waoFirstDrawing ?? first
+  delete window.waoFirstDrawing
   first = undefined
   const reuse = pending?.token === token && !revision && !full
   if (!reuse) pending?.controller.abort()
