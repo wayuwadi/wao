@@ -7,22 +7,21 @@ function setup() {
     scrollX: 0, scrollY: 0, shouldCacheIgnoreZoom: false }
   const updateScene = vi.fn(({ appState }) => Object.assign(state, appState))
   const host = document.createElement('div')
-  host.innerHTML = '<button class="zoom-in-button zoom-button"><span>+</span></button><canvas></canvas>'
+  host.innerHTML = '<button class="zoom-in-button zoom-button"><span>+</span></button><canvas class="excalidraw__canvas static"></canvas><canvas class="excalidraw__canvas interactive"></canvas>'
   const dispose = installDrawingZoom(host, { getAppState: () => state, updateScene } as unknown as ExcalidrawImperativeAPI)
-  return { state, updateScene, dispose, button: host.querySelector('span')!, canvas: host.querySelector('canvas')! }
+  return { state, updateScene, dispose, button: host.querySelector('span')!, canvas: host.querySelector<HTMLCanvasElement>('canvas.interactive')!, layer: host.querySelector('canvas.static') as HTMLCanvasElement }
 }
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] }))
 afterEach(() => { vi.useRealTimers() })
 
 it('连续点击累积目标比例，中心不漂移，停下只清晰重绘一次', () => {
-  const { button, state, updateScene, dispose } = setup()
+  const { layer, button, state, updateScene, dispose } = setup()
   button.click()
   button.click()
   vi.advanceTimersByTime(48)
-  expect(state.zoom.value).toBeGreaterThan(0.11)
-  expect(state.zoom.value).toBeLessThan(0.31)
-  expect(state.shouldCacheIgnoreZoom).toBe(true)
+  expect(updateScene).not.toHaveBeenCalled()
+  expect(layer.style.transform).toContain('scale(')
   button.click()
   vi.advanceTimersByTime(400)
   expect(state.zoom.value).toBeCloseTo(0.41)
@@ -39,6 +38,8 @@ it('一帧内只提交一次滚轮缩放，保留光标锚点，卸载停止更�
   }))
   for (let i = 0; i < 30; i++) expect(wheel()).toBe(false)
   vi.advanceTimersByTime(17)
+  expect(updateScene).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(100)
   expect(updateScene).toHaveBeenCalledTimes(1)
   expect(state.zoom.value).toBeCloseTo(0.41)
   expect(200 / state.zoom.value - state.scrollY).toBeCloseTo(200 / 0.11)
@@ -47,4 +48,24 @@ it('一帧内只提交一次滚轮缩放，保留光标锚点，卸载停止更�
   vi.advanceTimersByTime(500)
   expect(updateScene).toHaveBeenCalledTimes(1)
   expect(wheel()).toBe(true)
+})
+
+it('Mac 连续捏合的每一帧都不触发编辑器更新，结束后只重绘一次', () => {
+  const { canvas, layer, state, updateScene, dispose } = setup()
+  const send = (type: string, scale: number) => canvas.dispatchEvent(Object.assign(
+    new MouseEvent(type, { clientX: 120, clientY: 230, bubbles: true, cancelable: true }), { scale }))
+  expect(send('gesturestart', 1)).toBe(false)
+  for (let i = 1; i <= 60; i++) {
+    send('gesturechange', 1 + i / 60)
+    vi.advanceTimersByTime(16)
+  }
+  expect(updateScene).not.toHaveBeenCalled()
+  expect(layer.style.transform).toContain('scale(2)')
+  send('gestureend', 2)
+  expect(layer.style.transform).toBe('')
+  expect(canvas.style.opacity).toBe('')
+  expect(updateScene).toHaveBeenCalledTimes(1)
+  expect(state.zoom.value).toBeCloseTo(0.22)
+  expect(100 / state.zoom.value - state.scrollX).toBeCloseTo(100 / 0.11)
+  dispose()
 })
