@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DrawingHtmlDialog from './DrawingHtmlDialog.vue'
+import { htmlAddress, isLocalHtml, persistedEmbed, readHtmlPage, renderHtmlEmbed, type HtmlInput } from '@/utils/drawingHtml'
 import { installDrawingZoom } from '@/utils/drawingZoom'
 import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, newElementWith, serializeAsJSON, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
 import '@excalidraw/excalidraw/index.css'
@@ -10,7 +12,7 @@ import type {
   LibraryItems,
   PointerDownState,
 } from '@excalidraw/excalidraw/types'
-import type { ExcalidrawTextElement, OrderedExcalidrawElement } from '@excalidraw/excalidraw/element/types'
+import type { ExcalidrawEmbeddableElement, ExcalidrawTextElement, OrderedExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import { createElement } from 'react'
 import type { UIAppState } from '@excalidraw/excalidraw/types'
 import { createRoot, type Root } from 'react-dom/client'
@@ -141,6 +143,7 @@ function changed(
   const mode = appState.gridModeEnabled ? 'grid' : appState.objectsSnapModeEnabled ? 'objects' : 'off'
   // Excalidraw exports its grid flag. Retain the file's original value so preferences stay local.
   const snapshot = elements.map(element => {
+    if (element.type === 'embeddable') return persistedEmbed(element)
     if (element.type !== 'text' || !element.customData?.[textStyleKey]) return element
     return { ...element, customData: { ...element.customData, [textStyleKey]: readTextStyle(element) } }
   })
@@ -321,12 +324,62 @@ function addMindMapTopic() {
   host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
 }
 
+const htmlEditor = ref<{ id?: string; initial: HtmlInput; file?: File }>()
+function openHtml(element?: ExcalidrawEmbeddableElement, file?: File) {
+  if (!editableCanvas()) return
+  const initial = element?.type === 'embeddable'
+    ? { link: htmlAddress(element.link ?? ''), page: readHtmlPage(element) } : { link: '' }
+  htmlEditor.value = { id: element?.id, initial, file }
+}
+
+function dropHtml(event: DragEvent) {
+  const file = event.dataTransfer?.files[0]
+  if (!file || !/\.html?$/i.test(file.name)) return
+  event.preventDefault()
+  event.stopPropagation()
+  openHtml(undefined, file)
+}
+
+function applyHtml({ link, page }: HtmlInput) {
+  const api = editableCanvas()
+  if (!api || !htmlEditor.value) return
+  const { id } = htmlEditor.value
+  const elements = api.getSceneElementsIncludingDeleted()
+  if (id) {
+    insertNodes(api, elements.map(el => {
+      if (el.id !== id || el.type !== 'embeddable') return el
+      const customData = { ...el.customData }
+      if (page) customData.waoHtml = page
+      else delete customData.waoHtml
+      return newElementWith(el, { link, customData })
+    }), id)
+  } else {
+    const state = api.getAppState()
+    const { x, y } = viewportCoordsToSceneCoords({
+      clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2,
+    }, state)
+    const width = Math.min(960, state.width * 0.8 / state.zoom.value)
+    const height = Math.min(640, state.height * 0.68 / state.zoom.value)
+    // The skeleton API has no embeddable constructor. Reuse its base geometry and generated id.
+    const [base] = convertToExcalidrawElements([{ type: 'rectangle', width, height,
+      x: x - width / 2, y: y - height / 2, roughness: 0, link, customData: page ? { waoHtml: page } : {} }])
+    if (!base || base.type !== 'rectangle') return
+    const embed = { ...base, type: 'embeddable' as const }
+    insertNodes(api, [...elements, embed], embed.id)
+  }
+  htmlEditor.value = undefined
+}
+
 function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: CenterAction | 'bindText' | 'wrapTextInContainer') => void) {
   if (state.viewModeEnabled || state.editingTextElement) return null
   const button = (label: string, icon: string, title: string, onClick: () => void, compact = false) =>
     createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick },
       createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : createElement('span', null, label))
   const selection = selectedElements(state.selectedElementIds)
+  const embed = selection.length === 1 ? selection[0] : undefined
+  if (embed?.type === 'embeddable') return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button(isLocalHtml(embed.link ?? '') && !readHtmlPage(embed) ? '导入 HTML' : '编辑 HTML',
+      'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile))
   const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
     button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
@@ -341,7 +394,8 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
     button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
   if (!execute || !canAlign(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
-    flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile))
+    flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile),
+    button('嵌入 HTML', 'ri-code-box-line', '嵌入本机 HTML 或网页', () => openHtml(), mobile))
   const bindable = selection.length === 2 && selection.some(e => e.type === 'text' && !e.containerId) &&
     selection.some(e => ['rectangle', 'diamond', 'ellipse'].includes(e.type) && !e.boundElements?.some(b => b.type === 'text'))
   const align = (action: CenterAction) => {
@@ -545,6 +599,7 @@ function render() {
     viewport = props.viewportScope ? drawingViewport(props.viewportScope) : undefined
     placing.value = undefined; flowOpen.value = false
     dismissLinks()
+    htmlEditor.value = undefined
     mountedKey = props.sceneKey
     ready = false
     lastContent = ''
@@ -563,6 +618,14 @@ function render() {
       autoFocus: pageVisible.value && !props.inactive,
       excalidrawAPI: setCanvasApi,
       onChange: changed,
+      validateEmbeddable: (link: string) => Boolean(htmlAddress(link)),
+      renderEmbeddable: renderHtmlEmbed,
+      onLinkOpen: (element, event) => {
+        if (element.type === 'embeddable' && isLocalHtml(element.link ?? '')) {
+          event.preventDefault()
+          openHtml(element)
+        }
+      },
       onPointerUp: showClickedLink,
       onScrollChange: () => { linkPreview.value = undefined },
       renderTopRightUI: renderSelectionTools,
@@ -581,7 +644,7 @@ if (fontPreference) watch(fontPreference.font, (family) => {
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
 watch(() => props.inactive, (inactive) => {
-  if (inactive) { placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() }
+  if (inactive) { htmlEditor.value = undefined; placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() }
   else {
     applySnapMode(props.snapMode)
     syncCanvasLibrary()
@@ -632,7 +695,9 @@ onBeforeUnmount(() => {
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
   >
-    <div ref="host" class="drawing-host" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
+    <DrawingHtmlDialog v-if="htmlEditor" :initial="htmlEditor.initial" :file="htmlEditor.file"
+      @close="htmlEditor = undefined" @apply="applyHtml" />
+    <div ref="host" class="drawing-host" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
     <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">
       <a :href="linkPreview.href" :title="linkPreview.href" target="_blank" rel="noopener noreferrer">打开链接 ↗</a>
       <button type="button" @click="openTextLink(linkPreview)">编辑链接</button>
@@ -666,6 +731,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.drawing-host :deep(.excalidraw:has(.wao-html-active) .selected-shape-actions),
+.drawing-host :deep(.excalidraw-hyperlinkContainer:has(a[href^="https://wao-html.invalid/page"])) { display: none; }
+.drawing-host :deep(.wao-html-hint) { display: grid; width: 100%; height: 100%; place-items: center; text-align: center; background: var(--wao-bg-input); color: var(--wao-text-3); overflow-wrap: anywhere; }
+.drawing-host :deep(iframe.excalidraw__embeddable) { background: var(--wao-bg-input); }
 .drawing-canvas { position: relative; container: drawing-surface / inline-size; }
 .drawing-link-popover { position: absolute; z-index: 5; display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-sm); }
 .drawing-link-popover a, .drawing-link-popover button { padding: var(--wao-space-1); border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
