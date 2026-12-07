@@ -371,6 +371,7 @@ const current = ref<DrawingFile | null>(null)
 const sceneJson = ref('')
 const revision = ref(1)
 const canvasKey = ref('empty')
+let activeBytes = 0
 const loadingList = ref(true)
 const loadingFile = ref(false)
 const creating = ref(false)
@@ -443,7 +444,7 @@ const activeCanvas = computed(() => current.value
   : undefined)
 type CachedDrawing = {
   file: DrawingFile
-  canvas?: NonNullable<typeof activeCanvas.value> & { tidy?: DrawingTidyCanvas }
+  canvas?: NonNullable<typeof activeCanvas.value> & { tidy?: DrawingTidyCanvas; bytes: number }
 }
 const cachedDrawings = shallowReactive(new Map<string, CachedDrawing>())
 const tabs = computed(() => {
@@ -474,6 +475,7 @@ function cancelTidy() {
 }
 
 watch(canvasKey, () => {
+  activeBytes = 0
   cancelTidy()
   tidyCanvas.value = undefined
   coverCanvasKey.value = ''
@@ -735,7 +737,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
         if (dirty.value) parked.add(current.value.id)
         cachedDrawings.set(current.value.id, {
           file: current.value,
-          canvas: outgoing && { ...outgoing, tidy: tidyCanvas.value },
+          canvas: outgoing && { ...outgoing, tidy: tidyCanvas.value, bytes: activeBytes },
         })
       }
       if (!openIds.value.includes(id)) openIds.value.push(id)
@@ -766,6 +768,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     versionsError.value = ''
     loadingVersions.value = false
     canvasKey.value = reusable?.key ?? `${id}:${++canvasGeneration}`
+    activeBytes = reusable?.bytes ?? 0
     awaitingCanvas.value = !reusable
     if (reusable) canvasReady(reusable.key, reusable.tidy)
     else if (cover && canvasLayers.value.some(layer => layer.key === cover)) coverCanvasKey.value = cover
@@ -966,7 +969,16 @@ function canvasReady(key: string, canvas?: DrawingTidyCanvas) {
   if (dirty.value && syncState.value === 'dirty') scheduleSave()
 }
 
+function canvasFootprint(key: string, bytes: number) {
+  if (key !== canvasKey.value) return
+  activeBytes = bytes
+  if (readyCanvasKey === key && !coverCanvasKey.value) trimDrawingCache()
+}
+
 function trimDrawingCache() {
+  const device = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+  const budget = (device && device <= 4 ? 64 : device && device >= 8 ? 224 : 160) * 1024 ** 2
+  let bytes = activeBytes
   // Keep at most five editors. Preserve more downloaded scenes without their editors.
   let editorCount = 1
   let renderedCharacters = sceneJson.value.length
@@ -979,9 +991,10 @@ function trimDrawingCache() {
     }
     cachedCharacters += length
     if (!drawing.canvas) continue
-    if (editorCount >= 5 || renderedCharacters + drawing.canvas.sceneJson.length > 24 * 1024 * 1024) {
+    if (bytes + drawing.canvas.bytes > budget || editorCount >= 5 || renderedCharacters + drawing.canvas.sceneJson.length > 24 * 1024 * 1024) {
       cachedDrawings.set(id, { file: drawing.file })
     } else {
+      bytes += drawing.canvas.bytes
       editorCount++
       renderedCharacters += drawing.canvas.sceneJson.length
     }
@@ -2083,6 +2096,7 @@ defineExpose({ flush: flushEmbedded })
               :fit-on-open="layer.key === canvasKey && !!photoFitId && current?.id === photoFitId"
               @library-change="(previous, next) => sameOwner() && library.change(previous, next)"
               @change="layer.key === canvasKey && canvasChanged($event)"
+              @footprint="canvasFootprint(layer.key, $event)"
               @ready="canvasReady(layer.key, $event)"
               @save="layer.key === canvasKey && saveNow()"
             />

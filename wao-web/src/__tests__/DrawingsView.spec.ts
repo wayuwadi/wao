@@ -375,6 +375,29 @@ describe('个人草图优化', () => {
     wrapper.unmount()
   })
 
+  it('超出解码内存预算时保留过渡画面，下一张就绪后才卸载旧编辑器', async () => {
+    const first = drawing({ title: '大图' })
+    const second = drawing({ id: 'dr2', title: '小图' })
+    vi.mocked(fetchDrawings).mockResolvedValue([first, second])
+    vi.mocked(fetchDrawing).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const wrapper = mount(DrawingsView)
+    try {
+      await flushPromises()
+      const original = wrapper.getComponent(DrawingCanvas)
+      original.vm.$emit('ready')
+      original.vm.$emit('footprint', 256 * 1024 ** 2)
+      await wrapper.get('button[title="小图"]').trigger('click')
+      await flushPromises()
+      const layers = wrapper.findAllComponents(DrawingCanvas)
+      expect(layers).toHaveLength(2)
+      layers[1]!.vm.$emit('ready')
+      await wrapper.vm.$nextTick()
+      expect(wrapper.findAllComponents(DrawingCanvas)).toHaveLength(1)
+      expect(wrapper.getComponent(DrawingCanvas).element).toBe(layers[1]!.element)
+      expect(wrapper.find('button[title="大图"]').exists()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['unchanged', 'updated', 'denied'])('切回草图时先核对权限和修订，再决定是否复用已加载画布（%s）', async outcome => {
     const first = drawing({ title: '第一张' })
     const second = drawing({ id: 'dr2', title: '第二张' })

@@ -269,3 +269,27 @@ it('缩放和缓存访问不重写 HTML，等长源码替换仍保存', () => {
   expect(wrapper.emitted('change')).toHaveLength(1)
   wrapper.unmount()
 })
+
+it('场景标记不变时平移缩放不读取图形，拖动结束立即保存最终位置', () => {
+  const wrapper = mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: 'perf', name: '大图', snapMode: 'off' },
+  })
+  const { onChange } = render.mock.lastCall![0].props
+  const read = vi.fn(() => 'rectangle')
+  const elements = Array.from({ length: 1000 }, (_, x) => ({ x, get type() { return read() } }))
+  onChange(elements, {}, {}, 1)
+  read.mockClear()
+  for (let i = 0; i < 60; i++) onChange(elements, { scrollX: i, zoom: { value: 1 + i / 60 } }, {}, 1)
+  expect(read).not.toHaveBeenCalled()
+  for (let i = 2; i <= 10; i++) {
+    elements[0]!.x = i
+    onChange(elements, { selectedElementsAreBeingDragged: true }, {}, i)
+  }
+  expect(wrapper.emitted('change')).toBeUndefined()
+  onChange(elements, {}, {}, 10)
+  expect(wrapper.emitted('change')).toHaveLength(1)
+  expect(JSON.parse(String(wrapper.emitted('change')![0]![0])).elements[0].x).toBe(10)
+  onChange(elements, { viewBackgroundColor: '#fff000' }, {}, 10)
+  expect(wrapper.emitted('change')).toHaveLength(2)
+  wrapper.unmount()
+})

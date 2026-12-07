@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingImages } from '@/utils/drawingImages'
 import DrawingHtmlDialog from './DrawingHtmlDialog.vue'
 import { staticDesktopHtml, htmlAddress, isLocalHtml, persistedEmbed, readHtmlPage, renderHtmlEmbed, type HtmlInput } from '@/utils/drawingHtml'
 import { installDrawingZoom } from '@/utils/drawingZoom'
@@ -47,6 +48,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  footprint: [bytes: number]
   change: [sceneJson: string]
   ready: [tidyCanvas?: DrawingTidyCanvas]
   save: []
@@ -83,7 +85,23 @@ let additiveSelectionPointer: number | null = null
 let ready = false
 let mountedKey = ''
 let viewport: ReturnType<typeof drawingViewport> | undefined
-function flushViewport() { viewport?.flush() }
+let pendingDrag: (() => void) | undefined
+let dragTimer: ReturnType<typeof setTimeout> | undefined
+function flushDrag() {
+  clearTimeout(dragTimer)
+  dragTimer = undefined
+  const apply = pendingDrag
+  pendingDrag = undefined
+  apply?.()
+}
+function flushViewport() { flushDrag(); viewport?.flush() }
+let images = drawingImages(bytes => emit('footprint', bytes))
+let previousScene: {
+  nonce: number | undefined
+  elements: readonly OrderedExcalidrawElement[]
+  background: string
+  embeds: ExcalidrawEmbeddableElement[]
+} | undefined
 let lastContent = ''
 let lastElements = ''
 let lastSources: string[] = []
@@ -138,12 +156,38 @@ function changed(
   elements: readonly OrderedExcalidrawElement[],
   appState: AppState,
   files: BinaryFiles,
+  nonce?: number,
+  flush = false,
 ) {
   if (props.inactive) return
   if (pageVisible.value && !appState.isLoading) viewport?.track(appState)
   if (focusedPage.value && (appState.activeEmbeddable?.state !== 'active' ||
       appState.activeEmbeddable.element.id !== focusedPage.value.id)) focusedPage.value = undefined
+  // Coalesce intermediate drag frames. Pointer release always sends the final
+  // state synchronously, even if no new scene nonce was issued on release.
+  if (!flush && ready && nonce !== undefined && appState.selectedElementsAreBeingDragged) {
+    pendingDrag = () => changed(elements, appState, files, nonce, true)
+    dragTimer ??= setTimeout(flushDrag, 120)
+    return
+  }
+  if (pendingDrag) {
+    pendingDrag = undefined
+    clearTimeout(dragTimer)
+    dragTimer = undefined
+  }
   const mode = appState.gridModeEnabled ? 'grid' : appState.objectsSnapModeEnabled ? 'objects' : 'off'
+  const fileContent = Object.fromEntries(Object.entries(files).map(([id, file]) => [id, { ...file, lastRetrieved: undefined }]))
+  // Excalidraw mutates elements in place, but signals scene updates with a new
+  // nonce. Older builds without the hook always use the full comparison below.
+  if (ready && nonce !== undefined && previousScene?.nonce === nonce &&
+      previousScene.elements === elements && previousScene.background === appState.viewBackgroundColor &&
+      mode === lastSnapMode && sameJson(fileContent, lastFiles) &&
+      previousScene.embeds.every((el, i) => el.customData?.waoHtml?.source === lastSources[i])) {
+    images.schedule()
+    return
+  }
+  images.update(elements)
+  const embeds: ExcalidrawEmbeddableElement[] = []
   // Excalidraw exports its grid flag. Retain the file's original value so preferences stay local.
   const snapshot = elements.map(element => {
     if (element.type === 'embeddable') return persistedEmbed(element)
@@ -158,11 +202,12 @@ function changed(
   const comparable = snapshot.map(el => {
     if (el.type !== 'embeddable' || typeof el.customData?.waoHtml?.source !== 'string') return el
     const page = el.customData.waoHtml
+    embeds.push(el)
     sources.push(page.source)
     return { ...el, customData: { ...el.customData, waoHtml: { ...page, source: null } } }
   })
+  previousScene = { nonce, elements, background: appState.viewBackgroundColor, embeds }
   const elementsKey = JSON.stringify([comparable, appState.viewBackgroundColor ?? '#ffffff'])
-  const fileContent = Object.fromEntries(Object.entries(files).map(([id, file]) => [id, { ...file, lastRetrieved: undefined }]))
   if (ready && mode === lastSnapMode && elementsKey === lastElements && sameJson(sources, lastSources) && sameJson(fileContent, lastFiles)) return
   const sceneJson = serializeAsJSON(snapshot, { ...appState, gridModeEnabled: sceneGridModeEnabled }, files, 'local')
   lastElements = elementsKey
@@ -646,6 +691,10 @@ function render() {
     dismissLinks()
     htmlEditor.value = undefined
     focusedPage.value = undefined
+    images.dispose()
+    images = drawingImages(bytes => emit('footprint', bytes))
+    images.pause(Boolean(props.inactive || !pageVisible.value))
+    previousScene = undefined
     mountedKey = props.sceneKey
     ready = false
     lastContent = ''
@@ -664,7 +713,9 @@ function render() {
       theme: effective.value,
       autoFocus: pageVisible.value && !props.inactive,
       excalidrawAPI: setCanvasApi,
-      onChange: changed,
+      onChange: Object.assign((...args: Parameters<typeof changed>) => {
+        if (key === mountedKey) changed(...args)
+      }, { waoImages: images.attach }),
       validateEmbeddable: (link: string) => Boolean(htmlAddress(link)),
       renderEmbeddable: renderHtmlEmbed,
       onLinkOpen: (element, event) => {
@@ -690,6 +741,7 @@ if (fontPreference) watch(fontPreference.font, (family) => {
   if (family) canvasApi?.updateScene({ appState: { currentItemFontFamily: family }, captureUpdate: CaptureUpdateAction.NEVER })
 })
 watch(() => props.libraryItems, () => syncCanvasLibrary())
+watch(() => Boolean(props.inactive || !pageVisible.value), paused => images.pause(paused))
 watch(() => props.inactive, (inactive) => {
   if (inactive && focusedPage.value) returnToCanvas()
   if (inactive) { htmlEditor.value = undefined; placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() }
@@ -714,6 +766,7 @@ function preventBrowserSave(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
     event.preventDefault()
     event.stopImmediatePropagation()
+    flushDrag()
     emit('save')
   }
 }
@@ -723,6 +776,7 @@ onMounted(() => {
   render()
 })
 onBeforeUnmount(() => {
+  images.dispose()
   disposeZoom?.()
   flushViewport()
   viewport = undefined
