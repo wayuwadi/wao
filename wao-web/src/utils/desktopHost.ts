@@ -5,6 +5,7 @@ declare global {
   interface Window {
     waoDesktop?: {
       open(args: {profile:string} | {email:string;password:string}): Promise<AuthSession>
+      taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string
       details(): void

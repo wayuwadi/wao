@@ -146,6 +146,16 @@ function store(batch: Row[]) {
   });
   return writes;
 }
+watch([failure, saving, busy, syncing], (_, _previous, cleanup) => {
+  if (!failure.value || saving.value || busy.value || syncing.value) return;
+  const timer = setTimeout(() => {
+    const retry = [...unsaved.values()].filter(
+      (row) => !row.deadline || row.deadline > seconds() || row.purge,
+    );
+    if (retry.length) void store(retry);
+  }, 5000);
+  cleanup(() => clearTimeout(timer));
+});
 async function persist(batch: Row[]) {
   await store(batch);
   if (failure.value) throw Error(failure.value);
@@ -814,6 +824,13 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  hasUnsaved(key: string) {
+    return unsaved.has(key);
+  },
+  async taskRecord(owner: string, key: string, value?: string) {
+    if (owner !== account.value?.accountId) throw Error("账号已切换");
+    return preference(key, value);
+  },
   bindUpdateGuard,
   update: updater.state,
   restartUpdate: updater.restart,
@@ -862,9 +879,7 @@ defineExpose({
       <p v-if="session.online && (syncing || assetCount)">
         当前快照仅含已落库的资料和附件。下载完成后请再次备份。
       </p>
-      <WaoButton v-if="failure" @click="store([...unsaved.values()])"
-        >重试保存</WaoButton
-      >
+      <p v-if="failure" role="status">正在自动重试保存，请保持窗口打开</p>
       <WaoButton v-if="session.online" :disabled="syncing" @click="sync"
         >立即同步</WaoButton
       >

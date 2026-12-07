@@ -352,7 +352,8 @@ function add() {
     <tr v-if="data.taskSaveState(taskId) === 'error'" class="sub-add-row">
       <td v-if="hasColumn('number')"></td>
       <td :colspan="(columns?.length ?? 10) - Number(hasColumn('number'))">
-        <small class="error" role="alert"
+        <small v-if="data.taskRetrying(taskId)" role="status">{{ data.taskSaveError(taskId) }}</small>
+        <small v-else class="error" role="alert"
           >保存失败{{ data.taskSaveError(taskId) ? `：${data.taskSaveError(taskId)}` : '' }}，草稿已保留<button v-if="data.taskConflicts[taskId]" type="button" @click="ui.openTask(taskId)">查看并处理冲突</button><button v-else type="button" @click="data.flushTask(taskId)">重试保存</button></small
         >
       </td>
@@ -429,6 +430,7 @@ function add() {
     </form>
     <small v-if="data.taskSaveState(taskId) === 'saving'" role="status">保存中…</small>
     <small v-else-if="data.taskSaveState(taskId) === 'saved'" role="status">已保存</small>
+    <small v-else-if="data.taskRetrying(taskId)" role="status">{{ data.taskSaveError(taskId) }}</small>
     <small v-else-if="data.taskSaveState(taskId) === 'error'" class="error" role="alert"
       >保存失败{{ data.taskSaveError(taskId) ? `：${data.taskSaveError(taskId)}` : '' }}，草稿已保留<button v-if="data.taskConflicts[taskId]" type="button" @click="ui.openTask(taskId)">查看并处理冲突</button><button v-else type="button" @click="data.flushTask(taskId)">重试保存</button></small
     >

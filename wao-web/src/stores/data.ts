@@ -1,3 +1,5 @@
+import { TaskWriteUnconfirmed } from '@/api/taskWriteReceipt'
+import { TaskWriteStorageUnavailable } from '@/api/taskWriteJournal'
 import { saveTaskMenuOperation, type TaskMenuAction, type TaskMenuRequest } from '@/api/taskMenu'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
@@ -1706,6 +1708,34 @@ export const useDataStore = defineStore('data', () => {
   const taskSaveErrors = reactive<Record<string, string>>({})
   const taskConflicts = reactive<Record<string, boolean>>({})
   const taskDraftErrors = reactive<Record<string, boolean>>({})
+  const taskRetries = reactive(new Map<string, number>())
+  const taskRetrying = (id: string) => taskRetries.has(id)
+  const saveSession = useSessionStore()
+  let saveGeneration = 0
+  function stopTaskRetries() {
+    saveGeneration++
+    for (const timer of Object.values(taskPersistTimers)) clearTimeout(timer)
+    taskRetries.clear()
+  }
+  watch([() => saveSession.account?.accountId, () => saveSession.userId], stopTaskRetries, { flush: 'sync' })
+  function retryTask(id: string) {
+    if (!taskRetries.has(id) || taskPersisting[id]) return
+    clearTimeout(taskPersistTimers[id])
+    if (!taskDrafts.value[id] || taskConflicts[id] || taskDeletionBlocked(id) || !taskById(id)) {
+      taskRetries.delete(id)
+      return
+    }
+    if (taskDraftErrors[id]) storeTaskDraft(taskById(id)!)
+    void drainTask(id)
+  }
+  function resumeTaskWrites() {
+    for (const id of taskRetries.keys()) retryTask(id)
+  }
+  window.addEventListener('online', resumeTaskWrites)
+  onScopeDispose(() => {
+    stopTaskRetries()
+    window.removeEventListener('online', resumeTaskWrites)
+  })
   const deletingTaskIds = new Set<string>()
   function taskDeletionBlocked(id: string) {
     if (deletingTaskIds.has(id)) return true
@@ -1753,6 +1783,8 @@ export const useDataStore = defineStore('data', () => {
   }
 
   function clearTaskDraft(id: string) {
+    taskRetries.delete(id)
+    clearTimeout(taskPersistTimers[id])
     const { [id]: _saved, ...rest } = taskDrafts.value
     taskDrafts.value = rest
     try {
@@ -1807,10 +1839,12 @@ export const useDataStore = defineStore('data', () => {
     const version = taskPersistVersions[id] ?? 0
     const snapshot = clone(task)
     const requestMember = useSessionStore().userId
+    const generation = saveGeneration
+    clearTimeout(taskPersistTimers[id])
     taskPersisting[id] = true
     try {
       const saved = await apiPutTask(id, snapshot)
-      if (requestMember !== useSessionStore().userId) return
+      if (generation !== saveGeneration || requestMember !== useSessionStore().userId) return
       if (taskDeletionBlocked(id) || taskById(id) !== task) return
       // Merge only server-owned metadata even if another edit happened during this request.
       task.editVersion = saved.editVersion
@@ -1819,6 +1853,7 @@ export const useDataStore = defineStore('data', () => {
       task.updatedAt = saved.updatedAt
       taskSubBases[id] = clone(saved.subs ?? snapshot.subs)
       taskConflictRetries[id] = 0
+      taskRetries.delete(id)
       delete taskSaveErrors[id]
       for (const sub of task.subs) {
         const canonical = saved.subs?.find(s => s.id === sub.id)
@@ -1838,7 +1873,7 @@ export const useDataStore = defineStore('data', () => {
         storeTaskDraft(task)
       }
     } catch (error) {
-      if (requestMember !== useSessionStore().userId || taskDeletionBlocked(id) || taskById(id) !== task) return
+      if (generation !== saveGeneration || requestMember !== useSessionStore().userId || taskDeletionBlocked(id) || taskById(id) !== task) return
       completionResponses.delete(id)
       const conflict = (error as { status?: number })?.status === 409
       let rebased = false
@@ -1851,10 +1886,17 @@ export const useDataStore = defineStore('data', () => {
       else {
         taskSaveStates[id] = 'error'
         taskSaveErrors[id] = error instanceof Error && error.message ? error.message : '网络异常'
+        if ((error instanceof TaskWriteStorageUnavailable || error instanceof TaskWriteUnconfirmed)
+          && taskDrafts.value[id] && !taskConflicts[id] && version === (taskPersistVersions[id] ?? 0)) {
+          const delay = Math.min((taskRetries.get(id) ?? 500) * 2, 30_000)
+          taskRetries.set(id, delay)
+          taskSaveErrors[id] += '，稍后自动保存'
+          taskPersistTimers[id] = setTimeout(() => retryTask(id), delay)
+        } else taskRetries.delete(id)
       }
     } finally {
       taskPersisting[id] = false
-      if (!taskDeletionBlocked(id) && !taskConflicts[id] && (taskPersistVersions[id] ?? 0) !== version) {
+      if (generation === saveGeneration && !taskDeletionBlocked(id) && !taskConflicts[id] && (taskPersistVersions[id] ?? 0) !== version) {
         taskSaveStates[id] = 'saving'
         void drainTask(id)
       }
@@ -2108,6 +2150,7 @@ export const useDataStore = defineStore('data', () => {
     const index = tasks.value.findIndex((t) => t.id === id)
     if (index < 0) return false
     const member = useSessionStore().userId
+    taskRetries.delete(id)
     deletingTaskIds.add(id)
     clearTimeout(taskPersistTimers[id])
     const [removed] = tasks.value.splice(index, 1)
@@ -2333,6 +2376,7 @@ export const useDataStore = defineStore('data', () => {
     taskTouchedAt[id] = Date.now()
     storeTaskDraft(t)
     taskPersistVersions[id] = (taskPersistVersions[id] ?? 0) + 1
+    taskRetries.delete(id)
     taskSaveStates[id] = taskConflicts[id] ? 'error' : 'saving'
     clearTimeout(taskPersistTimers[id])
     taskPersistTimers[id] = setTimeout(() => void drainTask(id), 600)
@@ -3038,7 +3082,7 @@ export const useDataStore = defineStore('data', () => {
     addKb, updateKb, deleteKb, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
-    taskMenuOperation, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
+    taskMenuOperation, taskRetrying, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
     movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
