@@ -194,7 +194,12 @@ describe('子任务四视图', () => {
   it('四象限按根任务优先级连续展示整个层级，移动主任务不改子项属性', async () => {
     const { wrapper, data } = await open('quadrant')
     const section = () => wrapper.findAll('.quadrant').find(n => n.attributes('aria-label') === '不重要紧急')!
-    expect(section().findAll('.quadrant-title').map(n => n.text())).toEqual(['主任务甲','↳ 普通子事项','↳ 嵌套子事项','↳ 完整下级任务'])
+    expect(section().findAll('.quadrant-title').map(n => n.text())).toEqual(['主任务甲','普通子事项','嵌套子事项','完整下级任务'])
+    expect(section().findAll('.parent-arrow').map(b => b.attributes('aria-label'))).toEqual([
+      '定位父任务：主任务甲', '定位父任务：普通子事项', '定位父任务：主任务甲',
+    ])
+    expect(section().find('.quadrant-parent').exists()).toBe(false)
+    expect(section().findAll('.quadrant-project').length).toBeLessThanOrEqual(1)
     expect(section().get('.quadrant-count').text()).toBe('1')
     expect(wrapper.find('select[aria-label="调整象限 普通子事项"]').exists()).toBe(false)
     expect(wrapper.find('select[aria-label="调整象限 完整下级任务"]').exists()).toBe(false)
@@ -210,7 +215,16 @@ describe('子任务四视图', () => {
     const sub = projection.items.find(t => t.id === subItemKey('a','s2'))!
     const wrapper = mount(TaskQuadrantView, { props: { tasks: [sub], contextTasks: projection.items, itemRefs: projection.refs, selectedIds: [], showDone: false } })
     const section = wrapper.findAll('.quadrant').find(n => n.attributes('aria-label') === '不重要紧急')!
-    expect(section.findAll('.quadrant-title').map(n=>n.text())).toEqual(['主任务甲','↳ 普通子事项','↳ 嵌套子事项'])
+    expect(section.findAll('.quadrant-title').map(n=>n.text())).toEqual(['主任务甲','普通子事项','嵌套子事项'])
+  })
+  it('四象限单独显示子项时保留可点击的父任务名', async () => {
+    const projection = projectWorkItems(useDataStore().tasks)
+    const sub = projection.items.find(t => t.id === subItemKey('a','s2'))!
+    const wrapper = mount(TaskQuadrantView, { props: { tasks: [sub], itemRefs: projection.refs, selectedIds: [], showDone: false } })
+    expect(wrapper.get('.quadrant-parent').text()).toBe('↳ 普通子事项')
+    await wrapper.get('.quadrant-parent').trigger('click')
+    expect(useUiStore().openTaskSubId).toBe('s1')
+    wrapper.unmount()
   })
   it('自定义优先级条件也按根任务判断，整个可见层级一起表达', async () => {
     const rules=defaultQuadrantRules(); rules[0]={...rules[0]!,custom:true,name:'主任务筛选',priorities:['P2']}
@@ -219,7 +233,7 @@ describe('子任务四视图', () => {
     const wrapper=mount(TaskQuadrantView,{props:{tasks:projection.items,contextTasks:projection.items,itemRefs:projection.refs,selectedIds:[],showDone:false}})
     await flushPromises()
     const section=wrapper.get('[aria-label="主任务筛选"]')
-    expect(section.findAll('.quadrant-title').map(n=>n.text())).toEqual(['主任务甲','↳ 普通子事项','↳ 嵌套子事项','↳ 完整下级任务'])
+    expect(section.findAll('.quadrant-title').map(n=>n.text())).toEqual(['主任务甲','普通子事项','嵌套子事项','完整下级任务'])
     expect(section.get('.quadrant-count').text()).toBe('1')
   })
   it('投影不继承父级属性，历史子项保留稳定键和筛选祖先', () => {
