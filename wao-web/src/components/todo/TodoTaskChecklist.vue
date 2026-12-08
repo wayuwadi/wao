@@ -7,12 +7,7 @@ const props = defineProps<{ taskId: string; subs: TaskStep[]; order?: string[]; 
 const emit = defineEmits<{ toggle: [subId: string] }>()
 const showDone = ref(false)
 const listId = useId()
-const rows = computed(() => {
-  const keys = new Map(props.subs.map((sub, index) => [sub, sub.id || `${props.taskId}#${index}`]))
-  const ranks = new Map(props.order?.map((id, index) => [id, index]))
-  const sorted = [...props.subs].sort((a, b) => (ranks.get(keys.get(a)!) ?? Infinity) - (ranks.get(keys.get(b)!) ?? Infinity))
-  return subtaskRows(props.taskId, sorted).map(row => ({ ...row, key: keys.get(row.sub)! }))
-})
+const rows = computed(() => subtaskRows(props.taskId, props.subs, props.order))
 const doneCount = computed(() => rows.value.filter(row => row.sub.done).length)
 // 完成的上级仍有未完成下级时保留上级，避免缩进失去上下文。
 const visibleRows = computed(() => {

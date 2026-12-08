@@ -21,8 +21,7 @@ import type { Priority, SubtaskState, TaskStep } from '@/types'
  *
  * <p>表格形态的「隐藏已完成」由表格工具条统一控制（`hideDone`），每个任务下不再各放一个按钮；
  * 新增行也不常驻，只在点了行尾「+」后出现（`adding`，`addParentId` 为要挂到哪条子任务下），
- * 并且紧跟在要挂的那一行下面——新子任务本来就插在最前，输入框和刚加好的条目在同一个位置。
- * 有下级的子任务可以单独收起；`ownerFilter` 只保留该负责人的子任务及其上级。
+ * 输入框跟在该分支末尾，便于连续录入。
  */
 const props = defineProps<{
   collapsedKeys?: string[]
@@ -55,9 +54,7 @@ const localHideDone = ref(false)
 const hidingDone = computed(() => (props.table ? props.hideDone === true : localHideDone.value))
 const rows = computed(() => {
   const subs = task.value?.subs || []
-  const keys = new Map(subs.map((sub, idx) => [sub, data.subKey(props.taskId, sub, idx)]))
-  const all = subtaskRows(props.taskId, order.sort(orderScope.value, subs, sub => keys.get(sub)!))
-    .map(row => ({ ...row, key: keys.get(row.sub)!, idx: subs.indexOf(row.sub) }))
+  const all = subtaskRows(props.taskId, subs, order.state(orderScope.value).ids)
   if (!props.parentId) return all
   const parent = all.find(row => row.key === props.parentId)
   if (!parent) return []
@@ -110,17 +107,16 @@ const visibleRows = computed(() => {
     return true
   })
 })
-/** 表格行序列：新增输入行插在要挂的父行下面，挂在主任务下时就是第一行。 */
+/** 输入行跟在最后一个可见后代后面，不越过下一个同级分支。 */
 const tableItems = computed(() => {
-  const items: ({ kind: 'row'; row: (typeof visibleRows.value)[number] } | { kind: 'add'; depth: number })[] =
-    visibleRows.value.map(row => ({ kind: 'row' as const, row }))
+  const rows = visibleRows.value
+  const items = rows.map(row => ({ kind: 'row' as const, row }))
   if (!props.adding) return items
-  const parent = props.addParentId ?? null
-  if (!parent) return [{ kind: 'add' as const, depth: 0 }, ...items]
-  const at = items.findIndex(item => item.kind === 'row' && item.row.key === parent)
-  if (at < 0) return [...items, { kind: 'add' as const, depth: 0 }]
-  const depth = (items[at] as { row: { depth: number } }).row.depth + 1
-  return [...items.slice(0, at + 1), { kind: 'add' as const, depth }, ...items.slice(at + 1)]
+  const at = rows.findIndex(row => row.key === props.addParentId)
+  const depth = at < 0 ? 0 : rows[at]!.depth + 1
+  let end = at < 0 ? rows.length : at + 1
+  while (end < rows.length && rows[end]!.depth >= depth) end++
+  return [...items.slice(0, end), { kind: 'add' as const, depth }, ...items.slice(end)]
 })
 // 给某条子任务加下级时，它和它的上级都得展开，输入框才看得见。
 watch(() => [props.adding, props.addParentId], () => {
@@ -249,6 +245,10 @@ function add() {
   if (data.addSub(props.taskId, draft.value, targetParent.value)) {
     draft.value = ''
     void data.flushTask(props.taskId)
+    void nextTick(() => {
+      const input = Array.isArray(addInput.value) ? addInput.value[0] : addInput.value
+      input?.scrollIntoView?.({ block: 'nearest' })
+    })
   }
 }
 </script>
@@ -424,6 +424,7 @@ function add() {
     <form @submit.prevent="add">
       <i class="ri-add-line"></i>
       <input
+        ref="addInput"
         v-model="draft"
         :aria-label="`为 ${task.title} 添加子任务`"
         placeholder="添加子任务，回车保存"

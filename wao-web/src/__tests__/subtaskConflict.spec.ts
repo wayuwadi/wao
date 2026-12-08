@@ -23,7 +23,7 @@ describe('子任务三方合并', () => {
 
     const merged = mergeSubtasks(base, local, server)
 
-    expect(merged.map((item) => item.id)).toEqual(['n2', 'n1', 'a', 'b'])
+    expect(merged.map((item) => item.id)).toEqual(['n1', 'a', 'b', 'n2'])
     expect(merged.find((item) => item.id === 'a')!.text).toBe('A 本地改名')
     expect(merged.find((item) => item.id === 'b')!.done).toBe(true)
     expect(merged.find((item) => item.id === 'n1')!.parentId).toBe('a')
@@ -86,7 +86,7 @@ describe('保存遇到子任务版本冲突', () => {
     expect(apiPutTask).toHaveBeenCalledTimes(2)
     const retried = vi.mocked(apiPutTask).mock.calls[1]![1]
     expect(retried.subtaskVersion).toBe('v-new')
-    expect(retried.subs.map((item) => item.id)).toEqual(['remote', childId, 'parent'])
+    expect(retried.subs.map((item) => item.id)).toEqual(['parent', childId, 'remote'])
     expect(task.subtaskVersion).toBe('v-saved')
   })
 

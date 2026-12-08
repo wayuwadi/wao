@@ -139,7 +139,7 @@ describe('新建任务的落库反馈', () => {
     await flushPromises()
     expect(task.number).toBe(0)
     expect(task.subs.find(s => s.id === 's-original')).toMatchObject({ number: 1, text: '继续修改' })
-    expect(task.subs[0]).toMatchObject({ text: '新子任务', number: 2 })
+    expect(task.subs[task.subs.length - 1]).toMatchObject({ text: '新子任务', number: 2 })
   })
 
   it('非模态浮层收起与Esc只保留草稿，重开不丢标题且不创建任务', async () => {

@@ -2509,8 +2509,7 @@ export const useDataStore = defineStore('data', () => {
   /**
    * 新增一个子任务。
    *
-   * <p>新增的排在最前面（时间倒序）：输入框就在列表上方，刚敲完的那条应该
-   * 出现在眼皮底下，而不是被推到一长串旧条目的末尾。
+   * 追加到末尾，保留旧条目的下标键和同级录入顺序。
    *
    * @param taskId 所属任务 id
    * @param text   子任务标题
@@ -2525,7 +2524,7 @@ export const useDataStore = defineStore('data', () => {
     if (parentId && !t.subs.some(sub => sub.id === parentId)) return null
     // 与主任务一致：负责人、创建人都不留空，默认就是录入的人。
     const me = useSessionStore().userId
-    t.subs.unshift({
+    t.subs.push({
       id, text: title, done: false, desc: '', images: [], parentId: parentId || null, pr: 'P2', due:'',
       owner: me || null, createdBy: me || null, createdAt: nowIso(),
     })

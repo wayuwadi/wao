@@ -22,8 +22,13 @@ describe('子任务树和移动', () => {
     expect(subtaskRows(task.id, task.subs).map(row => [row.key, row.depth])).toEqual([['root', 0], ['child', 1]])
     const wrapper = mount(InlineSubtasks, { props: { taskId: task.id } })
     await wrapper.get('.done-switch').trigger('click')
-    expect(wrapper.findAll('.inline-sub')).toHaveLength(1)
-    expect(wrapper.text()).toContain('子项'); expect(task.subs).toHaveLength(2)
+    // 已完成的父项仍是未完成子项的层级上下文，只有独立完成项被隐藏。
+    task.subs.push({ id: 'finished', text: '已完成的同级项', done: true })
+    await flushPromises()
+    expect(wrapper.findAll('.inline-sub')).toHaveLength(2)
+    expect(wrapper.text()).toContain('父项')
+    expect(wrapper.text()).not.toContain('已完成的同级项')
+    expect(wrapper.text()).toContain('子项'); expect(task.subs).toHaveLength(3)
     wrapper.unmount()
   })
   it('移动失败不删源；同一时刻只允许一次准备与请求', async () => {

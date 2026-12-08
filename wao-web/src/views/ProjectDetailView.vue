@@ -3,7 +3,7 @@ import TaskBatchActions from '@/components/task/TaskBatchActions.vue'
 import ProjectChecklistView from '@/components/task/ProjectChecklistView.vue'
 import ProjectSubtaskControls from '@/components/ui/ProjectSubtaskControls.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
-import { projectWorkItems, withProjectAncestors, decodeProjectSubtaskDisplay } from '@/utils/projectWorkItems'
+import { projectWorkItems, subItemKey, withProjectAncestors, decodeProjectSubtaskDisplay } from '@/utils/projectWorkItems'
 import { useProjectItemActions } from '@/composables/projectItemActions'
 import { PROJECT_ACTION_FILTERS, matchesProjectAction, type ProjectActionFilter } from '@/utils/projectActionFilters'
 import TaskOrderStatus from '@/components/task/TaskOrderStatus.vue'
@@ -390,7 +390,10 @@ const allTasks = computed(() => creatorTasks.value
   .filter((task) => !effectiveOwner.value || ownsTask(task, effectiveOwner.value))
   .filter(task => matchesProjectAction(task, actionFilter.value, data.today))
   .map(decoTask))
-const workProjection = computed(() => projectWorkItems(ptasks.value))
+const workProjection = computed(() => {
+  const result = projectWorkItems(ptasks.value)
+  return { ...result, items: taskOrder.sort(orderScope.value, result.items, item => item.id) }
+})
 const itemActions = useProjectItemActions(() => workProjection.value.refs)
 const decoratedItems = computed(() => workProjection.value.items.map(decoTask))
 const displayItems = computed(() => decoratedItems.value
@@ -750,8 +753,9 @@ async function moveChecklistItem(sourceKey: string, targetKey: string | null, si
         : target.subId ? data.subById(target.taskId, target.subId)?.parentId ?? null : null
       await data.moveSubtask(source.taskId, source.subId, target.taskId, parentSub)
       if (target.subId && side !== 'inside') {
-        data.reorderSub(target.taskId, source.subId, target.subId, side === 'after')
-        await data.flushTask(target.taskId)
+        // 用稳定的展示键记录明确拖放的位置，避免默认录入顺序覆盖用户选择。
+        await taskOrder.move(orderScope.value, workProjection.value.items.map(item => item.id),
+          subItemKey(target.taskId, source.subId), subItemKey(target.taskId, target.subId), side === 'after')
       }
     } else {
       let targetTaskId = target.taskId

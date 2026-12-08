@@ -2,7 +2,7 @@ import type { SubtaskState, TaskStep } from '@/types'
 
 export const SUBTASK_DRAG_TYPE = 'application/x-wao-subtask'
 /** 深度优先展示，原始下标仍用于兼容历史键；损坏的孤节点也可见。 */
-export function subtaskRows(taskId: string, subs: TaskStep[]) {
+export function subtaskRows(taskId: string, subs: TaskStep[], order: readonly string[] = []) {
   const result: { sub: TaskStep; idx: number; key: string; depth: number }[] = []
   const visited = new Set<string>()
   const children = new Map<string | null, number[]>()
@@ -12,6 +12,18 @@ export function subtaskRows(taskId: string, subs: TaskStep[]) {
     indices.push(idx)
     children.set(parent, indices)
   })
+  // 只排列同级索引，历史无 id 的键和持久化数组不随显示顺序改变。
+  const ranks = new Map(order.map((key, index) => [key, index]))
+  const rank = (index: number) => ranks.get(subs[index]!.id || `${taskId}#${index}`) ?? Infinity
+  for (const siblings of children.values()) {
+    if (siblings.length < 2) continue
+    const times = siblings.map(i => Date.parse(subs[i]!.createdAt ?? ''))
+    // 旧客户端使用头插。没有完整时间时用固定编号，缺少依据时保持原序。
+    const dated = times.every(Number.isFinite)
+    const numbered = siblings.every(i => (subs[i]!.number ?? 0) > 0)
+    const values = new Map(siblings.map((i, pos) => [i, dated ? times[pos]! : numbered ? subs[i]!.number! : 0]))
+    siblings.sort((a, b) => rank(a) - rank(b) || values.get(a)! - values.get(b)!)
+  }
   function visit(parent: string | null, depth: number) {
     for (const idx of children.get(parent) ?? []) {
       const sub = subs[idx]!
