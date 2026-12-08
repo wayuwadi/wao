@@ -14,7 +14,7 @@ function comparable(sub: TaskStep) {
  *   <li>本地改过（或新增）的条目以本地为准；</li>
  *   <li>本地没动、服务端改过的条目取服务端；</li>
  *   <li>任一方删除且另一方未改动时删除；一方删除、另一方改动时保留改动，避免丢内容；</li>
- *   <li>顺序沿用本地，服务端新增的条目按服务端顺序排在最前（新建子任务本就插在最前）。</li>
+ *   <li>顺序沿用本地，服务端新增的条目按服务端顺序追加到末尾。</li>
  * </ul>
  * 父节点被删除的条目挂回根，保证结果仍是一棵合法的树。
  *
@@ -55,7 +55,7 @@ export function mergeSubtasks(base: TaskStep[], local: TaskStep[], server: TaskS
     if (original && !changed(remote, original)) continue
     serverAdded.push({ ...remote })
   }
-  const result = [...serverAdded, ...merged]
+  const result = [...merged, ...serverAdded]
   const parents = new Map(result.filter((sub) => sub.id).map((sub) => [sub.id!, sub.parentId || null]))
   return result.map((sub) => {
     if (!sub.parentId) return sub

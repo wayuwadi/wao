@@ -6,6 +6,7 @@ import ProjectDetailView from '@/views/ProjectDetailView.vue'
 import TaskDrawer from '@/components/task/TaskDrawer.vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
+import { useTaskPreferencesStore } from '@/stores/taskPreferences'
 import { useUiStore } from '@/stores/ui'
 import { seedDataStore } from './helpers/seedDataStore'
 
@@ -76,8 +77,8 @@ describe('项目表格：按需添加子任务与行内修改', () => {
     expect(document.activeElement).toBe(input.element)
     await input.setValue('新子任务')
     await wrapper.get('.sub-add-row form').trigger('submit')
-    expect(task.subs[0]!.text).toBe('新子任务')
-    expect(task.subs[0]!.parentId).toBeNull()
+    expect(task.subs[task.subs.length - 1]!.text).toBe('新子任务')
+    expect(task.subs[task.subs.length - 1]!.parentId).toBeNull()
 
     await wrapper.get('.sub-add-row input').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.sub-add-row').exists()).toBe(false)
@@ -166,7 +167,7 @@ describe('项目表格：本轮体验优化', () => {
     ] as typeof session.members
   })
 
-  it('子任务很多时，点「+」的输入行出现在该任务下的第一行，新子任务的负责人和创建者就是录入人', async () => {
+  it('子任务很多时，点「+」的输入行出现在该分支末尾，新子任务的负责人和创建者就是录入人', async () => {
     const data = useDataStore()
     const session = useSessionStore()
     session.account = { member: { id: 'wd' } } as never
@@ -180,14 +181,14 @@ describe('项目表格：本轮体验优化', () => {
 
     const subRows = wrapper.findAll('.table-subs')
       .find(section => section.find('.sub-add-row').exists())!.findAll('tr.sub-add-row, tr.inline-sub-row')
-    expect(subRows[0]!.classes()).toContain('sub-add-row')
+    expect(subRows[subRows.length - 1]!.classes()).toContain('sub-add-row')
     await wrapper.get('.sub-add-row input').setValue('新来的')
     await wrapper.get('.sub-add-row form').trigger('submit')
     await flushPromises()
-    // 新子任务落在第一条，紧挨着输入行
-    expect(wrapper.get('.table-subs').findAll('.inline-sub-row')[0]!.text()).toContain('新来的')
-    expect(task.subs[0]).toMatchObject({ owner: 'wd', createdBy: 'wd' })
-    expect(task.subs[0]!.createdAt).toBeTruthy()
+    // 新子任务落在最后一条，紧挨着输入行
+    expect(wrapper.get('.table-subs').findAll('.inline-sub-row').slice(-1)[0]!.text()).toContain('新来的')
+    expect(task.subs[task.subs.length - 1]).toMatchObject({ owner: 'wd', createdBy: 'wd' })
+    expect(task.subs[task.subs.length - 1]!.createdAt).toBeTruthy()
   })
 
   it('有下级的子任务可以收起，子任务多了「进行中」状态', async () => {
@@ -234,6 +235,8 @@ describe('项目表格：本轮体验优化', () => {
     const data = useDataStore()
     const tasks = data.tasksByProject('p1')
     tasks.forEach((task) => { task.status = '待办'; task.owner = 'wg'; task.subs = [] })
+    const prefs = useTaskPreferencesStore()
+    await prefs.setColumns([...prefs.columns, 'created'])
     tasks[0]!.owner = 'wd'
     tasks[0]!.createdAt = '2026-09-01T10:00:00'
     const wrapper = await mountTable()

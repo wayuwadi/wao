@@ -40,16 +40,16 @@ describe('列表内子任务', () => {
     await wrapper.get('form input').setValue('新增子任务')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(task.subs.map((sub) => sub.text)).toEqual(['新增子任务', '原子任务'])
-    expect(wrapper.findAll('.number').map((item) => item.text())).toEqual(['…', '0'])
+    expect(task.subs.map((sub) => sub.text)).toEqual(['原子任务', '新增子任务'])
+    expect(wrapper.findAll('.number').map((item) => item.text())).toEqual(['0', '…'])
     expect(wrapper.text()).toContain('保存失败')
     await wrapper.get('.error button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('已保存')
     expect(task.subs).toHaveLength(2)
-    await wrapper.get('.inline-sub button').trigger('click')
+    await wrapper.findAll('.inline-sub').slice(-1)[0]!.get('button').trigger('click')
     expect(useUiStore().openTaskId).toBe(task.id)
-    expect(useUiStore().openTaskSubId).toBe(task.subs[0]!.id)
+    expect(useUiStore().openTaskSubId).toBe(task.subs[task.subs.length - 1]!.id)
     wrapper.unmount()
   })
   it('表格使用固定编号，重排和完成不会改变身份', async () => {
@@ -131,4 +131,26 @@ describe('列表内子任务', () => {
     expect(second.get<HTMLInputElement>('form input').element.value).toBe('保留输入')
     second.unmount()
   })
+})
+
+it('旧版倒序的同级子项回到录入顺序，四象限与详情一致，拖拽顺序优先', async () => {
+  setActivePinia(createPinia())
+  const data = seedDataStore()
+  const task = data.tasks[0]!
+  task.subs = [4, 3, 2, 1].map(number => ({
+    id: 's' + number, text: '步骤' + number, number, done: false, parentId: number === 1 ? null : 's1',
+    createdAt: '2026-01-01T00:0' + number + ':00Z',
+  }))
+  const wrapper = mount(InlineSubtasks, { props: { taskId: task.id, parentId: 's1' } })
+  const numbers = () => wrapper.findAll('.number').map(item => item.text())
+  expect(numbers()).toEqual(['2', '3', '4'])
+  const { projectWorkItems } = await import('@/utils/projectWorkItems')
+  const { taskQuadrantRows } = await import('@/utils/taskQuadrants')
+  expect(taskQuadrantRows(projectWorkItems([task]).items).slice(1).map(row => row.task.number)).toEqual([1,2,3,4])
+  const { useTaskOrderStore } = await import('@/stores/taskOrder')
+  useTaskOrderStore().state('subs:' + task.id).ids = ['s3','s2']
+  await flushPromises()
+  expect(numbers()).toEqual(['3', '2', '4'])
+  expect(task.subs.map(item => item.number)).toEqual([4,3,2,1])
+  wrapper.unmount()
 })
