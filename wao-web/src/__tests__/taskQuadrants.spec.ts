@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import TaskQuadrantView from '@/components/task/TaskQuadrantView.vue'
 import TodoView from '@/views/TodoLegacyView.vue'
-import { TASK_QUADRANTS } from '@/utils/taskQuadrants'
+import { TASK_QUADRANTS, foldQuadrantRows } from '@/utils/taskQuadrants'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
@@ -297,4 +297,15 @@ describe('TODO 四象限', () => {
     expect(JSON.stringify(useDataStore().tasks)).toBe(before)
     wrapper.unmount()
   })
+})
+
+it('日视图中省略的祖先仍划分分支，折叠时只统计本日后代', () => {
+  const rows = [
+    { id: 'root', depth: 0 }, { id: 'a', depth: 1 }, { id: 'a1', depth: 2 },
+    { id: 'b', depth: 1 }, { id: 'b1', depth: 2 }, { id: 'next', depth: 0 },
+  ]
+  const result = foldQuadrantRows(rows, new Set(['a']), row => row.id !== 'b')
+  expect(result.map(row => [row.id, row.descendantCount])).toEqual([
+    ['root', 3], ['a', 1], ['b1', 0], ['next', 0],
+  ])
 })
