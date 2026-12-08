@@ -123,6 +123,19 @@ function createAlarms() {
     if (editor.value && error.value) drafts.set(editor.value.key, { ...editor.value })
     editor.value = undefined
   }
+  async function scheduleFromTask(taskId: string, subId: string | null, alarmAt: string) {
+    const key = alarmKey(taskId, subId)
+    const { title, closed } = target(key)
+    const at = Date.parse(alarmAt + ':00+08:00')
+    if (!Number.isFinite(at) || at <= Date.now()) throw Error('提醒时间无效或已过')
+    if (closed) throw Error('任务已结束或尚未加载')
+    if (items.value[key] === at) return
+    if (items.value[key]) throw Error('已保留原闹钟，请在任务中手动调整')
+    if (!await update({ key, expected: 0, at, child: !!subId, title: (title || '未命名任务').slice(0, 240) })) {
+      throw Error('账号已切换，未设置闹钟')
+    }
+  }
+
   async function save(remove = false) {
     const edit = editor.value
     if (!edit || busy.value || !ready.value) return
@@ -191,5 +204,5 @@ function createAlarms() {
     window.removeEventListener('storage', storageChanged)
     window.removeEventListener('focus', check)
   })
-  return { items, editor, busy, ready, error, native: !!native, target, show, close, save, refresh }
+  return { items, editor, busy, ready, error, native: !!native, target, show, close, save, refresh, scheduleFromTask }
 }

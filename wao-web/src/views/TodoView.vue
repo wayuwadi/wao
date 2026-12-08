@@ -194,7 +194,7 @@ function openAiCreate(initial = '') {
 function onAiSubmitted() {
  aiCreateOpen.value = false
  aiCreateInitialInstruction.value = ''
- toast('已保存，AI 正在后台处理', 'ri-sparkling-2-line')
+ toast('指令已存本机，正在后台提交', 'ri-sparkling-2-line')
 }
 function onResolveNlConflict(job: TaskNlJobResult) {
  aiReviewJob.value = job
@@ -255,7 +255,7 @@ function onRetryNlJob(job: TaskNlJobResult) {
   <TaskTemplatePicker v-if="templatePicker" :project-id="destinationProject?.id ?? ''" :destination="destinationName" :invalid-destination="selection.startsWith('project:') && !destinationProject" @close="templatePicker=false" />
   <TaskNlCommandDialog v-if="aiCreateOpen" mode="CREATE" :default-project-id="destinationProject?.id ?? ''" :default-project-name="destinationName" :initial-instruction="aiCreateInitialInstruction" @close="aiCreateOpen=false; aiCreateInitialInstruction=''" @submitted="onAiSubmitted" />
   <TaskNlCommandDialog v-if="aiReviewJob" mode="UPDATE" :review-job="aiReviewJob" @close="aiReviewJob=null" @applied="aiReviewJob=null; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
-  <TaskNlCommandDialog v-if="aiRetryUpdateJob" mode="UPDATE" :task-id="aiRetryUpdateJob.taskId ?? ''" :sub-id="aiRetryUpdateJob.subId ?? ''" :initial-instruction="aiRetryUpdateInstruction" @close="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''" @submitted="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''; toast('已重新提交，AI 正在后台处理', 'ri-sparkling-2-line')" />
+  <TaskNlCommandDialog v-if="aiRetryUpdateJob" mode="UPDATE" :task-id="aiRetryUpdateJob.taskId ?? ''" :sub-id="aiRetryUpdateJob.subId ?? ''" :initial-instruction="aiRetryUpdateInstruction" @close="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''" @submitted="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''; toast('指令已存本机，正在重新提交', 'ri-sparkling-2-line')" />
   <ContextActionMenu ref="listMenu" />
   <TaskListDialog v-if="listDialog" :project="editingList" @close="listDialog=false" @saved="listSaved" />
   <ProjectSettingsModal v-if="settingsList" :project="settingsList" @close="settingsList=undefined" @deleted="settingsList=undefined;selection='all'" />

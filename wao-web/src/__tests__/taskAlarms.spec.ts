@@ -151,3 +151,14 @@ it('跨年快捷提醒同步日期与时钟，非法时间不能写入', async (
   expect(host.editor.value?.value).toBe('2032-01-01T00:26')
   expect(wrapper.get('[aria-label="2032-01-01"]').attributes('aria-pressed')).toBe('true')
 })
+
+it('AI 明确指定北京时间时设置独立子任务闹钟，重复回执幂等，保护原有时间', async () => {
+  await start()
+  const time = '2032-03-02T10:15'
+  await host.scheduleFromTask('parent', 'child', time)
+  await host.scheduleFromTask('parent', 'child', time)
+  expect(host.items.value[child]).toBe(Date.parse(time + ':00+08:00'))
+  expect(host.items.value[parent]).toBeUndefined()
+  await expect(host.scheduleFromTask('parent', 'child', '2032-03-02T11:15')).rejects.toThrow('保留原闹钟')
+  await expect(host.scheduleFromTask('parent', null, '2020-03-02T09:00')).rejects.toThrow('已过')
+})

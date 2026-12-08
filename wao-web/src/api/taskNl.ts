@@ -13,6 +13,7 @@ export type TaskNlJobStatus =
 export type TaskNlResolveAction = 'APPLIED' | 'DISMISSED'
 
 export interface TaskNlSubtaskDraft {
+  alarmAt?: string | null
   title: string
   pr: Priority
   due: string
@@ -20,6 +21,7 @@ export interface TaskNlSubtaskDraft {
 }
 
 export interface TaskNlCreateDraft {
+  alarmAt?: string | null
   title: string
   project: string
   projectName: string
@@ -72,6 +74,7 @@ export interface TaskNlProgressNote {
 }
 
 export interface TaskNlSubtaskUpdate {
+  alarmAt?: string | null
   subId: string
   currentTitle: string
   title: string | null
@@ -81,6 +84,7 @@ export interface TaskNlSubtaskUpdate {
 }
 
 export interface TaskNlUpdateProposal {
+  alarmAt?: string | null
   taskId: string
   subId: string | null
   baseEditVersion: string | null
@@ -100,7 +104,14 @@ export interface TaskNlAppliedTaskRef {
   title: string
 }
 
+export interface TaskNlAlarm {
+  taskId: string
+  subId: string | null
+  alarmAt: string
+}
+
 export interface TaskNlAppliedResult {
+  alarms?: TaskNlAlarm[] | null
   createdTasks: TaskNlAppliedTaskRef[]
   updatedTaskId: string | null
   updatedTaskTitle: string | null

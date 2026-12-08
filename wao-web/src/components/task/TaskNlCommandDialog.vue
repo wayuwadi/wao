@@ -16,6 +16,7 @@ import { useInputComposition } from '@/composables/inputComposition'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
+import { useTaskAlarms } from '@/composables/taskAlarms'
 import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { nowIso } from '@/utils/time'
 import type { Priority, Task, TaskStatus, TaskStep } from '@/types'
@@ -42,18 +43,20 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: []
-  submitted: [job: TaskNlJobResult]
+  submitted: []
   applied: [payload: { mode: TaskNlMode; createdIds: string[]; taskId?: string }]
 }>()
 
 const data = useDataStore()
 const session = useSessionStore()
 const labels = useTaskLabelsStore()
+const alarms = useTaskAlarms()
 const taskNlQueue = useTaskNlQueueStore()
 const composition = useInputComposition()
 
 type Stage = 'input' | 'preview'
 interface EditableSubtask extends TaskNlSubtaskDraft {
+  createdId?: string
   checked: boolean
 }
 
@@ -67,6 +70,7 @@ interface EditableFieldChange {
 }
 
 interface EditableSubtaskUpdate {
+  alarmAt?: string | null
   subId: string
   currentTitle: string
   title: string | null
@@ -82,6 +86,8 @@ interface EditableTagChange {
 }
 
 interface EditableUpdateState {
+  alarmAt?: string | null
+  setAlarm: boolean
   taskId: string
   subId: string | null
   baseEditVersion: string | null
@@ -160,7 +166,7 @@ const dialogDescription = computed(() => {
   }
   return props.mode === 'CREATE'
     ? '描述你想做的事、时间或步骤，保存后将在后台自动解析并创建任务'
-    : '录入排期调整、推进结果或状态变化，保存后将在后台自动应用到当前任务'
+    : '可拆分子任务、设置提醒、调整排期或记录进展，保存后后台自动应用'
 })
 
 const contextBanner = computed(() => {
@@ -181,7 +187,8 @@ const examples = computed(() =>
         '本周内完成接口联调并通知测试；另外下周二上午预约体检',
       ]
     : [
-        '刚和前端联调完，已定位根因，状态改进行中，截止日期延到下周五',
+        '结合任务描述和以上内容，按执行顺序拆成子任务，已有的不要重复创建',
+        '明天上午 9 点提醒我跟进',
         '已完成，补充结论评论，把剩余子任务标为已完成',
       ],
 )
@@ -204,7 +211,7 @@ const updateConflictError = computed(() => {
 const selectedUpdateChangeCount = computed(() => {
   const state = updateState.value
   if (!state) return 0
-  let count = 0
+  let count = state.setAlarm ? 1 : 0
   count += state.fieldChanges.filter((item) => item.checked).length
   if (state.descriptionChange.mode !== 'NONE' && state.descriptionChange.checked && state.descriptionChange.text.trim()) {
     count++
@@ -346,7 +353,11 @@ function handleTextareaKeydown(event: KeyboardEvent) {
 
 function fillExample(text: string) {
   if (submitting.value) return
-  instruction.value = text
+  if (instruction.value.includes(text)) return
+  submitError.value = ''
+  const next = [instruction.value.trimEnd(), text].filter(Boolean).join('\n')
+  if (next.length > 4000) { submitError.value = '追加后超过 4000 字，请精简后重试'; return }
+  instruction.value = next
 }
 
 function uidLike(prefix: string) {
@@ -357,6 +368,8 @@ function toEditableUpdateState(proposal: TaskNlUpdateProposal): EditableUpdateSt
   const hasProgress = !!proposal.progressNote?.text?.trim()
   return {
     taskId: proposal.taskId,
+    alarmAt: proposal.alarmAt,
+    setAlarm: !!proposal.alarmAt,
     subId: proposal.subId,
     baseEditVersion: proposal.baseEditVersion,
     summary: proposal.summary,
@@ -385,14 +398,14 @@ function toEditableUpdateState(proposal: TaskNlUpdateProposal): EditableUpdateSt
   }
 }
 
-async function submitCommand() {
+function submitCommand() {
   const text = instruction.value.trim()
   if (!text || submitting.value || !hasAvailableCapability.value) return
   const currentGen = generation
   submitting.value = true
   submitError.value = ''
   try {
-    const submitted = await taskNlQueue.submitAsync({
+    taskNlQueue.enqueue({
       requestId: newTaskNlRequestId(),
       mode: props.mode,
       instruction: text,
@@ -404,13 +417,13 @@ async function submitCommand() {
     })
     if (currentGen !== generation) return
     clearDraft()
-    emit('submitted', submitted)
+    emit('submitted')
     emit('close')
   } catch (error) {
     if (currentGen !== generation) return
     submitError.value = error instanceof Error && error.message ? error.message : '提交失败，原文已保留，请重试'
   } finally {
-    if (currentGen === generation) submitting.value = false
+    if (currentGen === generation && submitError.value) submitting.value = false
   }
 }
 
@@ -508,6 +521,7 @@ async function applyUpdate() {
         for (const subAdd of state.subtaskAdds) {
           if (!subAdd.checked || !subAdd.title.trim()) continue
           const createdSubId = data.addSub(task.id, subAdd.title.trim(), state.subId)
+          if (createdSubId) subAdd.createdId = createdSubId
           if (createdSubId && (subAdd.pr !== 'P2' || subAdd.due || subAdd.done)) {
             data.updateSub(task.id, createdSubId, {
               pr: subAdd.pr,
@@ -588,6 +602,7 @@ async function applyUpdate() {
         for (const subAdd of state.subtaskAdds) {
           if (!subAdd.checked || !subAdd.title.trim()) continue
           const createdSubId = data.addSub(task.id, subAdd.title.trim())
+          if (createdSubId) subAdd.createdId = createdSubId
           if (createdSubId && (subAdd.pr !== 'P2' || subAdd.due || subAdd.done)) {
             data.updateSub(task.id, createdSubId, {
               pr: subAdd.pr,
@@ -648,6 +663,17 @@ async function applyUpdate() {
       state.appliedSteps.comment = true
     }
 
+    const reminders = [
+      { checked: state.setAlarm, subId: state.subId, alarmAt: state.alarmAt },
+      ...state.subtaskUpdates,
+      ...state.subtaskAdds.map(item => ({ ...item, subId: item.createdId })),
+    ]
+    for (const item of reminders) {
+      if (!item.checked || !item.alarmAt || item.subId === undefined) continue
+      if (!alarms) throw Error('本机闹钟尚未就绪')
+      await alarms.scheduleFromTask(task.id, item.subId, item.alarmAt)
+      if (currentGen !== generation) return
+    }
     if (props.reviewJob) {
       await taskNlQueue.resolve(props.reviewJob.id, 'APPLIED')
       if (currentGen !== generation) return
@@ -716,8 +742,8 @@ function handleClose() {
         </p>
 
         <WaoField
-          label="输入任务描述、排期变化或进展情况"
-          :hint="'支持 Ctrl/⌘ + Enter 提交；保存后立即关闭，AI 将在后台自动解析并写入任务'"
+          label="描述要做的事，或直接粘贴清单"
+          :hint="'Ctrl/⌘ + Enter 保存到本机，后台自动应用。可为每项设置一个本机闹钟（北京时间）。'"
         >
           <template #default="{ id, describedBy }">
             <textarea
@@ -729,7 +755,7 @@ function handleClose() {
               :readonly="submitting"
               :placeholder="mode === 'CREATE'
                 ? '例如：明天下午3点前完成登录态排查并给测试反馈，优先级 P1，拆成复现问题和补充回归用例两个子任务…'
-                : '例如：刚和前端联调完，已定位根因，状态改进行中，截止日期延到下周五…'"
+                : '例如：分析任务描述，拆成开发、联调、验收三个子任务。周五截止，周四上午 9 点提醒我验收。'"
               @compositionstart="composition.start"
               @compositionend="composition.end"
               @keydown="handleTextareaKeydown"
@@ -738,7 +764,7 @@ function handleClose() {
         </WaoField>
 
         <div class="examples-row">
-          <span class="examples-title">示例：</span>
+          <span class="examples-title">{{ instruction.trim() ? '追加指令' : '试试这样说' }}</span>
           <button
             v-for="sample in examples"
             :key="sample"
@@ -789,6 +815,7 @@ function handleClose() {
             !updateState.fieldChanges.length &&
             updateState.descriptionChange.mode === 'NONE' &&
             !updateState.progressNote.present &&
+            !updateState.alarmAt &&
             !updateState.subtaskUpdates.length &&
             !updateState.subtaskAdds.length &&
             !updateState.tagsToAdd.length &&
@@ -802,6 +829,10 @@ function handleClose() {
         </p>
 
         <div class="proposal-list">
+          <label v-if="updateState.alarmAt" class="sub-change-row">
+            <input v-model="updateState.setAlarm" type="checkbox" :disabled="applying" />
+            本机闹钟 · {{ updateState.alarmAt.replace('T', ' ') }}（北京时间）
+          </label>
           <WaoCard v-if="updateState.fieldChanges.length" class="update-section">
             <h3 class="section-title">字段修改（{{ updateState.fieldChanges.length }} 项）</h3>
             <label
@@ -906,6 +937,7 @@ function handleClose() {
               <span class="change-badge">更新</span>
               <span class="change-text">
                 {{ subUpd.currentTitle }}
+                <template v-if="subUpd.alarmAt"> · 闹钟 {{ subUpd.alarmAt.replace('T', ' ') }}</template>
                 <template v-if="subUpd.title"> → 改名为「{{ subUpd.title }}」</template>
                 <template v-if="subUpd.state"> · 状态 → {{ subUpd.state }}</template>
                 <template v-if="subUpd.due !== null"> · 截止 → {{ subUpd.due || '清除' }}</template>
@@ -926,6 +958,7 @@ function handleClose() {
               <span class="change-text">
                 {{ subAdd.title }}
                 <template v-if="subAdd.pr !== 'P2'"> · {{ subAdd.pr }}</template>
+                <template v-if="subAdd.alarmAt"> · 闹钟 {{ subAdd.alarmAt.replace('T', ' ') }}</template>
                 <template v-if="subAdd.due"> · 截止 {{ subAdd.due }}</template>
               </span>
             </label>

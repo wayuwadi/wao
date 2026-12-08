@@ -9,7 +9,7 @@ const apiMock = vi.hoisted(() => ({
 }))
 
 const queueMock = vi.hoisted(() => ({
-  submitAsync: vi.fn(),
+  enqueue: vi.fn(),
   resolve: vi.fn(),
   retryInstruction: vi.fn(),
 }))
@@ -127,24 +127,7 @@ afterEach(() => {
 
 describe('TaskNlCommandDialog', () => {
   it('CREATE 模式保存后立即入队并关闭弹窗，不阻断用户操作', async () => {
-    const queuedJob: TaskNlJobResult = {
-      id: 'tnlaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      status: 'QUEUED',
-      mode: 'CREATE',
-      taskId: null,
-      subId: null,
-      instructionPreview: '明天下午3点联调，另外下周二上午预约体检',
-      capabilityId: 'local-codex',
-      capabilityLabel: '本机 Codex',
-      summary: null,
-      error: null,
-      createdAt: '2026-12-04T07:00:00Z',
-      finishedAt: null,
-      appliedResult: null,
-      createProposal: null,
-      updateProposal: null,
-    }
-    queueMock.submitAsync.mockResolvedValue(queuedJob)
+    queueMock.enqueue.mockReset()
 
     const wrapper = mount(TaskNlCommandDialog, {
       props: { mode: 'CREATE', defaultProjectId: 'p1', defaultProjectName: '产品迭代' },
@@ -156,7 +139,7 @@ describe('TaskNlCommandDialog', () => {
     await findButton(wrapper, '保存，后台处理').trigger('click')
     await flushPromises()
 
-    expect(queueMock.submitAsync).toHaveBeenCalledWith({
+    expect(queueMock.enqueue).toHaveBeenCalledWith({
       requestId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       mode: 'CREATE',
       instruction: '明天下午3点联调，另外下周二上午预约体检',
@@ -166,7 +149,7 @@ describe('TaskNlCommandDialog', () => {
       aiCapabilityId: 'local-codex',
       autoApply: true,
     })
-    expect(wrapper.emitted('submitted')?.[0]?.[0]).toEqual(queuedJob)
+    expect(wrapper.emitted('submitted')).toHaveLength(1)
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(localStorage.getItem('wao-task-nl-draft:acc1:me:CREATE::')).toBeNull()
     wrapper.unmount()
@@ -253,7 +236,7 @@ describe('TaskNlCommandDialog', () => {
   })
 
   it('尊重输入法组合键保护，并在入队失败与切换账号时保留草稿隔离', async () => {
-    queueMock.submitAsync.mockRejectedValue(new Error('服务繁忙，请稍后重试'))
+    queueMock.enqueue.mockImplementation(() => { throw new Error('本机保存失败') })
 
     const wrapper = mount(TaskNlCommandDialog, {
       props: { mode: 'UPDATE', taskId: 't-exist' },
@@ -265,14 +248,14 @@ describe('TaskNlCommandDialog', () => {
     await textarea.setValue('延后到下周')
     await textarea.trigger('compositionstart')
     await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
-    expect(queueMock.submitAsync).not.toHaveBeenCalled()
+    expect(queueMock.enqueue).not.toHaveBeenCalled()
 
     await textarea.trigger('compositionend')
     await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
     await flushPromises()
 
-    expect(queueMock.submitAsync).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('服务繁忙，请稍后重试')
+    expect(queueMock.enqueue).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('本机保存失败')
     expect(localStorage.getItem('wao-task-nl-draft:acc1:me:UPDATE:t-exist:')).toBe('延后到下周')
 
     session.userId = 'other'

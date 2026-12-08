@@ -1671,7 +1671,7 @@ async function uploadAttachment(event: Event) {
       :task-id="task.id"
       :sub-id="openSubId ?? undefined"
       @close="aiUpdateOpen = false"
-      @submitted="aiUpdateOpen = false; toast('已保存，AI 正在后台处理', 'ri-sparkling-2-line')"
+      @submitted="aiUpdateOpen = false; toast('指令已存本机，正在后台提交', 'ri-sparkling-2-line')"
       @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')"
     />
   </template>
