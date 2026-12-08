@@ -12,6 +12,14 @@ export function waitForIdle(busy: () => boolean, timeout = 30000) {
   });
 }
 
+export const upgradeSteps = [
+  { id: "wait", label: "同步", message: "正在等待同步和备份完成…" },
+  { id: "save", label: "保存", message: "正在保存工作内容…" },
+  { id: "install", label: "安装", message: "正在安装更新…" },
+  { id: "restart", label: "重启", message: "正在重新启动 WAO…" },
+] as const;
+export type UpgradeStep = typeof upgradeSteps[number]["id"];
+
 type Release = { version: string; notes?: string };
 export function autoUpdate(options: {
   online: () => boolean;
@@ -22,6 +30,7 @@ export function autoUpdate(options: {
   wait?: () => Promise<boolean>;
 }) {
   const state = reactive({
+    step: "wait" as UpgradeStep,
     phase: "idle" as "idle" | "checking" | "ready" | "installing" | "error",
     version: "",
     notes: "",
@@ -38,6 +47,7 @@ export function autoUpdate(options: {
     next = nextLocal = 0;
     checking = installed = false;
     Object.assign(state, {
+      step: "wait",
       phase: "idle",
       version: "",
       notes: "",
@@ -107,12 +117,16 @@ export function autoUpdate(options: {
       if (run === epoch) checking = false;
     }
   }
+  function enter(step: UpgradeStep) {
+    state.step = step;
+    state.message = upgradeSteps.find(item => item.id === step)!.message;
+  }
   async function restart() {
     if (state.phase !== "ready") return;
     const run = epoch;
     const requested = state.version;
+    enter("wait");
     state.phase = "installing";
-    state.message = "正在等待同步和备份完成…";
     let reason = "同步或备份仍在进行，请稍后重试。";
     try {
       if (checking) await pending;
@@ -124,18 +138,19 @@ export function autoUpdate(options: {
       }
       if (options.wait && !(await options.wait())) throw Error();
       if (run !== epoch) return;
-      state.message = "正在保存工作内容…";
+      enter("save");
       reason = "当前内容尚未保存，请处理保存提示后重试。";
       if (!(await options.save())) throw Error();
       if (run !== epoch) return;
       reason = "安装失败，请在同步与备份中重新检查更新。";
       if (!installed) {
-        state.message = "正在安装更新…";
+        enter("install");
         await options.install(requested);
+        if (run !== epoch) return;
         installed = true;
       }
       reason = "新版本已写入，请正常退出后重新打开 WAO。";
-      state.message = "正在重新启动 WAO…";
+      enter("restart");
       await relaunch();
     } catch (error) {
       if (run !== epoch) return;
