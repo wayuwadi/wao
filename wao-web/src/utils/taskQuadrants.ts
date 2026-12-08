@@ -27,3 +27,29 @@ export function readTodoTaskView(): TodoTaskView {
     return view === 'board' || view === 'quadrant' ? view : 'list'
   } catch { return 'list' }
 }
+
+// 按树的先序排列计算分支范围。日视图里不属于当天的祖先也参与分界，但不计入隐藏数。
+export function foldQuadrantRows<T extends { id: string; depth: number }>(
+  rows: T[], folded: ReadonlySet<string>, included: (row: T) => boolean = () => true,
+) {
+  const visible: (T & { descendantCount: number; collapsed: boolean })[] = []
+  const branches: { item: (typeof visible)[number]; start: number }[] = []
+  let total = 0
+  function finishBranches(depth: number) {
+    while (branches.length && branches[branches.length - 1]!.item.depth >= depth) {
+      const { item, start } = branches.pop()!
+      item.descendantCount = total - start
+    }
+  }
+  for (const row of rows) {
+    finishBranches(row.depth)
+    if (!included(row)) continue
+    total++
+    if (branches[branches.length - 1]?.item.collapsed) continue
+    const item = { ...row, descendantCount: 0, collapsed: folded.has(row.id) }
+    visible.push(item)
+    branches.push({ item, start: total })
+  }
+  finishBranches(0)
+  return visible
+}

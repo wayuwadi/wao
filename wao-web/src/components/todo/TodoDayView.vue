@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TaskBranchToggle from '@/components/task/TaskBranchToggle.vue'
+import { useQuadrantFolds } from '@/composables/quadrantFolds'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
@@ -19,7 +21,7 @@ import TodoDayLayout from './TodoDayLayout.vue'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
-import { TASK_QUADRANTS, taskQuadrantRows } from '@/utils/taskQuadrants'
+import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
 import type { Priority } from '@/types'
 
 const props = defineProps<{ date: string }>()
@@ -102,18 +104,21 @@ const taskGroups = computed(() => {
 })
 const recordsVisible = computed(() => recordsOpen.value || taskGroups.value[2]!.items.some(entry =>
   noteFor.value === entry.task.id || data.taskSaveState(entry.task.id) === 'saving' || data.taskSaveState(entry.task.id) === 'error'))
+const { folded, toggleFold } = useQuadrantFolds(() => `day:${props.date}`)
 const quadrantRows = computed(() => {
   const entries = [...taskGroups.value[0]!.items, ...taskGroups.value[1]!.items]
   const byId = new Map(entries.map(entry => [entry.task.id, entry]))
   const context = [...data.tasks.filter(task => !byId.has(task.id)), ...entries.map(current)]
-  return taskQuadrantRows(entries.map(current), context).filter(row => byId.has(row.task.id))
+  const rows = taskQuadrantRows(entries.map(current), context).map(row => ({ ...row, id: row.task.id }))
+  return foldQuadrantRows(rows, folded.value, row => byId.has(row.id))
     .map(row => ({
       ...row, entry: byId.get(row.task.id)!,
       // 当日记录可能缺少祖先，仅在可见分支的首行补充主任务名。
       showRootName: row.rootId !== row.task.id && !byId.has(row.rootId) && !byId.has(row.task.parentTaskId ?? ''),
     }))
 })
-const familyFor = (entry: DayTask) => quadrantRows.value.find(row => row.task.id === entry.task.id)
+const families = computed(() => new Map(quadrantRows.value.map(row => [row.id, row])))
+const familyFor = (entry: DayTask) => families.value.get(entry.task.id)
 const childInQuadrant = (entry: DayTask) => { const row=familyFor(entry); return !!row && row.rootId !== entry.task.id }
 const visibleGroups = computed(() => taskView.value === 'list'
   ? taskGroups.value.filter(item => item.id !== 'progress' || item.items.length)
@@ -324,6 +329,8 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
                     <button v-if="taskView === 'quadrant' && childInQuadrant(entry) && !familyFor(entry)?.showRootName"
                       type="button" class="parent-arrow" :aria-label="`打开主任务：${data.taskById(familyFor(entry)!.rootId)?.title || '主任务'}`"
                       :title="data.taskById(familyFor(entry)!.rootId)?.title" @click="ui.openTask(familyFor(entry)!.rootId)">↳</button>
+                    <TaskBranchToggle v-if="taskView === 'quadrant' && familyFor(entry)?.descendantCount" :title="shown(entry).title"
+                      :collapsed="familyFor(entry)!.collapsed" :count="familyFor(entry)!.descendantCount" @toggle="toggleFold(entry.task.id)" />
                     <button class="task-title" type="button" :draggable="canDrag(entry)" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag" @click="ui.openTask(entry.task.id)">{{ shown(entry).title }}</button>
                     <span class="task-status">{{ shown(entry).status }}</span>
                     <WaoButton class="task-more" variant="ghost" :aria-label="`更多操作：${shown(entry).title}`" aria-haspopup="menu" @click="openTaskMenu($event, entry)"><i class="ri-more-line" aria-hidden="true"></i></WaoButton>

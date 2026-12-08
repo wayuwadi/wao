@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TaskBranchToggle from '@/components/task/TaskBranchToggle.vue'
+import { useQuadrantFolds } from '@/composables/quadrantFolds'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
@@ -22,13 +24,13 @@ import { useDataStore } from '@/stores/data'
 import QuadrantQuickAdd from './QuadrantQuickAdd.vue'
 import { useDeco } from '@/composables/deco'
 import { useSettle } from '@/composables/completion'
-import { TASK_QUADRANTS, taskQuadrantRows } from '@/utils/taskQuadrants'
+import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import type { Priority, Task } from '@/types'
 import { isTaskFinished } from '@/utils/projectCompletion'
 
-const props = defineProps<{ oldestFollowUpFirst?: boolean; addProjectId?: string; hideListName?: boolean; stateKey?: string; tasks: Task[]; selectedIds: string[]; showDone: boolean; completionToggle?: boolean; selectionMode?: boolean; allowSidebarDrop?: boolean; projectId?: string; itemRefs?: ProjectItemRefs; contextTasks?: Task[]; tagOptions?: string[] }>()
+const props = defineProps<{ searching?: boolean; oldestFollowUpFirst?: boolean; addProjectId?: string; hideListName?: boolean; stateKey?: string; tasks: Task[]; selectedIds: string[]; showDone: boolean; completionToggle?: boolean; selectionMode?: boolean; allowSidebarDrop?: boolean; projectId?: string; itemRefs?: ProjectItemRefs; contextTasks?: Task[]; tagOptions?: string[] }>()
 const emit = defineEmits<{ select: [id: string]; 'update:showDone': [value: boolean]; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
 const today = useToday()
@@ -83,16 +85,18 @@ const customized = computed(()=>rules.value.value.some(r=>r.custom))
 function editRule(index:number) { draftRule.value=JSON.parse(JSON.stringify(rules.value.value[index]!)); editingRule.value=index }
 function saveRule() { if(editingRule.value===null)return; void rules.set(rules.value.value.map((r,i)=>i===editingRule.value?{...draftRule.value,custom:true}:r));editingRule.value=null }
 function resetRule() { if(editingRule.value===null)return; void rules.set(rules.value.value.map((r,i)=>i===editingRule.value?defaultQuadrantRules()[i]!:r));editingRule.value=null }
+const viewScope = () => props.stateKey ?? `project:${props.projectId ?? 'all'}:quadrant`
+const { folded, toggleFold } = useQuadrantFolds(viewScope)
 const sections = computed(() => TASK_QUADRANTS.map((quadrant,index) => {
  const rule=rules.value.value[index]!
  const candidates=new Set(props.tasks.map(t=>t.id))
  const matching=treeRows.value.filter(task=>{ if(!candidates.has(task.id))return false; const ref=props.itemRefs?.[task.id]; return rule.custom ? matchesTaskWorkspaceFilter({...task,pr:task.quadrantPriority},labels.get(ref?.taskId??task.id,ref?.subId).tags,rule,data.today) : task.quadrantPriority===quadrant.priority })
  const roots=new Set(matching.map(task=>task.rootId))
  const visible=treeRows.value.filter(task=>roots.has(task.rootId))
- return {...quadrant,label:rule.name,tasks:visible.map(t=>({...t,contextOnly:!candidates.has(t.id)})),count:roots.size}
+ return {...quadrant,label:rule.name,tasks:foldQuadrantRows(visible, props.searching ? new Set<string>() : folded.value).map(t=>({...t,contextOnly:!candidates.has(t.id)})),count:roots.size}
 }))
 const scrollRoot = ref<HTMLElement | null>(null)
-const rememberScroll = useTaskScrollMemory(scrollRoot, () => props.stateKey ?? `project:${props.projectId ?? 'all'}:quadrant`, () => sections.value.map(s => s.tasks.length).join(','))
+const rememberScroll = useTaskScrollMemory(scrollRoot, viewScope, () => sections.value.map(s => s.tasks.length).join(','))
 const isChild = (id: string) => treeRows.value.some(task => task.id === id && task.rootId !== id)
 async function save(id: string, change?: () => void) {
   if (!data.taskById(sourceId(id))) return
@@ -206,6 +210,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <button v-if="task.depth > 0 && itemRefs?.[task.id]?.parentKey" type="button" class="parent-arrow"
                 :aria-label="`定位父任务：${itemRefs[task.id]!.parentTitle}`" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`"
                 @click="locateParent($event, task.id)">↳</button>
+              <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
+                :count="task.descendantCount" @toggle="toggleFold(task.id)" />
               <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
                 <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               </TaskCommentPreview>
