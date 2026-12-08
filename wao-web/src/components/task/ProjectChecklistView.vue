@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskAlarmButton from './TaskAlarmButton.vue'
 import TaskTimelineTrack from './TaskTimelineTrack.vue'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import TaskCommentPreview from './TaskCommentPreview.vue'
@@ -841,6 +842,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         </div>
 
         <TaskLabelEditor compact :key="selected.id" :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id" :sub-id="props.itemRefs[selected.id]?.subId" />
+        <TaskAlarmButton v-if="selected.workItemType!=='note'" :task-id="source.taskId" :sub-id="source.subId" />
         <TaskTimeSettings v-if="!source.subId && selected.workItemType!=='note'" :key="source.taskId" :task-id="source.taskId" />
         <WaoButton variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
         </div>
@@ -849,6 +851,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
             <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(child) }" :checked="isComplete(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :aria-label="`完成子任务 ${child.title}`" @change="toggleCompletion(child.id)" />
             <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
+            <TaskAlarmButton v-if="child.workItemType!=='note'" compact v-bind="actions.source(child.id)" />
             <TaskDueDate v-if="child.due && child.workItemType!=='note'" compact :due="child.due" :today="today" :label="relativeDate(child)" :completed="isComplete(child)" :accessible-label="`修改 ${child.title} 的截止日期`" :disabled="actions.busy(child.id)" @change="changeDue($event,child.id)" />
             <button class="child-more" :aria-label="`子任务操作 ${child.title}`" @click="openChecklistMenu($event,child.id)"><i class="ri-more-line" aria-hidden="true" /></button>
           </div>

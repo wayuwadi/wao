@@ -928,6 +928,13 @@ defineExpose({
     if (windows || !owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
     return localPreview(rows.value, member, domain);
   },
+  taskAlarm: windows ? undefined : (owner: string, member: string, change?: {
+    key: string; expected: number; at: number; title: string; child: boolean
+  }) => {
+    if (!owner || owner !== account.value?.accountId || member !== account.value.member.id)
+      throw Error("账号已切换");
+    return call("task_alarm", change);
+  },
   taskStorage,
   localDrawings,
   cacheDrawingGroups,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskAlarmButton from './TaskAlarmButton.vue'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { useTaskEditorUpload } from '@/composables/taskEditorUpload'
 const uploadEditorFile = useTaskEditorUpload()
@@ -1175,6 +1176,7 @@ async function uploadAttachment(event: Event) {
                   <button v-for="kind in WORK_ITEM_TYPES.filter(item=>item.id!=='note')" :key="kind.id" class="work-item-type-option" type="button" role="menuitemradio" :aria-checked="currentWorkItemType === kind.id" @click="setWorkItemType(kind.id)"><WorkItemIcon :kind="kind.id" /><span class="work-item-type-label">{{ kind.label }}</span></button>
                 </CellMenu>
               </div>
+              <TaskAlarmButton v-if="!detailIsNote" :task-id="task.id" :sub-id="openSubId" />
               <TaskLabelEditor :key="task.id + (openSubId ?? '')" :task-id="task.id" :sub-id="openSubId ?? undefined" inline />
               <WaoButton class="ai-update-trigger" variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
             </div>

@@ -1,0 +1,117 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent } from 'vue'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
+import { seedDataStore } from './helpers/seedDataStore'
+import { alarmKey, localMinute, provideTaskAlarms } from '@/composables/taskAlarms'
+import { clearToasts, useToastHost } from '@/composables/toast'
+import TaskAlarmButton from '@/components/task/TaskAlarmButton.vue'
+import TaskAlarmDialog from '@/components/task/TaskAlarmDialog.vue'
+
+let host: ReturnType<typeof provideTaskAlarms>, wrapper: VueWrapper
+const parent = alarmKey('parent'), child = alarmKey('parent', 'child')
+const first = new Date(2031, 2, 2, 10, 15).getTime()
+const second = first + 60000
+const start = async () => {
+  wrapper = mount(defineComponent({
+    components: { TaskAlarmButton, TaskAlarmDialog },
+    setup() { host = provideTaskAlarms() },
+    template: '<TaskAlarmButton task-id="parent"/><TaskAlarmButton task-id="parent" sub-id="child" compact/><TaskAlarmDialog/>',
+  }), { global: { stubs: { teleport: true } } })
+  await flushPromises()
+}
+async function set(key: string, time: number) {
+  host.show(key)
+  host.editor.value!.value = localMinute(time)
+  await host.save()
+  await flushPromises()
+}
+beforeEach(() => {
+  localStorage.clear()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(first - 60000)
+  setActivePinia(createPinia())
+  useSessionStore().account = { accountId: 'a', member: { id: 'me' } } as never
+  const data = seedDataStore()
+  data.tasks = [{ ...data.tasks[0]!, id: 'parent', title: '项目', status: '待办',
+    subs: [{ id: 'child', text: '校对', done: false }] }]
+})
+afterEach(() => {
+  wrapper.unmount()
+  clearToasts()
+  delete window.waoDesktop
+  vi.useRealTimers()
+})
+it('子任务行直接设闹钟，独立改期、恢复、取消，主任务到点仅提醒一次', async () => {
+  await start()
+  await wrapper.get('[aria-label="设置闹钟 · 校对"]').trigger('click')
+  await wrapper.get('input').setValue(localMinute(first))
+  await wrapper.findAll('button').find(b => b.text() === '保存闹钟')!.trigger('click')
+  await flushPromises()
+  await set(parent, first)
+  await set(child, second)
+  wrapper.unmount()
+  await start()
+  expect(host.items.value).toEqual({ [parent]: first, [child]: second })
+  host.show(child)
+  await host.save(true)
+  expect(host.items.value).toEqual({ [parent]: first })
+  await vi.advanceTimersByTimeAsync(125000)
+  expect(useToastHost().items.filter(t => t.text.startsWith('闹钟 ·')).map(t => t.text)).toEqual(['闹钟 · 项目'])
+})
+it('拒绝过去时间，另一窗口修改后保留最新结果', async () => {
+  await start()
+  await set(parent, first - 120000)
+  expect(host.error.value).toContain('未来')
+  await set(parent, first)
+  host.show(parent)
+  localStorage.setItem(localStorage.key(0)!, JSON.stringify({ [parent]: second }))
+  await host.save(true)
+  expect(host.error.value).toContain('变化')
+  expect(host.items.value[parent]).toBe(second)
+})
+it('Mac 权限拒绝保留输入，重试、双击只提交一次，系统接管后无网页重复提醒', async () => {
+  const taskAlarm = vi.fn().mockResolvedValueOnce({ items: {} }).mockResolvedValueOnce({ error: '请允许通知' })
+    .mockResolvedValue({ items: { [child]: second } })
+  window.waoDesktop = { taskAlarm } as never
+  await start()
+  await set(child, second)
+  expect(host.error.value).toContain('允许通知')
+  host.close()
+  host.show(child)
+  expect(host.editor.value?.value).toBe(localMinute(second))
+  await Promise.all([host.save(), host.save()])
+  expect(taskAlarm).toHaveBeenCalledTimes(3)
+  expect(taskAlarm).toHaveBeenLastCalledWith('a', 'me', { key: child, child: true, title: '校对', at: second, expected: 0 })
+  await vi.advanceTimersByTimeAsync(130000)
+  expect(host.items.value).toEqual({})
+  expect(useToastHost().items).toHaveLength(0)
+})
+it('未加载时保留系统闹钟，子任务完成和主任务删除后分别撤销', async () => {
+  const data = useDataStore()
+  data.loadStates.tasks = 'loading'
+  const taskAlarm = vi.fn().mockResolvedValueOnce({ items: { [child]: first, [parent]: second } })
+    .mockResolvedValueOnce({ items: { [parent]: second } }).mockResolvedValue({ items: {} })
+  window.waoDesktop = { taskAlarm } as never
+  await start()
+  data.tasks[0]!.subs[0]!.done = true
+  await flushPromises()
+  expect(taskAlarm).toHaveBeenCalledTimes(1)
+  data.loadStates.tasks = 'loaded'
+  await flushPromises()
+  expect(taskAlarm).toHaveBeenLastCalledWith('a','me', expect.objectContaining({ key: child, at: 0, expected: first }))
+  data.tasks = []
+  await flushPromises()
+  expect(taskAlarm).toHaveBeenLastCalledWith('a','me', expect.objectContaining({ key: parent, at: 0, expected: second }))
+})
+it('切换账号隐藏原账号闹钟和编辑内容', async () => {
+  await start()
+  await set(parent, first)
+  host.show(parent)
+  useSessionStore().account!.accountId = 'b'
+  await flushPromises()
+  expect(host.editor.value).toBeUndefined()
+  expect(host.items.value).toEqual({})
+})

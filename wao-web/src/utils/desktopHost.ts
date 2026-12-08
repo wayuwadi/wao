@@ -32,6 +32,9 @@ declare global {
         forget(): Promise<void>
         notice: string
       }
+      taskAlarm?(account: string, member: string, change?: {
+        key: string; expected: number; at: number; title: string; child: boolean
+      }): Promise<{ items?: Record<string, number>; error?: string }>
       taskStorage?(account: string, member: string): DesktopTaskStorage | undefined
       clearTaskRecord?(account: string, key: string, operation: string): Promise<void>
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
