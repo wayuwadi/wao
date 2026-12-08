@@ -39,6 +39,8 @@ const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
+    fn wao_alarm_setup();
+    fn wao_task_alarm(scope: *const libc::c_char, args: *const libc::c_char) -> *mut libc::c_char;
     fn wao_unlock() -> i32;
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
 }
@@ -876,6 +878,23 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        #[cfg(target_os = "macos")]
+        if action == "task_alarm" {
+            // Permission prompts must never block unrelated vault reads or saves.
+            drop(guard);
+            let scope = std::ffi::CString::new(format!("wao.alarm.{}.", hash(profile.as_bytes())))?;
+            let input = std::ffi::CString::new(serde_json::to_vec(&args)?)?;
+            static ALARMS: Mutex<()> = Mutex::new(());
+            let _serial = ALARMS.lock().map_err(|_| "请重试闹钟操作")?;
+            // Returns a strdup-owned JSON buffer, including on expected errors.
+            let raw = unsafe { wao_task_alarm(scope.as_ptr(), input.as_ptr()) };
+            if raw.is_null() {
+                return Err("无法读取 Mac 闹钟".into());
+            }
+            let result = unsafe { serde_json::from_slice(std::ffi::CStr::from_ptr(raw).to_bytes()) };
+            unsafe { libc::free(raw.cast()) };
+            return Ok(result?);
+        }
         if action == "install_update" {
             if v.prepared.as_ref().ok_or("请重新检查更新")?.version() != text(&args, "version")? {
                 return Err("版本已变化，请重新检查更新".into());
@@ -1159,6 +1178,7 @@ pub fn run() {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
             {
+                unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 let menu = app.menu().ok_or("应用菜单不可用")?;
                 let items = menu.items()?;
