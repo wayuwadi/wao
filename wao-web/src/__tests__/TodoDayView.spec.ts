@@ -212,6 +212,8 @@ describe('待办日工作区', () => {
     await wrapper.findAll('.day-view-switch button')[1]!.trigger('click')
     const ids = (priority:string) => wrapper.findAll(`[data-group="${priority}"] .day-task`).map(row => row.attributes('data-task-id'))
     expect(ids('P1')).toEqual(['root', 'child', 'nested'])
+    expect(wrapper.findAll('.parent-arrow')).toHaveLength(2)
+    expect(wrapper.find('.task-meta .task-title').exists()).toBe(false)
     expect(wrapper.findAll('.task-priority-select')).toHaveLength(1)
     await wrapper.get('.task-priority-select').setValue('P2'); await flushPromises()
     expect(ids('P2')).toEqual(['root', 'child', 'nested'])
@@ -221,6 +223,8 @@ describe('待办日工作区', () => {
     const tomorrow = mount(TodoDayView, { props: { date: '2026-10-04' } }); await flushPromises()
     expect(tomorrow.findAll('[data-group="P2"] .day-task').map(row => row.attributes('data-task-id'))).toEqual(['child','nested'])
     expect(tomorrow.findAll('.task-priority-select')).toHaveLength(0)
+    expect(tomorrow.findAll('.task-meta .task-title').map(button => button.text())).toEqual(['↳ 主任务'])
+    expect(tomorrow.findAll('.parent-arrow')).toHaveLength(1)
     tomorrow.unmount()
   })
   it('四象限调整优先级走串行保存，失败选择留在新象限且可处理保存', async () => {
