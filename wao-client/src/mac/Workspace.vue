@@ -3,6 +3,7 @@ import { ref, shallowRef, computed, nextTick, onMounted, watch } from "vue";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
+import UpgradeProgress from "./UpgradeProgress.vue";
 import { autoUpdate, waitForIdle, UpdateBlocked } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
@@ -979,8 +980,8 @@ defineExpose({
     <p role="alert">{{ updateReason }}</p>
     <WaoButton @click="updateProblem?.close()">知道了</WaoButton>
   </dialog>
-  <dialog ref="blocking" class="storage" aria-label="正在升级" @cancel.prevent>
-    <p role="status">{{ updater.state.message }}</p>
+  <dialog ref="blocking" class="storage upgrade" aria-label="正在升级" @cancel.prevent>
+    <UpgradeProgress v-if="updating" :version="updater.state.version" :step="updater.state.step" />
   </dialog>
   <dialog
     ref="popup"
@@ -1222,6 +1223,14 @@ defineExpose({
   line-height: 1.7;
   overflow-wrap: anywhere;
   box-shadow: 0 16px 60px #11182720;
+}
+.storage.upgrade {
+  box-sizing: border-box;
+  width: min(432px, calc(100vw - 32px));
+  padding: 0;
+  outline: none;
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-dialog);
 }
 .storage::backdrop {
   background: rgb(21 28 50 / 25%);

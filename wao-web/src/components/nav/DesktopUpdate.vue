@@ -22,7 +22,7 @@ onBeforeUnmount(() => clearTimeout(timer))
     :arrow="false" @open-change="show">
     <button type="button" class="update-trigger" :class="{ compact }"
       :aria-label="`重启并升级到 ${update.version}`" @keydown.esc.stop="show(false)" @click="host.restartUpdate()">
-      <span class="update-icon" aria-hidden="true">
+      <span :key="update.version" class="update-icon" aria-hidden="true">
         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 16V4m-5 5 5-5 5 5" />
@@ -65,11 +65,23 @@ onBeforeUnmount(() => clearTimeout(timer))
   width: 26px;
   height: 26px;
   border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-primary-line);
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
 }
 .update-trigger:hover, .update-trigger:focus-visible { color: var(--wao-primary-text); }
 .update-trigger:hover .update-icon, .update-trigger:focus-visible .update-icon { border-color: currentColor; }
+.update-trigger:active .update-icon { background: var(--wao-primary); color: var(--wao-on-primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .update-icon svg { animation: update-nudge 2.8s ease-in-out 3; }
+  .update-trigger:is(:hover, :focus-visible, :active) svg { animation: none; transform: translateY(-1px); }
+  .update-trigger:active svg { transform: translateY(1px); }
+  @keyframes update-nudge {
+    0%, 32%, 100% { transform: translateY(0); }
+    12% { transform: translateY(-3px); }
+    22% { transform: translateY(1px); }
+  }
+}
 .update-trigger:focus-visible { outline: 2px solid var(--wao-primary); }
 .update-tip { max-width: min(268px, 68vw); overflow-wrap: anywhere; color: var(--wao-text); }
 .update-tip p { margin: var(--wao-space-1) 0 0; white-space: pre-line; max-height: 10em; overflow: auto; color: var(--wao-text-3); }

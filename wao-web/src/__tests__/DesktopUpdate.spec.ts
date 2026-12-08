@@ -29,3 +29,16 @@ it('新版本就绪才显示侧栏按钮，提示自动收起后仍可一键升�
   expect(view.find('button').exists()).toBe(false)
   view.unmount()
 })
+
+it('同一个版本更新提示文案时保留原箭头，换版本后重新提示', async () => {
+  const host = { update: { phase: 'ready', version: '2.0.1', notes: '', message: '' }, restartUpdate: vi.fn() } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: false } })
+  const arrow = view.get('button svg').element
+  await view.setProps({ host: { ...host, update: { ...host.update, notes: '已有更新' } } })
+  expect(view.get('button svg').element).toBe(arrow)
+  await view.setProps({ host: { ...host, update: { ...host.update, version: '2.0.2' } } })
+  expect(view.get('button svg').element).not.toBe(arrow)
+  expect(view.findAll('button')).toHaveLength(1)
+  expect(host.restartUpdate).not.toHaveBeenCalled()
+  view.unmount()
+})
