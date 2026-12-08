@@ -880,7 +880,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
     </Teleport>
   </div>
   <TaskContextMenu ref="contextMenu" :inline-selection="!popupDetail" @changed="detailOnlySelection=false" @created="selectedId=$event;detailOnlySelection=!popupDetail" :item-refs="itemRefs" @date-changing="pendingDateChanges.add($event)" />
-  <TaskNlCommandDialog v-if="aiUpdateOpen && selected" mode="UPDATE" :task-id="source.taskId" :sub-id="source.subId" @close="aiUpdateOpen = false" @submitted="aiUpdateOpen = false; toast('已保存，AI 正在后台处理', 'ri-sparkling-2-line')" @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
+  <TaskNlCommandDialog v-if="aiUpdateOpen && selected" mode="UPDATE" :task-id="source.taskId" :sub-id="source.subId" @close="aiUpdateOpen = false" @submitted="aiUpdateOpen = false; toast('指令已存本机，正在后台提交', 'ri-sparkling-2-line')" @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
   <SettingsDialogShell v-if="deleteTarget" :title="deleteTarget.subId ? '删除子任务' : '删除任务'" icon="ri-delete-bin-line" width="460px" height="auto" :close-disabled="deleting" @close="deleteTarget = null">
     <div class="delete-content">
       <p class="delete-description">确定删除「{{ deleteTarget.title }}」？</p>

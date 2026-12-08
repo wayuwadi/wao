@@ -16,6 +16,7 @@ import { pageDataDomains } from '@/utils/pageDataDomains'
 import MobileShellMenu from '@/components/nav/MobileShellMenu.vue'
 import TabBar from '@/components/tabs/TabBar.vue'
 import TaskAlarmDialog from '@/components/task/TaskAlarmDialog.vue'
+import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { provideTaskAlarms } from '@/composables/taskAlarms'
 import TaskDrawer from '@/components/task/TaskDrawer.vue'
 import NewTaskModal from '@/components/overlays/NewTaskModal.vue'
@@ -109,7 +110,9 @@ watch(() => [ui.modal, ui.searchOpen, ui.helpOpen, ui.openTaskId, ui.assistantOp
 const data = useDataStore()
 const preferences = usePreferenceStore()
 const session = useSessionStore()
-provideTaskAlarms()
+const alarmHost = provideTaskAlarms()
+const disconnectAlarms = useTaskNlQueueStore().connectAlarms(alarmHost.scheduleFromTask)
+onBeforeUnmount(disconnectAlarms)
 const quickLinks = useQuickLinks()
 const functionHealth = useFunctionHealth()
 const TRACKED_FEATURES = new Set([

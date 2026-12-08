@@ -146,6 +146,35 @@ class TaskNlServiceTest {
                 isNull(), isNull(), contains("无法解析"));
     }
 
+    @Test void bindsAlarmsToNewSubtasksInInputOrderAndRejectsInventedTargets() throws Exception {
+        when(tasks.get("t1", "m1")).thenReturn(taskDto("t1", "ev1"));
+        Job pending = new Job(jobId, "m1", "UPDATE", "t1", null, "", "local-codex", "ac5",
+                "hash", "2026-12-04", "拆解并提醒", "ev1", TaskNlService.EXEC_PENDING,
+                null, null, null, LocalDateTime.now(), null);
+        when(jobs.findByAiRunId("ac5")).thenReturn(pending);
+        when(jobs.findByIdForUpdate(jobId)).thenReturn(pending);
+        when(assistant.readOnlyJobResult(opKey, "ac5")).thenReturn(new AiAssistantService.ReadOnlyJobResult(
+                "ac5", "succeeded", """
+                {"alarmAt":"2031-02-04T10:00","subtaskAdds":[
+                  {"title":"准备清单","alarmAt":"2031-02-03T09:00","subId":"forged"},
+                  {"title":"核对结果","alarmAt":"2031-02-30T25:00"}],
+                 "subtaskUpdates":[{"subId":"forged","alarmAt":"2031-02-04T11:00"}]}
+                """, null));
+        service.onAiRunFinished("ac5");
+        var saved = org.mockito.ArgumentCaptor.forClass(TaskDto.class);
+        verify(tasks).replace(eq("t1"), saved.capture(), eq("m1"));
+        var subs = saved.getValue().subs();
+        assertThat(subs).extracting("text").endsWith("准备清单", "核对结果");
+        var result = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(jobs).completeExecution(eq(jobId), eq(TaskNlService.EXEC_PENDING), eq(TaskNlService.EXEC_APPLIED),
+                anyString(), result.capture(), isNull());
+        var applied = new ObjectMapper().readValue(result.getValue(), cn.wayuwa.wao.dto.TaskNlDtos.AppliedResult.class);
+        assertThat(applied.alarms()).hasSize(2);
+        assertThat(applied.alarms().get(0).subId()).isNull();
+        assertThat(applied.alarms().get(1).subId()).isEqualTo(subs.get(subs.size()-2).id()).isNotEqualTo("forged");
+        assertThat(applied.warnings()).anyMatch(w -> w.contains("提醒时间无效"));
+    }
+
     @Test void autoAppliesUpdateFieldsLabelsAndProgressComment() {
         when(tasks.get("t1", "m1")).thenReturn(taskDto("t1", "ev1"));
         when(labels.list("m1")).thenReturn(List.of(new TaskLabelService.Labels("t1", "", 2L, List.of("旧标签"))));

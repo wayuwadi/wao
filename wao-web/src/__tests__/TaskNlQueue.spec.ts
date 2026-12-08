@@ -191,3 +191,52 @@ describe('useTaskNlQueueStore & TaskNlQueueMenu', () => {
     wrapper.unmount()
   })
 })
+
+const command = { requestId: 'b'.repeat(32), mode: 'UPDATE' as const, taskId: 't1', instruction: '整理步骤，明早九点提醒我' }
+const commandId = 'tnl' + command.requestId
+const key = 'wao-task-nl-outbox:acc1:me:' + commandId
+
+it('网络无回执也能立即保存，失败恢复后重试沿用原请求编号', async () => {
+  localStorage.clear()
+  let reject!: (reason: Error) => void
+  apiMock.submitTaskNlJob.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  const queue = useTaskNlQueueStore()
+  expect(queue.enqueue(command)).toBeUndefined()
+  expect(JSON.parse(localStorage.getItem(key)!).payload).toEqual(command)
+  expect(queue.pending).toHaveLength(1)
+  reject(Error('网络超时'))
+  await flushPromises()
+  expect(queue.pending[0]?.[1].error).toBe('网络超时')
+  session.userId = 'other'
+  await nextTick()
+  expect(queue.pending).toEqual([])
+  apiMock.fetchTaskNlJobs.mockResolvedValue([])
+  session.userId = 'me'
+  await flushPromises()
+  expect(queue.pending[0]?.[1].payload.instruction).toBe(command.instruction)
+  apiMock.submitTaskNlJob.mockResolvedValueOnce(makeJob({ id: commandId, status: 'APPLIED' }))
+  queue.retryLocal(commandId)
+  queue.retryLocal(commandId)
+  await flushPromises()
+  expect(apiMock.submitTaskNlJob).toHaveBeenCalledTimes(2)
+  expect(apiMock.submitTaskNlJob).toHaveBeenLastCalledWith({ ...command, autoApply: true })
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
+it('重启后只给本机发起的任务设置闹钟，刷新不重复设置', async () => {
+  localStorage.setItem(key, JSON.stringify({ payload: command, accepted: true, error: '' }))
+  const job = makeJob({ id: commandId, status: 'APPLIED', appliedResult: {
+    createdTasks: [], updatedTaskId: 't1', updatedTaskTitle: '测试', warnings: [], appliedChanges: [],
+    alarms: [{ taskId: 't1', subId: 's2', alarmAt: '2031-03-02T10:15' }],
+  } })
+  apiMock.fetchTaskNlJobs.mockResolvedValue([job, { ...job, id: 'other' }])
+  const queue = useTaskNlQueueStore()
+  const schedule = vi.fn().mockResolvedValue(undefined)
+  queue.connectAlarms(schedule)
+  await flushPromises()
+  await queue.load()
+  expect(schedule).toHaveBeenCalledTimes(1)
+  expect(schedule).toHaveBeenCalledWith('t1', 's2', '2031-03-02T10:15')
+  expect(localStorage.getItem(key)).toBeNull()
+  expect(apiMock.submitTaskNlJob).not.toHaveBeenCalled()
+})

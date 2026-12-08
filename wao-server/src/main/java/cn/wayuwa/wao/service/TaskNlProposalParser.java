@@ -128,7 +128,7 @@ public final class TaskNlProposalParser {
             tasks.add(new CreateTaskDraft(
                     title, project.id(), project.name(), pr, status, due,
                     schedule.start(), schedule.startAt(), schedule.endAt(), schedule.schedulePeriod(),
-                    desc, tags, subtasks));
+                    desc, tags, alarmAt(item, warnings), subtasks));
             count++;
         }
 
@@ -196,6 +196,7 @@ public final class TaskNlProposalParser {
         if (summary.isEmpty()) {
             summary = "已完成解析，请核对下方变更";
         }
+        String alarm = isNote ? null : alarmAt(root, warnings);
         return new UpdateProposal(
                 currentTask.id(),
                 isSub ? subId : null,
@@ -208,7 +209,7 @@ public final class TaskNlProposalParser {
                 subtaskAdds,
                 subtaskUpdates,
                 tagDiff.toAdd(),
-                tagDiff.toRemove());
+                tagDiff.toRemove(), alarm);
     }
 
     private void collectFieldChanges(
@@ -471,6 +472,18 @@ public final class TaskNlProposalParser {
         return List.of();
     }
 
+    private String alarmAt(JsonNode item, List<String> warnings) {
+        String value = item.path("alarmAt").asText("").strip();
+        if (value.isEmpty()) return null;
+        try {
+            if (value.length() == 16 && LocalDateTime.parse(value).toString().equals(value)) return value;
+        } catch (java.time.DateTimeException ignored) {
+            // 非法时间不能被宽松转换成另一个提醒时间。
+        }
+        warnings.add("提醒时间无效，未设置闹钟");
+        return null;
+    }
+
     private List<SubtaskDraft> parseSubtasks(JsonNode node, List<String> warnings) {
         if (!node.isArray() || node.isEmpty()) return List.of();
         List<SubtaskDraft> result = new ArrayList<>();
@@ -486,7 +499,7 @@ public final class TaskNlProposalParser {
             String pr = item.isObject() ? normalizePriority(item.path("pr").asText("")) : "P2";
             String due = item.isObject() ? parseValidDate(item.path("due").asText(""), "子任务截止日期", warnings) : "";
             boolean done = item.isObject() && item.path("done").asBoolean(false);
-            result.add(new SubtaskDraft(truncate(title, MAX_TITLE_LEN), pr, due, done));
+            result.add(new SubtaskDraft(truncate(title, MAX_TITLE_LEN), pr, due, done, alarmAt(item, warnings)));
         }
         return List.copyOf(result);
     }
@@ -537,8 +550,9 @@ public final class TaskNlProposalParser {
                 if (VALID_PRIORITIES.contains(rawPr) && !rawPr.equals(nz(target.pr()))) nextPr = rawPr;
             }
 
-            if (nextTitle == null && nextState == null && nextDue == null && nextPr == null) continue;
-            updates.add(new SubtaskUpdate(subId, nz(target.text()), nextTitle, nextState, nextDue, nextPr));
+            String alarm = alarmAt(item, warnings);
+            if (alarm == null && nextTitle == null && nextState == null && nextDue == null && nextPr == null) continue;
+            updates.add(new SubtaskUpdate(subId, nz(target.text()), nextTitle, nextState, nextDue, nextPr, alarm));
         }
         return List.copyOf(updates);
     }

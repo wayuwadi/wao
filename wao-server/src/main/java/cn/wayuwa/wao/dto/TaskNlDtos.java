@@ -42,12 +42,15 @@ public final class TaskNlDtos {
             String id,
             String title) { }
 
+    public record Alarm(String taskId, String subId, String alarmAt) { }
+
     /** 后台自动创建或更新的结果摘要。 */
     public record AppliedResult(
             List<AppliedTaskRef> createdTasks,
             String updatedTaskId,
             String updatedTaskTitle,
             List<String> appliedChanges,
+            List<Alarm> alarms,
             List<String> warnings) { }
 
     /** 异步解析任务状态及结构化结果。 */
@@ -88,6 +91,7 @@ public final class TaskNlDtos {
             String schedulePeriod,
             String desc,
             List<String> tags,
+            String alarmAt,
             List<SubtaskDraft> subtasks) { }
 
     /** 子任务草案（新建或更新时追加）。 */
@@ -95,7 +99,8 @@ public final class TaskNlDtos {
             String title,
             String pr,
             String due,
-            boolean done) { }
+            boolean done,
+            String alarmAt) { }
 
     /** 修改模式提案。 */
     public record UpdateProposal(
@@ -110,7 +115,8 @@ public final class TaskNlDtos {
             List<SubtaskDraft> subtaskAdds,
             List<SubtaskUpdate> subtaskUpdates,
             List<String> tagsToAdd,
-            List<String> tagsToRemove) { }
+            List<String> tagsToRemove,
+            String alarmAt) { }
 
     /** 单个字段的变更前后对比。 */
     public record FieldChange(
@@ -137,5 +143,6 @@ public final class TaskNlDtos {
             String title,
             String state,
             String due,
-            String pr) { }
+            String pr,
+            String alarmAt) { }
 }

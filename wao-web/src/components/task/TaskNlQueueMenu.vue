@@ -17,9 +17,11 @@ const open = ref(false)
 const dismissingId = ref('')
 
 const recentJobs = computed(() => queue.jobs.slice(0, 10))
-const showButton = computed(() => queue.jobs.length > 0)
+const showButton = computed(() => queue.jobs.length > 0 || queue.pending.length > 0)
 
 const buttonLabel = computed(() => {
+  if (queue.pending.some(([, item]) => item.error)) return 'AI 待处理'
+  if (queue.pending.length) return `AI 提交中 (${queue.pending.length})`
   if (queue.activeCount > 0) return `AI 处理中 (${queue.activeCount})`
   if (queue.conflictCount > 0) return `AI 需核对 (${queue.conflictCount})`
   if (queue.failedCount > 0) return `AI 失败 (${queue.failedCount})`
@@ -137,6 +139,23 @@ function onRetry(job: TaskNlJobResult) {
         </p>
 
         <div class="nl-queue-list">
+          <div v-for="[id, item] in queue.pending" :key="id" class="nl-queue-item">
+            <div class="nl-queue-item-top">
+              <span class="nl-job-mode">{{ item.payload.mode === 'CREATE' ? '新建' : '更新' }}</span>
+              <span class="nl-job-status" :class="item.error ? 'tone-danger' : 'tone-active'">
+                {{ item.error ? '需要处理' : '已存本机，正在提交' }}
+              </span>
+            </div>
+            <details>
+              <summary class="nl-job-summary">查看指令原文</summary>
+              <div class="nl-original">{{ item.payload.instruction }}</div>
+            </details>
+            <div v-if="item.error" class="nl-job-error">{{ item.error }}</div>
+            <div v-if="item.error" class="nl-job-actions">
+              <button type="button" class="nl-action-btn nl-action-primary" @click="queue.retryLocal(id)">重试</button>
+              <button type="button" class="nl-action-btn" @click="queue.forget(id)">移除本机记录</button>
+            </div>
+          </div>
           <div v-for="job in recentJobs" :key="job.id" class="nl-queue-item">
             <div class="nl-queue-item-top">
               <span class="nl-job-mode">{{ job.mode === 'CREATE' ? '新建' : '更新' }}</span>
@@ -152,6 +171,7 @@ function onRetry(job: TaskNlJobResult) {
               {{ job.summary }}
             </div>
 
+            <div v-for="warning in job.appliedResult?.warnings" :key="warning" class="nl-job-error">{{ warning }}</div>
             <div v-if="job.error" class="nl-job-error">
               {{ job.error }}
             </div>
@@ -378,6 +398,7 @@ function onRetry(job: TaskNlJobResult) {
   overflow: hidden;
 }
 
+.nl-original { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .nl-job-summary {
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
