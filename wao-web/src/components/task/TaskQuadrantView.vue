@@ -40,19 +40,16 @@ const adding = ref<Priority | null>(null)
 const itemActions = useProjectItemActions(() => props.itemRefs)
 const sourceId = itemActions.sourceId
 function openItem(id: string) { itemActions.open(id) }
-function locateParent(id: string) {
+function locateParent(event: MouseEvent, id: string) {
   const key = props.itemRefs?.[id]?.parentKey
   if (!key) return
-  const parent = props.tasks.find(t => t.id === key)
-  if (parent) {
-    expanded.value = null
-    requestAnimationFrame(() => {
-      const element = document.getElementById(`quadrant-item-${key}`)
-      if (element) { element.scrollIntoView({ block: 'nearest' }); element.focus() }
-      else openItem(key)
-    })
-  }
-  else openItem(key)
+  // 自定义象限可能重复展示同一组任务，只在当前列表定位。
+  const list = (event.currentTarget as HTMLElement).closest('.quadrant-list')
+  const parent = Array.from(list?.querySelectorAll<HTMLElement>('.quadrant-task') ?? [])
+    .find(row => row.id === `quadrant-item-${key}`)
+  if (!parent) return openItem(key)
+  parent.scrollIntoView({ block: 'nearest' })
+  parent.focus({ preventScroll: true })
 }
 const contextMenu = ref<InstanceType<typeof TaskContextMenu> | null>(null)
 const { decoTask } = useDeco()
@@ -206,8 +203,11 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             <button v-else class="quadrant-complete" :aria-label="`${task.status === '已完成' ? '重新打开' : '完成任务'} ${task.title}`"
               :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)"><i :class="task.status === '已完成' ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <div class="quadrant-task-body" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
+              <button v-if="task.depth > 0 && itemRefs?.[task.id]?.parentKey" type="button" class="parent-arrow"
+                :aria-label="`定位父任务：${itemRefs[task.id]!.parentTitle}`" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`"
+                @click="locateParent($event, task.id)">↳</button>
               <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
-                <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span v-if="itemRefs?.[task.id]?.parentKey" aria-label="子任务">↳ </span>{{ task.title }}</button>
+                <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               </TaskCommentPreview>
               <TaskFollowUpLabel :task="task" :today="today" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
@@ -217,8 +217,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 <span v-if="task.start || task.startAt" class="quadrant-execution">{{ taskExecutionLabel(task, data.today) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
                 <span v-if="task.status !== '待办' && task.status !== '已完成'" class="quadrant-status">{{ task.status }}</span>
-                <button v-if="itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent(task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
-                <span v-else-if="!hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
+                <button v-if="task.depth === 0 && itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent($event, task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
+                <span v-else-if="task.depth === 0 && !hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
               </div>
               <div v-if="data.taskSaveState(sourceId(task.id)) === 'error' || (data.taskDraftErrors[sourceId(task.id)] && data.taskSaveState(sourceId(task.id)) === 'saving')" class="quadrant-save" aria-live="polite">
                 <span v-if="data.taskDraftErrors[sourceId(task.id)]" role="alert">本机草稿写入失败，请勿退出应用</span>
@@ -275,6 +275,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 .rule-form button:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 @media(max-width:600px) { .rule-form {padding:var(--wao-space-2);} .rule-form>label,.rule-field {grid-template-columns:64px minmax(0,1fr);gap:var(--wao-space-1);} }
 
+.parent-arrow { flex: none; padding: 0; border: 0; background: transparent; color: var(--wao-text-3); font: inherit; }
+.parent-arrow:hover { color: var(--wao-primary-text); }
 .quadrant-parent { min-width: 0; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--wao-text-3); font-size: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quadrant-task:focus { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .quadrant-more { flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); }

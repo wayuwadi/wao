@@ -107,7 +107,11 @@ const quadrantRows = computed(() => {
   const byId = new Map(entries.map(entry => [entry.task.id, entry]))
   const context = [...data.tasks.filter(task => !byId.has(task.id)), ...entries.map(current)]
   return taskQuadrantRows(entries.map(current), context).filter(row => byId.has(row.task.id))
-    .map(row => ({ ...row, entry: byId.get(row.task.id)! }))
+    .map(row => ({
+      ...row, entry: byId.get(row.task.id)!,
+      // 当日记录可能缺少祖先，仅在可见分支的首行补充主任务名。
+      showRootName: row.rootId !== row.task.id && !byId.has(row.rootId) && !byId.has(row.task.parentTaskId ?? ''),
+    }))
 })
 const familyFor = (entry: DayTask) => quadrantRows.value.find(row => row.task.id === entry.task.id)
 const childInQuadrant = (entry: DayTask) => { const row=familyFor(entry); return !!row && row.rootId !== entry.task.id }
@@ -317,6 +321,9 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
                   <div class="task-heading">
                     <span v-if="taskView === 'quadrant' && !childInQuadrant(entry) && !past && group.id !== 'records'" class="task-drag-handle" :class="{ 'drag-ready': canDrag(entry) }" :draggable="canDrag(entry)" title="拖到其他象限，自动保存优先级" aria-hidden="true" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag"><i class="ri-draggable"></i></span>
                     <button v-if="!past && !future" type="button" class="task-check" :aria-label="`完成或重新打开：${shown(entry).title}`" :aria-pressed="isTaskFinished(current(entry))" @click="toggle(entry)">{{ isTaskFinished(current(entry)) ? '✓' : '○' }}</button>
+                    <button v-if="taskView === 'quadrant' && childInQuadrant(entry) && !familyFor(entry)?.showRootName"
+                      type="button" class="parent-arrow" :aria-label="`打开主任务：${data.taskById(familyFor(entry)!.rootId)?.title || '主任务'}`"
+                      :title="data.taskById(familyFor(entry)!.rootId)?.title" @click="ui.openTask(familyFor(entry)!.rootId)">↳</button>
                     <button class="task-title" type="button" :draggable="canDrag(entry)" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag" @click="ui.openTask(entry.task.id)">{{ shown(entry).title }}</button>
                     <span class="task-status">{{ shown(entry).status }}</span>
                     <WaoButton class="task-more" variant="ghost" :aria-label="`更多操作：${shown(entry).title}`" aria-haspopup="menu" @click="openTaskMenu($event, entry)"><i class="ri-more-line" aria-hidden="true"></i></WaoButton>
@@ -324,7 +331,8 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
                   <div class="task-meta">
                     <span v-if="data.projectById(entry.task.project)" class="task-project">{{ data.projectById(entry.task.project)?.name }}</span>
                     <select v-if="!past && taskView === 'quadrant' && !childInQuadrant(entry)" class="task-priority-select" :aria-label="`调整象限：${shown(entry).title}`" :value="current(entry).pr" :disabled="data.taskSaveState(entry.task.id) === 'saving'" @change="changePriority(entry, ($event.target as HTMLSelectElement).value as Priority)"><option v-for="quadrant in TASK_QUADRANTS" :key="quadrant.priority" :value="quadrant.priority">{{ quadrant.priority }} · {{ quadrant.label }}</option></select>
-                    <span v-else-if="!past" class="task-priority">{{ taskView === 'quadrant' ? familyFor(entry)?.quadrantPriority ?? current(entry).pr : current(entry).pr }}</span><button v-if="taskView === 'quadrant' && childInQuadrant(entry)" type="button" class="task-title" @click="ui.openTask(familyFor(entry)!.rootId)">↳ {{ data.taskById(familyFor(entry)!.rootId)?.title || '主任务' }}</button>
+                    <span v-else-if="!past" class="task-priority">{{ taskView === 'quadrant' ? familyFor(entry)?.quadrantPriority ?? current(entry).pr : current(entry).pr }}</span>
+                    <button v-if="taskView === 'quadrant' && familyFor(entry)?.showRootName" type="button" class="task-title" @click="ui.openTask(familyFor(entry)!.rootId)">↳ {{ data.taskById(familyFor(entry)!.rootId)?.title || '主任务' }}</button>
                     <TaskSchedulePopover v-if="!past" :key="`${identity()}:${entry.task.id}`" :task="current(entry)" :day="date" @saved="refresh()" />
                     <span v-else class="past-schedule">当日安排：{{ entry.snapshot.startAt ? entry.snapshot.startAt.slice(11, 16) : entry.snapshot.schedulePeriod === 'MORNING' ? '早晨' : entry.snapshot.schedulePeriod === 'AFTERNOON' ? '下午' : entry.snapshot.schedulePeriod === 'EVENING' ? '晚上' : entry.snapshot.start ? '不定时' : '未排期' }}</span>
                     <span v-if="!entry.planned" class="task-trace">当天留下了进展，未安排在这一天</span>
@@ -406,7 +414,8 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 .day-task-main { min-width: 0; }
 .task-heading { display: flex; align-items: flex-start; gap: var(--wao-space-1); }
 .task-title { flex: 1; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: var(--wao-text); font-size: var(--wao-font-body); font-weight: 650; text-align: left; overflow-wrap: anywhere; line-height: 1.65; }
-.task-title:hover { color: var(--wao-primary-text); }
+.parent-arrow { flex: none; padding: 0; border: 0; background: transparent; color: var(--wao-text-3); font: inherit; }
+.parent-arrow:hover, .task-title:hover { color: var(--wao-primary-text); }
 .task-check { flex: none; min-width: 24px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1.4; }
 .task-check[aria-pressed='true'] { color: var(--wao-success-strong); }
 .task-finished .task-title { font-weight: 500; color: var(--wao-text-2); }
