@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { drawingImages } from '@/utils/drawingImages'
+import DrawingTableDialog from './DrawingTableDialog.vue'
+import { emptyTable, drawTable, readTable, tableGroup, type TableData } from '@/utils/drawingTable'
 import DrawingHtmlDialog from './DrawingHtmlDialog.vue'
 import { staticDesktopHtml, htmlAddress, isLocalHtml, persistedEmbed, readHtmlPage, renderHtmlEmbed, type HtmlInput } from '@/utils/drawingHtml'
 import { installDrawingZoom } from '@/utils/drawingZoom'
@@ -57,7 +59,7 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement | null>(null)
-const placing = ref<'思维导图' | FlowPreset>()
+const placing = ref<'思维导图' | '表格' | FlowPreset>()
 const flowMenu = ref<HTMLElement>()
 const flowOpen = ref(false)
 const flowSourceId = ref('')
@@ -337,7 +339,68 @@ function chooseFlow(preset: FlowPreset) {
       child.y + child.height > state.height / state.zoom.value - state.scrollY) api.scrollToContent(child)
 }
 
-function beginPlacement(item: '思维导图' | FlowPreset) {
+type TableEditor = {
+  data: TableData; x: number; y: number; start: [number, number]
+  group?: string; version?: string; error: string
+}
+const tableEditor = ref<TableEditor>()
+
+function editTable(group: string, start: [number, number] = [0, 0]) {
+  const api = editableCanvas()
+  if (!api) return
+  const table = readTable(api.getSceneElementsIncludingDeleted(), group)
+  if (!table) {
+    toast('请先解锁表格、恢复水平角度，并确认单元格完整', 'ri-information-line')
+    return
+  }
+  const { x, y, data, version } = table
+  tableEditor.value = { x, y, data, group, version, start, error: '' }
+}
+
+function doubleClickCell(event: MouseEvent) {
+  if (!(event.target instanceof HTMLCanvasElement)) return
+  const api = editableCanvas()
+  if (!api || api.getAppState().activeTool.type !== 'selection') return
+  const { x, y } = viewportCoordsToSceneCoords(event, api.getAppState())
+  const elements = api.getSceneElementsIncludingDeleted()
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const el = elements[i]!
+    if (el.isDeleted || (el.type === 'text' && el.containerId) || el.type === 'frame' ||
+        x < el.x || y < el.y || x > el.x + el.width || y > el.y + el.height) continue
+    const group = tableGroup(el)
+    if (!group || el.locked || el.angle) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { row, col } = el.customData!.waoTable
+    editTable(group, [row, col])
+    return
+  }
+}
+
+function applyTable(data: TableData) {
+  const editor = tableEditor.value
+  const api = editableCanvas()
+  if (!editor) return
+  if (!api) { editor.error = '画板暂不可编辑，请稍后重试'; return }
+  const scene = api.getSceneElementsIncludingDeleted()
+  const existing = editor.group ? readTable(scene, editor.group) : undefined
+  if (editor.group && existing?.version !== editor.version) {
+    editor.error = '编辑期间表格已变化，请复制需要保留的内容后重新打开'
+    return
+  }
+  try {
+    const { elements, selectedElementIds, selectedGroupIds } = drawTable(scene, data, editor, existing)
+    api.setActiveTool({ type: 'selection' })
+    api.updateScene({ elements, appState: { selectedElementIds, selectedGroupIds, editingGroupId: null },
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+    tableEditor.value = undefined
+    void nextTick(() => host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true }))
+  } catch {
+    editor.error = '表格未能写入画板，内容已保留，请重试'
+  }
+}
+
+function beginPlacement(item: '思维导图' | '表格' | FlowPreset) {
   if (!editableCanvas()) return
   placing.value = item
   void nextTick(() => placement.value?.focus({ preventScroll: true }))
@@ -352,6 +415,10 @@ function placeObject(event: MouseEvent) {
   const state = api.getAppState()
   const point = event.detail ? event : { clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2 }
   const { x, y } = viewportCoordsToSceneCoords(point, state)
+  if (item === '表格') {
+    tableEditor.value = { data: emptyTable(), x, y, start: [0, 0], error: '' }
+    return
+  }
   const object = item === '思维导图' ? createMindMap(x, y, state.currentItemFontFamily)
     : createFlowNode(item, { x, y }, fontPreference?.font.value ?? 2)
   insertNodes(api, [...api.getSceneElementsIncludingDeleted(), ...object.elements], object.selectedId)
@@ -458,6 +525,11 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick },
       createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : createElement('span', null, label))
   const selection = selectedElements(state.selectedElementIds)
+  const group = tableGroup(selection.find(el => tableGroup(el)))
+  if (group && selection.every(el => el.groupIds.includes(group))) {
+    return createElement('div', { className: 'wao-drawing-selection-tools' },
+      button('编辑表格', 'ri-table-2', '修改表格内容、行列和配色', () => editTable(group), mobile))
+  }
   const embed = selection.length === 1 ? selection[0] : undefined
   if (embed?.type === 'embeddable') {
     const missing = isLocalHtml(embed.link ?? '') && !readHtmlPage(embed)
@@ -484,6 +556,7 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
     button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
   if (!execute || !canAlign(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button('表格', 'ri-table-2', '在画布上放置可编辑表格', () => beginPlacement('表格'), mobile),
     flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile),
     button('嵌入 HTML', 'ri-code-box-line', '嵌入本机 HTML 或网页', () => openHtml(), mobile))
   const bindable = selection.length === 2 && selection.some(e => e.type === 'text' && !e.containerId) &&
@@ -691,6 +764,7 @@ function render() {
     dismissLinks()
     htmlEditor.value = undefined
     focusedPage.value = undefined
+    tableEditor.value = undefined
     images.dispose()
     images = drawingImages(bytes => emit('footprint', bytes))
     images.pause(Boolean(props.inactive || !pageVisible.value))
@@ -807,9 +881,12 @@ onBeforeUnmount(() => {
       <button type="button" aria-label="重置页面比例" @click="pageScale = 100">{{ pageScale }}%</button>
       <button type="button" aria-label="放大页面" :disabled="pageScale >= 200" @click="pageScale += 10"><i class="ri-add-line" /></button>
     </div>
+    <DrawingTableDialog v-if="tableEditor && pageVisible && !inactive" v-model="tableEditor.data"
+      :editing="!!tableEditor.group" :start="tableEditor.start" :error="tableEditor.error"
+      @close="tableEditor = undefined" @apply="applyTable" />
     <DrawingHtmlDialog v-if="htmlEditor" :initial="htmlEditor.initial" :file="htmlEditor.file"
       @close="htmlEditor = undefined" @apply="applyHtml" />
-    <div ref="host" class="drawing-host" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
+    <div ref="host" class="drawing-host" @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
     <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">
       <a :href="linkPreview.href" :title="linkPreview.href" target="_blank" rel="noopener noreferrer">打开链接 ↗</a>
       <button type="button" @click="openTextLink(linkPreview)">编辑链接</button>
@@ -948,10 +1025,10 @@ onBeforeUnmount(() => {
   background: var(--wao-primary-soft); color: var(--wao-primary-text);
 }
 .drawing-host :deep(.wao-drawing-text-format:focus-visible) { outline: 2px solid var(--wao-primary); }
-@container drawing-surface ((min-width: 1021px) and (max-width: 1270px)) or (max-width: 620px) {
+@container drawing-surface ((min-width: 1021px) and (max-width: 1350px)) or (max-width: 620px) {
   .drawing-host :deep(.wao-drawing-text-format span), .drawing-host :deep(.wao-drawing-selection-tools + label .sidebar-trigger__label) { display: none; }
 }
-@container drawing-surface (min-width: 1100px) and (max-width: 1270px) {
+@container drawing-surface (min-width: 1100px) and (max-width: 1350px) {
   .drawing-host :deep(.wao-page-actions .wao-drawing-text-format:first-child span) { display: inline; }
 }
 @container drawing-surface (max-width: 1020px) {
