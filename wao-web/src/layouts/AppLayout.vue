@@ -123,8 +123,17 @@ const conversationPoll = createVisibilityPoller(
   () => location.pathname === '/communication' && !document.hidden ? Promise.resolve() : conversations.refresh(),
   () => conversations.error ? 8000 : 2000, document, () => true,
 )
-onMounted(() => conversationPoll.start())
-onBeforeUnmount(() => conversationPoll.stop())
+function otherWindowRead(event: StorageEvent) {
+  if (event.key === conversations.receiptKey()) void conversations.refresh()
+}
+onMounted(() => {
+  conversationPoll.start()
+  window.addEventListener('storage', otherWindowRead)
+})
+onBeforeUnmount(() => {
+  conversationPoll.stop()
+  window.removeEventListener('storage', otherWindowRead)
+})
 const alarmHost = provideTaskAlarms()
 const disconnectAlarms = useTaskNlQueueStore().connectAlarms(alarmHost.scheduleFromTask)
 onBeforeUnmount(disconnectAlarms)

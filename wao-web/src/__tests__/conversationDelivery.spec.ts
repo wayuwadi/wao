@@ -97,6 +97,22 @@ describe('聊天发送与阅读', () => {
     expect(send.mock.calls.map((c) => c[1].body)).toEqual(['第一条', '第二条', '第二条'])
     expect(send.mock.calls[2]?.[1].nonce).toBe(send.mock.calls[1]?.[1].nonce)
   })
+  it('历史图片在会话内打开原图，关闭后仍保留下载入口', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const history = page(1, 1)
+    Object.assign(history.messages[0]!, { fileName: '图.png', mediaType: 'image/png' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 1 })
+    await w.get('button[aria-label="查看原图 图.png"]').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="图.png"]')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('img')?.getAttribute('src')).toBe('/api/conversations/r/files/1')
+    dialog.querySelector('button')!.click()
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+    expect(w.get('a[download]').attributes('href')).toBe('/api/conversations/r/files/1')
+  })
   it('100条积压先从第一条加载，只在前台明确阅读后回执到屏内末条', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(1, 60))
     const read = vi.spyOn(api, 'read').mockRejectedValueOnce(Error('网络中断')).mockResolvedValue()

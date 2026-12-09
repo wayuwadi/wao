@@ -15,6 +15,7 @@ import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
+import ChatImage from './ChatImage.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -326,7 +327,7 @@ async function flushRead() {
       const seq = readPending
       await im.read(id, seq)
       readTo = Math.max(readTo, seq)
-      if (active()) void store.refresh()
+      if (active()) store.receiptConfirmed()
     }
   } catch (e) {
     if (active()) issue.value = reporting(e)
@@ -816,11 +817,10 @@ onBeforeUnmount(() => {
                     {{ m.quote }}
                   </button>
                   <template v-if="m.fileName">
-                    <img
+                    <ChatImage
                       v-if="m.mediaType?.startsWith('image/')"
-                      :src="im.fileUrl(id, m.seq)"
-                      :alt="m.fileName"
-                      loading="lazy"
+                      :source="im.fileUrl(id, m.seq)"
+                      :name="m.fileName"
                       @load="!initialUnread && !hasNewer && !away && bottom()"
                     />
                     <audio
@@ -870,7 +870,8 @@ onBeforeUnmount(() => {
         <div class="im-packet">
           <div class="im-bubble">
             <div class="im-body">{{ e.draft.body }}</div>
-            <span v-if="e.fileName">{{ e.fileName }}</span>
+            <ChatImage v-if="e.file?.type.startsWith('image/')" :source="e.file" :name="e.file.name" />
+            <span v-else-if="e.fileName">{{ e.fileName }}</span>
           </div>
           <small role="status">{{
             e.status === 'failed'
@@ -915,6 +916,7 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
         ×　{{ caption(reply) }}
       </button>
+      <ChatImage v-if="file?.type.startsWith('image/')" :source="file" :name="file.name" />
       <button v-if="file" class="im-clip" @click="file = undefined">×　{{ file.name }}</button>
       <textarea
         ref="editor"

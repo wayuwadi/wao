@@ -47,6 +47,27 @@ describe('沟通 · 私聊与群聊', () => {
     login('b')
     expect(store.unread).toBe(0)
   })
+  it('已读回执通知同账号窗口重新取数，只清除读完的会话', async () => {
+    const other = { ...direct, id: 'second', unread: 1 }
+    const read = { ...direct, unread: 0 }
+    vi.spyOn(im, 'inbox')
+      .mockResolvedValueOnce({ ...state, rooms: [direct, other] })
+      .mockResolvedValueOnce({ ...state, rooms: [read, other] })
+      .mockResolvedValueOnce({ ...state, rooms: [read, { ...other, unread: 0 }] })
+    const store = useConversations()
+    const key = store.receiptKey()
+    await store.refresh()
+    expect(store.unread).toBe(3)
+    store.receiptConfirmed()
+    await vi.waitFor(() => expect(store.unread).toBe(1))
+    const first = localStorage.getItem(key)
+    expect(first).toBeTruthy()
+    store.receiptConfirmed()
+    await vi.waitFor(() => expect(store.unread).toBe(0))
+    expect(localStorage.getItem(key)).not.toBe(first)
+    login('b')
+    expect(store.receiptKey()).not.toBe(key)
+  })
   it('附件只走会话专用上传路径，携带相同发送编号和引用', async () => {
     const post = vi.spyOn(http, 'post').mockResolvedValue({ data: { data: 7 } })
     const draft = { nonce: 'nonce001', body: '你好', reply: 3 }

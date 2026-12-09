@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { it, expect, vi, afterEach } from "vitest";
 import Workspace from "./Workspace.vue";
 import { clone, type Row } from "./sync";
 import { readLocal, writeLocal, type Host } from "./transport";
+const native = vi.hoisted(() => vi.fn(() => false));
 const remote = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: remote,
-  isTauri: () => false,
+  isTauri: native,
 }));
 afterEach(() => {
+  native.mockReturnValue(false);
   vi.clearAllMocks();
   localStorage.clear();
 });
@@ -239,4 +241,30 @@ it.each(["Windows NT 10.0", "Macintosh"])("%s 可读取本机首屏、加密草�
     view.unmount();
     agent.mockRestore();
   }
+});
+
+it("最后一条读完时，清零必须在旧的未读图标更新完成之后送达", async () => {
+  let finish!: () => void;
+  const tray: number[] = [];
+  remote.mockImplementation(async (cmd, { action, args }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "tray") {
+      tray.push(args.unread);
+      if (args.unread === 2) await new Promise<void>(resolve => { finish = resolve; });
+    }
+  });
+  const view = mount(Workspace);
+  const host = view.vm as unknown as Host & { setCommunicationUnread(n: number): void };
+  await host.open({ profile: "local" });
+  native.mockReturnValue(true);
+  host.setCommunicationUnread(2);
+  await flushPromises();
+  host.setCommunicationUnread(0);
+  await flushPromises();
+  expect(tray).toEqual([2]);
+  finish();
+  await flushPromises();
+  expect(tray).toEqual([2, 0]);
+  view.unmount();
 });
