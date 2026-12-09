@@ -293,7 +293,8 @@
   display: none;
 }
 .im-stream {
-  padding: 20px clamp(14px, 3cqw, 46px);
+  padding: 16px 20px;
+  container: message-stream / inline-size;
   overflow-anchor: none;
 }
 .im-message {
@@ -660,3 +661,20 @@
 .im-setting-options span { display: flex; align-items: center; width: 30px; height: 18px; border-radius: var(--wao-radius-pill); background: var(--wao-text-muted); padding: 2px; }
 .im-setting-options span::after { content: ''; width: 14px; height: 14px; border-radius: var(--wao-radius-pill); background: var(--wao-bg-card); }
 .im-setting-options [aria-checked=true] span { justify-content: flex-end; background: var(--tone); }
+
+.im-bubble-line { position: relative; max-width: 100%; min-width: 0; }
+.im .im-receipt { position: absolute; right: 100%; bottom: -3px; padding: 3px; display: grid; place-items: center; color: var(--wao-text-3); line-height: 1; }
+.im .im-receipt:not([data-status="未读"]) { color: var(--wao-success); }
+.im-receipt-members { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: min(280px,70vw); overflow-wrap: anywhere; }
+.im-receipt-members section { max-height: 220px; overflow: auto; padding: 4px 10px; }
+.im-receipt-members section + section { border-left: 1px solid var(--wao-line); }
+.im-receipt-members section div { margin-top: 8px; }
+.im-hover-tools { position: absolute; z-index: 2; top: 0; left: 100%; display: flex; line-height: 1; white-space: nowrap; opacity: 0; pointer-events: none; background: var(--wao-bg-card); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); }
+.im .im-hover-tools button { width: 25px; height: 24px; display: grid; place-items: center; color: var(--wao-text-3); }
+.im .im-hover-tools button + button { border-inline-start: 1px solid var(--wao-line); }
+.own .im-hover-tools { left: auto; right: 100%; }
+.im-bubble-line:hover .im-hover-tools, .im-bubble-line:focus-within .im-hover-tools { opacity: 1; pointer-events: auto; }
+@container message-stream (max-width: 730px) {
+  .im-hover-tools, .own .im-hover-tools { left: 0; right: auto; top: auto; bottom: 100%; }
+  .own .im-hover-tools { left: auto; right: 0; }
+}

@@ -8,6 +8,10 @@ import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import MessageReadReceipt from './MessageReadReceipt.vue'
+import { copyText } from '@/utils/clipboard'
+import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
@@ -42,7 +46,6 @@ const stream = ref<HTMLElement>(),
   editor = ref<HTMLTextAreaElement>(),
   picker = ref<HTMLInputElement>()
 const drawer = ref(''),
-  menu = ref(0),
   editing = ref<im.Message>(),
   editText = ref(''),
   reply = ref<number>()
@@ -206,8 +209,34 @@ const time = (s: string) =>
   new Date(s).toDateString() === new Date().toDateString()
     ? s.slice(11, 16)
     : s.slice(5, 16).replace('T', ' ')
-const readBy = (seq: number) =>
-  props.people.filter((p) => p.memberId !== me && p.joinedSeq < seq && p.readSeq >= seq).length
+const messageMenu = ref<InstanceType<typeof ContextActionMenu>>()
+function reactTo(m: im.Message, emoji: string) {
+  const remove = reactions.value.some(r => r.seq === m.seq && r.memberId === me && r.emoji === emoji)
+  return action(() => im.react(id, m.seq, remove ? '' : emoji))
+}
+function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
+  if (m.recalled || editing.value?.seq === m.seq) return
+  event.preventDefault()
+  const items: ContextAction[] = [
+    { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
+    ...emojis.map(e => ({ id: e, label: e, quickGroup: '表情回复', run: () => reactTo(m, e) })),
+    { id: 'reply', label: '引用回复', icon: 'ri-reply-line', run: () => quote(m) },
+    { id: 'forward', label: '转发文字', icon: 'ri-share-forward-line', disabled: !m.body, run: () => startForward(m) },
+    { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', run: () => { thread.value = m.replySeq || m.seq; panel('thread') } },
+    { id: 'select', label: '多选', icon: 'ri-checkbox-multiple-line', separatorBefore: true,
+      run: () => { choosing.value = true; selected.value = [m.seq] } },
+    { id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !m.body, run: () => prepare(m.seq) },
+  ]
+  if (mine(m)) {
+    if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+      run: () => { editing.value = m; editText.value = m.body } })
+    items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
+      run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
+        run: () => action(() => im.change(id, m, '', true)) }) } })
+  }
+  const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  void messageMenu.value?.openAt(event, '消息', items, anchor)
+}
 const chosen = computed(() =>
   rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
 )
@@ -308,7 +337,7 @@ async function flushRead() {
 function tapReadingArea(event: MouseEvent) {
   const target = event.target
   if (event.target === event.currentTarget) {
-    menu.value = 0
+    messageMenu.value?.close()
     emoji.value = false
   }
   if (
@@ -413,7 +442,7 @@ async function history() {
 }
 async function jump(seq: number) {
   drawer.value = ''
-  menu.value = 0
+  messageMenu.value?.close()
   while (active() && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq)
     await history()
   await nextTick()
@@ -466,7 +495,7 @@ function choose(e: Event) {
 }
 function quote(m: im.Message) {
   reply.value = m.seq
-  menu.value = 0
+  messageMenu.value?.close()
   editor.value?.focus()
 }
 function toggle(seq: number) {
@@ -481,7 +510,7 @@ async function action(fn: () => Promise<unknown>) {
   try {
     await fn()
     if (active()) {
-      menu.value = 0
+      messageMenu.value?.close()
       editing.value = undefined
       await Promise.all([store.refresh(), reload()])
     }
@@ -508,7 +537,7 @@ function settings(input: im.Settings) {
 }
 function panel(key: string) {
   drawer.value = drawer.value === key ? '' : key
-  menu.value = 0
+  messageMenu.value?.close()
   invite.value = []
   groupTitle.value = props.title
   failure.value = ''
@@ -538,7 +567,7 @@ function prepare(single?: number) {
       .slice(-20)
       .map((m) => m.seq)
   choosing.value = false
-  menu.value = 0
+  messageMenu.value?.close()
   drawer.value = 'ai'
   failure.value = ''
   const key = selectionKey(chosen.value)
@@ -766,6 +795,7 @@ onBeforeUnmount(() => {
         </p>
         <article
           :data-seq="m.seq"
+          @contextmenu="showMessageMenu($event, m)"
           class="im-message"
           :class="{
             own: mine(m),
@@ -780,117 +810,51 @@ onBeforeUnmount(() => {
             >
             <small v-if="m.recalled">撤回了一条消息</small>
             <template v-else>
-              <div class="im-bubble" @contextmenu.prevent="menu = m.seq">
-                <button v-if="m.replySeq" class="im-quote im-clip" @click="jump(m.replySeq)">
-                  {{ m.quote }}
-                </button>
-                <template v-if="m.fileName">
-                  <img
-                    v-if="m.mediaType?.startsWith('image/')"
-                    :src="im.fileUrl(id, m.seq)"
-                    :alt="m.fileName"
-                    loading="lazy"
-                    @load="!initialUnread && !hasNewer && !away && bottom()"
-                  />
-                  <audio
-                    v-else-if="m.mediaType?.startsWith('audio/')"
-                    controls
-                    preload="none"
-                    :src="im.fileUrl(id, m.seq)"
-                  />
-                  <a :href="im.fileUrl(id, m.seq)" :download="m.fileName"
-                    ><i class="ri-download-2-line" /> {{ m.fileName }}</a
-                  >
-                </template>
-                <div v-if="editing?.seq === m.seq">
-                  <textarea v-model="editText" class="im-field" aria-label="编辑消息" />
-                  <WaoButton @click="editing = undefined">取消</WaoButton>
-                  <WaoButton
-                    :loading="busy"
-                    @click="action(() => im.change(id, editing!, editText))"
-                    >保存</WaoButton
-                  >
+              <div class="im-bubble-line">
+                <div class="im-bubble" tabindex="0" @keydown.shift.f10="showMessageMenu($event, m)">
+                  <button v-if="m.replySeq" class="im-quote im-clip" @click="jump(m.replySeq)">
+                    {{ m.quote }}
+                  </button>
+                  <template v-if="m.fileName">
+                    <img
+                      v-if="m.mediaType?.startsWith('image/')"
+                      :src="im.fileUrl(id, m.seq)"
+                      :alt="m.fileName"
+                      loading="lazy"
+                      @load="!initialUnread && !hasNewer && !away && bottom()"
+                    />
+                    <audio
+                      v-else-if="m.mediaType?.startsWith('audio/')"
+                      controls
+                      preload="none"
+                      :src="im.fileUrl(id, m.seq)"
+                    />
+                    <a :href="im.fileUrl(id, m.seq)" :download="m.fileName"
+                      ><i class="ri-download-2-line" /> {{ m.fileName }}</a
+                    >
+                  </template>
+                  <div v-if="editing?.seq === m.seq">
+                    <textarea v-model="editText" class="im-field" aria-label="编辑消息" />
+                    <WaoButton @click="editing = undefined">取消</WaoButton>
+                    <WaoButton
+                      :loading="busy"
+                      @click="action(() => im.change(id, editing!, editText))"
+                      >保存</WaoButton
+                    >
+                  </div>
+                  <div v-else class="im-body">{{ m.body }}</div>
                 </div>
-                <div v-else class="im-body">{{ m.body }}</div>
+                <MessageReadReceipt v-if="mine(m)" :people="people" :sender="me" :seq="m.seq" />
+                <div v-if="editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                  <button aria-label="点赞" title="点赞" :disabled="busy" @click="reactTo(m, '👍')"><i class="ri-thumb-up-line" /></button>
+                  <button aria-label="引用回复" title="引用回复" @click="quote(m)"><i class="ri-reply-line" /></button>
+                  <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
+                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
+                </div>
               </div>
-              <div class="im-row im-meta">
-                <button v-if="choosing" @click="toggle(m.seq)">
-                  {{ selected.includes(m.seq) ? '已选' : '选择' }}
-                </button>
-                <button v-else aria-label="消息操作" @click="menu = menu === m.seq ? 0 : m.seq">
-                  <i class="ri-more-line" />
-                </button>
-                <button aria-label="引用回复" @click="quote(m)"><i class="ri-reply-line" /></button>
-                <span
-                  v-for="r in reactions.filter((r) => r.seq === m.seq)"
-                  :key="r.memberId"
-                  :title="people.find((p) => p.memberId === r.memberId)?.name"
-                  >{{ r.emoji }}</span
-                >
-                <small v-if="mine(m)">{{
-                  readBy(m.seq) ? (room.direct ? '已读' : readBy(m.seq) + ' 人已读') : '已发送'
-                }}</small>
-              </div>
-              <div v-if="menu === m.seq" class="im-actions im-row">
-                <button
-                  v-for="e in emojis"
-                  :key="e"
-                  @click="
-                    () => {
-                      action(() =>
-                        im.react(
-                          id,
-                          m.seq,
-                          reactions.some(
-                            (r) => r.seq === m.seq && r.memberId === me && r.emoji === e,
-                          )
-                            ? ''
-                            : e,
-                        ),
-                      )
-                    }
-                  "
-                >
-                  {{ e }}
-                </button>
-                <button
-                  @click="
-                    () => {
-                      choosing = true
-                      selected = [m.seq]
-                      menu = 0
-                    }
-                  "
-                >
-                  多选
-                </button>
-                <button v-if="m.body" @click="prepare(m.seq)">转小记</button>
-                <button v-if="m.body" @click="startForward(m)">转发文字</button>
-                <button
-                  @click="
-                    () => {
-                      thread = m.replySeq || m.seq
-                      panel('thread')
-                    }
-                  "
-                >
-                  查看讨论
-                </button>
-                <button
-                  v-if="mine(m) && m.body"
-                  @click="
-                    () => {
-                      editing = m
-                      editText = m.body
-                      menu = 0
-                    }
-                  "
-                >
-                  编辑
-                </button>
-                <button v-if="mine(m)" @click="action(() => im.change(id, m, '', true))">
-                  撤回
-                </button>
+              <div v-if="choosing || reactions.some(r => r.seq === m.seq)" class="im-row im-meta">
+                <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
+                <span v-for="r in reactions.filter(r => r.seq === m.seq)" :key="r.memberId" :title="people.find(p => p.memberId === r.memberId)?.name">{{ r.emoji }}</span>
               </div>
             </template>
           </div>
@@ -961,7 +925,7 @@ onBeforeUnmount(() => {
         rows="2"
         @keydown="keydown"
         @paste="attach($event.clipboardData?.files[0])"
-        @focus="menu = 0"
+        @focus="messageMenu?.close()"
       />
       <div v-if="emoji" class="im-row">
         <button
@@ -1183,6 +1147,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
   </aside>
+  <ContextActionMenu ref="messageMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   <RoomCall
     v-if="call"
