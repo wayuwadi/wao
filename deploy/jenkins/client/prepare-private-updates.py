@@ -11,11 +11,11 @@ import re
 import shutil
 
 
-def verify(root, raw, extra=()):
+def verify(root, raw, extra=(), node=None):
     spec = importlib.util.spec_from_file_location("verification", Path(__file__).with_name("verify-signatures.py"))
     verification = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verification)
-    verification.verify(root, raw, extra)
+    verification.verify(root, raw, extra, node=node)
 
 
 def version_of(root):
@@ -46,9 +46,9 @@ def payloads(version):
     return [f"WAO-{version}.app.tar.gz", f"WAO-{version}-setup.exe"]
 
 
-def verify_pair(root, raw, sha):
+def verify_pair(root, raw, sha, node=None):
     receipt = raw / "release.json"
-    verify(root, raw, [receipt])
+    verify(root, raw, [receipt], node=node)
     record = json.loads(receipt.read_text(encoding="utf-8"))
     version = version_of(root)
     if record["commit"] != sha or record["version"] != version:
@@ -89,7 +89,7 @@ def stage(raw, output, version, notes, commit=None):
     return combined
 
 
-def publish(root, raw, destination, sha):
+def publish(root, raw, destination, sha, *, node=None):
     version = version_of(root)
     destination.mkdir(parents=True, exist_ok=True)
     manifest = destination / "latest.json"
@@ -108,7 +108,7 @@ def publish(root, raw, destination, sha):
                 if source.is_symlink() or not source.is_file() or not source.stat().st_size:
                     raise ValueError("签名包文件异常")
                 shutil.copyfile(source, snapshot / name)
-            record = verify_pair(root, snapshot, sha)
+            record = verify_pair(root, snapshot, sha, node=node)
             out = Path(work) / "stage"
             new = stage(snapshot, out, version, record["notes"], sha)
             previous = [manifest] if manifest.exists() else [

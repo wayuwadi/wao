@@ -95,6 +95,15 @@ class PairedRelease(unittest.TestCase):
             updates.publish(self.root, raw, live, self.sha)
         self.assertEqual(manifest.read_text(), old)
         updates.publish(self.root, raw, live, self.sha)
+        updates.publish(self.root, raw, live, self.sha, node="node")
+        receipt_signature = raw / "release.json.sig"
+        original = receipt_signature.read_bytes()
+        try:
+            receipt_signature.write_bytes(next(raw.glob("*-setup.exe.sig")).read_bytes())
+            with self.assertRaises(subprocess.CalledProcessError):
+                updates.publish(self.root, raw, live, self.sha, node="node")
+        finally:
+            receipt_signature.write_bytes(original)
         current = manifest.read_bytes()
         self.assertEqual(set(json.loads(current)["platforms"]), {"darwin-aarch64", "windows-x86_64"})
         self.assertEqual((live / "history/2.0.0-alpha.9.json").read_text(), old)
