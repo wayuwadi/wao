@@ -18,6 +18,7 @@ import RoomCall from './RoomCall.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
+import { chatImageType } from '@/utils/chatImage'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -518,8 +519,18 @@ function attach(f?: File) {
     failure.value = '附件须非空且不超过 20 MB'
     return
   }
-  file.value = f
+  const type = chatImageType(f.name, f.type)
+  file.value = type && type !== f.type ? new File([f], f.name, { type, lastModified: f.lastModified }) : f
   failure.value = ''
+}
+function pasteAttachment(event: ClipboardEvent) {
+  const data = event.clipboardData
+  if (!data) return
+  const item = Array.from(data.items ?? []).find(item => item.kind === 'file' && item.type.startsWith('image/'))
+  const pasted = item?.getAsFile() ?? data.files?.[0]
+  if (!pasted) return
+  event.preventDefault()
+  attach(pasted)
 }
 function selectSticker(value: File) {
   if (file.value && !isChatEmoji(file.value.name)) {
@@ -886,7 +897,7 @@ onBeforeUnmount(() => {
                   </button>
                   <template v-if="m.fileName">
                     <ChatImage
-                      v-if="m.mediaType?.startsWith('image/')"
+                      v-if="chatImageType(m.fileName, m.mediaType)"
                       :source="im.fileUrl(id, m.seq)"
                       :name="m.fileName"
                       @load="!hasNewer && !away && bottom()"
@@ -897,7 +908,7 @@ onBeforeUnmount(() => {
                       preload="none"
                       :src="im.fileUrl(id, m.seq)"
                     />
-                    <a v-if="!isChatEmoji(m.fileName)" :href="im.fileUrl(id, m.seq)" :download="m.fileName"
+                    <a v-if="!chatImageType(m.fileName, m.mediaType)" :href="im.fileUrl(id, m.seq)" :download="m.fileName"
                       ><i class="ri-download-2-line" /> {{ m.fileName }}</a
                     >
                   </template>
@@ -941,6 +952,7 @@ onBeforeUnmount(() => {
           <div class="im-bubble">
             <div class="im-body">{{ e.draft.body }}</div>
             <ChatImage v-if="e.file?.type.startsWith('image/')" :source="e.file" :name="e.file.name" />
+            <ChatImage v-else-if="e.seq && e.fileName && chatImageType(e.fileName, e.mediaType)" :source="im.fileUrl(id, e.seq)" :name="e.fileName" />
             <span v-else-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
           </div>
           <small role="status">{{
@@ -986,8 +998,11 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
         ×　{{ caption(reply) }}
       </button>
-      <ChatImage v-if="file?.type.startsWith('image/')" :source="file" :name="file.name" />
-      <button v-if="file" class="im-clip" @click="file = undefined">×　{{ isChatEmoji(file.name) ? emojiLabel(file.name) : file.name }}</button>
+      <div v-if="file?.type.startsWith('image/')" class="im-draft-image">
+        <ChatImage :source="file" :name="file.name" />
+        <button type="button" class="im-remove-image" aria-label="移除图片" title="移除图片" @click="file = undefined"><i class="ri-close-line" /></button>
+      </div>
+      <button v-else-if="file" class="im-clip" @click="file = undefined">×　{{ file.name }}</button>
       <textarea
         ref="editor"
         v-model="draft"
@@ -996,7 +1011,7 @@ onBeforeUnmount(() => {
         aria-label="发送消息"
         rows="2"
         @keydown="keydown"
-        @paste="attach($event.clipboardData?.files[0])"
+        @paste="pasteAttachment"
         @focus="messageMenu?.close()"
       />
       <ChatEmojiPicker v-if="emoji" @select="selectSticker" @text="draft += $event; emoji = false; editor?.focus()" @close="emoji = false; editor?.focus()" />

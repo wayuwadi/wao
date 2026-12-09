@@ -362,7 +362,9 @@
   border-radius: var(--wao-radius-control);
 }
 .im button.im-image-open { display: block; max-width: 100%; padding: 0; cursor: zoom-in; }
-.im-compose .im-image-open img { display: block; max-width: 100%; max-height: 72px; object-fit: contain; }
+.im-draft-image { position: relative; width: fit-content; max-width: 100%; }
+.im-compose .im-image-open img { display: block; max-width: 100%; max-height: 104px; object-fit: contain; border-radius: var(--wao-radius-control); }
+.im .im-remove-image { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--wao-radius-pill); background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line-control); }
 .im-bubble a {
   color: var(--ink);
   text-decoration: underline;

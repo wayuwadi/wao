@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import { useSessionStore } from './session'
 import { inbox, type Inbox, type Page, type Room } from '@/api/conversations'
+import { chatImageType } from '@/utils/chatImage'
 
 export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
@@ -18,7 +19,7 @@ export const useConversations = defineStore('conversations', () => {
   const ready = ref(false),
     error = ref('')
   // Only the latest server page per room is shared across mounted views.
-  const recent = new Map<string, { joinedSeq: number; page: Page; fetchedAt: number }>()
+  const recent = shallowReactive(new Map<string, { joinedSeq: number; page: Page; fetchedAt: number }>())
   function recentPage(room: Room) {
     const entry = recent.get(room.id)
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
@@ -30,6 +31,13 @@ export const useConversations = defineStore('conversations', () => {
     if (recent.size > 12) recent.delete(recent.keys().next().value!)
   }
   function forgetPage(id: string) { recent.delete(id) }
+  function roomPreview(room: Room) {
+    const messages = recentPage(room)?.page.messages
+    const last = messages?.[messages.length - 1]
+    if (last?.seq === room.lastSeq && !last.recalled && last.fileName && last.fileName === room.preview &&
+        chatImageType(last.fileName, last.mediaType)) return last.body || '[图片]'
+    return room.preview
+  }
   let request = 0
   const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread), 0))
   function clearRooms() {
@@ -73,5 +81,5 @@ export const useConversations = defineStore('conversations', () => {
     } catch { /* Background polling also picks up confirmed reads. */ }
     void refresh()
   }
-  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage, receiptKey, receiptConfirmed }
+  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage, roomPreview, receiptKey, receiptConfirmed }
 })

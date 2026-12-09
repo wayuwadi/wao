@@ -10,6 +10,7 @@ interface Outgoing {
   draft: Draft
   file?: File
   fileName?: string
+  mediaType?: string
   queuedAt?: number
   status: 'queued' | 'sending' | 'confirmed' | 'failed'
   seq?: number
@@ -103,6 +104,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       draft,
       file,
       fileName: file?.name,
+      mediaType: file?.type,
       status: 'queued',
     })
     saveText()

@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
               ><small class="im-clip">{{
                 store.state.calls.some((c) => c.roomId === r.id)
                   ? '通话中 · 点击进入'
-                  : r.preview || '开始聊天吧'
+                  : store.roomPreview(r) || '开始聊天吧'
               }}</small></span
             >
             <span class="im-end"

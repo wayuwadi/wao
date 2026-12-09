@@ -27,7 +27,9 @@ public interface ConversationMapper {
     @Select("""
         SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, r.last_seq, r.updated_at,
                p.joined_seq, p.read_seq, p.pinned, p.muted,
-               CASE WHEN m.recalled THEN '消息已撤回' WHEN m.file_name IS NOT NULL THEN m.file_name
+               CASE WHEN m.recalled THEN '消息已撤回'
+                    WHEN m.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(m.body,120),''),'[图片]')
+                    WHEN m.file_name IS NOT NULL THEN m.file_name
                     ELSE LEFT(m.body,120) END AS preview,
                (SELECT COUNT(*) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
                 AND u.sender_id<>p.member_id AND NOT u.recalled) AS unread,
