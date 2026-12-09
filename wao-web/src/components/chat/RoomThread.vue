@@ -11,6 +11,7 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const props = defineProps<{
@@ -94,6 +95,8 @@ const choosing = ref(false),
   older = ref(false),
   away = ref(false),
   newCount = ref(0)
+const noteDrafts = conversationNoteDrafts(me, id, props.room.joinedSeq)
+let noteSelection = ''
 const draftKey = 'wao.im.draft.' + me + '.' + id + '.' + props.room.joinedSeq
 const draft = ref(''),
   token = ref(crypto.randomUUID()),
@@ -464,14 +467,29 @@ function prepare(single?: number) {
   menu.value = 0
   drawer.value = 'ai'
   failure.value = ''
-  if (!draftChanged.value || saved.value) excerpt()
+  const key = selectionKey(chosen.value)
+  if (key === noteSelection && draftChanged.value) return
+  noteSelection = key
+  const previous = noteDrafts.get(key)
+  if (previous) {
+    summary.value = previous.text
+    noteId.value = previous.id
+    draftChanged.value = true
+    saved.value = false
+  } else excerpt()
 }
 function modifiedNote() {
   draftChanged.value = true
   saved.value = false
   noteId.value = crypto.randomUUID().replace(/-/g, '')
+  rememberNote()
+}
+function rememberNote() {
+  if (noteSelection && active()) noteDrafts.save({ key: noteSelection, id: noteId.value, text: summary.value })
 }
 function excerpt() {
+  noteSelection = selectionKey(chosen.value)
+  noteDrafts.remove(noteSelection)
   draftChanged.value = false
   summary.value = chosen.value
     .map((m) => '[' + m.seq + '] ' + m.author + ' · ' + m.body)
@@ -481,6 +499,7 @@ function excerpt() {
 }
 async function organize() {
   if (thinking.value || !chosen.value.length) return
+  const key = selectionKey(chosen.value)
   const seqs = chosen.value.map((m) => m.seq)
   if (Math.max(...seqs) - Math.min(...seqs) >= 60) {
     failure.value = '请在连续 60 条消息中选择'
@@ -491,11 +510,13 @@ async function organize() {
   emit('shine')
   try {
     const result = await im.summarize(id, seqs)
-    if (active()) {
+    if (active() && key === selectionKey(chosen.value)) {
+      noteSelection = key
       summary.value = result
       draftChanged.value = true
       noteId.value = crypto.randomUUID().replace(/-/g, '')
       saved.value = false
+      rememberNote()
     }
   } catch (e) {
     failure.value = reporting(e) + ' · 可直接编辑原文摘录'
@@ -505,6 +526,10 @@ async function organize() {
 }
 async function save() {
   if (!summary.value.trim() || busy.value || !data.apiLive) return
+  if (noteSelection !== selectionKey(chosen.value)) {
+    failure.value = '选中的消息已变化，请重新核对原文再保存'
+    return
+  }
   busy.value = true
   failure.value = ''
   try {
@@ -518,6 +543,7 @@ async function save() {
     )
     if (key && active()) {
       saved.value = true
+      noteDrafts.remove(noteSelection)
       draftChanged.value = false
       toast('已存为小记')
     }
