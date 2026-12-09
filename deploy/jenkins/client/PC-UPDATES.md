@@ -1,8 +1,8 @@
 # Mac 和 Windows 试用版一起更新
 
-两端采用同一版本、同一个 main 提交和同一次成功的 PC desktop 构建。公开 CI 只构建、测试、归档，不接触发布密钥。Windows 维护者用原 Tauri 私钥签名，私有 Jenkins 校验后发布。这里的签名用于客户端更新验签，不包含 Windows Authenticode 或 Apple Developer ID 公证。正式 Mac 分发仍按 wao-client/README.md 执行。
+两端采用同一版本、同一个 main 提交和同一次成功的 PC desktop 构建。维护者用原 Tauri 私钥签名，交付任务验签后发布。切换至 Actions 后，签名完成可直接运行 Production delivery 的 desktop 操作。详见[交付流程](../../../docs/ci-cd.md)。
 
-## 首次接入
+## 原 Jenkins 安装与签名机
 
 - 签名机安装 Git、Node 24、Python 3.11 以上（命令 python）、GitHub CLI 和 minisign，gh 登录后应能读取主仓库 Actions 制品。使用干净的可信 main。在加载密钥前安装依赖。私有环境设置 TAURI_SIGNING_PRIVATE_KEY_PATH 指向与 tauri.conf.json 原公钥配对的 Tauri 私钥，密码由本机安全环境提供给 TAURI_SIGNING_PRIVATE_KEY_PASSWORD。不要把口令写进命令、仓库或公共 CI。不要使用 Mac 本机专用密钥。没有原密钥时，旧客户端无法直接信任新包。
 - 私有 Jenkins 新建独立 Pipeline from SCM，固定 wayuwadi/wao 的 main，脚本为 deploy/jenkins/client/Jenkinsfile.updates。仅在受信任的 windows 节点提供 Git、PowerShell 7、Python 3.11+ 和 minisign。禁止 PR、Fork 和非维护者改动此任务。Jenkins 不需要私钥。

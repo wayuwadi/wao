@@ -58,7 +58,7 @@ Mac 和 Windows 试用版复用网页业务界面，在 `wao-client` 独立构�
 
 ## 开发与部署
 
-从最新 `main` 创建分支，本地完成相称验证后提交 PR。公开 CI 不接触生产凭据；维护者 Jenkins 只从受信任 `main` 发布生产。
+从最新 `main` 创建分支，提交 PR 并由另一位维护者审核。GitHub Actions 运行源码检查和双端构建。生产切换方式见[可分享的 CI/CD 流程图](docs/ci-cd.md)。
 
 ```bash
 mvn test

@@ -1,0 +1,218 @@
+"""Forced-command SSH endpoint on Windows2. Requires Python 3.11+."""
+import contextlib
+from datetime import datetime, timezone
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import time
+import zipfile
+
+V33 = "V33__task_completed_at_and_webhook_switch.sql"
+SHA = r"[a-f0-9]{40}"
+IDENTIFIER = SHA + r"-[0-9]{17}"
+REQUIRED = {"web/index.html", "web/edge-bootstrap.js", *(
+    f"games/{game}/index.html" for game in ("dino", "rift", "starfield", "beasts", "camp"))}
+PC_CONFIG = {f"wao-client/src-tauri/{name}" for name in
+             ("tauri.conf.json", "tauri.windows.conf.json", "tauri.macos.conf.json")}
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def legacy(base):
+    conf = read(base / "production-build.private.json")
+    path = Path(conf["legacyMigrationsDirectory"]) / V33
+    if digest(path) != conf["legacyMigrationSha256"].lower():
+        raise ValueError("Protected migration checksum mismatch")
+    return path
+
+
+@contextlib.contextmanager
+def release_lock(base):
+    # Existing Jenkins opens this file with FileShare.None. Windows denies
+    # our open while Jenkins holds it and denies Jenkins while we hold it.
+    with (base / "deploy.lock").open("a+b") as f:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def safe_member(name):
+    parts = name.split("/")
+    if any(not p or p in (".", "..") or p.endswith((" ", ".")) or
+           re.search(r'[<>:"\\|?*\x00-\x1f]', p) or
+           re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", p) for p in parts):
+        return False
+    return name in PC_CONFIG | {"server.jar", "gateway.jar"} or parts[0] in ("web", "games") and len(parts) > 1
+
+
+def unpack(archive, dest):
+    names = set()
+    total = 0
+    with zipfile.ZipFile(archive) as z:
+        for member in z.infolist():
+            name = member.filename
+            folded = name.casefold()
+            total += member.file_size
+            if not safe_member(name) or folded in names or total > 3 * 1024**3:
+                raise ValueError("Unexpected release archive member")
+            names.add(folded)
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(member) as src, path.open("xb") as out:
+                shutil.copyfileobj(src, out)
+    if any(not (dest / name).is_file() for name in REQUIRED | PC_CONFIG):
+        raise ValueError("Incomplete web, game or desktop metadata")
+
+
+def stage(base, sha, previous, build_number, changed, checksum, stream):
+    active = read(base / "active.json")
+    if active["sha"] != previous or not re.fullmatch(IDENTIFIER, active["id"]):
+        raise ValueError("Active release changed; rebuild from current main")
+    releases = base / "releases"
+    with tempfile.TemporaryDirectory(dir=releases) as work:
+        temp = Path(work)
+        archive = temp / "upload.zip"
+        with archive.open("xb") as out:
+            while chunk := stream.read(1024**2):
+                out.write(chunk)
+                if out.tell() > 2 * 1024**3:
+                    raise ValueError("Release archive is too large")
+        if digest(archive) != checksum:
+            raise ValueError("Release transfer checksum mismatch")
+        payload = temp / "payload"
+        payload.mkdir()
+        unpack(archive, payload)
+        for service in ("server", "gateway"):
+            jar = payload / f"{service}.jar"
+            if changed and not jar.is_file():
+                raise ValueError("Missing backend artifact")
+            if not changed:
+                old = releases / active["id"] / jar.name
+                if jar.exists() or digest(old) != active[service + "Hash"].lower():
+                    raise ValueError("Static release requires the verified active backend")
+                shutil.copyfile(old, jar)
+        with zipfile.ZipFile(payload / "server.jar") as jar:
+            name = "BOOT-INF/classes/db/migration/" + V33
+            if jar.namelist().count(name) != 1 or hashlib.sha256(jar.read(name)).hexdigest() != digest(legacy(base)):
+                raise ValueError("Packaged Flyway migration changed")
+        hashes = {p.relative_to(payload).as_posix(): digest(p).upper()
+                  for p in payload.rglob("*") if p.is_file()}
+        now = datetime.now(timezone.utc)
+        release_id = sha + "-" + now.strftime("%Y%m%d%H%M%S%f")[:17]
+        manifest = dict(id=release_id, sha=sha, created=now.isoformat(), serverHash=hashes["server.jar"],
+                        gatewayHash=hashes["gateway.jar"], files=hashes, javaTests="passed",
+                        source="GitHub main", buildNumber=build_number, backendChanged=changed,
+                        backendSha=sha if changed else active.get("backendSha") or previous,
+                        previousId=active["id"])
+        atomic(payload / "manifest.json", manifest)
+        payload.rename(releases / release_id)
+        atomic(base / "staged.json", manifest)
+        return release_id
+
+
+def promote(base, release_id):
+    active = read(base / "active.json")
+    if active["id"] == release_id:
+        return
+    manifest = read(base / "releases" / release_id / "manifest.json")
+    if manifest["id"] != release_id or manifest["previousId"] != active["id"]:
+        raise ValueError("Staged release no longer matches the active base")
+    queue = base / "queue"
+    request, result = queue / "request.json", queue / "result.json"
+    # Persist the unresolved ID even if the coordinator consumes request.json.
+    marker = base / "actions-pending.json"
+    for path in (marker, request):
+        if path.exists():
+            other = read(path)["id"]
+            if other != release_id and (not result.exists() or read(result)["id"] != other):
+                raise ValueError("An earlier deployment still needs confirmation")
+    prior = read(result) if result.exists() else {}
+    if prior.get("id") != release_id:
+        resume = marker.exists() and read(marker)["id"] == release_id
+        if not resume:
+            atomic(request, manifest)
+            atomic(marker, {"id": release_id})
+    for _ in range(180):
+        if result.exists():
+            receipt = read(result)
+            if receipt.get("id") == release_id:
+                if receipt.get("status") != "SUCCESS":
+                    raise ValueError("Coordinator rejected the release")
+                actual = read(base / "active.json")
+                if actual["id"] == release_id and actual["sha"] == manifest["sha"]:
+                    marker.unlink(missing_ok=True)
+                    return
+        time.sleep(2)
+    raise TimeoutError("Coordinator confirmation pending; inspect before retry")
+
+
+def desktop(base, config, sha):
+    active = read(base / "active.json")
+    if active["sha"] != sha or not re.fullmatch(IDENTIFIER, active["id"]):
+        raise ValueError("Desktop release must match the active website")
+    root = base / "releases" / active["id"]
+    helper = Path(__file__).with_name("prepare-private-updates.py")
+    spec = importlib.util.spec_from_file_location("updates", helper)
+    updates = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(updates)
+    destination = Path(config["desktopReleaseDirectory"])
+    raw = Path(config["desktopInbox"]) / sha
+    updates.publish(root, raw, destination, sha)
+
+
+def main():
+    # Administrator-owned absolute paths. This account has no interactive shell.
+    config = read(Path(__file__).with_name("delivery.private.json"))
+    base = Path(config["runtimeRoot"]) / "deploy/data/windows-server"
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if command == "base":
+        active = read(base / "active.json")
+        if not re.fullmatch(SHA, active["sha"]):
+            raise ValueError("Invalid active SHA")
+        print(active["sha"])
+    elif command == "legacy":
+        sys.stdout.buffer.write(legacy(base).read_bytes())
+    elif match := re.fullmatch(f"stage ({SHA}) ({SHA}) ([0-9]+) ([01]) ([a-f0-9]{{64}})", command):
+        sha, previous, build, changed, checksum = match.groups()
+        with release_lock(base):
+            print(stage(base, sha, previous, build, changed == "1", checksum, sys.stdin.buffer))
+    elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
+        with release_lock(base):
+            promote(base, match[1])
+    elif match := re.fullmatch(f"desktop ({SHA})", command):
+        with release_lock(base):
+            desktop(base, config, match[1])
+    else:
+        raise ValueError("Unknown deployment operation")
+
+
+if __name__ == "__main__":
+    main()
