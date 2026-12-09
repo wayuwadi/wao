@@ -1,3 +1,4 @@
+import { useConversations } from '@/stores/conversations'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -16,6 +17,19 @@ describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  })
+  it('沟通未读数附着在图标内，清零后移除角标', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+    await router.push('/')
+    const store = useConversations()
+    store.state.rooms = [{ id: 'room', unread: 101, muted: false } as typeof store.state.rooms[number]]
+    const view = mount(SideNav, { global: { plugins: [router], stubs: { Popover: { template: '<slot />' } } } })
+    const badge = view.get('[aria-label="沟通，101 条未读"] .side-nav-icon .side-chat-unread')
+    expect(badge.text()).toBe('99+')
+    store.state.rooms = []
+    await view.vm.$nextTick()
+    expect(view.find('.side-chat-unread').exists()).toBe(false)
+    view.unmount()
   })
   it('桌面版的升级按钮紧邻头像上方，切换侧栏时保持位置', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
