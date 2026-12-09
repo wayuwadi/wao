@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
 import MacAccountPanel from "@/components/settings/MacAccountPanel.vue"
 import AgentMemoryPanel from '@/components/settings/AgentMemoryPanel.vue'
 import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
@@ -488,7 +489,7 @@ async function bindFeishu() {
           <div class="s-h1">个人资料</div>
           <div class="card">
             <div class="profile-head">
-              <div class="p-av" :style="{ background: session.currentUser.color }">{{ session.currentUser.initial }}</div>
+              <PersonalAvatar :key="session.userId" />
               <div class="p-main">
                 <div class="p-name">{{ session.currentUser.name }}</div>
                 <div class="p-sub">{{ session.currentUser.role }} · {{ session.org.name }}</div>

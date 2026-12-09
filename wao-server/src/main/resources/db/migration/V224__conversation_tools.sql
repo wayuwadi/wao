@@ -1,0 +1,30 @@
+ALTER TABLE im_participant
+    ADD COLUMN flagged BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN label VARCHAR(40) NOT NULL DEFAULT '',
+    ADD COLUMN manual_unread BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN completed_seq BIGINT NULL;
+
+ALTER TABLE im_room ADD COLUMN dissolved BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE im_bot (
+    id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    room_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    name VARCHAR(60) NOT NULL,
+    token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+    FOREIGN KEY (room_id) REFERENCES im_room(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE im_message
+    MODIFY sender_id VARCHAR(32) NULL,
+    ADD COLUMN bot_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    ADD COLUMN bot_name VARCHAR(60) NULL,
+    ADD COLUMN rich_body MEDIUMTEXT NULL;
+
+CREATE TABLE im_avatar (
+    member_id VARCHAR(32) PRIMARY KEY,
+    version BIGINT NOT NULL,
+    png MEDIUMBLOB NOT NULL,
+    FOREIGN KEY (member_id) REFERENCES member(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE im_reaction MODIFY emoji VARCHAR(128) NOT NULL;

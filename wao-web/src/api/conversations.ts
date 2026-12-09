@@ -1,6 +1,11 @@
 import { http, type ApiResponse } from './http'
 
 export interface Room {
+  description?: string
+  avatarText?: string
+  avatarColor?: string
+  avatarOutline?: boolean
+  avatarVersion?: number
   id: string
   direct: boolean
   title: string
@@ -11,6 +16,10 @@ export interface Room {
   readSeq: number
   pinned: boolean
   muted: boolean
+  flagged?: boolean
+  label?: string
+  manualUnread?: boolean
+  completed?: boolean
   preview: string | null
   unread: number
   latestUnreadSeq?: number | null
@@ -19,6 +28,7 @@ export interface Room {
 export interface Participant {
   roomId: string
   memberId: string
+  avatarVersion?: number | null
   name: string
   joinedSeq: number
   readSeq: number
@@ -33,6 +43,7 @@ export interface Message {
   senderId: string
   author: string
   body: string
+  richBody?: string | null
   replySeq: number | null
   quote: string | null
   fileName: string | null
@@ -61,6 +72,7 @@ export interface Settings {
 export interface Draft {
   nonce: string
   body: string
+  richBody?: string | null
   reply?: number
 }
 const path = '/api/conversations'
@@ -68,11 +80,53 @@ async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
   return (await request).data.data
 }
 export const contacts = () => data<import('@/types').Member[]>(http.get(path + '/contacts'))
+export const filteredRooms = (group: 'mentions' | 'documents' | 'discussions') =>
+  data<string[]>(http.get(path + '/filters/' + group))
 export const inbox = () => data<Inbox>(http.get(path))
-export const createRoom = (members: string[], title: string, nonce: string) =>
-  data<string>(http.post(path, { members, title, nonce }))
+export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
+  data<string>(http.post(path, { members, title, nonce, group }))
 export const configure = (id: string, input: Settings) =>
   data<void>(http.patch(path + '/' + id, input))
+export const organizeRoom = (
+  id: string,
+  input: { flagged?: boolean; label?: string; unread?: boolean; completed?: boolean },
+) => data<void>(http.patch(path + '/' + id + '/organization', input))
+export const dissolveRoom = (id: string) => data<void>(http.delete(path + '/' + id))
+export interface GroupBot {
+  description: string
+  avatarColor: string
+  avatarVersion: number
+  id: string
+  name: string
+}
+export const avatarVersion = () => data<number | null>(http.get(path + '/avatar'))
+export const saveAvatar = (image: ArrayBuffer) =>
+  data<number>(http.put(path + '/avatar', image, { headers: { 'Content-Type': 'image/png' } }))
+export const avatarUrl = (member: string, version: number) =>
+  path + '/avatars/' + encodeURIComponent(member) + '?v=' + version
+export const groupBots = (id: string) => data<GroupBot[]>(http.get(path + '/' + id + '/bots'))
+export interface GroupProfile {
+  name: string
+  description: string
+  avatarColor: string
+  avatarText?: string
+  avatarOutline?: boolean
+  avatarImage?: string
+}
+export const profileAvatar = (room: string, version: number, bot?: string) =>
+  path + '/' + room + (bot ? '/bots/' + bot : '/profile') + '/avatar?v=' + version
+export const saveProfile = (room: string, input: GroupProfile, bot?: string) =>
+  data<void>(http.put(path + '/' + room + (bot ? '/bots/' + bot : '/profile'),input))
+export const removeMembers = (room: string, members: string[]) =>
+  data<void>(http.post(path + '/' + room + '/members/remove',members))
+export const botDetail = (room: string, bot: string) =>
+  data<{token: string | null}>(http.get(path + '/' + room + '/bots/' + bot))
+export const resetBot = (room: string, bot: string) =>
+  data<{token: string}>(http.post(path + '/' + room + '/bots/' + bot + '/reset'))
+export const addGroupBot = (id: string, input: GroupProfile) =>
+  data<{ id: string; token: string }>(http.post(path + '/' + id + '/bots', input))
+export const removeGroupBot = (id: string, bot: string) =>
+  data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
   data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
 export const fileUrl = (id: string, seq: number) => path + '/' + id + '/files/' + seq
@@ -99,6 +153,7 @@ export function send(id: string, draft: Draft, file?: File) {
   const form = new FormData()
   form.append('nonce', draft.nonce)
   form.append('body', draft.body)
+  if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
   form.append('file', file)
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
@@ -126,3 +181,28 @@ export const callState = (
 ) => data<Peer[]>(http.put(path + '/' + id + '/call/' + endpoint, signal))
 export const endCall = (id: string, endpoint: string) =>
   data<void>(http.delete(path + '/' + id + '/call/' + endpoint))
+export interface GroupLink {
+  id: string
+  title: string
+  url: string
+  document: boolean
+}
+export interface GroupEntry {
+  seq: number
+  author: string
+  body: string
+  fileName: string | null
+  mediaType: string | null
+}
+export const groupInfo = (id: string) =>
+  data<{ announcement: string | null; links: GroupLink[] }>(http.get(path + '/' + id + '/tabs'))
+export const setAnnouncement = (id: string, text: string) =>
+  data<void>(http.put(path + '/' + id + '/announcement', { text }))
+export const addGroupLink = (id: string, link: Omit<GroupLink, 'id'>) =>
+  data<void>(http.post(path + '/' + id + '/links', link))
+export const removeGroupLink = (id: string, link: string) =>
+  data<void>(http.delete(path + '/' + id + '/links/' + link))
+export const groupEntries = (id: string, pins: boolean, before?: number) =>
+  data<GroupEntry[]>(http.get(path + '/' + id + '/entries', { params: { pins, before } }))
+export const pinMessage = (id: string, seq: number, pinned: boolean) =>
+  data<void>(http.put(path + '/' + id + '/pins/' + seq, null, { params: { pinned } }))

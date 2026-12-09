@@ -9,7 +9,7 @@ export function initialRoom(rooms: Room[], saved: string | null) {
 }
 export function communicationQuickTarget(action: string, rooms: Room[]) {
   if (action !== 'tray-click' && action !== 'communication' && !action.startsWith('communication/')) return
-  const room = action.split('/')[1] || rooms.find(r => r.unread > 0 && !r.muted)?.id
+  const room = action.split('/')[1] || rooms.find(r => (r.unread > 0 || r.manualUnread) && !r.muted)?.id
   if (action === 'tray-click' && !room) return
   return { path: '/communication', query: room ? { room } : {} }
 }
@@ -39,7 +39,7 @@ export const useConversations = defineStore('conversations', () => {
     return room.preview
   }
   let request = 0
-  const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread), 0))
+  const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
   function clearRooms() {
     recent.clear()
     state.value = { rooms: [], people: [], calls: [] }

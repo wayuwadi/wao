@@ -192,6 +192,27 @@ describe('聊天发送与阅读', () => {
     expect(dialog.isConnected).toBe(false)
     expect(w.find('.im-bubble a[download]').exists()).toBe(false)
   })
+  it('连续添加图片分别预览，一次发送保留选择顺序和独立重试编号', async () => {
+    vi.spyOn(api,'messages').mockResolvedValue(page(1,0))
+    const send = vi.spyOn(api,'send').mockResolvedValueOnce(1).mockResolvedValueOnce(2)
+    URL.createObjectURL = vi.fn(() => 'blob:preview')
+    URL.revokeObjectURL = vi.fn()
+    await start()
+    await w.get('textarea').setValue('图文')
+    for (const name of ['第一张.png','第二张.png']) {
+      const file = new File(['image'],name,{type:'image/png'})
+      const event = new Event('paste',{cancelable:true,bubbles:true})
+      Object.defineProperty(event,'clipboardData',{value:{files:[file]}})
+      w.get('textarea').element.dispatchEvent(event)
+      await flushPromises()
+    }
+    expect(w.findAll('.im-compose img')).toHaveLength(2)
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    expect(send.mock.calls.map(c => c[2]?.name)).toEqual(['第一张.png','第二张.png'])
+    expect(send.mock.calls.map(c => c[1].body)).toEqual(['图文',''])
+    expect(send.mock.calls[0]![1].nonce).not.toBe(send.mock.calls[1]![1].nonce)
+  })
   it('粘贴截图只有缩略图，从发送中到确认均不会退回文件名', async () => {
     const ack = defer<number>()
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))

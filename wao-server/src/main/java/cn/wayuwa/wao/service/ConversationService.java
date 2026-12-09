@@ -2,6 +2,7 @@ package cn.wayuwa.wao.service;
 
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
+import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.dto.MemberDto;
@@ -23,9 +24,36 @@ public class ConversationService {
     private final ConversationMapper db;
     private final CallMapper calls;
 
-    public ConversationService(ConversationMapper db, CallMapper calls) {
+    private final VaultCryptoService crypto;
+    public ConversationService(ConversationMapper db, CallMapper calls, VaultCryptoService crypto) {
+        this.crypto = crypto;
         this.calls = calls;
         this.db = db;
+    }
+
+    public Long avatarVersion(String me) { return db.avatarVersion(me); }
+    public long setAvatar(String me, byte[] bytes) {
+        db.setAvatar(me, normalizeAvatar(bytes));
+        return db.avatarVersion(me);
+    }
+    private static byte[] normalizeAvatar(byte[] bytes) {
+        // Verify the PNG header and dimensions before allocating decoded pixels.
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(bytes);
+        if (bytes.length < 33 || bytes.length > 320000 || header.getLong() != 0x89504e470d0a1a0aL
+            || header.getInt() != 13 || header.getInt() != 0x49484452
+            || header.getInt() != 256 || header.getInt() != 256) throw new BadRequestException("头像需为 256 × 256 的 PNG 图片");
+        try {
+            var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+            if (image == null) throw new BadRequestException("图片不可用");
+            var output = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image,"png",output);
+            return output.toByteArray();
+        } catch (java.io.IOException error) { throw new BadRequestException("图片无法读取"); }
+    }
+    public byte[] avatar(String me, String member) {
+        Avatar image = db.avatar(me,member);
+        if (image == null) throw new NotFoundException("头像不可用");
+        return image.png();
     }
 
     public List<MemberDto> contacts(String me) {
@@ -34,15 +62,29 @@ public class ConversationService {
 
     public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {}
     public record Page(List<Message> messages, List<Reaction> reactions) {}
-    public record Create(List<String> members, String title, String nonce) {}
+    public record Create(List<String> members, String title, String nonce, boolean group) {
+        public Create(List<String> members, String title, String nonce) { this(members,title,nonce,false); }
+    }
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
-    public record Send(String nonce, String body, Long reply) {}
+    public record Send(String nonce, String body, Long reply, String richBody) {
+        public Send(String nonce, String body, Long reply) { this(nonce,body,reply,null); }
+    }
     public record Change(int revision, String body, boolean recall) {}
     public record Upload(String name, String type, byte[] bytes) {}
 
     @Transactional(readOnly = true)
     public Inbox inbox(String me) {
         return new Inbox(db.rooms(me), db.people(me), calls.rings(me));
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> filteredRooms(String me, String group) {
+        return switch (group) {
+            case "mentions" -> db.mentionedRooms(me);
+            case "documents" -> db.documentRooms(me);
+            case "discussions" -> db.discussionRooms(me);
+            default -> throw new BadRequestException("未知消息分组");
+        };
     }
 
     private static String digest(String text) {
@@ -77,15 +119,17 @@ public class ConversationService {
     }
 
     public String create(String me, Create input) {
-        Set<String> ids = directory(input.members());
+        Set<String> ids = input.group() && input.members() != null && input.members().isEmpty()
+                ? new TreeSet<>() : directory(input.members());
         ids.add(me);
-        if (ids.size() < 2) throw new BadRequestException("请选择其他成员");
-        boolean direct = ids.size() == 2;
+        if (!input.group() && ids.size() < 2) throw new BadRequestException("请选择其他成员");
+        boolean direct = !input.group() && ids.size() == 2;
         String title = direct ? "" : clean(input.title(), 80);
         String key = direct ? digest(String.join("\0", ids)) : null;
         String id = digest(direct ? "direct:" + key : "group:" + me + ":" + nonce(input.nonce())).substring(0, 32);
         db.create(id, key, title.isBlank() ? (direct ? "" : "新群聊") : title, me);
         // 重放建群请求时不得把已退出或已被移除的成员重新加入。
+        if (db.dissolved(id)) throw new ConflictException("群组已解散");
         if (db.access(id, me) == null) {
             for (String member : ids) db.join(id, member, 0);
         }
@@ -103,6 +147,158 @@ public class ConversationService {
         if (seq <= a.joinedSeq() || seq > a.lastSeq()) throw new NotFoundException("消息不可见");
     }
 
+    public record GroupInfo(String announcement, List<GroupLink> links) {}
+    private Access groupAccess(String me, String room, boolean lock) {
+        Access a = access(me,room,lock);
+        if (a.direct()) throw new BadRequestException("请选择群组");
+        return a;
+    }
+    public GroupInfo groupInfo(String me,String room) {
+        groupAccess(me,room,false);
+        return new GroupInfo(db.announcement(room),db.links(room));
+    }
+    public void announcement(String me,String room,String text) {
+        requireGroupOwner(me,room);
+        db.setAnnouncement(room,clean(text,12000));
+    }
+    public void addLink(String me,String room,GroupLink input) {
+        requireGroupOwner(me,room);
+        String title = clean(input.title(),60), url = clean(input.url(),2000);
+        if (title.isBlank()) throw new BadRequestException("请输入名称");
+        try {
+            var uri = java.net.URI.create(url);
+            if (uri.getHost() == null || !Set.of("http","https").contains(uri.getScheme()) || uri.getUserInfo() != null)
+                throw new IllegalArgumentException();
+        } catch (IllegalArgumentException e) { throw new BadRequestException("请输入有效网页地址"); }
+        db.addLink(room,new GroupLink(UUID.randomUUID().toString().replace("-",""),title,url,input.document()));
+    }
+    public void removeLink(String me,String room,String link) {
+        requireGroupOwner(me,room);
+        db.removeLink(room,link);
+    }
+    public List<Entry> entries(String me,String room,boolean pins,long before) {
+        groupAccess(me,room,false);
+        return db.entries(room,me,pins,before);
+    }
+    public void pinMessage(String me,String room,long seq,boolean pin) {
+        visible(groupAccess(me,room,true),seq);
+        if (pin) db.pinMessage(room,seq); else db.unpinMessage(room,seq);
+    }
+    public record Organization(Boolean flagged, String label, Boolean unread, Boolean completed) {}
+    public void organize(String me, String room, Organization input) {
+        Access a = access(me, room, true);
+        if (Boolean.TRUE.equals(input.completed()) || Boolean.FALSE.equals(input.unread())) db.read(room, me, a.lastSeq());
+        db.organize(room, me, input.flagged(), input.label() == null ? null : clean(input.label(),40),
+            Boolean.TRUE.equals(input.completed()) ? Boolean.FALSE : input.unread(), input.completed(), a.lastSeq());
+    }
+
+    private void requireGroupOwner(String me, String room) {
+        Access a = access(me, room, true);
+        if (a.direct() || !me.equals(a.ownerId())) throw new ForbiddenException("仅群主可以管理群组");
+    }
+    public void dissolve(String me, String room) {
+        requireGroupOwner(me, room);
+        db.removeBots(room);
+        db.removeParticipants(room);
+        db.dissolve(room);
+    }
+    public List<Bot> bots(String me, String room) {
+        if (access(me,room,false).direct()) throw new BadRequestException("请选择群聊");
+        return db.bots(room);
+    }
+    public record Profile(String name,String description,String avatarText,String avatarColor,boolean avatarOutline,String avatarImage) {}
+    private static byte[] profileImage(String value) {
+        if (value == null || value.isEmpty()) return null;
+        if (value.length()>430000) throw new BadRequestException("头像太大");
+        try { return normalizeAvatar(Base64.getDecoder().decode(value)); }
+        catch (IllegalArgumentException e) { throw new BadRequestException("头像格式错误"); }
+    }
+    public void profile(String me,String room,String bot,Profile input) {
+        requireGroupOwner(me,room);
+        String name = clean(input.name(),bot == null ? 80 : 60);
+        if (name.isEmpty()) throw new BadRequestException("请输入名称");
+        String description = clean(input.description(),256);
+        String color = input.avatarColor();
+        if (color == null || !color.matches("#[0-9a-fA-F]{6}")) throw new BadRequestException("头像颜色无效");
+        byte[] png = profileImage(input.avatarImage());
+        boolean changed = input.avatarImage()!=null;
+        if (bot == null) db.groupProfile(room,name,description,clean(input.avatarText(),12),color,input.avatarOutline(),changed,png);
+        else {
+            requireBot(room,bot);
+            db.botProfile(room,bot,name,description,color,changed,png);
+        }
+    }
+    public byte[] profileAvatar(String me,String room,String bot) {
+        groupAccess(me,room,false);
+        Avatar avatar = bot == null ? db.roomAvatar(room) : db.botAvatar(room,bot);
+        if (avatar == null || avatar.png() == null) throw new NotFoundException("头像不可用");
+        return avatar.png();
+    }
+    private void requireBot(String room,String bot) {
+        if (db.bots(room).stream().noneMatch(b -> b.id().equals(bot))) throw new NotFoundException("机器人不存在");
+    }
+    public NewBot botDetail(String me,String room,String bot) {
+        requireGroupOwner(me,room);
+        requireBot(room,bot);
+        BotSecret secret = db.botSecret(room,bot);
+        return new NewBot(bot,secret == null || secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(),secret.nonce()));
+    }
+    public NewBot resetBot(String me,String room,String bot) {
+        requireGroupOwner(me,room);
+        requireBot(room,bot);
+        return saveSecret(room,bot,newToken());
+    }
+    private String newToken() {
+        byte[] secret = new byte[32];
+        RANDOM.nextBytes(secret);
+        return HexFormat.of().formatHex(secret);
+    }
+    private NewBot saveSecret(String room,String bot,String token) {
+        var encrypted = crypto.encrypt(token);
+        db.setSecret(room,bot,digest(token),encrypted.ciphertext(),encrypted.nonce());
+        return new NewBot(bot,token);
+    }
+    public record NewBot(String id, String token) {}
+    public NewBot createBot(String me,String room,Profile input) {
+        NewBot created = addBot(me,room,input.name());
+        if (input.avatarColor() != null) profile(me,room,created.id(),input);
+        return created;
+    }
+    private NewBot addBot(String me, String room, String value) {
+        requireGroupOwner(me,room);
+        String name = clean(value,60);
+        if (name.isEmpty()) throw new BadRequestException("请填写机器人名称");
+        String token = newToken();
+        String id = UUID.randomUUID().toString().replace("-","");
+        db.addBot(id,room,name,digest(token));
+        return saveSecret(room,id,token);
+    }
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+    public void removeBot(String me, String room, String bot) {
+        requireGroupOwner(me,room);
+        db.removeBot(room,bot);
+    }
+    public long notifyBot(String token, String text) {
+        String body = clean(text,12000);
+        if (body.isBlank()) throw new BadRequestException("请填写通知文字");
+        String hash = digest(token);
+        Hook hook = db.hook(hash);
+        if (hook == null) throw new NotFoundException("Webhook 不可用");
+        db.lock(hook.roomId());
+        Long last = db.lastSeq(hook.roomId());
+        if (last == null || db.hook(hash) == null) throw new NotFoundException("Webhook 不可用");
+        long seq = last + 1;
+        db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body);
+        db.advance(hook.roomId(),seq);
+        return seq;
+    }
+
+    public void removeMembers(String me,String room,List<String> members) {
+        requireGroupOwner(me,room);
+        Set<String> selected = directory(members);
+        if (selected.contains(me)) throw new BadRequestException("不能移除群主");
+        for (String member : selected) db.leave(room,member);
+    }
     public void settings(String me, String room, Settings input) {
         Access a = access(me, room, true);
         db.preferences(room, me, input.pinned(), input.muted());
@@ -147,6 +343,7 @@ public class ConversationService {
         long seq = a.lastSeq() + 1;
         db.insert(room, seq, me, token, body, input.reply(),
                 upload == null ? null : upload.name(), upload == null ? null : upload.type());
+        if (input.richBody() != null && !body.isEmpty()) db.setRichBody(room,seq,clean(input.richBody(),96000));
         if (upload != null) db.attach(room, seq, upload.bytes());
         db.advance(room, seq);
         return seq;
@@ -169,11 +366,14 @@ public class ConversationService {
         }
     }
 
+    private static final Set<String> DEFAULT_REACTIONS = Set.of(
+        "👌 👍 🙏 💪 🫰 👏 🤜 🙌 ✅ 😀 😊 😄 😁 😆 😅 😂 🤣 🥰 😜 😎 🤓 😏 🤪 🥺 😭 😳 🤫 🫡 😒 🤧 😚 🫢 🙄 🌚 🙂 🐱 🐶 🌹 ❤️ 🎉 😌 🤭 😋 🤩 😍 😘 🥳 😇 💯 🔥 👀 🤔 👋 ✨ 💡 🚀 🎊 🤝 ☕ 🍰 💙 🫶 🌟 🤗 😴 🥲 😮 😬 😱 💕".split(" "));
+
     public void react(String me, String room, long seq, String emoji) {
         visible(access(me, room, true), seq);
         db.clearReactions(room, seq, me);
         if (emoji.isEmpty()) return;
-        if (!Set.of("👍", "❤️", "😂", "🎉", "👀", "✅").contains(emoji))
+        if (!DEFAULT_REACTIONS.contains(emoji) && !emoji.matches("fs\\|[a-zA-Z0-9_-]{1,64}\\|[^\\p{Cntrl}|]{1,48}"))
             throw new BadRequestException("不支持此表情");
         if (db.react(room, seq, me, emoji) != 1) throw new ConflictException("消息已撤回");
     }

@@ -323,6 +323,8 @@
 /* 消息内独立选择色系，明暗跟随 WAO。 */
 :root {
   --wao-im-sky: #f0f6ff;
+  --wao-im-selected: #e4edfc;
+  --wao-im-outgoing: #d2e3ff;
   --wao-im-mint: #43cbbc;
   --wao-im-violet: #7765ed;
   --wao-im-ice: #369ed4;
@@ -332,6 +334,8 @@
 }
 :root[data-theme='dark'] {
   --wao-im-sky: #0a1023;
+  --wao-im-selected: #253856;
+  --wao-im-outgoing: #264575;
   --wao-im-mint: #72eedb;
   --wao-im-violet: #9d97ff;
   --wao-im-ice: #7ad0fe;
