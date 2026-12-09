@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, vi, expect } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { initialRoom, useConversations } from '@/stores/conversations'
+import { communicationQuickTarget, initialRoom, useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 import * as im from '@/api/conversations'
@@ -24,6 +24,12 @@ describe('沟通 · 私聊与群聊', () => {
     expect(initialRoom(state.rooms, null)).toBe(direct)
     expect(initialRoom([group], null)).toBe(group)
     expect(initialRoom([], null)).toBeUndefined()
+  })
+  it('托盘左键按未读状态导航，菜单仍可直接打开消息', () => {
+    expect(communicationQuickTarget('tray-click', [group, direct])).toEqual({ path: '/communication', query: { room: 'direct' } })
+    expect(communicationQuickTarget('tray-click', [group, { ...direct, unread: 0 }])).toBeUndefined()
+    expect(communicationQuickTarget('communication', [])).toEqual({ path: '/communication', query: {} })
+    expect(communicationQuickTarget('communication/group', [direct])).toEqual({ path: '/communication', query: { room: 'group' } })
   })
   it('迟到的成员数据不能进入新账号', async () => {
     let resolve!: (v: im.Inbox) => void

@@ -48,6 +48,15 @@ extern "C" {
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
 }
 
+fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.emit("quick", action);
+    }
+}
+
 fn communication_label(profile: &str) -> String {
     format!("chat-{}", hash(profile.as_bytes()))
 }
@@ -1329,7 +1338,19 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let tray = tray.icon_templated(MENU_BAR_MARK);
             #[cfg(windows)]
-            let tray = tray.icon(app.default_window_icon().unwrap().clone());
+            let tray = tray
+                .icon(app.default_window_icon().unwrap().clone())
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event {
+                        show_main_for_quick_action(tray.app_handle(), "tray-click");
+                    }
+                });
             tray.menu(&menu)
                 .on_menu_event(|app, event| {
                     let action = match event.id().as_ref() {
@@ -1337,12 +1358,7 @@ pub fn run() {
                         id @ ("open" | "communication" | "task" | "note" | "drawing") => id,
                         _ => return,
                     };
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                        let _ = w.emit("quick", action);
-                    }
+                    show_main_for_quick_action(app, action);
                 })
                 .build(app)?;
             Ok(())

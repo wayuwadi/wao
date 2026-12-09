@@ -6,6 +6,12 @@ import { inbox, type Inbox, type Page, type Room } from '@/api/conversations'
 export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
 }
+export function communicationQuickTarget(action: string, rooms: Room[]) {
+  if (action !== 'tray-click' && action !== 'communication' && !action.startsWith('communication/')) return
+  const room = action.split('/')[1] || rooms.find(r => r.unread > 0 && !r.muted)?.id
+  if (action === 'tray-click' && !room) return
+  return { path: '/communication', query: room ? { room } : {} }
+}
 export const useConversations = defineStore('conversations', () => {
   const session = useSessionStore()
   const state = ref<Inbox>({ rooms: [], people: [], calls: [] })

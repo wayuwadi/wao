@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import { createRoom, type Room } from '@/api/conversations'
@@ -87,6 +87,12 @@ watch(() => router.currentRoute.value.query.room, (id) => {
   target = typeof id === 'string' ? id : ''
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = '' }
 }, { immediate: true })
+// A tray click may repeat the same URL after a manual switch to another room.
+const stopRepeatOpen = router.afterEach((to, _from, failure) => {
+  if (to.name === 'communication' && typeof to.query.room === 'string' &&
+      isNavigationFailure(failure, NavigationFailureType.duplicated) &&
+      store.state.rooms.some(r => r.id === to.query.room)) open(to.query.room)
+})
 function restore() {
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = ''; return }
   if (!store.ready || current.value) return
@@ -191,6 +197,7 @@ onMounted(() => {
   window.addEventListener('online', resume)
 })
 onBeforeUnmount(() => {
+  stopRepeatOpen()
   generation++
   poll.stop()
   window.removeEventListener('online', resume)
