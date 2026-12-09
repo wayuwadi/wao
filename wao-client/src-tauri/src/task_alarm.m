@@ -36,20 +36,43 @@ static BOOL timedOut(dispatch_semaphore_t signal) {
     return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
 }
 
-// Called on the workspace blocking worker. Finish the Notification Center write
-// before accepting the next unread count, including zero after the final read.
+static const UNAuthorizationOptions chatOptions =
+    UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
+
+API_AVAILABLE(macos(13.0))
+static void writeChatBadge(UNUserNotificationCenter *center, NSInteger count) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [center setBadgeCount:count withCompletionHandler:^(NSError *error) {
+        (void)error;
+        dispatch_semaphore_signal(done);
+    }];
+    timedOut(done);
+}
+
 void wao_chat_badge(long long unread) {
     if (@available(macOS 13.0, *)) {
-        @autoreleasepool {
-            dispatch_semaphore_t done = dispatch_semaphore_create(0);
-            [UNUserNotificationCenter.currentNotificationCenter setBadgeCount:unread
-                withCompletionHandler:^(NSError *error) {
-                    // Dock tile and menu bar are updated independently of notification permission.
-                    (void)error;
-                    dispatch_semaphore_signal(done);
-                }];
-            timedOut(done);
-        }
+        static dispatch_queue_t queue;
+        static dispatch_once_t initQueue, requestPermission;
+        static NSInteger current = -1;
+        dispatch_once(&initQueue, ^{
+            queue = dispatch_queue_create("cn.wayuwa.wao.chat-badge", DISPATCH_QUEUE_SERIAL);
+        });
+        dispatch_async(queue, ^{
+            if (current == unread) return;
+            current = unread;
+            UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+            if (unread > 0) {
+                dispatch_once(&requestPermission, ^{
+                    [center requestAuthorizationWithOptions:chatOptions completionHandler:^(BOOL allowed, NSError *error) {
+                        if (allowed && !error) {
+                            // The user may have read everything while the system prompt was open.
+                            dispatch_async(queue, ^{ writeChatBadge(center, current); });
+                        }
+                    }];
+                });
+            }
+            writeChatBadge(center, current);
+        });
     }
 }
 
@@ -65,7 +88,7 @@ int wao_chat_alert(const char *scope, const char *room, const char *title) {
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
         dispatch_semaphore_t signal = dispatch_semaphore_create(0);
         __block BOOL saved = NO;
-        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
+        [center requestAuthorizationWithOptions:chatOptions
             completionHandler:^(BOOL allowed, NSError *error) {
                 if (!allowed) { dispatch_semaphore_signal(signal); return; }
                 [center addNotificationRequest:request withCompletionHandler:^(NSError *err) {
