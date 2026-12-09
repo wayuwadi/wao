@@ -71,10 +71,12 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
         <button class="item"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
-          :aria-label="nav.itemMeta(id)?.label" :title="nav.itemMeta(id)?.label" @click="go(id)">
-          <i :class="nav.itemMeta(id)?.icon" aria-hidden="true"></i>
+          :aria-label="id === 'communication' && conversations.unread ? '沟通，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="nav.itemMeta(id)?.label" @click="go(id)">
+          <span class="side-nav-icon">
+            <i :class="nav.itemMeta(id)?.icon" aria-hidden="true"></i>
+            <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
+          </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
-          <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
         </button>
         </template>
       </div>
@@ -154,12 +156,21 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   color: var(--wao-text);
 }
 
+.side-nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .side-chat-unread {
-  margin-left: auto;
+  position: absolute;
+  top: 0;
+  left: 100%;
+  transform: translate(-38%, -40%);
+  min-width: 14px;
+  line-height: 14px;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
   border-radius: 9px;
   background: var(--wao-danger);
   color: #fff;
-  padding: 1px 5px;
+  padding: 0 3px;
   font-size: 10px;
 }
 .all-functions {

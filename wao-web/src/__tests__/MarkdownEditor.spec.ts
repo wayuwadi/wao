@@ -43,6 +43,7 @@ async function mountEditor(props: {
   previewImages?: boolean
   imageReferences?: boolean
   noteMediaCopy?: boolean
+  retryNoteUploads?: boolean
   activeImageReference?: number | null
   placeholder?: string
   allowH1?: boolean
@@ -2270,6 +2271,32 @@ describe('MarkdownEditor（所见即所得）', () => {
     done('/api/images/mobile/raw', 'mobile.png')
     await flushPromises()
     expect(w.find('.md-body img').attributes('src')).toBe('/api/images/mobile/raw')
+    w.unmount()
+  })
+
+  it('小记保存会重试原图片，成功插入后才继续；重复失败时保留原文件', async () => {
+    const w = await mountEditor({ modelValue: '草稿正文', retryNoteUploads: true })
+    const picker = w.find('input[type="file"]')
+    const file = new File(['pixels'], 'note.png', { type: 'image/png' })
+    Object.defineProperty(picker.element, 'files', { value: [file], configurable: true })
+    await picker.trigger('change')
+    const reply = (i: number, url: string | null) => {
+      const [original, done] = w.emitted('upload-image')![i]! as [File, (url: string | null, name: string) => void]
+      expect(original).toBe(file)
+      done(url, file.name)
+    }
+    reply(0, null)
+    await nextTick()
+    expect(w.get('.upload-queue').text()).toContain('重试')
+    const first = w.vm.finishNoteUploads()
+    reply(1, null)
+    expect(await first).toBe(false)
+    const second = w.vm.finishNoteUploads()
+    reply(2, '/api/images/note/raw')
+    expect(await second).toBe(true)
+    expect(w.vm.hasNoteUploads()).toBe(false)
+    expect(w.findAll('.md-body img')).toHaveLength(1)
+    expect(w.vm.currentContent()?.markdown).toContain('草稿正文')
     w.unmount()
   })
 

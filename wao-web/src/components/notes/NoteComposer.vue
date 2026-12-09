@@ -38,7 +38,7 @@ const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('p', { role: 'status' }, '正在加载编辑器…') }),
 })
-const noteEditor = ref<{ drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean } | null>(null)
+const noteEditor = ref<{ finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -346,6 +346,10 @@ let baseNote = props.note && (!restored || initial.baseRev != null && initial.ba
 const saving = ref(false)
 watch(saving, value => emit('saving-change', value), { flush: 'sync' })
 const error = ref('')
+const uploadError = ref('')
+watch(() => noteEditor.value?.hasNoteUploads?.(), (pending, previous) => {
+  if (previous && !pending) uploadError.value = ''
+})
 const draftError = ref(false)
 const status = ref(restored ? '已恢复草稿' : '')
 let resetting = false
@@ -357,7 +361,7 @@ const dirty = computed(() => contentDirty.value || polishChanged.value || !!reco
 const footerStatus = computed(() => {
   if (props.loading) return '正在加载…'
   if (saving.value) return '保存中…'
-  if (error.value || draftError.value) return ''
+  if (error.value || uploadError.value || draftError.value) return ''
   if (dirty.value) return '草稿待保存'
   return status.value || (props.note ? '已保存' : '')
 })
@@ -377,7 +381,8 @@ useNoteTagChanges(change => {
     try { localStorage.setItem(tagUsageKey, JSON.stringify(usage)) } catch { /* 不阻断输入。 */ }
   }
 })
-const canSave = computed(() => (!!text.value.trim() || !!props.note && polishChanged.value && !contentDirty.value)
+const finishingUploads = ref(false)
+const canSave = computed(() => (!!text.value.trim() || noteEditor.value?.hasNoteUploads?.() || !!props.note && polishChanged.value && !contentDirty.value)
   && !sketch.value && !saving.value && !creatingTag.value && !tagManaging.value && !props.loading)
 const exitOpen = ref(false)
 const exitSaveButton = ref<HTMLButtonElement>()
@@ -518,6 +523,17 @@ async function createWithAvailableId<T>(request: (docId: string) => Promise<T>):
 }
 
 async function save(explicit = false) {
+  if (saving.value || finishingUploads.value) return
+  if (noteEditor.value?.hasNoteUploads?.()) {
+    finishingUploads.value = true
+    try {
+      if (!await noteEditor.value.finishNoteUploads?.()) {
+        uploadError.value ||= '附件仍未上传，请重试或移除附件后保存正文'
+        return
+      }
+      await nextTick()
+    } finally { finishingUploads.value = false }
+  }
   const polishOnly = !!props.note && polishChanged.value && !contentDirty.value
   const current = polishOnly ? undefined : noteEditor.value?.currentContent?.()
   if (current) { content.value = current; text.value = current.markdown }
@@ -668,21 +684,22 @@ function focusImageReference(index: number) { return noteEditor.value?.focusImag
 defineExpose({ save, dirty, appendPlainText, requestExit, focusImageReference })
 useSaveBeforeRefresh(async () => {
   if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
-  if (saving.value) throw new Error('小记正在保存，请完成后再刷新')
-  if (!dirty.value) return
+  if (saving.value || finishingUploads.value) throw new Error('小记正在保存，请完成后再刷新')
+  if (!dirty.value && !noteEditor.value?.hasNoteUploads?.()) return
   await save()
-  if (dirty.value || error.value) throw new Error(error.value || '小记尚未保存，输入已保留，请先完成保存')
+  if (dirty.value || error.value || noteEditor.value?.hasNoteUploads?.()) throw new Error(error.value || uploadError.value || '小记尚未保存，输入已保留，请先完成保存')
 })
 
 async function uploadImage(file: File, done: (url: string | null, name: string) => void) {
   try {
     if (!data.apiLive) throw new Error('服务尚未连接，请稍后重试上传')
     if (file.size > data.MAX_IMAGE_BYTES) throw new Error('图片超过 10MB，请选择较小的图片')
-    const image = await data.uploadImage(file, '小记', { requirePersisted: true })
+    const image = await data.uploadImage(file, '小记', { requirePersisted: true, throwOnError: true })
     if (!image) throw new Error('图片上传失败，请重试')
+    uploadError.value = ''
     done(image.url, image.name)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '图片上传失败，请重试'
+    uploadError.value = cause instanceof Error ? cause.message : '图片上传失败，请重试'
     done(null, file.name)
   }
 }
@@ -695,7 +712,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     if (!item) throw new Error('文件上传失败，请重试')
     done(item)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '文件上传失败，请重试'
+    uploadError.value = cause instanceof Error ? cause.message : '文件上传失败，请重试'
     done(null)
   }
 }
@@ -721,7 +738,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     <div class="editor-space" @keydown.capture.exact="onComposerEditorKeydown" @keydown.capture.shift.exact="onComposerEditorKeydown" @keydown.ctrl.enter.prevent="save(true)" @keydown.meta.enter.prevent="save(true)">
       <NoteTagContextMenu ref="tagMenu" :choices="choices" :disabled="saving || creatingTag" @saving-change="tagManaging = $event" />
       <div class="composer-editor-layout"><div class="composer-editor-main">
-      <MarkdownEditor :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 polishable link-controls image-controls image-context-controls selection-image preview-images note-media-copy
+      <MarkdownEditor retry-note-uploads :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 polishable link-controls image-controls image-context-controls selection-image preview-images note-media-copy
         :image-references="contained || imageMode === 'references'" :active-image-reference="activeImage" @image-reference="locateDraftImage"
         :article-image-key="`note:${session.currentUser.id}:${id}`"
         :article-image-generation="false" :article-image-upload="false"
@@ -748,7 +765,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     </Teleport>
     <footer class="composer-footer">
       <NoteComposerTags v-if="inline" v-model="newTag" :choices="quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)" />
-      <p v-if="error" class="composer-footer-notice error" role="alert">{{ error }}。正文仍在，可原地重试。</p>
+      <p v-if="error || uploadError" class="composer-footer-notice error" role="alert">{{ error || uploadError }}。正文仍在，可原地重试。</p>
       <p v-else-if="draftError && !saving" class="composer-footer-notice error" role="alert">{{ status }}</p>
       <p v-else-if="!note && companionMessageId" class="composer-footer-notice">对话草稿保存后可手动配图。</p>
       <div class="composer-footer-row">
@@ -769,8 +786,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
             <span :id="polishHintId" hidden>{{ polishHint }}</span>
           </label>
           <WaoButton class="save-note" variant="primary" title="Ctrl / ⌘ + Enter 保存" aria-keyshortcuts="Control+Enter Meta+Enter"
-            :aria-busy="saving || undefined" :disabled="!canSave" @click="save(true)">
-            {{ error ? '重试保存' : note ? '保存修改' : '记下来了' }}
+            :aria-busy="saving || undefined" :disabled="!canSave || finishingUploads" @click="save(true)">
+            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : '记下来了' }}
           </WaoButton>
         </div>
       </div>

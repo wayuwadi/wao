@@ -411,6 +411,14 @@ export function installTransport(
     }
     if (host.online && !host.offline && navigator.onLine) {
       try {
+        // Send materialized bytes across the desktop URI scheme. WKWebView can
+        // omit file-backed parts when forwarding a streamed multipart request.
+        if (method === "post" && path === "/api/images" && config.data instanceof FormData) {
+          const form = new Response(config.data);
+          config.headers.setContentType(form.headers.get("Content-Type")!);
+          config.data = await form.arrayBuffer();
+          if (session.accountId !== host.account?.accountId || session.member.id !== host.account?.member.id) throw Error("账号已切换");
+        }
         const result = await network(config);
         if (
           session.accountId !== host.account?.accountId ||
