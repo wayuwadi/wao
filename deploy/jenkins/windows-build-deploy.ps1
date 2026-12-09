@@ -76,6 +76,11 @@ try {
     }
     Write-Host 'Static-only changes: reuse verified backend artifacts and keep backend processes running'
   }
+  $desktopConfigs = 'wao-client/src-tauri'
+  New-Item -ItemType Directory -Path "$release/$desktopConfigs" | Out-Null
+  foreach ($name in @('tauri.conf.json', 'tauri.macos.conf.json', 'tauri.windows.conf.json')) {
+    Copy-Item -LiteralPath "$SourceRoot/$desktopConfigs/$name" -Destination "$release/$desktopConfigs/$name" -ErrorAction Stop
+  }
   Copy-Item "$SourceRoot/wao-web/dist/*" "$release/web" -Recurse
   Copy-Item "$SourceRoot/wao-game/dist/*" "$release/games" -Recurse
   foreach($file in @('server.jar','gateway.jar','web/index.html','web/edge-bootstrap.js','games/dino/index.html','games/rift/index.html','games/starfield/index.html','games/beasts/index.html','games/camp/index.html')){if(!(Test-Path "$release/$file")){throw "Missing artifact: $file"}}

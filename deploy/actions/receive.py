@@ -12,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 V33 = "V33__task_completed_at_and_webhook_switch.sql"
@@ -239,6 +242,46 @@ def promote(base, release_id):
     raise TimeoutError("Coordinator confirmation pending; inspect before retry")
 
 
+class NoDownloadRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def fetch_desktop(config, sha, run, platform, address):
+    # Accept only GitHub Actions' short-lived, artifact-specific Azure download capability.
+    url = urllib.parse.urlsplit(address)
+    if (url.scheme != "https" or not re.fullmatch(r"productionresults[a-z0-9]*\.blob\.core\.windows\.net",
+                                                  url.netloc) or not url.path.startswith("/") or not url.query
+            or url.fragment or len(address) > 8192):
+        raise ValueError("Invalid GitHub artifact download address")
+    try:
+        with urllib.request.build_opener(NoDownloadRedirect()).open(address, timeout=60) as response:
+            desktop_bundle(config, sha, run, platform, response)
+    except (urllib.error.URLError, TimeoutError) as error:
+        # HTTP error messages include the private, expiring download address.
+        raise RuntimeError("GitHub artifact download failed") from None
+
+
+def desktop_bundle(config, sha, run, platform, source):
+    queue = Path(config["desktopQueue"]) / sha / run
+    queue.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=queue, delete=False) as archive:
+        incoming = Path(archive.name)
+    try:
+        size = 0
+        with incoming.open("wb") as f:
+            while chunk := source.read(1024 * 1024):
+                size += len(chunk)
+                if size > 512 * 1024 * 1024:
+                    raise ValueError("Desktop artifact too large")
+                f.write(chunk)
+        if not size:
+            raise ValueError("Missing desktop artifact")
+        os.replace(incoming, queue / (platform + ".zip"))
+    finally:
+        incoming.unlink(missing_ok=True)
+
+
 def desktop(base, config, sha):
     active = read(base / "active.json")
     if active["sha"] != sha or not re.fullmatch(IDENTIFIER, active["id"]):
@@ -250,7 +293,8 @@ def desktop(base, config, sha):
     spec.loader.exec_module(updates)
     destination = Path(config["desktopReleaseDirectory"])
     raw = Path(config["desktopInbox"]) / sha
-    updates.publish(root, raw, destination, sha, node=config.get("verificationNode"))
+    updates.publish(root, raw, destination, sha, node=config.get("verificationNode"),
+                    automatic=bool(config.get("desktopQueue")))
 
 
 def main():
@@ -298,6 +342,23 @@ def main():
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])
+    elif match := re.fullmatch(f"desktop-fetch ({SHA}) ([1-9][0-9]{{0,19}}) (mac|windows)", command):
+        if read(base / "active.json")["sha"] != match[1]:
+            raise ValueError("Wait for the matching website before delivering desktop artifacts")
+        address = sys.stdin.buffer.read(8194).decode("ascii").strip()
+        fetch_desktop(config, *match.groups(), address)
+    elif match := re.fullmatch(f"desktop-state ({SHA})", command):
+        manifest = Path(config["desktopReleaseDirectory"]) / "latest.json"
+        if manifest.is_file() and read(manifest).get("commit") == match[1]:
+            # Transport copies belong to the receiver; keep the signed inbox and released files.
+            queue = Path(config["desktopQueue"]) / match[1]
+            if queue.is_dir():
+                shutil.rmtree(queue)
+            print("published")
+        elif (Path(config["desktopInbox"]) / match[1] / "release.json").is_file():
+            print("ready")
+        else:
+            print("pending")
     elif match := re.fullmatch(f"desktop ({SHA})", command):
         with release_lock(base):
             desktop(base, config, match[1])

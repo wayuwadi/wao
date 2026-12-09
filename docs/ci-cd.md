@@ -29,3 +29,16 @@ flowchart TD
 4. 保持仓库变量 `WAO_CD_ENABLED` 未启用，在 `main` 的 Source checks 通过后手动运行 `stage`。核对 SHA、制品清单、Flyway 兼容资源 SHA-256、备份和上一个可回退版本。确认旧 Jenkins 两个发布任务空闲，停用其触发器，再把仓库变量设为 `true` 并手动运行 `deploy`。后续 main 的成功 Source checks 将自动触发网站发布。每次运行检查 main 最新提交，过期运行停止。stage 完成后继续运行当前版本。deploy 会核对提交、当前活动版本和不可变清单，条件匹配时直接发布已暂存的同一制品。GitHub 对比活动清单中的 SHA-256，仅传输新增和改动的静态文件。Windows2 将其余文件复制到新版本并逐个复核摘要。上传期间发布锁可用，接收完整制品后才加锁并复核活动版本。生产作业为低带宽 SSH 传输预留最多 330 分钟。
 5. 桌面签名继续使用原有受信任签名机。签名包进入收件目录后在同一 main 提交运行 `desktop`。接收器只处理活动网站 SHA，与现有双端验签和原子清单切换共用实现。使用授权桌面账号验证下载和安装。
 6. 首次正式发布核对网页、网关与相关功能。需要回退时先关闭 `WAO_CD_ENABLED`，等待在途交付完成，沿原协调器切换兼容旧制品并复核活动 SHA、就绪和数据。桌面回退沿原签名历史清单进行。只有恢复演练和生产验收完成后再移除旧 Jenkins 作业。切换时一次只保留一个生产发布者。
+
+## 桌面更新自动发布
+
+主分支的 PC desktop 为 Mac arm64 和 Windows x64 构建同一版本。正式版本沿用主版本号，以主分支提交的第一父链计数作为 alpha 序号，同一提交重跑沿用原版本。网页或后端单独更新时也生成配套安装包。
+
+仓库变量 `WAO_DESKTOP_AUTO_ENABLED=true` 启用 Desktop update delivery。它等待网站切换到同一提交，通过生产环境已有的受限 SSH 入口发送短时下载地址，由 Windows2 直接取回两份 GitHub 原始 ZIP。Windows2 签名任务用 GitHub 的工作流、提交、仓库和制品摘要独立核对后，使用原生 Tauri CLI 为两端和发布收据签名。接收器按活动网站公钥验签，最后原子切换共享清单。迟到的构建让位于更新的 main。可在 Actions 手动重跑 Desktop update delivery 恢复中断的交付。
+
+私有主机配置如下。
+
+- 在接收器 `delivery.private.json` 增加 `desktopQueue`，部署账号对该传输目录有修改权限、对 `desktopInbox` 有读取权限。更新管理员维护的 `receive.py` 和 `prepare-private-updates.py`。
+- 签名任务使用独立的非管理员账号。管理员安装本仓库的 `sign_desktop.py`、`receive.py`、Node 和与 `wao-client/package-lock.json` 匹配的 Tauri CLI。签名目录放置 `updater.key` 和 `updater.key.pub`。同目录私有配置包含 `desktopQueue`、`desktopInbox` 和指向受信任 Node 程序的 `verificationNode`。任务账号可读取程序和密钥、读取传输目录、写入签名收件目录。部署账号不能读取签名密钥。私钥备份须按主机私有凭据流程保存。
+- 在任务计划程序按分钟执行 `python sign_desktop.py`，设置同一时刻仅允许运行一个实例。程序只处理当前 main 的完整制品对，失败可重试。网页活动版本、签名收据和两端验签均满足后，Actions 才报告发布成功。
+- 首次换钥由成员从 WAO 授权下载入口安装一次带新公钥的正式基础包，保留现有应用标识与账号数据。之后联网登录，应用准备好更新后点击「升级」。发布状态和用户实际安装版本分别核对。停用自动发布可关闭 `WAO_DESKTOP_AUTO_ENABLED`；回退清单沿用现有签名历史。
