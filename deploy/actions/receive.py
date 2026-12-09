@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -23,7 +24,22 @@ PC_CONFIG = {f"wao-client/src-tauri/{name}" for name in
 
 
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except PermissionError:
+        if os.name != "nt" or path.name != "active.json":
+            raise
+    # The coordinator replaces active.json atomically. Ask the fixed host task
+    # to restore read permission on that one file after its identity changes.
+    task = Path(os.environ["SystemRoot"]) / "System32/schtasks.exe"
+    subprocess.run([str(task), "/Run", "/TN", "WAO-Actions-ReadActive"],
+                   check=True, stdout=subprocess.DEVNULL)
+    for _ in range(20):
+        try:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+        except PermissionError:
+            time.sleep(0.25)
+    raise PermissionError("Coordinator active manifest is not readable")
 
 
 def atomic(path, data):
