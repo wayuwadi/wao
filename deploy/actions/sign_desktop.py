@@ -1,5 +1,6 @@
 """Run as a separate private Windows scheduled task. No credentials on build runners."""
 import base64
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -105,10 +106,13 @@ def sign_pending(config, private):
             (private / "updater.key.pub").read_text().strip(), validate=True):
         raise ValueError("Signer does not match the client trust root in this main commit")
     base_version = tracked_json("tauri.windows.conf.json")["version"].split("-")[0]
-    with tempfile.TemporaryDirectory(dir=inbox) as temp:
-        work = Path(temp)
-        raw = work / "raw"
+    with ExitStack() as cleanup:
+        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=inbox)))
+        # Windows protects TemporaryDirectory with an owner-only ACL. Build the signed
+        # handoff under its actual parent so it inherits the receiver's read access.
+        raw = inbox / (".signing-" + work.name)
         raw.mkdir()
+        cleanup.callback(shutil.rmtree, raw, ignore_errors=True)
         version = extract_pair(source, work, raw, expected, base_version)
         notes = github("commits/" + sha)["commit"]["message"].splitlines()[0][:512]
         files = sorted(raw.iterdir())
