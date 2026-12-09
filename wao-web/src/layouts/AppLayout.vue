@@ -57,10 +57,9 @@ const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
 async function quickAction(event: Event) {
   const action = (event as CustomEvent).detail
-  if (action === 'communication' || (typeof action === 'string' && action.startsWith('communication/'))) {
-    const room = action.split('/')[1] || conversations.state.rooms.find(r => r.unread && !r.muted)?.id
-    await router.push({ path: '/communication', query: room ? { room } : {} })
-  }
+  if (typeof action !== 'string') return
+  const chat = communicationQuickTarget(action, conversations.state.rooms)
+  if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return
@@ -114,7 +113,7 @@ watch(() => [ui.modal, ui.searchOpen, ui.helpOpen, ui.openTaskId, ui.assistantOp
 })
 const data = useDataStore()
 const preferences = usePreferenceStore()
-import { useConversations } from '@/stores/conversations'
+import { communicationQuickTarget, useConversations } from '@/stores/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 const session = useSessionStore()
 const conversations = useConversations()

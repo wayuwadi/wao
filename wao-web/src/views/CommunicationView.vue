@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import { createRoom, type Room } from '@/api/conversations'
@@ -45,7 +45,7 @@ const loading = ref(false),
   problem = ref(''),
   nonce = ref(''),
   root = ref<HTMLElement>()
-const skin = ref('极光'),
+const skin = ref('经典'),
   fx = ref(2),
   skins = ['经典', '极光', '冰川', '纸墨', '森林', '星云']
 const sky = ref<InstanceType<typeof ConversationSky>>()
@@ -72,7 +72,9 @@ function preference(key: string, value?: string) {
     return null
   }
 }
+const threadView = ref<InstanceType<typeof RoomThread>>()
 function open(id: string) {
+  if (active.value === id && !list.value && !creating.value) threadView.value?.openLatest()
   active.value = id
   list.value = false
   creating.value = false
@@ -85,6 +87,12 @@ watch(() => router.currentRoute.value.query.room, (id) => {
   target = typeof id === 'string' ? id : ''
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = '' }
 }, { immediate: true })
+// A tray click may repeat the same URL after a manual switch to another room.
+const stopRepeatOpen = router.afterEach((to, _from, failure) => {
+  if (to.name === 'communication' && typeof to.query.room === 'string' &&
+      isNavigationFailure(failure, NavigationFailureType.duplicated) &&
+      store.state.rooms.some(r => r.id === to.query.room)) open(to.query.room)
+})
 function restore() {
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = ''; return }
   if (!store.ready || current.value) return
@@ -121,7 +129,7 @@ async function loadContacts() {
   }
 }
 watch(
-  me,
+  [() => session.account?.accountId, me],
   () => {
     generation++
     autoAttempted = false
@@ -137,15 +145,15 @@ watch(
     appearance.value = false
     folded.value = preference('folded') === 'true'
     const value = preference('skin')
-    skin.value = value && skins.includes(value) ? value : '极光'
+    skin.value = value && skins.includes(value) ? value : '经典'
     fx.value = Number(preference('fx') ?? 2)
-    if (me.value) {
-      restore()
-      void loadContacts()
-    }
+    if (me.value) restore()
   },
   { immediate: true },
 )
+watch([() => store.ready, () => store.state.rooms.length, me], ([ready, count, member]) => {
+  if (ready && !count && member) void loadContacts()
+}, { immediate: true })
 function start(ids: string[] = []) {
   fold(false)
   selected.value = ids
@@ -189,6 +197,7 @@ onMounted(() => {
   window.addEventListener('online', resume)
 })
 onBeforeUnmount(() => {
+  stopRepeatOpen()
   generation++
   poll.stop()
   window.removeEventListener('online', resume)
@@ -268,6 +277,11 @@ onBeforeUnmount(() => {
           placeholder="搜索会话、成员或最新消息"
           aria-label="搜索会话"
         />
+        <div v-if="store.state.rooms.length" class="im-recent" aria-label="最近会话">
+          <button v-for="r in store.state.rooms.slice(0, 4)" :key="r.id" :title="name(r)" :aria-label="'打开' + name(r)" @click="open(r.id)">
+            <span class="im-avatar">{{ name(r).slice(0, 1) }}</span><small>{{ name(r) }}</small>
+          </button>
+        </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-row im-tabs">
           <button
@@ -304,7 +318,7 @@ onBeforeUnmount(() => {
               ><small class="im-clip">{{
                 store.state.calls.some((c) => c.roomId === r.id)
                   ? '通话中 · 点击进入'
-                  : r.preview || '开始聊天吧'
+                  : store.roomPreview(r) || '开始聊天吧'
               }}</small></span
             >
             <span class="im-end"
@@ -322,13 +336,15 @@ onBeforeUnmount(() => {
       </template>
     </aside>
     <RoomThread
+      ref="threadView"
       v-if="current"
-      :key="me + ':' + current.id + ':' + current.joinedSeq"
+      :key="session.account?.accountId + ':' + me + ':' + current.id + ':' + current.joinedSeq"
       :room="current"
       :title="name(current)"
       :people="people(current.id)"
       :contacts="contacts"
       :visible="!list && !creating"
+      @contacts="loadContacts"
       @back="list = true"
       @appearance="appearance = !appearance"
       @group="

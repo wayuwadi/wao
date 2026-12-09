@@ -15,7 +15,10 @@ import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
+import ChatEmojiPicker from './ChatEmojiPicker.vue'
+import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
+import { chatImageType } from '@/utils/chatImage'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -27,20 +30,22 @@ const props = defineProps<{
   contacts: Member[]
   visible: boolean
 }>()
-const emit = defineEmits(['back', 'appearance', 'group', 'shine'])
+const emit = defineEmits(['back', 'appearance', 'group', 'shine', 'contacts'])
 const store = useConversations(),
   session = useSessionStore(),
   data = useDataStore(),
   router = useRouter()
-const me = session.userId,
+const account = session.account?.accountId,
+  me = session.userId,
   id = props.room.id
 const outbox = useConversationOutbox()
 const outgoing = computed(() =>
   outbox.entries.filter((e) => e.roomId === id && e.joinedSeq === props.room.joinedSeq),
 )
-const rows = ref<im.Message[]>([]),
-  reactions = ref<im.Reaction[]>([]),
-  ready = ref(false),
+const cached = store.recentPage(props.room)
+const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
+  reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
+  ready = ref(!!cached),
   issue = ref(''),
   failure = ref('')
 const stream = ref<HTMLElement>(),
@@ -99,7 +104,7 @@ const summary = ref(''),
   noteId = ref(''),
   saved = ref(false)
 const choosing = ref(false),
-  hasOlder = ref(false),
+  hasOlder = ref((rows.value[0]?.seq ?? 0) > props.room.joinedSeq + 1),
   older = ref(false),
   away = ref(false),
   newCount = ref(0)
@@ -198,7 +203,7 @@ watch(
     }
   },
 )
-const active = () => alive && me === session.userId
+const active = () => alive && me === session.userId && account === session.account?.accountId && !session.recoveryRequired
 const available = computed(() =>
   props.contacts.filter((m) => !props.people.some((p) => p.memberId === m.id)),
 )
@@ -279,8 +284,33 @@ function bottom() {
   newCount.value = 0
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
+// Keep each message independently actionable, even when it shares a sender heading.
+function closeInTime(previous: number, current: number) {
+  return current >= previous && current - previous <= 5 * 60_000 &&
+    new Date(previous).toDateString() === new Date(current).toDateString()
+}
+const continuations = computed(() => {
+  const result = new Set<number>()
+  rows.value.forEach((m, index) => {
+    const prev = rows.value[index - 1]
+    if (!prev || prev.recalled || m.recalled || m.seq !== prev.seq + 1 || m.seq === initialUnread ||
+        m.senderId !== prev.senderId) return
+    if (closeInTime(Date.parse(prev.createdAt), Date.parse(m.createdAt))) result.add(m.seq)
+  })
+  return result
+})
+const outgoingContinues = computed(() => {
+  const last = rows.value[rows.value.length - 1]
+  let previous = last && mine(last) && !last.recalled ? Date.parse(last.createdAt) : NaN
+  return outgoing.value.map(entry => {
+    const current = entry.queuedAt ?? NaN
+    const continues = closeInTime(previous, current)
+    previous = current
+    return continues
+  })
+})
 let advanceTo = 0
-let pageEnd = initialUnread ? initialUnread + 59 : undefined
+let pageEnd: number | undefined
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
 const hasNewer = computed(() => ready.value && lastLoaded.value < props.room.lastSeq)
 let engaged = false,
@@ -371,11 +401,13 @@ async function reload() {
   const key = ++request
   try {
     const priorEnd = lastLoaded.value
-    // A suspended client may have missed many pages. Never replace the unread window with the latest page.
-    if (pageEnd === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
+    // Preserve the current history window when a reader has scrolled away from live messages.
+    if (away.value && pageEnd === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd = priorEnd + 60
-    const page = await im.messages(id, pageEnd === undefined ? undefined : pageEnd + 1)
+    const before = pageEnd === undefined ? undefined : pageEnd + 1
+    const page = await im.messages(id, before)
     if (!active() || request !== key) return
+    if (before === undefined) store.rememberPage(props.room, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
@@ -397,21 +429,19 @@ async function reload() {
         ?.scrollIntoView({ block: 'start' })
       advanceTo = 0
       intentUntil = 0
-    } else if (opening && initialUnread) {
-      stream.value?.querySelector('[data-unread-start]')?.scrollIntoView({ block: 'start' })
-    } else if (
-      !away.value &&
-      !hasNewer.value &&
-      (!initialUnread || engaged) &&
-      (!prior || first <= prior + 1)
-    ) {
+    } else if (opening) {
+      bottom()
+    } else if (!away.value && !hasNewer.value) {
       bottom()
       if (engaged && lastLoaded.value > prior && readingSurface()) readVisible()
     } else newCount.value += Math.max(0, lastLoaded.value - prior)
   } catch (e) {
     if (active() && key === request) {
       issue.value = reporting(e)
-      if ((e as { status?: number }).status === 404) {
+      const error = e as { status?: number; response?: { status?: number } }
+      if ([401, 403, 404].includes(error.status ?? error.response?.status ?? 0)) {
+        store.forgetPage(id)
+        reactions.value = []
         rows.value = []
         summary.value = ''
         results.value = []
@@ -433,7 +463,10 @@ async function history() {
     reactions.value.unshift(...page.reactions)
     hasOlder.value = page.messages.length === 60
     await nextTick()
-    if (el) el.scrollTop += el.scrollHeight - h
+    if (el) {
+      el.scrollTop += el.scrollHeight - h
+      scrolled()
+    }
   } catch (e) {
     failure.value = reporting(e)
     hasOlder.value = false
@@ -486,8 +519,27 @@ function attach(f?: File) {
     failure.value = '附件须非空且不超过 20 MB'
     return
   }
-  file.value = f
+  const type = chatImageType(f.name, f.type)
+  file.value = type && type !== f.type ? new File([f], f.name, { type, lastModified: f.lastModified }) : f
   failure.value = ''
+}
+function pasteAttachment(event: ClipboardEvent) {
+  const data = event.clipboardData
+  if (!data) return
+  const item = Array.from(data.items ?? []).find(item => item.kind === 'file' && item.type.startsWith('image/'))
+  const pasted = item?.getAsFile() ?? data.files?.[0]
+  if (!pasted) return
+  event.preventDefault()
+  attach(pasted)
+}
+function selectSticker(value: File) {
+  if (file.value && !isChatEmoji(file.value.name)) {
+    failure.value = '请先发送或移除已选附件'
+    return
+  }
+  attach(value)
+  emoji.value = false
+  editor.value?.focus()
 }
 function choose(e: Event) {
   const input = e.target as HTMLInputElement
@@ -538,6 +590,7 @@ function settings(input: im.Settings) {
 }
 function panel(key: string) {
   drawer.value = drawer.value === key ? '' : key
+  if (drawer.value === 'info') emit('contacts')
   messageMenu.value?.close()
   invite.value = []
   groupTitle.value = props.title
@@ -658,7 +711,8 @@ async function save() {
     busy.value = false
   }
 }
-const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : 4500))
+const pageRefreshMs = 4500
+const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : pageRefreshMs))
 watch(
   () => props.room.lastSeq,
   () => {
@@ -678,15 +732,34 @@ watch(
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) void nextTick(() => poll.trigger())
+    if (visible) void nextTick(openLatest)
   },
 )
 watch(
   () => router.currentRoute.value.name,
   (name) => {
-    if (['communication', 'communication-window'].includes(String(name))) void nextTick(() => poll.trigger())
+    if (['communication', 'communication-window'].includes(String(name))) void nextTick(openLatest)
   },
 )
+function openLatest() {
+  resetIntent()
+  const leavingHistoryPage = pageEnd !== undefined
+  advanceTo = 0
+  pageEnd = undefined
+  bottom()
+  if (leavingHistoryPage) void reload()
+  else void poll.trigger()
+}
+defineExpose({ openLatest })
+let blurredAtSeq = props.room.lastSeq
+function leaveWindow() {
+  blurredAtSeq = props.room.lastSeq
+  resetIntent()
+}
+function focusWindow() {
+  if (props.room.unread && props.room.lastSeq > blurredAtSeq && readingSurface()) openLatest()
+  updateReadingLock()
+}
 // Signal the visible conversation across main and detached windows without storing a stale focus flag.
 let releaseReading: (() => void) | undefined
 function updateReadingLock() {
@@ -704,21 +777,23 @@ function updateReadingLock() {
 watch([away, drawer, call, () => props.visible, () => router.currentRoute.value.fullPath], updateReadingLock, { flush: 'post' })
 onMounted(() => {
   updateReadingLock()
-  window.addEventListener('focus', updateReadingLock)
+  window.addEventListener('focus', focusWindow)
   window.addEventListener('blur', updateReadingLock)
   document.addEventListener('visibilitychange', updateReadingLock)
-  window.addEventListener('blur', resetIntent)
+  window.addEventListener('blur', leaveWindow)
   document.addEventListener('visibilitychange', resetIntent)
-  poll.start()
+  if (cached) bottom()
+  const fresh = cached && Date.now() - cached.fetchedAt < pageRefreshMs && lastLoaded.value === props.room.lastSeq
+  poll.start(!fresh)
 })
 onBeforeUnmount(() => {
   alive = false
   resetIntent()
   releaseReading?.()
-  window.removeEventListener('focus', updateReadingLock)
+  window.removeEventListener('focus', focusWindow)
   window.removeEventListener('blur', updateReadingLock)
   document.removeEventListener('visibilitychange', updateReadingLock)
-  window.removeEventListener('blur', resetIntent)
+  window.removeEventListener('blur', leaveWindow)
   document.removeEventListener('visibilitychange', resetIntent)
   leaveMedia()
   poll.stop()
@@ -730,6 +805,7 @@ onBeforeUnmount(() => {
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <i class="ri-arrow-left-s-line" />
       </button>
+      <span class="im-avatar im-heading-avatar" aria-hidden="true">{{ title.slice(0, 1) }}</span>
       <button class="im-grow im-name im-clip" @click="panel('info')">
         {{ title }} <small v-if="!room.direct">{{ people.length }} 人</small>
       </button>
@@ -796,19 +872,22 @@ onBeforeUnmount(() => {
         </p>
         <article
           :data-seq="m.seq"
+          :aria-label="m.author + ' · ' + time(m.createdAt)"
           @contextmenu="showMessageMenu($event, m)"
           class="im-message"
           :class="{
             own: mine(m),
+            continued: continuations.has(m.seq),
             lit: highlight === m.seq || (selected.includes(m.seq) && choosing),
           }"
         >
-          <span v-if="!m.recalled" class="im-avatar">{{ m.author.slice(0, 1) }}</span>
+          <span v-if="!m.recalled && !continuations.has(m.seq)" class="im-avatar">{{ m.author.slice(0, 1) }}</span>
           <div class="im-packet">
-            <small
+            <small v-if="!continuations.has(m.seq)"
               >{{ m.author }}　{{ time(m.createdAt) }}
               {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
             >
+            <small v-else-if="m.revision && !m.recalled">已编辑</small>
             <small v-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
@@ -818,10 +897,10 @@ onBeforeUnmount(() => {
                   </button>
                   <template v-if="m.fileName">
                     <ChatImage
-                      v-if="m.mediaType?.startsWith('image/')"
+                      v-if="chatImageType(m.fileName, m.mediaType)"
                       :source="im.fileUrl(id, m.seq)"
                       :name="m.fileName"
-                      @load="!initialUnread && !hasNewer && !away && bottom()"
+                      @load="!hasNewer && !away && bottom()"
                     />
                     <audio
                       v-else-if="m.mediaType?.startsWith('audio/')"
@@ -829,7 +908,7 @@ onBeforeUnmount(() => {
                       preload="none"
                       :src="im.fileUrl(id, m.seq)"
                     />
-                    <a :href="im.fileUrl(id, m.seq)" :download="m.fileName"
+                    <a v-if="!chatImageType(m.fileName, m.mediaType)" :href="im.fileUrl(id, m.seq)" :download="m.fileName"
                       ><i class="ri-download-2-line" /> {{ m.fileName }}</a
                     >
                   </template>
@@ -862,16 +941,19 @@ onBeforeUnmount(() => {
       </template>
       <button v-if="hasNewer" class="im-more" @click="nextPage">继续阅读后续消息</button>
       <article
-        v-for="e in outgoing"
+        v-for="(e, index) in outgoing"
         :key="e.draft.nonce"
         class="im-message own"
+        :class="{ continued: outgoingContinues[index] }"
         :data-outgoing="e.status"
       >
+        <span v-if="!outgoingContinues[index]" class="im-avatar">{{ session.account?.member.name?.slice(0, 1) || '我' }}</span>
         <div class="im-packet">
           <div class="im-bubble">
             <div class="im-body">{{ e.draft.body }}</div>
             <ChatImage v-if="e.file?.type.startsWith('image/')" :source="e.file" :name="e.file.name" />
-            <span v-else-if="e.fileName">{{ e.fileName }}</span>
+            <ChatImage v-else-if="e.seq && e.fileName && chatImageType(e.fileName, e.mediaType)" :source="im.fileUrl(id, e.seq)" :name="e.fileName" />
+            <span v-else-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
           </div>
           <small role="status">{{
             e.status === 'failed'
@@ -916,8 +998,11 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
         ×　{{ caption(reply) }}
       </button>
-      <ChatImage v-if="file?.type.startsWith('image/')" :source="file" :name="file.name" />
-      <button v-if="file" class="im-clip" @click="file = undefined">×　{{ file.name }}</button>
+      <div v-if="file?.type.startsWith('image/')" class="im-draft-image">
+        <ChatImage :source="file" :name="file.name" />
+        <button type="button" class="im-remove-image" aria-label="移除图片" title="移除图片" @click="file = undefined"><i class="ri-close-line" /></button>
+      </div>
+      <button v-else-if="file" class="im-clip" @click="file = undefined">×　{{ file.name }}</button>
       <textarea
         ref="editor"
         v-model="draft"
@@ -926,26 +1011,12 @@ onBeforeUnmount(() => {
         aria-label="发送消息"
         rows="2"
         @keydown="keydown"
-        @paste="attach($event.clipboardData?.files[0])"
+        @paste="pasteAttachment"
         @focus="messageMenu?.close()"
       />
-      <div v-if="emoji" class="im-row">
-        <button
-          v-for="e in emojis"
-          :key="e"
-          class="im-icon"
-          @click="
-            () => {
-              draft += e
-              emoji = false
-            }
-          "
-        >
-          {{ e }}
-        </button>
-      </div>
-      <div class="im-row">
-        <button class="im-icon" aria-label="表情" @click="emoji = !emoji">
+      <ChatEmojiPicker v-if="emoji" @select="selectSticker" @text="draft += $event; emoji = false; editor?.focus()" @close="emoji = false; editor?.focus()" />
+      <div class="im-row im-compose-tools">
+        <button class="im-icon" aria-label="表情" :aria-expanded="emoji" aria-haspopup="dialog" aria-controls="chat-emoji-picker" @keydown.esc.stop="emoji = false" @click="emoji = !emoji">
           <i class="ri-emotion-happy-line" />
         </button>
         <button
