@@ -234,16 +234,16 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 
 投影 `Item` 包含 kind、id、title、body、status、parent、folder、rich、version、shared、due。文档的 parent 和 folder 为知识库及目录，任务的对应字段为项目及上级任务。旧版本操作应带完整基线。账号、设备及操作号相同的重放只返回原标识回执，禁止更改请求体。对应操作与回执同事务提交。超时沿用原操作，权限错误不可自动覆盖。服务未启用时拒绝访问。
 
-## 成员沟通
+## 成员消息
 
 浏览器、iPhone 主屏幕网页、Mac 与 Windows 工作区使用成员登录会话访问 `/api/conversations`。普通响应为 `ApiResponse<T>`。旧 `/api/chat/messages`、飞书归档和共享聊天复盘保持独立，不能导出或搜索新会话。V222 新建会话、成员关系、消息、附件和回应表，V223 保存带过期时间的通话端点和双方握手信息。
 
 | 方法与相对路径 | 约定 |
 | --- | --- |
-| GET 根路径、GET /contacts | 返回本人的 rooms、people、calls 和可联系的其他已绑定账号。被移除的成员再访问返回 404 |
+| GET 根路径、GET /contacts | 返回本人的 rooms、people、calls 和可联系的其他已绑定账号。每个房间的 firstUnreadSeq 为首条未读序号，latestUnreadSeq 为最新一条来自其他成员的未读序号，已全部读完时两者均为空。被移除的成员再访问返回 404 |
 | POST 根路径 | members 传其他成员 ID。双人私聊按双方 ID 去重，多人传 title 和稳定 nonce，重复请求不恢复退群者 |
 | PATCH /{id} | pinned、muted 为个人设置。群主修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
-| GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，按时间正序排列，引用遵守同一可见边界 |
+| GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。按时间正序排列，引用遵守同一可见边界 |
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file，单件上限 20 MiB。相同发送人、会话和 nonce 重试返回原序号 |
 | GET /{id}/files/{seq} | 再查成员权限，返回禁止缓存的二进制附件。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |

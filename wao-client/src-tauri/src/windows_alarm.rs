@@ -130,3 +130,27 @@ mod tests {
         assert!(xml.contains(&format!("scope.{}", STANDARD.encode(key))));
     }
 }
+
+pub(super) fn notify_message(app: &tauri::AppHandle, profile: &str, room: &str, title: &str) -> Result<()> {
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::ToastNotification;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app.config().identifier.as_str()))?;
+    if notifier.Setting()? != NotificationSetting::Enabled {
+        return Err("请在系统设置中允许 WAO 发送通知".into());
+    }
+    let document = XmlDocument::new()?;
+    let heading = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    document.LoadXml(&HSTRING::from(format!(
+        r#"<toast><visual><binding template="ToastGeneric"><text>{heading}</text><text>收到新消息</text></binding></visual></toast>"#
+    )))?;
+    let notification = ToastNotification::CreateToastNotification(&document)?;
+    let scope = super::communication_label(profile);
+    let room = room.to_owned();
+    let app = app.clone();
+    notification.Activated(&TypedEventHandler::new(move |_, _| {
+        super::focus_message(&app, &scope, &room);
+        Ok(())
+    }))?;
+    notifier.Show(&notification)?;
+    Ok(())
+}

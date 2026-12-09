@@ -1,14 +1,14 @@
 {
   "identifier": "cn.wayuwa.wao.mac",
   "productName": "WAO Mac",
-  "version": "2.0.0-alpha.40",
+  "version": "2.0.0-alpha.42",
   "app": {
     "macOSPrivateApi": false,
     "windows": [
       {
         "label": "main", "title": "WAO Life OS",
         "width": 1250, "height": 820, "minWidth": 800, "minHeight": 540,
-        "center": true, "decorations": true, "visible": true, "dragDropEnabled": false
+        "backgroundThrottling": "disabled", "center": true, "decorations": true, "visible": true, "dragDropEnabled": false
       }
     ],
     "security": {

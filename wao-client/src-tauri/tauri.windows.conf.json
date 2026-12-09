@@ -1,7 +1,7 @@
 {
   "identifier": "cn.wayuwa.wao.desktop",
   "productName": "WAO Desktop",
-  "version": "2.0.0-alpha.40",
+  "version": "2.0.0-alpha.42",
   "app": {
     "macOSPrivateApi": false,
     "windows": [

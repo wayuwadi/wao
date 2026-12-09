@@ -14,7 +14,7 @@ export const useConversations = defineStore('conversations', () => {
   let request = 0
   const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread), 0))
   watch(
-    () => session.account?.accountId,
+    [() => session.account?.accountId, () => session.userId],
     () => {
       ++request
       state.value = { rooms: [], people: [], calls: [] }

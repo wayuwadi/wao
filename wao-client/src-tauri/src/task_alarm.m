@@ -2,9 +2,20 @@
 #import <string.h>
 
 // macOS normally suppresses banners for the foreground application.
+extern void wao_open_chat_alert(const char *scope, const char *room);
 @interface WAOAlarmDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 @implementation WAOAlarmDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+        didReceiveNotificationResponse:(UNNotificationResponse *)response
+        withCompletionHandler:(void (^)(void))done {
+    NSDictionary *info = response.notification.request.content.userInfo;
+    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
+        [info[@"scope"] isKindOfClass:NSString.class] && [info[@"room"] isKindOfClass:NSString.class]) {
+        wao_open_chat_alert([info[@"scope"] UTF8String], [info[@"room"] UTF8String]);
+    }
+    done();
+}
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))reply {
@@ -23,6 +34,30 @@ void wao_alarm_setup(void) {
 
 static BOOL timedOut(dispatch_semaphore_t signal) {
     return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
+}
+
+int wao_chat_alert(const char *scope, const char *room, const char *title) {
+    @autoreleasepool {
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = [NSString stringWithUTF8String:title];
+        content.body = @"收到新消息";
+        content.sound = UNNotificationSound.defaultSound;
+        content.userInfo = @{@"scope": @(scope), @"room": @(room)};
+        NSString *key = [NSString stringWithFormat:@"chat.%s.%s", scope, room];
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
+        dispatch_semaphore_t signal = dispatch_semaphore_create(0);
+        __block BOOL saved = NO;
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
+            completionHandler:^(BOOL allowed, NSError *error) {
+                if (!allowed) { dispatch_semaphore_signal(signal); return; }
+                [center addNotificationRequest:request withCompletionHandler:^(NSError *err) {
+                    saved = !err;
+                    dispatch_semaphore_signal(signal);
+                }];
+            }];
+        return !timedOut(signal) && saved;
+    }
 }
 
 // Runs serially on a blocking worker. Pending requests are the only Mac alarm store.

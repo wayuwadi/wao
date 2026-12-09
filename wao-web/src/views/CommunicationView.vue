@@ -21,6 +21,17 @@ const session = useSessionStore(),
   ui = useUiStore()
 const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
+const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
+const browserNotifications = !('__TAURI_INTERNALS__' in window) && !!webPermission.value
+async function enableNotifications() {
+  try { webPermission.value = await Notification.requestPermission() } catch { webPermission.value = 'denied' }
+}
+const detached = computed(() => router.currentRoute.value.name === 'communication-window')
+const folded = ref(false)
+function fold(value: boolean) {
+  folded.value = value
+  preference('folded', String(value))
+}
 const active = ref(''),
   list = ref(false),
   creating = ref(false),
@@ -69,7 +80,13 @@ function open(id: string) {
   problem.value = ''
   preference('last', id)
 }
+let target = ''
+watch(() => router.currentRoute.value.query.room, (id) => {
+  target = typeof id === 'string' ? id : ''
+  if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = '' }
+}, { immediate: true })
 function restore() {
+  if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = ''; return }
   if (!store.ready || current.value) return
   const first = initialRoom(store.state.rooms, preference('last'))
   active.value = first?.id || ''
@@ -118,6 +135,7 @@ watch(
     title.value = ''
     problem.value = ''
     appearance.value = false
+    folded.value = preference('folded') === 'true'
     const value = preference('skin')
     skin.value = value && skins.includes(value) ? value : '极光'
     fx.value = Number(preference('fx') ?? 2)
@@ -129,6 +147,7 @@ watch(
   { immediate: true },
 )
 function start(ids: string[] = []) {
+  fold(false)
   selected.value = ids
   creating.value = true
   title.value = ''
@@ -156,10 +175,10 @@ const poll = createVisibilityPoller(
   async () => {
     if (root.value?.getClientRects().length && navigator.onLine) await store.refresh()
   },
-  () => (store.error ? 9000 : 3000),
+  () => (store.error ? 5000 : 1200),
 )
 function resume() {
-  if (router.currentRoute.value.name === 'communication') {
+  if (router.currentRoute.value.name === 'communication' || detached.value) {
     if (current.value) list.value = false
     void poll.trigger()
   }
@@ -180,7 +199,7 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="bounded-workspace im"
-    :class="{ 'im-list': list || !current || creating, 'im-no-fx': !fx }"
+    :class="{ 'im-list': list || !current || creating, 'im-no-fx': !fx, 'im-folded': folded && !!current && !creating, 'im-detached': detached }"
     :data-skin="skin"
     @keydown.esc="
       () => {
@@ -195,9 +214,13 @@ onBeforeUnmount(() => {
       :dynamic="fx === 2"
       :dark="effective === 'dark'"
     />
+    <div v-if="folded && current && !creating" class="im-list-rail">
+      <button class="im-icon" title="展开会话列表" aria-label="展开会话列表" @click="fold(false)"><i class="ri-sidebar-unfold-line" /></button>
+    </div>
     <aside class="im-inbox">
       <header class="im-row">
-        <h2 class="im-grow">{{ creating ? '发起会话' : '沟通' }}</h2>
+        <h2 class="im-grow">{{ creating ? '发起会话' : '消息' }}</h2>
+        <button v-if="current && !creating" class="im-icon im-fold" aria-label="收起会话列表" title="收起会话列表" @click="fold(true)"><i class="ri-sidebar-fold-line" /></button>
         <button class="im-icon" aria-label="外观" @click="appearance = !appearance">
           <i class="ri-palette-line" />
         </button>
@@ -236,6 +259,8 @@ onBeforeUnmount(() => {
         >
       </template>
       <template v-else>
+        <button v-if="browserNotifications && webPermission === 'default'" class="im-row im-notification-optin" @click="enableNotifications"><i class="ri-notification-3-line" />开启桌面通知</button>
+        <small v-else-if="browserNotifications && webPermission === 'denied'" class="im-caption">浏览器已关闭桌面通知，可在网站权限中开启。</small>
         <input
           v-model="query"
           type="search"
@@ -291,7 +316,7 @@ onBeforeUnmount(() => {
             /></span>
           </button>
         </div>
-        <button class="im-row im-legacy" @click="ui.openChat()">
+        <button v-if="!detached" class="im-row im-legacy" @click="ui.openChat()">
           <i class="ri-archive-line" />组织共享聊天与复盘<i class="ri-arrow-right-s-line" />
         </button>
       </template>
@@ -320,7 +345,7 @@ onBeforeUnmount(() => {
     <div v-else class="im-blank">
       <WaoEmptyState
         v-if="store.ready"
-        title="沟通"
+        title="消息"
         icon="ri-chat-smile-3-line"
         description="选择一位成员，或邀请多人发起群聊"
         ><template #actions
@@ -335,7 +360,7 @@ onBeforeUnmount(() => {
       <button class="im-shade" aria-label="关闭外观" @click="appearance = false" />
       <section class="im-pop im-look">
         <header class="im-row">
-          <b class="im-grow">沟通外观</b
+          <b class="im-grow">消息外观</b
           ><button aria-label="关闭" class="im-icon" @click="appearance = false">
             <i class="ri-close-line" />
           </button>
