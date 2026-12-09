@@ -4,7 +4,7 @@ import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import UpgradeProgress from "./UpgradeProgress.vue";
-import { autoUpdate, waitForIdle, UpdateBlocked } from "./autoUpdate";
+import { autoUpdate, waitForIdle, UpdateBlocked, updateInterval } from "./autoUpdate";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
@@ -818,7 +818,7 @@ onMounted(() => {
   void getVersion().then((v) => (installedVersion.value = v)).catch(() => {});
   setInterval(() => {
     if (session.value) void updater.check();
-  }, windows ? 15 * 60000 : 60000);
+  }, updateInterval);
   setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     void sync();

@@ -1,7 +1,10 @@
 name: PC desktop
 on:
+  push:
+    branches: [main]
+    paths: ['deploy/jenkins/client/**', 'wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
   pull_request:
-    paths: ['wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
+    paths: ['deploy/jenkins/client/**', 'wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +28,13 @@ jobs:
       - run: npm ci --prefix wao-game
       - run: npm ci --prefix wao-web
       - run: npm ci --prefix wao-client
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test paired publication with disposable keys
+        run: |
+          brew install minisign
+          python -m unittest discover -s deploy/jenkins/client -p 'test_*.py'
       - run: npm test --prefix wao-client
       # No signing identity, private update key or release credentials on PRs.
       - run: npm run tauri build -- --bundles app
@@ -35,6 +45,21 @@ jobs:
         run: |
           actual=$(/usr/libexec/PlistBuddy -c Print:CFBundleShortVersionString "wao-client/src-tauri/target/release/bundle/macos/WAO Mac.app/Contents/Info.plist")
           test "$actual" = "$(node wao-client/scripts/pc-version.mjs)"
+      - name: Package the verified arm64 updater archive without release keys
+        run: |
+          set -euo pipefail
+          cd wao-client/src-tauri/target/release/bundle/macos
+          executable=$(/usr/libexec/PlistBuddy -c Print:CFBundleExecutable "WAO Mac.app/Contents/Info.plist")
+          test "$(lipo -archs "WAO Mac.app/Contents/MacOS/$executable")" = arm64
+          codesign --verify --deep --strict "WAO Mac.app"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/WAO.app.tar.gz" "WAO Mac.app"
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: WAO-Mac-arm64-internal
+          path: ${{ runner.temp }}/WAO.app.tar.gz
+          if-no-files-found: error
+          retention-days: 7
   desktop:
     runs-on: windows-latest
     timeout-minutes: 45

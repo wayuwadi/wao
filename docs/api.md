@@ -212,7 +212,7 @@ V200 为远端明细新增独立可空列。远端同步替换明细，包括清
 
 ## 桌面签名更新
 
-`GET /api/desktop-updates/{platform}/{name}` 仅接受已登录、获桌面同步授权的成员会话，禁用缓存。platform 为 mac 或 windows。Tauri 直接读取 latest.json 或对应平台的版本化二进制文件，此文件传输接口不包裹 JSON 业务响应。未发布清单返回 204，文件不存在返回 404。客户端固定 HTTPS 站点与平台路径，拒绝跳转并验证原签名，不提供远程触发安装、上传包或更换密钥的接口。
+`GET /api/desktop-updates/{platform}/{name}` 仅接受已登录、获桌面同步授权的成员会话，禁用缓存。platform 为 mac 或 windows。Tauri 直接读取 latest.json 或对应平台的版本化二进制文件，此文件传输接口不包裹 JSON 业务响应。两端 latest.json 地址均优先返回同一份包含 darwin-aarch64 和 windows-x86_64 的签名更新清单，首次双端发布前兼容旧的分平台清单。未发布清单返回 204，文件不存在返回 404。客户端固定 HTTPS 站点与平台路径，拒绝跳转并验证原签名，不提供远程触发安装、上传包或更换密钥的接口。
 
 ## Mac 内部试用协议 v1
 

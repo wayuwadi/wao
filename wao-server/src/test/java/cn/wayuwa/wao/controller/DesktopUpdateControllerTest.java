@@ -29,6 +29,17 @@ class DesktopUpdateControllerTest {
         assertEquals(404, controller.get("mac","WAO-2.0.0-setup.exe",request).getStatusCode().value());
         assertEquals(404, controller.get("../mac","latest.json",request).getStatusCode().value());
         assertEquals(404, controller.get("mac","../latest.json",request).getStatusCode().value());
+        Files.writeString(root.resolve("latest.json"), "paired");
+        for (String platform : new String[]{"mac", "windows"}) {
+            var response = controller.get(platform, "latest.json", request);
+            assertEquals("no-store", response.getHeaders().getCacheControl());
+            assertArrayEquals("paired".getBytes(), response.getBody().getContentAsByteArray());
+        }
+        Files.createDirectory(root.resolve("windows"));
+        Files.writeString(root.resolve("windows/WAO-2.0.0-setup.exe"), "nsis");
+        assertEquals(200, controller.get("windows", "WAO-2.0.0-setup.exe", request).getStatusCode().value());
+        assertEquals(404, controller.get("windows", archive, request).getStatusCode().value());
+        assertEquals(200, controller.get("mac", archive, request).getStatusCode().value());
         request.addHeader("Authorization", "Bearer example");
         assertThrows(ForbiddenException.class, () -> controller.get("mac","latest.json",request));
     }

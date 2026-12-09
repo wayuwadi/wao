@@ -1,3 +1,5 @@
+> 当前 Mac 和 Windows 试用版请使用[双端更新流程](PC-UPDATES.md)。下文仅供历史追溯，不用于当前发布。
+
 # 桌面工作区客户端构建与发布
 
 任务：`wao-client-release`；配置：`Jenkinsfile.client`。GitHub 只提供代码托管，不运行客户端 Actions。

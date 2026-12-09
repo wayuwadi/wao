@@ -57,7 +57,7 @@ it("换账号时丢弃前一个会话的下载结果和安装请求", async () =
   await retry;
   expect(u.install).not.toHaveBeenCalled();
 });
-it("本机更新不受服务器四小时缓存影响，离线也可提醒，点击前不安装", async () => {
+it("本机更新不受服务器轮询影响，离线也可提醒，点击前不安装", async () => {
   vi.useFakeTimers();
   try {
     const prepare = vi.fn(async () => null);
@@ -129,13 +129,16 @@ it("等待超时后保留原因和升级入口，不绕过保存保护", async (
 it("已就绪仍检查本机新包，检查期间点击不能静默换版", async () => {
   const opts = setup();
   const prepareLocal = vi.fn().mockResolvedValueOnce({version: "2.0.2"}).mockResolvedValueOnce({version: "2.0.3"}).mockResolvedValue(null);
-  const u = autoUpdate({ ...opts, prepareLocal });
+  // The native server channel returns null when it has no release above the cached one.
+  const prepare = vi.fn(async () => null);
+  const u = autoUpdate({ ...opts, prepareLocal, prepare });
   await u.check();
   const refresh = u.check(true);
   await Promise.all([refresh, u.restart()]);
   expect(opts.install).not.toHaveBeenCalled();
   expect(u.state.version).toBe("2.0.3");
   await u.check(true);
+  expect(prepare).toHaveBeenCalledOnce();
   expect(u.state.version).toBe("2.0.3");
   await u.restart();
   expect(opts.install).toHaveBeenCalledWith("2.0.3");
@@ -150,4 +153,35 @@ it("安装完成但重启失败时只重试重启，不会再次替换应用", a
   await u.restart();
   expect(u.install).toHaveBeenCalledOnce();
   expect(relaunch).toHaveBeenCalledTimes(2);
+});
+
+it("Windows 每分钟检查新包，断网、无更新或验签失败时保留已验证版本", async () => {
+  vi.useFakeTimers();
+  try {
+    const opts = setup();
+    const prepare = vi.fn().mockResolvedValueOnce({ version: "2.0.0-alpha.36" })
+      .mockResolvedValueOnce(null).mockRejectedValueOnce(Error("signature"))
+      .mockResolvedValue({ version: "2.0.0-alpha.37" });
+    const u = autoUpdate({ ...opts, prepare });
+    await u.check();
+    vi.advanceTimersByTime(59_999);
+    await u.check();
+    expect(prepare).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1);
+    await u.check();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(60_000);
+    await u.check();
+    expect(u.state).toMatchObject({ phase: "ready", version: "2.0.0-alpha.36" });
+    opts.online.mockReturnValue(false);
+    vi.advanceTimersByTime(60_000);
+    await u.check();
+    expect(prepare).toHaveBeenCalledTimes(3);
+    opts.online.mockReturnValue(true);
+    await u.check();
+    expect(u.state.version).toBe("2.0.0-alpha.37");
+    expect(opts.install).not.toHaveBeenCalled();
+    await u.restart();
+    expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.0-alpha.37");
+  } finally { vi.useRealTimers(); }
 });

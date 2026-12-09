@@ -671,26 +671,32 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     }
     Ok(Value::Null)
 }
+fn newer_release(candidate: &semver::Version, floor: &semver::Version) -> bool {
+    candidate.cmp_precedence(floor).is_gt()
+}
+
 // Keep the login cookie and verified bytes out of the webview. Never forward a
 // session to a mirror, redirected URL or a different platform's installer.
 async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) -> Result<Value> {
     use tauri_plugin_updater::UpdaterExt;
-    let cookies = {
+    let (cookies, minimum) = {
         let guard = state.lock().map_err(|_| "工作区已锁定")?;
         let v = guard
             .as_ref()
             .filter(|v| v.profile == profile && v.client.is_some())
             .ok_or("请联网登录")?;
-        if let Some(u) = &v.prepared {
-            return Ok(u.metadata());
-        }
-        v.cookies.clone()
+        let minimum = match &v.prepared {
+            Some(update) => semver::Version::parse(update.version())?,
+            None => app.package_info().version.clone(),
+        };
+        (v.cookies.clone(), minimum)
     };
     let platform = if cfg!(windows) { "windows" } else { "mac" };
     let base = format!("{HOST}/desktop-updates/{platform}/");
     let jar = cookies.clone();
     let updater = app
         .updater_builder()
+        .version_comparator(move |_, release| newer_release(&release.version, &minimum))
         .endpoints(vec![format!("{base}latest.json").parse()?])?
         .configure_client(move |client| {
             client
@@ -718,6 +724,13 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
         .as_mut()
         .filter(|v| Arc::ptr_eq(&cookies, &v.cookies))
         .ok_or("账号已切换")?;
+    // Another check (including the local Mac channel) can finish during download.
+    if let Some(cached) = &v.prepared {
+        let current = semver::Version::parse(cached.version())?;
+        if !newer_release(&semver::Version::parse(&update.version)?, &current) {
+            return Ok(cached.metadata());
+        }
+    }
     v.prepared = Some(PreparedUpdate::Server(Box::new(update), bytes));
     Ok(meta)
 }
@@ -1267,6 +1280,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_cache_only_advances() {
+        let floor = semver::Version::parse("2.0.0-alpha.35").unwrap();
+        for version in ["2.0.0-alpha.8", "2.0.0-alpha.35", "2.0.0-alpha.35+rebuilt"] {
+            assert!(!newer_release(&semver::Version::parse(version).unwrap(), &floor));
+        }
+        assert!(newer_release(&semver::Version::parse("2.0.0-alpha.36").unwrap(), &floor));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn menu_bar_mark_has_a_transparent_background_and_visible_strokes() {
