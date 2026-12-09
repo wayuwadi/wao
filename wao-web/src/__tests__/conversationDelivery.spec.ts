@@ -64,12 +64,14 @@ describe('聊天发送与阅读', () => {
     ] as unknown as DOMRectList)
     Element.prototype.scrollIntoView = vi.fn()
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }))
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     sessionStorage.clear()
   })
   afterEach(() => {
     w?.unmount()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
   it('第一条写入仍在等待时，第二条已显示并可继续输入；失败只重试原气泡', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
@@ -116,7 +118,12 @@ describe('聊天发送与阅读', () => {
     vi.mocked(document.hasFocus).mockReturnValue(false)
     await readHere.trigger('click')
     expect(read).not.toHaveBeenCalled()
-    vi.mocked(document.hasFocus).mockReturnValue(true)
+    // iPhone WebKit can report no keyboard focus while the user reads the foreground view.
+    vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    await readHere.trigger('click')
+    expect(read).not.toHaveBeenCalled()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     await readHere.trigger('click')
     await flushPromises()
     expect(read.mock.calls).toEqual([['r', 5]])

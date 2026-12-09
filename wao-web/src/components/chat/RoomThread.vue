@@ -258,20 +258,20 @@ let engaged = false,
   readPending = 0,
   writingRead = false
 let readTimer: ReturnType<typeof setTimeout> | undefined
-function readingSurface() {
+function readingSurface(interacting = false) {
   return (
     active() &&
     props.visible &&
     router.currentRoute.value.name === 'communication' &&
     !document.hidden &&
-    document.hasFocus() &&
+    (document.hasFocus() || (interacting && window.matchMedia('(pointer: coarse)').matches)) &&
     !drawer.value &&
     !call.value &&
     !!stream.value?.getClientRects().length
   )
 }
 function scrollIntent() {
-  if (readingSurface()) intentUntil = Date.now() + 1200
+  if (readingSurface(true)) intentUntil = Date.now() + 1200
 }
 function resetIntent() {
   engaged = false
@@ -283,10 +283,10 @@ function scrolled() {
   if (!el) return
   away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
   if (!away.value) newCount.value = 0
-  if (Date.now() <= intentUntil && readingSurface()) {
+  if (Date.now() <= intentUntil && readingSurface(true)) {
     engaged = true
     clearTimeout(readTimer)
-    readTimer = setTimeout(readVisible, 100)
+    readTimer = setTimeout(() => readVisible(true), 100)
   }
 }
 async function flushRead() {
@@ -316,10 +316,10 @@ function tapReadingArea(event: MouseEvent) {
     target.closest('article[data-seq]') &&
     !target.closest('button, input, textarea, a, audio')
   )
-    readVisible()
+    readVisible(true)
 }
-function readVisible() {
-  if (!readingSurface() || !stream.value) return
+function readVisible(interacting = false) {
+  if (!readingSurface(interacting) || !stream.value) return
   engaged = true
   const bounds = stream.value.getBoundingClientRect()
   for (const el of stream.value.querySelectorAll<HTMLElement>('article[data-seq]')) {
@@ -331,7 +331,7 @@ function readVisible() {
 }
 async function nextPage() {
   if (!hasNewer.value) return
-  readVisible()
+  readVisible(true)
   advanceTo = lastLoaded.value + 1
   pageEnd = lastLoaded.value + 60
   await reload()
@@ -897,7 +897,7 @@ onBeforeUnmount(() => {
         </div>
       </article>
     </div>
-    <button v-if="room.unread" class="im-more" @click="readVisible">
+    <button v-if="room.unread" class="im-more" @click="readVisible(true)">
       读至此处 · {{ room.unread }} 条未读
     </button>
     <button v-if="away && !hasNewer" class="im-more" @click="bottom">
