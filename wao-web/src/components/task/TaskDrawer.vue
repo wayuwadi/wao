@@ -21,6 +21,7 @@ import { commentParts } from '@/utils/taskCommentContent'
 import TaskTimeSettings from './TaskTimeSettings.vue'
 import TaskNlCommandDialog from './TaskNlCommandDialog.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SubtaskProperties from '@/components/task/SubtaskProperties.vue'
@@ -375,7 +376,26 @@ async function removeComment(index: number) {
 const deleteTarget = ref<{ taskId: string; subId?: string; title: string } | null>(null)
 const deletingCurrent = ref(false)
 const deleteCurrentError = ref('')
-watch([() => ui.openTaskId, openSubId], () => { if (!deletingCurrent.value) deleteTarget.value = null })
+const subtaskMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
+watch([() => ui.openTaskId, openSubId], () => {
+  subtaskMenu.value?.close()
+  if (!deletingCurrent.value) deleteTarget.value = null
+})
+function openSubtaskMenu(event: MouseEvent | KeyboardEvent, subId: string) {
+  const taskId = task.value?.id
+  const sub = taskId && data.subById(taskId, subId)
+  if (!taskId || !sub) return
+  void subtaskMenu.value?.openAt(event, sub.text, [{
+    id: 'delete', label: '删除子任务', icon: 'ri-delete-bin-line', danger: true,
+    disabled: data.movingSubtasks || deletingCurrent.value,
+    run: () => {
+      const current = data.subById(taskId, subId)
+      if (!current) return
+      deleteCurrentError.value = ''
+      deleteTarget.value = { taskId, subId, title: current.text }
+    },
+  }])
+}
 function requestDeleteCurrent() {
   if (!task.value) return
   deleteCurrentError.value = ''
@@ -387,6 +407,7 @@ async function confirmDeleteCurrent() {
   deletingCurrent.value = true; deleteCurrentError.value = ''
   try {
     if (target.subId) {
+      if (data.movingSubtasks) throw new Error('正在移动子任务，请稍后重试。')
       if (data.subById(target.taskId, target.subId)) data.removeSub(target.taskId, target.subId)
       await data.flushTask(target.taskId)
       if (data.apiLive && data.taskSaveState(target.taskId) !== 'saved') throw new Error('子任务删除尚未保存，请重试；本机修改已保留。')
@@ -1298,7 +1319,7 @@ async function uploadAttachment(event: Event) {
             <button v-for="child in fullChildren" :key="child.id" type="button" class="full-child-link" @click="ui.openTask(child.id)"><WorkItemIcon :kind="child.workItemType || 'task'" /><span>#{{ child.number ?? '…' }} {{ child.title }}</span></button>
           </div>
           <div class="main detail-subtasks">
-            <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" /></KeepAlive>
+            <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" @menu="openSubtaskMenu" /></KeepAlive>
           </div>
         </template>
         <template #activity>
@@ -1406,7 +1427,7 @@ async function uploadAttachment(event: Event) {
           </div>
           <!-- 关联：任务与子任务都能关联文档，放在属性栏里随手可见 -->
           <div class="prop-section side-relations">
-            <div class="props-label sm">关联</div>
+            <h4 class="relation-title">关联</h4>
             <div class="attach-list">
               <div v-for="ld in linkedDocs" :key="ld.id" class="attach link" @click="openDoc(ld.id)">
                 <i class="ri-book-2-line" style="color: #7a5cc6"></i>
@@ -1490,6 +1511,7 @@ async function uploadAttachment(event: Event) {
             </CellMenu>
           </div>
 
+          <h4 v-if="!detailIsNote" class="property-section-title">排期</h4>
           <div v-if="!detailIsNote" class="prop-row">
             <span class="prop-key">截止</span>
             <input
@@ -1506,6 +1528,7 @@ async function uploadAttachment(event: Event) {
             <span class="prop-key">时间规则</span>
             <TaskTimeSettings :key="task.id" :task-id="task.id" />
           </div>
+          <h4 class="property-section-title">归属</h4>
           <div class="prop-row">
             <span class="prop-key">所属清单</span>
             <button class="proj-btn" @click="gotoProject"><span class="pdot" :style="{ background: tv.projColor }"></span><span class="ellip">{{ tv.projName }}</span></button>
@@ -1513,7 +1536,7 @@ async function uploadAttachment(event: Event) {
           <div class="prop-row">
             <span class="prop-key">分组</span>
             <button class="owner-btn" title="分组视图里这条任务归在哪一堆" @click="togglePropertyMenu('group', $event)">
-              <i class="ri-folder-2-line group-ico"></i>{{ currentGroup?.name ?? '未分组' }}<i class="ri-arrow-down-s-line"></i>
+              <i class="ri-folder-2-line group-ico"></i><span class="ellip">{{ currentGroup?.name ?? '未分组' }}</span><i class="ri-arrow-down-s-line"></i>
             </button>
             <CellMenu v-if="menu === 'group'" :anchor="propertyMenuAnchor" :min-width="150" @close="menu = null">
               <button v-for="g in taskGroups" :key="g.id" class="pmenu-item" :aria-pressed="currentGroup?.id === g.id" @click="setGroup(g.id)">
@@ -1524,7 +1547,7 @@ async function uploadAttachment(event: Event) {
           </div>
           <!-- 关联：任务与子任务都能关联文档，放在属性栏里随手可见 -->
           <div class="prop-section side-relations">
-            <div class="props-label sm">关联</div>
+            <h4 class="relation-title">关联</h4>
             <div class="attach-list">
               <div v-for="ld in linkedDocs" :key="ld.id" class="attach link" @click="openDoc(ld.id)">
                 <i class="ri-book-2-line" style="color: #7a5cc6"></i>
@@ -1645,6 +1668,7 @@ async function uploadAttachment(event: Event) {
         </template>
       </TaskDetailLayout>
     </aside>
+    <ContextActionMenu ref="subtaskMenu" />
     <SettingsDialogShell v-if="deleteTarget" :title="deleteTarget.subId ? '删除子任务' : '删除任务'" width="480px" height="auto" @close="!deletingCurrent && (deleteTarget = null)">
       <div class="delete-confirm-body"><p>确认删除「{{ deleteTarget.title }}」？</p><p>此操作不可撤销，请确认当前对象。</p><p v-if="deleteCurrentError" role="alert">{{ deleteCurrentError }}</p></div>
       <template #footer><WaoButton variant="secondary" :disabled="deletingCurrent" @click="deleteTarget = null">取消</WaoButton><WaoButton variant="danger" :disabled="deletingCurrent" :loading="deletingCurrent" @click="confirmDeleteCurrent">确认删除</WaoButton></template>
@@ -2901,13 +2925,33 @@ async function uploadAttachment(event: Event) {
 }
 .side-relations .attach-list { margin: 4px 0 2px; }
 .side-relations .attach { padding: 6px 8px; }
-.detail-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wao-space-1); min-width: 0; }
+.detail-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
 .detail-kicker .ai-update-trigger { flex-shrink: 0; white-space: nowrap; }
 .detail-kicker .type-line { margin: 0; flex-shrink: 0; font-size: var(--wao-font-body); color: var(--wao-text-3); }
-.detail-kicker :deep(.task-labels) { flex: 1; min-width: 0; margin: 0; flex-wrap: nowrap; }
+.detail-kicker :deep(.task-labels) { flex: 0 1 auto; min-width: 0; margin: 0; flex-wrap: nowrap; }
 .detail-kicker :deep(.task-labels > button) { color: var(--wao-text-3); }
 .detail-kicker :deep(.label-chip) { font-size: var(--wao-font-help, 13px); }
 .work-item-type { min-height: 32px; padding: 4px var(--wao-space-1); border-color: transparent; background: transparent; font-size: var(--wao-font-body); }
+.detail-kicker :is(.work-item-type, .ai-update-trigger),
+.detail-kicker :deep(.task-labels > button),
+.detail-kicker :deep(.alarm-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 var(--wao-space-1);
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  white-space: nowrap;
+}
+.detail-kicker :deep(button:is(:hover, :focus-visible, [aria-expanded="true"], .scheduled)) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
+}
 .comments-title { display: flex; align-items: center; gap: var(--wao-space-1); margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: 600; }
 .side-count { color: var(--wao-text-3); font-size: var(--wao-font-body); font-weight: 400; }
 .task-comments .comment-list { margin-top: var(--wao-space-2); gap: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; }
@@ -2934,7 +2978,29 @@ async function uploadAttachment(event: Event) {
 .prop-row > button, .prop-val { min-width: 0; max-width: 100%; }
 .prop-row .date-input, .prop-row .datetime-input { box-sizing: border-box; width: 100%; font-size: var(--wao-font-body); }
 .prop-row .due-hint { grid-column: 2; font-size: var(--wao-font-help, 13px); }
-.prop-row .owner-btn { width: 100%; }
+.property-section-title, .relation-title {
+  margin: 0 0 4px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+}
+.property-section-title {
+  margin-top: var(--wao-space-1);
+  padding-top: var(--wao-space-1);
+  border-top: 1px solid var(--wao-divider);
+}
+.props .prop-row > :is(.owner-btn, .proj-btn, .pill, .job-id-copy, .date-input, .datetime-input, .state-pill, .wao-button) {
+  box-sizing: border-box;
+  min-height: 30px;
+  margin-inline: 0;
+  padding-inline: var(--wao-space-1);
+  border-radius: var(--wao-radius-control);
+}
+.prop-row > .wao-button { justify-content: flex-start; background: transparent; color: var(--wao-text-2); }
+.props .prop-row > :is(button, input):hover { background-color: var(--wao-bg-hover); }
+.props .prop-row > :is(button, input):focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
+.prop-row .owner-btn { max-width: 100%; }
+.props .prop-row { min-height: 36px; padding-block: 2px; }
 .prop-val, .props .pill, .props .owner-btn, .props .proj-btn, .props .text-btn { font-size: var(--wao-font-body); }
 .props :deep(.subtask-properties label), .props :deep(.subtask-properties summary) { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }
 .props :deep(.subtask-properties input), .props :deep(.subtask-properties select) { min-height: 32px; font-size: var(--wao-font-body); }
@@ -2957,6 +3023,7 @@ async function uploadAttachment(event: Event) {
   .detail-subtasks :deep(.number) { margin-left: var(--wao-space-3); }
 }
 @media (pointer: coarse) {
+  .detail-kicker :deep(button), .props .prop-row > :is(button, input) { min-height: 44px; }
   .c-op { opacity: 1; min-width: 44px; min-height: 44px; }
   .task-comments .send, .work-item-type, .props button, .props :deep(select), .props :deep(input), .detail-subtasks :deep(button), .detail-subtasks :deep(form input) { min-height: 44px; }
 }

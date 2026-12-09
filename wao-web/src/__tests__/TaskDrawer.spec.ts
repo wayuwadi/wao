@@ -750,6 +750,37 @@ describe('TaskDrawer', () => {
     expect(ui.openTaskId).toBeNull()
     remove.mockRestore()
   })
+  it.each(['概览', '子任务'])('%s中右键删除选中的行，保留其他子任务和正在输入的草稿', async section => {
+    const task = data.taskById(taskId)!
+    task.subs = []
+    const keep = data.addSub(taskId, '保留的步骤')!
+    const target = data.addSub(taskId, '待移除的步骤')!
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    await flushPromises()
+    if (section === '子任务') await w.get('[role="tab"][id$="-subtasks-tab"]').trigger('click')
+    const draft = w.get<HTMLInputElement>('.inline-subs form input')
+    await draft.setValue('正在记录的新步骤')
+    const row = w.findAll('.inline-sub').find(item => item.text().includes('待移除的步骤'))!
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    row.element.dispatchEvent(event)
+    await flushPromises()
+    expect(event.defaultPrevented).toBe(true)
+    const action = document.querySelector<HTMLButtonElement>('.wao-context-menu [role="menuitem"]')!
+    expect(action.textContent).toContain('删除子任务')
+    action.click()
+    await flushPromises()
+    expect(document.querySelector('.settings-dialog-shell')!.textContent).toContain('待移除的步骤')
+    document.querySelector<HTMLButtonElement>('.settings-dialog-shell .wao-button--danger')!.click()
+    await flushPromises()
+    expect(data.subById(taskId, target)).toBeUndefined()
+    expect(data.subById(taskId, keep)).toBeDefined()
+    expect(w.get('.list-count').text()).toBe('0/1')
+    expect(draft.element.value).toBe('正在记录的新步骤')
+    expect(ui.openTaskId).toBe(taskId)
+    expect(ui.openTaskSubId).toBeNull()
+  })
+
   it('顶部子任务删除只移除确认的子任务并保留父任务和其他子任务', async () => {
     const first = data.addSub(taskId, '待删除子任务')!
     const second = data.addSub(taskId, '保留子任务')!

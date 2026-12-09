@@ -402,6 +402,9 @@ function add() {
     <div
       v-for="{ sub, idx: index, key: subId, depth } in visibleRows"
       :key="data.subKey(taskId, sub, index)"
+      @contextmenu.stop="emit('menu', $event, subId)"
+      @keydown.shift.f10.prevent.stop="emit('menu', $event, subId)"
+      @keydown.context-menu.prevent.stop="emit('menu', $event, subId)"
       class="inline-sub" :class="{ 'is-done': sub.done, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
     >
       <i class="ri-draggable grip" title="拖拽调整个人顺序"></i>

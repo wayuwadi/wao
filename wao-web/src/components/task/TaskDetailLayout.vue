@@ -206,7 +206,7 @@ defineExpose({ selectSection, openProperties })
       >
         <div class="properties-heading">
           <h3>属性</h3>
-          <WaoButton variant="ghost" @click="closeProperties">收起</WaoButton>
+          <WaoButton class="properties-collapse" variant="ghost" aria-label="收起属性" title="收起属性" @click="closeProperties"><i class="ri-side-bar-line" aria-hidden="true"></i></WaoButton>
         </div>
         <slot name="properties" />
       </aside>
@@ -279,7 +279,14 @@ defineExpose({ selectSection, openProperties })
   max-width: 50%;
   margin-left: auto;
 }
+.properties-toggle, .properties-collapse {
+  min-height: 32px;
+  padding: 0 var(--wao-space-1);
+  color: var(--wao-text-2);
+}
 .properties-toggle { flex-shrink: 0; }
+.properties-toggle[aria-expanded="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.properties-collapse { min-width: 32px; }
 .detail-tabs button {
   padding: 10px 0;
   min-height: 44px;
@@ -377,7 +384,7 @@ h3 {
 .overview-description :deep(.md-body .tiptap) { box-sizing: border-box; padding: var(--wao-space-1); }
 .detail-properties {
   box-sizing: border-box;
-  flex: 0 0 280px;
+  flex: 0 0 clamp(264px, 26%, 320px);
   min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -387,6 +394,8 @@ h3 {
 }
 .properties-heading {
   margin-bottom: var(--wao-space-1);
+  padding-bottom: var(--wao-space-1);
+  border-bottom: 1px solid var(--wao-divider);
 }
 @media (max-width: 760px) {
   .detail-heading {
