@@ -140,10 +140,9 @@ def stage(base, sha, previous, build_number, changed, checksum, stream):
 
 def promote(base, release_id):
     active = read(base / "active.json")
-    if active["id"] == release_id:
-        return
+    already_active = active["id"] == release_id
     manifest = read(base / "releases" / release_id / "manifest.json")
-    if manifest["id"] != release_id or manifest["previousId"] != active["id"]:
+    if manifest["id"] != release_id or (not already_active and manifest["previousId"] != active["id"]):
         raise ValueError("Staged release no longer matches the active base")
     queue = base / "queue"
     request, result = queue / "request.json", queue / "result.json"
@@ -155,11 +154,18 @@ def promote(base, release_id):
             if other != release_id and (not result.exists() or read(result)["id"] != other):
                 raise ValueError("An earlier deployment still needs confirmation")
     prior = read(result) if result.exists() else {}
-    if prior.get("id") != release_id:
+    if not already_active and prior.get("id") != release_id:
         resume = marker.exists() and read(marker)["id"] == release_id
+        prepared = base / "actions-prepared.json"
         if not resume:
-            atomic(request, manifest)
+            atomic(prepared, manifest)
             atomic(marker, {"id": release_id})
+        # A process may stop between preparing the request and handing it off.
+        # Its disappearance from this private path proves the rename happened.
+        if prepared.exists():
+            if read(prepared)["id"] != release_id:
+                raise ValueError("Prepared request belongs to another release")
+            os.replace(prepared, request)
     for _ in range(180):
         if result.exists():
             receipt = read(result)
@@ -204,6 +210,24 @@ def main():
         sha, previous, build, changed, checksum = match.groups()
         with release_lock(base):
             print(stage(base, sha, previous, build, changed == "1", checksum, sys.stdin.buffer))
+    elif match := re.fullmatch(f"resume ({SHA})", command):
+        with release_lock(base):
+            marker = base / "actions-pending.json"
+            pending = read(marker)["id"] if marker.exists() else ""
+            if pending and not re.fullmatch(IDENTIFIER, pending):
+                raise ValueError("Invalid pending release")
+            if pending.startswith(match[1] + "-"):
+                receipt = base / "queue/result.json"
+                last = read(receipt) if receipt.exists() else {}
+                if (last.get("id") == pending and last.get("status") == "FAILED"
+                        and read(base / "active.json")["id"] != pending):
+                    marker.unlink()
+                    print("none")
+                else:
+                    promote(base, pending)
+                    print(pending)
+            else:
+                print("none")
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])

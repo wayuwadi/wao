@@ -76,6 +76,22 @@ class ActionsDelivery(unittest.TestCase):
             receive.promote(self.base, release)
         self.assertFalse((self.base / "actions-pending.json").exists())
 
+    def test_retry_after_interrupted_handoff_delivers_the_same_request(self):
+        release = self.stage()
+        request = self.base / "queue/request.json"
+        manifest = receive.read(self.base / "staged.json")
+        receive.atomic(self.base / "actions-prepared.json", manifest)
+        receive.atomic(self.base / "actions-pending.json", {"id": release})
+
+        def acknowledge(_):
+            self.assertEqual(receive.read(request)["id"], release)
+            receive.atomic(self.base / "active.json", manifest)
+            receive.atomic(self.base / "queue/result.json", {"id": release, "status": "SUCCESS"})
+
+        with patch.object(receive.time, "sleep", side_effect=acknowledge):
+            receive.promote(self.base, release)
+        self.assertFalse((self.base / "actions-prepared.json").exists())
+
     def test_outstanding_request_blocks_overwrite(self):
         release = self.stage()
         receive.atomic(self.base / "queue/request.json", {"id": "previous"})

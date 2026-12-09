@@ -25,6 +25,15 @@ if [[ "$action" == desktop ]]; then
   exit 0
 fi
 [[ "$action" == stage || "$action" == deploy ]]
+if [[ "$action" == deploy ]]; then
+  previous_attempt=$(remote "resume $sha" | tr -d '\r')
+  if [[ "$previous_attempt" != none ]]; then
+    [[ "$previous_attempt" =~ ^${sha}-[0-9]{17}$ ]]
+    python3 deploy/actions/check_public.py "$sha"
+    echo "Confirmed previous handoff $previous_attempt" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
+fi
 base=$(remote base | tr -d '\r')
 [[ "$base" =~ ^[a-f0-9]{40}$ ]]
 git merge-base --is-ancestor "$base" "$sha"
