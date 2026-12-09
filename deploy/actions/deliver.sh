@@ -24,7 +24,7 @@ if [[ "$action" == desktop-auto ]]; then
   run=$(gh api "repos/wayuwadi/wao/actions/workflows/desktop-windows.yml/runs?branch=main&head_sha=$sha&status=success" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .head_repository.full_name=="wayuwadi/wao")] | first.id')
   [[ "$run" =~ ^[0-9]+$ ]]
   gh api "repos/wayuwadi/wao/actions/runs/$run/artifacts" > "$work/artifacts.json"
-  for ((i=0; i<80; i++)); do
+  for ((i=0; i<540; i++)); do
     current_main
     [[ "$(remote base | tr -d '\r')" == "$sha" ]] && break
     sleep 25
@@ -34,9 +34,16 @@ if [[ "$action" == desktop-auto ]]; then
     name=WAO-Mac-arm64-internal
     if [[ "$platform" == windows ]]; then name=WAO-Windows-x64-internal; fi
     id=$(jq -er --arg name "$name" '[.artifacts[]|select(.name==$name and (.expired|not))]|select(length==1)|.[0].id' "$work/artifacts.json")
-    gh api "repos/wayuwadi/wao/actions/artifacts/$id/zip" > "$work/$platform.zip"
-    current_main
-    remote "desktop-bundle $sha $run $platform" < "$work/$platform.zip"
+    for attempt in 1 2 3; do
+      current_main
+      curl --fail --silent --show-error --dump-header "$work/headers" --output /dev/null \
+        --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/wayuwadi/wao/actions/artifacts/$id/zip"
+      sed -nE 's/^[Ll]ocation:[[:space:]]*(.*)\r$/\1/p' "$work/headers" > "$work/address"
+      test -s "$work/address"
+      if remote "desktop-fetch $sha $run $platform" < "$work/address"; then break; fi
+      [[ "$attempt" != 3 ]]
+      sleep 5
+    done
   done
   for ((i=0; i<90; i++)); do
     current_main

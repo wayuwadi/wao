@@ -34,7 +34,7 @@ flowchart TD
 
 主分支的 PC desktop 为 Mac arm64 和 Windows x64 构建同一版本。正式版本沿用主版本号，以主分支提交的第一父链计数作为 alpha 序号，同一提交重跑沿用原版本。网页或后端单独更新时也生成配套安装包。
 
-仓库变量 `WAO_DESKTOP_AUTO_ENABLED=true` 启用 Desktop update delivery。它等待网站切换到同一提交，通过生产环境已有的受限 SSH 入口传送两份 GitHub 原始 ZIP。Windows2 签名任务用 GitHub 的工作流、提交、仓库和制品摘要独立核对后，使用原生 Tauri CLI 为两端和发布收据签名。接收器按活动网站公钥验签，最后原子切换共享清单。迟到的构建让位于更新的 main。可在 Actions 手动重跑 Desktop update delivery 恢复中断的交付。
+仓库变量 `WAO_DESKTOP_AUTO_ENABLED=true` 启用 Desktop update delivery。它等待网站切换到同一提交，通过生产环境已有的受限 SSH 入口发送短时下载地址，由 Windows2 直接取回两份 GitHub 原始 ZIP。Windows2 签名任务用 GitHub 的工作流、提交、仓库和制品摘要独立核对后，使用原生 Tauri CLI 为两端和发布收据签名。接收器按活动网站公钥验签，最后原子切换共享清单。迟到的构建让位于更新的 main。可在 Actions 手动重跑 Desktop update delivery 恢复中断的交付。
 
 私有主机配置如下。
 

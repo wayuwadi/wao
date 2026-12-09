@@ -48,6 +48,12 @@ class PrivateSignerTest(unittest.TestCase):
             self.extract()
         self.assertEqual(list(self.raw.iterdir()), [])
 
+    def test_receiver_rejects_other_download_origins(self):
+        for url in ['http://127.0.0.1/file?sig=x', 'https://other.blob.core.windows.net/file?sig=x',
+                    'https://productionresultssa1.blob.core.windows.net@localhost/file?sig=x']:
+            with self.assertRaisesRegex(ValueError, 'Invalid GitHub'):
+                receive.fetch_desktop({}, self.sha, self.run, 'mac', url)
+
     def test_green_pr_or_different_commit_cannot_be_signed(self):
         info = dict(id=23, head_sha=self.sha, head_branch='main', head_repository={'full_name': signer.REPO},
                     event='push', path='.github/workflows/desktop-windows.yml', conclusion='success')

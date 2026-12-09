@@ -12,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 V33 = "V33__task_completed_at_and_webhook_switch.sql"
@@ -196,6 +199,26 @@ def promote(base, release_id):
     raise TimeoutError("Coordinator confirmation pending; inspect before retry")
 
 
+class NoDownloadRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def fetch_desktop(config, sha, run, platform, address):
+    # Accept only GitHub Actions' short-lived, artifact-specific Azure download capability.
+    url = urllib.parse.urlsplit(address)
+    if (url.scheme != "https" or not re.fullmatch(r"productionresults[a-z0-9]*\.blob\.core\.windows\.net",
+                                                  url.netloc) or not url.path.startswith("/") or not url.query
+            or url.fragment or len(address) > 8192):
+        raise ValueError("Invalid GitHub artifact download address")
+    try:
+        with urllib.request.build_opener(NoDownloadRedirect()).open(address, timeout=60) as response:
+            desktop_bundle(config, sha, run, platform, response)
+    except (urllib.error.URLError, TimeoutError) as error:
+        # HTTP error messages include the private, expiring download address.
+        raise RuntimeError("GitHub artifact download failed") from None
+
+
 def desktop_bundle(config, sha, run, platform, source):
     queue = Path(config["desktopQueue"]) / sha / run
     queue.mkdir(parents=True, exist_ok=True)
@@ -268,10 +291,11 @@ def main():
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])
-    elif match := re.fullmatch(f"desktop-bundle ({SHA}) ([1-9][0-9]{{0,19}}) (mac|windows)", command):
+    elif match := re.fullmatch(f"desktop-fetch ({SHA}) ([1-9][0-9]{{0,19}}) (mac|windows)", command):
         if read(base / "active.json")["sha"] != match[1]:
             raise ValueError("Wait for the matching website before delivering desktop artifacts")
-        desktop_bundle(config, *match.groups(), sys.stdin.buffer)
+        address = sys.stdin.buffer.read(8194).decode("ascii").strip()
+        fetch_desktop(config, *match.groups(), address)
     elif match := re.fullmatch(f"desktop-state ({SHA})", command):
         manifest = Path(config["desktopReleaseDirectory"]) / "latest.json"
         if manifest.is_file() and read(manifest).get("commit") == match[1]:
