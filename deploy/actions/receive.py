@@ -21,6 +21,7 @@ REQUIRED = {"web/index.html", "web/edge-bootstrap.js", *(
     f"games/{game}/index.html" for game in ("dino", "rift", "starfield", "beasts", "camp"))}
 PC_CONFIG = {f"wao-client/src-tauri/{name}" for name in
              ("tauri.conf.json", "tauri.windows.conf.json", "tauri.macos.conf.json")}
+REUSE_INDEX = "static-reuse.json"
 
 
 def read(path):
@@ -89,12 +90,32 @@ def safe_member(name):
     return name in PC_CONFIG | {"server.jar", "gateway.jar"} or parts[0] in ("web", "games") and len(parts) > 1
 
 
-def unpack(archive, dest):
+def unpack(archive, dest, previous_dir, previous_hashes):
     names = set()
     total = 0
     with zipfile.ZipFile(archive) as z:
+        if REUSE_INDEX in z.namelist():
+            if z.namelist().count(REUSE_INDEX) != 1 or z.getinfo(REUSE_INDEX).file_size > 8 * 1024**2:
+                raise ValueError("Invalid static reuse index")
+            for name, expected in json.loads(z.read(REUSE_INDEX)).items():
+                if (not name.startswith(("web/", "games/")) or not safe_member(name)
+                        or name.casefold() in names or not re.fullmatch("[a-f0-9]{64}", expected)
+                        or previous_hashes.get(name, "").lower() != expected):
+                    raise ValueError("Invalid reference to previous static file")
+                old = previous_dir / name
+                total += old.stat().st_size
+                if total > 3 * 1024**3:
+                    raise ValueError("Release is too large")
+                path = dest / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(old, path)
+                if digest(path) != expected:
+                    raise ValueError("Reused static file checksum mismatch")
+                names.add(name.casefold())
         for member in z.infolist():
             name = member.filename
+            if name == REUSE_INDEX:
+                continue
             folded = name.casefold()
             total += member.file_size
             if not safe_member(name) or folded in names or total > 3 * 1024**3:
@@ -109,11 +130,8 @@ def unpack(archive, dest):
 
 
 def stage(base, sha, previous, build_number, changed, checksum, stream):
-    active = read(base / "active.json")
-    if active["sha"] != previous or not re.fullmatch(IDENTIFIER, active["id"]):
-        raise ValueError("Active release changed; rebuild from current main")
     releases = base / "releases"
-    with tempfile.TemporaryDirectory(dir=releases) as work:
+    with tempfile.TemporaryDirectory(dir=releases) as work, contextlib.ExitStack() as locks:
         temp = Path(work)
         archive = temp / "upload.zip"
         with archive.open("xb") as out:
@@ -123,9 +141,14 @@ def stage(base, sha, previous, build_number, changed, checksum, stream):
                     raise ValueError("Release archive is too large")
         if digest(archive) != checksum:
             raise ValueError("Release transfer checksum mismatch")
+        # A slow network upload must not block Jenkins or an operator's release.
+        locks.enter_context(release_lock(base))
+        active = read(base / "active.json")
+        if active["sha"] != previous or not re.fullmatch(IDENTIFIER, active["id"]):
+            raise ValueError("Active release changed; rebuild from current main")
         payload = temp / "payload"
         payload.mkdir()
-        unpack(archive, payload)
+        unpack(archive, payload, releases / active["id"], active.get("files", {}))
         for service in ("server", "gateway"):
             jar = payload / f"{service}.jar"
             if changed and not jar.is_file():
@@ -242,10 +265,15 @@ def main():
         print(active["sha"])
     elif command == "legacy":
         sys.stdout.buffer.write(legacy(base).read_bytes())
+    elif match := re.fullmatch(f"inventory ({SHA})", command):
+        active = read(base / "active.json")
+        if active["sha"] != match[1]:
+            raise ValueError("Active release changed before packaging")
+        print(json.dumps({name: value for name, value in active.get("files", {}).items()
+                          if name.startswith(("web/", "games/"))}, separators=(",", ":")))
     elif match := re.fullmatch(f"stage ({SHA}) ({SHA}) ([0-9]+) ([01]) ([a-f0-9]{{64}})", command):
         sha, previous, build, changed, checksum = match.groups()
-        with release_lock(base):
-            print(stage(base, sha, previous, build, changed == "1", checksum, sys.stdin.buffer))
+        print(stage(base, sha, previous, build, changed == "1", checksum, sys.stdin.buffer))
     elif match := re.fullmatch(f"resume ({SHA})", command):
         with release_lock(base):
             marker = base / "actions-pending.json"
