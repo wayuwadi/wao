@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useConversationAlerts } from '@/composables/conversationAlerts'
 import { desktopHost } from '@/utils/desktopHost'
 import { useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
@@ -56,6 +57,10 @@ const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
 async function quickAction(event: Event) {
   const action = (event as CustomEvent).detail
+  if (action === 'communication' || (typeof action === 'string' && action.startsWith('communication/'))) {
+    const room = action.split('/')[1] || conversations.state.rooms.find(r => r.unread && !r.muted)?.id
+    await router.push({ path: '/communication', query: room ? { room } : {} })
+  }
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return
@@ -113,9 +118,10 @@ import { useConversations } from '@/stores/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 const session = useSessionStore()
 const conversations = useConversations()
+useConversationAlerts()
 const conversationPoll = createVisibilityPoller(
-  () => location.pathname === '/communication' ? Promise.resolve() : conversations.refresh(),
-  () => conversations.error ? 30000 : 12000,
+  () => location.pathname === '/communication' && !document.hidden ? Promise.resolve() : conversations.refresh(),
+  () => conversations.error ? 8000 : 2000, document, () => true,
 )
 onMounted(() => conversationPoll.start())
 onBeforeUnmount(() => conversationPoll.stop())
@@ -449,7 +455,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         ><i class="ri-home-4-line"></i>首页</RouterLink
       >
       <RouterLink to="/todo"><i class="ri-checkbox-multiple-line"></i>待办</RouterLink>
-      <RouterLink to="/communication"><i class="ri-chat-3-line"></i>沟通{{ conversations.unread ? ' · '+Math.min(99,conversations.unread) : '' }}</RouterLink>
+      <RouterLink to="/communication"><i class="ri-chat-3-line"></i>消息{{ conversations.unread ? ' · '+(conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</RouterLink>
       <RouterLink to="/notes"><i class="ri-sticky-note-line"></i>小记</RouterLink>
       <button ref="mobileMenuButton" aria-label="打开完整菜单" aria-haspopup="dialog" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = true"><i class="ri-menu-line" aria-hidden="true"></i>更多</button>
     </nav>

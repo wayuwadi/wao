@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import { desktopHost } from '@/utils/desktopHost'
@@ -35,6 +35,23 @@ function go(id: NavItemId) {
   emit('navigate')
   void router.push(meta.path)
 }
+let clickTimer: ReturnType<typeof setTimeout> | undefined
+function selectItem(id: NavItemId, event: MouseEvent) {
+  clearTimeout(clickTimer)
+  if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
+  if (event.detail === 1) clickTimer = setTimeout(() => go(id), 320)
+}
+function detach() {
+  clearTimeout(clickTimer)
+  if (localHost?.openCommunication) {
+    void localHost.openCommunication().catch(() => go('communication'))
+  } else {
+    const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
+    if (chat) chat.focus()
+    else go('communication')
+  }
+}
+onBeforeUnmount(() => clearTimeout(clickTimer))
 function goSettings() { emit('navigate'); void router.push('/settings') }
 </script>
 
@@ -71,7 +88,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
         <button class="item"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
-          :aria-label="id === 'communication' && conversations.unread ? '沟通，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="nav.itemMeta(id)?.label" @click="go(id)">
+          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="id === 'communication' ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label" @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
             <i :class="nav.itemMeta(id)?.icon" aria-hidden="true"></i>
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>

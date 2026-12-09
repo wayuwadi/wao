@@ -1,0 +1,133 @@
+import { defineStore } from 'pinia'
+import { ref, watch } from 'vue'
+import { send, type Draft, type Message, type Room } from '@/api/conversations'
+import { useSessionStore } from './session'
+import { useConversations } from './conversations'
+
+interface Outgoing {
+  roomId: string
+  joinedSeq: number
+  draft: Draft
+  file?: File
+  fileName?: string
+  status: 'queued' | 'sending' | 'confirmed' | 'failed'
+  seq?: number
+  error?: string
+}
+
+export const useConversationOutbox = defineStore('conversation-outbox', () => {
+  const session = useSessionStore()
+  const inbox = useConversations()
+  const entries = ref<Outgoing[]>([])
+  const running = new Set<string>()
+  let generation = 0
+  const storageKey = (account: string) => 'wao.im.pending.' + account
+  function saveText() {
+    const account = session.account?.accountId
+    if (!account) return
+    try {
+      const outstanding = entries.value.filter((e) => !e.fileName && e.status !== 'confirmed')
+      if (outstanding.length)
+        sessionStorage.setItem(storageKey(account), JSON.stringify(outstanding))
+      else sessionStorage.removeItem(storageKey(account))
+    } catch {
+      /* 当前标签页仍保留完整的待发送气泡。 */
+    }
+  }
+  watch(
+    () => session.account?.accountId,
+    (account) => {
+      generation++
+      entries.value = []
+      running.clear()
+      if (!account) return
+      try {
+        const saved: Outgoing[] = JSON.parse(sessionStorage.getItem(storageKey(account)) || '[]')
+        entries.value = saved
+          .filter(
+            (e) => e?.roomId && typeof e.draft?.body === 'string' && e.draft.nonce && !e.fileName,
+          )
+          .map((e) => ({ ...e, status: 'failed', error: '上次发送未确认，可用原编号重试' }))
+      } catch {
+        /* 忽略损坏的本地记录。 */
+      }
+    },
+    { flush: 'sync', immediate: true },
+  )
+  watch(
+    () => inbox.state.rooms,
+    (rooms) => {
+      if (!inbox.ready) return
+      const count = entries.value.length
+      entries.value = entries.value.filter((e) =>
+        rooms.some((r) => r.id === e.roomId && r.joinedSeq === e.joinedSeq),
+      )
+      if (entries.value.length !== count) saveText()
+    },
+  )
+  async function drain(roomId: string) {
+    if (running.has(roomId)) return
+    const account = generation
+    running.add(roomId)
+    try {
+      while (account === generation) {
+        const entry = entries.value.find((e) => e.roomId === roomId && e.status === 'queued')
+        if (!entry) break
+        entry.status = 'sending'
+        try {
+          const seq = await send(roomId, entry.draft, entry.file)
+          if (account !== generation) return
+          entry.seq = seq
+          entry.status = 'confirmed'
+          entry.file = undefined
+          saveText()
+        } catch (e) {
+          if (account !== generation) return
+          entry.status = 'failed'
+          entry.error = e instanceof Error ? e.message : '连接失败'
+        }
+      }
+    } finally {
+      if (account === generation) {
+        running.delete(roomId)
+        void inbox.refresh()
+      }
+    }
+  }
+  function enqueue(room: Room, draft: Draft, file?: File) {
+    entries.value.push({
+      roomId: room.id,
+      joinedSeq: room.joinedSeq,
+      draft,
+      file,
+      fileName: file?.name,
+      status: 'queued',
+    })
+    saveText()
+    void drain(room.id)
+  }
+  function retry(entry: Outgoing) {
+    if (entry.status !== 'failed') return
+    entry.status = 'queued'
+    void drain(entry.roomId)
+  }
+  function reconcile(roomId: string, messages: Message[]) {
+    if (!entries.value.some((e) => e.roomId === roomId)) return
+    const count = entries.value.length
+    const delivered = new Set(messages.map((m) => m.nonce).filter(Boolean))
+    const sequences = new Set(messages.map((m) => m.seq))
+    entries.value = entries.value.filter(
+      (e) =>
+        e.roomId !== roomId ||
+        (!delivered.has(e.draft.nonce) &&
+          !(e.seq && (sequences.has(e.seq) || e.seq < (messages[0]?.seq ?? 0)))),
+    )
+    if (entries.value.length < count) saveText()
+  }
+  function discard(entry: Outgoing) {
+    if (entry.status !== 'failed') return
+    entries.value = entries.value.filter((e) => e.draft.nonce !== entry.draft.nonce)
+    saveText()
+  }
+  return { entries, enqueue, retry, reconcile, discard }
+})

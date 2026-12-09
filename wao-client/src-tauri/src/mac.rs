@@ -42,9 +42,38 @@ const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
     fn wao_alarm_setup();
+    fn wao_chat_alert(scope: *const libc::c_char, room: *const libc::c_char, title: *const libc::c_char) -> i32;
     fn wao_task_alarm(scope: *const libc::c_char, args: *const libc::c_char) -> *mut libc::c_char;
     fn wao_unlock() -> i32;
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
+}
+
+fn communication_label(profile: &str) -> String {
+    format!("chat-{}", hash(profile.as_bytes()))
+}
+
+#[cfg(target_os = "macos")]
+static CHAT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+#[no_mangle]
+extern "C" fn wao_open_chat_alert(scope: *const libc::c_char, room: *const libc::c_char) {
+    let Some(app) = CHAT_APP.get() else { return };
+    if scope.is_null() || room.is_null() { return }
+    let scope = unsafe { std::ffi::CStr::from_ptr(scope) }.to_string_lossy();
+    let room = unsafe { std::ffi::CStr::from_ptr(room) }.to_string_lossy();
+    focus_message(app, &scope, &room);
+}
+
+fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
+    if !app.state::<State>().lock().ok().is_some_and(|guard|
+        guard.as_ref().is_some_and(|v| communication_label(&v.profile) == scope)) { return }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        let _ = w.emit("quick", format!("communication/{room}"));
+    }
 }
 
 fn random() -> Result<String> {
@@ -860,7 +889,11 @@ async fn workspace(
                 }
             })?;
             let response = info(&v)?;
+            let label = communication_label(&v.profile);
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
+            for (name, w) in app.webview_windows() {
+                if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
+            }
             return Ok(response);
         }
         if action == "startup" {
@@ -880,6 +913,21 @@ async fn workspace(
                 tray.set_tooltip(args["title"].as_str())?;
                 #[cfg(target_os = "macos")]
                 tray.set_title(args["title"].as_str())?;
+            }
+            let unread = args["unread"].as_i64().unwrap_or(0);
+            #[cfg(target_os = "macos")]
+            window.set_badge_count((unread > 0).then_some(unread))?;
+            #[cfg(windows)]
+            {
+                let icon = (unread > 0).then(|| {
+                    let pixels: Vec<u8> = (0..256).flat_map(|i| {
+                        let x = (i % 16) * 2 - 15;
+                        let y = (i / 16) * 2 - 15;
+                        [216, 59, 67, if x*x + y*y <= 225 { 255 } else { 0 }]
+                    }).collect();
+                    tauri::image::Image::new_owned(pixels, 16, 16)
+                });
+                window.set_overlay_icon(icon)?;
             }
             if args["alert"] == true {
                 app.notification()
@@ -940,6 +988,36 @@ async fn workspace(
             }
             return Ok(Value::Null);
         }
+        if action == "open_communication" {
+            let label = communication_label(&profile);
+            drop(guard);
+            if let Some(w) = app.get_webview_window(&label) {
+                w.show()?;
+                w.unminimize()?;
+                w.set_focus()?;
+            } else {
+                tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App("index.html?communicationWindow=1".into()))
+                    .title("WAO · 消息").inner_size(1040., 760.).min_inner_size(480., 400.).build()?;
+            }
+            return Ok(Value::Null);
+        }
+        if action == "notify_communication" {
+            drop(guard);
+            let title = text(&args, "title")?;
+            #[cfg(target_os = "macos")]
+            {
+                use std::ffi::CString;
+                let scope = CString::new(communication_label(&profile))?;
+                let room = CString::new(text(&args, "room")?)?;
+                let title = CString::new(title)?;
+                if unsafe { wao_chat_alert(scope.as_ptr(), room.as_ptr(), title.as_ptr()) } != 1 {
+                    return Err("请在系统设置中允许 WAO 发送通知".into());
+                }
+            }
+            #[cfg(windows)]
+            windows_alarm::notify_message(&app, &profile, text(&args, "room")?, title)?;
+            return Ok(Value::Null);
+        }
         if action == "reader" {
             let id = text(&args, "key")?;
             if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -966,7 +1044,7 @@ async fn workspace(
             *guard = None;
             drop(guard);
             for (label, w) in app.webview_windows() {
-                if label.starts_with("reader-") {
+                if label.starts_with("reader-") || label.starts_with("chat-") {
                     let _ = w.destroy();
                 }
             }
@@ -1201,6 +1279,7 @@ pub fn run() {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
             {
+                let _ = CHAT_APP.set(app.handle().clone());
                 unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 let menu = app.menu().ok_or("应用菜单不可用")?;
@@ -1224,6 +1303,7 @@ pub fn run() {
             }
             let menu = MenuBuilder::new(app)
                 .text("open", "打开 WAO")
+                .text("communication", "打开消息")
                 .text("note", "快速小记")
                 .text("task", "添加任务")
                 .text("drawing", "新建草图")
@@ -1239,7 +1319,7 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let action = match event.id().as_ref() {
                         "wao-settings" => "settings",
-                        id @ ("open" | "task" | "note" | "drawing") => id,
+                        id @ ("open" | "communication" | "task" | "note" | "drawing") => id,
                         _ => return,
                     };
                     if let Some(w) = app.get_webview_window("main") {
