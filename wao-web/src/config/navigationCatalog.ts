@@ -118,7 +118,7 @@ const DOMAINS: Array<{
     label: '今日',
     icon: 'ri-sun-line',
     description: '记录、安排与处理今天的事。',
-    ids: ['home', 'notes', 'todo', 'habits', 'calendar', 'workday-rhythm'],
+    ids: ['home', 'communication', 'notes', 'todo', 'habits', 'calendar', 'workday-rhythm'],
   },
   {
     id: 'projects',
@@ -194,6 +194,7 @@ export const NAVIGATION_CATALOG: NavigationCatalogSection[] = DOMAINS.map((domai
           (
             {
               home: '查看今日概览，继续手头的事。',
+              communication: '和成员私聊、发起群聊，整理讨论为小记。',
               notes: '随手记录想法，整理或转为项目任务。',
               settings: '管理个人导航、账号与使用偏好。',
             } as Partial<Record<ModuleId, string>>

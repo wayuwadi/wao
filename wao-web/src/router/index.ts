@@ -179,6 +179,12 @@ const router = createRouter({
         { path: 'countdowns', redirect: { path: '/calendar', query: { dates: '1' } } },
         { path: 'habits', name: 'habits', component: () => import('@/views/HabitsView.vue'), meta: { module: 'habits', tabKind: 'module' } },
         {
+          path: 'communication',
+          name: 'communication',
+          component: () => import('@/views/CommunicationView.vue'),
+          meta: { module: 'communication', tabKind: 'module' },
+        },
+        {
           path: 'chat',
           name: 'chat',
           redirect: (to) => ({ path: '/', query: { ...to.query, chat: '1' }, replace: true }),

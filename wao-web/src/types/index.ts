@@ -22,6 +22,7 @@ export type ModuleId =
   | 'home'
   | 'ai-sessions'
   | 'chatgpt'
+  | 'communication'
   | 'notes'
   | 'navigation'
   | 'updates'

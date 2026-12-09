@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>NSMicrophoneUsageDescription</key><string>在你录制语音消息或加入通话时使用麦克风。</string>
+  <key>NSCameraUsageDescription</key><string>在你选择视频通话时使用摄像头。</string>
+</dict></plist>

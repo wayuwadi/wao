@@ -109,7 +109,16 @@ watch(() => [ui.modal, ui.searchOpen, ui.helpOpen, ui.openTaskId, ui.assistantOp
 })
 const data = useDataStore()
 const preferences = usePreferenceStore()
+import { useConversations } from '@/stores/conversations'
+import { createVisibilityPoller } from '@/composables/visibilityPolling'
 const session = useSessionStore()
+const conversations = useConversations()
+const conversationPoll = createVisibilityPoller(
+  () => location.pathname === '/communication' ? Promise.resolve() : conversations.refresh(),
+  () => conversations.error ? 30000 : 12000,
+)
+onMounted(() => conversationPoll.start())
+onBeforeUnmount(() => conversationPoll.stop())
 const alarmHost = provideTaskAlarms()
 const disconnectAlarms = useTaskNlQueueStore().connectAlarms(alarmHost.scheduleFromTask)
 onBeforeUnmount(disconnectAlarms)
@@ -426,12 +435,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <AiAssistantPanel v-model="ui.assistantOpen" />
           </div>
         </div>
-        <SiteFooter reserve-mobile-actions show-brand :compact-mobile="compactWorkspaceFooter" />
+        <SiteFooter v-if="route.name !== 'communication'" reserve-mobile-actions show-brand :compact-mobile="compactWorkspaceFooter" />
       </div>
     </main>
 
     <!-- 窄屏正文占满宽度，导航与全局工具按需打开。 -->
-    <button :inert="isMobile && mobileMenuOpen" class="fab" :aria-label="route.meta.module === 'notes' ? '新建小记' : '新建任务'" :title="route.meta.module === 'notes' ? '新建小记' : '新建任务'" @click="route.meta.module === 'notes' ? newNote() : newTask()">
+    <button v-if="route.name !== 'communication'" :inert="isMobile && mobileMenuOpen" class="fab" :aria-label="route.meta.module === 'notes' ? '新建小记' : '新建任务'" :title="route.meta.module === 'notes' ? '新建小记' : '新建任务'" @click="route.meta.module === 'notes' ? newNote() : newTask()">
       <i :class="route.meta.module === 'notes' ? 'ri-quill-pen-line' : 'ri-add-line'" aria-hidden="true"></i>
     </button>
 
@@ -440,6 +449,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         ><i class="ri-home-4-line"></i>首页</RouterLink
       >
       <RouterLink to="/todo"><i class="ri-checkbox-multiple-line"></i>待办</RouterLink>
+      <RouterLink to="/communication"><i class="ri-chat-3-line"></i>沟通{{ conversations.unread ? ' · '+Math.min(99,conversations.unread) : '' }}</RouterLink>
       <RouterLink to="/notes"><i class="ri-sticky-note-line"></i>小记</RouterLink>
       <button ref="mobileMenuButton" aria-label="打开完整菜单" aria-haspopup="dialog" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = true"><i class="ri-menu-line" aria-hidden="true"></i>更多</button>
     </nav>

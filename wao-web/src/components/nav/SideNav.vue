@@ -12,7 +12,9 @@ import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
+import { useConversations } from '@/stores/conversations'
 const session = useSessionStore()
+const conversations = useConversations()
 const route = useRoute()
 const router = useRouter()
 const isMobile = useIsMobile()
@@ -72,6 +74,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
           :aria-label="nav.itemMeta(id)?.label" :title="nav.itemMeta(id)?.label" @click="go(id)">
           <i :class="nav.itemMeta(id)?.icon" aria-hidden="true"></i>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
+          <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
         </button>
         </template>
       </div>
