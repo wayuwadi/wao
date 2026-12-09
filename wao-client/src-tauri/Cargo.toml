@@ -36,7 +36,7 @@ tauri-plugin-autostart = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-future = "0.3.2"
-windows = { version = "0.62.2", features = ["Security_Credentials_UI", "Win32_Security_Credentials", "Win32_System_WinRT"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Security_Credentials_UI", "Win32_Security_Credentials", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"

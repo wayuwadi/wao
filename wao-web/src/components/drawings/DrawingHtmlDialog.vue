@@ -63,7 +63,7 @@ async function submit() {
         </label>
         <label v-if="mode === '源码'">HTML 源码<textarea v-model="source" rows="7" placeholder="粘贴完整页面" /></label>
         <label>页内定位（可选）<input v-model="hash" placeholder="#C01" @keydown.enter.prevent="submit" /></label>
-        <p>页面副本随画板保存，限 5 MB。请将图片和样式内嵌到文件中。{{ desktop ? 'Windows 版仅静态预览，定位将在网页版激活后生效。' : '双击运行内联脚本，仅打开可信内容。' }}</p>
+        <p>页面副本随画板保存，限 5 MB。请将图片和样式内嵌到文件中。{{ desktop ? '当前环境仅静态预览，定位将在网页版激活后生效。' : '双击运行内联脚本，仅打开可信内容。' }}</p>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>

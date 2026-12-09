@@ -1,5 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
+import { pcVersion } from './pc-version.mjs'
+pcVersion()
 const web = fileURLToPath(new URL('../../wao-web/', import.meta.url))
 process.chdir(web)
 process.env.WAO_BUNDLED_WORKSPACE = '1'

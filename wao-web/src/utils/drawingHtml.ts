@@ -4,12 +4,15 @@ import type { AppState } from '@excalidraw/excalidraw/types'
 import { isDesktopWorkspace } from './desktopWorkspace'
 import { desktopHost } from './desktopHost'
 
-export function macDrawingFrame() {
-  return Boolean(desktopHost()) && location.protocol === 'tauri:' && location.hostname === 'localhost'
+export function desktopDrawingFrame() {
+  return Boolean(desktopHost()) && (
+    (location.protocol === 'tauri:' && location.host === 'localhost') ||
+    location.origin === 'http://tauri.localhost'
+  )
 }
 
 export function staticDesktopHtml() {
-  return !macDrawingFrame() && (Boolean(desktopHost()) || isDesktopWorkspace())
+  return !desktopDrawingFrame() && (Boolean(desktopHost()) || isDesktopWorkspace())
 }
 
 export const htmlLimit = 5 * 1024 * 1024
@@ -63,9 +66,9 @@ export function htmlDocument(source: string, interactive: boolean, hash: string)
     anchor + source.replace(/^\s*<!doctype html\s*>/i, '')
 }
 
-// srcdoc inherits the desktop shell's script policy. The Mac frame has a
+// srcdoc inherits the desktop shell's script policy. The desktop frame has a
 // separate response policy, no same-origin access, and no desktop bridge.
-function MacHtmlFrame({ html, link, title, className }: {
+function DesktopHtmlFrame({ html, link, title, className }: {
   html?: string; link: string; title: string; className: string
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
@@ -99,7 +102,7 @@ function HtmlFrame({ link, page, active }: { link: string; page?: HtmlPage; acti
   if (!page && !interactive) return hint('双击加载网页 · ' + new URL(link).hostname)
   const className = active ? 'excalidraw__embeddable wao-html-active' : 'excalidraw__embeddable'
   const title = page?.name ?? link
-  if (interactive && macDrawingFrame()) return createElement(MacHtmlFrame, { html: srcDoc, link, title, className })
+  if (interactive && desktopDrawingFrame()) return createElement(DesktopHtmlFrame, { html: srcDoc, link, title, className })
   return createElement('iframe', {
     className, title,
     sandbox: interactive ? 'allow-scripts' : '', referrerPolicy: 'no-referrer',

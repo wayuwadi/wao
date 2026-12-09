@@ -54,9 +54,9 @@ describe('HTML 画板', () => {
   })
 })
 
-describe('Mac 画板独立页面容器', () => {
+describe.each(['tauri://localhost', 'http://tauri.localhost'])('%s 画板独立页面容器', origin => {
   it.each([true, false])('双击前不发送内容，激活后仅向匹配窗口的一次性通道传入页面 local=%s', (local) => {
-    vi.stubGlobal('location', new URL('tauri://localhost/drawings'))
+    vi.stubGlobal('location', new URL(origin + '/drawings'))
     vi.stubGlobal('waoDesktop', {})
     const host = document.createElement('div')
     document.body.append(host)

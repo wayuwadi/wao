@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, nextTick, onMounted, watch } from "vue";
+import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -241,7 +241,7 @@ async function resolveConflict(r: Row, remote: boolean) {
 let taskCopies = new Map<string, string>();
 let draftQueue = Promise.resolve();
 function taskStorage(owner: string, member: string) {
-  if (windows || !owner || account.value?.accountId !== owner || account.value.member.id !== member) return;
+  if (!owner || account.value?.accountId !== owner || account.value.member.id !== member) return;
   const copies = taskCopies;
   function commit(key: string, value?: string, revision?: string) {
     const result = draftQueue.then(async () => {
@@ -276,7 +276,7 @@ function cacheDrawingGroups(index: DrawingGroupIndex) {
   void preference("drawing-groups-v1", JSON.stringify(index)).catch(() => {});
 }
 type LoginHint = { email: string; auto: boolean };
-const savedLogin = windows ? undefined : {
+const savedLogin = {
   hint: () => call<LoginHint | null>("login_hint"),
   forget: () => call("forget_login"),
   notice: "",
@@ -284,7 +284,7 @@ const savedLogin = windows ? undefined : {
 const waitingForLogin = ref(false);
 let checkedLogin = false;
 async function resumeLogin() {
-  if (!savedLogin || checkedLogin || session.value) return;
+  if (checkedLogin || session.value) return;
   checkedLogin = true;
   const slowLogin = setTimeout(() => (waitingForLogin.value = true), 2000);
   try {
@@ -306,7 +306,7 @@ async function open(args: object) {
   try {
     checkedLogin = true;
     const s = await call<Session>("open", args);
-    if (savedLogin) savedLogin.notice = "";
+    savedLogin.notice = "";
 
     updater.reset();
     session.value = s;
@@ -329,7 +329,7 @@ async function open(args: object) {
     }
     drawingGroups = undefined;
     const groups = preference("drawing-groups-v1").catch(() => null);
-    taskCopies = new Map(windows ? [] : await call<[string, string][]>("task_drafts"));
+    taskCopies = new Map(await call<[string, string][]>("task_drafts"));
     const snapshot = await invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile });
     rows.value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshot));
     try {
@@ -788,7 +788,16 @@ watch(
       }).catch(fail);
   },
 );
+function openSettings(event: KeyboardEvent) {
+  if (event.code !== "Comma" || !event.ctrlKey || event.altKey || event.metaKey ||
+      event.shiftKey || event.isComposing || !session.value || updating.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) void quick("settings");
+}
+onBeforeUnmount(() => window.removeEventListener("keydown", openSettings, true));
 onMounted(() => {
+  if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
   void listen<string>("quick", (e) => void quick(e.payload));
   void call<boolean>("startup")
@@ -926,10 +935,10 @@ function pin(row: Row) {
 }
 defineExpose({
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
-    if (windows || !owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
+    if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
     return localPreview(rows.value, member, domain);
   },
-  taskAlarm: windows ? undefined : (owner: string, member: string, change?: {
+  taskAlarm: (owner: string, member: string, change?: {
     key: string; expected: number; at: number; title: string; child: boolean
   }) => {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id)
@@ -1072,9 +1081,10 @@ defineExpose({
         登录系统时启动 WAO</label
       >
       <h3>快捷键</h3>
-      <p v-if="!windows">在 WAO 内按 ⌘ , 打开设置。</p>
+      <p>在 WAO 内按 {{ windows ? "Ctrl" : "⌘" }} , 打开设置。</p>
       <p>解锁后可在其他应用中使用。留空并应用可停用对应快捷键。</p>
-      <p v-if="!windows">CommandOrControl 表示 ⌘，Alt 表示 ⌥，Shift 表示 ⇧。</p>
+      <p v-if="windows">CommandOrControl 表示 Ctrl。</p>
+      <p v-else>CommandOrControl 表示 ⌘，Alt 表示 ⌥，Shift 表示 ⇧。</p>
       <label class="shortcut-row" v-for="(command, index) in commands" :key="command.id">
         {{ command.label }}
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />

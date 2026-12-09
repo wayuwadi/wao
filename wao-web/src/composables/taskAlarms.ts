@@ -37,6 +37,9 @@ function createAlarms() {
   const scope = computed(() => session.account?.accountId && session.userId
     ? 'wao-alarms:' + JSON.stringify([session.account.accountId, session.userId]) : '')
   const items = ref<Items>({})
+  // Older PC builds stored reminders in the webview. Keep delivering these
+  // in-app until the user explicitly replaces or removes them.
+  let legacy: Items = {}
   const editor = ref<{ key: string; expected: number; value: string }>()
   const error = ref(''), busy = ref(false), ready = ref(false)
   const drafts = new Map<string, { expected: number; value: string }>()
@@ -56,9 +59,21 @@ function createAlarms() {
     const operation = queue.then(async () => {
       if (!storage || epoch !== generation) return false
       if (native) {
-        const result = await native(session.account!.accountId, session.userId, change)
+        const prior = browserItems(storage)
+        const replacing = change && legacy[change.key] !== undefined
+        if (replacing && prior[change.key] !== change.expected) throw Error('闹钟已变化，请重新打开后确认')
+        const result = await native(session.account!.accountId, session.userId,
+          replacing ? { ...change, expected: 0 } : change)
         if (epoch !== generation) return false
-        if (result.items) items.value = result.items
+        if (result.items) {
+          const keys = Object.keys(prior)
+          for (const key of keys) {
+            if (result.items[key] || (replacing && change.key === key && !result.error)) delete prior[key]
+          }
+          if (keys.length !== Object.keys(prior).length) localStorage.setItem(storage, JSON.stringify(prior))
+          legacy = prior
+          items.value = { ...prior, ...result.items }
+        }
         if (result.error) throw Error(result.error)
       } else {
         const apply = () => {
@@ -102,6 +117,7 @@ function createAlarms() {
   function reset() {
     generation++
     editor.value = undefined
+    legacy = {}
     items.value = {}
     busy.value = ready.value = false
     error.value = ''
@@ -171,7 +187,8 @@ function createAlarms() {
     for (const item of pending.value) {
       const { key, at, closed, taskId, subId, title } = item
       if (!closed && at > now) { next = Math.min(next, at); continue }
-      if (native && at <= now) {
+      const systemAlarm = native && legacy[key] === undefined
+      if (systemAlarm && at <= now) {
         // The OS delivers independently, even while the app is quit.
         delete items.value[key]
         continue
@@ -180,7 +197,7 @@ function createAlarms() {
       if (removing.has(token)) continue
       removing.add(token)
       void update({ key, at: 0, expected: at, title: '', child: !!subId }).then(done => {
-        if (done && !closed && !native && !target(key).closed) {
+        if (done && !closed && !systemAlarm && !target(key).closed) {
           notices.add(toast('闹钟 · ' + title, 'ri-alarm-line', {
             duration: 0, action: { label: '打开任务', run: () => ui.openTask(taskId, subId ?? undefined) },
           }))

@@ -1,11 +1,39 @@
-name: Windows desktop
+name: PC desktop
 on:
   pull_request:
-    paths: ['wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
+    paths: ['wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node wao-client/scripts/pc-version.mjs
+      - run: npm ci --prefix wao-game
+      - run: npm ci --prefix wao-web
+      - run: npm ci --prefix wao-client
+      - run: npm test --prefix wao-client
+      # No signing identity, private update key or release credentials on PRs.
+      - run: npm run tauri build -- --bundles app
+        working-directory: wao-client
+      - run: cargo test --release --locked --lib
+        working-directory: wao-client/src-tauri
+      - name: Verify Mac bundle version
+        run: |
+          actual=$(/usr/libexec/PlistBuddy -c Print:CFBundleShortVersionString "wao-client/src-tauri/target/release/bundle/macos/WAO Mac.app/Contents/Info.plist")
+          test "$actual" = "$(node wao-client/scripts/pc-version.mjs)"
   desktop:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -43,7 +71,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $config = Join-Path $env:RUNNER_TEMP 'wao-previous.json'
-          Set-Content $config '{"version":"2.0.0-alpha.6"}' -Encoding utf8NoBOM
+          Set-Content $config '{"version":"2.0.0-alpha.8"}' -Encoding utf8NoBOM
           node node_modules/@tauri-apps/cli/tauri.js build --bundles nsis --config $config
           if ($LASTEXITCODE) { throw 'Prior version build failed' }
           $prior = Get-Item src-tauri/target/release/bundle/nsis/*.exe
@@ -65,6 +93,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installer = Get-Item wao-client/src-tauri/target/release/bundle/nsis/*.exe
           if (@($installer).Count -ne 1) { throw 'Expected one installer' }
+          $version = node wao-client/scripts/pc-version.mjs
+          if ($LASTEXITCODE -or !$installer.Name.Contains("_${version}_")) { throw "Unexpected Windows version: $installer" }
           $dir = Join-Path $env:RUNNER_TEMP 'wao-smoke'
           # Tauri patches the PE with the NSIS bundle type only while packaging.
           # Compare the installed bytes against the actual payload in the NSIS file.

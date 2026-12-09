@@ -1,5 +1,6 @@
 // The webview gets only a login hint. A stored password goes directly to the fixed WAO endpoint.
 use super::{json, open, text, Result, Value, Vault};
+#[cfg(target_os = "macos")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
@@ -9,16 +10,21 @@ const ITEM: &str = "remembered-login-v1";
 const ENABLED: &str = "automatic-login-v1";
 
 fn read(service: &str) -> Result<Option<Value>> {
-    match get_generic_password(service, ITEM) {
-        Ok(bytes) => {
-            let record: Value = serde_json::from_slice(&bytes).map_err(|_| "请重新输入登录密码")?;
-            text(&record, "email")?;
-            text(&record, "password")?;
-            Ok(Some(record))
-        }
-        Err(e) if e.code() == -25300 => Ok(None),
-        Err(_) => Err("无法读取登录钥匙串，请手动登录".into()),
-    }
+    #[cfg(target_os = "macos")]
+    let bytes = match get_generic_password(service, ITEM) {
+        Ok(bytes) => bytes,
+        Err(e) if e.code() == -25300 => return Ok(None),
+        Err(_) => return Err("无法读取登录钥匙串，请手动登录".into()),
+    };
+    #[cfg(windows)]
+    let Some(bytes) = super::windows_vault::read_login(service, ITEM)?
+    else {
+        return Ok(None);
+    };
+    let record: Value = serde_json::from_slice(&bytes).map_err(|_| "请重新输入登录密码")?;
+    text(&record, "email")?;
+    text(&record, "password")?;
+    Ok(Some(record))
 }
 
 // A missing marker always means locked. It contains no credentials and is outside the backup DB.
@@ -32,6 +38,9 @@ pub fn pause(root: &Path) -> Result<()> {
 
 pub fn forget(root: &Path, service: &str) -> Result<()> {
     pause(root)?;
+    #[cfg(windows)]
+    return super::windows_vault::delete_login(service, ITEM);
+    #[cfg(target_os = "macos")]
     match delete_generic_password(service, ITEM) {
         Ok(()) => Ok(()),
         Err(e) if e.code() == -25300 => Ok(()),
@@ -55,7 +64,11 @@ pub fn hint(root: &Path, service: &str) -> Result<Value> {
 
 fn store(root: &Path, service: &str, record: &Value) -> Result<()> {
     pause(root)?;
-    set_generic_password(service, ITEM, &serde_json::to_vec(record)?)
+    let bytes = serde_json::to_vec(record)?;
+    #[cfg(windows)]
+    super::windows_vault::write_login(service, ITEM, &bytes)?;
+    #[cfg(target_os = "macos")]
+    set_generic_password(service, ITEM, &bytes)
         .map_err(|_| "无法保存到钥匙串，请允许访问或取消勾选记住密码")?;
     if record["auto"] == true {
         fs::write(root.join(ENABLED), text(record, "profile")?)
@@ -64,7 +77,13 @@ fn store(root: &Path, service: &str, record: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn login(root: &Path, service: &str, args: &Value, active: &str) -> Result<Vault> {
+pub fn login(
+    root: &Path,
+    service: &str,
+    args: &Value,
+    active: &str,
+    unlock: impl FnOnce() -> Result<()>,
+) -> Result<Vault> {
     if !args["email"].is_string() {
         let vault = open(root.to_owned(), args)?;
         pause(root)?;
@@ -81,8 +100,8 @@ pub fn login(root: &Path, service: &str, args: &Value, active: &str) -> Result<V
         if record["email"] != email || (automatic && !enabled(root, &record)) {
             return Err("登录账号或自动登录设置已变化".into());
         }
-        if !automatic && !enabled(root, &record) && unsafe { super::wao_unlock() } != 1 {
-            return Err("已取消本机解锁".into());
+        if !automatic && !enabled(root, &record) {
+            unlock()?;
         }
         record
     } else {
@@ -138,7 +157,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "uses a disposable macOS login keychain item"]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "uses a disposable macOS login keychain item"
+    )]
     fn isolated_login_keychain_roundtrip() -> Result<()> {
         let id = super::super::random()?;
         let dir = std::env::temp_dir().join(&id);

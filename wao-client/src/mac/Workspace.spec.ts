@@ -215,3 +215,28 @@ it.each(["success", "failed", "paused"])(
     view.unmount();
   },
 );
+
+it.each(["Windows NT 10.0", "Macintosh"])("%s 可读取本机首屏、加密草稿、系统登录和闹钟，拒绝跨账号访问", async (ua) => {
+  const agent = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(ua);
+  remote.mockImplementation(async (cmd, { action }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (action === "task_drafts") return [["sample", "draft"]];
+    if (action === "task_alarm") return { items: {} };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+  });
+  const view = mount(Workspace);
+  try {
+    const host = view.vm;
+    await host.open({ profile: "local" });
+    expect(host.savedLogin.hint).toBeTypeOf("function");
+    expect(host.taskStorage("local", "local")?.copies.get("sample")).toBe("draft");
+    expect(host.taskStorage("another", "local")).toBeUndefined();
+    expect(host.previewRows("local", "local", "workspace")).toBeDefined();
+    expect(host.previewRows("local", "another", "workspace")).toBeUndefined();
+    expect(await host.taskAlarm("local", "local")).toEqual({ items: {} });
+    expect(() => host.taskAlarm("another", "local")).toThrow("账号已切换");
+  } finally {
+    view.unmount();
+    agent.mockRestore();
+  }
+});

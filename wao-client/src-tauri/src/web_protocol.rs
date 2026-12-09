@@ -169,7 +169,6 @@ pub(super) fn serve(
     let path = req.uri().path().to_owned();
     let main = ctx.webview_label() == "main";
     // Fixed, sandboxed shell only. No user HTML, session or filesystem access here.
-    #[cfg(target_os = "macos")]
     if main && path == "/_wao/drawing-frame" && req.method() == "GET" {
         reply.respond(Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
@@ -180,6 +179,17 @@ pub(super) fn serve(
                 "font-src data:; frame-src https: http:"))
             .body(include_bytes!("drawing-frame.html").to_vec())
             .unwrap());
+        return;
+    }
+    // WebView2 frame navigation is independent of the top-level navigation
+    // handler. Never forward a cross-site or frame request with vault cookies.
+    #[cfg(windows)]
+    if path.starts_with("/api/") && (
+        req.headers().get("sec-fetch-site").is_some_and(|v| v != "same-origin" && v != "none")
+        || req.headers().get("sec-fetch-dest").is_some_and(|v| v == "iframe" || v == "document")
+        || req.headers().get("origin").is_some_and(|v| v != "http://tauri.localhost")
+    ) {
+        reply.respond(error(403, "仅限本机工作区访问"));
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {

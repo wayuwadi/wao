@@ -16,13 +16,15 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
-#[cfg(target_os = "macos")]
 #[path = "saved_login.rs"]
 mod saved_login;
 
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
+#[cfg(windows)]
+#[path = "windows_alarm.rs"]
+mod windows_alarm;
 #[cfg(windows)]
 #[path = "windows_vault.rs"]
 mod windows_vault;
@@ -822,9 +824,7 @@ async fn workspace(
             }
             return Ok(json!({"title":row["value"]["title"],"body":row["value"]["body"]}));
         }
-        #[cfg(target_os = "macos")]
         let login_service = format!("{}.login", app.config().identifier);
-        #[cfg(target_os = "macos")]
         match action.as_str() {
             "login_hint" => return saved_login::hint(&root, &login_service),
             "forget_login" => {
@@ -838,10 +838,14 @@ async fn workspace(
             if !args["email"].is_string() {
                 windows_vault::unlock(&window)?;
             }
-            #[cfg(windows)]
-            let v = open(root, &args)?;
-            #[cfg(target_os = "macos")]
-            let v = saved_login::login(&root, &login_service, &args, &profile)?;
+            let v = saved_login::login(&root, &login_service, &args, &profile, || {
+                #[cfg(windows)]
+                { windows_vault::unlock(&window) }
+                #[cfg(target_os = "macos")]
+                {
+                    if unsafe { wao_unlock() } == 1 { Ok(()) } else { Err("已取消本机解锁".into()) }
+                }
+            })?;
             let response = info(&v)?;
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
             return Ok(response);
@@ -878,6 +882,11 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        #[cfg(windows)]
+        if action == "task_alarm" {
+            drop(guard);
+            return windows_alarm::update(&app.config().identifier, &profile, &args);
+        }
         #[cfg(target_os = "macos")]
         if action == "task_alarm" {
             // Permission prompts must never block unrelated vault reads or saves.
@@ -940,7 +949,6 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "lock" {
-            #[cfg(target_os = "macos")]
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
@@ -1157,6 +1165,8 @@ pub fn run() {
                 .on_navigation(|_, url| {
                     let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                         || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
+                    #[cfg(windows)]
+                    if url.path() == "/_wao/drawing-frame" { return false; }
                     local && !url.path().starts_with("/api/")
                 })
                 .build(),

@@ -46,7 +46,7 @@ async function loadSavedLogin() {
     automatic.value = !!hint?.auto
     error.value = desktop.savedLogin.notice
   } catch {
-    error.value = '无法访问钥匙串，仍可手动登录。'
+    error.value = '无法访问系统凭据库，仍可手动登录。'
   } finally { busy.value = false }
 }
 function changeEmail() {
@@ -64,7 +64,7 @@ async function forgetLogin() {
     email.value = ''
     changeEmail()
     error.value = ''
-  } catch { error.value = '无法清除已保存的密码，请检查钥匙串权限。' }
+  } catch { error.value = '无法清除已保存的密码，请检查系统凭据库权限。' }
   finally { busy.value = false }
 }
 const busy = ref(false),
@@ -446,7 +446,7 @@ onBeforeUnmount(() => {
               autocomplete="current-password"
               minlength="8"
               :required="!canReuse"
-              :placeholder="canReuse ? '已存入钥匙串，可直接登录' : '输入账号密码'"
+              :placeholder="canReuse ? '已存入系统凭据库，可直接登录' : '输入账号密码'"
           /></label>
           <button
             class="switch"
@@ -462,7 +462,7 @@ onBeforeUnmount(() => {
             <label><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
             <label><input v-model="automatic" type="checkbox" :disabled="working" @change="automatic && (remember = true)" />下次自动登录</label>
             <button v-if="savedEmail" type="button" :disabled="working" @click="forgetLogin">清除已存密码</button>
-            <small v-if="remember">仅将最近登录的账号和密码保存在本机钥匙串。</small>
+            <small v-if="remember">仅将最近登录的账号和密码保存在本机系统凭据库。</small>
           </div>
           <div v-if="error" class="error" role="alert">{{ error }}</div>
           <button class="primary" :disabled="working">{{ busy ? '正在登录…' : '登录' }}</button>

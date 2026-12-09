@@ -162,3 +162,22 @@ it('AI 明确指定北京时间时设置独立子任务闹钟，重复回执幂�
   await expect(host.scheduleFromTask('parent', 'child', '2032-03-02T11:15')).rejects.toThrow('保留原闹钟')
   await expect(host.scheduleFromTask('parent', null, '2020-03-02T09:00')).rejects.toThrow('已过')
 })
+
+it('桌面升级后继续提示原设备闹钟，改期成功后才交给系统', async () => {
+  const scope = 'wao-alarms:' + JSON.stringify(['a', 'me'])
+  localStorage.setItem(scope, JSON.stringify({ [child]: first, [parent]: first }))
+  const taskAlarm = vi.fn().mockResolvedValueOnce({ items: {} })
+    .mockResolvedValueOnce({ error: '通知未允许' }).mockResolvedValue({ items: { [child]: second } })
+  window.waoDesktop = { taskAlarm } as never
+  await start()
+  expect(host.items.value[child]).toBe(first)
+  await set(child, second)
+  expect(JSON.parse(localStorage.getItem(scope)!)[child]).toBe(first)
+  await set(child, second)
+  expect(taskAlarm).toHaveBeenLastCalledWith('a', 'me', expect.objectContaining({ expected: 0, at: second }))
+  expect(JSON.parse(localStorage.getItem(scope)!)).toEqual({ [parent]: first })
+  await vi.advanceTimersByTimeAsync(60000)
+  await flushPromises()
+  expect(useToastHost().items.filter(t => t.text.startsWith('闹钟 ·')).map(t => t.text)).toEqual(['闹钟 · 项目'])
+  expect(host.items.value[child]).toBe(second)
+})
