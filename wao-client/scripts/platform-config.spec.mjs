@@ -36,3 +36,32 @@ test("JavaScript and Rust Tauri plugins keep matching major and minor versions",
     assert.equal(javascript.split(".").slice(0, 2).join("."), native, `${name}: plugin versions differ`);
   }
 });
+
+import { pcVersion } from "./pc-version.mjs";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+test("PC 版本必须成对更新，保留各平台标识和更新地址，禁止降级", () => {
+  assert.ok(pcVersion());
+  const root = mkdtempSync(join(tmpdir(), "wao-pc-"));
+  const dir = pathToFileURL(root + "/");
+  const paths = ["macos", "windows"].map(os => new URL(`tauri.${os}.conf.json`, dir));
+  try {
+    const originals = paths.map((path, i) => {
+      const source = readFileSync(new URL("../src-tauri/" + path.pathname.split("/").pop(), import.meta.url), "utf8");
+      const config = { ...JSON.parse(source), version: "2.0.0-alpha." + (i ? 8 : 34) };
+      writeFileSync(path, JSON.stringify(config, null, 2));
+      return config;
+    });
+    assert.throws(() => pcVersion(undefined, dir), /版本不同/);
+    assert.throws(() => pcVersion("2.0.0-alpha.9", dir), /降低/);
+    const version = "2.0.0-alpha.35";
+    pcVersion(version, dir);
+    assert.equal(pcVersion(undefined, dir), version);
+    paths.forEach((path, i) => assert.deepEqual(JSON.parse(readFileSync(path)), { ...originals[i], version }));
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});

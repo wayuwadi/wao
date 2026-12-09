@@ -13,7 +13,7 @@ const { editor, busy, ready, error, native, target, close, save, refresh } = use
     <div class="alarm-form">
       <strong>{{ target(editor.key).title }}</strong>
       <TaskAlarmPicker :key="editor.key" v-model="editor.value" :disabled="busy || !ready" @valid="valid = $event" @submit="save()" />
-      <span>{{ native ? '仅此 Mac 提醒一次。允许系统通知后，退出 WAO 仍可收到提醒。' : '仅此设备提醒一次。请保持页面打开，错过后会在下次打开时提示。' }}</span>
+      <span>{{ native ? '仅在这台电脑上提醒一次。允许系统通知后，退出 WAO 仍可收到提醒。' : '仅此设备提醒一次。请保持页面打开，错过后会在下次打开时提示。' }}</span>
       <div v-if="error" role="alert">{{ error }} <WaoButton v-if="!ready" @click="refresh">重新读取</WaoButton></div>
     </div>
     <template #footer>

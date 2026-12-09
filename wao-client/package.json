@@ -11,6 +11,7 @@
     "desktop:dev": "node scripts/desktop.mjs dev",
     "desktop:dev:host": "node scripts/dev-host.mjs",
     "desktop:build": "node scripts/desktop.mjs build",
+    "pc:version": "node scripts/pc-version.mjs",
     "version:set": "node scripts/version.mjs"
   },
   "dependencies": {
