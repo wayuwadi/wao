@@ -320,7 +320,7 @@
   --wao-danger-strong:#ff9999;
 }
 
-/* 沟通内独立选择色系，明暗跟随 WAO。 */
+/* 消息内独立选择色系，明暗跟随 WAO。 */
 :root {
   --wao-im-sky: #f0f6ff;
   --wao-im-mint: #43cbbc;

@@ -17,10 +17,10 @@ public interface ConversationMapper {
 
     record Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
-                String preview, long unread) {}
+                String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq) {}
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
-                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled) {}
+                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce) {}
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
 
@@ -30,7 +30,11 @@ public interface ConversationMapper {
                CASE WHEN m.recalled THEN '消息已撤回' WHEN m.file_name IS NOT NULL THEN m.file_name
                     ELSE LEFT(m.body,120) END AS preview,
                (SELECT COUNT(*) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND u.sender_id<>p.member_id AND NOT u.recalled) AS unread
+                AND u.sender_id<>p.member_id AND NOT u.recalled) AS unread,
+               (SELECT MIN(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
+                AND u.sender_id<>p.member_id AND NOT u.recalled) AS first_unread_seq,
+               (SELECT MAX(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
+                AND u.sender_id<>p.member_id AND NOT u.recalled) AS latest_unread_seq
         FROM im_participant p JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
         WHERE p.member_id=#{me} ORDER BY p.pinned DESC, r.updated_at DESC, r.id
@@ -87,7 +91,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT m.seq,m.sender_id,a.name,m.body,q.seq AS reply_seq,
           CASE WHEN q.recalled THEN '消息已撤回' ELSE LEFT(COALESCE(q.file_name,q.body),120) END AS quote,
-          m.file_name,m.media_type,m.created_at,m.revision,m.recalled
+          m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce
         FROM im_message m JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq

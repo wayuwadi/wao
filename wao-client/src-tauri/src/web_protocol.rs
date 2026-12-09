@@ -1,4 +1,4 @@
-// Keep executable UI local. Only the main webview can use the current account's HTTP client.
+// Local webviews share the authenticated client only within their permitted scope.
 use super::*;
 use tauri::http::{Request, Response};
 type Reply = Response<Vec<u8>>;
@@ -62,11 +62,18 @@ fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
     Ok(None)
 }
 
-fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
+fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
     let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str();
     let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
     if dest.host_str() != Some("wao.wayuwa.cn") || !dest.path().starts_with("/api/") {
         return Ok(error(400, "路径无效"));
+    }
+    let chat = label.starts_with("chat-");
+    if label != "main" && !(chat && !dest.path().contains('%') && (
+        (req.method() == "GET" && dest.path() == "/api/auth/session")
+        || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
+    )) {
+        return Ok(error(403, "此窗口仅用于消息"));
     }
     let state = app.state::<State>();
     if req.method() == "GET"
@@ -92,6 +99,9 @@ fn forward(app: &tauri::AppHandle, req: Request<Vec<u8>>) -> Result<Reply> {
             error(503, "离线工作中，此功能需要联网登录")
         });
     };
+    if chat && label != communication_label(&profile) {
+        return Ok(error(403, "工作区已切换"));
+    }
     // A session-changing request must go through open(), which switches the encrypted vault, too.
     if dest.path().starts_with("/api/auth/")
         && !matches!(dest.path(), "/api/auth/session" | "/api/auth/logout")
@@ -167,7 +177,8 @@ pub(super) fn serve(
 ) {
     let app = ctx.app_handle().clone();
     let path = req.uri().path().to_owned();
-    let main = ctx.webview_label() == "main";
+    let label = ctx.webview_label().to_owned();
+    let main = label == "main";
     // Fixed, sandboxed shell only. No user HTML, session or filesystem access here.
     if main && path == "/_wao/drawing-frame" && req.method() == "GET" {
         reply.respond(Response::builder()
@@ -194,12 +205,12 @@ pub(super) fn serve(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let response = if path.starts_with("/api/") {
-            if main {
-                forward(&app, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
+            if main || label.starts_with("chat-") {
+                forward(&app, &label, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
             } else {
                 error(403, "无权访问此资源")
             }
-        } else if let Some(asset) = app.asset_resolver().get(path) {
+        } else if let Some(asset) = app.asset_resolver().get(if label.starts_with("chat-") && path == "/communication/window" { "/index.html".into() } else { path }) {
             let mut out = Response::builder().header("Content-Type", asset.mime_type());
             if let Some(csp) = asset.csp_header() {
                 out = out.header("Content-Security-Policy", csp);
