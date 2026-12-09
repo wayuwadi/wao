@@ -299,7 +299,7 @@ const continuations = computed(() => {
   return result
 })
 const outgoingContinues = computed(() => {
-  const last = rows.value.at(-1)
+  const last = rows.value[rows.value.length - 1]
   let previous = last && mine(last) && !last.recalled ? Date.parse(last.createdAt) : NaN
   return outgoing.value.map(entry => {
     const current = entry.queuedAt ?? NaN
