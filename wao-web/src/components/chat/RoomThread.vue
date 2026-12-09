@@ -311,7 +311,11 @@ function tapReadingArea(event: MouseEvent) {
     menu.value = 0
     emoji.value = false
   }
-  if (target instanceof Element && !target.closest('button, input, textarea, a, audio'))
+  if (
+    target instanceof Element &&
+    target.closest('article[data-seq]') &&
+    !target.closest('button, input, textarea, a, audio')
+  )
     readVisible()
 }
 function readVisible() {
@@ -352,6 +356,8 @@ async function reload() {
     outbox.reconcile(id, page.messages)
     if (pageEnd !== undefined && pageEnd >= props.room.lastSeq) pageEnd = undefined
     issue.value = ''
+    // A failed receipt retains only the furthest position the reader already acknowledged.
+    if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
     const opening = !ready.value
     ready.value = true
     await nextTick()

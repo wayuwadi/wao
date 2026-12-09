@@ -97,7 +97,7 @@ describe('聊天发送与阅读', () => {
   })
   it('100条积压先从第一条加载，只在前台明确阅读后回执到屏内末条', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(1, 60))
-    const read = vi.spyOn(api, 'read').mockResolvedValue()
+    const read = vi.spyOn(api, 'read').mockRejectedValueOnce(Error('网络中断')).mockResolvedValue()
     await start({ ...room, unread: 100, lastSeq: 100, firstUnreadSeq: 1 })
     expect(messages).toHaveBeenCalledWith('r', 61)
     expect(w.find('[data-seq="1"]').exists()).toBe(true)
@@ -120,5 +120,17 @@ describe('聊天发送与阅读', () => {
     await readHere.trigger('click')
     await flushPromises()
     expect(read.mock.calls).toEqual([['r', 5]])
+    await w.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(read.mock.calls).toEqual([
+      ['r', 5],
+      ['r', 5],
+    ])
+    await w.setProps({
+      room: { ...room, unread: 80, readSeq: 20, lastSeq: 100, firstUnreadSeq: 21 },
+    })
+    await readHere.trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })
