@@ -19,6 +19,14 @@ current_main() {
   [[ "$(gh api repos/wayuwadi/wao/commits/main --jq .sha)" == "$sha" ]] ||
     { echo 'main has advanced; use the newer delivery' >&2; return 1; }
 }
+publish() {
+  local id=$1
+  [[ "$id" =~ ^${sha}-[0-9]{17}$ ]]
+  current_main
+  remote "publish $id"
+  python3 deploy/actions/check_public.py "$sha"
+  echo "Verified active release $id and public readiness" >> "$GITHUB_STEP_SUMMARY"
+}
 current_main
 if [[ "$action" == desktop-auto ]]; then
   run=$(gh api "repos/wayuwadi/wao/actions/workflows/desktop-windows.yml/runs?branch=main&head_sha=$sha&status=success" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .head_repository.full_name=="wayuwadi/wao")] | first.id')
@@ -74,6 +82,11 @@ if [[ "$action" == deploy ]]; then
     echo "Confirmed previous handoff $previous_attempt" >> "$GITHUB_STEP_SUMMARY"
     exit 0
   fi
+  staged=$(remote "staged $sha" | tr -d '\r')
+  if [[ "$staged" != none ]]; then
+    publish "$staged"
+    exit 0
+  fi
 fi
 base=$(remote base | tr -d '\r')
 [[ "$base" =~ ^[a-f0-9]{40}$ ]]
@@ -100,8 +113,5 @@ id=$(remote "stage $sha $base $GITHUB_RUN_NUMBER $changed $hash" < "$work/releas
 [[ "$id" =~ ^${sha}-[0-9]{17}$ ]]
 echo "Staged $id" >> "$GITHUB_STEP_SUMMARY"
 if [[ "$action" == deploy ]]; then
-  current_main
-  remote "publish $id"
-  python3 deploy/actions/check_public.py "$sha"
-  echo "Verified active release $id and public readiness" >> "$GITHUB_STEP_SUMMARY"
+  publish "$id"
 fi
