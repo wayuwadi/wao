@@ -910,32 +910,25 @@ async fn workspace(
         }
         if action == "tray" {
             let unread = args["unread"].as_i64().unwrap_or(0);
-            #[cfg(target_os = "macos")]
-            window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
             if let Some(tray) = app.tray_by_id("mac") {
-                let title = args["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("WAO");
-                tray.set_tooltip(Some(title))?;
-                #[cfg(target_os = "macos")]
-                tray.set_title(args["menuTitle"].as_str())?;
                 #[cfg(windows)]
-                if let Some(base) = app.default_window_icon() {
-                    tray.set_icon(Some(if unread > 0 { unread_tray_icon(base) } else { base.clone() }))?;
+                {
+                    if let Some(base) = app.default_window_icon() {
+                        tray.set_icon(Some(windows_tray_icon(base, unread)))?;
+                    }
+                    tray.set_tooltip(args["title"].as_str())?;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    tray.set_tooltip(args["title"].as_str().filter(|s| !s.is_empty()).or(Some("WAO")))?;
+                    tray.set_title(args["menuTitle"].as_str())?;
                 }
             }
-            #[cfg(windows)]
-            {
-                let icon = (unread > 0).then(|| {
-                    let pixels: Vec<u8> = (0..256).flat_map(|i| {
-                        let x = (i % 16) * 2 - 15;
-                        let y = (i / 16) * 2 - 15;
-                        [216, 59, 67, if x*x + y*y <= 225 { 255 } else { 0 }]
-                    }).collect();
-                    tauri::image::Image::new_owned(pixels, 16, 16)
-                });
-                window.set_overlay_icon(icon)?;
-            }
             #[cfg(target_os = "macos")]
-            unsafe { wao_chat_badge(unread) };
+            {
+                window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
+                unsafe { wao_chat_badge(unread) };
+            }
             if args["alert"] == true {
                 app.notification()
                     .builder()
@@ -1249,20 +1242,26 @@ async fn workspace(
     .map_err(|e| e.to_string())
 }
 
-// Keep the Windows brand recognizable at notification-area icon sizes.
-#[cfg(any(windows, test))]
-fn unread_tray_icon(base: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+#[cfg(windows)]
+fn windows_tray_icon<'a>(base: &tauri::image::Image<'a>, unread: i64) -> tauri::image::Image<'a> {
+    if unread <= 0 {
+        return base.clone();
+    }
     let (width, height) = (base.width(), base.height());
-    let radius = width.min(height) as f32 * 0.21;
-    let mut pixels = base.rgba().to_vec();
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let dx = (i as u32 % width) as f32 + 0.5 - (width as f32 - radius);
-        let dy = (i as u32 / width) as f32 + 0.5 - radius;
-        if dx * dx + dy * dy <= radius * radius {
+    let size = width.min(height) as f32;
+    let radius = size * 0.18;
+    let inset = size * 0.04;
+    let center_x = width as f32 - radius - inset;
+    let center_y = radius + inset;
+    let mut rgba = base.rgba().to_vec();
+    for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let x = (index % width as usize) as f32 + 0.5 - center_x;
+        let y = (index / width as usize) as f32 + 0.5 - center_y;
+        if x * x + y * y <= radius * radius {
             pixel.copy_from_slice(&[216, 59, 67, 255]);
         }
     }
-    tauri::image::Image::new_owned(pixels, width, height)
+    tauri::image::Image::new_owned(rgba, width, height)
 }
 
 // AppKit uses the small brand mark's alpha mask and supplies the menu bar tint.
@@ -1385,16 +1384,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unread_dot_changes_only_the_corner_of_the_windows_icon() {
-        let base = tauri::image::Image::new_owned(vec![0; 32 * 32 * 4], 32, 32);
-        let marked = unread_tray_icon(&base);
-        let center = (6 * 32 + 25) * 4;
-        assert_eq!(&marked.rgba()[center..center + 4], &[216, 59, 67, 255]);
-        assert_eq!(&marked.rgba()[16 * 32 * 4..], &base.rgba()[16 * 32 * 4..]);
-        assert!(base.rgba().iter().all(|b| *b == 0));
-    }
-
-    #[test]
     fn signed_cache_only_advances() {
         let floor = semver::Version::parse("2.0.0-alpha.35").unwrap();
         for version in ["2.0.0-alpha.8", "2.0.0-alpha.35", "2.0.0-alpha.35+rebuilt"] {
@@ -1402,6 +1391,26 @@ mod tests {
         }
         assert!(newer_release(&semver::Version::parse("2.0.0-alpha.36").unwrap(), &floor));
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_tray_dot_preserves_the_mark_and_clears_after_reading() {
+        for side in [16usize, 32, 48] {
+            let pixels = [240, 240, 255, 255].repeat(side * side);
+            let base = tauri::image::Image::new(&pixels, side as u32, side as u32);
+            let badged = windows_tray_icon(&base, 7);
+            let center = (side / 4 * side + 3 * side / 4) * 4;
+            assert_eq!(&badged.rgba()[center..center + 4], &[216, 59, 67, 255]);
+            for (index, (plain, marked)) in pixels.chunks_exact(4)
+                .zip(badged.rgba().chunks_exact(4)).enumerate()
+            {
+                if index % side < side / 2 || index / side >= side / 2 {
+                    assert_eq!(plain, marked);
+                }
+            }
+            assert_eq!(windows_tray_icon(&base, 0).rgba(), pixels.as_slice());
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn menu_bar_mark_has_a_transparent_background_and_visible_strokes() {

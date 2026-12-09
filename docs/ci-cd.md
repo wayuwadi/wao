@@ -39,6 +39,6 @@ flowchart TD
 私有主机配置如下。
 
 - 在接收器 `delivery.private.json` 增加 `desktopQueue`，部署账号对该传输目录有修改权限、对 `desktopInbox` 有读取权限。更新管理员维护的 `receive.py` 和 `prepare-private-updates.py`。
-- 签名任务使用独立的非管理员账号。管理员安装本仓库的 `sign_desktop.py`、`receive.py`、Node 和与 `wao-client/package-lock.json` 匹配的 Tauri CLI。签名目录放置 `updater.key` 和 `updater.key.pub`。同目录私有配置包含 `desktopQueue`、`desktopInbox` 和指向受信任 Node 程序的 `verificationNode`。任务账号可读取程序和密钥、读取传输目录、写入签名收件目录。部署账号不能读取签名密钥。私钥备份须按主机私有凭据流程保存。
+- 签名任务使用独立的非管理员账号。管理员安装本仓库的 `sign_desktop.py`、`receive.py`、Node 和与 `wao-client/package-lock.json` 匹配的 Tauri CLI。签名目录放置 `updater.key` 和 `updater.key.pub`。同目录私有配置包含 `desktopQueue`、`desktopInbox` 和指向受信任 Node 程序的 `verificationNode`。任务账号可读取程序和密钥、读取传输目录、写入签名收件目录。接收器的 `verificationNode` 指向部署账号可执行、由管理员维护的 Node 程序。签名收件目录向部署账号授予继承的只读权限。部署账号不能读取签名密钥。私钥备份须按主机私有凭据流程保存。
 - 在任务计划程序按分钟执行 `python sign_desktop.py`，设置同一时刻仅允许运行一个实例。程序只处理当前 main 的完整制品对，失败可重试。网页活动版本、签名收据和两端验签均满足后，Actions 才报告发布成功。
 - 首次换钥由成员从 WAO 授权下载入口安装一次带新公钥的正式基础包，保留现有应用标识与账号数据。之后联网登录，应用准备好更新后点击「升级」。发布状态和用户实际安装版本分别核对。停用自动发布可关闭 `WAO_DESKTOP_AUTO_ENABLED`；回退清单沿用现有签名历史。
