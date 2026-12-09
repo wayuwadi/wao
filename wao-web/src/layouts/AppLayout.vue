@@ -115,7 +115,7 @@ const session = useSessionStore()
 const conversations = useConversations()
 const conversationPoll = createVisibilityPoller(
   () => location.pathname === '/communication' ? Promise.resolve() : conversations.refresh(),
-  () => conversations.error ? 30000 : 12000,
+  () => conversations.error ? 8000 : 2000,
 )
 onMounted(() => conversationPoll.start())
 onBeforeUnmount(() => conversationPoll.stop())

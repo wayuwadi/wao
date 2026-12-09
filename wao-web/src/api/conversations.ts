@@ -13,6 +13,7 @@ export interface Room {
   muted: boolean
   preview: string | null
   unread: number
+  firstUnreadSeq?: number | null
 }
 export interface Participant {
   roomId: string
@@ -38,6 +39,7 @@ export interface Message {
   createdAt: string
   revision: number
   recalled: boolean
+  nonce?: string | null
 }
 export interface Reaction {
   seq: number

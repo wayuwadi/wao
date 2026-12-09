@@ -156,7 +156,7 @@ const poll = createVisibilityPoller(
   async () => {
     if (root.value?.getClientRects().length && navigator.onLine) await store.refresh()
   },
-  () => (store.error ? 9000 : 3000),
+  () => (store.error ? 5000 : 1200),
 )
 function resume() {
   if (router.currentRoute.value.name === 'communication') {

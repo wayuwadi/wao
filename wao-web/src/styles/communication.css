@@ -94,6 +94,19 @@
   color: var(--wao-text-3);
   line-height: 1.65;
 }
+.im-unread-start {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-2);
+  color: var(--tone);
+}
+.im-unread-start::before,
+.im-unread-start::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--rim);
+}
 .im-sky {
   position: absolute;
   inset: 0;
