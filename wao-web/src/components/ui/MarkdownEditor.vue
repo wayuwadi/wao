@@ -180,6 +180,7 @@ const props = withDefaults(
     /** 阅读模式以图号引用展示原图片节点，保留文档位置。 */
     imageReferences?: boolean
     /** 小记图文按正文、原图分步复制，以兼容 ChatGPT 图片附件。 */
+    retryNoteUploads?: boolean
     noteMediaCopy?: boolean
     activeImageReference?: number | null
     /** 原地编辑首次挂载后将焦点交给正文。 */
@@ -1829,7 +1830,7 @@ const visibleDrawings = computed(() => {
     ? drawings.value.filter(item => item.title.toLocaleLowerCase().includes(query))
     : drawings.value.slice(0, 5)
 })
-interface PendingUpload { id: string; file: File; state: 'queued' | 'uploading' | 'failed' }
+interface PendingUpload { id: string; file: File; inlineImage: boolean; state: 'queued' | 'uploading' | 'failed' }
 const pendingUploads = ref<PendingUpload[]>([])
 const fileUploadAnchors = new Map<string, { editor: Editor; resolve: (release?: boolean) => number | null }>()
 const COLOR_OPTIONS = ['#1f2329', '#646a73', '#d83931', '#de7802', '#2ea121', '#245bdb', '#6425d0']
@@ -1984,11 +1985,11 @@ function onFilePicked(event: Event) {
   queueFiles(files)
 }
 
-function queueFiles(files: File[]) {
+function queueFiles(files: File[], inlineImage = false) {
   const target = editor.value
   if (props.readonly || !target || target.isDestroyed) return
   for (const file of files) {
-    const upload: PendingUpload = { id: crypto.randomUUID(), file, state: 'queued' }
+    const upload: PendingUpload = { id: crypto.randomUUID(), file, inlineImage, state: 'queued' }
     // Capture every item now, including files waiting behind an active upload.
     fileUploadAnchors.set(upload.id, { editor: target, resolve: uploadAnchor(target) })
     pendingUploads.value.push(upload)
@@ -2023,6 +2024,20 @@ function retryFileUpload(uploadId: string) {
   runNextFileUpload()
 }
 
+// Saving a note waits for insertion into the document, including retries.
+async function finishNoteUploads() {
+  const version = externalContentVersion
+  for (const item of pendingUploads.value) {
+    if (item.state === 'failed') item.state = 'queued'
+  }
+  runNextFileUpload()
+  const busy = () => pendingUploads.value.some(item => item.state !== 'failed')
+  if (busy()) await new Promise<void>(resolve => {
+    const stop = watch(busy, active => { if (!active) { stop(); resolve() } })
+  })
+  return version === externalContentVersion && !pendingUploads.value.length
+}
+
 function runFileUpload(uploadId: string) {
   const upload = pendingUploads.value.find((item) => item.id === uploadId)
   const anchor = fileUploadAnchors.get(uploadId)
@@ -2031,26 +2046,36 @@ function runFileUpload(uploadId: string) {
   if (anchor.resolve(false) === null) { removeFileUpload(uploadId); runNextFileUpload(); return }
   upload.state = 'uploading'
   let handled = false
-  emit('upload-file', upload.file, (item) => {
+  const finish = (node: { type: string; attrs: Record<string, unknown> } | null) => {
     if (handled) return
     handled = true
     const position = anchor.resolve(false)
     if (target.isDestroyed || target !== editor.value) return
     if (position === null) {
       removeFileUpload(uploadId)
-      if (item) toast('附件已上传，原插入位置已改变。可从资源库重新插入。', 'ri-information-line')
+      if (node) toast('附件已上传，原插入位置已改变。可从资源库重新插入。', 'ri-information-line')
       runNextFileUpload()
       return
     }
-    if (!item) {
+    if (!node) {
       upload.state = 'failed'
       runNextFileUpload()
       return
     }
+    target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true }).insertContentAt(position, node, { updateSelection: false }).run()
+    removeFileUpload(uploadId)
+    runNextFileUpload()
+  }
+  if (upload.inlineImage) {
+    emit('upload-image', upload.file, (url, name) => finish(url ? { type: 'image', attrs: { src: url, alt: name } } : null))
+    return
+  }
+  emit('upload-file', upload.file, item => {
+    if (!item) return finish(null)
     const mime = item.contentType || upload.file.type || 'application/octet-stream'
     const media = mime.startsWith('audio/') || mime.startsWith('video/')
     const id = item.id ?? ''
-    target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true }).insertContentAt(position, {
+    finish({
       type: media ? 'mediaCard' : 'fileCard',
       attrs: {
         id,
@@ -2060,9 +2085,7 @@ function runFileUpload(uploadId: string) {
         mime,
         url: media && id ? `/api/files/${encodeURIComponent(id)}/stream` : item.link,
       },
-    }, { updateSelection: false }).run()
-    removeFileUpload(uploadId)
-    runNextFileUpload()
+    })
   })
 }
 
@@ -2594,6 +2617,7 @@ function hasPendingUploads() {
  */
 let imageInsertionQueue = Promise.resolve()
 function insertImages(files: File[]) {
+  if (props.retryNoteUploads) return queueFiles(files, true)
   const target = editor.value
   if (!files.length || !target || target.isDestroyed || props.readonly) return
   const version = externalContentVersion
@@ -2782,7 +2806,7 @@ function currentContent(): RichDocContent | null {
   const e = editor.value
   return e && editorReady.value ? { version: 1, document: e.getJSON(), markdown: e.getMarkdown() } : null
 }
-defineExpose({ drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt })
+defineExpose({ finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt })
 watch(() => props.modelValue, applyExternal)
 watch(() => props.document, applyExternalDocument, { deep: true })
 watch(
