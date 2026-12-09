@@ -4,6 +4,8 @@ import { http } from '../../wao-web/src/api/http'
 import axios from "../../wao-web/node_modules/axios/index.js"
 import Workspace from './mac/Workspace.vue'
 import { installTransport } from './mac/transport'
+import { invoke } from '@tauri-apps/api/core'
+window.waoInstalledChatEmoji = () => invoke('installed_chat_emoji')
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
   history.replaceState(null, '', '/communication/window')
   void import('../../wao-web/src/main')

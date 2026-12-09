@@ -41,6 +41,8 @@
   color: var(--wao-text);
   font-size: var(--wao-font-body);
   container-type: inline-size;
+  padding: 5px 6px;
+  gap: 6px;
 }
 .im:not(.im-no-fx) {
   background:
@@ -187,8 +189,19 @@
   backdrop-filter: blur(20px);
 }
 .im-inbox {
-  width: clamp(245px, 26%, 326px);
-  border-right: 1px solid var(--rim);
+  width: clamp(245px, 23%, 364px);
+  gap: 8px;
+}
+.im-inbox, .im-thread, .im-blank {
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  overflow: hidden;
+}
+.im-recent { display: flex; gap: 8px; }
+.im-recent button { display: grid; justify-items: center; gap: 2px; width: 44px; }
+.im-recent small { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im .im-contact {
+  min-height: 56px;
 }
 .im .im-field,
 .im-compose {
@@ -209,11 +222,11 @@
 .im .im-contact {
   width: 100%;
   text-align: left;
-  padding: 12px 9px;
+  padding: 7px 8px;
   gap: 11px;
   border-radius: var(--wao-radius-card);
   border: 1px solid transparent;
-  margin-bottom: 4px;
+  margin-bottom: 1px;
   transition:
     background 0.18s,
     border-color 0.18s;
@@ -269,7 +282,9 @@
 }
 .im-top {
   border-bottom: 1px solid var(--rim);
-  padding: 12px 19px;
+  gap: 8px;
+  min-height: 60px;
+  padding: 8px 16px;
   background: color-mix(in srgb, var(--glass) 60%, transparent);
 }
 .im button.im-name {
@@ -300,9 +315,12 @@
 .im-message {
   display: flex;
   gap: 10px;
-  margin: 0 0 14px;
+  margin: 14px 0 0;
   align-items: start;
 }
+.im-message.continued { margin-top: 4px; padding-inline-start: 45px; }
+.im-message.own.continued { padding-inline: 0 45px; }
+.im-message:first-of-type { margin-top: 0; }
 .im-message.own {
   flex-direction: row-reverse;
 }
@@ -319,23 +337,15 @@
 }
 .im-bubble {
   max-width: 100%;
-  padding: 11px 15px;
-  background: var(--glass);
-  border: 1px solid var(--rim);
-  border-radius: var(--wao-radius-modal);
-  border-top-left-radius: var(--wao-radius-checkbox);
+  padding: 8px 12px;
+  background: var(--wao-bg-sub);
+  border-radius: var(--wao-radius-control);
   overflow-wrap: anywhere;
   line-height: 1.65;
   backdrop-filter: blur(14px);
 }
 .own .im-bubble {
-  background: linear-gradient(
-    110deg,
-    color-mix(in srgb, var(--tone) 17%, var(--glass)),
-    color-mix(in srgb, var(--second) 22%, var(--glass))
-  );
-  border-top-left-radius: var(--wao-radius-modal);
-  border-top-right-radius: var(--wao-radius-checkbox);
+  background: color-mix(in srgb, var(--wao-im-ice) 25%, var(--wao-bg-card));
 }
 .lit .im-bubble {
   outline: 2px solid var(--tone);
@@ -379,13 +389,33 @@
   gap: 2px;
 }
 .im-compose {
+  position: relative;
   width: auto;
   flex: none;
-  margin: 8px 20px 18px;
+  margin: 8px 20px 16px;
   padding: 10px 12px;
-  border-radius: var(--wao-radius-modal);
+  border-radius: var(--wao-radius-control);
   backdrop-filter: blur(24px);
   box-shadow: var(--wao-shadow-sm);
+}
+.im-emoji-picker {
+  position: absolute; z-index: 4; inset-inline-end: 0; bottom: calc(100% + 6px);
+  width: min(384px, 100%); max-height: min(360px, 48dvh); overflow: auto;
+  display: grid; gap: 6px; padding: 10px;
+  background: var(--wao-bg-card); border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control); box-shadow: var(--wao-shadow-pop);
+}
+.im-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 2px; }
+.im-emoji-grid button { display: grid; place-items: center; min-height: 34px; padding: 0; border-radius: var(--wao-radius-control); }
+.im .im-emoji-grid button:hover { background: var(--wao-bg-sub); }
+.im-emoji-grid button span { background-image: var(--im-emoji-sheet); background-repeat: no-repeat; }
+.im-bubble img.im-sticker-image, .im-sticker-preview { width: auto; max-width: 120px; height: 30px; object-fit: contain; vertical-align: middle; }
+@container (min-width: 681px) {
+  .im-compose:not(.im-row) { display: grid; grid-template-columns: minmax(80px, 1fr) auto; align-items: center; padding: 6px 10px; }
+  .im-compose > button { grid-column: 1 / -1; justify-self: start; }
+  .im .im-compose textarea { min-height: 30px; height: 34px; }
+  .im-compose-tools { justify-content: flex-end; }
+  .im-compose-tools .im-hint, .im-compose-tools .im-grow { display: none; }
 }
 .im-compose:focus-within {
   border-color: var(--tone);
@@ -599,6 +629,8 @@
     margin-bottom: 6px;
     gap: 6px;
   }
+  .im .im-message.continued { margin-top: 4px; padding-inline-start: 41px; }
+  .im .im-message.own.continued { padding-inline: 0; }
   .im .im-bubble {
     padding: 9px 12px;
   }

@@ -45,7 +45,7 @@ const loading = ref(false),
   problem = ref(''),
   nonce = ref(''),
   root = ref<HTMLElement>()
-const skin = ref('极光'),
+const skin = ref('经典'),
   fx = ref(2),
   skins = ['经典', '极光', '冰川', '纸墨', '森林', '星云']
 const sky = ref<InstanceType<typeof ConversationSky>>()
@@ -145,7 +145,7 @@ watch(
     appearance.value = false
     folded.value = preference('folded') === 'true'
     const value = preference('skin')
-    skin.value = value && skins.includes(value) ? value : '极光'
+    skin.value = value && skins.includes(value) ? value : '经典'
     fx.value = Number(preference('fx') ?? 2)
     if (me.value) restore()
   },
@@ -277,6 +277,11 @@ onBeforeUnmount(() => {
           placeholder="搜索会话、成员或最新消息"
           aria-label="搜索会话"
         />
+        <div v-if="store.state.rooms.length" class="im-recent" aria-label="最近会话">
+          <button v-for="r in store.state.rooms.slice(0, 4)" :key="r.id" :title="name(r)" :aria-label="'打开' + name(r)" @click="open(r.id)">
+            <span class="im-avatar">{{ name(r).slice(0, 1) }}</span><small>{{ name(r) }}</small>
+          </button>
+        </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-row im-tabs">
           <button

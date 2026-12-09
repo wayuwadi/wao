@@ -10,6 +10,7 @@ interface Outgoing {
   draft: Draft
   file?: File
   fileName?: string
+  queuedAt?: number
   status: 'queued' | 'sending' | 'confirmed' | 'failed'
   seq?: number
   error?: string
@@ -96,6 +97,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   }
   function enqueue(room: Room, draft: Draft, file?: File) {
     entries.value.push({
+      queuedAt: Date.now(),
       roomId: room.id,
       joinedSeq: room.joinedSeq,
       draft,

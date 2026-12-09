@@ -15,6 +15,8 @@ import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
+import ChatEmojiPicker from './ChatEmojiPicker.vue'
+import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -280,6 +282,31 @@ function bottom() {
   newCount.value = 0
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
+// Keep each message independently actionable, even when it shares a sender heading.
+function closeInTime(previous: number, current: number) {
+  return current >= previous && current - previous <= 5 * 60_000 &&
+    new Date(previous).toDateString() === new Date(current).toDateString()
+}
+const continuations = computed(() => {
+  const result = new Set<number>()
+  rows.value.forEach((m, index) => {
+    const prev = rows.value[index - 1]
+    if (!prev || prev.recalled || m.recalled || m.seq !== prev.seq + 1 || m.seq === initialUnread ||
+        m.senderId !== prev.senderId) return
+    if (closeInTime(Date.parse(prev.createdAt), Date.parse(m.createdAt))) result.add(m.seq)
+  })
+  return result
+})
+const outgoingContinues = computed(() => {
+  const last = rows.value.at(-1)
+  let previous = last && mine(last) && !last.recalled ? Date.parse(last.createdAt) : NaN
+  return outgoing.value.map(entry => {
+    const current = entry.queuedAt ?? NaN
+    const continues = closeInTime(previous, current)
+    previous = current
+    return continues
+  })
+})
 let advanceTo = 0
 let pageEnd: number | undefined
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
@@ -492,6 +519,23 @@ function attach(f?: File) {
   }
   file.value = f
   failure.value = ''
+}
+const stickerPreview = ref('')
+watch(file, (value, _, cleanup) => {
+  stickerPreview.value = ''
+  if (!value || !isChatEmoji(value.name)) return
+  const url = URL.createObjectURL(value)
+  stickerPreview.value = url
+  cleanup(() => URL.revokeObjectURL(url))
+})
+function selectSticker(value: File) {
+  if (file.value && !isChatEmoji(file.value.name)) {
+    failure.value = '请先发送或移除已选附件'
+    return
+  }
+  attach(value)
+  emoji.value = false
+  editor.value?.focus()
 }
 function choose(e: Event) {
   const input = e.target as HTMLInputElement
@@ -757,6 +801,7 @@ onBeforeUnmount(() => {
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <i class="ri-arrow-left-s-line" />
       </button>
+      <span class="im-avatar im-heading-avatar" aria-hidden="true">{{ title.slice(0, 1) }}</span>
       <button class="im-grow im-name im-clip" @click="panel('info')">
         {{ title }} <small v-if="!room.direct">{{ people.length }} 人</small>
       </button>
@@ -823,19 +868,22 @@ onBeforeUnmount(() => {
         </p>
         <article
           :data-seq="m.seq"
+          :aria-label="m.author + ' · ' + time(m.createdAt)"
           @contextmenu="showMessageMenu($event, m)"
           class="im-message"
           :class="{
             own: mine(m),
+            continued: continuations.has(m.seq),
             lit: highlight === m.seq || (selected.includes(m.seq) && choosing),
           }"
         >
-          <span v-if="!m.recalled" class="im-avatar">{{ m.author.slice(0, 1) }}</span>
+          <span v-if="!m.recalled && !continuations.has(m.seq)" class="im-avatar">{{ m.author.slice(0, 1) }}</span>
           <div class="im-packet">
-            <small
+            <small v-if="!continuations.has(m.seq)"
               >{{ m.author }}　{{ time(m.createdAt) }}
               {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
             >
+            <small v-else-if="m.revision && !m.recalled">已编辑</small>
             <small v-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
@@ -847,7 +895,8 @@ onBeforeUnmount(() => {
                     <img
                       v-if="m.mediaType?.startsWith('image/')"
                       :src="im.fileUrl(id, m.seq)"
-                      :alt="m.fileName"
+                      :alt="isChatEmoji(m.fileName) ? emojiLabel(m.fileName) : m.fileName"
+                      :class="{ 'im-sticker-image': isChatEmoji(m.fileName) }"
                       loading="lazy"
                       @load="!hasNewer && !away && bottom()"
                     />
@@ -857,7 +906,7 @@ onBeforeUnmount(() => {
                       preload="none"
                       :src="im.fileUrl(id, m.seq)"
                     />
-                    <a :href="im.fileUrl(id, m.seq)" :download="m.fileName"
+                    <a v-if="!isChatEmoji(m.fileName)" :href="im.fileUrl(id, m.seq)" :download="m.fileName"
                       ><i class="ri-download-2-line" /> {{ m.fileName }}</a
                     >
                   </template>
@@ -890,15 +939,17 @@ onBeforeUnmount(() => {
       </template>
       <button v-if="hasNewer" class="im-more" @click="nextPage">继续阅读后续消息</button>
       <article
-        v-for="e in outgoing"
+        v-for="(e, index) in outgoing"
         :key="e.draft.nonce"
         class="im-message own"
+        :class="{ continued: outgoingContinues[index] }"
         :data-outgoing="e.status"
       >
+        <span v-if="!outgoingContinues[index]" class="im-avatar">{{ session.account?.member.name?.slice(0, 1) || '我' }}</span>
         <div class="im-packet">
           <div class="im-bubble">
             <div class="im-body">{{ e.draft.body }}</div>
-            <span v-if="e.fileName">{{ e.fileName }}</span>
+            <span v-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
           </div>
           <small role="status">{{
             e.status === 'failed'
@@ -943,7 +994,8 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
         ×　{{ caption(reply) }}
       </button>
-      <button v-if="file" class="im-clip" @click="file = undefined">×　{{ file.name }}</button>
+      <button v-if="file" class="im-clip" @click="file = undefined"><img v-if="stickerPreview" :src="stickerPreview" class="im-sticker-preview" :alt="emojiLabel(file.name)" />
+        ×　{{ isChatEmoji(file.name) ? emojiLabel(file.name) : file.name }}</button>
       <textarea
         ref="editor"
         v-model="draft"
@@ -955,23 +1007,9 @@ onBeforeUnmount(() => {
         @paste="attach($event.clipboardData?.files[0])"
         @focus="messageMenu?.close()"
       />
-      <div v-if="emoji" class="im-row">
-        <button
-          v-for="e in emojis"
-          :key="e"
-          class="im-icon"
-          @click="
-            () => {
-              draft += e
-              emoji = false
-            }
-          "
-        >
-          {{ e }}
-        </button>
-      </div>
-      <div class="im-row">
-        <button class="im-icon" aria-label="表情" @click="emoji = !emoji">
+      <ChatEmojiPicker v-if="emoji" @select="selectSticker" @text="draft += $event; emoji = false; editor?.focus()" @close="emoji = false; editor?.focus()" />
+      <div class="im-row im-compose-tools">
+        <button class="im-icon" aria-label="表情" :aria-expanded="emoji" aria-haspopup="dialog" aria-controls="chat-emoji-picker" @keydown.esc.stop="emoji = false" @click="emoji = !emoji">
           <i class="ri-emotion-happy-line" />
         </button>
         <button

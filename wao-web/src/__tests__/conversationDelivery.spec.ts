@@ -97,6 +97,17 @@ describe('聊天发送与阅读', () => {
     expect(send.mock.calls.map((c) => c[1].body)).toEqual(['第一条', '第二条', '第二条'])
     expect(send.mock.calls[2]?.[1].nonce).toBe(send.mock.calls[1]?.[1].nonce)
   })
+  it('连续消息保留独立气泡，共用头像；未读分隔、换人和时间间隔重新显示头像', async () => {
+    const sample = page(1, 6)
+    sample.messages[4]!.senderId = 'another'
+    sample.messages[5]!.senderId = 'another'
+    sample.messages[5]!.createdAt = '2026-12-09T10:06:00'
+    vi.spyOn(api, 'messages').mockResolvedValue(sample)
+    await start({ ...room, lastSeq: 6, unread: 4, firstUnreadSeq: 3 })
+    expect(w.findAll('article .im-bubble')).toHaveLength(6)
+    expect(w.findAll('article.continued').map(el => el.attributes('data-seq'))).toEqual(['2', '4'])
+    expect(w.findAll('article .im-avatar')).toHaveLength(4)
+  })
   it('快速重开直接显示缓存，序号前进后后台拉取最新消息', async () => {
     const r = { ...room, lastSeq: 61, unread: 3 }
     const store = useConversations()

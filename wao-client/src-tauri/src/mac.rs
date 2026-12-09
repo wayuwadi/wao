@@ -791,6 +791,35 @@ fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
 }
 
 #[tauri::command]
+async fn installed_chat_emoji(window: tauri::WebviewWindow) -> std::result::Result<Option<Value>, String> {
+    if window.label() != "main" && !window.label().starts_with("chat-") {
+        return Err("此窗口不能加载表情".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| -> Option<Value> {
+        #[cfg(windows)]
+        let folders = ["Feishu", "Lark"].map(|name|
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+                .join(name).join("app/assets/emoji"));
+        #[cfg(target_os = "macos")]
+        let folders = ["Feishu", "Lark"].map(|name|
+            PathBuf::from(format!("/Applications/{name}.app/Contents/Resources/assets/emoji")));
+        let dir = folders.iter().find(|p| p.is_absolute() && p.join("sprite-min.png").is_file())?;
+        let read = |name: &str, limit| {
+            let path = dir.join(name);
+            if fs::metadata(&path).ok()?.len() > limit { return None }
+            fs::read(path).ok()
+        };
+        let image = read("sprite-min.png", 8 * 1024 * 1024)?;
+        if !image.starts_with(b"\x89PNG\r\n\x1a\n") { return None }
+        Some(json!({
+            "image": format!("data:image/png;base64,{}", STANDARD.encode(image)),
+            "meta": serde_json::from_slice::<Value>(&read("sprite-meta.json", 1024 * 1024)?).ok()?,
+            "labels": serde_json::from_slice::<Value>(&read("emojiKeyToI18n.json", 2 * 1024 * 1024)?).ok()?,
+        }))
+    }).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn workspace_snapshot(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, State>,
@@ -1298,7 +1327,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot])
+        .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot, installed_chat_emoji])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
