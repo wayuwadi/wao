@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 
-def verify(root, raw, extra=()):
+def verify(root, raw, extra=(), node=None):
     config = json.loads((root / 'wao-client/src-tauri/tauri.conf.json').read_text(encoding='utf-8'))
     files = list(raw.rglob('*-setup.exe')) + list(raw.rglob('*.app.tar.gz'))
     if len(files) != 2 or len(list(raw.rglob('*-setup.exe'))) != 1:
@@ -17,7 +17,11 @@ def verify(root, raw, extra=()):
         for index, artifact in enumerate([*files, *extra]):
             signature = Path(directory) / f'{index}.sig'
             signature.write_bytes(base64.b64decode(Path(str(artifact) + '.sig').read_text(encoding='utf-8').strip(), validate=True))
-            subprocess.run(['minisign', '-Vm', str(artifact), '-p', str(public), '-x', str(signature)], check=True)
+            if node:
+                subprocess.run([node, str(Path(__file__).with_name("verify-tauri-signature.mjs")),
+                                str(public), str(artifact), str(signature)], check=True)
+            else:
+                subprocess.run(['minisign', '-Vm', str(artifact), '-p', str(public), '-x', str(signature)], check=True)
 
 
 if __name__ == '__main__':

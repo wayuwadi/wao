@@ -1,4 +1,4 @@
-"""Collect a green main build on the private signing machine. Publish only from Jenkins."""
+"""Collect a green main build on the private signing machine. Publish through the configured private receiver."""
 import argparse
 import importlib.util
 import json
@@ -76,7 +76,7 @@ def sign(inbox, sha, version, notes):
             subprocess.run(["node", str(CLI), "signer", "sign", str(path)], check=True, stdout=subprocess.DEVNULL)
         updates.verify_pair(ROOT, raw, sha)
         raw.rename(target)
-    print(f"双端签名包已就绪 {version} · {sha}，等待私有 Jenkins 发布")
+    print(f"双端签名包已就绪 {version} · {sha}，等待生产交付任务发布")
 
 
 def main():
