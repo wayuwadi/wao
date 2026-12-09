@@ -1,12 +1,12 @@
 # WAO 从 PR 到生产
 
-这张图描述切换到 GitHub Actions 后的交付流程。开发者提交 PR，维护者提交的改动由另一位维护者审阅。外部 PR 由任一维护者审阅。
+这张图描述切换到 GitHub Actions 后的交付流程。开发者提交 PR。分支同步最新 main，必需检查通过且审阅讨论解决后，有写权限的维护者可以自行合并。外部 PR 由维护者审阅。
 
 ```mermaid
 flowchart TD
     PR["开发者提交 PR"] --> CI["GitHub Actions · Source checks<br/>密钥扫描、部署测试、Web 回归"]
     PR --> PC["涉及桌面或共享界面<br/>Windows 和 macOS 构建、测试"]
-    CI --> Review["维护者审阅并合入 main"]
+    CI --> Review["维护者核对检查并合入 main"]
     Review --> Check["main 上的 Source checks 通过"]
     Check --> Build["Production delivery · GitHub 托管机器<br/>验证后端，构建 Web 和游戏，打包并计算摘要"]
     Build --> Stage["Windows2 接收并校验不可变制品<br/>静态更新复用已验证的后端"]
