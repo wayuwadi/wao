@@ -174,4 +174,20 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
   })
+  it('历史图片在会话内打开原图，关闭后仍保留下载入口', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const history = page(1, 1)
+    Object.assign(history.messages[0]!, { fileName: '图.png', mediaType: 'image/png' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 1 })
+    await w.get('button[aria-label="查看原图 图.png"]').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="图.png"]')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('img')?.getAttribute('src')).toBe('/api/conversations/r/files/1')
+    dialog.querySelector('button')!.click()
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+    expect(w.get('a[download]').attributes('href')).toBe('/api/conversations/r/files/1')
+  })
 })

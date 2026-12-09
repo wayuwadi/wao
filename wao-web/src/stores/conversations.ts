@@ -66,5 +66,12 @@ export const useConversations = defineStore('conversations', () => {
       error.value = e instanceof Error ? e.message : '连接失败'
     }
   }
-  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage }
+  const receiptKey = () => JSON.stringify(['wao.im.read', session.account?.accountId, session.userId])
+  function receiptConfirmed() {
+    try {
+      localStorage.setItem(receiptKey(), crypto.randomUUID())
+    } catch { /* Background polling also picks up confirmed reads. */ }
+    void refresh()
+  }
+  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage, receiptKey, receiptConfirmed }
 })

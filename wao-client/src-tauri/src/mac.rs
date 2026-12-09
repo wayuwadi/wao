@@ -42,6 +42,7 @@ const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
     fn wao_alarm_setup();
+    fn wao_chat_badge(unread: i64);
     fn wao_chat_alert(scope: *const libc::c_char, room: *const libc::c_char, title: *const libc::c_char) -> i32;
     fn wao_task_alarm(scope: *const libc::c_char, args: *const libc::c_char) -> *mut libc::c_char;
     fn wao_unlock() -> i32;
@@ -956,10 +957,16 @@ async fn workspace(
                     tray.set_tooltip(args["title"].as_str())?;
                 }
                 #[cfg(target_os = "macos")]
-                tray.set_title(args["title"].as_str())?;
+                {
+                    tray.set_tooltip(args["title"].as_str().filter(|s| !s.is_empty()).or(Some("WAO")))?;
+                    tray.set_title(args["menuTitle"].as_str())?;
+                }
             }
             #[cfg(target_os = "macos")]
-            window.set_badge_count((unread > 0).then_some(unread))?;
+            {
+                window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
+                unsafe { wao_chat_badge(unread) };
+            }
             if args["alert"] == true {
                 app.notification()
                     .builder()

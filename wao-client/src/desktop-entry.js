@@ -3,16 +3,21 @@ import { createApp } from 'vue'
 import { http } from '../../wao-web/src/api/http'
 import axios from "../../wao-web/node_modules/axios/index.js"
 import Workspace from './mac/Workspace.vue'
-import { installTransport } from './mac/transport'
+import { installTransport, prepareDesktopUpload } from './mac/transport'
+const network = axios.getAdapter(http.defaults.adapter)
 import { invoke } from '@tauri-apps/api/core'
 window.waoInstalledChatEmoji = () => invoke('installed_chat_emoji')
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
+  http.defaults.adapter = async config => {
+    await prepareDesktopUpload(config)
+    return network(config)
+  }
   history.replaceState(null, '', '/communication/window')
   void import('../../wao-web/src/main')
 } else {
   const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
-  installTransport(http, host, axios.getAdapter(http.defaults.adapter))
+  installTransport(http, host, network)
   void import('../../wao-web/src/main').then(() => {
     // Parse local chunks while session restoration is waiting for I/O. No views
     // are mounted and no account data is fetched by this warm-up.

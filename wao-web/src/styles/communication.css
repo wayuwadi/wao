@@ -361,6 +361,8 @@
   object-fit: contain;
   border-radius: var(--wao-radius-control);
 }
+.im button.im-image-open { display: block; max-width: 100%; padding: 0; cursor: zoom-in; }
+.im-compose .im-image-open img { display: block; max-width: 100%; max-height: 72px; object-fit: contain; }
 .im-bubble a {
   color: var(--ink);
   text-decoration: underline;
@@ -409,7 +411,7 @@
 .im-emoji-grid button { display: grid; place-items: center; min-height: 34px; padding: 0; border-radius: var(--wao-radius-control); }
 .im .im-emoji-grid button:hover { background: var(--wao-bg-sub); }
 .im-emoji-grid button span { background-image: var(--im-emoji-sheet); background-repeat: no-repeat; }
-.im-bubble img.im-sticker-image, .im-sticker-preview { width: auto; max-width: 120px; height: 30px; object-fit: contain; vertical-align: middle; }
+.im .im-image-open img.im-sticker-image { width: auto; max-width: 120px; height: 30px; object-fit: contain; vertical-align: middle; }
 @container (min-width: 681px) {
   .im-compose:not(.im-row) { display: grid; grid-template-columns: minmax(80px, 1fr) auto; align-items: center; padding: 6px 10px; }
   .im-compose > button { grid-column: 1 / -1; justify-self: start; }

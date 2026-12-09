@@ -17,6 +17,7 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
+import ChatImage from './ChatImage.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -355,7 +356,7 @@ async function flushRead() {
       const seq = readPending
       await im.read(id, seq)
       readTo = Math.max(readTo, seq)
-      if (active()) void store.refresh()
+      if (active()) store.receiptConfirmed()
     }
   } catch (e) {
     if (active()) issue.value = reporting(e)
@@ -520,14 +521,6 @@ function attach(f?: File) {
   file.value = f
   failure.value = ''
 }
-const stickerPreview = ref('')
-watch(file, (value, _, cleanup) => {
-  stickerPreview.value = ''
-  if (!value || !isChatEmoji(value.name)) return
-  const url = URL.createObjectURL(value)
-  stickerPreview.value = url
-  cleanup(() => URL.revokeObjectURL(url))
-})
 function selectSticker(value: File) {
   if (file.value && !isChatEmoji(file.value.name)) {
     failure.value = '请先发送或移除已选附件'
@@ -892,12 +885,10 @@ onBeforeUnmount(() => {
                     {{ m.quote }}
                   </button>
                   <template v-if="m.fileName">
-                    <img
+                    <ChatImage
                       v-if="m.mediaType?.startsWith('image/')"
-                      :src="im.fileUrl(id, m.seq)"
-                      :alt="isChatEmoji(m.fileName) ? emojiLabel(m.fileName) : m.fileName"
-                      :class="{ 'im-sticker-image': isChatEmoji(m.fileName) }"
-                      loading="lazy"
+                      :source="im.fileUrl(id, m.seq)"
+                      :name="m.fileName"
                       @load="!hasNewer && !away && bottom()"
                     />
                     <audio
@@ -949,7 +940,8 @@ onBeforeUnmount(() => {
         <div class="im-packet">
           <div class="im-bubble">
             <div class="im-body">{{ e.draft.body }}</div>
-            <span v-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
+            <ChatImage v-if="e.file?.type.startsWith('image/')" :source="e.file" :name="e.file.name" />
+            <span v-else-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
           </div>
           <small role="status">{{
             e.status === 'failed'
@@ -994,8 +986,8 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
         ×　{{ caption(reply) }}
       </button>
-      <button v-if="file" class="im-clip" @click="file = undefined"><img v-if="stickerPreview" :src="stickerPreview" class="im-sticker-preview" :alt="emojiLabel(file.name)" />
-        ×　{{ isChatEmoji(file.name) ? emojiLabel(file.name) : file.name }}</button>
+      <ChatImage v-if="file?.type.startsWith('image/')" :source="file" :name="file.name" />
+      <button v-if="file" class="im-clip" @click="file = undefined">×　{{ isChatEmoji(file.name) ? emojiLabel(file.name) : file.name }}</button>
       <textarea
         ref="editor"
         v-model="draft"
