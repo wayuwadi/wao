@@ -39,9 +39,9 @@ Mac 在 WAO 前台按 ⌘, 打开设置。Windows 依次使用 Ctrl+,、Ctrl+Shi
 
 本机模式将独立 Ed25519 公钥编入此台 Mac 的试用包，签名私钥仅保存在用户私有目录 `~/Library/Application Support/WAO-Local-Updater`，不得提交、复制给其他用户或用于正式发布。本机更新校验签名、版本、归档摘要、应用签名和标识，替换前保留同目录的 `previous.zip`。私钥丢失需重新配对安装基础包。正式构建不启用本机密钥，继续通过原有服务器公钥和受限账号渠道验证。
 
-从 alpha.7 开始，联网登录后后台检查并下载已签名的更新。验签成功才出现侧栏升级按钮。点击按钮会先保存草稿、检查本机写入及同步备份状态，失败时保留页面。每四小时检查，失败后十五分钟重试，重新登录会重新检查。下载只保留在本次进程内。旧试用版需先退出一次，用相同应用标识的新版覆盖安装，无需卸载或删除数据。Mac 请从可写的应用目录启动，不要在只读 DMG 里升级。重启后仍需按现有策略解锁或登录。
+从 alpha.7 开始，联网登录后后台检查并下载已签名的更新。验签成功才出现侧栏升级按钮。点击按钮会先保存草稿、检查本机写入及同步备份状态，失败时保留页面。从 alpha.36 起约每分钟检查服务器，重新登录会重新检查。已有更新时继续检查更高版本，断网或新包验签失败时保留已验证的包。下载只保留在本次进程内。旧试用版需先退出一次，用相同应用标识的新版覆盖安装，无需卸载或删除数据。Mac 请从可写的应用目录启动，不要在只读 DMG 里升级。重启后仍需按现有策略解锁或登录。
 
-更新渠道仅供授权成员。使用与受信任 main 对应的 Mac arm64 的 WAO Mac.app 归档及 Windows x64 NSIS，按 WAO-版本.app.tar.gz 和 WAO-版本-setup.exe 命名，使用原有 Tauri 签名服务生成相邻 .sig。维护者 Jenkins 在装有 minisign 的受信任节点运行 `python3 deploy/jenkins/client/prepare-private-updates.py RAW NEW_STAGE --notes "改动说明"`。验证通过后由发布任务先落不可变安装包，再原子替换各平台 latest.json，目标为服务端配置的 wao.desktop.release-dir，默认位于运行账号的 ~/.wao/desktop-releases。保留上一份清单和包，回退只停止后续推送，已安装版本需向前修复。禁止给 PR 下发密钥或使用旧 Linux 全站发布脚本。未签名试用包不可直接当成升级源。
+更新渠道仅供授权成员。Mac arm64 和 Windows x64 试用版使用同一次 main 构建。维护者在受信任 Windows 签名机运行 `npm --prefix wao-client run pc:sign -- --inbox "$env:WAO_PC_INBOX"`，私有 Jenkins 验签后一次切换双端清单。详见[签名、发布和回退](../deploy/jenkins/client/PC-UPDATES.md)。
 
 ## 试用
 

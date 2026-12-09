@@ -6,17 +6,17 @@ import subprocess
 import tempfile
 
 
-def verify(root, raw):
-    config = json.loads((root / 'wao-client/src-tauri/tauri.conf.json').read_text())
+def verify(root, raw, extra=()):
+    config = json.loads((root / 'wao-client/src-tauri/tauri.conf.json').read_text(encoding='utf-8'))
     files = list(raw.rglob('*-setup.exe')) + list(raw.rglob('*.app.tar.gz'))
     if len(files) != 2 or len(list(raw.rglob('*-setup.exe'))) != 1:
         raise ValueError('必须包含一个 Windows 安装包和一个 Mac 更新归档')
     with tempfile.TemporaryDirectory(prefix='wao-signature-check-') as directory:
         public = Path(directory) / 'public.key'
         public.write_bytes(base64.b64decode(config['plugins']['updater']['pubkey'], validate=True))
-        for index, artifact in enumerate(files):
+        for index, artifact in enumerate([*files, *extra]):
             signature = Path(directory) / f'{index}.sig'
-            signature.write_bytes(base64.b64decode(Path(str(artifact) + '.sig').read_text().strip(), validate=True))
+            signature.write_bytes(base64.b64decode(Path(str(artifact) + '.sig').read_text(encoding='utf-8').strip(), validate=True))
             subprocess.run(['minisign', '-Vm', str(artifact), '-p', str(public), '-x', str(signature)], check=True)
 
 

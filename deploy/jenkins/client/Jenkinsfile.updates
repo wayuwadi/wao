@@ -1,0 +1,36 @@
+// Configure as a private, main-only Pipeline from SCM. No signing key on Jenkins.
+pipeline {
+    agent { label 'windows' }
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        timeout(time: 15, unit: 'MINUTES')
+    }
+    triggers { cron('H/5 * * * *') }
+    stages {
+        stage('Publish signed PC pair') {
+            steps {
+                checkout scm
+                pwsh '''
+                    $ErrorActionPreference = "Stop"
+                    if ($env:CHANGE_ID -or ($env:BRANCH_NAME -and $env:BRANCH_NAME -ne "main")) {
+                        throw "Trusted main only"
+                    }
+                    foreach ($name in 'WAO_PC_INBOX','WAO_PC_RELEASE_DIR','WAO_RUNTIME_ROOT') {
+                        $dir = [Environment]::GetEnvironmentVariable($name)
+                        if (!$dir -or ![IO.Path]::IsPathFullyQualified($dir)) { throw "Check $name" }
+                    }
+                    $sha = git rev-parse HEAD
+                    if ($LASTEXITCODE -or !$sha) { throw "Missing checkout" }
+                    $active = Get-Content -Raw -LiteralPath (Join-Path $env:WAO_RUNTIME_ROOT 'deploy/data/windows-server/active.json') | ConvertFrom-Json
+                    if ($active.sha -ne $sha) {
+                        Write-Host "Waiting for the matching server deployment"
+                        exit 0
+                    }
+                    python deploy/jenkins/client/pc-release.py publish --inbox "$env:WAO_PC_INBOX" --release-dir "$env:WAO_PC_RELEASE_DIR"
+                    if ($LASTEXITCODE) { throw "PC release verification or publication failed" }
+                '''
+            }
+        }
+    }
+}

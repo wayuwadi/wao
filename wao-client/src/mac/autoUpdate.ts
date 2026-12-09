@@ -20,6 +20,8 @@ export const upgradeSteps = [
 ] as const;
 export type UpgradeStep = typeof upgradeSteps[number]["id"];
 
+export const updateInterval = 60_000;
+
 type Release = { version: string; notes?: string };
 export function autoUpdate(options: {
   online: () => boolean;
@@ -63,7 +65,7 @@ export function autoUpdate(options: {
     if (installed || state.phase === "installing") return;
     const ready = state.phase === "ready";
     const local = options.prepareLocal && (manual || Date.now() >= nextLocal);
-    const remote = !ready && options.online() && (manual || Date.now() >= next);
+    const remote = options.online() && (manual || Date.now() >= next);
     if (!local && !remote) return;
     const run = epoch;
     checking = true;
@@ -75,7 +77,7 @@ export function autoUpdate(options: {
       let release: Release | null = null;
       let localFailed = false;
       if (local) {
-        nextLocal = Date.now() + 60000;
+        nextLocal = Date.now() + updateInterval;
         try {
           release = await options.prepareLocal!();
         } catch {
@@ -87,12 +89,12 @@ export function autoUpdate(options: {
         if (run !== epoch) return;
       }
       // The native cache keeps the verified bytes until a newer signed release wins.
-      if (ready && (!release || release.version === state.version)) return;
       if (!release && remote) {
         release = await options.prepare();
         if (run !== epoch) return;
-        next = Date.now() + 4 * 3600000;
+        next = Date.now() + updateInterval;
       }
+      if (ready && (!release || release.version === state.version)) return;
       if (!release && localFailed) {
         state.phase = "error";
         state.message = "本机更新未通过校验，请重新准备更新包。当前版本可继续使用。";
@@ -108,8 +110,8 @@ export function autoUpdate(options: {
         : "暂无可用更新";
     } catch {
       if (run !== epoch) return;
-      if (remote) next = Date.now() + 15 * 60000;
-      if (local) nextLocal = Date.now() + 15 * 60000;
+      if (remote) next = Date.now() + updateInterval;
+      if (ready) return;
       state.phase = "error";
       state.message =
         "更新检查、下载或验签失败，将自动重试。当前版本可继续使用。";
