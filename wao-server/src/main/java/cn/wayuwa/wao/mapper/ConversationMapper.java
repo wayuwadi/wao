@@ -19,6 +19,25 @@ public interface ConversationMapper {
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                 String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
                 String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion) {}
+    @Select("""
+        SELECT p.room_id FROM im_participant p JOIN member u ON u.id=p.member_id
+        WHERE p.member_id=#{me} AND EXISTS (SELECT 1 FROM im_message m WHERE m.room_id=p.room_id
+          AND m.seq>p.joined_seq AND NOT m.recalled AND LOCATE(CONCAT('@',u.name,' '),CONCAT(m.body,' '))>0)
+        """)
+    List<String> mentionedRooms(String me);
+
+    @Select("""
+        SELECT p.room_id FROM im_participant p WHERE p.member_id=#{me} AND EXISTS (
+          SELECT 1 FROM im_group_link l WHERE l.room_id=p.room_id AND l.document)
+        """)
+    List<String> documentRooms(String me);
+
+    @Select("""
+        SELECT p.room_id FROM im_participant p WHERE p.member_id=#{me} AND EXISTS (
+          SELECT 1 FROM im_message m WHERE m.room_id=p.room_id AND m.reply_seq>p.joined_seq AND NOT m.recalled)
+        """)
+    List<String> discussionRooms(String me);
+
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce, String richBody) {}

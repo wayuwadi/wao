@@ -68,6 +68,11 @@ public class ConversationController {
         return ApiResponse.ok(service.inbox(actor(request)));
     }
 
+    @GetMapping("/filters/{group}")
+    public ApiResponse<List<String>> filteredRooms(HttpServletRequest request, @PathVariable String group) {
+        return ApiResponse.ok(service.filteredRooms(actor(request), group));
+    }
+
     @PostMapping
     public ApiResponse<String> create(HttpServletRequest request, @RequestBody Create input) {
         return ApiResponse.ok(service.create(actor(request), input));

@@ -77,6 +77,16 @@ public class ConversationService {
         return new Inbox(db.rooms(me), db.people(me), calls.rings(me));
     }
 
+    @Transactional(readOnly = true)
+    public List<String> filteredRooms(String me, String group) {
+        return switch (group) {
+            case "mentions" -> db.mentionedRooms(me);
+            case "documents" -> db.documentRooms(me);
+            case "discussions" -> db.discussionRooms(me);
+            default -> throw new BadRequestException("未知消息分组");
+        };
+    }
+
     private static String digest(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

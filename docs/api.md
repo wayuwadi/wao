@@ -257,6 +257,8 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 
 ## 消息、群机器人与头像
 
+- `GET /api/conversations/filters/{group}` 返回当前成员在对应分组中的会话 ID。`mentions` 使用编辑器写入的 `@姓名` 提及，`discussions` 查找可见的引用讨论，`documents` 查找已添加云文档的群聊。
+
 - `POST /api/conversations` 传入 `group: true` 可创建独立群聊，允许暂不邀请成员。群主可用 `PATCH /api/conversations/{id}` 的 `title` 改名；`DELETE /api/conversations/{id}` 解散群，立即撤销成员访问与机器人地址。
 - `PATCH /api/conversations/{id}/organization` 仅修改当前成员的 `flagged`、`label`、`unread` 或 `completed`。完成后的会话可在「已完成」恢复；出现新消息时自动回到列表。原有置顶、静音仍走会话设置接口。
 - 群主使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。

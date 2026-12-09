@@ -80,6 +80,8 @@ async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
   return (await request).data.data
 }
 export const contacts = () => data<import('@/types').Member[]>(http.get(path + '/contacts'))
+export const filteredRooms = (group: 'mentions' | 'documents' | 'discussions') =>
+  data<string[]>(http.get(path + '/filters/' + group))
 export const inbox = () => data<Inbox>(http.get(path))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
   data<string>(http.post(path, { members, title, nonce, group }))
