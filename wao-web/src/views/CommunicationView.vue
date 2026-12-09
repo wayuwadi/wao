@@ -3,13 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
-import { createRoom, type Room } from '@/api/conversations'
+import { avatarUrl, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { useTheme } from '@/composables/theme'
-import { useUiStore } from '@/stores/ui'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
@@ -17,8 +19,7 @@ import '@/styles/communication.css'
 
 const session = useSessionStore(),
   store = useConversations(),
-  router = useRouter(),
-  ui = useUiStore()
+  router = useRouter()
 const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
 const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
@@ -41,6 +42,9 @@ const query = ref(''),
   contacts = ref<Member[]>([]),
   selected = ref<string[]>([]),
   title = ref('')
+const groupMode = ref(false), searchingList = ref(false)
+const menu = ref<InstanceType<typeof ContextActionMenu>>()
+const tagRoom = ref<Room>(), tag = ref('')
 const loading = ref(false),
   problem = ref(''),
   nonce = ref(''),
@@ -51,18 +55,66 @@ const skin = ref('经典'),
 const sky = ref<InstanceType<typeof ConversationSky>>()
 const current = computed(() => store.state.rooms.find((r) => r.id === active.value))
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
+const directAvatar = (r: Room) => {
+  const p = r.direct && people(r.id).find(p => p.memberId !== me.value)
+  return p && p.avatarVersion ? avatarUrl(p.memberId,p.avatarVersion) : undefined
+}
 const name = (r: Room) =>
   r.direct ? people(r.id).find((p) => p.memberId !== me.value)?.name || '私聊' : r.title
 const shown = computed(() =>
   store.state.rooms.filter(
     (r) =>
-      (filter.value === '全部' || (filter.value === '未读' ? r.unread : !r.direct)) &&
-      [name(r), r.preview, ...people(r.id).map((p) => p.name)]
+      (filter.value === '已完成' ? r.completed : !r.completed) &&
+      (filter.value === '未读' ? (r.unread || r.manualUnread) : filter.value === '标记' ? r.flagged : filter.value === '群聊' ? !r.direct : true) &&
+      [name(r), r.preview, r.label, ...people(r.id).map((p) => p.name)]
         .join(' ')
         .toLowerCase()
         .includes(query.value.trim().toLowerCase()),
   ),
 )
+async function updateRoom(fn: () => Promise<void>) {
+  try { await fn(); await store.refresh() }
+  catch (e) { problem.value = String(e) }
+}
+function selectFilter(value: string) {
+  filter.value = value
+  if (!shown.value.some(r => r.id === active.value)) active.value = shown.value[0]?.id || ''
+}
+function listMenu(event: MouseEvent) {
+  const items: ContextAction[] = ['全部','未读','群聊','标记','已完成'].map(label => ({
+    id:label,label,checked:label === filter.value,run:() => selectFilter(label),
+  }))
+  items.push({id:'new',label:'发起会话',icon:'ri-chat-new-line',separatorBefore:true,run:() => start()},
+    {id:'group',label:'创建群聊',icon:'ri-group-line',run:() => start([],true)},
+    {id:'search',label:'搜索会话',icon:'ri-search-line',run:() => { searchingList.value = !searchingList.value; query.value = '' }})
+  if (browserNotifications && webPermission.value === 'default')
+    items.push({id:'notify',label:'开启桌面通知',icon:'ri-notification-line',run:enableNotifications})
+  if (current.value) items.push({id:'fold',label:'收起会话列表',icon:'ri-sidebar-fold-line',run:() => fold(true)})
+  void menu.value?.openAt(event,'消息',items,event.currentTarget as HTMLElement)
+}
+async function externalRoom(r: Room) {
+  if (window.waoDesktop?.openCommunication) await window.waoDesktop.openCommunication(r.id)
+  else window.open(router.resolve({name:'communication-window',query:{room:r.id}}).href,'_blank','noopener,popup,width=1040,height=760')
+}
+function roomMenu(event: MouseEvent | KeyboardEvent, r: Room) {
+  const unread = !!(r.unread || r.manualUnread)
+  const items: ContextAction[] = [
+    {id:'pin',label:r.pinned?'取消置顶':'置顶',icon:'ri-skip-up-line',run:() => updateRoom(() => configure(r.id,{pinned:!r.pinned}))},
+    {id:'unread',label:unread?'标为已读':'标为未读',icon:'ri-chat-unread-line',run:() => updateRoom(() => organizeRoom(r.id,{unread:!unread}))},
+    {id:'flag',label:r.flagged?'取消标记':'标记',icon:'ri-flag-line',run:() => updateRoom(() => organizeRoom(r.id,{flagged:!r.flagged}))},
+    {id:'tag',label:r.label?'编辑标签':'新建标签',icon:'ri-price-tag-3-line',run:() => { tagRoom.value=r; tag.value=r.label || '' }},
+    {id:'mute',label:r.muted?'关闭免打扰':'消息免打扰',icon:'ri-notification-off-line',run:() => updateRoom(() => configure(r.id,{muted:!r.muted}))},
+    {id:'done',label:r.completed?'恢复会话':'完成',icon:'ri-check-line',run:() => updateRoom(() => organizeRoom(r.id,{completed:!r.completed}))},
+    {id:'open',label:'在导航栏打开',icon:'ri-layout-left-line',separatorBefore:true,run:async () => { await router.push({name:'communication',query:{room:r.id}}); open(r.id) }},
+    {id:'window',label:'在独立窗口打开',icon:'ri-window-2-line',run:() => externalRoom(r).catch(e => { problem.value=String(e) })},
+  ]
+  void menu.value?.openAt(event,name(r),items)
+}
+async function saveTag() {
+  if (!tagRoom.value) return
+  try { await organizeRoom(tagRoom.value.id,{label:tag.value}); tagRoom.value=undefined; await store.refresh() }
+  catch (e) { problem.value=String(e) }
+}
 function preference(key: string, value?: string) {
   try {
     const k = 'wao.im.' + me.value + '.' + key
@@ -76,6 +128,8 @@ const threadView = ref<InstanceType<typeof RoomThread>>()
 function open(id: string) {
   if (active.value === id && !list.value && !creating.value) threadView.value?.openLatest()
   active.value = id
+  const room = store.state.rooms.find(r => r.id === id)
+  if (room?.manualUnread) void updateRoom(() => organizeRoom(id,{unread:false}))
   list.value = false
   creating.value = false
   appearance.value = false
@@ -95,8 +149,8 @@ const stopRepeatOpen = router.afterEach((to, _from, failure) => {
 })
 function restore() {
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = ''; return }
-  if (!store.ready || current.value) return
-  const first = initialRoom(store.state.rooms, preference('last'))
+  if (!store.ready || (current.value && !!current.value.completed === (filter.value === '已完成'))) return
+  const first = initialRoom(store.state.rooms.filter(r => !!r.completed === (filter.value === '已完成')), preference('last'))
   active.value = first?.id || ''
   if (first) preference('last', first.id)
 }
@@ -132,6 +186,9 @@ watch(
   [() => session.account?.accountId, me],
   () => {
     generation++
+    filter.value = '全部'
+    tagRoom.value = undefined
+    menu.value?.close()
     autoAttempted = false
     active.value = ''
     contacts.value = []
@@ -154,8 +211,9 @@ watch(
 watch([() => store.ready, () => store.state.rooms.length, me], ([ready, count, member]) => {
   if (ready && !count && member) void loadContacts()
 }, { immediate: true })
-function start(ids: string[] = []) {
+function start(ids: string[] = [], group = false) {
   fold(false)
+  groupMode.value = group
   selected.value = ids
   creating.value = true
   title.value = ''
@@ -165,14 +223,14 @@ function start(ids: string[] = []) {
 }
 watch([selected, title], () => { nonce.value = crypto.randomUUID() })
 async function create() {
-  if (loading.value || !selected.value.length) return
+  if (loading.value || (!selected.value.length && !groupMode.value)) return
   const key = generation
   loading.value = true
   try {
-    const id = await createRoom(selected.value, title.value, nonce.value)
+    const id = await createRoom(selected.value, title.value, nonce.value, groupMode.value)
     if (key !== generation) return
     await store.refresh()
-    if (key === generation) open(id)
+    if (key === generation) { filter.value = '全部'; query.value = ''; open(id) }
   } catch (e) {
     if (key === generation) problem.value = String(e)
   } finally {
@@ -192,11 +250,17 @@ function resume() {
   }
 }
 watch(() => router.currentRoute.value.fullPath, resume)
+function nativeOpen(event: Event) {
+  const room = (event as CustomEvent<string>).detail
+  if (room) void router.push({ name:'communication-window', query:{room} })
+}
 onMounted(() => {
+  window.addEventListener('wao-open-room', nativeOpen)
   poll.start()
   window.addEventListener('online', resume)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('wao-open-room',nativeOpen)
   stopRepeatOpen()
   generation++
   poll.stop()
@@ -228,23 +292,23 @@ onBeforeUnmount(() => {
     </div>
     <aside class="im-inbox">
       <header class="im-row">
-        <h2 class="im-grow">{{ creating ? '发起会话' : '消息' }}</h2>
-        <button v-if="current && !creating" class="im-icon im-fold" aria-label="收起会话列表" title="收起会话列表" @click="fold(true)"><i class="ri-sidebar-fold-line" /></button>
-        <button class="im-icon" aria-label="外观" @click="appearance = !appearance">
-          <i class="ri-palette-line" />
-        </button>
+        <button class="im-row im-inbox-title" aria-label="消息菜单" aria-haspopup="menu" @click="listMenu"><i class="ri-menu-unfold-line" />{{ creating ? '发起会话' : filter === '全部' ? '消息' : filter }}</button>
+        <span class="im-grow" />
+        <PersonalAvatar v-if="!creating" :key="me" />
+        <button v-if="!creating" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><i class="ri-search-line" /></button>
         <button
           class="im-icon"
           :aria-label="creating ? '取消' : '发起会话'"
           @click="creating ? (creating = false) : start()"
         >
-          <i :class="creating ? 'ri-close-line' : 'ri-edit-box-line'" />
+          <i :class="creating ? 'ri-close-line' : 'ri-add-line'" />
         </button>
       </header>
       <template v-if="creating">
-        <p class="im-caption">选择一人私聊，选择多人创建群聊</p>
+        <label class="im-row"><input v-model="groupMode" type="checkbox" />创建群聊</label>
+        <small>{{ groupMode ? '可以稍后邀请成员' : '选择一位成员私聊，或选择多人建群' }}</small>
         <input
-          v-if="selected.length > 1"
+          v-if="groupMode || selected.length > 1"
           v-model="title"
           maxlength="80"
           placeholder="群名"
@@ -261,38 +325,22 @@ onBeforeUnmount(() => {
         <p v-if="problem" role="alert">{{ problem }}</p>
         <WaoButton
           :loading="loading"
-          :disabled="!selected.length"
+          :disabled="!groupMode && !selected.length"
           variant="primary"
           @click="create"
-          >{{ selected.length > 1 ? '创建群聊' : '开始聊天' }}</WaoButton
+          >{{ groupMode || selected.length > 1 ? '创建群聊' : '开始聊天' }}</WaoButton
         >
       </template>
       <template v-else>
-        <button v-if="browserNotifications && webPermission === 'default'" class="im-row im-notification-optin" @click="enableNotifications"><i class="ri-notification-3-line" />开启桌面通知</button>
-        <small v-else-if="browserNotifications && webPermission === 'denied'" class="im-caption">浏览器已关闭桌面通知，可在网站权限中开启。</small>
-        <input
+        <form v-if="tagRoom" class="im-row" @submit.prevent="saveTag"><input v-model="tag" class="im-field im-grow" maxlength="40" aria-label="会话标签" placeholder="标签名称" /><button>保存</button><button type="button" @click="tagRoom=undefined">取消</button></form>
+        <input v-if="searchingList"
           v-model="query"
           type="search"
           class="im-field"
           placeholder="搜索会话、成员或最新消息"
           aria-label="搜索会话"
         />
-        <div v-if="store.state.rooms.length" class="im-recent" aria-label="最近会话">
-          <button v-for="r in store.state.rooms.slice(0, 4)" :key="r.id" :title="name(r)" :aria-label="'打开' + name(r)" @click="open(r.id)">
-            <span class="im-avatar">{{ name(r).slice(0, 1) }}</span><small>{{ name(r) }}</small>
-          </button>
-        </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
-        <div class="im-row im-tabs">
-          <button
-            v-for="item in ['全部', '未读', '群聊']"
-            :key="item"
-            :aria-pressed="item === filter"
-            @click="filter = item"
-          >
-            {{ item }}
-          </button>
-        </div>
         <div class="im-scroll im-grow">
           <p v-if="!store.ready && !store.error" role="status">正在连接…</p>
           <p v-else-if="store.ready && !shown.length" class="im-caption">
@@ -306,15 +354,16 @@ onBeforeUnmount(() => {
             :key="r.id"
             class="im-contact im-row"
             :aria-pressed="r.id === active"
+            @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
             @click="open(r.id)"
           >
             <span class="im-avatar" :class="{ 'im-group': !r.direct }"
-              ><i v-if="!r.direct" class="ri-group-line" /><template v-else>{{
+              ><img v-if="directAvatar(r)" :src="directAvatar(r)" alt="" /><i v-else-if="!r.direct" class="ri-group-line" /><template v-else>{{
                 name(r).slice(0, 1)
               }}</template></span
             >
             <span class="im-grow"
-              ><b class="im-clip">{{ name(r) }}</b
+              ><b class="im-clip">{{ name(r) }} <i v-if="r.flagged" class="ri-flag-line" /> <small v-if="r.label">{{ r.label }}</small></b
               ><small class="im-clip">{{
                 store.state.calls.some((c) => c.roomId === r.id)
                   ? '通话中 · 点击进入'
@@ -323,18 +372,17 @@ onBeforeUnmount(() => {
             >
             <span class="im-end"
               ><small>{{ r.updatedAt.slice(11, 16) }}</small
-              ><strong v-if="r.unread" class="im-badge">{{ r.unread }}</strong
+              ><strong v-if="r.unread || r.manualUnread" class="im-badge">{{ r.unread || '•' }}</strong
               ><i
                 v-else-if="r.pinned || r.muted"
                 :class="r.pinned ? 'ri-pushpin-line' : 'ri-notification-off-line'"
             /></span>
           </button>
         </div>
-        <button v-if="!detached" class="im-row im-legacy" @click="ui.openChat()">
-          <i class="ri-archive-line" />组织共享聊天与复盘<i class="ri-arrow-right-s-line" />
-        </button>
+
       </template>
     </aside>
+    <ContextActionMenu ref="menu" />
     <RoomThread
       ref="threadView"
       v-if="current"
@@ -352,7 +400,7 @@ onBeforeUnmount(() => {
           start(
             people(current!.id)
               .map((p) => p.memberId)
-              .filter((id) => id !== me),
+              .filter((id) => id !== me), true,
           )
         }
       "

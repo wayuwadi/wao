@@ -12,7 +12,7 @@ export interface DesktopTaskStorage {
 declare global {
   interface Window {
     waoDesktop?: {
-      openCommunication?(): Promise<void>
+      openCommunication?(room?: string): Promise<void>
       setCommunicationUnread?(count: number): void
       notifyCommunication?(room: string, title: string): Promise<void>
       open(args: { profile: string } | {

@@ -12,7 +12,8 @@ if (new URLSearchParams(location.search).has('communicationWindow') || location.
     await prepareDesktopUpload(config)
     return network(config)
   }
-  history.replaceState(null, '', '/communication/window')
+  const room = new URLSearchParams(location.search).get('room')
+  history.replaceState(null, '', '/communication/window' + (room ? '?room=' + encodeURIComponent(room) : ''))
   void import('../../wao-web/src/main')
 } else {
   const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))

@@ -64,6 +64,29 @@ class ConversationServiceTest {
         verify(db,never()).dropAttachment(anyString(),anyLong());
     }
 
+    @Test void onlyOwnerCanDissolveAndEveryWebhookIsRevokedUnderRoomLock() {
+        when(db.access("room","member")).thenReturn(new Access(0,5,"owner",false));
+        assertThatThrownBy(() -> service.dissolve("member","room")).isInstanceOf(ForbiddenException.class);
+        verify(db,never()).removeParticipants(anyString());
+        when(db.access("room","owner")).thenReturn(new Access(0,5,"owner",false));
+        service.dissolve("owner","room");
+        verify(db).removeBots("room");
+        verify(db).removeParticipants("room");
+        verify(db).dissolve("room");
+        when(db.hook(anyString())).thenReturn(new ConversationMapper.Hook("b","room","通知"),(ConversationMapper.Hook)null);
+        when(db.lastSeq("room")).thenReturn(5L);
+        assertThatThrownBy(() -> service.notifyBot("revoked","消息")).isInstanceOf(NotFoundException.class);
+        verify(db,never()).advance(anyString(),anyLong());
+    }
+
+    @Test void completionIsPerMemberAndUsesCurrentMessageSequence() {
+        when(db.access("r","b")).thenReturn(new Access(2,8,"a",false));
+        service.organize("b","r",new Organization(null,null,null,true));
+        verify(db).read("r","b",8);
+        verify(db).organize("r","b",null,null,false,true,8);
+        verify(db,never()).leave(anyString(),anyString());
+    }
+
     @Test void handshakeCannotTargetAnotherRoomOrAnotherDevice() {
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true));
         assertThatThrownBy(() -> rtc.poll("a","r","other",null)).isInstanceOf(ConflictException.class);

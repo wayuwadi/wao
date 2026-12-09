@@ -63,3 +63,11 @@ export async function emojiFile(pack: EmojiPack, emoji: ChatEmoji) {
 }
 export const isChatEmoji = (name?: string | null) => !!name?.startsWith('WAO-Emoji-') && name.endsWith('.png')
 export const emojiLabel = (name: string) => name.slice('WAO-Emoji-'.length, -4)
+
+export function spriteStyle(pack: EmojiPack, emoji: ChatEmoji, size: number) {
+  const scale = size / Math.max(emoji.width,emoji.height)
+  return { display:'inline-block', width:emoji.width*scale+'px', height:emoji.height*scale+'px',
+    backgroundImage:'url('+pack.image+')', backgroundRepeat:'no-repeat',
+    backgroundSize:pack.width*scale+'px '+pack.height*scale+'px',
+    backgroundPosition:-emoji.x*scale+'px '+ -emoji.y*scale+'px' }
+}

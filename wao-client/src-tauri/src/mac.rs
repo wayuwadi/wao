@@ -1027,14 +1027,19 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "open_communication" {
+            let room = args.get("room").and_then(Value::as_str).unwrap_or("");
+            if !room.is_empty() && !(room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err("会话编号无效".into());
+            }
             let label = communication_label(&profile);
             drop(guard);
             if let Some(w) = app.get_webview_window(&label) {
+                if !room.is_empty() { w.eval(&format!("window.dispatchEvent(new CustomEvent('wao-open-room',{{ detail: '{}' }}))", room))?; }
                 w.show()?;
                 w.unminimize()?;
                 w.set_focus()?;
             } else {
-                tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App("index.html?communicationWindow=1".into()))
+                tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(format!("index.html?communicationWindow=1&room={}", room).into()))
                     .title("WAO · 消息").inner_size(1040., 760.).min_inner_size(480., 400.).build()?;
             }
             return Ok(Value::Null);

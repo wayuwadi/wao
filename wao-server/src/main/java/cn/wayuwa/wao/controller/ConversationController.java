@@ -43,6 +43,21 @@ public class ConversationController {
         return id;
     }
 
+    @GetMapping("/avatar")
+    public ApiResponse<Long> avatarVersion(HttpServletRequest request) {
+        return ApiResponse.ok(service.avatarVersion(actor(request)));
+    }
+    @PutMapping(value="/avatar", consumes=MediaType.IMAGE_PNG_VALUE)
+    public ApiResponse<Long> avatar(HttpServletRequest request) throws IOException {
+        String me = actor(request);
+        return ApiResponse.ok(service.setAvatar(me,request.getInputStream().readNBytes(320001)));
+    }
+    @GetMapping("/avatars/{member}")
+    public ResponseEntity<byte[]> avatar(HttpServletRequest request, @PathVariable String member) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
+            .header("X-Content-Type-Options","nosniff").body(service.avatar(actor(request),member));
+    }
+
     @GetMapping("/contacts")
     public ApiResponse<List<cn.wayuwa.wao.dto.MemberDto>> contacts(HttpServletRequest request) {
         return ApiResponse.ok(service.contacts(actor(request)));
@@ -56,6 +71,60 @@ public class ConversationController {
     @PostMapping
     public ApiResponse<String> create(HttpServletRequest request, @RequestBody Create input) {
         return ApiResponse.ok(service.create(actor(request), input));
+    }
+
+    @DeleteMapping("/{id}")
+    public ApiResponse<Void> dissolve(HttpServletRequest request, @PathVariable String id) {
+        service.dissolve(actor(request), id);
+        return ApiResponse.ok(null);
+    }
+
+    @PatchMapping("/{id}/organization")
+    public ApiResponse<Void> organize(HttpServletRequest request, @PathVariable String id, @RequestBody Organization input) {
+        service.organize(actor(request), id, input);
+        return ApiResponse.ok(null);
+    }
+
+    @GetMapping("/{id}/tabs")
+    public ApiResponse<GroupInfo> tabs(HttpServletRequest request,@PathVariable String id) {
+        return ApiResponse.ok(service.groupInfo(actor(request),id));
+    }
+    public record Announcement(String text) {}
+    @PutMapping("/{id}/announcement")
+    public ApiResponse<Void> announcement(HttpServletRequest request,@PathVariable String id,@RequestBody Announcement input) {
+        service.announcement(actor(request),id,input.text()); return ApiResponse.ok(null);
+    }
+    @PostMapping("/{id}/links")
+    public ApiResponse<Void> addLink(HttpServletRequest request,@PathVariable String id,@RequestBody cn.wayuwa.wao.mapper.ConversationMapper.GroupLink link) {
+        service.addLink(actor(request),id,link); return ApiResponse.ok(null);
+    }
+    @DeleteMapping("/{id}/links/{link}")
+    public ApiResponse<Void> removeLink(HttpServletRequest request,@PathVariable String id,@PathVariable String link) {
+        service.removeLink(actor(request),id,link); return ApiResponse.ok(null);
+    }
+    @GetMapping("/{id}/entries")
+    public ApiResponse<List<cn.wayuwa.wao.mapper.ConversationMapper.Entry>> entries(HttpServletRequest request,@PathVariable String id,
+        @RequestParam boolean pins,@RequestParam(defaultValue="9223372036854775807") long before) {
+        return ApiResponse.ok(service.entries(actor(request),id,pins,before));
+    }
+    @PutMapping("/{id}/pins/{seq}")
+    public ApiResponse<Void> pin(HttpServletRequest request,@PathVariable String id,@PathVariable long seq,@RequestParam boolean pinned) {
+        service.pinMessage(actor(request),id,seq,pinned); return ApiResponse.ok(null);
+    }
+
+    public record BotName(String name) {}
+    @GetMapping("/{id}/bots")
+    public ApiResponse<List<cn.wayuwa.wao.mapper.ConversationMapper.Bot>> bots(HttpServletRequest request, @PathVariable String id) {
+        return ApiResponse.ok(service.bots(actor(request), id));
+    }
+    @PostMapping("/{id}/bots")
+    public ApiResponse<NewBot> addBot(HttpServletRequest request, @PathVariable String id, @RequestBody BotName input) {
+        return ApiResponse.ok(service.addBot(actor(request), id, input.name()));
+    }
+    @DeleteMapping("/{id}/bots/{bot}")
+    public ApiResponse<Void> removeBot(HttpServletRequest request, @PathVariable String id, @PathVariable String bot) {
+        service.removeBot(actor(request), id, bot);
+        return ApiResponse.ok(null);
     }
 
     @PatchMapping("/{id}")
@@ -79,7 +148,8 @@ public class ConversationController {
     @PostMapping("/{id}/files")
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
             @RequestParam MultipartFile file, @RequestParam String nonce,
-            @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply) throws IOException {
+            @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
+            @RequestParam(required = false) String richBody) throws IOException {
         String me = actor(request);
         if (file.isEmpty() || file.getSize() > 20L * 1024 * 1024)
             throw new BadRequestException("请上传非空且不超过 20 MB 的附件");
@@ -88,7 +158,7 @@ public class ConversationController {
         String type = Objects.toString(file.getContentType(), "").split(";", 2)[0].strip();
         if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "audio/webm", "audio/mp4",
                 "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply), new Upload(name, type, file.getBytes())));
+        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody), new Upload(name, type, file.getBytes())));
     }
 
     @GetMapping("/{id}/files/{seq}")

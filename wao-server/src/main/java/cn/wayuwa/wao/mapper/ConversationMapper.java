@@ -17,10 +17,10 @@ public interface ConversationMapper {
 
     record Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
-                String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq) {}
-    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq) {}
+                String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed) {}
+    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
-                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce) {}
+                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce, String richBody) {}
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
 
@@ -32,20 +32,22 @@ public interface ConversationMapper {
                     WHEN m.file_name IS NOT NULL THEN m.file_name
                     ELSE LEFT(m.body,120) END AS preview,
                (SELECT COUNT(*) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND u.sender_id<>p.member_id AND NOT u.recalled) AS unread,
+                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS unread,
                (SELECT MIN(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND u.sender_id<>p.member_id AND NOT u.recalled) AS first_unread_seq,
+                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS first_unread_seq,
                (SELECT MAX(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND u.sender_id<>p.member_id AND NOT u.recalled) AS latest_unread_seq
+                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS latest_unread_seq,
+               p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed
         FROM im_participant p JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
-        WHERE p.member_id=#{me} ORDER BY p.pinned DESC, r.updated_at DESC, r.id
+        WHERE p.member_id=#{me} AND NOT r.dissolved ORDER BY p.pinned DESC, r.updated_at DESC, r.id
         """)
     List<Room> rooms(String me);
 
     @Select("""
-        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq FROM im_participant a
+        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
+        LEFT JOIN im_avatar v ON v.member_id=p.member_id
         WHERE a.member_id=#{me} ORDER BY p.room_id,m.id
         """)
     List<Person> people(String me);
@@ -91,10 +93,10 @@ public interface ConversationMapper {
     void preferences(String room, String me, Boolean pin, Boolean mute);
 
     @Select("""
-        SELECT m.seq,m.sender_id,a.name,m.body,q.seq AS reply_seq,
+        SELECT m.seq,COALESCE(m.sender_id,CONCAT('bot:',m.bot_id)) AS sender_id,COALESCE(m.bot_name,a.name) AS author,m.body,q.seq AS reply_seq,
           CASE WHEN q.recalled THEN '消息已撤回' ELSE LEFT(COALESCE(q.file_name,q.body),120) END AS quote,
-          m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce
-        FROM im_message m JOIN member a ON a.id=m.sender_id
+          m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body
+        FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
         WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before}
@@ -121,6 +123,9 @@ public interface ConversationMapper {
         """)
     void insert(String room, long seq, String me, String nonce, String body, Long reply, String file, String type);
 
+    @Update("UPDATE im_message SET rich_body=#{html} WHERE room_id=#{room} AND seq=#{seq}")
+    void setRichBody(String room, long seq, String html);
+
     @Update("UPDATE im_room SET last_seq=#{seq},updated_at=NOW(6) WHERE id=#{room}")
     void advance(String room, long seq);
 
@@ -136,7 +141,7 @@ public interface ConversationMapper {
     Binary attachment(String room, String me, long seq);
 
     @Update("""
-        UPDATE im_message SET body=#{body},revision=revision+1,recalled=#{recall},
+        UPDATE im_message SET body=#{body},rich_body=NULL,revision=revision+1,recalled=#{recall},
           file_name=IF(#{recall},NULL,file_name),media_type=IF(#{recall},NULL,media_type),
           reply_seq=IF(#{recall},NULL,reply_seq)
         WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND revision=#{revision}
@@ -155,4 +160,94 @@ public interface ConversationMapper {
         WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled
         """)
     int react(String room, long seq, String me, String emoji);
+    @Select("SELECT dissolved FROM im_room WHERE id=#{room}")
+    boolean dissolved(String room);
+
+    @Update("UPDATE im_room SET dissolved=TRUE WHERE id=#{room}")
+    void dissolve(String room);
+
+    @Delete("DELETE FROM im_participant WHERE room_id=#{room}")
+    void removeParticipants(String room);
+
+    @Update("""
+        UPDATE im_participant SET flagged=COALESCE(#{flagged},flagged),label=COALESCE(#{label},label),
+          manual_unread=COALESCE(#{unread},manual_unread),
+          completed_seq=CASE WHEN #{completed} IS NULL THEN completed_seq WHEN #{completed} THEN #{seq} ELSE NULL END
+        WHERE room_id=#{room} AND member_id=#{me}
+        """)
+    void organize(String room, String me, Boolean flagged, String label, Boolean unread, Boolean completed, long seq);
+
+    record Bot(String id, String name) {}
+    record Hook(String id, String roomId, String name) {}
+
+    @Select("SELECT id,name FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
+    List<Bot> bots(String room);
+
+    @Insert("INSERT INTO im_bot(id,room_id,name,token_hash) VALUES(#{id},#{room},#{name},#{hash})")
+    void addBot(String id, String room, String name, String hash);
+
+    @Delete("DELETE FROM im_bot WHERE room_id=#{room} AND id=#{id}")
+    void removeBot(String room, String id);
+
+    @Delete("DELETE FROM im_bot WHERE room_id=#{room}")
+    void removeBots(String room);
+
+    @Select("SELECT id,room_id,name FROM im_bot WHERE token_hash=#{hash}")
+    Hook hook(String hash);
+
+    @Select("SELECT last_seq FROM im_room WHERE id=#{room} AND NOT dissolved")
+    Long lastSeq(String room);
+
+    @Insert("""
+        INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,created_at)
+        VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},NOW(6))
+        """)
+    void insertNotification(String room, long seq, String bot, String name, String nonce, String body);
+    @Insert("""
+        INSERT INTO im_avatar(member_id,version,png) VALUES(#{me},1,#{png})
+        ON DUPLICATE KEY UPDATE version=version+1,png=#{png}
+        """)
+    void setAvatar(String me, byte[] png);
+
+    @Select("SELECT version FROM im_avatar WHERE member_id=#{me}")
+    Long avatarVersion(String me);
+
+    @Select("""
+        SELECT png FROM im_avatar WHERE member_id=#{member} AND (member_id=#{me} OR EXISTS (
+          SELECT 1 FROM im_participant a JOIN im_participant b ON a.room_id=b.room_id
+          WHERE a.member_id=#{me} AND b.member_id=#{member}))
+        """)
+    Avatar avatar(String me, String member);
+    record Avatar(byte[] png) {}
+    record GroupLink(String id, String title, String url, boolean document) {}
+    @Select("SELECT id,title,url,document FROM im_group_link WHERE room_id=#{room} ORDER BY created_at,id")
+    List<GroupLink> links(String room);
+    @Insert("INSERT INTO im_group_link(id,room_id,title,url,document,created_at) VALUES(#{link.id},#{room},#{link.title},#{link.url},#{link.document},NOW(6))")
+    void addLink(String room,GroupLink link);
+    @Delete("DELETE FROM im_group_link WHERE room_id=#{room} AND id=#{id}")
+    void removeLink(String room,String id);
+    @Select("SELECT announcement FROM im_room WHERE id=#{room}")
+    String announcement(String room);
+    @Update("UPDATE im_room SET announcement=#{text} WHERE id=#{room}")
+    void setAnnouncement(String room,String text);
+    @Insert("""
+        INSERT INTO im_message_pin(room_id,seq)
+        SELECT room_id,seq FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled
+        ON DUPLICATE KEY UPDATE seq=im_message_pin.seq
+        """)
+    void pinMessage(String room,long seq);
+    @Delete("DELETE FROM im_message_pin WHERE room_id=#{room} AND seq=#{seq}")
+    void unpinMessage(String room,long seq);
+
+    record Entry(long seq,String author,String body,String fileName,String mediaType) {}
+    @Select("""
+        SELECT m.seq,COALESCE(m.bot_name,a.name) AS author,m.body,m.file_name,m.media_type FROM im_message m
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        LEFT JOIN member a ON a.id=m.sender_id
+        LEFT JOIN im_message_pin pin ON pin.room_id=m.room_id AND pin.seq=m.seq
+        WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before} AND NOT m.recalled
+        AND ((#{pins}=TRUE AND pin.seq IS NOT NULL) OR (#{pins}=FALSE AND m.file_name IS NOT NULL))
+        ORDER BY m.seq DESC LIMIT 60
+        """)
+    List<Entry> entries(String room,String me,boolean pins,long before);
 }

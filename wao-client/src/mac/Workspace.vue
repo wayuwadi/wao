@@ -943,7 +943,7 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
-  openCommunication: () => call("open_communication"),
+  openCommunication: (room?: string) => call("open_communication", { room }),
   setCommunicationUnread: (value: number) => { communicationUnread.value = value; },
   notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
