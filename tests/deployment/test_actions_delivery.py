@@ -76,6 +76,21 @@ class ActionsDelivery(unittest.TestCase):
             receive.promote(self.base, release)
         self.assertFalse((self.base / "actions-pending.json").exists())
 
+    def test_reuse_requires_matching_commit_base_and_immutable_manifest(self):
+        release = self.stage()
+        self.assertEqual(receive.staged_release(self.base, self.sha), release)
+        self.assertEqual(receive.staged_release(self.base, self.old_sha), "none")
+        receipt = self.base / "queue/result.json"
+        receive.atomic(receipt, {"id": release, "status": "FAILED"})
+        self.assertEqual(receive.staged_release(self.base, self.sha), "none")
+        receipt.unlink()
+        staged = receive.read(self.base / "staged.json")
+        receive.atomic(self.base / "staged.json", {**staged, "previousId": "superseded"})
+        self.assertEqual(receive.staged_release(self.base, self.sha), "none")
+        receive.atomic(self.base / "staged.json", {**staged, "serverHash": "unexpected"})
+        with self.assertRaisesRegex(ValueError, "immutable manifest"):
+            receive.staged_release(self.base, self.sha)
+
     def test_retry_after_interrupted_handoff_delivers_the_same_request(self):
         release = self.stage()
         request = self.base / "queue/request.json"

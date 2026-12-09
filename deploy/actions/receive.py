@@ -154,6 +154,26 @@ def stage(base, sha, previous, build_number, changed, checksum, stream):
         return release_id
 
 
+def staged_release(base, sha):
+    path = base / "staged.json"
+    if not path.exists():
+        return "none"
+    staged = read(path)
+    release_id = staged.get("id", "")
+    if staged.get("sha") != sha or not re.fullmatch(sha + r"-[0-9]{17}", release_id):
+        return "none"
+    active = read(base / "active.json")
+    if not staged.get("previousId") or (staged["previousId"] != active["id"] and release_id != active["id"]):
+        return "none"
+    receipt = base / "queue/result.json"
+    last = read(receipt) if receipt.exists() else {}
+    if last.get("id") == release_id and last.get("status") != "SUCCESS":
+        return "none"
+    if staged != read(base / "releases" / release_id / "manifest.json"):
+        raise ValueError("Staging record differs from immutable manifest")
+    return release_id
+
+
 def promote(base, release_id):
     active = read(base / "active.json")
     already_active = active["id"] == release_id
@@ -244,6 +264,9 @@ def main():
                     print(pending)
             else:
                 print("none")
+    elif match := re.fullmatch(f"staged ({SHA})", command):
+        with release_lock(base):
+            print(staged_release(base, match[1]))
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])
