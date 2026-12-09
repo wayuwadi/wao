@@ -106,7 +106,9 @@ if ! git diff --quiet "$base" "$sha" -- wao-server wao-gateway pom.xml deploy/ai
   changed=1
   args+=(--backend)
 fi
-python3 deploy/actions/package.py "$work/release.zip" "${args[@]}"
+remote "inventory $base" > "$work/static-inventory.json"
+python3 deploy/actions/package.py "$work/release.zip" --baseline "$work/static-inventory.json" "${args[@]}"
+echo "Transfer size: $(wc -c < "$work/release.zip") bytes" >> "$GITHUB_STEP_SUMMARY"
 hash=$(sha256sum "$work/release.zip" | cut -d' ' -f1)
 current_main
 id=$(remote "stage $sha $base $GITHUB_RUN_NUMBER $changed $hash" < "$work/release.zip" | tr -d '\r')
