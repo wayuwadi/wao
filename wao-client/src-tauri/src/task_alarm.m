@@ -36,6 +36,23 @@ static BOOL timedOut(dispatch_semaphore_t signal) {
     return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
 }
 
+// Called on the workspace blocking worker. Finish the Notification Center write
+// before accepting the next unread count, including zero after the final read.
+void wao_chat_badge(long long unread) {
+    if (@available(macOS 13.0, *)) {
+        @autoreleasepool {
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            [UNUserNotificationCenter.currentNotificationCenter setBadgeCount:unread
+                withCompletionHandler:^(NSError *error) {
+                    // Dock tile and menu bar are updated independently of notification permission.
+                    (void)error;
+                    dispatch_semaphore_signal(done);
+                }];
+            timedOut(done);
+        }
+    }
+}
+
 int wao_chat_alert(const char *scope, const char *room, const char *title) {
     @autoreleasepool {
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;

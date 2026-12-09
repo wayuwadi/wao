@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-defineProps<{ src: string }>()
+withDefaults(defineProps<{ src: string; label?: string }>(), { label: '评论原图' })
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 onMounted(() => dialog.value?.showModal())
@@ -10,9 +10,9 @@ onBeforeUnmount(() => { if (dialog.value?.open) dialog.value.close() })
 
 <template>
   <Teleport to="body">
-    <dialog ref="dialog" class="comment-image-dialog" aria-label="评论原图" @cancel.prevent="emit('close')" @click.stop.self="emit('close')" @keydown.stop>
+    <dialog ref="dialog" class="comment-image-dialog" :aria-label="label" @cancel.prevent="emit('close')" @click.stop.self="emit('close')" @keydown.stop>
       <button type="button" aria-label="关闭原图" autofocus @click.stop="emit('close')"><i class="ri-close-line" aria-hidden="true" /></button>
-      <img :src="src" alt="评论原图" />
+      <img :src="src" :alt="label" />
     </dialog>
   </Teleport>
 </template>

@@ -310,6 +310,7 @@ async function open(args: object) {
     savedLogin.notice = "";
 
     updater.reset();
+    communicationUnread.value = 0;
     session.value = s;
     offline.value = !s.online;
     rows.value = [];
@@ -355,6 +356,7 @@ async function lock() {
   generation++;
   await call("lock");
   updater.reset();
+  communicationUnread.value = 0;
   session.value = undefined;
   taskCopies = new Map();
   drawingGroups = undefined;
@@ -767,30 +769,33 @@ const todayTasks = computed(
         r.value.due === today.value,
     ).length,
 );
+// Native tray commands run on blocking workers. Submit in order so an older
+// unread update cannot finish after the clear from a read receipt or logout.
+let trayUpdate = Promise.resolve();
 watch(
-  () => [
-    pending.value.length,
-    rows.value.filter((r) => r.blocked).length,
-    session.value?.profile,
-    todayTasks.value,
-    communicationUnread.value,
-  ],
-  ([count, blocked, profile, due, unread], old) => {
-    if (isTauri())
-      void call("tray", {
-        title: profile
-          ? [
-              unread ? "未读 " + unread : "",
-              due ? "今日 " + due : "",
-              session.value?.online && count ? "↑ " + count : "",
-            ]
-              .filter(Boolean)
-              .join(" ")
-          : "",
-        unread: profile ? unread : 0,
-        alert: !!blocked && Number(blocked) > Number(old?.[1] || 0),
-      }).catch(fail);
+  [
+    () => pending.value.length,
+    () => rows.value.filter((r) => r.blocked).length,
+    () => session.value?.profile,
+    () => session.value?.online,
+    todayTasks,
+    communicationUnread,
+  ] as const,
+  ([count, blocked, profile, online, due, unread], old) => {
+    if (!isTauri()) return;
+    const status = [
+      due ? "今日 " + due : "",
+      online && count ? "↑ " + count : "",
+    ];
+    const args = {
+      title: profile ? [unread ? "未读 " + unread : "", ...status].filter(Boolean).join(" ") : "",
+      menuTitle: profile ? [unread || "", ...status].filter(Boolean).join(" ") : "",
+      unread: profile ? unread : 0,
+      alert: blocked > (old?.[1] ?? 0),
+    };
+    trayUpdate = trayUpdate.then(() => call("tray", args)).catch(fail);
   },
+  { immediate: true },
 );
 function openSettings(event: KeyboardEvent) {
   if (event.code !== "Comma" || !event.ctrlKey || event.altKey || event.metaKey ||

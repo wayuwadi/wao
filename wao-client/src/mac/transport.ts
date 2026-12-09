@@ -348,6 +348,17 @@ export async function writeLocal(
   await host.persist([row]);
   return webRow(row, host.rows, user.id);
 }
+// WKWebView's custom scheme can drop streamed file parts. Keep the boundary
+// generated with the bytes, including all conversation fields used on retry.
+export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
+  const path = config.url ?? "";
+  if (config.method !== "post" || !(config.data instanceof FormData) ||
+      !(path === "/api/images" || /^\/api\/conversations\/[^/]+\/files$/.test(path))) return;
+  const form = new Response(config.data);
+  config.headers.setContentType(form.headers.get("Content-Type")!);
+  config.data = await form.arrayBuffer();
+}
+
 export function installTransport(
   http: AxiosInstance,
   host: Host,
@@ -411,14 +422,9 @@ export function installTransport(
     }
     if (host.online && !host.offline && navigator.onLine) {
       try {
-        // Send materialized bytes across the desktop URI scheme. WKWebView can
-        // omit file-backed parts when forwarding a streamed multipart request.
-        if (method === "post" && path === "/api/images" && config.data instanceof FormData) {
-          const form = new Response(config.data);
-          config.headers.setContentType(form.headers.get("Content-Type")!);
-          config.data = await form.arrayBuffer();
-          if (session.accountId !== host.account?.accountId || session.member.id !== host.account?.member.id) throw Error("账号已切换");
-        }
+        await prepareDesktopUpload(config);
+        if (session.accountId !== host.account?.accountId || session.member.id !== host.account?.member.id)
+          throw Error("账号已切换");
         const result = await network(config);
         if (
           session.accountId !== host.account?.accountId ||

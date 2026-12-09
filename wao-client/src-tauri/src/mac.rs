@@ -42,6 +42,7 @@ const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
     fn wao_alarm_setup();
+    fn wao_chat_badge(unread: i64);
     fn wao_chat_alert(scope: *const libc::c_char, room: *const libc::c_char, title: *const libc::c_char) -> i32;
     fn wao_task_alarm(scope: *const libc::c_char, args: *const libc::c_char) -> *mut libc::c_char;
     fn wao_unlock() -> i32;
@@ -908,15 +909,19 @@ async fn workspace(
             return Ok(json!(manager.is_enabled()?));
         }
         if action == "tray" {
-            if let Some(tray) = app.tray_by_id("mac") {
-                #[cfg(windows)]
-                tray.set_tooltip(args["title"].as_str())?;
-                #[cfg(target_os = "macos")]
-                tray.set_title(args["title"].as_str())?;
-            }
             let unread = args["unread"].as_i64().unwrap_or(0);
             #[cfg(target_os = "macos")]
-            window.set_badge_count((unread > 0).then_some(unread))?;
+            window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
+            if let Some(tray) = app.tray_by_id("mac") {
+                let title = args["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("WAO");
+                tray.set_tooltip(Some(title))?;
+                #[cfg(target_os = "macos")]
+                tray.set_title(args["menuTitle"].as_str())?;
+                #[cfg(windows)]
+                if let Some(base) = app.default_window_icon() {
+                    tray.set_icon(Some(if unread > 0 { unread_tray_icon(base) } else { base.clone() }))?;
+                }
+            }
             #[cfg(windows)]
             {
                 let icon = (unread > 0).then(|| {
@@ -929,6 +934,8 @@ async fn workspace(
                 });
                 window.set_overlay_icon(icon)?;
             }
+            #[cfg(target_os = "macos")]
+            unsafe { wao_chat_badge(unread) };
             if args["alert"] == true {
                 app.notification()
                     .builder()
@@ -1242,6 +1249,22 @@ async fn workspace(
     .map_err(|e| e.to_string())
 }
 
+// Keep the Windows brand recognizable at notification-area icon sizes.
+#[cfg(any(windows, test))]
+fn unread_tray_icon(base: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let (width, height) = (base.width(), base.height());
+    let radius = width.min(height) as f32 * 0.21;
+    let mut pixels = base.rgba().to_vec();
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let dx = (i as u32 % width) as f32 + 0.5 - (width as f32 - radius);
+        let dy = (i as u32 / width) as f32 + 0.5 - radius;
+        if dx * dx + dy * dy <= radius * radius {
+            pixel.copy_from_slice(&[216, 59, 67, 255]);
+        }
+    }
+    tauri::image::Image::new_owned(pixels, width, height)
+}
+
 // AppKit uses the small brand mark's alpha mask and supplies the menu bar tint.
 #[cfg(target_os = "macos")]
 const MENU_BAR_MARK: tauri::image::Image<'static> =
@@ -1360,6 +1383,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_dot_changes_only_the_corner_of_the_windows_icon() {
+        let base = tauri::image::Image::new_owned(vec![0; 32 * 32 * 4], 32, 32);
+        let marked = unread_tray_icon(&base);
+        let center = (6 * 32 + 25) * 4;
+        assert_eq!(&marked.rgba()[center..center + 4], &[216, 59, 67, 255]);
+        assert_eq!(&marked.rgba()[16 * 32 * 4..], &base.rgba()[16 * 32 * 4..]);
+        assert!(base.rgba().iter().all(|b| *b == 0));
+    }
 
     #[test]
     fn signed_cache_only_advances() {
