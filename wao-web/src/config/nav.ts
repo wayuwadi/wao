@@ -115,7 +115,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
     icon: 'ri-chat-history-line',
     path: '/ai-sessions',
   },
-  communication: { id: 'communication', label: '沟通', icon: 'ri-chat-3-line', path: '/communication' },
+  communication: { id: 'communication', label: '消息', icon: 'ri-chat-3-line', path: '/communication' },
   notes: { id: 'notes', label: '小记', icon: 'ri-sticky-note-line', path: '/notes' },
   home: { id: 'home', label: '首页', icon: 'ri-home-5-line', path: '/' },
   navigation: {

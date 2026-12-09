@@ -12,6 +12,12 @@ const router = createRouter({
   history: createWebHistory('/'),
   routes: [
     {
+      path: '/communication/window',
+      name: 'communication-window',
+      component: () => import('@/views/CommunicationView.vue'),
+      meta: { module: 'communication' },
+    },
+    {
       path: '/design',
       name: 'design-reference',
       component: () => import('@/views/DesignReferenceView.vue'),

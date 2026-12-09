@@ -24,7 +24,7 @@ class ConversationControllerTest {
     private final Selection selection = new Selection(3, List.of(2L));
 
     private Message message(long seq, String body, boolean recalled) {
-        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled);
+        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null);
     }
 
     @Test void missingIdentityOrMembershipCannotSummarize() {

@@ -12,19 +12,19 @@ import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['首页', '沟通', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
+const labels = ['首页', '消息', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   })
-  it('沟通未读数附着在图标内，清零后移除角标', async () => {
+  it('消息未读数附着在图标内，清零后移除角标', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
     await router.push('/')
     const store = useConversations()
     store.state.rooms = [{ id: 'room', unread: 101, muted: false } as typeof store.state.rooms[number]]
     const view = mount(SideNav, { global: { plugins: [router], stubs: { Popover: { template: '<slot />' } } } })
-    const badge = view.get('[aria-label="沟通，101 条未读"] .side-nav-icon .side-chat-unread')
+    const badge = view.get('[aria-label="消息，101 条未读"] .side-nav-icon .side-chat-unread')
     expect(badge.text()).toBe('99+')
     store.state.rooms = []
     await view.vm.$nextTick()
@@ -82,7 +82,7 @@ describe('统一主菜单', () => {
     expect(w.find('.menu-actions').exists()).toBe(false)
     expect(w.find('[draggable="true"]').exists()).toBe(false)
     for (const id of FIXED_NAV_IDS) {
-      await w.get(`[title="${MODULES[id].label}"]`).trigger('click'); await flushPromises()
+      await w.get(`[aria-label="${MODULES[id].label}"]`).trigger('click'); await flushPromises()
       expect(router.currentRoute.value.path).toBe(MODULES[id].path)
     }
     useSessionStore().account = { member: { id: 'another-member' } } as AuthSession

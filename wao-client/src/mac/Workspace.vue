@@ -73,6 +73,7 @@ const account = computed<Account | undefined>(() => {
     createdAt: "",
   };
 });
+const communicationUnread = ref(0);
 const pending = computed(() =>
   rows.value.filter((r) => r.dirty && r.value.kind !== "ai"),
 );
@@ -772,18 +773,21 @@ watch(
     rows.value.filter((r) => r.blocked).length,
     session.value?.profile,
     todayTasks.value,
+    communicationUnread.value,
   ],
-  ([count, blocked, profile, due], old) => {
+  ([count, blocked, profile, due, unread], old) => {
     if (isTauri())
       void call("tray", {
         title: profile
           ? [
+              unread ? "未读 " + unread : "",
               due ? "今日 " + due : "",
               session.value?.online && count ? "↑ " + count : "",
             ]
               .filter(Boolean)
               .join(" ")
           : "",
+        unread: profile ? unread : 0,
         alert: !!blocked && Number(blocked) > Number(old?.[1] || 0),
       }).catch(fail);
   },
@@ -934,6 +938,9 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  openCommunication: () => call("open_communication"),
+  setCommunicationUnread: (value: number) => { communicationUnread.value = value; },
+  notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
     return localPreview(rows.value, member, domain);
