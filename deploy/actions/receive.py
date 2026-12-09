@@ -207,7 +207,7 @@ def desktop(base, config, sha):
     spec.loader.exec_module(updates)
     destination = Path(config["desktopReleaseDirectory"])
     raw = Path(config["desktopInbox"]) / sha
-    updates.publish(root, raw, destination, sha)
+    updates.publish(root, raw, destination, sha, node=config.get("verificationNode"))
 
 
 def main():

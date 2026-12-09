@@ -23,7 +23,7 @@ flowchart TD
 
 ## 维护者切换步骤
 
-1. 在 Windows2 使用受限的 OpenSSH 部署账号。将 `deploy/actions/receive.py` 与 `deploy/jenkins/client/{prepare-private-updates.py,verify-signatures.py}` 安装到管理员控制的目录。使用 Python 3.11+ 和现有 minisign。用独立部署公钥限定 forced command 为该 Python 和接收脚本的绝对路径，禁用口令、交互 shell、PTY 和所有转发。用普通 SSH 命令验证未知操作会被拒绝。生产接收脚本和配置只能由管理员写入。
+1. 在 Windows2 使用受限的 OpenSSH 部署账号。将 `deploy/actions/receive.py` 与 `deploy/jenkins/client/{prepare-private-updates.py,verify-signatures.py,verify-tauri-signature.mjs}` 安装到管理员控制的目录。使用 Python 3.11+。双端验签可使用 minisign，或在私有配置中将 verificationNode 指向已受信任的 Node.js 24 可执行文件。两种路径均验证原公钥、更新包和签名收据。用独立部署公钥限定 forced command 为该 Python 和接收脚本的绝对路径，禁用口令、交互 shell、PTY 和所有转发。用普通 SSH 命令验证未知操作会被拒绝。生产接收脚本和配置只能由管理员写入。
 2. 在同一管理员目录创建 `delivery.private.json`，设置 `runtimeRoot`、`desktopInbox`、`desktopReleaseDirectory` 为 Windows2 上已有的绝对路径。部署账号需要读取当前版本、兼容迁移和签名收件目录，写入发布目录、暂存清单、锁和协调器请求。若原协调器在替换 active.json 时重置文件 ACL，在 Windows2 配置固定任务 `WAO-Actions-ReadActive`，其唯一操作为授予部署账号该文件的读取权限；部署账号仅可启动任务。使用现有协调器服务和回退入口。数据库、上传目录和密码库密钥沿用服务原权限。
 3. 在 GitHub 创建仅允许 `main` 的 `production` 环境。环境变量为 `WAO_DEPLOY_HOST`、`WAO_DEPLOY_PORT`、`WAO_DEPLOY_USER`，环境 secrets 为部署专用 SSH 私钥 `WAO_DEPLOY_KEY` 和从受信任管理通道核实的主机公钥行 `WAO_DEPLOY_KNOWN_HOSTS`。非标准端口的主机名使用 `[host]:port`。GitHub 托管 runner 需要能连到该受限入口。生产 Maven 构建临时读取原 V33，Windows2 复核最终 JAR 中的字节。私有 JAR 仅通过加密连接送往 Windows2。
 4. 保持仓库变量 `WAO_CD_ENABLED` 未启用，在 `main` 的 Source checks 通过后手动运行 `stage`。核对 SHA、制品清单、Flyway 兼容资源 SHA-256、备份和上一个可回退版本。确认旧 Jenkins 两个发布任务空闲，停用其触发器，再把仓库变量设为 `true` 并手动运行 `deploy`。后续 main 的成功 Source checks 将自动触发网站发布。每次运行检查 main 最新提交，过期运行停止。仅完成 stage 的运行不会切换活动版本。
