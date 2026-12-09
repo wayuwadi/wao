@@ -6,7 +6,7 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { clearToasts } from '@/composables/toast'
-import { RouterView } from 'vue-router'
+import { RouterView, useRouter } from 'vue-router'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
 import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
@@ -30,13 +30,14 @@ function openTask(event: Event) {
   const id = (event as CustomEvent<unknown>).detail
   if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)) useUiStore().openTask(id)
 }
+const router = useRouter()
 function legacyPetOpen(event: StorageEvent) {
   if (event.key !== 'wao-desktop-open-request' || !event.newValue) return
   try {
     const request = JSON.parse(event.newValue)
     if (request.member !== useSessionStore().userId || Math.abs(Date.now() - request.time) > 5000)
       return
-    if (request.action === 'open-chat') useUiStore().openChat()
+    if (request.action === 'open-chat') openChat()
     else if (/^task\/[A-Za-z0-9_-]{1,100}$/.test(request.action))
       useUiStore().openTask(request.action.slice(5))
   } catch {
@@ -44,7 +45,7 @@ function legacyPetOpen(event: StorageEvent) {
   }
 }
 function openChat() {
-  useUiStore().openChat()
+  void router.push('/communication')
 }
 function recoverSession() {
   useSessionStore().requireRecovery()

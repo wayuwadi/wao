@@ -103,6 +103,13 @@ function toggleTodoExample(id: string) {
   feedback.value = '仅改变清单示例，没有保存到账号。'
 }
 const colors = [
+  { name: '沟通 · 极光底色', token: '--wao-im-sky', use: '会话背景' },
+  { name: '沟通 · 青绿', token: '--wao-im-mint', use: '极光前景' },
+  { name: '沟通 · 紫罗兰', token: '--wao-im-violet', use: '极光高光' },
+  { name: '沟通 · 冰川', token: '--wao-im-ice', use: '会话强调色' },
+  { name: '沟通 · 纸墨', token: '--wao-im-paper', use: '会话强调色' },
+  { name: '沟通 · 森林', token: '--wao-im-forest', use: '会话强调色' },
+  { name: '沟通 · 星云', token: '--wao-im-nebula', use: '会话强调色' },
   { name: '品牌识别', token: '', value: identity.primary, use: '标识与轻量签名' },
   { name: '主操作', token: '--wao-primary', use: '保存、选中与焦点' },
   { name: '轻强调', token: '--wao-primary-soft', use: '选中项与提示底色' },

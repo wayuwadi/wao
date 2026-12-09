@@ -40,6 +40,12 @@
   ],
   "shortcuts": [
     {
+      "name": "打开沟通",
+      "short_name": "沟通",
+      "description": "继续上次的私聊或群聊",
+      "url": "/communication"
+    },
+    {
       "name": "随手记小记",
       "short_name": "小记",
       "description": "记录想法、书摘和感想",

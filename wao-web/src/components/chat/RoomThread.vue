@@ -1,0 +1,1072 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import * as im from '@/api/conversations'
+import type { Member } from '@/types'
+import { useSessionStore } from '@/stores/session'
+import { useConversations } from '@/stores/conversations'
+import { useDataStore } from '@/stores/data'
+import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { useConfirmAction } from '@/composables/confirmAction'
+import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import RoomCall from './RoomCall.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
+import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
+import { toast } from '@/composables/toast'
+const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
+const props = defineProps<{
+  room: im.Room
+  people: im.Participant[]
+  title: string
+  contacts: Member[]
+  visible: boolean
+}>()
+const emit = defineEmits(['back', 'appearance', 'group', 'shine'])
+const store = useConversations(),
+  session = useSessionStore(),
+  data = useDataStore(),
+  router = useRouter()
+const me = session.userId,
+  id = props.room.id
+const rows = ref<im.Message[]>([]),
+  reactions = ref<im.Reaction[]>([]),
+  ready = ref(false),
+  issue = ref(''),
+  failure = ref('')
+const stream = ref<HTMLElement>(),
+  editor = ref<HTMLTextAreaElement>(),
+  picker = ref<HTMLInputElement>()
+const drawer = ref(''),
+  menu = ref(0),
+  editing = ref<im.Message>(),
+  editText = ref(''),
+  reply = ref<number>(),
+  pending = ref(false)
+const query = ref(''),
+  results = ref<im.Message[]>([]),
+  searching = ref(false),
+  found = ref(false),
+  highlight = ref(0)
+const groupTitle = ref(''),
+  busy = ref(false),
+  invite = ref<string[]>([]),
+  file = ref<File>(),
+  emoji = ref(false)
+const forwarding = ref<im.Message>(),
+  forwardKey = ref(''),
+  thread = ref(0),
+  draftChanged = ref(false)
+const branch = computed(() =>
+  rows.value.filter((m) => m.seq === thread.value || m.replySeq === thread.value),
+)
+function startForward(m: im.Message) {
+  forwarding.value = m
+  forwardKey.value = crypto.randomUUID()
+  panel('forward')
+}
+function forward(target: im.Room) {
+  const item = forwarding.value
+  if (!item || !item.body || item.recalled) return
+  const name = target.direct
+    ? store.state.people.find((p) => p.roomId === target.id && p.memberId !== me)?.name
+    : target.title
+  confirmAction({
+    title: '转发文字',
+    description: '将以下内容发送到「' + name + '」？\\n' + item.body,
+    confirmLabel: '转发',
+    danger: false,
+    run: async () => {
+      await im.send(target.id, { body: item.body, nonce: forwardKey.value })
+      if (active()) {
+        drawer.value = ''
+        toast('已转发')
+        await store.refresh()
+      }
+    },
+  })
+}
+const summary = ref(''),
+  thinking = ref(false),
+  selected = ref<number[]>([]),
+  noteId = ref(''),
+  saved = ref(false)
+const choosing = ref(false),
+  hasOlder = ref(false),
+  older = ref(false),
+  away = ref(false),
+  newCount = ref(0)
+const noteDrafts = conversationNoteDrafts(me, id, props.room.joinedSeq)
+let noteSelection = ''
+const draftKey = 'wao.im.draft.' + me + '.' + id + '.' + props.room.joinedSeq
+const draft = ref(''),
+  token = ref(crypto.randomUUID()),
+  emojis = ['👍', '❤️', '😂', '🎉', '👀', '✅']
+let alive = true,
+  request = 0,
+  readTo = props.room.readSeq,
+  searchId = 0
+const call = ref<'audio' | 'video'>(),
+  offer = computed(() => store.state.calls.find((c) => c.roomId === id))
+const recording = ref(false),
+  waiting = ref(false),
+  elapsed = ref(0)
+let recorder: MediaRecorder | undefined, limit: ReturnType<typeof setInterval>
+function stopVoice(discard = false) {
+  clearInterval(limit)
+  recording.value = false
+  if (!recorder) return
+  if (discard) recorder.onstop = null
+  if (recorder.state !== 'inactive') recorder.stop()
+  recorder.stream.getTracks().forEach((t) => t.stop())
+  recorder = undefined
+}
+async function voice() {
+  if (recording.value) {
+    stopVoice()
+    return
+  }
+  if (waiting.value || file.value || pending.value) return
+  waiting.value = true
+  failure.value = ''
+  let stream: MediaStream | undefined
+  try {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
+      throw new Error('当前环境不支持录音')
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    if (!active() || !editor.value?.getClientRects().length) {
+      stream.getTracks().forEach((t) => t.stop())
+      return
+    }
+    const media = new MediaRecorder(stream),
+      chunks: Blob[] = []
+    recorder = media
+    elapsed.value = 0
+    media.ondataavailable = (e) => {
+      if (e.data.size) chunks.push(e.data)
+    }
+    media.onstop = () => {
+      if (!active()) return
+      const type = media.mimeType.split(';')[0] || 'audio/webm'
+      attach(
+        new File(
+          chunks,
+          '语音-' + Date.now() + '.' + (type === 'audio/mp4' ? 'm4a' : type.split('/')[1]),
+          { type },
+        ),
+      )
+    }
+    media.onerror = () => {
+      stopVoice(true)
+      failure.value = '录音失败，请重新录制'
+    }
+    media.start()
+    recording.value = true
+    limit = setInterval(() => {
+      if (++elapsed.value >= 120) stopVoice()
+    }, 1000)
+  } catch (e) {
+    stream?.getTracks().forEach((t) => t.stop())
+    failure.value = reporting(e)
+  } finally {
+    waiting.value = false
+  }
+}
+function leaveMedia() {
+  stopVoice(true)
+  call.value = undefined
+}
+watch(
+  () => router.currentRoute.value.name,
+  (n) => {
+    if (n !== 'communication') leaveMedia()
+  },
+)
+watch(
+  () => props.visible,
+  (v) => {
+    if (!v) leaveMedia()
+  },
+)
+const active = () => alive && me === session.userId
+const available = computed(() =>
+  props.contacts.filter((m) => !props.people.some((p) => p.memberId === m.id)),
+)
+const mine = (m: im.Message) => m.senderId === me
+const body = (m: im.Message) => (m.recalled ? '消息已撤回' : m.body || m.fileName || '')
+const caption = (seq?: number) => bodyOf(rows.value.find((m) => m.seq === seq))
+const bodyOf = (m?: im.Message) => (m ? m.author + ' · ' + body(m) : '原消息')
+const time = (s: string) =>
+  new Date(s).toDateString() === new Date().toDateString()
+    ? s.slice(11, 16)
+    : s.slice(5, 16).replace('T', ' ')
+const readBy = (seq: number) =>
+  props.people.filter((p) => p.memberId !== me && p.joinedSeq < seq && p.readSeq >= seq).length
+const chosen = computed(() =>
+  rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
+)
+const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
+function persist() {
+  try {
+    if (draft.value || reply.value)
+      sessionStorage.setItem(
+        draftKey,
+        JSON.stringify({ body: draft.value, reply: reply.value, nonce: token.value }),
+      )
+    else sessionStorage.removeItem(draftKey)
+  } catch {
+    failure.value = '草稿仅保留在当前页面'
+  }
+}
+try {
+  const d = JSON.parse(sessionStorage.getItem(draftKey) || 'null')
+  if (d) {
+    draft.value = d.body
+    reply.value = d.reply
+    token.value = d.nonce
+  }
+} catch {
+  /* 忽略损坏的草稿 */
+}
+watch(
+  [draft, reply, file],
+  () => {
+    token.value = crypto.randomUUID()
+    persist()
+  },
+  { flush: 'sync' },
+)
+function bottom() {
+  const el = stream.value
+  if (el) el.scrollTop = el.scrollHeight
+  away.value = false
+  newCount.value = 0
+}
+function scrolled() {
+  const el = stream.value
+  if (el) away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
+  if (!away.value) {
+    newCount.value = 0
+    void mark()
+  }
+}
+async function mark() {
+  const seq = rows.value[rows.value.length - 1]?.seq || 0
+  if (
+    !active() ||
+    !seq ||
+    seq <= readTo ||
+    away.value ||
+    document.hidden ||
+    !stream.value?.getClientRects().length ||
+    drawer.value
+  )
+    return
+  const previous = readTo
+  readTo = seq
+  try {
+    await im.read(id, seq)
+    if (active() && props.room.unread) void store.refresh()
+  } catch {
+    if (readTo === seq) readTo = previous
+  }
+}
+async function reload() {
+  if (!active() || !stream.value?.getClientRects().length || older.value) return
+  const key = ++request
+  try {
+    const page = await im.messages(id)
+    if (!active() || request !== key) return
+    const first = page.messages[0]?.seq ?? 0,
+      prior = rows.value[rows.value.length - 1]?.seq || 0
+    const gap = !!prior && first > prior + 1
+    const keep = gap ? [] : rows.value.filter((m) => m.seq < first)
+    if (!keep.length) hasOlder.value = page.messages.length === 60
+    rows.value = [...keep, ...page.messages]
+    reactions.value = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
+    issue.value = ''
+    ready.value = true
+    await nextTick()
+    if (!away.value || !prior) bottom()
+    else newCount.value += Math.max(0, (rows.value[rows.value.length - 1]?.seq || 0) - prior)
+    await mark()
+  } catch (e) {
+    if (active() && key === request) {
+      issue.value = reporting(e)
+      if ((e as { status?: number }).status === 404) {
+        rows.value = []
+        summary.value = ''
+        results.value = []
+        void store.refresh()
+      }
+    }
+  }
+}
+async function history() {
+  if (older.value || !hasOlder.value) return
+  older.value = true
+  ++request
+  try {
+    const page = await im.messages(id, rows.value[0]?.seq)
+    if (!active()) return
+    const el = stream.value,
+      h = el?.scrollHeight || 0
+    rows.value.unshift(...page.messages)
+    reactions.value.unshift(...page.reactions)
+    hasOlder.value = page.messages.length === 60
+    await nextTick()
+    if (el) el.scrollTop += el.scrollHeight - h
+  } catch (e) {
+    failure.value = reporting(e)
+    hasOlder.value = false
+  } finally {
+    older.value = false
+  }
+}
+async function jump(seq: number) {
+  drawer.value = ''
+  menu.value = 0
+  while (active() && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq)
+    await history()
+  await nextTick()
+  const el = stream.value?.querySelector('[data-seq="' + seq + '"]')
+  if (el) {
+    highlight.value = seq
+    el.scrollIntoView({ block: 'center' })
+  } else failure.value = '暂时无法定位原消息'
+}
+async function send() {
+  if (recording.value || waiting.value || pending.value || (!draft.value.trim() && !file.value))
+    return
+  const sent = token.value
+  pending.value = true
+  failure.value = ''
+  try {
+    await im.send(id, { body: draft.value, nonce: sent, reply: reply.value }, file.value)
+    if (!active()) {
+      try {
+        if (JSON.parse(sessionStorage.getItem(draftKey) || 'null')?.nonce === sent)
+          sessionStorage.removeItem(draftKey)
+      } catch {}
+      return
+    }
+    if (token.value === sent) {
+      draft.value = ''
+      reply.value = undefined
+      file.value = undefined
+      persist()
+    }
+    emoji.value = false
+    bottom()
+    await Promise.all([reload(), store.refresh()])
+  } catch (e) {
+    failure.value = reporting(e) + ' · 内容已保留，可重新发送'
+  } finally {
+    pending.value = false
+  }
+}
+function keydown(e: KeyboardEvent) {
+  if (
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.key !== 'Enter' ||
+    e.shiftKey ||
+    matchMedia('(pointer:coarse)').matches
+  )
+    return
+  e.preventDefault()
+  void send()
+}
+function attach(f?: File) {
+  if (!f || pending.value) return
+  if (f.size > 20 * 1024 * 1024 || !f.size) {
+    failure.value = '附件须非空且不超过 20 MB'
+    return
+  }
+  file.value = f
+  failure.value = ''
+}
+function choose(e: Event) {
+  const input = e.target as HTMLInputElement
+  attach(input.files?.[0])
+  input.value = ''
+}
+function quote(m: im.Message) {
+  reply.value = m.seq
+  menu.value = 0
+  editor.value?.focus()
+}
+function toggle(seq: number) {
+  selected.value = selected.value.includes(seq)
+    ? selected.value.filter((k) => k !== seq)
+    : [...selected.value, seq]
+}
+async function action(fn: () => Promise<unknown>) {
+  if (busy.value) return
+  busy.value = true
+  failure.value = ''
+  try {
+    await fn()
+    if (active()) {
+      menu.value = 0
+      editing.value = undefined
+      await Promise.all([store.refresh(), reload()])
+    }
+  } catch (e) {
+    failure.value = reporting(e)
+  } finally {
+    busy.value = false
+  }
+}
+function removeMember(member: string) {
+  const label = member === me ? '退出群聊' : '移除成员'
+  confirmAction({
+    title: label,
+    confirmLabel: label,
+    description: '离开后将无法访问这段群聊记录，重新加入也只能阅读新消息。',
+    run: async () => {
+      await im.configure(id, { remove: member })
+      await store.refresh()
+    },
+  })
+}
+function settings(input: im.Settings) {
+  void action(() => im.configure(id, input))
+}
+function panel(key: string) {
+  drawer.value = drawer.value === key ? '' : key
+  menu.value = 0
+  invite.value = []
+  groupTitle.value = props.title
+  failure.value = ''
+}
+async function search() {
+  const key = ++searchId
+  searching.value = true
+  failure.value = ''
+  try {
+    const p = await im.messages(id, undefined, query.value)
+    if (key === searchId) {
+      results.value = p.messages
+      found.value = true
+    }
+  } catch (e) {
+    failure.value = reporting(e)
+  } finally {
+    if (key === searchId) searching.value = false
+  }
+}
+function prepare(single?: number) {
+  if (thinking.value) return
+  if (single) selected.value = [single]
+  else if (!choosing.value)
+    selected.value = rows.value
+      .filter((m) => m.body && !m.recalled)
+      .slice(-20)
+      .map((m) => m.seq)
+  choosing.value = false
+  menu.value = 0
+  drawer.value = 'ai'
+  failure.value = ''
+  const key = selectionKey(chosen.value)
+  if (key === noteSelection && draftChanged.value) return
+  noteSelection = key
+  const previous = noteDrafts.get(key)
+  if (previous) {
+    summary.value = previous.text
+    noteId.value = previous.id
+    draftChanged.value = true
+    saved.value = false
+  } else excerpt()
+}
+function modifiedNote() {
+  draftChanged.value = true
+  saved.value = false
+  noteId.value = crypto.randomUUID().replace(/-/g, '')
+  rememberNote()
+}
+function rememberNote() {
+  if (noteSelection && active()) noteDrafts.save({ key: noteSelection, id: noteId.value, text: summary.value })
+}
+function excerpt() {
+  noteSelection = selectionKey(chosen.value)
+  noteDrafts.remove(noteSelection)
+  draftChanged.value = false
+  summary.value = chosen.value
+    .map((m) => '[' + m.seq + '] ' + m.author + ' · ' + m.body)
+    .join('\n\n')
+  noteId.value = crypto.randomUUID().replace(/-/g, '')
+  saved.value = false
+}
+async function organize() {
+  if (thinking.value || !chosen.value.length) return
+  const key = selectionKey(chosen.value)
+  const seqs = chosen.value.map((m) => m.seq)
+  if (Math.max(...seqs) - Math.min(...seqs) >= 60) {
+    failure.value = '请在连续 60 条消息中选择'
+    return
+  }
+  thinking.value = true
+  failure.value = ''
+  emit('shine')
+  try {
+    const result = await im.summarize(id, seqs)
+    if (active() && key === selectionKey(chosen.value)) {
+      noteSelection = key
+      summary.value = result
+      draftChanged.value = true
+      noteId.value = crypto.randomUUID().replace(/-/g, '')
+      saved.value = false
+      rememberNote()
+    }
+  } catch (e) {
+    failure.value = reporting(e) + ' · 可直接编辑原文摘录'
+  } finally {
+    thinking.value = false
+  }
+}
+async function save() {
+  if (!summary.value.trim() || busy.value || !data.apiLive) return
+  if (noteSelection !== selectionKey(chosen.value)) {
+    failure.value = '选中的消息已变化，请重新核对原文再保存'
+    return
+  }
+  busy.value = true
+  failure.value = ''
+  try {
+    const key = await data.addNote(
+      summary.value,
+      props.title + ' · 讨论记录',
+      noteId.value,
+      undefined,
+      undefined,
+      { autoTitle: false, autoImage: false, autoPolish: false, autoPolishDisabled: true },
+    )
+    if (key && active()) {
+      saved.value = true
+      noteDrafts.remove(noteSelection)
+      draftChanged.value = false
+      toast('已存为小记')
+    }
+  } catch (e) {
+    failure.value = reporting(e)
+  } finally {
+    busy.value = false
+  }
+}
+const poll = createVisibilityPoller(reload, () => (issue.value ? 8000 : 2200))
+watch(
+  () => props.visible,
+  (visible) => {
+    if (visible) void nextTick(() => poll.trigger())
+  },
+)
+watch(
+  () => router.currentRoute.value.name,
+  (name) => {
+    if (name === 'communication') void nextTick(() => poll.trigger())
+  },
+)
+onMounted(() => poll.start())
+onBeforeUnmount(() => {
+  alive = false
+  leaveMedia()
+  poll.stop()
+})
+</script>
+<template>
+  <section class="im-thread">
+    <header class="im-row im-top">
+      <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
+        <i class="ri-arrow-left-s-line" />
+      </button>
+      <button class="im-grow im-name im-clip" @click="panel('info')">
+        {{ title }} <small v-if="!room.direct">{{ people.length }} 人</small>
+      </button>
+      <button
+        class="im-icon im-wide"
+        aria-label="语音通话"
+        :disabled="recording || waiting"
+        @click="call = 'audio'"
+      >
+        <i class="ri-phone-line" />
+      </button>
+      <button
+        class="im-icon im-wide"
+        aria-label="视频通话"
+        :disabled="recording || waiting"
+        @click="call = 'video'"
+      >
+        <i class="ri-vidicon-line" />
+      </button>
+      <button class="im-icon im-wide" aria-label="外观" @click="emit('appearance')">
+        <i class="ri-palette-line" />
+      </button>
+      <button class="im-icon" aria-label="搜索聊天" @click="panel('find')">
+        <i class="ri-search-line" />
+      </button>
+      <button
+        class="im-ai"
+        aria-label="AI 整理"
+        @click="drawer === 'ai' ? (drawer = '') : prepare()"
+      >
+        <i class="ri-sparkling-line" /> AI<span> 整理</span>
+      </button>
+      <button class="im-icon" aria-label="会话设置" @click="panel('info')">
+        <i class="ri-more-fill" />
+      </button>
+    </header>
+    <button v-if="offer && !call" class="im-more" @click="call = offer.video ? 'video' : 'audio'">
+      {{ offer.count }} 人正在通话 · 加入{{ offer.video ? '视频' : '语音' }}
+    </button>
+    <div
+      ref="stream"
+      class="im-scroll im-grow im-stream"
+      role="log"
+      aria-label="聊天记录"
+      @scroll.passive="scrolled"
+      @click.self="
+        () => {
+          menu = 0
+          emoji = false
+        }
+      "
+    >
+      <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
+      <p v-else-if="!ready" class="im-caption">正在读取消息…</p>
+      <p v-else-if="!rows.length" class="im-caption">还没有消息，打个招呼吧</p>
+      <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
+        {{ older ? '加载中…' : '查看更早消息' }}
+      </button>
+      <article
+        v-for="m in rows"
+        :key="m.seq"
+        :data-seq="m.seq"
+        class="im-message"
+        :class="{
+          own: mine(m),
+          lit: highlight === m.seq || (selected.includes(m.seq) && choosing),
+        }"
+      >
+        <span v-if="!m.recalled" class="im-avatar">{{ m.author.slice(0, 1) }}</span>
+        <div class="im-packet">
+          <small
+            >{{ m.author }}　{{ time(m.createdAt) }}
+            {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
+          >
+          <small v-if="m.recalled">撤回了一条消息</small>
+          <template v-else>
+            <div class="im-bubble" @contextmenu.prevent="menu = m.seq">
+              <button v-if="m.replySeq" class="im-quote im-clip" @click="jump(m.replySeq)">
+                {{ m.quote }}
+              </button>
+              <template v-if="m.fileName">
+                <img
+                  v-if="m.mediaType?.startsWith('image/')"
+                  :src="im.fileUrl(id, m.seq)"
+                  :alt="m.fileName"
+                  loading="lazy"
+                  @load="!away && bottom()"
+                />
+                <audio
+                  v-else-if="m.mediaType?.startsWith('audio/')"
+                  controls
+                  preload="none"
+                  :src="im.fileUrl(id, m.seq)"
+                />
+                <a :href="im.fileUrl(id, m.seq)" :download="m.fileName"
+                  ><i class="ri-download-2-line" /> {{ m.fileName }}</a
+                >
+              </template>
+              <div v-if="editing?.seq === m.seq">
+                <textarea v-model="editText" class="im-field" aria-label="编辑消息" />
+                <WaoButton @click="editing = undefined">取消</WaoButton>
+                <WaoButton :loading="busy" @click="action(() => im.change(id, editing!, editText))"
+                  >保存</WaoButton
+                >
+              </div>
+              <div v-else class="im-body">{{ m.body }}</div>
+            </div>
+            <div class="im-row im-meta">
+              <button v-if="choosing" @click="toggle(m.seq)">
+                {{ selected.includes(m.seq) ? '已选' : '选择' }}
+              </button>
+              <button v-else aria-label="消息操作" @click="menu = menu === m.seq ? 0 : m.seq">
+                <i class="ri-more-line" />
+              </button>
+              <button aria-label="引用回复" @click="quote(m)"><i class="ri-reply-line" /></button>
+              <span
+                v-for="r in reactions.filter((r) => r.seq === m.seq)"
+                :key="r.memberId"
+                :title="people.find((p) => p.memberId === r.memberId)?.name"
+                >{{ r.emoji }}</span
+              >
+              <small v-if="mine(m)">{{
+                readBy(m.seq) ? (room.direct ? '已读' : readBy(m.seq) + ' 人已读') : '已发送'
+              }}</small>
+            </div>
+            <div v-if="menu === m.seq" class="im-actions im-row">
+              <button
+                v-for="e in emojis"
+                :key="e"
+                @click="
+                  () => {
+                    action(() =>
+                      im.react(
+                        id,
+                        m.seq,
+                        reactions.some((r) => r.seq === m.seq && r.memberId === me && r.emoji === e)
+                          ? ''
+                          : e,
+                      ),
+                    )
+                  }
+                "
+              >
+                {{ e }}
+              </button>
+              <button
+                @click="
+                  () => {
+                    choosing = true
+                    selected = [m.seq]
+                    menu = 0
+                  }
+                "
+              >
+                多选
+              </button>
+              <button v-if="m.body" @click="prepare(m.seq)">转小记</button>
+              <button v-if="m.body" @click="startForward(m)">转发文字</button>
+              <button
+                @click="
+                  () => {
+                    thread = m.replySeq || m.seq
+                    panel('thread')
+                  }
+                "
+              >
+                查看讨论
+              </button>
+              <button
+                v-if="mine(m) && m.body"
+                @click="
+                  () => {
+                    editing = m
+                    editText = m.body
+                    menu = 0
+                  }
+                "
+              >
+                编辑
+              </button>
+              <button v-if="mine(m)" @click="action(() => im.change(id, m, '', true))">撤回</button>
+            </div>
+          </template>
+        </div>
+      </article>
+    </div>
+    <button v-if="away" class="im-more" @click="bottom">
+      {{ newCount ? newCount + ' 条新消息' : '回到最新' }} ↓
+    </button>
+    <div v-if="failure" role="alert" class="im-failure">
+      {{ failure }} <button @click="failure = ''">关闭</button>
+    </div>
+    <footer v-if="choosing" class="im-compose im-row">
+      <WaoButton
+        @click="
+          () => {
+            choosing = false
+            selected = []
+          }
+        "
+        >取消</WaoButton
+      ><WaoButton :disabled="!chosen.length" @click="prepare()"
+        >整理 {{ chosen.length }} 条文字</WaoButton
+      >
+    </footer>
+    <footer
+      v-else
+      class="im-compose"
+      @dragover.prevent
+      @drop.prevent="attach($event.dataTransfer?.files[0])"
+    >
+      <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">
+        ×　{{ caption(reply) }}
+      </button>
+      <button v-if="file" class="im-clip" :disabled="pending" @click="file = undefined">
+        ×　{{ file.name }}
+      </button>
+      <textarea
+        ref="editor"
+        v-model="draft"
+        :disabled="pending"
+        maxlength="12000"
+        placeholder="发送消息…"
+        aria-label="发送消息"
+        rows="2"
+        @keydown="keydown"
+        @paste="attach($event.clipboardData?.files[0])"
+        @focus="menu = 0"
+      />
+      <div v-if="emoji" class="im-row">
+        <button
+          v-for="e in emojis"
+          :key="e"
+          class="im-icon"
+          @click="
+            () => {
+              draft += e
+              emoji = false
+            }
+          "
+        >
+          {{ e }}
+        </button>
+      </div>
+      <div class="im-row">
+        <button class="im-icon" aria-label="表情" @click="emoji = !emoji">
+          <i class="ri-emotion-happy-line" />
+        </button>
+        <button
+          class="im-icon"
+          aria-label="发送图片"
+          @click="
+            () => {
+              if (picker) {
+                picker.accept = 'image/*'
+                picker.click()
+              }
+            }
+          "
+        >
+          <i class="ri-image-line" />
+        </button>
+        <button
+          class="im-icon"
+          aria-label="发送文件"
+          @click="
+            () => {
+              if (picker) {
+                picker.accept = ''
+                picker.click()
+              }
+            }
+          "
+        >
+          <i class="ri-attachment-2" />
+        </button>
+        <button
+          class="im-icon"
+          :disabled="waiting || !!file || pending"
+          :aria-label="recording ? '结束录音' : '录制语音'"
+          @click="voice"
+        >
+          <i :class="recording ? 'ri-stop-circle-fill' : 'ri-mic-line'" />
+        </button>
+        <button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
+        <input ref="picker" type="file" hidden @change="choose" />
+        <span class="im-grow" />
+        <small v-if="!recording" class="im-hint">Shift + Enter 换行</small>
+        <button
+          class="im-icon im-send"
+          aria-label="发送"
+          :disabled="recording || waiting || pending || (!draft.trim() && !file)"
+          @click="send"
+        >
+          <i :class="pending ? 'ri-loader-4-line' : 'ri-send-plane-2-fill'" />
+        </button>
+      </div>
+    </footer>
+  </section>
+  <aside v-if="drawer" class="im-drawer im-scroll">
+    <header class="im-row">
+      <b class="im-grow">{{
+        drawer === 'ai'
+          ? 'AI 整理'
+          : drawer === 'find'
+            ? '搜索聊天'
+            : drawer === 'forward'
+              ? '转发文字'
+              : drawer === 'thread'
+                ? '引用讨论'
+                : '会话设置'
+      }}</b
+      ><button class="im-icon" aria-label="收起" @click="drawer = ''">
+        <i class="ri-close-line" />
+      </button>
+    </header>
+    <p v-if="failure" role="alert">{{ failure }}</p>
+    <template v-if="drawer === 'find'">
+      <form class="im-row" @submit.prevent="search">
+        <input
+          v-model="query"
+          class="im-field im-grow"
+          type="search"
+          placeholder="搜索本会话"
+          maxlength="120"
+        /><WaoButton type="submit" :loading="searching">搜索</WaoButton>
+      </form>
+      <p v-if="found && !results.length">未找到消息</p>
+      <button v-for="m in results" :key="m.seq" class="im-result" @click="jump(m.seq)">
+        <small>{{ m.author }} · {{ time(m.createdAt) }}</small
+        >{{ body(m) }}
+      </button>
+    </template>
+    <template v-else-if="drawer === 'forward'">
+      <p class="im-caption">选择目标会话，确认后只转发文字。</p>
+      <button
+        v-for="target in store.state.rooms.filter((r) => r.id !== id)"
+        :key="target.id"
+        class="im-result"
+        @click="forward(target)"
+      >
+        {{
+          target.direct
+            ? store.state.people.find((p) => p.roomId === target.id && p.memberId !== me)?.name
+            : target.title
+        }}
+      </button>
+      <p v-if="store.state.rooms.length < 2">暂无其他会话</p>
+    </template>
+    <template v-else-if="drawer === 'thread'">
+      <p class="im-caption">已加载消息中的原文与直接回复</p>
+      <button
+        v-for="message in branch"
+        :key="message.seq"
+        class="im-result"
+        @click="jump(message.seq)"
+      >
+        {{ message.author }} · {{ body(message) }}
+      </button>
+      <button v-if="hasOlder" @click="history">加载更早消息</button>
+    </template>
+    <template v-else-if="drawer === 'info'">
+      <div class="im-row">
+        <WaoButton
+          :disabled="recording || waiting"
+          @click="
+            () => {
+              drawer = ''
+              call = 'audio'
+            }
+          "
+          >语音通话</WaoButton
+        >
+        <WaoButton
+          :disabled="recording || waiting"
+          @click="
+            () => {
+              drawer = ''
+              call = 'video'
+            }
+          "
+          >视频通话</WaoButton
+        >
+        <button
+          class="im-icon"
+          aria-label="聊天外观"
+          @click="
+            () => {
+              drawer = ''
+              emit('appearance')
+            }
+          "
+        >
+          <i class="ri-palette-line" />
+        </button>
+      </div>
+      <div class="im-row">
+        <WaoButton @click="settings({ pinned: !room.pinned })">{{
+          room.pinned ? '取消置顶' : '置顶'
+        }}</WaoButton>
+        <WaoButton @click="settings({ muted: !room.muted })">{{
+          room.muted ? '恢复提醒' : '免打扰'
+        }}</WaoButton>
+      </div>
+      <p class="im-caption">会话成员 · {{ people.length }}</p>
+      <div v-for="p in people" :key="p.memberId" class="im-row">
+        <span class="im-avatar">{{ p.name.slice(0, 1) }}</span
+        ><span class="im-grow">{{ p.name }}</span>
+        <button
+          v-if="!room.direct && me === room.ownerId && p.memberId !== me"
+          @click="removeMember(p.memberId)"
+        >
+          移除
+        </button>
+      </div>
+      <WaoButton
+        v-if="room.direct"
+        @click="
+          () => {
+            emit('group')
+            drawer = ''
+          }
+        "
+        >另建群聊</WaoButton
+      >
+      <template v-else-if="me === room.ownerId">
+        <div class="im-row">
+          <input
+            v-model="groupTitle"
+            maxlength="80"
+            class="im-field im-grow"
+            aria-label="群名"
+          /><WaoButton @click="settings({ title: groupTitle })">改名</WaoButton>
+        </div>
+        <p class="im-caption">邀请成员 · 仅能查看加入后的消息</p>
+        <label v-for="m in available" :key="m.id" class="im-row"
+          ><input v-model="invite" type="checkbox" :value="m.id" />{{ m.name }}</label
+        >
+        <WaoButton
+          v-if="invite.length"
+          :loading="busy"
+          @click="
+            () => {
+              settings({ invite: [...invite] })
+              invite = []
+            }
+          "
+          >加入群聊</WaoButton
+        >
+      </template>
+      <WaoButton v-else variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
+    </template>
+    <template v-else>
+      <div class="im-orbit" :class="{ working: thinking }"><i class="ri-sparkling-fill" /></div>
+      <b>{{ title }} · {{ chosen.length }} 条文字</b>
+      <small>仅在点击生成后，将所选文字交给已配置的 AI 处理。附件不会发送。</small>
+      <div class="im-row">
+        <WaoButton :disabled="!chosen.length || busy" :loading="thinking" @click="organize">{{
+          thinking ? '整理中' : '生成摘要'
+        }}</WaoButton
+        ><WaoButton :disabled="thinking || busy" @click="excerpt">原文摘录</WaoButton>
+      </div>
+      <textarea
+        v-model="summary"
+        aria-label="编辑小记"
+        class="im-field im-summary"
+        :disabled="busy || thinking"
+        @input="modifiedNote()"
+      />
+      <small>保存后沿用个人小记的可见范围。</small>
+      <WaoButton
+        variant="primary"
+        :disabled="!summary.trim() || thinking || !data.apiLive || saved"
+        :loading="busy"
+        @click="save"
+        >{{ saved ? '已保存' : '存为小记' }}</WaoButton
+      >
+      <button v-for="m in chosen" :key="m.seq" class="im-result" @click="jump(m.seq)">
+        [{{ m.seq }}] {{ m.author }} · {{ m.body }}
+      </button>
+    </template>
+  </aside>
+  <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+  <RoomCall
+    v-if="call"
+    :id="id"
+    :video="call === 'video'"
+    :people="people"
+    @close="call = undefined"
+  />
+</template>

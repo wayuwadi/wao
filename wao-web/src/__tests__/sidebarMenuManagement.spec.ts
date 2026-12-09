@@ -11,7 +11,7 @@ import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['首页', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
+const labels = ['首页', '沟通', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())

@@ -1,0 +1,75 @@
+package cn.wayuwa.wao.service;
+
+import cn.wayuwa.wao.common.*;
+import cn.wayuwa.wao.dto.MemberDto;
+import cn.wayuwa.wao.mapper.CallMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper.Access;
+import cn.wayuwa.wao.service.ConversationService.*;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class ConversationServiceTest {
+    final ConversationMapper db = mock(ConversationMapper.class);
+    final CallMapper calls = mock(CallMapper.class);
+    final ConversationService service = new ConversationService(db, calls);
+    final ConversationCallService rtc = new ConversationCallService(db,calls,"","");
+
+    @Test void noMembershipMeansNoHistoryReceiptsWritesOrCall() {
+        assertThatThrownBy(() -> service.page("c","r",100,"")).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.read("c","r",1)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.send("c","r",new Send("abcdefgh","hi",null),null)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> rtc.join("c","r",false)).isInstanceOf(NotFoundException.class);
+        verify(db,never()).messages(anyString(),anyString(),anyLong(),anyString());
+        verify(calls,never()).join(anyString(),anyString(),anyString(),anyBoolean());
+    }
+
+    @Test void directIdentityIsSymmetricAndRetryDoesNotRestoreRemovedMembers() {
+        when(db.contacts()).thenReturn(List.of("a","b","c").stream()
+                .map(id -> new MemberDto(id,id,id,"","")).toList());
+        String room=service.create("a",new Create(List.of("b"),"ignored","first"));
+        when(db.access(room,"b")).thenReturn(new Access(0,2,"a",true));
+        assertThat(service.create("b",new Create(List.of("a"),"other","next"))).isEqualTo(room);
+        verify(db,times(1)).join(room,"a",0);
+        assertThatThrownBy(() -> service.settings("b",room,new Settings(null,null,null,List.of("c"),null)))
+                .isInstanceOf(BadRequestException.class);
+        String group=service.create("a",new Create(List.of("b","c"),"demo","group-key"));
+        when(db.access(group,"a")).thenReturn(new Access(0,2,"a",false));
+        service.create("a",new Create(List.of("b","c"),"demo","group-key"));
+        verify(db,times(1)).join(group,"c",0);
+    }
+
+    @Test void priorAndFutureMessagesAreInaccessibleAndGroupAdministrationIsScoped() {
+        when(db.access("r","b")).thenReturn(new Access(15,20,"a",false));
+        assertThatThrownBy(() -> service.react("b","r",15,"👍")).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.read("b","r",21)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.send("b","r",new Send("abcdefgh","hello",12L),null))
+                .isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.settings("b","r",new Settings(null,null,null,null,"a")))
+                .isInstanceOf(ForbiddenException.class);
+        service.settings("b","r",new Settings(null,null,null,null,"b"));
+        verify(db).leave("r","b");
+    }
+
+    @Test void resendReturnsOriginalSequenceAndStaleEditsAreRejected() {
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true));
+        when(db.sent("r","a","abcdefgh")).thenReturn(1L);
+        assertThat(service.send("a","r",new Send("abcdefgh","hello",null),null)).isEqualTo(1);
+        verify(db,never()).advance(anyString(),anyLong());
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"new",false)))
+                .isInstanceOf(ConflictException.class);
+        verify(db,never()).dropAttachment(anyString(),anyLong());
+    }
+
+    @Test void handshakeCannotTargetAnotherRoomOrAnotherDevice() {
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true));
+        assertThatThrownBy(() -> rtc.poll("a","r","other",null)).isInstanceOf(ConflictException.class);
+        when(calls.heartbeat("r","a","e")).thenReturn(1);
+        assertThatThrownBy(() -> rtc.poll("a","r","e",new ConversationCallService.Signal("outside","v=0")))
+                .isInstanceOf(NotFoundException.class);
+        verify(calls,never()).signal(anyString(),anyString(),anyString());
+    }
+}
