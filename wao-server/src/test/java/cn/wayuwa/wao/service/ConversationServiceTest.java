@@ -15,7 +15,8 @@ import static org.mockito.Mockito.*;
 class ConversationServiceTest {
     final ConversationMapper db = mock(ConversationMapper.class);
     final CallMapper calls = mock(CallMapper.class);
-    final ConversationService service = new ConversationService(db, calls);
+    final VaultCryptoService crypto = new VaultCryptoService(java.util.Base64.getEncoder().encodeToString(new byte[32]));
+    final ConversationService service = new ConversationService(db, calls, crypto);
     final ConversationCallService rtc = new ConversationCallService(db,calls,"","");
 
     @Test void noMembershipMeansNoHistoryReceiptsWritesOrCall() {
@@ -77,6 +78,20 @@ class ConversationServiceTest {
         when(db.lastSeq("room")).thenReturn(5L);
         assertThatThrownBy(() -> service.notifyBot("revoked","消息")).isInstanceOf(NotFoundException.class);
         verify(db,never()).advance(anyString(),anyLong());
+    }
+
+    @Test void onlyOwnerCanReadOrRotateTheRoomScopedWebhook() {
+        when(db.access("r","m")).thenReturn(new Access(0,0,"o",false));
+        assertThatThrownBy(() -> service.botDetail("m","r","b")).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> service.resetBot("m","r","b")).isInstanceOf(ForbiddenException.class);
+        when(db.access("r","o")).thenReturn(new Access(0,0,"o",false));
+        when(db.bots("r")).thenReturn(List.of(new ConversationMapper.Bot("b","test","","#4989ff",0)));
+        assertThatThrownBy(() -> service.botDetail("o","r","other")).isInstanceOf(NotFoundException.class);
+        assertThat(service.botDetail("o","r","b").token()).isNull();
+        verify(db,never()).setSecret(anyString(),anyString(),anyString(),any(),any());
+        var encrypted = crypto.encrypt("local-test");
+        when(db.botSecret("r","b")).thenReturn(new ConversationMapper.BotSecret(encrypted.ciphertext(),encrypted.nonce()));
+        assertThat(service.botDetail("o","r","b").token()).isEqualTo("local-test");
     }
 
     @Test void completionIsPerMemberAndUsesCurrentMessageSequence() {

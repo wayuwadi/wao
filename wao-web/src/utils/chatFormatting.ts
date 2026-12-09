@@ -5,6 +5,7 @@ export function safeChatHtml(html: string) {
     ALLOWED_TAGS: [
       'p',
       'br',
+      'span',
       'strong',
       'b',
       'em',
@@ -19,7 +20,9 @@ export function safeChatHtml(html: string) {
       'pre',
       'a',
     ],
-    ALLOWED_ATTR: ['href'],
+    ALLOWED_ATTR: ['href', 'data-chat-emoji', 'aria-label'],
+    ALLOW_DATA_ATTR: false,
+    ADD_URI_SAFE_ATTR: ['data-chat-emoji'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i,
   })
 }

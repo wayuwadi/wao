@@ -2,10 +2,42 @@
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { safeChatHtml } from '@/utils/chatFormatting'
-const props = defineProps<{ text: string; html: string; toolbar: boolean }>()
+import { Node } from '@tiptap/core'
+import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+const inlineEmoji = Node.create({
+  name: 'chatEmoji',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return { key: { default: '' }, label: { default: '' } }
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'span[data-chat-emoji]',
+        getAttrs: (el) => ({
+          key: el.getAttribute('data-chat-emoji'),
+          label: el.getAttribute('aria-label') || el.textContent?.replace(/^\[|\]$/g, '') || '',
+        }),
+      },
+    ]
+  },
+  renderHTML({ node }) {
+    return [
+      'span',
+      { 'data-chat-emoji': node.attrs.key, 'aria-label': node.attrs.label },
+      nativeEmoji[node.attrs.key] || '[' + node.attrs.label + ']',
+    ]
+  },
+  renderText({ node }) {
+    return '[' + node.attrs.label + ']'
+  },
+})
+const props = defineProps<{ text: string; html: string; toolbar: boolean; placeholder: string }>()
 const emit = defineEmits<{ change: [text: string, html: string] }>()
 const editor = useEditor({
-  extensions: [StarterKit.configure({ heading: false, link: { openOnClick: false } })],
+  extensions: [inlineEmoji, StarterKit.configure({ heading: false, link: { openOnClick: false } })],
   content: props.html
     ? safeChatHtml(props.html)
     : {
@@ -15,7 +47,12 @@ const editor = useEditor({
           .map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] })),
       },
   editorProps: {
-    attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '编辑消息正文' },
+    attributes: {
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': '编辑消息正文',
+      'data-placeholder': props.placeholder,
+    },
   },
   onUpdate({ editor }) {
     emit('change', editor.getText({ blockSeparator: '\n' }), editor.getHTML())
@@ -39,6 +76,17 @@ function link() {
   else if (/^https?:\/\//i.test(href)) chain?.setLink({ href }).run()
 }
 defineExpose({
+  selectPlainRange(from: number, to: number) {
+    const pos = (offset: number) => offset + props.text.slice(0, offset).split('\n').length
+    editor.value?.commands.setTextSelection({ from: pos(from), to: pos(to) })
+  },
+  insertEmoji(emoji: ChatEmoji) {
+    editor.value
+      ?.chain()
+      .focus()
+      .insertContent({ type: 'chatEmoji', attrs: { key: emoji.key, label: emoji.label } })
+      .run()
+  },
   insert(text: string) {
     editor.value?.chain().focus().insertContent({ type: 'text', text }).run()
   },

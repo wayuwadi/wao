@@ -1,16 +1,8 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
-import { installedEmoji, spriteStyle, type EmojiPack } from '@/utils/chatEmoji'
+import { computed } from 'vue'
+import { activeEmojiPack as pack, nativeEmoji, spriteStyle } from '@/utils/chatEmoji'
 import { reactionLabel } from '@/utils/chatReactions'
 const props = defineProps<{ value: string }>()
-const pack = shallowRef<EmojiPack | null>(null)
-watch(
-  () => props.value,
-  async (value) => {
-    if (value.startsWith('fs|')) pack.value = await installedEmoji()
-  },
-  { immediate: true },
-)
 const image = computed(() => {
   const item = pack.value?.items.find((e) => e.key === props.value.split('|')[1])
   return pack.value && item ? spriteStyle(pack.value, item, 20) : undefined
@@ -18,6 +10,6 @@ const image = computed(() => {
 </script>
 <template>
   <span :style="image" :aria-label="reactionLabel(value)" role="img">{{
-    image ? '' : reactionLabel(value)
+    image ? '' : nativeEmoji[value.split('|')[1] || ''] || reactionLabel(value)
   }}</span>
 </template>

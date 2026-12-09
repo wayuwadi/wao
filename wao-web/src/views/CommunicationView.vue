@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
+import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import { avatarUrl, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -11,7 +12,6 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
@@ -294,7 +294,6 @@ onBeforeUnmount(() => {
       <header class="im-row">
         <button class="im-row im-inbox-title" aria-label="消息菜单" aria-haspopup="menu" @click="listMenu"><i class="ri-menu-unfold-line" />{{ creating ? '发起会话' : filter === '全部' ? '消息' : filter }}</button>
         <span class="im-grow" />
-        <PersonalAvatar v-if="!creating" :key="me" />
         <button v-if="!creating" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><i class="ri-search-line" /></button>
         <button
           class="im-icon"
@@ -357,8 +356,8 @@ onBeforeUnmount(() => {
             @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
             @click="open(r.id)"
           >
-            <span class="im-avatar" :class="{ 'im-group': !r.direct }"
-              ><img v-if="directAvatar(r)" :src="directAvatar(r)" alt="" /><i v-else-if="!r.direct" class="ri-group-line" /><template v-else>{{
+            <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar"
+              ><img v-if="directAvatar(r)" :src="directAvatar(r)" alt="" /><template v-else>{{
                 name(r).slice(0, 1)
               }}</template></span
             >

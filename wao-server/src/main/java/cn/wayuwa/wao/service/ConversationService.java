@@ -2,6 +2,7 @@ package cn.wayuwa.wao.service;
 
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
+import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.dto.MemberDto;
@@ -23,13 +24,19 @@ public class ConversationService {
     private final ConversationMapper db;
     private final CallMapper calls;
 
-    public ConversationService(ConversationMapper db, CallMapper calls) {
+    private final VaultCryptoService crypto;
+    public ConversationService(ConversationMapper db, CallMapper calls, VaultCryptoService crypto) {
+        this.crypto = crypto;
         this.calls = calls;
         this.db = db;
     }
 
     public Long avatarVersion(String me) { return db.avatarVersion(me); }
     public long setAvatar(String me, byte[] bytes) {
+        db.setAvatar(me, normalizeAvatar(bytes));
+        return db.avatarVersion(me);
+    }
+    private static byte[] normalizeAvatar(byte[] bytes) {
         // Verify the PNG header and dimensions before allocating decoded pixels.
         java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(bytes);
         if (bytes.length < 33 || bytes.length > 320000 || header.getLong() != 0x89504e470d0a1a0aL
@@ -40,8 +47,7 @@ public class ConversationService {
             if (image == null) throw new BadRequestException("图片不可用");
             var output = new java.io.ByteArrayOutputStream();
             javax.imageio.ImageIO.write(image,"png",output);
-            db.setAvatar(me,output.toByteArray());
-            return db.avatarVersion(me);
+            return output.toByteArray();
         } catch (java.io.IOException error) { throw new BadRequestException("图片无法读取"); }
     }
     public byte[] avatar(String me, String member) {
@@ -190,17 +196,72 @@ public class ConversationService {
         if (access(me,room,false).direct()) throw new BadRequestException("请选择群聊");
         return db.bots(room);
     }
+    public record Profile(String name,String description,String avatarText,String avatarColor,boolean avatarOutline,String avatarImage) {}
+    private static byte[] profileImage(String value) {
+        if (value == null || value.isEmpty()) return null;
+        if (value.length()>430000) throw new BadRequestException("头像太大");
+        try { return normalizeAvatar(Base64.getDecoder().decode(value)); }
+        catch (IllegalArgumentException e) { throw new BadRequestException("头像格式错误"); }
+    }
+    public void profile(String me,String room,String bot,Profile input) {
+        requireGroupOwner(me,room);
+        String name = clean(input.name(),bot == null ? 80 : 60);
+        if (name.isEmpty()) throw new BadRequestException("请输入名称");
+        String description = clean(input.description(),256);
+        String color = input.avatarColor();
+        if (color == null || !color.matches("#[0-9a-fA-F]{6}")) throw new BadRequestException("头像颜色无效");
+        byte[] png = profileImage(input.avatarImage());
+        boolean changed = input.avatarImage()!=null;
+        if (bot == null) db.groupProfile(room,name,description,clean(input.avatarText(),12),color,input.avatarOutline(),changed,png);
+        else {
+            requireBot(room,bot);
+            db.botProfile(room,bot,name,description,color,changed,png);
+        }
+    }
+    public byte[] profileAvatar(String me,String room,String bot) {
+        groupAccess(me,room,false);
+        Avatar avatar = bot == null ? db.roomAvatar(room) : db.botAvatar(room,bot);
+        if (avatar == null || avatar.png() == null) throw new NotFoundException("头像不可用");
+        return avatar.png();
+    }
+    private void requireBot(String room,String bot) {
+        if (db.bots(room).stream().noneMatch(b -> b.id().equals(bot))) throw new NotFoundException("机器人不存在");
+    }
+    public NewBot botDetail(String me,String room,String bot) {
+        requireGroupOwner(me,room);
+        requireBot(room,bot);
+        BotSecret secret = db.botSecret(room,bot);
+        return new NewBot(bot,secret == null || secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(),secret.nonce()));
+    }
+    public NewBot resetBot(String me,String room,String bot) {
+        requireGroupOwner(me,room);
+        requireBot(room,bot);
+        return saveSecret(room,bot,newToken());
+    }
+    private String newToken() {
+        byte[] secret = new byte[32];
+        RANDOM.nextBytes(secret);
+        return HexFormat.of().formatHex(secret);
+    }
+    private NewBot saveSecret(String room,String bot,String token) {
+        var encrypted = crypto.encrypt(token);
+        db.setSecret(room,bot,digest(token),encrypted.ciphertext(),encrypted.nonce());
+        return new NewBot(bot,token);
+    }
     public record NewBot(String id, String token) {}
-    public NewBot addBot(String me, String room, String value) {
+    public NewBot createBot(String me,String room,Profile input) {
+        NewBot created = addBot(me,room,input.name());
+        if (input.avatarColor() != null) profile(me,room,created.id(),input);
+        return created;
+    }
+    private NewBot addBot(String me, String room, String value) {
         requireGroupOwner(me,room);
         String name = clean(value,60);
         if (name.isEmpty()) throw new BadRequestException("请填写机器人名称");
-        byte[] secret = new byte[32];
-        RANDOM.nextBytes(secret);
-        String token = HexFormat.of().formatHex(secret);
+        String token = newToken();
         String id = UUID.randomUUID().toString().replace("-","");
         db.addBot(id,room,name,digest(token));
-        return new NewBot(id,token);
+        return saveSecret(room,id,token);
     }
     private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     public void removeBot(String me, String room, String bot) {
@@ -222,6 +283,12 @@ public class ConversationService {
         return seq;
     }
 
+    public void removeMembers(String me,String room,List<String> members) {
+        requireGroupOwner(me,room);
+        Set<String> selected = directory(members);
+        if (selected.contains(me)) throw new BadRequestException("不能移除群主");
+        for (String member : selected) db.leave(room,member);
+    }
     public void settings(String me, String room, Settings input) {
         Access a = access(me, room, true);
         db.preferences(room, me, input.pinned(), input.muted());

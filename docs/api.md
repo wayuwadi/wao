@@ -259,8 +259,9 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 
 - `POST /api/conversations` 传入 `group: true` 可创建独立群聊，允许暂不邀请成员。群主可用 `PATCH /api/conversations/{id}` 的 `title` 改名；`DELETE /api/conversations/{id}` 解散群，立即撤销成员访问与机器人地址。
 - `PATCH /api/conversations/{id}/organization` 仅修改当前成员的 `flagged`、`label`、`unread` 或 `completed`。完成后的会话可在「已完成」恢复；出现新消息时自动回到列表。原有置顶、静音仍走会话设置接口。
-- 群成员可通过 `GET /api/conversations/{id}/bots` 查看机器人名称。群主用 `POST` 提交 `{"name":"发布通知"}` 创建，返回一次性展示的 Webhook 密钥；用 `DELETE /api/conversations/{id}/bots/{bot}` 撤销。
+- 群主使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。
+- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主可确认后用 `POST .../bots/{bot}/reset` 更换地址。
 - 向机器人专属地址 `POST /api/public/group-hook/{token}`，使用 `Content-Type: application/json`，正文可为 `{"text":"构建已完成"}` 或 `{"msg_type":"text","content":{"text":"构建已完成"}}`。地址只允许向绑定群投递，成功返回消息序号，移除后返回 404。请将地址作为凭据保存。
-- 文字与附件消息可附带 `richBody`，同时保留纯文本 `body` 用于搜索和旧客户端。多附件按顺序独立入队，每个附件复用自己的发送编号重试。
+- 文字与附件消息可附带 `richBody`，行内表情通过带有表情键的 span 随正文传输，同时保留纯文本 `body` 用于搜索和旧客户端。多附件按顺序独立入队，每个附件复用自己的发送编号重试。
 - `PUT /api/conversations/avatar` 接受当前成员的 256 × 256 PNG。查询本人的版本使用同路径 GET，`GET /api/conversations/avatars/{member}` 仅向本人或同会话成员返回图片。上述会话管理接口使用成员登录态，工作区 MCP 与 CLI 令牌维持原授权范围。
 - 群页签使用 `GET /api/conversations/{id}/tabs`。群主可更新 `PUT .../announcement` 与增删 `.../links`。群成员可通过 `PUT .../pins/{seq}?pinned=true` 标记可见消息，并用 `GET .../entries?pins=true|false&before=序号` 分页浏览 Pin 或附件，沿用入群可见边界。

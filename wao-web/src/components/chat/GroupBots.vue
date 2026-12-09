@@ -1,41 +1,113 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { addGroupBot, groupBots, removeGroupBot, type GroupBot } from '@/api/conversations'
+import { onMounted, ref, computed } from 'vue'
+import {
+  addGroupBot,
+  groupBots,
+  botDetail,
+  resetBot,
+  saveProfile,
+  profileAvatar,
+  removeGroupBot,
+  type GroupBot,
+  type GroupProfile,
+} from '@/api/conversations'
 import { absoluteUrl } from '@/utils/share'
-import { copyText } from '@/utils/clipboard'
+import { copyToClipboard } from '@/utils/clipboard'
+import { avatarPng, avatarColors } from '@/utils/chatAvatar'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 const props = defineProps<{ roomId: string; owner: boolean }>()
-const open = ref(false),
-  bots = ref<GroupBot[]>([]),
-  name = ref(''),
+const bots = ref<GroupBot[]>([]),
+  loading = ref(true),
   busy = ref(false),
-  error = ref('')
-const created = ref<{ id: string; url: string }>()
+  error = ref(''),
+  form = ref<GroupProfile>(),
+  current = ref<GroupBot>(),
+  token = ref<string | null>(null),
+  loaded = ref(false),
+  copied = ref(false)
+const input = ref<HTMLInputElement>(),
+  uploadMode = ref(false)
+const webhook = computed(() =>
+  token.value ? absoluteUrl('/api/public/group-hook/' + token.value) : '',
+)
+const image = computed(() =>
+  form.value?.avatarImage
+    ? 'data:image/png;base64,' + form.value.avatarImage
+    : form.value?.avatarImage === undefined && current.value?.avatarVersion
+      ? profileAvatar(props.roomId, current.value.avatarVersion, current.value.id)
+      : '',
+)
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
-async function load() {
+let detailsRequest = 0
+async function list() {
   bots.value = await groupBots(props.roomId)
 }
-async function toggle() {
-  open.value = !open.value
-  if (open.value) {
-    error.value = ''
+onMounted(async () => {
+  try {
+    await list()
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    loading.value = false
+  }
+})
+function close() {
+  detailsRequest++
+  form.value = undefined
+  current.value = undefined
+  token.value = null
+  error.value = ''
+}
+async function open(bot?: GroupBot) {
+  const request = ++detailsRequest
+  current.value = bot
+  token.value = null
+  loaded.value = false
+  copied.value = false
+  error.value = ''
+  form.value = {
+    name: bot?.name || '',
+    description: bot?.description || (!bot ? '通过 Webhook 将服务通知推送到本群' : ''),
+    avatarColor: bot?.avatarColor || avatarColors[1],
+  }
+  uploadMode.value = !!bot?.avatarVersion
+  if (bot && props.owner)
     try {
-      await load()
+      const result = await botDetail(props.roomId, bot.id)
+      if (request === detailsRequest) {
+        token.value = result.token
+        loaded.value = true
+      }
     } catch (e) {
-      error.value = String(e)
+      if (request === detailsRequest) error.value = String(e)
     }
+}
+async function upload(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  if (!f || !form.value) return
+  try {
+    form.value.avatarImage = await avatarPng(f)
+  } catch (e) {
+    error.value = String(e)
   }
 }
-async function add() {
-  if (!name.value.trim() || busy.value) return
+async function save() {
+  if (!form.value?.name.trim() || busy.value) return
   busy.value = true
   error.value = ''
   try {
-    const bot = await addGroupBot(props.roomId, name.value.trim())
-    created.value = { id: bot.id, url: absoluteUrl('/api/public/group-hook/' + bot.token) }
-    name.value = ''
-    await load()
+    if (current.value) {
+      await saveProfile(props.roomId, form.value, current.value.id)
+      await list()
+      close()
+    } else {
+      const created = await addGroupBot(props.roomId, form.value)
+      await list()
+      await open(bots.value.find((b) => b.id === created.id))
+    }
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -46,56 +118,146 @@ function remove(bot: GroupBot) {
   confirmAction({
     title: '移除机器人',
     confirmLabel: '移除',
-    description: '移除「' + bot.name + '」后，当前 Webhook 地址将失效。',
+    description: '移除「' + bot.name + '」后，此机器人的 Webhook 地址立即失效。',
     run: async () => {
       await removeGroupBot(props.roomId, bot.id)
-      if (created.value?.id === bot.id) created.value = undefined
-      await load()
+      close()
+      await list()
     },
   })
 }
+function rotate(bot: GroupBot) {
+  confirmAction({
+    title: '重新生成 Webhook 地址',
+    confirmLabel: '重新生成',
+    description: '旧地址将立即失效。请同步更新使用该地址的通知服务。',
+    run: async () => {
+      token.value = (await resetBot(props.roomId, bot.id)).token
+    },
+  })
+}
+async function copy() {
+  if (webhook.value) copied.value = await copyToClipboard(webhook.value)
+}
 </script>
 <template>
-  <section class="im-bot-settings">
-    <button
-      class="im-row im-section-toggle"
-      aria-label="群机器人"
-      :aria-expanded="open"
-      @click="toggle"
-    >
-      <b class="im-grow">群机器人</b
-      ><i :class="open ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" />
+  <div class="im-pref-section">
+    <div class="im-row">
+      <b class="im-grow">已添加 {{ bots.length }} 个机器人</b
+      ><WaoButton v-if="owner" aria-label="添加机器人" @click="open()"
+        ><i class="ri-robot-2-line" /> 添加机器人</WaoButton
+      >
+    </div>
+    <small v-if="loading">正在读取…</small><small v-else-if="!bots.length">尚未添加机器人</small>
+    <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="open(bot)">
+      <span class="im-avatar" :style="{ background: bot.avatarColor, color: 'white' }"
+        ><img
+          v-if="bot.avatarVersion"
+          :src="profileAvatar(roomId, bot.avatarVersion, bot.id)"
+          alt="" /><i v-else class="ri-robot-2-fill" /></span
+      ><span
+        ><b>{{ bot.name }}</b
+        ><small>{{ bot.description }}</small></span
+      ><i class="ri-arrow-right-s-line" />
     </button>
-    <div v-if="open" class="im-bot-list">
-      <p v-if="error" role="alert">{{ error }}</p>
-      <div v-for="bot in bots" :key="bot.id" class="im-row">
-        <i class="ri-robot-2-line" /><span class="im-grow">{{ bot.name }}</span
-        ><button v-if="owner" @click="remove(bot)">移除</button>
-      </div>
-      <small v-if="!bots.length && !error">尚未添加机器人</small>
-      <form v-if="owner" class="im-row" @submit.prevent="add">
-        <input
-          v-model="name"
-          class="im-field im-grow"
-          placeholder="机器人名称"
-          aria-label="机器人名称"
-          maxlength="60"
-        /><button :disabled="busy || !name.trim()">添加</button>
-      </form>
-      <template v-if="created">
+    <p v-if="error && !form" role="alert">{{ error }}</p>
+  </div>
+  <SettingsDialogShell
+    v-if="form"
+    :title="current ? '机器人详情' : '添加机器人'"
+    width="800px"
+    height="auto"
+    :close-disabled="busy"
+    @close="close"
+  >
+    <div class="im-profile-fields">
+      <b>机器人头像</b>
+      <div v-if="owner" class="im-swatch-row">
         <label
-          >Webhook 地址<input
-            class="im-field"
+          ><input
+            type="radio"
+            :checked="!uploadMode"
+            @change="() => {
+              if (!form) return
+              uploadMode = false
+              form.avatarImage = ''
+            }"
+          />
+          使用默认头像</label
+        ><label
+          ><input
+            type="radio"
+            :checked="uploadMode"
+            @change="() => {
+              uploadMode = true
+              input?.click()
+            }"
+          />
+          上传头像</label
+        >
+      </div>
+      <div class="im-swatch-row">
+        <button
+          class="im-avatar-preview bot"
+          :style="{ background: form.avatarColor }"
+          :disabled="!owner"
+          aria-label="上传机器人头像"
+          @click="() => {
+            uploadMode = true
+            input?.click()
+          }"
+        >
+          <img v-if="image" :src="image" alt="" /><i v-else class="ri-robot-2-fill" /></button
+        ><input ref="input" type="file" hidden accept="image/*" @change="upload" /><template
+          v-if="owner && !uploadMode"
+          ><button
+            v-for="color in avatarColors"
+            :key="color"
+            :aria-label="'机器人颜色 ' + color"
+            :aria-pressed="color === form.avatarColor"
+            :style="{ background: color }"
+            @click="form.avatarColor = color"
+        /></template>
+      </div>
+      <label>机器人名称<input v-model="form.name" maxlength="60" :readonly="!owner" /></label>
+      <label>描述<textarea v-model="form.description" maxlength="256" :readonly="!owner" /></label>
+      <template v-if="owner && current"
+        ><b>Webhook 地址</b>
+        <div v-if="webhook" class="im-url-row">
+          <input
             readonly
-            :value="created.url"
+            :value="webhook"
             aria-label="Webhook 地址"
             @focus="($event.target as HTMLInputElement).select()"
-        /></label>
-        <button @click="copyText(created.url)">复制 Webhook 地址</button>
-        <small>请保存此地址。向它发送 JSON 格式的 POST 请求即可通知本群。</small>
-        <code>{"text":"构建已完成"}</code>
-      </template>
+          /><WaoButton @click="copy">{{ copied ? '已复制' : '复制' }}</WaoButton>
+        </div>
+        <div v-else-if="loaded">
+          <small>此机器人创建于旧版本，原地址仍有效。</small>
+          <WaoButton @click="rotate(current)">重新生成地址</WaoButton>
+        </div>
+        <small v-else-if="!error">正在读取地址…</small></template
+      >
+      <p v-if="error" role="alert">{{ error }}</p>
     </div>
-  </section>
+    <template #footer
+      ><div class="im-dialog-actions">
+        <WaoButton
+          v-if="current && owner"
+          variant="danger"
+          class="im-push-start"
+          @click="remove(current)"
+          >从群组中移除</WaoButton
+        ><WaoButton :disabled="busy" @click="close">{{ owner ? '取消' : '关闭' }}</WaoButton
+        ><WaoButton
+          v-if="owner"
+          variant="primary"
+          :disabled="!form.name.trim()"
+          :loading="busy"
+          @click="save"
+          >保存</WaoButton
+        >
+      </div></template
+    >
+  </SettingsDialogShell>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
 </template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { avatarPng } from '@/utils/chatAvatar'
 import { avatarUrl, avatarVersion, saveAvatar } from '@/api/conversations'
 import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
@@ -21,45 +22,18 @@ async function choose(event: Event) {
   const file = element.files?.[0]
   element.value = ''
   if (!file || busy.value) return
-  if (file.size > 20 * 1024 * 1024) {
-    error.value = '请选择 20 MB 以内的图片'
-    return
-  }
-  const url = URL.createObjectURL(file),
-    account = session.userId
+  const account = session.userId
   busy.value = true
   error.value = ''
   try {
-    const img = new Image()
-    img.src = url
-    await img.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 256
-    const side = Math.min(img.naturalWidth, img.naturalHeight)
-    canvas
-      .getContext('2d')!
-      .drawImage(
-        img,
-        (img.naturalWidth - side) / 2,
-        (img.naturalHeight - side) / 2,
-        side,
-        side,
-        0,
-        0,
-        256,
-        256,
-      )
-    const png = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob((b) => (b ? resolve(b) : reject(Error('头像转换失败'))), 'image/png'),
-    )
-    const bytes = await png.arrayBuffer()
+    const png = await avatarPng(file)
+    const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0)).buffer
     if (account !== session.userId) return
     version.value = await saveAvatar(bytes)
     await conversations.refresh()
   } catch (e) {
     error.value = '头像保存失败：' + String(e)
   } finally {
-    URL.revokeObjectURL(url)
     busy.value = false
   }
 }

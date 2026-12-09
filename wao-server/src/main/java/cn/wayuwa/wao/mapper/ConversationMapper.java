@@ -17,7 +17,8 @@ public interface ConversationMapper {
 
     record Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
-                String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed) {}
+                String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
+                String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion) {}
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce, String richBody) {}
@@ -37,7 +38,8 @@ public interface ConversationMapper {
                 AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS first_unread_seq,
                (SELECT MAX(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
                 AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS latest_unread_seq,
-               p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed
+               p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
+               r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version
         FROM im_participant p JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
         WHERE p.member_id=#{me} AND NOT r.dissolved ORDER BY p.pinned DESC, r.updated_at DESC, r.id
@@ -177,10 +179,32 @@ public interface ConversationMapper {
         """)
     void organize(String room, String me, Boolean flagged, String label, Boolean unread, Boolean completed, long seq);
 
-    record Bot(String id, String name) {}
+    record Bot(String id, String name, String description, String avatarColor, long avatarVersion) {}
+    record BotSecret(byte[] ciphertext, byte[] nonce) {}
+    @Select("SELECT token_cipher AS ciphertext,token_nonce AS nonce FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
+    BotSecret botSecret(String room, String bot);
+    @Update("UPDATE im_bot SET token_hash=#{hash},token_cipher=#{cipher},token_nonce=#{nonce} WHERE room_id=#{room} AND id=#{bot}")
+    int setSecret(String room,String bot,String hash,byte[] cipher,byte[] nonce);
+    @Update("""
+        UPDATE im_room SET title=#{name},description=#{description},avatar_text=#{text},avatar_color=#{color},
+        avatar_outline=#{outline},avatar_png=IF(#{changed},#{png},avatar_png),
+        avatar_version=IF(#{changed},IF(#{png} IS NULL,0,avatar_version+1),avatar_version) WHERE id=#{room}
+        """)
+    void groupProfile(String room,String name,String description,String text,String color,boolean outline,boolean changed,byte[] png);
+    @Update("""
+        UPDATE im_bot SET name=#{name},description=#{description},avatar_color=#{color},
+        avatar_png=IF(#{changed},#{png},avatar_png),
+        avatar_version=IF(#{changed},IF(#{png} IS NULL,0,avatar_version+1),avatar_version)
+        WHERE room_id=#{room} AND id=#{bot}
+        """)
+    int botProfile(String room,String bot,String name,String description,String color,boolean changed,byte[] png);
+    @Select("SELECT avatar_png AS png FROM im_room WHERE id=#{room}")
+    Avatar roomAvatar(String room);
+    @Select("SELECT avatar_png AS png FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
+    Avatar botAvatar(String room,String bot);
     record Hook(String id, String roomId, String name) {}
 
-    @Select("SELECT id,name FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
+    @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
     List<Bot> bots(String room);
 
     @Insert("INSERT INTO im_bot(id,room_id,name,token_hash) VALUES(#{id},#{room},#{name},#{hash})")

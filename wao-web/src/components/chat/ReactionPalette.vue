@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { installedEmoji, spriteStyle, type EmojiPack, type ChatEmoji } from '@/utils/chatEmoji'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { activeEmojiPack, installedEmoji, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
 import { defaultReactions, reactionLabel } from '@/utils/chatReactions'
 const props = defineProps<{ anchor: HTMLElement; member: string }>()
 const emit = defineEmits<{ choose: [value: string]; close: []; enter: []; leave: [] }>()
 const panel = ref<HTMLElement>(),
   pos = ref({ left: 0, top: 0 }),
   positioned = ref(false)
-const pack = shallowRef<EmojiPack | null>(null)
+const pack = activeEmojiPack
 const key = 'wao.im.reactions.' + props.member
 const recent = ref<string[]>([])
 const countKey = key + '.count'
@@ -84,7 +84,7 @@ onMounted(async () => {
   document.addEventListener('scroll', place, true)
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', esc)
-  pack.value = await installedEmoji()
+  await installedEmoji()
   await nextTick()
   place()
 })

@@ -1,6 +1,11 @@
 import { http, type ApiResponse } from './http'
 
 export interface Room {
+  description?: string
+  avatarText?: string
+  avatarColor?: string
+  avatarOutline?: boolean
+  avatarVersion?: number
   id: string
   direct: boolean
   title: string
@@ -86,6 +91,9 @@ export const organizeRoom = (
 ) => data<void>(http.patch(path + '/' + id + '/organization', input))
 export const dissolveRoom = (id: string) => data<void>(http.delete(path + '/' + id))
 export interface GroupBot {
+  description: string
+  avatarColor: string
+  avatarVersion: number
   id: string
   name: string
 }
@@ -95,8 +103,26 @@ export const saveAvatar = (image: ArrayBuffer) =>
 export const avatarUrl = (member: string, version: number) =>
   path + '/avatars/' + encodeURIComponent(member) + '?v=' + version
 export const groupBots = (id: string) => data<GroupBot[]>(http.get(path + '/' + id + '/bots'))
-export const addGroupBot = (id: string, name: string) =>
-  data<{ id: string; token: string }>(http.post(path + '/' + id + '/bots', { name }))
+export interface GroupProfile {
+  name: string
+  description: string
+  avatarColor: string
+  avatarText?: string
+  avatarOutline?: boolean
+  avatarImage?: string
+}
+export const profileAvatar = (room: string, version: number, bot?: string) =>
+  path + '/' + room + (bot ? '/bots/' + bot : '/profile') + '/avatar?v=' + version
+export const saveProfile = (room: string, input: GroupProfile, bot?: string) =>
+  data<void>(http.put(path + '/' + room + (bot ? '/bots/' + bot : '/profile'),input))
+export const removeMembers = (room: string, members: string[]) =>
+  data<void>(http.post(path + '/' + room + '/members/remove',members))
+export const botDetail = (room: string, bot: string) =>
+  data<{token: string | null}>(http.get(path + '/' + room + '/bots/' + bot))
+export const resetBot = (room: string, bot: string) =>
+  data<{token: string}>(http.post(path + '/' + room + '/bots/' + bot + '/reset'))
+export const addGroupBot = (id: string, input: GroupProfile) =>
+  data<{ id: string; token: string }>(http.post(path + '/' + id + '/bots', input))
 export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
