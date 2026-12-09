@@ -20,6 +20,40 @@ current_main() {
     { echo 'main has advanced; use the newer delivery' >&2; return 1; }
 }
 current_main
+if [[ "$action" == desktop-auto ]]; then
+  run=$(gh api "repos/wayuwadi/wao/actions/workflows/desktop-windows.yml/runs?branch=main&head_sha=$sha&status=success" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .head_repository.full_name=="wayuwadi/wao")] | first.id')
+  [[ "$run" =~ ^[0-9]+$ ]]
+  gh api "repos/wayuwadi/wao/actions/runs/$run/artifacts" > "$work/artifacts.json"
+  for ((i=0; i<80; i++)); do
+    current_main
+    [[ "$(remote base | tr -d '\r')" == "$sha" ]] && break
+    sleep 25
+  done
+  [[ "$(remote base | tr -d '\r')" == "$sha" ]]
+  for platform in mac windows; do
+    name=WAO-Mac-arm64-internal
+    if [[ "$platform" == windows ]]; then name=WAO-Windows-x64-internal; fi
+    id=$(jq -er --arg name "$name" '[.artifacts[]|select(.name==$name and (.expired|not))]|select(length==1)|.[0].id' "$work/artifacts.json")
+    gh api "repos/wayuwadi/wao/actions/artifacts/$id/zip" > "$work/$platform.zip"
+    current_main
+    remote "desktop-bundle $sha $run $platform" < "$work/$platform.zip"
+  done
+  for ((i=0; i<90; i++)); do
+    current_main
+    state=$(remote "desktop-state $sha" | tr -d '\r')
+    if [[ "$state" == ready ]]; then
+      remote "desktop $sha"
+      state=$(remote "desktop-state $sha" | tr -d '\r')
+    fi
+    if [[ "$state" == published ]]; then
+      echo "Private signer verified and published Mac and Windows for $sha" >> "$GITHUB_STEP_SUMMARY"
+      exit 0
+    fi
+    sleep 30
+  done
+  echo 'Desktop manifest did not reach the requested commit' >&2
+  exit 1
+fi
 if [[ "$action" == desktop ]]; then
   remote "desktop $sha"
   exit 0

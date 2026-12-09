@@ -2,7 +2,6 @@ name: PC desktop
 on:
   push:
     branches: [main]
-    paths: ['deploy/jenkins/client/**', 'wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
   pull_request:
     paths: ['deploy/jenkins/client/**', 'wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
   workflow_dispatch:
@@ -24,6 +23,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node wao-client/scripts/pc-version.mjs --main-build
       - run: node wao-client/scripts/pc-version.mjs
       - run: npm ci --prefix wao-game
       - run: npm ci --prefix wao-web
@@ -75,6 +76,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node wao-client/scripts/pc-version.mjs --main-build
       - uses: actions/cache@v4
         with:
           path: |

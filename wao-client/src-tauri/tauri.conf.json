@@ -60,7 +60,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczNThGNDhGQjQxREFENTcKUldSWHJSMjBqL1JZYzQ3STFDSDNaV3Z2WkkrVFgrNUd4eWxpZmNsUUxSOFp3SjBLV2tCU2RCeEgK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0RTVBMDU0MjRFMjg1RTAKUldUZ2hlSWtWS0RscE5DdDAxN3ZUYjhEeVgyNmFyYjM0K0cyUWJSK1BNcmRJWjJiSlBBN1pNeVYK",
       "endpoints": [
         "https://wao.wayuwa.cn/downloads/desktop/client/latest.json"
       ],

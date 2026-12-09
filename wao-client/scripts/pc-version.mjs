@@ -1,5 +1,6 @@
 // The stable shell has its own version:set command. Only touch the two PC overrides.
 import { readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const platforms = ['macos', 'windows']
@@ -32,4 +33,12 @@ export function pcVersion(next, directory = new URL('../src-tauri/', import.meta
     throw Error('Mac 与 Windows 版本不同，请使用 npm run pc:version -- <版本> 同步更新')
   return configs[0].version
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) console.log(pcVersion(process.argv[2]))
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let version = process.argv[2]
+  if (version === '--main-build') {
+    const count = execFileSync('git', ['rev-list', '--first-parent', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
+    if (!/^[1-9]\d*$/.test(count)) throw Error('无法确定 main 构建序号')
+    version = pcVersion().split('-')[0] + '-alpha.' + count
+  }
+  console.log(pcVersion(version))
+}

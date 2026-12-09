@@ -46,11 +46,11 @@ def payloads(version):
     return [f"WAO-{version}.app.tar.gz", f"WAO-{version}-setup.exe"]
 
 
-def verify_pair(root, raw, sha, node=None):
+def verify_pair(root, raw, sha, node=None, build_version=None):
     receipt = raw / "release.json"
     verify(root, raw, [receipt], node=node)
     record = json.loads(receipt.read_text(encoding="utf-8"))
-    version = version_of(root)
+    version = build_version or version_of(root)
     if record["commit"] != sha or record["version"] != version:
         raise ValueError("签名记录与 main 不匹配")
     if record["files"] != {name: digest(raw / name) for name in payloads(version)}:
@@ -89,8 +89,13 @@ def stage(raw, output, version, notes, commit=None):
     return combined
 
 
-def publish(root, raw, destination, sha, *, node=None):
+def publish(root, raw, destination, sha, *, node=None, automatic=False):
     version = version_of(root)
+    if automatic:
+        candidate = json.loads((raw / "release.json").read_text(encoding="utf-8"))["version"]
+        if not re.fullmatch(re.escape(version.split("-")[0]) + r"-alpha\.[1-9][0-9]{0,8}", candidate):
+            raise ValueError("Invalid automatic build version")
+        version = candidate
     destination.mkdir(parents=True, exist_ok=True)
     manifest = destination / "latest.json"
     lock = destination / ".publishing"
@@ -108,7 +113,7 @@ def publish(root, raw, destination, sha, *, node=None):
                 if source.is_symlink() or not source.is_file() or not source.stat().st_size:
                     raise ValueError("签名包文件异常")
                 shutil.copyfile(source, snapshot / name)
-            record = verify_pair(root, snapshot, sha, node=node)
+            record = verify_pair(root, snapshot, sha, node=node, build_version=version)
             out = Path(work) / "stage"
             new = stage(snapshot, out, version, record["notes"], sha)
             previous = [manifest] if manifest.exists() else [

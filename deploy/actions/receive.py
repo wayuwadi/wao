@@ -196,6 +196,26 @@ def promote(base, release_id):
     raise TimeoutError("Coordinator confirmation pending; inspect before retry")
 
 
+def desktop_bundle(config, sha, run, platform, source):
+    queue = Path(config["desktopQueue"]) / sha / run
+    queue.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=queue, delete=False) as archive:
+        incoming = Path(archive.name)
+    try:
+        size = 0
+        with incoming.open("wb") as f:
+            while chunk := source.read(1024 * 1024):
+                size += len(chunk)
+                if size > 512 * 1024 * 1024:
+                    raise ValueError("Desktop artifact too large")
+                f.write(chunk)
+        if not size:
+            raise ValueError("Missing desktop artifact")
+        os.replace(incoming, queue / (platform + ".zip"))
+    finally:
+        incoming.unlink(missing_ok=True)
+
+
 def desktop(base, config, sha):
     active = read(base / "active.json")
     if active["sha"] != sha or not re.fullmatch(IDENTIFIER, active["id"]):
@@ -207,7 +227,8 @@ def desktop(base, config, sha):
     spec.loader.exec_module(updates)
     destination = Path(config["desktopReleaseDirectory"])
     raw = Path(config["desktopInbox"]) / sha
-    updates.publish(root, raw, destination, sha, node=config.get("verificationNode"))
+    updates.publish(root, raw, destination, sha, node=config.get("verificationNode"),
+                    automatic=bool(config.get("desktopQueue")))
 
 
 def main():
@@ -247,6 +268,22 @@ def main():
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])
+    elif match := re.fullmatch(f"desktop-bundle ({SHA}) ([1-9][0-9]{{0,19}}) (mac|windows)", command):
+        if read(base / "active.json")["sha"] != match[1]:
+            raise ValueError("Wait for the matching website before delivering desktop artifacts")
+        desktop_bundle(config, *match.groups(), sys.stdin.buffer)
+    elif match := re.fullmatch(f"desktop-state ({SHA})", command):
+        manifest = Path(config["desktopReleaseDirectory"]) / "latest.json"
+        if manifest.is_file() and read(manifest).get("commit") == match[1]:
+            # Transport copies belong to the receiver; keep the signed inbox and released files.
+            queue = Path(config["desktopQueue"]) / match[1]
+            if queue.is_dir():
+                shutil.rmtree(queue)
+            print("published")
+        elif (Path(config["desktopInbox"]) / match[1] / "release.json").is_file():
+            print("ready")
+        else:
+            print("pending")
     elif match := re.fullmatch(f"desktop ({SHA})", command):
         with release_lock(base):
             desktop(base, config, match[1])
