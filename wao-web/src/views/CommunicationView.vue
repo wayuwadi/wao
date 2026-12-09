@@ -72,7 +72,9 @@ function preference(key: string, value?: string) {
     return null
   }
 }
+const threadView = ref<InstanceType<typeof RoomThread>>()
 function open(id: string) {
+  if (active.value === id && !list.value && !creating.value) threadView.value?.openLatest()
   active.value = id
   list.value = false
   creating.value = false
@@ -121,7 +123,7 @@ async function loadContacts() {
   }
 }
 watch(
-  me,
+  [() => session.account?.accountId, me],
   () => {
     generation++
     autoAttempted = false
@@ -139,13 +141,13 @@ watch(
     const value = preference('skin')
     skin.value = value && skins.includes(value) ? value : '极光'
     fx.value = Number(preference('fx') ?? 2)
-    if (me.value) {
-      restore()
-      void loadContacts()
-    }
+    if (me.value) restore()
   },
   { immediate: true },
 )
+watch([() => store.ready, () => store.state.rooms.length, me], ([ready, count, member]) => {
+  if (ready && !count && member) void loadContacts()
+}, { immediate: true })
 function start(ids: string[] = []) {
   fold(false)
   selected.value = ids
@@ -322,13 +324,15 @@ onBeforeUnmount(() => {
       </template>
     </aside>
     <RoomThread
+      ref="threadView"
       v-if="current"
-      :key="me + ':' + current.id + ':' + current.joinedSeq"
+      :key="session.account?.accountId + ':' + me + ':' + current.id + ':' + current.joinedSeq"
       :room="current"
       :title="name(current)"
       :people="people(current.id)"
       :contacts="contacts"
       :visible="!list && !creating"
+      @contacts="loadContacts"
       @back="list = true"
       @appearance="appearance = !appearance"
       @group="

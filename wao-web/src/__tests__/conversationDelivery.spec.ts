@@ -97,12 +97,35 @@ describe('聊天发送与阅读', () => {
     expect(send.mock.calls.map((c) => c[1].body)).toEqual(['第一条', '第二条', '第二条'])
     expect(send.mock.calls[2]?.[1].nonce).toBe(send.mock.calls[1]?.[1].nonce)
   })
-  it('100条积压先从第一条加载，只在前台明确阅读后回执到屏内末条', async () => {
-    const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(1, 60))
+  it('快速重开直接显示缓存，序号前进后后台拉取最新消息', async () => {
+    const r = { ...room, lastSeq: 61, unread: 3 }
+    const store = useConversations()
+    store.state.rooms = [r]
+    const latest = defer<api.Page>()
+    const messages = vi.spyOn(api, 'messages').mockResolvedValueOnce(page(2, 61)).mockReturnValue(latest.promise)
+    await start(r)
+    w.unmount()
+    await start(r)
+    expect(w.find('[data-seq="61"]').exists()).toBe(true)
+    expect(messages).toHaveBeenCalledTimes(1)
+    w.unmount()
+    await start({ ...r, lastSeq: 200 })
+    expect(w.text()).not.toContain('正在读取消息')
+    expect(w.find('[data-seq="61"]').exists()).toBe(true)
+    expect(messages.mock.calls[1]).toEqual(['r', undefined])
+    latest.resolve(page(141, 200))
+    await flushPromises()
+    expect(w.find('[data-seq="200"]').exists()).toBe(true)
+    expect(w.find('[data-seq="61"]').exists()).toBe(false)
+  })
+  it('100 条积压直接显示最新页，只有前台明确阅读才回执到屏内末条', async () => {
+    const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(41, 100))
     const read = vi.spyOn(api, 'read').mockRejectedValueOnce(Error('网络中断')).mockResolvedValue()
     await start({ ...room, unread: 100, lastSeq: 100, firstUnreadSeq: 1 })
-    expect(messages).toHaveBeenCalledWith('r', 61)
-    expect(w.find('[data-seq="1"]').exists()).toBe(true)
+    expect(messages).toHaveBeenCalledWith('r', undefined)
+    expect(w.find('[data-seq="100"]').exists()).toBe(true)
+    expect(w.find('[data-seq="1"]').exists()).toBe(false)
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
     const bounds = (top: number, bottom: number) =>
       ({ top, bottom, height: bottom - top }) as DOMRect
@@ -110,7 +133,7 @@ describe('聊天发送与阅读', () => {
       this: HTMLElement,
     ) {
       const seq = Number(this.dataset.seq)
-      return seq ? bounds((seq - 1) * 20, seq * 20) : bounds(0, 100)
+      return seq ? bounds((seq - 41) * 20, (seq - 40) * 20) : bounds(0, 100)
     })
     const readHere = w.findAll('button').find((b) => b.text().includes('读至此处'))!
     await w.get('[role="log"]').trigger('scroll')
@@ -126,15 +149,15 @@ describe('聊天发送与阅读', () => {
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     await readHere.trigger('click')
     await flushPromises()
-    expect(read.mock.calls).toEqual([['r', 5]])
+    expect(read.mock.calls).toEqual([['r', 45]])
     await w.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(read.mock.calls).toEqual([
-      ['r', 5],
-      ['r', 5],
+      ['r', 45],
+      ['r', 45],
     ])
     await w.setProps({
-      room: { ...room, unread: 80, readSeq: 20, lastSeq: 100, firstUnreadSeq: 21 },
+      room: { ...room, unread: 80, readSeq: 60, lastSeq: 100, firstUnreadSeq: 61 },
     })
     await readHere.trigger('click')
     await flushPromises()

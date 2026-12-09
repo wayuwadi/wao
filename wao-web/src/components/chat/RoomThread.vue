@@ -26,20 +26,22 @@ const props = defineProps<{
   contacts: Member[]
   visible: boolean
 }>()
-const emit = defineEmits(['back', 'appearance', 'group', 'shine'])
+const emit = defineEmits(['back', 'appearance', 'group', 'shine', 'contacts'])
 const store = useConversations(),
   session = useSessionStore(),
   data = useDataStore(),
   router = useRouter()
-const me = session.userId,
+const account = session.account?.accountId,
+  me = session.userId,
   id = props.room.id
 const outbox = useConversationOutbox()
 const outgoing = computed(() =>
   outbox.entries.filter((e) => e.roomId === id && e.joinedSeq === props.room.joinedSeq),
 )
-const rows = ref<im.Message[]>([]),
-  reactions = ref<im.Reaction[]>([]),
-  ready = ref(false),
+const cached = store.recentPage(props.room)
+const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
+  reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
+  ready = ref(!!cached),
   issue = ref(''),
   failure = ref('')
 const stream = ref<HTMLElement>(),
@@ -98,7 +100,7 @@ const summary = ref(''),
   noteId = ref(''),
   saved = ref(false)
 const choosing = ref(false),
-  hasOlder = ref(false),
+  hasOlder = ref((rows.value[0]?.seq ?? 0) > props.room.joinedSeq + 1),
   older = ref(false),
   away = ref(false),
   newCount = ref(0)
@@ -197,7 +199,7 @@ watch(
     }
   },
 )
-const active = () => alive && me === session.userId
+const active = () => alive && me === session.userId && account === session.account?.accountId && !session.recoveryRequired
 const available = computed(() =>
   props.contacts.filter((m) => !props.people.some((p) => p.memberId === m.id)),
 )
@@ -279,7 +281,7 @@ function bottom() {
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
 let advanceTo = 0
-let pageEnd = initialUnread ? initialUnread + 59 : undefined
+let pageEnd: number | undefined
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
 const hasNewer = computed(() => ready.value && lastLoaded.value < props.room.lastSeq)
 let engaged = false,
@@ -370,11 +372,13 @@ async function reload() {
   const key = ++request
   try {
     const priorEnd = lastLoaded.value
-    // A suspended client may have missed many pages. Never replace the unread window with the latest page.
-    if (pageEnd === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
+    // Preserve the current history window when a reader has scrolled away from live messages.
+    if (away.value && pageEnd === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd = priorEnd + 60
-    const page = await im.messages(id, pageEnd === undefined ? undefined : pageEnd + 1)
+    const before = pageEnd === undefined ? undefined : pageEnd + 1
+    const page = await im.messages(id, before)
     if (!active() || request !== key) return
+    if (before === undefined) store.rememberPage(props.room, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
@@ -396,21 +400,19 @@ async function reload() {
         ?.scrollIntoView({ block: 'start' })
       advanceTo = 0
       intentUntil = 0
-    } else if (opening && initialUnread) {
-      stream.value?.querySelector('[data-unread-start]')?.scrollIntoView({ block: 'start' })
-    } else if (
-      !away.value &&
-      !hasNewer.value &&
-      (!initialUnread || engaged) &&
-      (!prior || first <= prior + 1)
-    ) {
+    } else if (opening) {
+      bottom()
+    } else if (!away.value && !hasNewer.value) {
       bottom()
       if (engaged && lastLoaded.value > prior && readingSurface()) readVisible()
     } else newCount.value += Math.max(0, lastLoaded.value - prior)
   } catch (e) {
     if (active() && key === request) {
       issue.value = reporting(e)
-      if ((e as { status?: number }).status === 404) {
+      const error = e as { status?: number; response?: { status?: number } }
+      if ([401, 403, 404].includes(error.status ?? error.response?.status ?? 0)) {
+        store.forgetPage(id)
+        reactions.value = []
         rows.value = []
         summary.value = ''
         results.value = []
@@ -432,7 +434,10 @@ async function history() {
     reactions.value.unshift(...page.reactions)
     hasOlder.value = page.messages.length === 60
     await nextTick()
-    if (el) el.scrollTop += el.scrollHeight - h
+    if (el) {
+      el.scrollTop += el.scrollHeight - h
+      scrolled()
+    }
   } catch (e) {
     failure.value = reporting(e)
     hasOlder.value = false
@@ -537,6 +542,7 @@ function settings(input: im.Settings) {
 }
 function panel(key: string) {
   drawer.value = drawer.value === key ? '' : key
+  if (drawer.value === 'info') emit('contacts')
   messageMenu.value?.close()
   invite.value = []
   groupTitle.value = props.title
@@ -657,7 +663,8 @@ async function save() {
     busy.value = false
   }
 }
-const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : 4500))
+const pageRefreshMs = 4500
+const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : pageRefreshMs))
 watch(
   () => props.room.lastSeq,
   () => {
@@ -677,15 +684,34 @@ watch(
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) void nextTick(() => poll.trigger())
+    if (visible) void nextTick(openLatest)
   },
 )
 watch(
   () => router.currentRoute.value.name,
   (name) => {
-    if (['communication', 'communication-window'].includes(String(name))) void nextTick(() => poll.trigger())
+    if (['communication', 'communication-window'].includes(String(name))) void nextTick(openLatest)
   },
 )
+function openLatest() {
+  resetIntent()
+  const leavingHistoryPage = pageEnd !== undefined
+  advanceTo = 0
+  pageEnd = undefined
+  bottom()
+  if (leavingHistoryPage) void reload()
+  else void poll.trigger()
+}
+defineExpose({ openLatest })
+let blurredAtSeq = props.room.lastSeq
+function leaveWindow() {
+  blurredAtSeq = props.room.lastSeq
+  resetIntent()
+}
+function focusWindow() {
+  if (props.room.unread && props.room.lastSeq > blurredAtSeq && readingSurface()) openLatest()
+  updateReadingLock()
+}
 // Signal the visible conversation across main and detached windows without storing a stale focus flag.
 let releaseReading: (() => void) | undefined
 function updateReadingLock() {
@@ -703,21 +729,23 @@ function updateReadingLock() {
 watch([away, drawer, call, () => props.visible, () => router.currentRoute.value.fullPath], updateReadingLock, { flush: 'post' })
 onMounted(() => {
   updateReadingLock()
-  window.addEventListener('focus', updateReadingLock)
+  window.addEventListener('focus', focusWindow)
   window.addEventListener('blur', updateReadingLock)
   document.addEventListener('visibilitychange', updateReadingLock)
-  window.addEventListener('blur', resetIntent)
+  window.addEventListener('blur', leaveWindow)
   document.addEventListener('visibilitychange', resetIntent)
-  poll.start()
+  if (cached) bottom()
+  const fresh = cached && Date.now() - cached.fetchedAt < pageRefreshMs && lastLoaded.value === props.room.lastSeq
+  poll.start(!fresh)
 })
 onBeforeUnmount(() => {
   alive = false
   resetIntent()
   releaseReading?.()
-  window.removeEventListener('focus', updateReadingLock)
+  window.removeEventListener('focus', focusWindow)
   window.removeEventListener('blur', updateReadingLock)
   document.removeEventListener('visibilitychange', updateReadingLock)
-  window.removeEventListener('blur', resetIntent)
+  window.removeEventListener('blur', leaveWindow)
   document.removeEventListener('visibilitychange', resetIntent)
   leaveMedia()
   poll.stop()
@@ -821,7 +849,7 @@ onBeforeUnmount(() => {
                       :src="im.fileUrl(id, m.seq)"
                       :alt="m.fileName"
                       loading="lazy"
-                      @load="!initialUnread && !hasNewer && !away && bottom()"
+                      @load="!hasNewer && !away && bottom()"
                     />
                     <audio
                       v-else-if="m.mediaType?.startsWith('audio/')"

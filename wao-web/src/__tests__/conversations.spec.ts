@@ -47,6 +47,22 @@ describe('沟通 · 私聊与群聊', () => {
     login('b')
     expect(store.unread).toBe(0)
   })
+  it('最近消息在退出会话、重新加入和切换账号时失效', async () => {
+    const store = useConversations()
+    const room = { ...direct, joinedSeq: 1 }
+    const page = { messages: [], reactions: [] }
+    store.state.rooms = [room]
+    store.rememberPage(room, page)
+    expect(store.recentPage(room)?.page).toEqual(page)
+    expect(store.recentPage({ ...room, joinedSeq: 3 })).toBeUndefined()
+    vi.spyOn(im, 'inbox').mockResolvedValue({ rooms: [], people: [], calls: [] })
+    await store.refresh()
+    expect(store.recentPage(room)).toBeUndefined()
+    store.state.rooms = [room]
+    store.rememberPage(room, page)
+    login('b')
+    expect(store.recentPage(room)).toBeUndefined()
+  })
   it('附件只走会话专用上传路径，携带相同发送编号和引用', async () => {
     const post = vi.spyOn(http, 'post').mockResolvedValue({ data: { data: 7 } })
     const draft = { nonce: 'nonce001', body: '你好', reply: 3 }
