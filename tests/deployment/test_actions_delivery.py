@@ -44,9 +44,9 @@ class ActionsDelivery(unittest.TestCase):
             sha=self.old_sha, id=self.old_id, serverHash=receive.digest(self.old / "server.jar"),
             gatewayHash=receive.digest(self.old / "gateway.jar")))
 
-    def stage(self, changed=False, tamper=False):
+    def stage(self, changed=False, tamper=False, baseline=None):
         output = self.root / "release.zip"
-        package.package(self.source, output, changed)
+        package.package(self.source, output, changed, baseline)
         if tamper:
             with zipfile.ZipFile(output, "a") as jar:
                 jar.writestr("web/../other", "x")
@@ -90,6 +90,41 @@ class ActionsDelivery(unittest.TestCase):
         receive.atomic(self.base / "staged.json", {**staged, "serverHash": "unexpected"})
         with self.assertRaisesRegex(ValueError, "immutable manifest"):
             receive.staged_release(self.base, self.sha)
+
+    def test_static_delta_rebuilds_complete_release_and_rejects_corrupt_baseline(self):
+        name = "web/index.html"
+        prior = self.old / name
+        prior.parent.mkdir()
+        prior.write_bytes((self.source / "wao-web/dist/index.html").read_bytes())
+        hashes = {name: receive.digest(prior).upper()}
+        active = receive.read(self.base / "active.json")
+        receive.atomic(self.base / "active.json", {**active, "files": hashes})
+        release = self.stage(baseline=hashes)
+        archive = self.root / "release.zip"
+        with zipfile.ZipFile(archive) as z:
+            self.assertNotIn(name, z.namelist())
+            self.assertEqual(json.loads(z.read(receive.REUSE_INDEX))[name], hashes[name].lower())
+        self.assertEqual((self.base / "releases" / release / name).read_bytes(), prior.read_bytes())
+        archive.unlink()
+        prior.write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.stage(baseline=hashes)
+        self.assertEqual(receive.read(self.base / "staged.json")["id"], release)
+
+    def test_upload_leaves_lock_free_and_rechecks_base_at_completion(self):
+        base = self.base
+
+        class ChangingStream(io.BytesIO):
+            def read(self, size):
+                with receive.release_lock(base):
+                    receive.atomic(base / "active.json", {"sha": "c" * 40})
+                return super().read(size)
+
+        data = b"in flight"
+        with self.assertRaisesRegex(ValueError, "Active release changed"):
+            receive.stage(base, self.sha, self.old_sha, "1", False, hashlib.sha256(data).hexdigest(),
+                          ChangingStream(data))
+        self.assertFalse((base / "staged.json").exists())
 
     def test_retry_after_interrupted_handoff_delivers_the_same_request(self):
         release = self.stage()
