@@ -26,7 +26,7 @@ import GroupBots from './GroupBots.vue'
 import { accessAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
-import { installedEmoji, type ChatEmoji, emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
+import { prepareChatEmoji, type ChatEmoji, emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import { chatImageType } from '@/utils/chatImage'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -938,7 +938,7 @@ function updateReadingLock() {
 }
 watch([away, drawer, groupTabActive, call, () => props.visible, () => router.currentRoute.value.fullPath], updateReadingLock, { flush: 'post' })
 onMounted(() => {
-  void installedEmoji()
+  void prepareChatEmoji()
   updateReadingLock()
   window.addEventListener('focus', focusWindow)
   window.addEventListener('blur', updateReadingLock)
@@ -1174,7 +1174,7 @@ onBeforeUnmount(() => {
             @click="attachments = attachments.filter(a => a.key !== entry.key)"><i class="ri-close-line" /></button>
         </div>
       </div>
-      <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @text="insertText" @close="emoji = false" />
+      <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
       <div class="im-row im-compose-tools">
         <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><i class="ri-font-size" /></button>
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" aria-controls="chat-emoji-picker" @mousedown.prevent @click="toggleEmoji"><i class="ri-emotion-happy-line" /></button>

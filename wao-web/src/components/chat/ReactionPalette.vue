@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { activeEmojiPack, installedEmoji, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
-import { defaultReactions, reactionLabel } from '@/utils/chatReactions'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { chatEmojiPack, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
+import { reactionLabel } from '@/utils/chatReactions'
 const props = defineProps<{ anchor: HTMLElement; member: string }>()
 const emit = defineEmits<{ choose: [value: string]; close: []; enter: []; leave: [] }>()
 const panel = ref<HTMLElement>(),
   pos = ref({ left: 0, top: 0 }),
   positioned = ref(false)
-const pack = activeEmojiPack
 const key = 'wao.im.reactions.' + props.member
 const recent = ref<string[]>([])
 const countKey = key + '.count'
@@ -23,20 +22,12 @@ try {
 } catch {
   /* 无本地记录 */
 }
-const sprites = computed(
-  () =>
-    new Map(
-      (pack.value?.items || [])
-        .filter((e) => /^[\w-]{1,64}$/.test(e.key))
-        .map((e) => ['fs|' + e.key + '|' + e.label.replace(/\|/g, '').slice(0, 48), e]),
-    ),
+const sprites = new Map(
+  chatEmojiPack.items.map((e) => ['fs|' + e.key + '|' + e.label.replace(/\|/g, '').slice(0, 48), e] as const),
 )
-const choices = computed(() =>
-  sprites.value.size ? Array.from(sprites.value.keys()) : defaultReactions,
-)
-function style(e?: ChatEmoji) {
-  if (!e || !pack.value) return
-  return spriteStyle(pack.value, e, 23)
+const choices = Array.from(sprites.keys())
+function style(emoji?: ChatEmoji) {
+  return emoji && spriteStyle(chatEmojiPack, emoji, 23)
 }
 function place() {
   if (!panel.value) return
@@ -78,15 +69,12 @@ function esc(e: KeyboardEvent) {
     props.anchor.focus()
   }
 }
-onMounted(async () => {
+onMounted(() => {
   place()
   window.addEventListener('resize', place)
   document.addEventListener('scroll', place, true)
   document.addEventListener('pointerdown', outside)
   document.addEventListener('keydown', esc)
-  await installedEmoji()
-  await nextTick()
-  place()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', place)

@@ -5,8 +5,6 @@ import axios from "../../wao-web/node_modules/axios/index.js"
 import Workspace from './mac/Workspace.vue'
 import { installTransport, prepareDesktopUpload } from './mac/transport'
 const network = axios.getAdapter(http.defaults.adapter)
-import { invoke } from '@tauri-apps/api/core'
-window.waoInstalledChatEmoji = () => invoke('installed_chat_emoji')
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
   http.defaults.adapter = async config => {
     await prepareDesktopUpload(config)
