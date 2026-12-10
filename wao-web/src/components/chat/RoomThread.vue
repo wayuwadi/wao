@@ -550,8 +550,6 @@ const body = (m: im.Message) =>
 const quoteTarget = computed(() => (reply.value ? rows.value.find((m) => m.seq === reply.value) : undefined))
 const quoteIsImage = (m: im.Message) =>
   !!m.replySeq && (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
-const caption = (seq?: number) => bodyOf(rows.value.find((m) => m.seq === seq))
-const bodyOf = (m?: im.Message) => (m ? m.author + ' · ' + body(m) : '原消息')
 const time = (s: string) =>
   new Date(s).toDateString() === new Date().toDateString()
     ? s.slice(11, 16)
@@ -1704,16 +1702,17 @@ onBeforeUnmount(() => {
               <div class="im-bubble-line">
                 <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                  <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
+                  <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
                     <img
                       v-if="quoteIsImage(m)"
                       class="im-quote-thumb"
                       :src="im.fileUrl(id, m.replySeq)"
                       alt=""
                     />
-                    <span class="im-clip">{{
-                      (m.quoteAuthor ? m.quoteAuthor + '：' : '') + (m.quote || (quoteIsImage(m) ? '[图片]' : ''))
-                    }}</span>
+                    <span class="im-quote-content">
+                      <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
+                      <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                    </span>
                   </button>
                   <div v-if="editing?.seq === m.seq">
                     <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
@@ -1829,16 +1828,23 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
-      <button v-if="reply" class="im-quote im-quote-compose" @click="reply = undefined">
-        <span class="im-quote-dismiss" aria-hidden="true">×</span>
-        <img
-          v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType)"
-          class="im-quote-thumb"
-          :src="im.fileUrl(id, reply)"
-          alt=""
-        />
-        <span class="im-clip">{{ caption(reply) }}</span>
-      </button>
+      <div v-if="reply" class="im-quote-compose">
+        <div class="im-quote">
+          <img
+            v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType)"
+            class="im-quote-thumb"
+            :src="im.fileUrl(id, reply)"
+            alt=""
+          />
+          <span class="im-quote-content">
+            <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
+            <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
+          </span>
+        </div>
+        <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined">
+          <i class="ri-close-line" aria-hidden="true" />
+        </button>
+      </div>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><i class="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
         <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">

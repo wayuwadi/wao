@@ -145,6 +145,29 @@ class ConversationServiceTest {
         verify(db, never()).leave("r","peer");
     }
 
+    @Test void botWritesReturnTheSavedProfileWithoutScanningAllBots() {
+        when(db.access("r", "owner")).thenReturn(new Access(0, 5, "owner", false, false));
+        var requested = new Profile(" 通知 ", " 描述 ", "", "#4989ff", false, null);
+        assertThatThrownBy(() -> service.createBot("owner", "r",
+                new Profile("错误", "", "", "blue", false, null))).isInstanceOf(BadRequestException.class);
+        verify(db, never()).addBot(anyString(), any(), any(), anyString(), any(), any());
+
+        var created = service.createBot("owner", "r", requested);
+        var profile = new ConversationMapper.Bot(created.id(), "通知", "描述", "#4989ff", 0);
+        assertThat(created.profile()).isEqualTo(profile);
+        assertThat(created.token()).matches("[0-9a-f]{64}");
+        verify(db).addBot(eq("r"), eq(profile), isNull(), matches("[0-9a-f]{64}"), any(), any());
+        verify(db, never()).setSecret(anyString(), anyString(), anyString(), any(), any());
+
+        var updated = new ConversationMapper.Bot(created.id(), "通知", "描述", "#4989ff", 3);
+        when(db.bot("r", created.id())).thenReturn(updated);
+        assertThat(service.updateBot("owner", "r", created.id(), requested)).isEqualTo(updated);
+        verify(db).botProfile("r", created.id(), "通知", "描述", "#4989ff", false, null);
+        assertThatThrownBy(() -> service.updateBot("owner", "r", "unavailable", requested))
+                .isInstanceOf(NotFoundException.class);
+        verify(db, never()).bots(anyString());
+    }
+
     @Test void onlyGroupOwnerAssignsExistingMembersAndRevocationAppliesImmediately() {
         when(db.access("r","owner")).thenReturn(new Access(0,5,"owner",false,false));
         when(db.access("r","member")).thenReturn(new Access(0,5,"owner",false,false));
@@ -161,12 +184,12 @@ class ConversationServiceTest {
         assertThatThrownBy(() -> service.botDetail("m","r","b")).isInstanceOf(ForbiddenException.class);
         assertThatThrownBy(() -> service.resetBot("m","r","b")).isInstanceOf(ForbiddenException.class);
         when(db.access("r","o")).thenReturn(new Access(0,0,"o",false,false));
-        when(db.bots("r")).thenReturn(List.of(new ConversationMapper.Bot("b","test","","#4989ff",0)));
+        when(db.botSecret("r","b")).thenReturn(new ConversationMapper.BotSecret("b",null,null));
         assertThatThrownBy(() -> service.botDetail("o","r","other")).isInstanceOf(NotFoundException.class);
         assertThat(service.botDetail("o","r","b").token()).isNull();
         verify(db,never()).setSecret(anyString(),anyString(),anyString(),any(),any());
         var encrypted = crypto.encrypt("local-test");
-        when(db.botSecret("r","b")).thenReturn(new ConversationMapper.BotSecret(encrypted.ciphertext(),encrypted.nonce()));
+        when(db.botSecret("r","b")).thenReturn(new ConversationMapper.BotSecret("b",encrypted.ciphertext(),encrypted.nonce()));
         assertThat(service.botDetail("o","r","b").token()).isEqualTo("local-test");
     }
 

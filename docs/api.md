@@ -270,7 +270,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 - `PATCH /api/conversations/{id}/organization` 仅修改当前成员的 `flagged`、`label`、`unread` 或 `completed`。完成后的会话可在「已完成」恢复；出现新消息时自动回到列表。原有置顶、静音仍走会话设置接口。
 - 群主在「群设置 → 群成员 → 设置群管理员」任免当前群的管理员，接口为 `PUT /api/conversations/{id}/members/{member}/admin?enabled=true|false`。会话成员的 `groupAdmin` 字段表示当前角色。群管理员可邀请或移除普通成员，退群后再次加入时恢复为普通成员。仅群主可移除其他管理员、任免管理员或解散群。
 - 群主及群管理员使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。
-- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主及群管理员可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主及群管理员可确认后用 `POST .../bots/{bot}/reset` 更换地址。
+- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主及群管理员可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。创建回执包含 `id`、`token` 和 `profile`，编辑回执返回更新后的机器人资料（含头像版本）。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主及群管理员可确认后用 `POST .../bots/{bot}/reset` 更换地址。
 - 向机器人专属地址 `POST /api/public/group-hook/{token}`，使用 `Content-Type: application/json`，正文可为 `{"text":"构建已完成"}` 或 `{"msg_type":"text","content":{"text":"构建已完成"}}`。地址只允许向绑定群投递，成功返回消息序号，移除后返回 404。请将地址作为凭据保存。
 - 群通知也支持飞书 v1 卡片格式的一个子集。使用 `msg_type: "interactive"`，标题和正文使用 `plain_text`，操作区支持 HTTPS 链接按钮。聊天记录显示卡片，引用和搜索使用可读文字。示例：
 

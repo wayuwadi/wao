@@ -674,7 +674,11 @@ describe('聊天发送与阅读', () => {
 
     expect(reply.text()).toBe('引用回复')
     await reply.trigger('click')
-    expect(w.get('.im-quote-compose').text()).toContain('消息1')
+    expect(w.get('.im-quote-compose strong').text()).toBe('另一人')
+    expect(w.get('.im-quote-compose .im-quote-excerpt').text()).toBe('消息1')
+    await w.get('[aria-label="取消引用"]').trigger('click')
+    expect(w.find('.im-quote-compose').exists()).toBe(false)
+    await reply.trigger('click')
     expect(draft.element.value).toBe('已有草稿')
     expect(focus).toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
@@ -702,8 +706,12 @@ describe('聊天发送与阅读', () => {
     await start({ ...room, lastSeq: 2 })
     const quoteBtn = w.get('article[data-seq="2"] .im-quote')
     expect(quoteBtn.find('img.im-quote-thumb').attributes('src')).toBe('/api/conversations/r/files/1')
+    expect(quoteBtn.get('strong').text()).toBe('另一人')
+    expect(quoteBtn.get('.im-quote-excerpt').text()).toBe('[图片]')
     expect(quoteBtn.text()).not.toContain('image.png')
-    expect(quoteBtn.text()).toContain('[图片]')
+    await quoteBtn.trigger('click')
+    await flushPromises()
+    expect(w.get('[data-seq="1"]').classes()).toContain('lit')
   })
 
   it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {

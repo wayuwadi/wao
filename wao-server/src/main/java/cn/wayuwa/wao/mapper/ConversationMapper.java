@@ -294,8 +294,8 @@ public interface ConversationMapper {
     void organize(String room, String me, Boolean flagged, String label, Boolean unread, Boolean completed, long seq);
 
     record Bot(String id, String name, String description, String avatarColor, long avatarVersion) {}
-    record BotSecret(byte[] ciphertext, byte[] nonce) {}
-    @Select("SELECT token_cipher AS ciphertext,token_nonce AS nonce FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
+    record BotSecret(String id, byte[] ciphertext, byte[] nonce) {}
+    @Select("SELECT id,token_cipher AS ciphertext,token_nonce AS nonce FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
     BotSecret botSecret(String room, String bot);
     @Update("UPDATE im_bot SET token_hash=#{hash},token_cipher=#{cipher},token_nonce=#{nonce} WHERE room_id=#{room} AND id=#{bot}")
     int setSecret(String room,String bot,String hash,byte[] cipher,byte[] nonce);
@@ -321,8 +321,14 @@ public interface ConversationMapper {
     @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
     List<Bot> bots(String room);
 
-    @Insert("INSERT INTO im_bot(id,room_id,name,token_hash) VALUES(#{id},#{room},#{name},#{hash})")
-    void addBot(String id, String room, String name, String hash);
+    @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
+    Bot bot(String room, String bot);
+
+    @Insert("""
+        INSERT INTO im_bot(id,room_id,name,description,avatar_color,avatar_version,avatar_png,token_hash,token_cipher,token_nonce)
+        VALUES(#{bot.id},#{room},#{bot.name},#{bot.description},#{bot.avatarColor},#{bot.avatarVersion},#{png},#{hash},#{cipher},#{nonce})
+        """)
+    void addBot(String room, Bot bot, byte[] png, String hash, byte[] cipher, byte[] nonce);
 
     @Delete("DELETE FROM im_bot WHERE room_id=#{room} AND id=#{id}")
     void removeBot(String room, String id);

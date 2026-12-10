@@ -2,6 +2,7 @@ package cn.wayuwa.wao.controller;
 
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.*;
+import cn.wayuwa.wao.mapper.ConversationMapper.Bot;
 import cn.wayuwa.wao.mapper.ConversationMapper.Message;
 import cn.wayuwa.wao.service.AiAssistantService;
 import cn.wayuwa.wao.mapper.CallMapper;
@@ -127,7 +128,7 @@ public class ConversationController {
 
     @PutMapping("/{id}/profile")
     public ApiResponse<Void> profile(HttpServletRequest r,@PathVariable String id,@RequestBody Profile input) {
-        service.profile(actor(r),id,null,input); return ApiResponse.ok(null);
+        service.groupProfile(actor(r),id,input); return ApiResponse.ok(null);
     }
     @PutMapping("/{id}/members/{member}/admin")
     public ApiResponse<Void> setGroupAdmin(HttpServletRequest request, @PathVariable String id,
@@ -146,8 +147,8 @@ public class ConversationController {
             .header("X-Content-Type-Options","nosniff").body(service.profileAvatar(actor(r),id,bot));
     }
     @PutMapping("/{id}/bots/{bot}")
-    public ApiResponse<Void> botProfile(HttpServletRequest r,@PathVariable String id,@PathVariable String bot,@RequestBody Profile input) {
-        service.profile(actor(r),id,bot,input); return ApiResponse.ok(null);
+    public ApiResponse<Bot> botProfile(HttpServletRequest r,@PathVariable String id,@PathVariable String bot,@RequestBody Profile input) {
+        return ApiResponse.ok(service.updateBot(actor(r),id,bot,input));
     }
     @GetMapping("/{id}/bots/{bot}")
     public ApiResponse<NewBot> botDetail(HttpServletRequest r,@PathVariable String id,@PathVariable String bot) {
@@ -158,11 +159,11 @@ public class ConversationController {
         return ApiResponse.ok(service.resetBot(actor(r),id,bot));
     }
     @GetMapping("/{id}/bots")
-    public ApiResponse<List<cn.wayuwa.wao.mapper.ConversationMapper.Bot>> bots(HttpServletRequest request, @PathVariable String id) {
+    public ApiResponse<List<Bot>> bots(HttpServletRequest request, @PathVariable String id) {
         return ApiResponse.ok(service.bots(actor(request), id));
     }
     @PostMapping("/{id}/bots")
-    public ApiResponse<NewBot> addBot(HttpServletRequest request, @PathVariable String id, @RequestBody Profile input) {
+    public ApiResponse<CreatedBot> addBot(HttpServletRequest request, @PathVariable String id, @RequestBody Profile input) {
         return ApiResponse.ok(service.createBot(actor(request), id, input));
     }
     @DeleteMapping("/{id}/bots/{bot}")

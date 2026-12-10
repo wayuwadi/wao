@@ -141,8 +141,10 @@ export interface GroupProfile {
 }
 export const profileAvatar = (room: string, version: number, bot?: string) =>
   path + '/' + room + (bot ? '/bots/' + bot : '/profile') + '/avatar?v=' + version
-export const saveProfile = (room: string, input: GroupProfile, bot?: string) =>
-  data<void>(http.put(path + '/' + room + (bot ? '/bots/' + bot : '/profile'),input))
+export const saveProfile = (room: string, input: GroupProfile) =>
+  data<void>(http.put(path + '/' + room + '/profile', input))
+export const saveGroupBot = (room: string, bot: string, input: GroupProfile) =>
+  data<GroupBot | null>(http.put(path + '/' + room + '/bots/' + bot, input))
 export const setGroupAdmin = (room: string, member: string, enabled: boolean) =>
   data<void>(http.put(path + '/' + room + '/members/' + encodeURIComponent(member) + '/admin', null, { params: { enabled } }))
 export const removeMembers = (room: string, members: string[]) =>
@@ -152,7 +154,7 @@ export const botDetail = (room: string, bot: string) =>
 export const resetBot = (room: string, bot: string) =>
   data<{token: string}>(http.post(path + '/' + room + '/bots/' + bot + '/reset'))
 export const addGroupBot = (id: string, input: GroupProfile) =>
-  data<{ id: string; token: string }>(http.post(path + '/' + id + '/bots', input))
+  data<{ id: string; token: string; profile?: GroupBot }>(http.post(path + '/' + id + '/bots', input))
 export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
