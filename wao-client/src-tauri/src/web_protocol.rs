@@ -191,6 +191,64 @@ fn client_platform() -> &'static str {
     }
 }
 
+#[cfg(feature = "live-dev")]
+fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply> {
+    use tauri::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
+    static VITE: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    let path = req.uri().path_and_query().ok_or("缺少开发资源路径")?.as_str();
+    if req.method() != "GET" || !path.starts_with('/') {
+        return Ok(error(404, "开发资源不存在"));
+    }
+    let client = VITE.get_or_init(|| {
+        Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("无法初始化开发资源客户端")
+    });
+    let response = client
+        .get(format!("http://127.0.0.1:1430{path}"))
+        .header("accept", req.headers().get("accept").and_then(|v| v.to_str().ok()).unwrap_or("*/*"))
+        .send()?;
+    let mut out = Response::builder()
+        .status(response.status())
+        .header(CACHE_CONTROL, "no-store");
+    if let Some(kind) = response.headers().get(CONTENT_TYPE) {
+        out = out.header(CONTENT_TYPE, kind);
+        if kind.as_bytes().starts_with(b"text/html") {
+            if let Some(csp) = &app.config().app.security.dev_csp {
+                out = out.header(CONTENT_SECURITY_POLICY, csp.to_string());
+            }
+        }
+    }
+    Ok(out.body(response.bytes()?.to_vec())?)
+}
+
+fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
+    #[cfg(feature = "live-dev")]
+    if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") {
+        return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
+    }
+    #[cfg(not(feature = "live-dev"))]
+    let _ = req;
+    if let Some(result) = ui_update::resource(app, &path) {
+        result.unwrap_or_else(|_| error(404, "界面资源不可用"))
+    } else if let Some(asset) = app.asset_resolver().get(if label.starts_with("chat-") && path == "/communication/window" {
+        "/index.html".into()
+    } else {
+        path
+    }) {
+        let mut out = Response::builder().header("Content-Type", asset.mime_type());
+        if let Some(csp) = asset.csp_header() {
+            out = out.header("Content-Security-Policy", csp);
+        }
+        out.body(asset.bytes().to_vec()).unwrap()
+    } else {
+        error(404, "本机资源不存在")
+    }
+}
+
 pub(super) fn serve(
     ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
     req: Request<Vec<u8>>,
@@ -231,16 +289,8 @@ pub(super) fn serve(
             } else {
                 error(403, "无权访问此资源")
             }
-        } else if let Some(result) = ui_update::resource(&app, &path) {
-            result.unwrap_or_else(|_| error(404, "界面资源不可用"))
-        } else if let Some(asset) = app.asset_resolver().get(if label.starts_with("chat-") && path == "/communication/window" { "/index.html".into() } else { path }) {
-            let mut out = Response::builder().header("Content-Type", asset.mime_type());
-            if let Some(csp) = asset.csp_header() {
-                out = out.header("Content-Security-Policy", csp);
-            }
-            out.body(asset.bytes().to_vec()).unwrap()
         } else {
-            error(404, "本机资源不存在")
+            resource(&app, &label, &req, path)
         };
         reply.respond(response);
     });
