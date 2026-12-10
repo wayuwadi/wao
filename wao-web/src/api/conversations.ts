@@ -33,11 +33,15 @@ export interface Participant {
   name: string
   joinedSeq: number
   readSeq: number
+  clientVersion?: string | null
+  clientPlatform?: string | null
+  clientOutdated?: boolean
 }
 export interface Inbox {
   rooms: Room[]
   people: Participant[]
   calls: Ring[]
+  latestClientVersion?: string | null
 }
 export interface Message {
   seq: number
@@ -47,12 +51,21 @@ export interface Message {
   richBody?: string | null
   replySeq: number | null
   quote: string | null
+  quoteAuthor?: string | null
+  quoteFileName?: string | null
+  quoteMediaType?: string | null
   fileName: string | null
   mediaType: string | null
   createdAt: string
   revision: number
   recalled: boolean
   nonce?: string | null
+}
+export interface MessageAttachment {
+  seq: number
+  idx: number
+  fileName: string
+  mediaType: string
 }
 export interface Reaction {
   seq: number
@@ -62,6 +75,7 @@ export interface Reaction {
 export interface Page {
   messages: Message[]
   reactions: Reaction[]
+  attachments?: MessageAttachment[]
 }
 export interface Settings {
   pinned?: boolean
@@ -132,7 +146,8 @@ export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
   data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
-export const fileUrl = (id: string, seq: number) => path + '/' + id + '/files/' + seq
+export const fileUrl = (id: string, seq: number, idx = 0) =>
+  idx > 0 ? path + '/' + id + '/files/' + seq + '/' + idx : path + '/' + id + '/files/' + seq
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
 export const change = (id: string, m: Message, body: string, recall = false) =>
@@ -151,14 +166,15 @@ export const summarize = (id: string, sequences: number[]) =>
       { timeout: 330000 },
     ),
   )
-export function send(id: string, draft: Draft, file?: File) {
-  if (!file) return data<number>(http.post(path + '/' + id + '/messages', draft))
+export function send(id: string, draft: Draft, files?: File | File[]) {
+  const list = Array.isArray(files) ? files : files ? [files] : []
+  if (!list.length) return data<number>(http.post(path + '/' + id + '/messages', draft))
   const form = new FormData()
   form.append('nonce', draft.nonce)
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
-  form.append('file', file)
+  list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
 }
 

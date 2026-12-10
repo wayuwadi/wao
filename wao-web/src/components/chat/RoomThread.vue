@@ -23,12 +23,19 @@ import GroupMembers from './GroupMembers.vue'
 import GroupProfile from './GroupProfile.vue'
 import GroupAvatar from './GroupAvatar.vue'
 import GroupBots from './GroupBots.vue'
-import { accessAttachmentDraft } from '@/utils/chatAttachmentDrafts'
+import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji, emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import { chatImageType } from '@/utils/chatImage'
+import {
+  buildMessageSegments,
+  draftAttachmentKeys,
+  serializeRichAttachments,
+  type MessageSegment,
+  type NormalizedAttachment,
+} from '@/utils/chatMessageSegments'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
@@ -57,26 +64,87 @@ const outgoing = computed(() =>
 const cached = store.recentPage(props.room)
 const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
+  pageAttachments = ref<im.MessageAttachment[]>([...(cached?.page.attachments ?? [])]),
   ready = ref(!!cached),
   issue = ref(''),
   failure = ref('')
-const renderedHtml = computed(() => {
-  const sanitized = new Map<string, string>()
-  const add = (html?: string | null) => {
-    if (html && !sanitized.has(html)) sanitized.set(html, safeChatHtml(html))
+const messageSegments = computed(() => {
+  const map = new Map<number, MessageSegment[]>()
+  for (const m of rows.value) {
+    if (m.recalled) continue
+    const list: NormalizedAttachment[] = []
+    if (m.fileName) {
+      list.push({
+        idx: 0,
+        fileName: m.fileName,
+        mediaType: m.mediaType || '',
+        source: im.fileUrl(id, m.seq, 0),
+      })
+    }
+    for (const extra of pageAttachments.value) {
+      if (extra.seq === m.seq) {
+        list.push({
+          idx: extra.idx,
+          fileName: extra.fileName,
+          mediaType: extra.mediaType,
+          source: im.fileUrl(id, m.seq, extra.idx),
+        })
+      }
+    }
+    map.set(m.seq, buildMessageSegments({ body: m.body, richBody: m.richBody, attachments: list }))
   }
-  rows.value.forEach(message => add(message.richBody))
-  outgoing.value.forEach(message => add(message.draft.richBody))
-  return sanitized
+  return map
+})
+const outgoingSegments = computed(() => {
+  const map = new Map<string, MessageSegment[]>()
+  for (const e of outgoing.value) {
+    const list: NormalizedAttachment[] = []
+    if (e.files?.length) {
+      e.files.forEach((file, idx) => {
+        list.push({ idx, fileName: file.name, mediaType: file.type, source: file })
+      })
+    } else if (e.seq && e.attachments?.length) {
+      e.attachments.forEach((att, idx) => {
+        list.push({
+          idx,
+          fileName: att.fileName,
+          mediaType: att.mediaType,
+          source: im.fileUrl(id, e.seq!, idx),
+        })
+      })
+    } else if (e.seq && e.fileName) {
+      list.push({
+        idx: 0,
+        fileName: e.fileName,
+        mediaType: e.mediaType || '',
+        source: im.fileUrl(id, e.seq, 0),
+      })
+    } else if (e.fileName) {
+      list.push({ idx: 0, fileName: e.fileName, mediaType: e.mediaType || '', source: '' })
+    }
+    map.set(
+      e.draft.nonce,
+      buildMessageSegments({
+        body: e.draft.body,
+        richBody: e.draft.richBody,
+        attachments: list,
+      }),
+    )
+  }
+  return map
 })
 const stream = ref<HTMLElement>(),
   editor = ref<HTMLTextAreaElement>(),
-  picker = ref<HTMLInputElement>()
+  picker = ref<HTMLInputElement>(),
+  titleInput = ref<HTMLInputElement>()
 const groupTabActive = ref(false)
 const drawer = ref(''),
   editing = ref<im.Message>(),
   editText = ref(''),
   reply = ref<number>()
+const editingTitle = ref(false),
+  titleDraft = ref(''),
+  savingTitle = ref(false)
 const query = ref(''),
   results = ref<im.Message[]>([]),
   searching = ref(false),
@@ -86,10 +154,31 @@ const avatarFor = (member: string) => {
   const version = props.people.find(p => p.memberId === member)?.avatarVersion
   return version ? im.avatarUrl(member,version) : undefined
 }
-const headingAvatar = computed(() => props.room.direct && avatarFor(props.people.find(p => p.memberId !== me)?.memberId || ''))
+const peer = computed(() =>
+  props.room.direct ? props.people.find((p) => p.memberId !== me) : undefined,
+)
+const peerVersionTooltip = computed(() => {
+  const version = peer.value?.clientVersion
+  if (!version) return ''
+  const platform =
+    peer.value?.clientPlatform === 'mac'
+      ? 'Mac'
+      : peer.value?.clientPlatform === 'windows'
+        ? 'Windows'
+        : '桌面端'
+  const latest = store.state.latestClientVersion
+  if (peer.value?.clientOutdated) {
+    return `${platform} v${version}${latest ? `（最新版本 v${latest}）` : ''}，点击填入升级提醒`
+  }
+  return `${platform} v${version}（已是最新版本）`
+})
+const headingAvatar = computed(() => props.room.direct && avatarFor(peer.value?.memberId || ''))
 const busy = ref(false),
-  attachments = ref<{ key: string; file: File }[]>([]),
+  attachments = ref<StoredAttachmentDraft[]>([]),
+  attachmentImageVersion = ref(0),
   emoji = ref(false)
+const nonInlineAttachments = computed(() => attachments.value.filter((entry) => !entry.inline))
+const resolveDraftImage = (key: string) => attachments.value.find((entry) => entry.key === key)?.file
 const emojiMounted = ref(false)
 const subject = ref('')
 const expanded = ref(false), formatted = ref(false), showFormat = ref(false), richBody = ref('')
@@ -311,7 +400,13 @@ watch(
 )
 const active = () => alive && me === session.userId && account === session.account?.accountId && !session.recoveryRequired
 const mine = (m: im.Message) => m.senderId === me
-const body = (m: im.Message) => (m.recalled ? '消息已撤回' : m.body || m.fileName || '')
+const body = (m: im.Message) =>
+  m.recalled
+    ? '消息已撤回'
+    : m.body || (m.fileName && chatImageType(m.fileName, m.mediaType) ? '[图片]' : m.fileName || '')
+const quoteTarget = computed(() => (reply.value ? rows.value.find((m) => m.seq === reply.value) : undefined))
+const quoteIsImage = (m: im.Message) =>
+  !!m.replySeq && (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
 const caption = (seq?: number) => bodyOf(rows.value.find((m) => m.seq === seq))
 const bodyOf = (m?: im.Message) => (m ? m.author + ' · ' + body(m) : '原消息')
 const time = (s: string) =>
@@ -333,6 +428,7 @@ const reactionGroups = computed(() => {
 })
 async function reactTo(m: im.Message, emoji: string) {
   if (busy.value) return
+  readVisible(true)
   const own = (r: im.Reaction) => r.seq === m.seq && r.memberId === me
   const previous = reactions.value.find(own)
   const next = previous?.emoji === emoji ? '' : emoji
@@ -415,19 +511,26 @@ watch(
 )
 let attachmentsTouched = false
 if (typeof indexedDB !== 'undefined') {
-  void accessAttachmentDraft(draftKey).then(files => {
-    if (alive && !attachmentsTouched && files.length) attachments.value = files.map(file => ({ key:crypto.randomUUID(),file }))
+  void accessAttachmentDraft(draftKey).then(entries => {
+    if (alive && !attachmentsTouched && entries.length) {
+      attachments.value = entries
+      attachmentImageVersion.value++
+    }
   }).catch(() => { if (alive) failure.value = '无法读取上次的附件草稿' })
   watch(attachments, entries => {
     attachmentsTouched = true
-    void accessAttachmentDraft(draftKey,entries.map(e => e.file)).catch(() => { if (alive) failure.value = '附件草稿仅保留在当前页面' })
-  }, {flush:'sync'})
+    void accessAttachmentDraft(draftKey, entries).catch(() => { if (alive) failure.value = '附件草稿仅保留在当前页面' })
+  }, { flush: 'sync' })
 }
 function bottom() {
   const el = stream.value
   if (el) el.scrollTop = el.scrollHeight
   away.value = false
   newCount.value = 0
+}
+function jumpToBottom() {
+  bottom()
+  readVisible(true)
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
 // Keep each message independently actionable, even when it shares a sender heading.
@@ -464,6 +567,11 @@ let engaged = false,
   readPending = 0,
   writingRead = false
 let readTimer: ReturnType<typeof setTimeout> | undefined
+function drawerCoversStream() {
+  if (!drawer.value) return false
+  const el = stream.value?.closest('.im')?.querySelector('.im-drawer')
+  return el instanceof HTMLElement && getComputedStyle(el).position === 'absolute'
+}
 function readingSurface(interacting = false) {
   return (
     active() &&
@@ -471,13 +579,14 @@ function readingSurface(interacting = false) {
     ['communication', 'communication-window'].includes(String(router.currentRoute.value.name)) &&
     !document.hidden &&
     (document.hasFocus() || (interacting && window.matchMedia('(pointer: coarse)').matches)) &&
-    !drawer.value && !groupTabActive.value &&
+    !drawerCoversStream() &&
+    !groupTabActive.value &&
     !call.value &&
     !!stream.value?.getClientRects().length
   )
 }
 function scrollIntent() {
-  if (readingSurface(true)) intentUntil = Date.now() + 1200
+  if (readingSurface(true)) intentUntil = Date.now() + 2500
 }
 function resetIntent() {
   engaged = false
@@ -489,7 +598,7 @@ function scrolled() {
   if (!el) return
   away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
   if (!away.value) newCount.value = 0
-  if (Date.now() <= intentUntil && readingSurface(true)) {
+  if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && engaged && readingSurface())) {
     engaged = true
     clearTimeout(readTimer)
     readTimer = setTimeout(() => readVisible(true), 100)
@@ -527,13 +636,31 @@ function tapReadingArea(event: MouseEvent) {
 function readVisible(interacting = false) {
   if (!readingSurface(interacting) || !stream.value) return
   engaged = true
-  const bounds = stream.value.getBoundingClientRect()
-  for (const el of stream.value.querySelectorAll<HTMLElement>('article[data-seq]')) {
-    const box = el.getBoundingClientRect()
-    if (box.height > 0 && box.bottom > bounds.top && box.bottom <= bounds.bottom + 1)
-      readPending = Math.max(readPending, Number(el.dataset.seq))
+  const el = stream.value
+  if (
+    el.scrollHeight > 0 &&
+    el.clientHeight > 0 &&
+    el.scrollHeight - el.scrollTop - el.clientHeight <= 4 &&
+    !hasNewer.value &&
+    lastLoaded.value
+  ) {
+    readPending = Math.max(readPending, lastLoaded.value)
+  }
+  const bounds = el.getBoundingClientRect()
+  for (const item of el.querySelectorAll<HTMLElement>('article[data-seq]')) {
+    const box = item.getBoundingClientRect()
+    if (
+      box.height > 0 &&
+      box.bottom > bounds.top &&
+      (box.bottom <= bounds.bottom + 4 || (box.height > bounds.height && box.top <= bounds.top + 4))
+    )
+      readPending = Math.max(readPending, Number(item.dataset.seq))
   }
   void flushRead()
+}
+function focusCompose() {
+  messageMenu.value?.close()
+  if (!away.value && !hasNewer.value) readVisible(true)
 }
 async function nextPage() {
   if (!hasNewer.value) return
@@ -561,6 +688,10 @@ async function reload() {
     if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
     rows.value = [...keep, ...page.messages]
     reactions.value = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
+    pageAttachments.value = [
+      ...pageAttachments.value.filter((a) => !gap && a.seq < first),
+      ...(page.attachments ?? []),
+    ]
     outbox.reconcile(id, page.messages)
     if (pageEnd !== undefined && pageEnd >= props.room.lastSeq) pageEnd = undefined
     issue.value = ''
@@ -588,6 +719,7 @@ async function reload() {
       if ([401, 403, 404].includes(error.status ?? error.response?.status ?? 0)) {
         store.forgetPage(id)
         reactions.value = []
+        pageAttachments.value = []
         rows.value = []
         summary.value = ''
         results.value = []
@@ -607,6 +739,7 @@ async function history() {
       h = el?.scrollHeight || 0
     rows.value.unshift(...page.messages)
     reactions.value.unshift(...page.reactions)
+    if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
     hasOlder.value = page.messages.length === 60
     await nextTick()
     if (el) {
@@ -632,20 +765,88 @@ async function jump(seq: number) {
     el.scrollIntoView({ block: 'center' })
   } else failure.value = '暂时无法定位原消息'
 }
+const pendingInlineQueue: { key: string; name: string }[] = []
+const pendingInlineKeys = new Set<string>()
+let flushingInline = false
+
+async function flushInlineImages(selectStart?: number, selectEnd?: number) {
+  if (flushingInline) return
+  flushingInline = true
+  try {
+    await nextTick()
+    if (selectStart !== undefined && selectEnd !== undefined) {
+      rich.value?.selectPlainRange(selectStart, selectEnd)
+    }
+    while (pendingInlineQueue.length) {
+      const item = pendingInlineQueue.shift()!
+      pendingInlineKeys.delete(item.key)
+      rich.value?.insertImage(item.key, item.name)
+    }
+  } finally {
+    flushingInline = false
+  }
+}
+
+function onRichChange(text: string, html: string) {
+  draft.value = text
+  richBody.value = html
+  const activeKeys = draftAttachmentKeys(html)
+  const next = attachments.value.filter(
+    (entry) => !entry.inline || pendingInlineKeys.has(entry.key) || activeKeys.has(entry.key),
+  )
+  if (next.length !== attachments.value.length) {
+    attachments.value = next
+    attachmentImageVersion.value++
+  }
+}
+
+function removeNonInlineAttachment(key: string) {
+  attachments.value = attachments.value.filter((a) => a.key !== key)
+}
+
 function send() {
   if (recording.value || waiting.value || (!subject.value.trim() && !draft.value.trim() && !attachments.value.length)) return
-  const text = [subject.value.trim(),draft.value].filter(Boolean).join('\n')
-  const escaped = (value: string) => value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-  const html = subject.value.trim() ? '<p><strong>' + escaped(subject.value.trim()) + '</strong></p>' + (richBody.value || '<p>' + escaped(draft.value).replace(/\n/g,'<br>') + '</p>') : richBody.value
+  const text = [subject.value.trim(), draft.value].filter(Boolean).join('\n')
+  const escaped = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const inlineMap = new Map(attachments.value.filter((a) => a.inline).map((a) => [a.key, a.file]))
+  const extraFiles = attachments.value.filter((a) => !a.inline).map((a) => a.file)
+  let bodyHtml = richBody.value
+  let files: File[] = []
+  if (bodyHtml || inlineMap.size) {
+    const serialized = serializeRichAttachments(bodyHtml, inlineMap, extraFiles)
+    bodyHtml = serialized.html
+    files = serialized.files
+    for (const [key, file] of inlineMap) {
+      if (pendingInlineKeys.has(key) && !files.includes(file)) {
+        files.push(file)
+      }
+    }
+  } else {
+    files = extraFiles
+  }
+  const html = subject.value.trim()
+    ? '<p><strong>' +
+      escaped(subject.value.trim()) +
+      '</strong></p>' +
+      (bodyHtml || '<p>' + escaped(draft.value).replace(/\n/g, '<br>') + '</p>')
+    : bodyHtml
   if (text.length > 12000 || html.length > 96000) { failure.value = '消息过长，请分段发送'; return }
-  const batch = attachments.value.length ? attachments.value.map(a => a.file) : [undefined]
-  batch.forEach((file,index) => outbox.enqueue(props.room, {
-    body: index ? '' : text, richBody: index ? undefined : html || undefined,
-    nonce: index ? crypto.randomUUID() : token.value, reply: index ? undefined : reply.value,
-  }, file))
+  outbox.enqueue(
+    props.room,
+    {
+      body: text,
+      richBody: html || undefined,
+      nonce: token.value,
+      reply: reply.value,
+    },
+    files.length ? files : undefined,
+  )
+  pendingInlineQueue.length = 0
+  pendingInlineKeys.clear()
   draft.value = ''
   reply.value = undefined
   attachments.value = []
+  attachmentImageVersion.value++
   subject.value = ''
   richBody.value = ''
   formatted.value = false
@@ -653,8 +854,13 @@ function send() {
   showFormat.value = false
   emoji.value = false
   failure.value = ''
-  editor.value?.focus()
-  if (!hasNewer.value && !away.value) void nextTick(bottom)
+  void nextTick(() => editor.value?.focus())
+  if (!hasNewer.value && !away.value) {
+    if (readingSurface(true)) engaged = true
+    readPending = Math.max(readPending, lastLoaded.value)
+    void flushRead()
+    void nextTick(bottom)
+  }
 }
 function keydown(e: KeyboardEvent) {
   if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
@@ -676,14 +882,41 @@ function attach(f?: File) {
     failure.value = '附件须非空且不超过 20 MB'
     return
   }
+  if (attachments.value.length >= 20) {
+    failure.value = '单条消息最多添加 20 个附件'
+    return
+  }
+  const currentTotal = attachments.value.reduce((sum, item) => sum + item.file.size, 0)
+  if (currentTotal + f.size > 60 * 1024 * 1024) {
+    failure.value = '单条消息附件总大小不能超过 60 MB'
+    return
+  }
   const type = chatImageType(f.name, f.type)
   const file = type && type !== f.type ? new File([f], f.name, { type, lastModified: f.lastModified }) : f
-  attachments.value = [...attachments.value, { key: crypto.randomUUID(), file }]
+  const key = crypto.randomUUID()
+  if (type) {
+    attachments.value = [...attachments.value, { key, file, inline: true }]
+    attachmentImageVersion.value++
+    pendingInlineKeys.add(key)
+    pendingInlineQueue.push({ key, name: file.name })
+    if (!formatted.value) {
+      const start = editor.value?.selectionStart ?? draft.value.length
+      const end = editor.value?.selectionEnd ?? start
+      formatted.value = true
+      void flushInlineImages(start, end)
+    } else if (!flushingInline) {
+      pendingInlineQueue.shift()
+      pendingInlineKeys.delete(key)
+      rich.value?.insertImage(key, file.name)
+    }
+  } else {
+    attachments.value = [...attachments.value, { key, file, inline: false }]
+    void nextTick(() => {
+      if (formatted.value) rich.value?.focus()
+      else editor.value?.focus()
+    })
+  }
   failure.value = ''
-  void nextTick(() => {
-    if (formatted.value) rich.value?.focus()
-    else editor.value?.focus()
-  })
 }
 let dragDepth = 0
 const dragging = ref(false)
@@ -743,7 +976,61 @@ function choose(e: Event) {
 function quote(m: im.Message) {
   reply.value = m.seq
   messageMenu.value?.close()
-  editor.value?.focus()
+  readVisible(true)
+  if (formatted.value) rich.value?.focus()
+  else editor.value?.focus()
+}
+function startEditTitle() {
+  if (props.room.direct || !canManage.value) return
+  titleDraft.value = props.title
+  editingTitle.value = true
+  void nextTick(() => {
+    titleInput.value?.focus()
+    titleInput.value?.select()
+  })
+}
+function cancelEditTitle() {
+  editingTitle.value = false
+  titleDraft.value = ''
+}
+async function commitTitle() {
+  if (!editingTitle.value || savingTitle.value) return
+  const next = titleDraft.value.trim()
+  if (!next || next === props.title) {
+    editingTitle.value = false
+    return
+  }
+  savingTitle.value = true
+  failure.value = ''
+  try {
+    await im.configure(id, { title: next })
+    editingTitle.value = false
+    if (active()) await store.refresh()
+  } catch (e) {
+    failure.value = reporting(e)
+  } finally {
+    savingTitle.value = false
+  }
+}
+function prefillUpgradeReminder() {
+  const version = peer.value?.clientVersion
+  if (!version) return
+  const latest = store.state.latestClientVersion
+  const text = latest
+    ? `你当前的 WAO 客户端版本（v${version}）还不是最新版本（v${latest}），记得升级一下~`
+    : `你当前的 WAO 客户端版本（v${version}）还不是最新版本，记得升级一下~`
+  if (formatted.value) {
+    rich.value?.insert(text)
+    rich.value?.focus()
+  } else {
+    draft.value = draft.value ? `${draft.value}\n${text}` : text
+    void nextTick(() => {
+      const el = editor.value
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(draft.value.length, draft.value.length)
+    })
+  }
 }
 function toggle(seq: number) {
   selected.value = selected.value.includes(seq)
@@ -998,15 +1285,64 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct }" :data-reading-room="visible && !away && !drawer && !call && !groupTabActive ? room.id : undefined">
+  <section class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <i class="ri-arrow-left-s-line" />
       </button>
       <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><img v-if="headingAvatar" :src="headingAvatar" alt="" /><template v-else>{{ title.slice(0, 1) }}</template></span>
-      <button class="im-grow im-name im-clip" @click="panel('info')">
-        {{ title }} <small v-if="!room.direct">{{ people.length }} 人</small>
-      </button>
+      <div class="im-grow im-title-wrap">
+        <template v-if="!room.direct && canManage">
+          <input
+            v-if="editingTitle"
+            ref="titleInput"
+            v-model="titleDraft"
+            class="im-name-input"
+            maxlength="80"
+            aria-label="修改群名"
+            :disabled="savingTitle"
+            @keydown.enter.prevent="commitTitle"
+            @keydown.esc.prevent="cancelEditTitle"
+            @blur="commitTitle"
+          />
+          <button
+            v-else
+            type="button"
+            class="im-name im-name-editable im-clip"
+            title="点击修改群名"
+            @click="startEditTitle"
+          >
+            {{ title }}
+          </button>
+        </template>
+        <button v-else type="button" class="im-name im-clip" @click="panel('info')">
+          {{ title }}
+        </button>
+        <button
+          v-if="!room.direct"
+          type="button"
+          class="im-member-count"
+          aria-label="查看群成员"
+          @click="panel('info')"
+        >
+          {{ people.length }} 人
+        </button>
+        <template v-else-if="peer?.clientVersion">
+          <button
+            v-if="peer.clientOutdated"
+            type="button"
+            class="im-peer-version im-peer-version-outdated"
+            :title="peerVersionTooltip"
+            @click.stop="prefillUpgradeReminder"
+          >
+            <i class="ri-arrow-up-circle-line" aria-hidden="true" />
+            <span>v{{ peer.clientVersion }} · 未升级</span>
+          </button>
+          <span v-else class="im-peer-version" :title="peerVersionTooltip">
+            v{{ peer.clientVersion }}
+          </span>
+        </template>
+      </div>
       <button
         class="im-icon im-wide"
         aria-label="语音通话"
@@ -1045,7 +1381,7 @@ onBeforeUnmount(() => {
       tabindex="0"
       @wheel.passive="scrollIntent"
       @touchmove.passive="scrollIntent"
-      @pointerdown.self="scrollIntent"
+      @pointerdown="scrollIntent"
       @keydown.down="scrollIntent"
       @keydown.pagedown="scrollIntent"
       @keydown.end="scrollIntent"
@@ -1084,26 +1420,17 @@ onBeforeUnmount(() => {
             <template v-else>
               <div class="im-bubble-line">
                 <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" tabindex="0" @keydown.shift.f10="showMessageMenu($event, m)">
-                  <button v-if="m.replySeq" class="im-quote im-clip" @click="jump(m.replySeq)">
-                    {{ m.quote }}
+                  <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
+                    <img
+                      v-if="quoteIsImage(m)"
+                      class="im-quote-thumb"
+                      :src="im.fileUrl(id, m.replySeq)"
+                      alt=""
+                    />
+                    <span class="im-clip">{{
+                      (m.quoteAuthor ? m.quoteAuthor + '：' : '') + (m.quote || (quoteIsImage(m) ? '[图片]' : ''))
+                    }}</span>
                   </button>
-                  <template v-if="m.fileName">
-                    <ChatImage
-                      v-if="chatImageType(m.fileName, m.mediaType)"
-                      :source="im.fileUrl(id, m.seq)"
-                      :name="m.fileName"
-                      @load="!hasNewer && !away && bottom()"
-                    />
-                    <audio
-                      v-else-if="m.mediaType?.startsWith('audio/')"
-                      controls
-                      preload="none"
-                      :src="im.fileUrl(id, m.seq)"
-                    />
-                    <a v-if="!chatImageType(m.fileName, m.mediaType)" :href="im.fileUrl(id, m.seq)" :download="m.fileName"
-                      ><i class="ri-download-2-line" /> {{ m.fileName }}</a
-                    >
-                  </template>
                   <div v-if="editing?.seq === m.seq">
                     <textarea v-model="editText" class="im-field" aria-label="编辑消息" />
                     <WaoButton @click="editing = undefined">取消</WaoButton>
@@ -1113,8 +1440,39 @@ onBeforeUnmount(() => {
                       >保存</WaoButton
                     >
                   </div>
-                  <div v-else-if="m.richBody" class="im-formatted" v-html="renderedHtml.get(m.richBody)" />
-                  <div v-else class="im-body">{{ m.body }}</div>
+                  <template v-else>
+                    <template v-for="(seg, segIdx) in messageSegments.get(m.seq) ?? []" :key="segIdx">
+                      <div v-if="seg.kind === 'html'" class="im-formatted" v-html="seg.html" />
+                      <div v-else-if="seg.kind === 'text'" class="im-body">{{ seg.text }}</div>
+                      <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
+                        <ChatImage
+                          v-for="img in seg.items"
+                          :key="img.idx"
+                          :source="img.source"
+                          :name="img.fileName"
+                          @load="!hasNewer && !away && bottom()"
+                        />
+                      </div>
+                      <ChatImage
+                        v-else-if="seg.kind === 'images'"
+                        :source="seg.items[0]!.source"
+                        :name="seg.items[0]!.fileName"
+                        @load="!hasNewer && !away && bottom()"
+                      />
+                      <audio
+                        v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
+                        controls
+                        preload="none"
+                        :src="seg.item.source"
+                      />
+                      <a
+                        v-else-if="seg.kind === 'file' && typeof seg.item.source === 'string'"
+                        :href="seg.item.source"
+                        :download="seg.item.fileName"
+                        ><i class="ri-download-2-line" /> {{ seg.item.fileName }}</a
+                      >
+                    </template>
+                  </template>
                   <div v-if="reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
                 <MessageReadReceipt v-if="mine(m)" :people="people" :sender="me" :seq="m.seq" />
@@ -1146,19 +1504,28 @@ onBeforeUnmount(() => {
         <span v-if="!outgoingContinues[index]" class="im-avatar"><img v-if="avatarFor(me)" :src="avatarFor(me)" alt="" /><template v-else>{{ session.account?.member.name?.slice(0, 1) || '我' }}</template></span>
         <div class="im-packet">
           <div class="im-bubble">
-            <div v-if="e.draft.richBody" class="im-formatted" v-html="renderedHtml.get(e.draft.richBody)" />
-            <div v-else class="im-body">{{ e.draft.body }}</div>
-            <ChatImage v-if="e.file?.type.startsWith('image/')" :source="e.file" :name="e.file.name" />
-            <ChatImage v-else-if="e.seq && e.fileName && chatImageType(e.fileName, e.mediaType)" :source="im.fileUrl(id, e.seq)" :name="e.fileName" />
-            <span v-else-if="e.fileName">{{ isChatEmoji(e.fileName) ? emojiLabel(e.fileName) : e.fileName }}</span>
+            <template v-for="(seg, segIdx) in outgoingSegments.get(e.draft.nonce) ?? []" :key="segIdx">
+              <div v-if="seg.kind === 'html'" class="im-formatted" v-html="seg.html" />
+              <div v-else-if="seg.kind === 'text'" class="im-body">{{ seg.text }}</div>
+              <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
+                <ChatImage
+                  v-for="img in seg.items"
+                  :key="img.idx"
+                  :source="img.source"
+                  :name="img.fileName"
+                />
+              </div>
+              <ChatImage
+                v-else-if="seg.kind === 'images'"
+                :source="seg.items[0]!.source"
+                :name="seg.items[0]!.fileName"
+              />
+              <span v-else-if="seg.kind === 'file'">{{
+                isChatEmoji(seg.item.fileName) ? emojiLabel(seg.item.fileName) : seg.item.fileName
+              }}</span>
+            </template>
           </div>
-          <small role="status">{{
-            e.status === 'failed'
-              ? '发送失败 · ' + e.error
-              : e.status === 'confirmed'
-                ? '已发送'
-                : '发送中…'
-          }}</small>
+          <small v-if="e.status === 'failed'" role="status">发送失败 · {{ e.error }}</small>
           <button v-if="e.status === 'failed'" @click="outbox.retry(e)">重试发送</button>
           <button v-if="e.status === 'failed'" @click="outbox.discard(e)">移除</button>
         </div>
@@ -1167,7 +1534,7 @@ onBeforeUnmount(() => {
     <button v-if="room.unread" class="im-more" @click="readVisible(true)">
       读至此处 · {{ room.unread }} 条未读
     </button>
-    <button v-if="away && !hasNewer" class="im-more" @click="bottom">
+    <button v-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
       {{ newCount ? newCount + ' 条新消息' : '回到最新' }} ↓
     </button>
     <div v-if="failure" role="alert" class="im-failure">
@@ -1198,20 +1565,28 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
-      <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">×　{{ caption(reply) }}</button>
+      <button v-if="reply" class="im-quote im-quote-compose" @click="reply = undefined">
+        <span class="im-quote-dismiss" aria-hidden="true">×</span>
+        <img
+          v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType)"
+          class="im-quote-thumb"
+          :src="im.fileUrl(id, reply)"
+          alt=""
+        />
+        <span class="im-clip">{{ caption(reply) }}</span>
+      </button>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><i class="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
-        <div v-if="attachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
+        <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
           <div
-            v-for="entry in attachments"
+            v-for="entry in nonInlineAttachments"
             :key="entry.key"
             role="listitem"
-            :class="entry.file.type.startsWith('image/') ? 'im-draft-image' : 'im-draft-file'"
+            class="im-draft-file"
           >
-            <ChatImage v-if="entry.file.type.startsWith('image/')" :source="entry.file" :name="entry.file.name" />
-            <span v-else class="im-draft-file-name"><i class="ri-attachment-line" /> {{ entry.file.name }}</span>
+            <span class="im-draft-file-name"><i class="ri-attachment-line" /> {{ entry.file.name }}</span>
             <button type="button" class="im-remove-image" :aria-label="'移除 ' + entry.file.name" title="移除附件"
-              @click="attachments = attachments.filter(a => a.key !== entry.key)"><i class="ri-close-line" /></button>
+              @click="removeNonInlineAttachment(entry.key)"><i class="ri-close-line" /></button>
           </div>
           <button
             type="button"
@@ -1231,11 +1606,13 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="'发送给 ' + title"
-          @change="(text,html) => { draft = text; richBody = html }">
+          :resolve-image="resolveDraftImage" :image-version="attachmentImageVersion"
+          @focus="focusCompose"
+          @change="onRichChange">
           <input v-if="expanded || subject" v-model="subject" class="im-subject" maxlength="120" aria-label="消息标题" placeholder="无标题" />
         </ChatRichEditor>
         <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="'发送给 ' + title" aria-label="发送消息"
-          rows="1" @focus="messageMenu?.close()" />
+          rows="1" @focus="focusCompose" />
       </div>
       <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
       <div class="im-row im-compose-tools">

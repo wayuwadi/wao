@@ -20,9 +20,15 @@ export function safeChatHtml(html: string) {
       'pre',
       'a',
     ],
-    ALLOWED_ATTR: ['href', 'data-chat-emoji', 'aria-label'],
+    ALLOWED_ATTR: [
+      'href',
+      'data-chat-emoji',
+      'data-chat-attachment',
+      'data-chat-attachment-key',
+      'aria-label',
+    ],
     ALLOW_DATA_ATTR: false,
-    ADD_URI_SAFE_ATTR: ['data-chat-emoji'],
+    ADD_URI_SAFE_ATTR: ['data-chat-emoji', 'data-chat-attachment', 'data-chat-attachment-key'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i,
   })
 }

@@ -138,7 +138,7 @@ defineExpose({ openAt, close })
 .wao-context-separator { height: 1px; margin: 4px 5px; background: var(--wao-divider); }
 .quick-actions { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; padding:0 4px var(--wao-space-1); }
 .quick-actions button { display:inline-flex; align-items:center; justify-content:center; min-width:36px; width:auto; min-height:36px; padding:var(--wao-space-1); }
-.quick-glyph { font-size: 18px; line-height: 1; }
+.quick-glyph { font-size: var(--wao-font-section); line-height: 1; }
 .wao-context-menu button.checked { background:var(--wao-primary-soft); }
 .wao-context-menu button i { margin-right:var(--wao-space-1); }.quick-actions button i { margin:0; }
 .quick-section + div:not(.quick-section) { border-top:1px solid var(--wao-line); padding-top:4px; }

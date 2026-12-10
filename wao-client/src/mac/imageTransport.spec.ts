@@ -28,3 +28,26 @@ it.each([
   for (const [key, value] of Object.entries(fields)) form.append(key, value)
   await http.post(path, form)
 })
+
+it('桌面代理支持单条消息上传多个文件并保留全部文件顺序', async () => {
+  vi.stubGlobal('navigator', { onLine: true })
+  const host = { account: { accountId: 'a', member: { id: 'm' } }, online: true } as Host
+  const http = axios.create()
+  const network: AxiosAdapter = async config => {
+    expect(config.data).toBeInstanceOf(ArrayBuffer)
+    const data = await new Response(config.data, {
+      headers: { 'Content-Type': String(config.headers.getContentType()) },
+    }).formData()
+    const files = data.getAll('file') as File[]
+    expect(files.map(f => f.name)).toEqual(['图1.png', '图2.png'])
+    expect(data.get('nonce')).toBe('multi-nonce')
+    return { config, status: 200, statusText: 'OK', headers: {}, data: { code: 0 } }
+  }
+  installTransport(http, host, network)
+  const form = new FormData()
+  form.append('nonce', 'multi-nonce')
+  form.append('body', '图文')
+  form.append('file', new File(['1'], '图1.png', { type: 'image/png' }))
+  form.append('file', new File(['2'], '图2.png', { type: 'image/png' }))
+  await http.post('/api/conversations/room/files', form)
+})

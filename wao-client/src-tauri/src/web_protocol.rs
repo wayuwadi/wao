@@ -110,8 +110,9 @@ fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result
     }
     let mut remote = client.request(req.method().clone(), dest);
     for (name, value) in req.headers() {
+        let lower = name.as_str();
         if matches!(
-            name.as_str(),
+            lower,
             "content-type"
                 | "accept"
                 | "range"
@@ -119,11 +120,16 @@ fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result
                 | "if-none-match"
                 | "if-modified-since"
                 | "idempotency-key"
-        ) || name.as_str().starts_with("x-wao-")
+        ) || (lower.starts_with("x-wao-")
+            && lower != "x-wao-client-version"
+            && lower != "x-wao-client-platform")
         {
             remote = remote.header(name, value);
         }
     }
+    remote = remote
+        .header("X-WAO-Client-Version", app.package_info().version.to_string())
+        .header("X-WAO-Client-Platform", client_platform());
     let asset = req.method() == "GET"
         && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
     let asset_path = req.uri().path().to_owned();
@@ -170,6 +176,21 @@ fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result
     }
     Ok(out.body(bytes)?)
 }
+fn client_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "mac"
+    }
+    #[cfg(windows)]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        "desktop"
+    }
+}
+
 pub(super) fn serve(
     ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
     req: Request<Vec<u8>>,

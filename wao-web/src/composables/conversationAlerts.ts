@@ -4,7 +4,6 @@ import type { Room } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { desktopHost } from '@/utils/desktopHost'
-import { toast } from './toast'
 
 export function newUnreadRooms(rooms: Room[], previous: Room[]) {
   const known = new Map(previous.map(room => [room.id, room]))
@@ -45,7 +44,7 @@ export function useConversationAlerts() {
         if (reading) return
         if (document.hidden || !document.hasFocus()) {
           if (host?.notifyCommunication) {
-            try { await host.notifyCommunication(room.id, title); return } catch { /* Show in-app fallback. */ }
+            try { await host.notifyCommunication(room.id, title); return } catch { /* 系统通知失败时不弹出应用内条幅。 */ }
           } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
             try {
               const banner = new Notification(title, { body: '收到新消息', tag: key })
@@ -54,7 +53,6 @@ export function useConversationAlerts() {
             } catch { /* Some browsers only support service-worker notifications. */ }
           }
         }
-        toast(title + ' · 收到新消息', 'ri-chat-3-line', { duration: 6500, action: { label: '查看', run: open } })
       }
       if (navigator.locks) void navigator.locks.request('wao.im.alert.' + scope, deliver).catch(() => {})
       else void deliver()
