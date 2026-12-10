@@ -136,6 +136,10 @@ describe('统一主菜单', () => {
     useSessionStore().account = { member: { id: 'another-member' } } as AuthSession
     await flushPromises()
     expect(w.findAll('.item').map(x => x.text())).toEqual(labels)
+    for (const id of FIXED_NAV_IDS) {
+      const icon = w.get(`[data-icon="${id}"]`)
+      expect(icon.element.tagName.toLowerCase()).toBe('svg')
+    }
     await w.get('.user').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.path).toBe('/settings')
     w.unmount()

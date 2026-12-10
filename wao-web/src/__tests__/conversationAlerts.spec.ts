@@ -57,16 +57,23 @@ describe('消息提醒', () => {
     try {
       await flushPromises()
       const dialog = document.querySelector('[aria-label="加急通知"]')!
+      expect(dialog.querySelector('.urgent-body')).not.toBeNull()
+      expect(dialog.querySelector('.urgent-actions')).not.toBeNull()
+      const fx = document.body.querySelector('.urgent-screen-fx')
+      expect(fx).not.toBeNull()
+      expect(fx?.getAttribute('aria-hidden')).toBe('true')
       expect(dialog.textContent).toContain('需要确认')
       const confirm = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '确认收到')!
       confirm.click()
       await flushPromises()
       expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('请重试')
       expect(document.body.contains(dialog)).toBe(true)
+      expect(document.body.querySelector('.urgent-screen-fx')).not.toBeNull()
       confirm.click()
       await flushPromises()
       expect(acknowledge.mock.calls).toEqual([['r', 4], ['r', 4]])
       expect(document.body.contains(dialog)).toBe(false)
+      expect(document.body.querySelector('.urgent-screen-fx')).toBeNull()
     } finally {
       wrapper.unmount()
     }

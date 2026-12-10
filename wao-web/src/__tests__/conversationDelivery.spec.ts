@@ -201,10 +201,21 @@ describe('聊天发送与阅读', () => {
     Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急通知')!.click()
     await flushPromises()
     const dialog = document.querySelector('[aria-label="发送加急通知"]')!
+    expect(dialog.querySelector('.im-urgent-body')).not.toBeNull()
+    expect(dialog.querySelector('.im-urgent-actions')).not.toBeNull()
     const submit = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急发送')!
     expect(submit.disabled).toBe(true)
     const checkboxes = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
     expect(checkboxes).toHaveLength(2)
+    const toggleAll = dialog.querySelector<HTMLButtonElement>('.im-urgent-toggle')!
+    expect(toggleAll.textContent?.trim()).toBe('全选')
+    toggleAll.click()
+    await flushPromises()
+    expect(toggleAll.textContent?.trim()).toBe('取消全选')
+    expect(Array.from(checkboxes).every(input => input.checked)).toBe(true)
+    toggleAll.click()
+    await flushPromises()
+    expect(Array.from(checkboxes).every(input => !input.checked)).toBe(true)
     checkboxes[1]!.click()
     await flushPromises()
     submit.click()

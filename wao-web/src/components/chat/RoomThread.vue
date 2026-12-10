@@ -357,6 +357,11 @@ const urgentRecipients = ref<string[]>([])
 const selectedUrgent = computed(() => recipients.value
   .filter(person => urgentRecipients.value.includes(person.memberId))
   .map(person => person.memberId))
+const allUrgentSelected = computed(() => recipients.value.length > 0 && selectedUrgent.value.length === recipients.value.length)
+function toggleAllUrgent() {
+  if (urgentBusy.value) return
+  urgentRecipients.value = allUrgentSelected.value ? [] : recipients.value.map(person => person.memberId)
+}
 const hasDraft = computed(() => Boolean(subject.value.trim() || draft.value.trim() || attachments.value.length))
 function openUrgent(message?: im.Message) {
   urgentMessage.value = message
@@ -1949,19 +1954,38 @@ onBeforeUnmount(() => {
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
       width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
       :close-disabled="urgentBusy" @close="urgentOpen = false">
-      <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
-        <label v-for="person in recipients" :key="person.memberId">
-          <input v-model="urgentRecipients" type="checkbox" :value="person.memberId" :disabled="urgentBusy" />
-          {{ person.name }}
-        </label>
+      <div class="im-urgent-body">
+        <div class="im-urgent-head">
+          <span class="im-urgent-count">{{
+            recipients.length > 1 ? `提醒对象（已选 ${selectedUrgent.length} / ${recipients.length}）` : '提醒对象'
+          }}</span>
+          <button v-if="recipients.length > 1" type="button" class="im-urgent-toggle"
+            :disabled="urgentBusy" @click="toggleAllUrgent">
+            {{ allUrgentSelected ? '取消全选' : '全选' }}
+          </button>
+        </div>
+        <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
+          <label v-for="person in recipients" :key="person.memberId"
+            class="im-urgent-recipient" :class="{ selected: urgentRecipients.includes(person.memberId) }">
+            <input v-model="urgentRecipients" class="im-urgent-check" type="checkbox"
+              :value="person.memberId" :disabled="urgentBusy" />
+            <span class="im-urgent-avatar" aria-hidden="true">
+              <img v-if="avatarFor(person.memberId)" :src="avatarFor(person.memberId)" alt="" />
+              <template v-else>{{ person.name.slice(0, 1) }}</template>
+            </span>
+            <span class="im-urgent-name">{{ person.name }}</span>
+          </label>
+        </div>
+        <p v-if="urgentError" class="im-urgent-error" role="alert">{{ urgentError }}</p>
       </div>
-      <p v-if="urgentError" role="alert">{{ urgentError }}</p>
       <template #footer>
-        <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
-        <WaoButton variant="primary" :loading="urgentBusy"
-          :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
-          {{ urgentMessage ? '加急通知' : '加急发送' }}
-        </WaoButton>
+        <div class="im-urgent-actions">
+          <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
+          <WaoButton variant="primary" :loading="urgentBusy"
+            :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
+            {{ urgentMessage ? '加急通知' : '加急发送' }}
+          </WaoButton>
+        </div>
       </template>
     </SettingsDialogShell>
   </section>
