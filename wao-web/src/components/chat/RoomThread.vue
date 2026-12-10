@@ -630,7 +630,7 @@ function scrolled() {
   if (!el) return
   away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
   if (!away.value) newCount.value = 0
-  if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && engaged && readingSurface())) {
+  if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
     engaged = true
     clearTimeout(readTimer)
     readTimer = setTimeout(() => readVisible(true), 100)
@@ -690,6 +690,11 @@ function readVisible(interacting = false) {
   }
   void flushRead()
 }
+function autoReadVisible() {
+  if (readingSurface() && !away.value && !hasNewer.value && props.room.unread > 0) {
+    readVisible()
+  }
+}
 function focusCompose() {
   messageMenu.value?.close()
   if (!away.value && !hasNewer.value) readVisible(true)
@@ -740,9 +745,10 @@ async function reload() {
       intentUntil = 0
     } else if (opening) {
       bottom()
+      autoReadVisible()
     } else if (!away.value && !hasNewer.value) {
       bottom()
-      if (engaged && lastLoaded.value > prior && readingSurface()) readVisible()
+      if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
     } else newCount.value += Math.max(0, lastLoaded.value - prior)
   } catch (e) {
     if (active() && key === request) {
@@ -1266,6 +1272,7 @@ function openLatest() {
   advanceTo = 0
   pageEnd = undefined
   bottom()
+  autoReadVisible()
   if (leavingHistoryPage) void reload()
   else void poll.trigger()
 }
@@ -1277,6 +1284,15 @@ function leaveWindow() {
 }
 function focusWindow() {
   if (props.room.unread && props.room.lastSeq > blurredAtSeq && readingSurface()) openLatest()
+  else autoReadVisible()
+  updateReadingLock()
+}
+function visibilityChanged() {
+  if (document.hidden) resetIntent()
+  else if (readingSurface()) {
+    if (props.room.unread && props.room.lastSeq > blurredAtSeq) openLatest()
+    else autoReadVisible()
+  }
   updateReadingLock()
 }
 // Signal the visible conversation across main and detached windows without storing a stale focus flag.
@@ -1293,16 +1309,21 @@ function updateReadingLock() {
     releaseReading = undefined
   }
 }
-watch([away, drawer, groupTabActive, call, () => props.visible, () => router.currentRoute.value.fullPath], updateReadingLock, { flush: 'post' })
+watch([away, drawer, groupTabActive, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
+  updateReadingLock()
+  autoReadVisible()
+}, { flush: 'post' })
 onMounted(() => {
   void prepareChatEmoji()
   updateReadingLock()
   window.addEventListener('focus', focusWindow)
   window.addEventListener('blur', updateReadingLock)
-  document.addEventListener('visibilitychange', updateReadingLock)
+  document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('blur', leaveWindow)
-  document.addEventListener('visibilitychange', resetIntent)
-  if (cached) bottom()
+  if (cached) {
+    bottom()
+    void nextTick(autoReadVisible)
+  }
   const fresh = cached && Date.now() - cached.fetchedAt < pageRefreshMs && lastLoaded.value === props.room.lastSeq
   poll.start(!fresh)
 })
@@ -1313,9 +1334,8 @@ onBeforeUnmount(() => {
   releaseReading?.()
   window.removeEventListener('focus', focusWindow)
   window.removeEventListener('blur', updateReadingLock)
-  document.removeEventListener('visibilitychange', updateReadingLock)
+  document.removeEventListener('visibilitychange', visibilityChanged)
   window.removeEventListener('blur', leaveWindow)
-  document.removeEventListener('visibilitychange', resetIntent)
   leaveMedia()
   poll.stop()
 })
@@ -1568,11 +1588,8 @@ onBeforeUnmount(() => {
         </div>
       </article>
     </div>
-    <button v-if="room.unread" class="im-more" @click="readVisible(true)">
-      读至此处 · {{ room.unread }} 条未读
-    </button>
     <button v-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
-      {{ newCount ? newCount + ' 条新消息' : '回到最新' }} ↓
+      {{ (newCount || room.unread) ? (newCount || room.unread) + ' 条新消息' : '回到最新' }} ↓
     </button>
     <div v-if="failure" role="alert" class="im-failure">
       {{ failure }} <button @click="failure = ''">关闭</button>
