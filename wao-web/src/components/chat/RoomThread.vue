@@ -1766,7 +1766,9 @@ onBeforeUnmount(() => {
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
                     @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
-                  <button aria-label="引用回复" title="引用回复" @click="quote(m)"><i class="ri-reply-line" /></button>
+                  <button type="button" class="im-quick-reply" @click="quote(m)">
+                    <i class="ri-reply-line" aria-hidden="true" /> 引用回复
+                  </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
                   <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>

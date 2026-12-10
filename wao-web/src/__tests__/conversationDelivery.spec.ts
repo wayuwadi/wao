@@ -663,6 +663,26 @@ describe('聊天发送与阅读', () => {
     expect(read).toHaveBeenCalledWith('r', 4)
   })
 
+  it('消息工具栏的引用回复保留草稿，并在发送时带上原消息序号', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 2))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(3)
+    await start({ ...room, lastSeq: 2, readSeq: 2 })
+    const draft = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await draft.setValue('已有草稿')
+    const focus = vi.spyOn(draft.element, 'focus')
+    const reply = w.get('[data-seq="1"] .im-hover-tools .im-quick-reply')
+
+    expect(reply.text()).toBe('引用回复')
+    await reply.trigger('click')
+    expect(w.get('.im-quote-compose').text()).toContain('消息1')
+    expect(draft.element.value).toBe('已有草稿')
+    expect(focus).toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+
+    await w.get('[aria-label="发送"]').trigger('click')
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ reply: 1, body: '已有草稿' })
+  })
+
   it('引用图片消息展示缩略图，不再显示 image.png', async () => {
     const history = page(1, 2)
     Object.assign(history.messages[0]!, {
