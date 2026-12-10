@@ -32,6 +32,8 @@ jobs:
         working-directory: wao-web
       - run: npm run test:task-experience
         working-directory: wao-web
+      - run: npm run test:unit -- run src/__tests__/TaskComments.spec.ts src/__tests__/conversationDelivery.spec.ts src/__tests__/desktopRefresh.spec.ts --maxWorkers=2
+        working-directory: wao-web
   secrets:
     runs-on: ubuntu-latest
     steps:

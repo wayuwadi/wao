@@ -4,6 +4,7 @@ import { Popover } from 'ant-design-vue'
 
 const props = defineProps<{ host: NonNullable<Window['waoDesktop']>; compact: boolean }>()
 const update = computed(() => props.host.update)
+const action = computed(() => update.value.kind === 'ui' ? '保存并刷新' : '重启并升级')
 const open = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 function show(visible: boolean) {
@@ -21,18 +22,18 @@ onBeforeUnmount(() => clearTimeout(timer))
   <Popover v-if="update.phase === 'ready'" :open="open" placement="rightBottom" :trigger="['hover', 'focus']"
     :arrow="false" @open-change="show">
     <button type="button" class="update-trigger" :class="{ compact }"
-      :aria-label="`重启并升级到 ${update.version}`" @keydown.esc.stop="show(false)" @click="host.restartUpdate()">
+      :aria-label="`${action}到 ${update.version}`" @keydown.esc.stop="show(false)" @click="host.restartUpdate()">
       <span :key="update.version" class="update-icon" aria-hidden="true">
         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 16V4m-5 5 5-5 5 5" />
         </svg>
       </span>
-      <span v-if="!compact">重启并升级</span>
+      <span v-if="!compact">{{ action }}</span>
     </button>
     <template #content>
       <div class="update-tip" role="status">
-        <strong>重启并升级到 {{ update.version }}</strong>
+        <strong>{{ action }}到 {{ update.version }}</strong>
         <p v-if="update.message.startsWith('请等待')">{{ update.message }}</p>
         <p v-else-if="update.notes">{{ update.notes }}</p>
       </div>

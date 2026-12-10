@@ -1,6 +1,6 @@
 # WAO 桌面版
 
-Mac 和 Windows 的目标版本以 [Mac 配置](src-tauri/tauri.macos.conf.json) 和 [Windows 配置](src-tauri/tauri.windows.conf.json) 为准。两端内置网页资源，网页发布后需要更新安装包才能获得新的界面功能。
+Mac 和 Windows 的目标版本以 [Mac 配置](src-tauri/tauri.macos.conf.json) 和 [Windows 配置](src-tauri/tauri.windows.conf.json) 为准。两端内置可离线启动的界面。支持热更的基础包还会检查已授权的桌面界面频道；原生能力通过安装包更新。详见[桌面界面发布流程](../docs/ci-cd.md#桌面界面-dev-频道)。
 
 Mac 菜单栏使用透明底的 WAO 标志，颜色跟随系统菜单栏自动切换。Dock 和访达继续使用白底彩色图标。
 

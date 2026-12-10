@@ -231,6 +231,8 @@ pub(super) fn serve(
             } else {
                 error(403, "无权访问此资源")
             }
+        } else if let Some(result) = ui_update::resource(&app, &path) {
+            result.unwrap_or_else(|_| error(404, "界面资源不可用"))
         } else if let Some(asset) = app.asset_resolver().get(if label.starts_with("chat-") && path == "/communication/window" { "/index.html".into() } else { path }) {
             let mut out = Response::builder().header("Content-Type", asset.mime_type());
             if let Some(csp) = asset.csp_header() {

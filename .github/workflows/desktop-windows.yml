@@ -3,12 +3,96 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ['deploy/jenkins/client/**', 'wao-game/**', 'wao-client/**', 'wao-web/**', '.github/workflows/desktop-windows.yml']
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        default: full
+        options: [full, trial-ui]
 permissions:
   contents: read
 jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.route.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: route
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          ENABLED: ${{ vars.WAO_DESKTOP_UI_ENABLED }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -eu
+          if [[ "$OPERATION" == trial-ui ]]; then kind=ui
+          elif [[ "$OPERATION" == full ]]; then kind=full
+          else kind=$(python deploy/actions/desktop_ui.py route --base "${BASE:-HEAD^}" --enabled "$ENABLED")
+          fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+  ui:
+    needs: route
+    if: needs.route.outputs.kind == 'ui' || needs.route.outputs.kind == 'rollback'
+    runs-on: ubuntu-latest
+    env:
+      UI_ROUTE: ${{ needs.route.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - if: env.UI_ROUTE == 'ui'
+        run: |
+          npm ci --prefix wao-game
+          npm ci --prefix wao-web
+          npm ci --prefix wao-client
+          npm test --prefix wao-client
+          npm run build --prefix wao-client
+      - run: python deploy/actions/desktop_ui.py candidate
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: WAO-desktop-ui
+          path: |
+            ui.zip
+            candidate.json
+          retention-days: 7
+  frozen:
+    needs: route
+    if: needs.route.outputs.kind == 'freeze' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch accepted immutable UI
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.WAO_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.WAO_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.WAO_DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.WAO_DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.WAO_DEPLOY_USER }}
+        run: bash deploy/actions/deliver.sh ui-export
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WAO-frozen-ui
+          path: ui.zip
   macos:
+    needs: [route, frozen]
+    if: >-
+      always() && needs.route.result == 'success' &&
+      (needs.route.outputs.kind == 'full' || (needs.route.outputs.kind == 'freeze' &&
+      (needs.frozen.result == 'success' || github.event_name == 'pull_request')))
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -23,6 +107,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/download-artifact@v4
+        if: needs.frozen.result == 'success'
+        with:
+          name: WAO-frozen-ui
+          path: frozen-ui
+      - if: needs.frozen.result == 'success'
+        shell: bash
+        run: echo "WAO_FROZEN_UI=$GITHUB_WORKSPACE/frozen-ui/ui.zip" >> "$GITHUB_ENV"
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: node wao-client/scripts/pc-version.mjs --main-build
       - run: node wao-client/scripts/pc-version.mjs
@@ -36,6 +128,7 @@ jobs:
         run: |
           brew install minisign
           python -m unittest discover -s deploy/jenkins/client -p 'test_*.py'
+          python -m unittest discover -s tests/deployment -p 'test_ui_channel.py'
       - run: npm test --prefix wao-client
       # No signing identity, private update key or release credentials on PRs.
       - run: npm run tauri build -- --bundles app
@@ -62,6 +155,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   desktop:
+    needs: [route, frozen]
+    if: >-
+      always() && needs.route.result == 'success' &&
+      (needs.route.outputs.kind == 'full' || (needs.route.outputs.kind == 'freeze' &&
+      (needs.frozen.result == 'success' || github.event_name == 'pull_request')))
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -76,6 +174,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/download-artifact@v4
+        if: needs.frozen.result == 'success'
+        with:
+          name: WAO-frozen-ui
+          path: frozen-ui
+      - if: needs.frozen.result == 'success'
+        shell: bash
+        run: echo "WAO_FROZEN_UI=$GITHUB_WORKSPACE/frozen-ui/ui.zip" >> "$GITHUB_ENV"
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: node wao-client/scripts/pc-version.mjs --main-build
       - uses: actions/cache@v4
