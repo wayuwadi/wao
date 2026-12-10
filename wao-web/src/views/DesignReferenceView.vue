@@ -393,6 +393,15 @@ const detailLabels = ref('')
             <section class="reference-section">
               <h2>线条与轮廓</h2>
               <div class="outline-row">
+                <span>
+                  <WaoActionIcon icon="ri-folder-open-line" tone="warning" />
+                  <WaoActionIcon icon="ri-file-add-line" tone="accent" />
+                  <WaoActionIcon icon="ri-table-line" tone="success" />
+                  <WaoActionIcon icon="ri-search-line" />
+                </span>
+                <small>文件夹、文档、表格与搜索</small>
+              </div>
+              <div class="outline-row">
                 <span
                   ><i class="ri-quill-pen-line" aria-hidden="true"></i
                   ><i class="ri-checkbox-circle-line" aria-hidden="true"></i

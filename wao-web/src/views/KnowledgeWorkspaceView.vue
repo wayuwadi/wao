@@ -362,6 +362,7 @@ h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); m
 .index-row button:hover, .recent-row button:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
 .index-row i { flex: 0 0 auto; color: var(--wao-text-3); }
 .index-folder-label { color: var(--wao-text-3); font-weight: var(--wao-weight-heading); }
+.index-folder-label > i { color: var(--wao-warning-strong); }
 .index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-leader { align-self: center; flex: 1; min-width: 16px; border-bottom: 1px dotted var(--wao-line-strong); margin-inline: var(--wao-space-1); }
 time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }

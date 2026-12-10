@@ -1295,7 +1295,7 @@
 }
 .im button.im-filter:hover { background: var(--wao-bg-hover); }
 .im button.im-filter[aria-pressed='true'] { color: var(--wao-primary-text); background: var(--wao-im-selected); }
-.im-filter i { flex: none; }
+.im-filter .wao-action-icon { inline-size: var(--wao-font-section); }
 .im-group-options { border-bottom: 1px solid var(--wao-line); }
 @container (max-width: 680px) {
   .im:not(.im-list) .im-groups { display: none; }

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -72,6 +73,25 @@ describe('TabBar', () => {
 
   beforeEach(() => {
     localStorage.clear()
+  })
+
+  it('固定模块和知识库详情使用对应导航图案，个人链接保留自己的图标', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const tabs = useTabsStore()
+    tabs.open({ key: 'communication', label: '消息', icon: 'ri-chat-3-line', path: '/communication', closable: true })
+    tabs.open({ key: 'kb:example', label: '知识库详情', icon: 'ri-book-2-line', path: '/kb/example', closable: true })
+    tabs.open({ key: 'chat-link:example', label: '个人链接', icon: 'ri-star-line', path: '/chat-link/example', closable: true })
+    const wrapper = mount(TabBar, { global: { plugins: [pinia, testRouter()] } })
+    const messages = wrapper.get('[aria-label="切换到消息"]')
+    expect(messages.get('[data-icon="communication"]').classes()).not.toContain('is-active')
+    expect(wrapper.get('[aria-label="切换到知识库详情"]').find('[data-icon="knowledge"]').exists()).toBe(true)
+    expect(wrapper.get('[aria-label="切换到个人链接"]').find('.ri-star-line').exists()).toBe(true)
+    tabs.activate('communication')
+    await nextTick()
+    expect(messages.get('[data-icon="communication"]').classes()).toContain('is-active')
+    expect(wrapper.get('[aria-label="切换到个人链接"]').get('.wao-action-icon').classes()).toContain('is-unselected')
+    wrapper.unmount()
   })
 
   it('首页固定在滚动容器外，其余页签仍放在滚动区域', () => {

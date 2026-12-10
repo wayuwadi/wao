@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 import { useTabsStore } from '@/stores/tabs'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import TabIcon from './TabIcon.vue'
 import type { Tab } from '@/types'
 
 const tabs = useTabsStore()
@@ -214,7 +215,7 @@ function mCloseUnpinned() {
       @dragover.prevent="onDragOver(homeTab)"
       @drop.prevent="onDrop(homeTab)"
     >
-      <i :class="homeTab.icon" aria-hidden="true"></i>
+      <TabIcon :tab="homeTab" :active="homeTab.key === tabs.activeKey" />
       <span class="tab-label">{{ homeTab.label }}</span>
     </button>
     <button class="scroll-btn" :disabled="!canLeft" title="查看左侧页签" aria-label="查看左侧页签" @click="scrollByPage(-1)">
@@ -241,7 +242,7 @@ function mCloseUnpinned() {
         @dragend="onDragEnd"
       >
         <button type="button" class="tab-open" :title="tab.label" :aria-label="'切换到' + tab.label" :aria-current="tab.key === tabs.activeKey ? 'page' : undefined" @click.stop="selectTab(tab)">
-          <i :class="tab.icon" aria-hidden="true"></i>
+          <TabIcon :tab="tab" :active="tab.key === tabs.activeKey" />
           <span class="tab-label">{{ tab.label }}</span>
           <i v-if="windows.keys.includes(tab.key)" class="ri-picture-in-picture-line" title="已悬浮，点击置前" aria-hidden="true"></i>
           <i v-if="tab.pinned" class="tab-pin ri-pushpin-fill" title="已置顶，批量关闭时保留" aria-hidden="true"></i>

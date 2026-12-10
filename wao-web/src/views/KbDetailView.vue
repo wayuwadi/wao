@@ -1600,7 +1600,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
             @keydown="folderNameKeydown($event, node.id)" @blur="commitFolderName(node.id)" />
           <button v-else :class="[node.kind === 'folder' ? 'folder-btn' : 'doc-node', { on: docId === node.id }]" :title="node.title" :aria-label="node.title" role="treeitem" :aria-level="node.depth + 1" :aria-selected="docId === node.id" :aria-current="docId === node.id ? 'page' : undefined" :aria-expanded="node.hasChildren ? (directoryQuery ? true : isOpen(node.key)) : undefined" :tabindex="treeFocusKey === node.key ? 0 : -1" :data-node="node.key" @pointerenter="preloadSheet(node.id)" @focus="treeFocusKey = node.key; preloadSheet(node.id)" :style="{ minWidth: 0 }"
             @contextmenu.prevent.stop="openDirectoryContext($event, node)" @click="node.kind === 'folder' ? toggleFolder(node.key) : selectDoc(node.id, inlineDirectoryActive)">
-            <i v-if="inlineDirectoryActive && node.kind === 'folder'" :class="isOpen(node.key) ? 'ri-folder-open-line' : 'ri-folder-line'" aria-hidden="true" />
+            <i v-if="node.kind === 'folder'" class="directory-folder-icon" :class="isOpen(node.key) ? 'ri-folder-open-line' : 'ri-folder-line'" aria-hidden="true" />
             <i v-if="node.kind === 'doc'" :class="pageIcon(node.id)" aria-hidden="true"></i>
             <span :class="node.kind === 'folder' ? 'folder-name' : 'doc-node-title'" :style="{ color: docId === node.id ? 'var(--wao-primary)' : undefined }">{{ node.title }}</span>
           </button>
@@ -2216,6 +2216,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
   cursor: pointer;
   min-width: 0;
 }
+.directory-folder-icon { flex: none; color: var(--wao-warning-strong); }
 .folder-btn:hover {
   background: var(--wao-bg-tab);
 }

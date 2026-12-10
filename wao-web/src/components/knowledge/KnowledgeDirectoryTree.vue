@@ -109,7 +109,7 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
       <span class="tree-caret" aria-hidden="true" @click.stop="toggle(node)">
         <i v-if="node.hasChildren" :class="isExpanded(node) ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" />
       </span>
-      <i class="node-icon" :class="node.kind === 'folder' ? (isExpanded(node) ? 'ri-folder-open-line' : 'ri-folder-line') : (iconOf?.(node.id) || 'ri-file-text-line')" aria-hidden="true" />
+      <i class="node-icon" :class="[node.kind, node.kind === 'folder' ? (isExpanded(node) ? 'ri-folder-open-line' : 'ri-folder-line') : (iconOf?.(node.id) || 'ri-file-text-line')]" aria-hidden="true" />
       <span class="node-title"><slot name="title" :node="node">{{ node.title }}</slot></span>
       <slot name="suffix" :node="node" />
     </button>
@@ -129,6 +129,8 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
 .tree-node:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
 .tree-caret { display: inline-flex; align-items: center; justify-content: center; width: 16px; min-height: 24px; flex: 0 0 16px; }
 .node-icon { flex: 0 0 auto; color: var(--wao-text-3); }
+.node-icon.folder { color: var(--wao-warning-strong); }
+.tree-node[aria-current="page"] .node-icon { color: var(--wao-primary-text); }
 .node-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (pointer: coarse) { .tree-node { min-height: 44px; } }
 </style>
