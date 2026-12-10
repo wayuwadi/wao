@@ -1,0 +1,77 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import GroupBots from '@/components/chat/GroupBots.vue'
+import * as api from '@/api/conversations'
+
+const bot: api.GroupBot = {
+  id: 'test-bot',
+  name: '构建通知',
+  description: '',
+  avatarColor: '#7957ed',
+  avatarVersion: 0,
+}
+
+let wrapper: VueWrapper
+const dialog = () => wrapper.get('[role="dialog"]')
+const saveButton = () => dialog().findAll('button').find((button) => button.text() === '保存')!
+
+function start() {
+  wrapper = mount(GroupBots, {
+    props: { roomId: 'demo', canManage: true },
+    global: { stubs: { Teleport: true } },
+  })
+  return flushPromises()
+}
+
+describe('群机器人保存', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    wrapper?.unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('直接使用创建回执显示机器人和 Webhook 地址', async () => {
+    const list = vi.spyOn(api, 'groupBots').mockResolvedValue([])
+    const detail = vi.spyOn(api, 'botDetail')
+    const create = vi.spyOn(api, 'addGroupBot').mockResolvedValue({
+      id: bot.id, token: 'local-test-token', profile: bot,
+    })
+    await start()
+    await wrapper.get('[aria-label="添加机器人"]').trigger('click')
+    await dialog().get<HTMLInputElement>('input[maxlength="60"]').setValue(bot.name)
+    await saveButton().trigger('click')
+    await flushPromises()
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(detail).not.toHaveBeenCalled()
+    expect(wrapper.get('.im-bot-row').text()).toContain(bot.name)
+    expect(dialog().get<HTMLInputElement>('[aria-label="Webhook 地址"]').element.value)
+      .toContain('/api/public/group-hook/local-test-token')
+    expect(saveButton().attributes('disabled')).toBeUndefined()
+  })
+
+  it('旧服务端的编辑回执也能立即关闭弹窗，列表在后台刷新', async () => {
+    const list = vi.spyOn(api, 'groupBots').mockResolvedValueOnce([bot])
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.spyOn(api, 'botDetail').mockResolvedValue({ token: null })
+    vi.spyOn(api, 'saveGroupBot')
+      .mockRejectedValueOnce(new Error('网络中断'))
+      .mockResolvedValueOnce(null)
+    await start()
+    await wrapper.get('.im-bot-row').trigger('click')
+    await dialog().get<HTMLInputElement>('input[maxlength="60"]').setValue('部署通知')
+
+    await saveButton().trigger('click')
+    await flushPromises()
+    expect(dialog().get('[role="alert"]').text()).toContain('网络中断')
+    expect(dialog().get<HTMLInputElement>('input[maxlength="60"]').element.value).toBe('部署通知')
+
+    await saveButton().trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(wrapper.get('.im-bot-row').text()).toContain('部署通知')
+  })
+})

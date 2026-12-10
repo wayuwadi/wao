@@ -813,6 +813,79 @@ describe('聊天发送与阅读', () => {
     expect(read).toHaveBeenCalledWith('r', 4)
   })
 
+  it('消息工具栏的引用回复保留草稿，并在发送时带上原消息序号', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 2))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(3)
+    await start({ ...room, lastSeq: 2, readSeq: 2 })
+    const draft = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await draft.setValue('已有草稿')
+    const focus = vi.spyOn(draft.element, 'focus')
+    const reply = w.get('[data-seq="1"] .im-hover-tools .im-quick-reply')
+
+    expect(reply.text()).toBe('引用回复')
+    await reply.trigger('click')
+    expect(w.get('.im-quote-compose strong').text()).toBe('另一人')
+    expect(w.get('.im-quote-compose .im-quote-excerpt').text()).toBe('消息1')
+    await w.get('[aria-label="取消引用"]').trigger('click')
+    expect(w.find('.im-quote-compose').exists()).toBe(false)
+    await reply.trigger('click')
+    expect(draft.element.value).toBe('已有草稿')
+    expect(focus).toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+
+    await w.get('[aria-label="发送"]').trigger('click')
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ reply: 1, body: '已有草稿' })
+  })
+
+  it('单击撤回后只等待写入，在原位置显示提示并可恢复正文到已有草稿', async () => {
+    const history = page(1, 3)
+    Object.assign(history.messages[0]!, { senderId: 'b', author: '我', body: '待撤回原文' })
+    Object.assign(history.messages[1]!, { replySeq: 1, quote: '待撤回原文' })
+    Object.assign(history.messages[2]!, { recalled: true, body: '' })
+    const messages = vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const response = defer<void>()
+    const recall = vi.spyOn(api, 'change').mockReturnValue(response.promise)
+    const store = useConversations()
+    const currentRoom = { ...room, lastSeq: 3, readSeq: 3 }
+    store.state.rooms = [currentRoom]
+    await start(currentRoom)
+    const reads = messages.mock.calls.length
+    const refreshes = vi.mocked(store.refresh).mock.calls.length
+    const composer = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await composer.setValue('已有草稿')
+
+    await w.get('[data-seq="1"]').trigger('contextmenu')
+    await flushPromises()
+    const recallButton = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="撤回消息"]')!
+    recallButton.click()
+    expect(recall).toHaveBeenCalledWith('r', history.messages[0], '', true)
+    expect(document.querySelector('[role="dialog"][aria-label="撤回消息"]')).toBeNull()
+    response.resolve()
+    await flushPromises()
+
+    const note = w.get('[data-seq="1"].im-recalled')
+    expect(note.text()).toContain('你撤回了一条消息')
+    expect(note.text()).not.toContain('待撤回原文')
+    expect(w.get('[data-seq="2"] .im-quote-excerpt').text()).toBe('消息已撤回')
+    expect(w.get('[data-seq="3"]').text()).toContain('另一人撤回了一条消息')
+    expect(w.get('[data-seq="3"]').find('.im-reedit').exists()).toBe(false)
+    expect(messages).toHaveBeenCalledTimes(reads)
+    expect(store.refresh).toHaveBeenCalledTimes(refreshes)
+    expect(store.recentPage(currentRoom)?.page.messages[0]?.body).toBe('')
+
+    await note.get('.im-reedit').trigger('click')
+    await flushPromises()
+    expect(composer.element.value).toBe('已有草稿\n待撤回原文')
+
+    await composer.setValue('富文本草稿')
+    await w.get('button[aria-label="文本格式"]').trigger('click')
+    await flushPromises()
+    await note.get('.im-reedit').trigger('click')
+    await flushPromises()
+    const paragraphs = w.get('[aria-label="编辑消息正文"]').findAll('p')
+    expect(paragraphs.map(paragraph => paragraph.text())).toEqual(['富文本草稿', '待撤回原文'])
+  })
+
   it('引用图片消息展示缩略图，不再显示 image.png', async () => {
     const history = page(1, 2)
     Object.assign(history.messages[0]!, {
@@ -832,8 +905,12 @@ describe('聊天发送与阅读', () => {
     await start({ ...room, lastSeq: 2 })
     const quoteBtn = w.get('article[data-seq="2"] .im-quote')
     expect(quoteBtn.find('img.im-quote-thumb').attributes('src')).toBe('/api/conversations/r/files/1')
+    expect(quoteBtn.get('strong').text()).toBe('另一人')
+    expect(quoteBtn.get('.im-quote-excerpt').text()).toBe('[图片]')
     expect(quoteBtn.text()).not.toContain('image.png')
-    expect(quoteBtn.text()).toContain('[图片]')
+    await quoteBtn.trigger('click')
+    await flushPromises()
+    expect(w.get('[data-seq="1"]').classes()).toContain('lit')
   })
 
   it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {

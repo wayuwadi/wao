@@ -325,6 +325,16 @@ defineExpose({
   insert(text: string) {
     editor.value?.chain().focus().insertContent({ type: 'text', text }).run()
   },
+  appendText(text: string) {
+    const paragraphs = text.split('\n').map(line => ({
+      type: 'paragraph',
+      content: line ? [{ type: 'text', text: line }] : [],
+    }))
+    const instance = editor.value
+    if (!instance) return
+    const end = instance.state.doc.content.size
+    instance.chain().focus('end').insertContentAt(instance.isEmpty ? { from: 0, to: end } : end, paragraphs).run()
+  },
   focus(position?: 'end') {
     editor.value?.commands.focus(position)
   },

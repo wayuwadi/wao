@@ -288,66 +288,87 @@ public class ConversationService {
         try { return normalizeAvatar(Base64.getDecoder().decode(value)); }
         catch (IllegalArgumentException e) { throw new BadRequestException("头像格式错误"); }
     }
-    public void profile(String me,String room,String bot,Profile input) {
-        requireGroupManager(me,room);
-        String name = clean(input.name(),bot == null ? 80 : 60);
-        if (name.isEmpty()) throw new BadRequestException("请输入名称");
-        String description = clean(input.description(),256);
-        String color = input.avatarColor();
+    private static String profileColor(String color) {
         if (color == null || !color.matches("#[0-9a-fA-F]{6}")) throw new BadRequestException("头像颜色无效");
-        byte[] png = profileImage(input.avatarImage());
-        boolean changed = input.avatarImage()!=null;
-        if (bot == null) db.groupProfile(room,name,description,clean(input.avatarText(),12),color,input.avatarOutline(),changed,png);
-        else {
-            requireBot(room,bot);
-            db.botProfile(room,bot,name,description,color,changed,png);
-        }
+        return color;
     }
+
+    public void groupProfile(String me, String room, Profile input) {
+        requireGroupManager(me, room);
+        String name = clean(input.name(), 80);
+        if (name.isEmpty()) throw new BadRequestException("请输入名称");
+        String description = clean(input.description(), 256);
+        String color = profileColor(input.avatarColor());
+        byte[] png = profileImage(input.avatarImage());
+        db.groupProfile(room, name, description, clean(input.avatarText(), 12), color,
+                input.avatarOutline(), input.avatarImage() != null, png);
+    }
+
+    public Bot updateBot(String me, String room, String bot, Profile input) {
+        requireGroupManager(me, room);
+        String name = clean(input.name(), 60);
+        if (name.isEmpty()) throw new BadRequestException("请输入名称");
+        String description = clean(input.description(), 256);
+        String color = profileColor(input.avatarColor());
+        byte[] png = profileImage(input.avatarImage());
+        db.botProfile(room, bot, name, description, color, input.avatarImage() != null, png);
+        Bot saved = db.bot(room, bot);
+        if (saved == null) throw new NotFoundException("机器人不存在");
+        return saved;
+    }
+
     public byte[] profileAvatar(String me,String room,String bot) {
         groupAccess(me,room,false);
         Avatar avatar = bot == null ? db.roomAvatar(room) : db.botAvatar(room,bot);
         if (avatar == null || avatar.png() == null) throw new NotFoundException("头像不可用");
         return avatar.png();
     }
-    private void requireBot(String room,String bot) {
-        if (db.bots(room).stream().noneMatch(b -> b.id().equals(bot))) throw new NotFoundException("机器人不存在");
+    public NewBot botDetail(String me, String room, String bot) {
+        requireGroupManager(me, room);
+        BotSecret secret = db.botSecret(room, bot);
+        if (secret == null) throw new NotFoundException("机器人不存在");
+        String token = secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(), secret.nonce());
+        return new NewBot(bot, token);
     }
-    public NewBot botDetail(String me,String room,String bot) {
-        requireGroupManager(me,room);
-        requireBot(room,bot);
-        BotSecret secret = db.botSecret(room,bot);
-        return new NewBot(bot,secret == null || secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(),secret.nonce()));
+
+    public NewBot resetBot(String me, String room, String bot) {
+        requireGroupManager(me, room);
+        String token = newToken();
+        var encrypted = crypto.encrypt(token);
+        if (db.setSecret(room, bot, digest(token), encrypted.ciphertext(), encrypted.nonce()) == 0) {
+            throw new NotFoundException("机器人不存在");
+        }
+        return new NewBot(bot, token);
     }
-    public NewBot resetBot(String me,String room,String bot) {
-        requireGroupManager(me,room);
-        requireBot(room,bot);
-        return saveSecret(room,bot,newToken());
-    }
+
     private String newToken() {
         byte[] secret = new byte[32];
         RANDOM.nextBytes(secret);
         return HexFormat.of().formatHex(secret);
     }
-    private NewBot saveSecret(String room,String bot,String token) {
-        var encrypted = crypto.encrypt(token);
-        db.setSecret(room,bot,digest(token),encrypted.ciphertext(),encrypted.nonce());
-        return new NewBot(bot,token);
-    }
+
     public record NewBot(String id, String token) {}
-    public NewBot createBot(String me,String room,Profile input) {
-        NewBot created = addBot(me,room,input.name());
-        if (input.avatarColor() != null) profile(me,room,created.id(),input);
-        return created;
-    }
-    private NewBot addBot(String me, String room, String value) {
-        requireGroupManager(me,room);
-        String name = clean(value,60);
+    public record CreatedBot(String id, String token, Bot profile) {}
+
+    public CreatedBot createBot(String me, String room, Profile input) {
+        requireGroupManager(me, room);
+        String name = clean(input.name(), 60);
         if (name.isEmpty()) throw new BadRequestException("请填写机器人名称");
+        String id = UUID.randomUUID().toString().replace("-", "");
+        Bot profile = new Bot(id, name, "", "#7957ed", 0);
+        byte[] png = null;
+        if (input.avatarColor() != null) {
+            String description = clean(input.description(), 256);
+            String color = profileColor(input.avatarColor());
+            png = profileImage(input.avatarImage());
+            profile = new Bot(id, name, description, color, png == null ? 0 : 1);
+        }
         String token = newToken();
-        String id = UUID.randomUUID().toString().replace("-","");
-        db.addBot(id,room,name,digest(token));
-        return saveSecret(room,id,token);
+        var encrypted = crypto.encrypt(token);
+        db.addBot(room, profile, png, digest(token), encrypted.ciphertext(), encrypted.nonce());
+        return new CreatedBot(id, token, profile);
     }
+
     private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     public void removeBot(String me, String room, String bot) {
         requireGroupManager(me,room);
@@ -520,8 +541,7 @@ public class ConversationService {
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
         if (!html.isEmpty()) db.setRichBody(room, seq, html);
         if (input.recall()) {
-            db.dropAttachment(room, seq);
-            db.dropExtraAttachments(room, seq);
+            db.dropMessageAttachments(room, seq);
             db.clearReactions(room, seq, null);
         }
     }

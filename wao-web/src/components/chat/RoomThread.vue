@@ -649,7 +649,8 @@ watch(
     }
   },
 )
-const active = () => alive && me === session.userId && account === session.account?.accountId && !session.recoveryRequired
+const sameLogin = () => me === session.userId && account === session.account?.accountId && !session.recoveryRequired
+const active = () => alive && sameLogin()
 const mine = (m: im.Message) => m.senderId === me
 const body = (m: im.Message) =>
   m.recalled
@@ -658,8 +659,6 @@ const body = (m: im.Message) =>
 const quoteTarget = computed(() => (reply.value ? rows.value.find((m) => m.seq === reply.value) : undefined))
 const quoteIsImage = (m: im.Message) =>
   !!m.replySeq && (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
-const caption = (seq?: number) => bodyOf(rows.value.find((m) => m.seq === seq))
-const bodyOf = (m?: im.Message) => (m ? m.author + ' · ' + body(m) : '原消息')
 const time = (s: string) =>
   new Date(s).toDateString() === new Date().toDateString()
     ? s.slice(11, 16)
@@ -737,8 +736,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
     if (m.body && !m.taskCommentMention) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       disabled: !!editing.value, run: () => beginMessageEdit(m) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
-      run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
-        run: () => action(async () => { await im.change(id, m, '', true); store.evictMessageImages(id, m.seq) }) }) } })
+      disabled: busy.value, run: () => recallMessage(m) })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void messageMenu.value?.openAt(event, '消息', items, anchor)
@@ -1107,8 +1105,9 @@ async function reload() {
     if (away.value && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
-    const page = await im.messages(id, before)
+    const incoming = await im.messages(id, before)
     if (!active() || request !== key) return
+    const page = store.applyRecalls(props.room, incoming)
     if (before === undefined) store.rememberPage(props.room, page)
     void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
@@ -1164,8 +1163,9 @@ async function history() {
   older.value = true
   ++request
   try {
-    const page = await im.messages(id, rows.value[0]?.seq)
+    const incoming = await im.messages(id, rows.value[0]?.seq)
     if (!active()) return
+    const page = store.applyRecalls(props.room, incoming)
     const el = stream.value,
       h = el?.scrollHeight || 0
     rows.value.unshift(...page.messages)
@@ -1503,6 +1503,48 @@ function toggle(seq: number) {
     ? selected.value.filter((k) => k !== seq)
     : [...selected.value, seq]
 }
+async function recallMessage(message: im.Message) {
+  if (busy.value || !active()) return
+  busy.value = true
+  failure.value = ''
+  try {
+    await im.change(id, message, '', true)
+    if (!sameLogin()) return
+    store.confirmRecall(props.room, message)
+    if (!active()) return
+    messageMenu.value?.close()
+    const updated = store.applyRecalls(props.room, {
+      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value,
+    })
+    rows.value = updated.messages
+    reactions.value = updated.reactions
+    pageAttachments.value = updated.attachments ?? []
+    selected.value = selected.value.filter(seq => seq !== message.seq)
+    results.value = results.value.filter(result => result.seq !== message.seq)
+  } catch (e) {
+    if (active()) failure.value = reporting(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reeditRecalled(seq: number) {
+  const text = store.recalledText(props.room, seq)
+  if (!text || !active()) return
+  choosing.value = false
+  selected.value = []
+  await nextTick()
+  if (!active()) return
+  if (formatted.value) {
+    rich.value?.appendText(text)
+    return
+  }
+  draft.value = draft.value ? draft.value + '\n' + text : text
+  await nextTick()
+  editor.value?.focus()
+  editor.value?.setSelectionRange(draft.value.length, draft.value.length)
+}
+
 async function action(fn: () => Promise<unknown>) {
   if (busy.value) return
   busy.value = true
@@ -1912,15 +1954,24 @@ onBeforeUnmount(() => {
           :class="{
             own: mine(m),
             continued,
+            'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
           }"
         >
+          <div v-if="m.recalled" class="im-recall-note">
+            <time :datetime="m.createdAt">{{ time(m.createdAt) }}</time>
+            <span>
+              {{ mine(m) ? '你撤回了一条消息' : m.author + '撤回了一条消息' }}
+              <button v-if="mine(m) && store.recalledText(room, m.seq)" type="button"
+                class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
+            </span>
+          </div>
           <span v-if="!m.recalled && !continued" class="im-avatar"><img v-if="avatarFor(m.senderId)" :src="avatarFor(m.senderId)" alt="" /><template v-else>{{ m.author.slice(0, 1) }}</template></span>
-          <div class="im-packet">
+          <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
               >{{ m.author }}　{{ time(m.createdAt) }}
-              {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
+              {{ m.revision ? ' · 已编辑' : '' }}</small
             >
             <small v-else-if="m.revision && !m.recalled">已编辑</small>
             <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
@@ -1929,21 +1980,21 @@ onBeforeUnmount(() => {
               :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
               @change="changeMessageEdit"
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
-            <small v-else-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
                 <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                  <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
+                  <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
                     <img
                       v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq)"
                       class="im-quote-thumb"
                       :src="quoteThumbSrc(m.replySeq)"
                       alt=""
                     />
-                    <span class="im-clip">{{
-                      (m.quoteAuthor ? m.quoteAuthor + '：' : '') + (m.quote || (quoteIsImage(m) ? '[图片]' : ''))
-                    }}</span>
+                    <span class="im-quote-content">
+                      <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
+                      <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                    </span>
                   </button>
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
                   <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
@@ -1983,16 +2034,18 @@ onBeforeUnmount(() => {
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
                     @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
-                  <button aria-label="引用回复" title="引用回复" @click="quote(m)"><i class="ri-reply-line" /></button>
+                  <button type="button" class="im-quick-reply" @click="quote(m)">
+                    <i class="ri-reply-line" aria-hidden="true" /> 引用回复
+                  </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
                   <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
                 </div>
               </div>
-              <div v-if="!pending && choosing" class="im-row im-meta">
-                <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
-              </div>
             </template>
+            <div v-if="!pending && choosing" class="im-row im-meta">
+              <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
+            </div>
             <div v-if="pending?.files?.length && (pending.status === 'queued' || pending.status === 'sending')" class="im-file-transfer">
               <progress v-if="pending.status === 'sending' && pending.progress !== 100"
                 :value="pending.progress" max="100" aria-label="附件上传进度" />
@@ -2067,16 +2120,23 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
-      <button v-if="reply" class="im-quote im-quote-compose" @click="reply = undefined">
-        <span class="im-quote-dismiss" aria-hidden="true">×</span>
-        <img
-          v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(reply)"
-          class="im-quote-thumb"
-          :src="quoteThumbSrc(reply)"
-          alt=""
-        />
-        <span class="im-clip">{{ caption(reply) }}</span>
-      </button>
+      <div v-if="reply" class="im-quote-compose">
+        <div class="im-quote">
+          <img
+            v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(reply)"
+            class="im-quote-thumb"
+            :src="quoteThumbSrc(reply)"
+            alt=""
+          />
+          <span class="im-quote-content">
+            <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
+            <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
+          </span>
+        </div>
+        <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined">
+          <i class="ri-close-line" aria-hidden="true" />
+        </button>
+      </div>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><WaoActionIcon icon="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
         <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
