@@ -7,27 +7,43 @@ import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import { avatarUrl, filteredRooms, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { usePageVisibility } from '@/composables/pageVisibility'
 import { useTheme } from '@/composables/theme'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+import { personalNavigationIcon } from '@/config/navigationIcons'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
 import '@/styles/communication.css'
 
+const messageArtwork = personalNavigationIcon('communication')
+const filesArtwork = personalNavigationIcon('files')
+const tagArtwork = personalNavigationIcon('filter-tag')
+
 const session = useSessionStore(),
   store = useConversations(),
-  router = useRouter()
+  router = useRouter(),
+  pageVisible = usePageVisibility()
 const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
 const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
-const browserNotifications = !('__TAURI_INTERNALS__' in window) && !!webPermission.value
+const browserNotifications =
+  !('__TAURI_INTERNALS__' in window) && window.location.protocol !== 'waochat:' && !!webPermission.value
 async function enableNotifications() {
   try { webPermission.value = await Notification.requestPermission() } catch { webPermission.value = 'denied' }
 }
 const detached = computed(() => router.currentRoute.value.name === 'communication-window')
+watch(
+  () => [detached.value, store.unread] as const,
+  ([isDetached, count]) => {
+    if (isDetached) window.waoChatSetBadge?.(count)
+  },
+  { immediate: true },
+)
 const folded = ref(false)
 function fold(value: boolean) {
   folded.value = value
@@ -45,13 +61,17 @@ const query = ref(''),
 const groupMode = ref(false), searchingList = ref(false)
 const groupsOpen = ref(false), groupOptions = ref(false), tagsOpen = ref(true)
 const shortcuts = [
-  ['全部','消息','ri-chat-3-line'], ['未读','未读','ri-chat-unread-line'],
-  ['标记','标记','ri-flag-line'], ['@我','@我','ri-at-line'],
+  ['全部', '消息', 'ri-chat-voice-fill', 'accent', messageArtwork],
+  ['未读', '未读', 'ri-chat-unread-fill', 'accent', personalNavigationIcon('filter-unread')],
+  ['标记', '标记', 'ri-flag-2-fill', 'warning', personalNavigationIcon('filter-flagged')],
+  ['@我', '@我', 'ri-at-line', 'neutral', personalNavigationIcon('filter-mention')],
 ] as const
 const categories = [
-  ['单聊','单聊','ri-user-line'], ['群聊','群组','ri-group-line'],
-  ['云文档','云文档','ri-file-cloud-line'], ['话题','话题','ri-discuss-line'],
-  ['已完成','已完成','ri-checkbox-circle-line'],
+  ['单聊', '单聊', 'ri-user-3-line', 'neutral', personalNavigationIcon('filter-person')],
+  ['群聊', '群组', 'ri-team-line', 'neutral', personalNavigationIcon('filter-group')],
+  ['云文档', '云文档', 'ri-file-cloud-fill', 'accent', filesArtwork],
+  ['话题', '话题', 'ri-chat-thread-line', 'neutral', personalNavigationIcon('filter-topic')],
+  ['已完成', '已完成', 'ri-checkbox-circle-fill', 'success', personalNavigationIcon('filter-done')],
 ] as const
 const tags = computed(() => [...new Set(store.state.rooms.map(r => r.label).filter((l): l is string => !!l))])
 const filterTitle = computed(() => filter.value.startsWith('tag:') ? filter.value.slice(4)
@@ -69,11 +89,19 @@ const skin = ref('经典'),
   fx = ref(2),
   skins = ['经典', '极光', '冰川', '纸墨', '森林', '星云']
 const sky = ref<InstanceType<typeof ConversationSky>>()
-const current = computed(() => store.state.rooms.find((r) => r.id === active.value))
+const target = ref('')
+const current = computed(() => target.value ? undefined : store.state.rooms.find((r) => r.id === active.value))
+function targetMessage(roomId: string) {
+  const { room, message } = router.currentRoute.value.query
+  if (room !== roomId || typeof message !== 'string' || !/^[1-9]\d*$/.test(message)) return undefined
+  const seq = Number(message)
+  return Number.isSafeInteger(seq) ? seq : undefined
+}
+const focusMessage = computed(() => targetMessage(active.value))
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
 const directAvatar = (r: Room) => {
   const p = r.direct && people(r.id).find(p => p.memberId !== me.value)
-  return p && p.avatarVersion ? avatarUrl(p.memberId,p.avatarVersion) : undefined
+  return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
 }
 const name = (r: Room) =>
   r.direct ? people(r.id).find((p) => p.memberId !== me.value)?.name || '私聊' : r.title
@@ -150,9 +178,11 @@ function preference(key: string, value?: string) {
   }
 }
 const threadView = ref<InstanceType<typeof RoomThread>>()
-function open(id: string) {
-  if (active.value === id && !list.value && !creating.value) threadView.value?.openLatest()
+function open(id: string, locateMessage = false) {
+  const existingThread = active.value === id ? threadView.value : undefined
+  if (existingThread && !locateMessage && !list.value && !creating.value) existingThread.openLatest()
   active.value = id
+  target.value = ''
   const room = store.state.rooms.find(r => r.id === id)
   if (room?.manualUnread) void updateRoom(() => organizeRoom(id,{unread:false}))
   list.value = false
@@ -160,20 +190,39 @@ function open(id: string) {
   appearance.value = false
   problem.value = ''
   preference('last', id)
+  if (existingThread) void existingThread.focusComposer({ showMessages: true, revealMessage: locateMessage })
 }
-let target = ''
-watch(() => router.currentRoute.value.query.room, (id) => {
-  target = typeof id === 'string' ? id : ''
-  if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = '' }
+function openTarget(id: string, repeat = false) {
+  const room = store.state.rooms.find(r => r.id === id)
+  if (!room) return false
+  if (!shown.value.some(r => r.id === id)) {
+    ++filterRequest
+    findingRooms.value = false
+    filter.value = room.completed ? '已完成' : '全部'
+    query.value = ''
+  }
+  const message = targetMessage(id)
+  if (repeat && message && active.value === id) threadView.value?.reopenMessage(message)
+  open(id, message !== undefined)
+  return true
+}
+watch([
+  () => router.currentRoute.value.name,
+  () => router.currentRoute.value.query.room,
+  () => router.currentRoute.value.query.message,
+], ([view, id]) => {
+  if (view !== 'communication' && view !== 'communication-window') return
+  target.value = typeof id === 'string' ? id : ''
+  if (target.value) openTarget(target.value)
 }, { immediate: true })
-// A tray click may repeat the same URL after a manual switch to another room.
+// A notification may repeat the same URL after a manual switch to another room.
 const stopRepeatOpen = router.afterEach((to, _from, failure) => {
-  if (to.name === 'communication' && typeof to.query.room === 'string' &&
-      isNavigationFailure(failure, NavigationFailureType.duplicated) &&
-      store.state.rooms.some(r => r.id === to.query.room)) open(to.query.room)
+  if (to.name === (detached.value ? 'communication-window' : 'communication') &&
+      typeof to.query.room === 'string' &&
+      isNavigationFailure(failure, NavigationFailureType.duplicated)) openTarget(to.query.room, true)
 })
 function restore() {
-  if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = ''; return }
+  if (target.value) { openTarget(target.value); return }
   if (!store.ready || (current.value && !!current.value.completed === (filter.value === '已完成'))) return
   const first = initialRoom(shown.value, preference('last'))
   active.value = first?.id || ''
@@ -269,7 +318,15 @@ async function create() {
 }
 const poll = createVisibilityPoller(
   async () => {
-    if (root.value?.getClientRects().length && navigator.onLine) await store.refresh()
+    if (!root.value?.getClientRects().length || !navigator.onLine) return
+    const requestedRoom = target.value, requestedGeneration = generation
+    await store.refresh()
+    if (requestedRoom && requestedRoom === target.value && requestedGeneration === generation && store.ready && !store.error) {
+      if (openTarget(requestedRoom)) return
+      target.value = ''
+      restore()
+      problem.value = '会话已不可用'
+    }
   },
   () => (store.error ? 5000 : 1200),
 )
@@ -280,12 +337,21 @@ function resume() {
   }
 }
 watch(() => router.currentRoute.value.fullPath, resume)
-function nativeOpen(event: Event) {
-  const room = (event as CustomEvent<string>).detail
-  if (room) void router.push({ name:'communication-window', query:{room} })
+watch(pageVisible, (v) => {
+  if (v) resume()
+})
+function nativeOpen(event?: Event) {
+  const room = window.waoPendingChatRoom ?? (event as CustomEvent<string> | undefined)?.detail
+  if (!detached.value || typeof room !== 'string') return
+  const message = window.waoPendingChatMessage
+  delete window.waoPendingChatRoom
+  delete window.waoPendingChatMessage
+  if (room) void router.push({ name:'communication-window', query:{room, message} })
+  else if (active.value) open(active.value)
 }
 onMounted(() => {
   window.addEventListener('wao-open-room', nativeOpen)
+  nativeOpen()
   poll.start()
   window.addEventListener('online', resume)
 })
@@ -318,37 +384,37 @@ onBeforeUnmount(() => {
       :dark="effective === 'dark'"
     />
     <div v-if="folded && current && !creating" class="im-list-rail">
-      <button class="im-icon" title="展开会话列表" aria-label="展开会话列表" @click="fold(false)"><i class="ri-sidebar-unfold-line" /></button>
+      <button class="im-icon" title="展开会话列表" aria-label="展开会话列表" @click="fold(false)"><WaoActionIcon icon="ri-sidebar-unfold-line" /></button>
     </div>
     <nav v-if="groupsOpen && !creating && !(folded && current)" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
       <header class="im-row">
-        <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><i class="ri-menu-fold-line" aria-hidden="true"/>分组</button>
-        <button class="im-icon" aria-label="分组设置" :aria-expanded="groupOptions" @click="groupOptions=!groupOptions"><i class="ri-settings-3-line"/></button>
+        <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon icon="ri-menu-fold-2-line" />分组</button>
+        <button class="im-icon" aria-label="分组设置" :aria-expanded="groupOptions" @click="groupOptions=!groupOptions"><WaoActionIcon icon="ri-settings-4-line" /></button>
       </header>
       <div v-if="groupOptions" class="im-group-options">
         <button @click="start([],true)">创建群聊</button>
         <button v-if="browserNotifications && webPermission==='default'" @click="enableNotifications">开启桌面通知</button>
         <button v-if="current" @click="fold(true); groupOptions=false">收起会话列表</button>
       </div>
-      <button v-for="[id,label,icon] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><i :class="icon" aria-hidden="true"/>{{label}}</button>
-      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><i :class="tagsOpen?'ri-arrow-down-s-fill':'ri-arrow-right-s-fill'"/>标签</button>
+      <button v-for="[id,label,icon,tone,artwork] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
+      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon :icon="tagsOpen?'ri-arrow-down-s-fill':'ri-arrow-right-s-fill'" :selected="false" variant="tile" />标签</button>
       <template v-if="tagsOpen">
-        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><i class="ri-price-tag-3-line" aria-hidden="true"/><span class="im-clip">{{label}}</span></button>
-        <button v-for="[id,label,icon] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><i :class="icon" aria-hidden="true"/>{{label}}</button>
+        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon icon="ri-price-tag-3-line" v-bind="tagArtwork ?? {}" :selected="filter==='tag:'+label" variant="tile" /><span class="im-clip">{{label}}</span></button>
+        <button v-for="[id,label,icon,tone,artwork] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
       </template>
     </nav>
     <aside class="im-inbox">
       <header class="im-row">
-        <button v-if="!creating" class="im-row im-inbox-title" :aria-label="groupsOpen?'收起消息分组':'展开消息分组'" :aria-expanded="groupsOpen" aria-controls="im-groups" @click="toggleGroups"><i v-if="!groupsOpen" class="ri-menu-unfold-line" aria-hidden="true"/>{{filterTitle}}</button>
+        <button v-if="!creating" class="im-row im-inbox-title" :aria-label="groupsOpen?'收起消息分组':'展开消息分组'" :aria-expanded="groupsOpen" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-if="!groupsOpen" icon="ri-menu-unfold-2-line" />{{filterTitle}}</button>
         <b v-else>发起会话</b>
         <span class="im-grow" />
-        <button v-if="!creating" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><i class="ri-search-line" /></button>
+        <button v-if="!creating" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><WaoActionIcon icon="ri-search-2-line" /></button>
         <button
           class="im-icon"
           :aria-label="creating ? '取消' : '发起会话'"
           @click="creating ? (creating = false) : start()"
         >
-          <i :class="creating ? 'ri-close-line' : 'ri-add-line'" />
+          <WaoActionIcon :icon="creating ? 'ri-close-line' : 'ri-add-circle-line'" :tone="creating ? 'neutral' : 'accent'" />
         </button>
       </header>
       <template v-if="creating">
@@ -438,7 +504,8 @@ onBeforeUnmount(() => {
       :title="name(current)"
       :people="people(current.id)"
       :contacts="contacts"
-      :visible="!list && !creating"
+      :visible="!list && !creating && pageVisible"
+      :focus-message="focusMessage"
       @contacts="loadContacts"
       @back="list = true"
       @appearance="appearance = !appearance"
@@ -454,8 +521,9 @@ onBeforeUnmount(() => {
       @shine="sky?.play()"
     />
     <div v-else class="im-blank">
+      <p v-if="target && !store.error" role="status">正在打开会话…</p>
       <WaoEmptyState
-        v-if="store.ready"
+        v-if="store.ready && !target"
         title="消息"
         icon="ri-chat-smile-3-line"
         description="选择一位成员，或邀请多人发起群聊"

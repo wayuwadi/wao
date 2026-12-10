@@ -22,6 +22,10 @@ const samplePaneWidth = ref(236)
 const demoShowSubs = ref(true), demoShowDone = ref(false), demoCollapsed = ref(false)
 import WaoLogo from '@/components/WaoLogo.vue'
 import WaoCard from '@/components/ui/WaoCard.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+import { personalNavigationIcon } from '@/config/navigationIcons'
+const messageArtwork = personalNavigationIcon('communication')
+const todoArtwork = personalNavigationIcon('todo')
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
@@ -394,6 +398,15 @@ const detailLabels = ref('')
                   ><i class="ri-checkbox-circle-line" aria-hidden="true"></i
                   ><i class="ri-settings-3-line" aria-hidden="true"></i></span
                 ><small>线性图标 · 16–20px</small>
+              </div>
+              <div class="outline-row">
+                <span>
+                  <WaoActionIcon icon="ri-chat-voice-fill" v-bind="messageArtwork ?? {}" tone="accent" variant="tile" :selected="false" />
+                  <WaoActionIcon icon="ri-chat-voice-fill" v-bind="messageArtwork ?? {}" tone="accent" variant="tile" :selected="true" />
+                  <WaoActionIcon icon="ri-task-fill" v-bind="todoArtwork ?? {}" tone="success" variant="tile" :selected="false" />
+                  <WaoActionIcon icon="ri-task-fill" v-bind="todoArtwork ?? {}" tone="success" variant="tile" :selected="true" />
+                </span>
+                <small>菜单图标 · 未选中与选中</small>
               </div>
               <WaoCard><span>内容卡片</span><small>1px · 12px 圆角</small></WaoCard
               ><WaoField label="输入与按钮"

@@ -26,8 +26,6 @@ const browse = useBrowsingState('navigation', { query: '', selected: 'all', cata
 const { query, selected, catalogPage } = toRefs(browse)
 const root = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
-const Home = defineAsyncComponent(() => import('@/views/HomeView.vue'))
-const today = computed(() => route.query.section === 'today')
 const governance = computed(() => route.query.view === 'governance')
 const effectiveCategory = computed(() => query.value.trim() ? 'all' : selected.value)
 const selectedLabel = computed(() => selected.value === 'all' ? '全部功能' : selected.value === 'links' ? '应用与链接' : NAVIGATION_CATALOG.find(section => section.id === selected.value)?.label)
@@ -109,7 +107,7 @@ const pagedApps = computed(() => visibleApps.value.filter((app) => pageKeys.valu
 const pagedLinks = computed(() => visibleLinks.value.filter((link) => pageKeys.value.has(`link:${link.id}`)))
 function open(id: NavItemId) {
   if (id === 'home') {
-    void router.push({ path: '/', query: { section: 'today' } })
+    void router.push('/')
     return
   }
   const meta = nav.itemMeta(id)
@@ -142,17 +140,12 @@ onMounted(() => {
       </div>
       <div class="header-actions">
         <button v-if="!governance" @click="router.push('/features')"><i class="ri-compass-discover-line" aria-hidden="true"></i>版本更新</button>
-        <button v-if="governance" @click="router.replace({ path: '/', query: governance ? {} : { view: 'governance' } })">
+        <button v-if="governance" @click="router.replace('/navigation')">
           返回工作台
         </button>
       </div>
     </header>
-    <nav v-if="!governance" class="domains" aria-label="工作台视图">
-      <RouterLink :to="{ path: '/', query: {} }" :aria-current="!today ? 'page' : undefined">应用目录</RouterLink>
-      <RouterLink :to="{ path: '/', query: { section: 'today' } }" :aria-current="today ? 'page' : undefined">今日首页</RouterLink>
-    </nav>
-    <Home v-if="today && !governance" />
-    <Governance v-else-if="governance" />
+    <Governance v-if="governance" />
     <template v-else>
       <label class="search"
         ><i class="ri-search-line"></i

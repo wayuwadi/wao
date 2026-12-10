@@ -2,16 +2,26 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
+import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
+import NavIcon from '@/components/nav/NavIcon.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
-import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { personalNavigationIcon } from '@/config/navigationIcons'
+import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
+import { useTabsStore } from '@/stores/tabs'
+import { CHAT_LINK_ICONS, type ChatLinkIcon } from '@/utils/chatLinks'
+import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
+const tabs = useTabsStore()
+const linkMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
 import { useConversations } from '@/stores/conversations'
@@ -31,7 +41,8 @@ function resizeNavigation(width: number) {
   if (nav.collapsed !== compact) nav.toggleCollapse()
 }
 const menuRef = ref<HTMLElement | null>(null)
-const activeItem = computed(() => route.meta.module)
+const activeLink = computed(() => linkTabs.links.find(link => link.path === route.fullPath))
+const activeItem = computed(() => activeLink.value ? undefined : route.meta.module)
 watch([isMobile, activeItem], () => {
   if (isMobile.value) void nextTick(() => menuRef.value?.querySelector<HTMLElement>('.item.active')
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
@@ -40,41 +51,137 @@ function go(id: NavItemId) {
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
   emit('navigate')
-  void router.push(meta.path)
+  const target = id === 'communication' ? conversations.unreadTarget : undefined
+  void router.push(target ? { path: meta.path, query: target } : meta.path)
 }
+const chatButtonRef = ref<HTMLElement | null>(null)
+const chatPreviewOpen = ref(false)
+const chatPreviewHold = ref(false)
+const pointerInAnchor = ref(false)
+const pointerInPopover = ref(false)
+let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
+let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
+const canPreviewChat = computed(
+  () => !isMobile.value && activeItem.value !== 'communication' && conversations.unread > 0,
+)
+function clearPreviewTimers() {
+  clearTimeout(previewOpenTimer)
+  clearTimeout(previewCloseTimer)
+}
+function closeChatPreview() {
+  clearPreviewTimers()
+  chatPreviewOpen.value = false
+  pointerInAnchor.value = false
+  pointerInPopover.value = false
+}
+function scheduleClosePreview() {
+  clearTimeout(previewCloseTimer)
+  if (chatPreviewHold.value || pointerInAnchor.value || pointerInPopover.value) return
+  previewCloseTimer = setTimeout(() => {
+    if (!chatPreviewHold.value && !pointerInAnchor.value && !pointerInPopover.value) {
+      chatPreviewOpen.value = false
+    }
+  }, 220)
+}
+function onItemEnter(id: NavItemId) {
+  if (id !== 'communication') return
+  pointerInAnchor.value = true
+  clearTimeout(previewCloseTimer)
+  if (!canPreviewChat.value || chatPreviewOpen.value) return
+  clearTimeout(previewOpenTimer)
+  previewOpenTimer = setTimeout(() => {
+    if (canPreviewChat.value && pointerInAnchor.value) chatPreviewOpen.value = true
+  }, 140)
+}
+function onItemLeave(id: NavItemId) {
+  if (id !== 'communication') return
+  pointerInAnchor.value = false
+  clearTimeout(previewOpenTimer)
+  scheduleClosePreview()
+}
+function onPopoverEnter() {
+  pointerInPopover.value = true
+  clearTimeout(previewCloseTimer)
+}
+function onPopoverLeave() {
+  pointerInPopover.value = false
+  scheduleClosePreview()
+}
+function onHoldChange(held: boolean) {
+  chatPreviewHold.value = held
+  if (!held) scheduleClosePreview()
+}
+function openChatRoom(roomId?: string) {
+  closeChatPreview()
+  emit('navigate')
+  void router.push(roomId ? { path: '/communication', query: { room: roomId } } : '/communication')
+}
+watch(canPreviewChat, (allowed) => {
+  if (!allowed) closeChatPreview()
+})
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
+  closeChatPreview()
   clearTimeout(clickTimer)
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
-  if (event.detail === 1) clickTimer = setTimeout(() => go(id), 320)
+  if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
 function detach() {
+  closeChatPreview()
   clearTimeout(clickTimer)
+  if (isMobile.value) return
+  const target = conversations.unreadTarget
   if (localHost?.openCommunication) {
-    const currentRoom = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
-    void localHost.openCommunication(currentRoom).catch(() => go('communication'))
-  } else {
-    const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
-    if (chat) chat.focus()
-    else go('communication')
+    void localHost.openCommunication(target?.room, target?.message).catch((error: unknown) =>
+      toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试'),
+    )
+    return
   }
+  const href = router.resolve({ path: '/communication/window', query: target }).href
+  const chat = window.open(href, 'wao-communication', 'popup,width=1040,height=760')
+  if (chat) chat.focus()
+  else go('communication')
 }
-onBeforeUnmount(() => clearTimeout(clickTimer))
+onBeforeUnmount(() => {
+  clearTimeout(clickTimer)
+  clearPreviewTimers()
+})
 function goSettings() { emit('navigate'); void router.push('/settings') }
+function closeLink(link: ChatLinkTab) {
+  const key = chatLinkTabKey(link.path)
+  const next = key ? tabs.close(key) : null
+  linkTabs.close(link.path)
+  if (key && route.fullPath === link.path) void router.push(next?.path || '/')
+}
+function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
+  const icons = (Object.keys(CHAT_LINK_ICONS) as ChatLinkIcon[]).map(icon => ({
+    id: icon, label: CHAT_LINK_ICONS[icon].label, icon,
+    checked: (link.customIcon ?? link.icon) === icon,
+    run: () => linkTabs.setIcon(link.path, icon),
+  }))
+  const anchor = event.type === 'contextmenu' ? undefined : event.currentTarget as HTMLElement
+  void linkMenu.value?.openAt(event, link.title, [
+    ...icons,
+    { id: 'reset-icon', label: '恢复默认图标', icon: 'ri-restart-line', disabled: !link.customIcon, run: () => linkTabs.setIcon(link.path) },
+    { id: 'close', label: '关闭链接', icon: 'ri-close-line', separatorBefore: true, run: () => closeLink(link) },
+  ], anchor)
+}
 </script>
 
 <template>
   <aside class="side" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
-    <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="nav.collapsed ? 64 : 236" :min="64" :max="420" @resize="resizeNavigation" />
+    <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="nav.collapsed ? 68 : 236" :min="68" :max="420" @resize="resizeNavigation" />
     <div v-if="!isCollapsed && !desktopToolbar" class="side-heading">
-      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 工作台" @click="emit('navigate')">
+      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 首页" @click="emit('navigate')">
         <WaoLogo wordmark />
       </RouterLink>
     </div>
 
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
       <button class="search" :class="{ 'compact-search': isCollapsed }" aria-label="搜索功能与内容" :title="`搜索功能与内容（${searchShortcut}）`" aria-keyshortcuts="Meta+K Control+K" @click="emit('open-search')">
-        <i class="ri-search-line" aria-hidden="true"></i>
+        <span :class="isCollapsed ? 'compact-search-icon' : 'search-icon'">
+          <NavIcon name="search" :artwork="personalNavigationIcon('search')" />
+        </span>
         <span class="search-text">{{ isCollapsed ? '搜索' : '搜索功能与内容' }}</span>
         <span v-if="!isCollapsed" class="kbd" aria-hidden="true">{{ searchShortcut }}</span>
       </button>
@@ -84,21 +191,36 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
       <div class="items">
         <template v-for="id in FIXED_NAV_IDS" :key="id">
         <button class="item"
+          :ref="(el) => { if (id === 'communication') chatButtonRef = (el as HTMLElement | null) }"
           :class="{ active: activeItem === id, center: isCollapsed }"
-          :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
-          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="id === 'communication' ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label" @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
+          :aria-current="activeItem === id ? 'page' : undefined"
+          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
+          :title="id === 'communication' && !isMobile ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          @mouseenter="onItemEnter(id)" @mouseleave="onItemLeave(id)"
+          @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
-            <i :class="activeItem === id ? nav.itemMeta(id)?.icon?.replace(/-line$/, '-fill') : nav.itemMeta(id)?.icon" aria-hidden="true"></i>
+            <NavIcon :name="id" :artwork="personalNavigationIcon(id)" :active="activeItem === id" />
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
           </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
         </button>
         </template>
-        <div v-for="link in linkTabs.links" :key="link.path" class="favorite-child">
-          <RouterLink :to="link.path" class="item favorite-link" :class="{ active: route.fullPath === link.path }" :title="link.title" @click="emit('navigate')">
-            <i class="ri-links-line" aria-hidden="true" /><span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
-          </RouterLink>
-          <button class="favorite-unfavorite" :aria-label="'关闭 ' + link.title" @click="linkTabs.close(link.path)">×</button>
+        <div v-if="linkTabs.links.length" class="custom-links" aria-label="聊天链接">
+          <div class="custom-link-divider" role="separator"></div>
+          <div v-for="link in linkTabs.links" :key="link.path" class="custom-link-row">
+            <RouterLink :to="link.path" class="item custom-link" :class="{ active: activeLink === link }"
+              :aria-current-value="activeLink === link ? 'page' : 'false'"
+              :title="link.title" :aria-label="link.title" @click="emit('navigate')"
+              @contextmenu.prevent="showLinkMenu($event, link)" @keydown.shift.f10.prevent="showLinkMenu($event, link)">
+              <WaoActionIcon :icon="link.customIcon ?? link.icon" :tone="CHAT_LINK_ICONS[link.customIcon ?? link.icon].tone"
+                :selected="activeLink === link" variant="tile" />
+              <span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
+            </RouterLink>
+            <button class="custom-link-options" type="button" :aria-label="`${link.title}的图标和链接选项`" aria-haspopup="menu"
+              title="更换图标或关闭链接" @click="showLinkMenu($event, link)">
+              <WaoActionIcon icon="ri-more-2-fill" />
+            </button>
+          </div>
         </div>
       </div>
     </nav>
@@ -118,30 +240,78 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
             <span class="user-name">{{ session.currentUser.name }}</span>
             <span class="user-role">{{ session.currentUser.role }}</span>
           </span>
-          <i class="ri-settings-3-line"></i>
+          <WaoActionIcon icon="ri-settings-4-line" />
         </template>
       </button>
     </div>
 
+    <NavChatPreviewPopover
+      :open="chatPreviewOpen"
+      :anchor-el="chatButtonRef"
+      @pointer-enter="onPopoverEnter"
+      @pointer-leave="onPopoverLeave"
+      @close="closeChatPreview"
+      @open-room="openChatRoom"
+      @hold-change="onHoldChange"
+    />
+    <ContextActionMenu ref="linkMenu" />
   </aside>
 </template>
 
 <style scoped>
-.favorite-link { text-decoration: none; min-width: 0; }
+.custom-link-divider { border-top: 1px solid var(--wao-line-control); margin: var(--wao-space-1) 0; }
+.custom-link-row { display: flex; align-items: center; min-width: 0; }
+.custom-link-row .custom-link { flex: 1; min-width: 0; text-decoration: none; }
+.custom-link-options { display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); cursor: pointer; }
+.custom-link-options:hover, .custom-link-options:focus-visible { background: var(--wao-bg-hover); }
+.side.collapsed .custom-link { padding-inline: 4px; }
 .favorite-drop-target { outline: 1px solid var(--wao-primary); background: var(--wao-primary-soft); }
 .favorite-order-status { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .favorite-children { margin-left: 22px; border-left: 1px solid var(--wao-line); padding-left: 4px; }
-.favorite-child { display: flex; align-items: center; gap: 2px; }
-.favorite-child > .item { flex: 1; min-width: 0; width: auto; }
-.favorite-unfavorite { flex: 0 0 26px; width: 26px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--wao-warning-strong); cursor: pointer; }
-.favorite-unfavorite:hover { background: var(--wao-warning-bg); }
-.favorite-unfavorite:disabled { opacity: .5; cursor: wait; }
 @media (hover: hover) and (pointer: fine) {
-  .favorite-unfavorite { opacity: 0; pointer-events: none; }
-  .favorite-child:hover .favorite-unfavorite, .favorite-child:focus-within .favorite-unfavorite { opacity: 1; pointer-events: auto; }
+  .custom-link-options { opacity: 0; pointer-events: none; }
+  .custom-link-row:hover .custom-link-options, .custom-link-row:focus-within .custom-link-options { opacity: 1; pointer-events: auto; }
 }
-.side.collapsed .item.center { height: auto; min-height: 54px; flex-direction: column; gap: 3px; padding: 7px 2px; }
-.side.collapsed .item .compact-label { display:block; width:100%; text-align:center; font-size:var(--wao-font-caption); line-height:1.4; white-space:nowrap; }
+.side.collapsed .menu {
+  scrollbar-width: none;
+}
+.side.collapsed .menu::-webkit-scrollbar {
+  display: none;
+}
+.side.collapsed .items {
+  padding: 0 7px;
+  gap: 3px;
+}
+.side.collapsed .item.center {
+  height: auto;
+  min-height: 54px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 2px 5px;
+}
+.side.collapsed .side-nav-icon {
+  width: 22px;
+  height: 22px;
+}
+.side.collapsed .item .compact-label {
+  display: block;
+  width: 100%;
+  text-align: center;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--wao-text-3);
+  white-space: nowrap;
+  transition: color 0.16s ease;
+}
+.side.collapsed .item:hover .compact-label,
+.side.collapsed .item:focus-visible .compact-label {
+  color: var(--wao-text);
+}
+.side.collapsed .item.active .compact-label {
+  color: var(--wao-primary-text);
+  font-weight: 600;
+}
 .side-heading {
   display: flex;
   align-items: center;
@@ -158,12 +328,20 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 .side-brand :deep(.wao-logo-name) { font-weight: 600; }
 
 
-.side-nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.side-nav-icon {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
 .side-chat-unread {
   position: absolute;
-  top: 0;
+  top: -1px;
   left: 100%;
-  transform: translate(-38%, -40%);
+  transform: translate(-42%, -38%);
   min-width: 14px;
   line-height: 14px;
   text-align: center;
@@ -174,6 +352,11 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   color: #fff;
   padding: 0 3px;
   font-size: 10px;
+  font-weight: 600;
+  box-shadow: var(--wao-nav-badge-ring);
+}
+.item.active .side-chat-unread {
+  box-shadow: var(--wao-nav-badge-ring-active);
 }
 .all-functions {
   display: flex;
@@ -269,20 +452,39 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 }
 .search {
   width: 100%;
-  height: 32px;
+  height: 34px;
   display: flex;
   align-items: center;
   gap: 8px;
   border: 1px solid var(--wao-line-control);
   background: var(--wao-bg-card);
-  border-radius: 8px;
+  border-radius: var(--wao-radius-nav);
   padding: 0 10px;
   cursor: pointer;
   color: var(--wao-text-weak);
   font-size: var(--wao-font-help);
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease;
+}
+.search-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 .search:hover {
-  border-color: var(--wao-line-strong);
+  border-color: var(--wao-nav-active-border);
+  box-shadow: var(--wao-nav-hover-shadow);
+  color: var(--wao-text-2);
+}
+.search:hover :deep(.nav-icon),
+.search:focus-visible :deep(.nav-icon) {
+  transform: scale(1.06);
 }
 .search-text {
   flex: 1;
@@ -292,20 +494,53 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   text-overflow: ellipsis;
   text-align: left;
 }
-.compact-search-row { padding: 2px var(--wao-space-1) 6px; }
+.compact-search-row { padding: 4px var(--wao-space-1) 6px; }
 .compact-search {
   height: auto;
-  min-height: 44px;
+  min-height: 52px;
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  padding: 6px 2px;
+  padding: 5px 2px;
   border-color: transparent;
   background: transparent;
   color: var(--wao-text-3);
 }
-.compact-search .search-text { flex: none; font-size: var(--wao-font-caption); text-align: center; }
-.compact-search:hover { background: var(--wao-bg-hover); border-color: transparent; }
+.compact-search-icon {
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wao-nav-search-pill-bg);
+  border: 1px solid var(--wao-nav-search-pill-border);
+  box-shadow: var(--wao-shadow-card-hover);
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.compact-search .search-text {
+  flex: none;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  text-align: center;
+}
+.compact-search:hover {
+  background: var(--wao-nav-hover-bg);
+  border-color: var(--wao-nav-hover-border);
+  box-shadow: var(--wao-nav-hover-shadow);
+  color: var(--wao-text);
+}
+.compact-search:hover .compact-search-icon,
+.compact-search:focus-visible .compact-search-icon {
+  background: var(--wao-nav-active-bg);
+  border-color: var(--wao-nav-active-border);
+  transform: scale(1.05);
+}
 .search:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 @container (max-width: 192px) { .kbd { display: none; } }
 .kbd {
@@ -352,22 +587,29 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 .items {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   padding: 0 8px;
 }
 .item {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 32px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 7px;
+  gap: 10px;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-nav);
   background: transparent;
   color: var(--wao-text-2);
   font-size: 13px;
   cursor: pointer;
   justify-content: flex-start;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease,
+    transform 0.12s ease;
 }
 .item.center {
   justify-content: center;
@@ -398,14 +640,34 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   font-size: 14px;
 }
 .item:hover {
-  background: var(--wao-bg-hover-2);
+  background: var(--wao-nav-hover-bg);
+  border-color: var(--wao-nav-hover-border);
+  box-shadow: var(--wao-nav-hover-shadow);
+  color: var(--wao-text);
+}
+.item:active:not(.active) {
+  background: var(--wao-nav-press-bg);
+  transform: scale(0.98);
+}
+.item:hover :deep(.nav-icon),
+.item:focus-visible :deep(.nav-icon) {
+  transform: translateY(-0.5px) scale(1.06);
 }
 .item.active {
-  background: var(--wao-primary-soft);
+  background: var(--wao-nav-active-bg);
+  border-color: var(--wao-nav-active-border);
+  box-shadow: var(--wao-nav-active-shadow);
   color: var(--wao-primary-text);
 }
 .item.active:hover {
-  background: var(--wao-primary-soft);
+  background: var(--wao-nav-active-bg);
+  border-color: var(--wao-nav-active-border);
+  box-shadow: var(--wao-nav-active-shadow);
+  color: var(--wao-primary-text);
+}
+.item.active:hover :deep(.nav-icon),
+.item.active:focus-visible :deep(.nav-icon) {
+  transform: none;
 }
 .item.active i {
   color: var(--wao-primary-text);
@@ -613,18 +875,24 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   display: flex;
   align-items: center;
   gap: 9px;
-  border: none;
+  border: 1px solid transparent;
   background: none;
-  border-radius: 8px;
+  border-radius: var(--wao-radius-nav);
   padding: 6px;
   cursor: pointer;
   justify-content: flex-start;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 .user.center {
   justify-content: center;
 }
 .user:hover {
-  background: var(--wao-bg-hover-2);
+  background: var(--wao-nav-hover-bg);
+  border-color: var(--wao-nav-hover-border);
+  box-shadow: var(--wao-nav-hover-shadow);
 }
 .avatar {
   width: 26px;
@@ -632,6 +900,8 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   border-radius: 50%;
   color: #fff;
   font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--wao-nav-avatar-ring);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -658,6 +928,25 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   font-size: 15px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .search,
+  .compact-search-icon,
+  .item,
+  .user,
+  .side.collapsed .item .compact-label {
+    transition: none;
+  }
+  .item:active:not(.active),
+  .item:hover :deep(.nav-icon),
+  .item:focus-visible :deep(.nav-icon),
+  .search:hover :deep(.nav-icon),
+  .search:focus-visible :deep(.nav-icon),
+  .compact-search:hover .compact-search-icon,
+  .compact-search:focus-visible .compact-search-icon {
+    transform: none;
+  }
+}
+
 @media (max-width: 760px) {
   .side { width: 100%; height: 100%; min-height: 0; border: 0; background: var(--wao-bg-card); box-shadow: none; }
   .side-heading { display: flex; padding: 8px 12px 0; }
@@ -666,6 +955,9 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   .kbd { display: none; }
   .menu { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .item { min-height: 40px; }
+  .item:hover { background: var(--wao-bg-hover); border-color: transparent; box-shadow: none; }
+  .item.active,
+  .item.active:hover { background: var(--wao-primary-soft); border-color: var(--wao-primary-line); box-shadow: none; }
   .item-label { font-size: 13px; }
   .group-label { font-size: var(--wao-font-caption); }
   .user { min-height: 44px; }

@@ -15,7 +15,9 @@ export function newUnreadRooms(rooms: Room[], previous: Room[]) {
 export function useConversationAlerts() {
   const store = useConversations(), session = useSessionStore(), router = useRouter()
   const host = desktopHost()
-  watch(() => store.unread, count => host?.setCommunicationUnread?.(count), { immediate: true })
+  watch([() => store.unread, () => store.unreadTarget?.room, () => store.unreadTarget?.message], ([count, room, message]) => {
+    host?.setCommunicationUnread?.(count, room, message)
+  }, { immediate: true })
   let baseline: Room[] | undefined
   watch(() => store.state, state => {
     if (!store.ready) { baseline = undefined; return }
@@ -24,6 +26,8 @@ export function useConversationAlerts() {
     if (!before) return
     const scope = session.account?.accountId + ':' + session.userId
     for (const room of newUnreadRooms(state.rooms, before)) {
+      if (state.urgent?.some(notice => notice.roomId === room.id
+        && notice.seq === (room.latestUnreadSeq ?? room.lastSeq))) continue
       const title = 'WAO 消息'
       const open = async () => { await router.push({ path: '/communication', query: { room: room.id } }) }
       const deliver = async () => {

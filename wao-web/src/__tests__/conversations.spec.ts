@@ -1,10 +1,147 @@
-import { beforeEach, describe, it, vi, expect } from 'vitest'
+import { beforeEach, afterEach, describe, it, vi, expect } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { communicationQuickTarget, initialRoom, useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 import * as im from '@/api/conversations'
 import { http } from '@/api/http'
+import {
+  clearConversationCache,
+  loadConversationCache,
+  loadRoomChatImagesCache,
+  saveAvatarCache,
+  saveChatImageCache,
+  saveInboxCache,
+  savePageCache,
+} from '@/utils/conversationCache'
+
+function createFakeIndexedDb() {
+  const databases = new Map<string, Map<string, Map<string, unknown>>>()
+  const fire = (target: { [key: string]: unknown }, name: string, event: unknown = {}) => {
+    queueMicrotask(() => {
+      const handler = target[name]
+      if (typeof handler === 'function') handler(event)
+    })
+  }
+  const makeRequest = <T>(run: () => T) => {
+    const req: {
+      result?: T
+      error?: unknown
+      onsuccess: ((e: unknown) => void) | null
+      onerror: ((e: unknown) => void) | null
+    } = { onsuccess: null, onerror: null }
+    queueMicrotask(() => {
+      try {
+        req.result = run()
+        req.onsuccess?.({ target: req })
+      } catch (e) {
+        req.error = e
+        req.onerror?.({ target: req })
+      }
+    })
+    return req
+  }
+  return {
+    open(name: string) {
+      let stores = databases.get(name)
+      const needsUpgrade = !stores
+      if (!stores) {
+        stores = new Map()
+        databases.set(name, stores)
+      }
+      const db = {
+        objectStoreNames: { contains: (storeName: string) => stores!.has(storeName) },
+        createObjectStore(storeName: string) {
+          const map = new Map<string, unknown>()
+          stores!.set(storeName, map)
+          return { createIndex: () => ({}) }
+        },
+        close: () => {},
+        transaction(names: string | string[]) {
+          const list = Array.isArray(names) ? names : [names]
+          const tx: {
+            oncomplete: (() => void) | null
+            onabort: (() => void) | null
+            onerror: (() => void) | null
+            objectStore: (storeName: string) => unknown
+          } = {
+            oncomplete: null,
+            onabort: null,
+            onerror: null,
+            objectStore(storeName: string) {
+              const map = stores!.get(storeName)!
+              const openCursor = (range?: { value?: string }) => {
+                const entries = [...map.entries()].filter(([, v]) =>
+                  !range || (v as { scope?: string })?.scope === range.value,
+                )
+                let idx = 0
+                const req: {
+                  result: {
+                    primaryKey: string
+                    value: unknown
+                    continue: () => void
+                  } | null
+                  onsuccess: (() => void) | null
+                  onerror: (() => void) | null
+                } = { result: null, onsuccess: null, onerror: null }
+                const advance = () => {
+                  queueMicrotask(() => {
+                    if (idx >= entries.length) {
+                      req.result = null
+                      req.onsuccess?.()
+                      return
+                    }
+                    const [primaryKey, value] = entries[idx++]!
+                    req.result = { primaryKey, value, continue: advance }
+                    req.onsuccess?.()
+                  })
+                }
+                advance()
+                return req
+              }
+              return {
+                indexNames: { contains: () => true },
+                index: () => ({ openCursor }),
+                openCursor,
+                put(value: unknown, key: string) {
+                  return makeRequest(() => {
+                    map.set(key, value)
+                    return key
+                  })
+                },
+                delete(key: string) {
+                  return makeRequest(() => {
+                    map.delete(key)
+                    return undefined
+                  })
+                },
+                get(key: string) {
+                  return makeRequest(() => map.get(key))
+                },
+              }
+            },
+          }
+          // 事务中的游标与微任务操作全部排入后再触发完成通知。
+          void list
+          setTimeout(() => tx.oncomplete?.(), 0)
+          return tx
+        },
+      }
+      const req: {
+        result: typeof db
+        error: unknown
+        onupgradeneeded: (() => void) | null
+        onsuccess: (() => void) | null
+        onerror: (() => void) | null
+      } = { result: db, error: null, onupgradeneeded: null, onsuccess: null, onerror: null }
+      queueMicrotask(() => {
+        if (needsUpgrade) req.onupgradeneeded?.()
+        fire(req, 'onsuccess')
+      })
+      return req
+    },
+  }
+}
 
 const direct = { id: 'direct', direct: true, unread: 2 } as im.Room
 const group = { id: 'group', direct: false, muted: true, unread: 4 } as im.Room
@@ -15,8 +152,14 @@ function login(id: string) {
 describe('沟通 · 私聊与群聊', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    localStorage.clear()
     setActivePinia(createPinia())
     login('a')
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
   it('优先恢复最近的群聊，已退出时回退到可用私聊', () => {
     expect(initialRoom(state.rooms, 'group')).toBe(group)
@@ -30,6 +173,16 @@ describe('沟通 · 私聊与群聊', () => {
     expect(communicationQuickTarget('tray-click', [group, { ...direct, unread: 0 }])).toBeUndefined()
     expect(communicationQuickTarget('communication', [])).toEqual({ path: '/communication', query: {} })
     expect(communicationQuickTarget('communication/group', [direct])).toEqual({ path: '/communication', query: { room: 'group' } })
+  })
+  it('未读入口按会话活动时间选新消息，跳过静音和仅手动标记的会话', () => {
+    const pinned = { ...direct, pinned: true, updatedAt: '2026-12-10T08:00:00', latestUnreadSeq: 50 }
+    const newest = { ...direct, id: 'latest', updatedAt: '2026-12-10T09:00:00', latestUnreadSeq: 8 }
+    const manual = { ...newest, id: 'manual', unread: 0, manualUnread: true, updatedAt: '2026-12-10T10:00:00' }
+    const muted = { ...newest, id: 'muted', muted: true, updatedAt: '2026-12-10T11:00:00' }
+    expect(communicationQuickTarget('tray-click', [pinned, manual, muted, newest]))
+      .toEqual({ path: '/communication', query: { room: 'latest', message: 8 } })
+    expect(communicationQuickTarget('tray-click', [manual, muted]))
+      .toEqual({ path: '/communication', query: { room: 'manual' } })
   })
   it('迟到的成员数据不能进入新账号', async () => {
     let resolve!: (v: im.Inbox) => void
@@ -100,5 +253,195 @@ describe('沟通 · 私聊与群聊', () => {
     expect(localStorage.getItem(key)).not.toBe(first)
     login('b')
     expect(store.receiptKey()).not.toBe(key)
+  })
+  it('刷新后后台静默预热活跃及未读会话消息页，且 401 时清空', async () => {
+    const r1 = { ...direct, id: 'r1', joinedSeq: 1, lastSeq: 5, unread: 1, preview: null, ownerId: 'o', updatedAt: '' } as im.Room
+    const r2 = { ...group, id: 'r2', joinedSeq: 1, lastSeq: 8, unread: 0, preview: null, ownerId: 'o', updatedAt: '' } as im.Room
+    const p1: im.Page = { messages: [{ seq: 5, senderId: 'o', author: '对方', body: 'hi', replySeq: null, quote: null, fileName: null, mediaType: null, createdAt: '2026-12-10T10:00:00', revision: 0, recalled: false }], reactions: [] }
+    const p2: im.Page = { messages: [{ seq: 8, senderId: 'o', author: '群友', body: 'ok', replySeq: null, quote: null, fileName: null, mediaType: null, createdAt: '2026-12-10T10:01:00', revision: 0, recalled: false }], reactions: [] }
+    vi.spyOn(im, 'inbox')
+      .mockResolvedValueOnce({ rooms: [r1, r2], people: [], calls: [] })
+      .mockRejectedValueOnce(Object.assign(new Error('未登录'), { status: 401 }))
+    const messagesSpy = vi.spyOn(im, 'messages').mockImplementation(async (id) => (id === 'r1' ? p1 : p2))
+    const store = useConversations()
+    await store.refresh()
+    await vi.waitFor(() => {
+      expect(store.recentPage(r1)?.page.messages[0]?.seq).toBe(5)
+      expect(store.recentPage(r2)?.page.messages[0]?.seq).toBe(8)
+    })
+    expect(messagesSpy).toHaveBeenCalledTimes(2)
+    await store.refresh()
+    expect(store.state.rooms).toEqual([])
+    expect(store.recentPage(r1)).toBeUndefined()
+  })
+  it('resolveAvatar 缓存头像并同步返回 ObjectURL，切换账号时回收清理', async () => {
+    let seq = 0
+    const createObjectURL = vi.fn(() => `blob:avatar-${++seq}`)
+    const revokeObjectURL = vi.fn()
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = createObjectURL
+    TestURL.revokeObjectURL = revokeObjectURL
+    vi.stubGlobal('URL', TestURL)
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'image/png' },
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useConversations()
+    const raw = im.avatarUrl('m1', 3)
+    expect(store.resolveAvatar(raw)).toBe(raw)
+    await vi.waitFor(() => {
+      expect(store.resolveAvatar(raw)).toBe('blob:avatar-1')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    login('b')
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:avatar-1')
+    expect(store.resolveAvatar(raw)).toBe(raw)
+  })
+  it('IndexedDB 持久化缓存支持冷启动秒开且按账号严格隔离，不恢复旧通话振铃', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    let seq = 0
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => `blob:cached-${++seq}`)
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const scopeA = JSON.stringify(['a', 'a'])
+    const scopeB = JSON.stringify(['b', 'b'])
+    const roomA = { id: 'room-a', direct: true, title: '私聊', ownerId: 'other', joinedSeq: 1, readSeq: 1, lastSeq: 9, updatedAt: '2026-12-10T10:00:00', unread: 0, muted: false, pinned: false, preview: '早安' } as im.Room
+    const pageA: im.Page = {
+      messages: [{ seq: 9, senderId: 'other', author: '对方', body: '早安', replySeq: null, quote: null, fileName: null, mediaType: null, createdAt: '2026-12-10T10:00:00', revision: 0, recalled: false }],
+      reactions: [],
+    }
+    await saveInboxCache(scopeA, {
+      rooms: [roomA],
+      people: [{ roomId: 'room-a', memberId: 'other', name: '对方', joinedSeq: 1, readSeq: 1, avatarVersion: 2 }],
+      calls: [{ roomId: 'room-a', video: false, count: 1 }],
+    })
+    await savePageCache(scopeA, 'room-a', { joinedSeq: 1, lastSeq: 9, page: pageA, fetchedAt: 1000 })
+    await saveAvatarCache(scopeA, im.avatarUrl('other', 2), new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }))
+    const loadedB = await loadConversationCache(scopeB)
+    expect(loadedB.inbox).toBeUndefined()
+    expect(loadedB.pages).toEqual([])
+    expect(loadedB.avatars).toEqual([])
+
+    setActivePinia(createPinia())
+    login('a')
+    const store = useConversations()
+    await vi.waitFor(() => {
+      expect(store.ready).toBe(true)
+      expect(store.state.rooms).toHaveLength(1)
+      expect(store.recentPage(roomA)?.page.messages[0]?.body).toBe('早安')
+      expect(store.resolveAvatar(im.avatarUrl('other', 2))).toBe('blob:cached-1')
+    })
+    expect(store.state.calls).toEqual([])
+    await clearConversationCache(scopeA)
+    const afterClear = await loadConversationCache(scopeA)
+    expect(afterClear.inbox).toBeUndefined()
+    expect(afterClear.pages).toEqual([])
+    expect(afterClear.avatars).toEqual([])
+  })
+
+  it('聊天图片通过 IndexedDB 空间换时间缓存：冷启动命中不重拉，撤回精准清理，切号回收', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    let seq = 0
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => `blob:img-${++seq}`)
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const roomA = { id: 'room-a', direct: true, title: '私聊', ownerId: 'other', joinedSeq: 1, readSeq: 1, lastSeq: 10, updatedAt: '2026-12-10T10:00:00', unread: 0, muted: false, pinned: false, preview: null } as im.Room
+    const imgUrl = im.fileUrl('room-a', 10)
+
+    const store1 = useConversations()
+    store1.state.rooms = [roomA]
+    expect(store1.chatImageCacheEnabled()).toBe(true)
+    expect(store1.resolveChatImage(imgUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store1.resolveChatImage(imgUrl)).toBe('blob:img-1')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 模拟重开应用：Pinia 重建，IndexedDB 仍在，冷启动命中缓存不再触发 fetch
+    setActivePinia(createPinia())
+    login('a')
+    const store2 = useConversations()
+    store2.state.rooms = [roomA]
+    expect(store2.resolveChatImage(imgUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store2.resolveChatImage(imgUrl)).toBe('blob:img-2')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 自己刚发出的图种子化后零回拉
+    const sentUrl = im.fileUrl('room-a', 11)
+    store2.seedChatImage(sentUrl, new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' }))
+    expect(store2.resolveChatImage(sentUrl)).toBe('blob:img-3')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 撤回第 10 条消息后清理对应内存 ObjectURL 与 IndexedDB 图片
+    store2.evictMessageImages('room-a', 10)
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:img-2')
+    await vi.waitFor(async () => {
+      const remaining = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-a')
+      expect(remaining.map((item) => item.url)).toEqual([sentUrl])
+    })
+
+    // 写入小图和超大批次测试 LRU：校验 saveChatImageCache 正常落库
+    await saveChatImageCache(JSON.stringify(['a', 'a']), {
+      url: im.fileUrl('room-a', 12),
+      roomId: 'room-a',
+      seq: 12,
+      blob: new Blob([new Uint8Array([5, 6])], { type: 'image/png' }),
+    })
+    const afterSave = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-a')
+    expect(afterSave.map((item) => item.seq).sort((x, y) => x - y)).toEqual([11, 12])
+
+    // 切换账号回收内存图片且不跨账号串联
+    login('b')
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:img-3')
+    const otherAccountImages = await loadRoomChatImagesCache(JSON.stringify(['b', 'b']), 'room-a')
+    expect(otherAccountImages).toEqual([])
+  })
+
+  it('octet-stream 历史图片按魔数补齐真实 MIME 后写入持久化缓存', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => 'blob:png-normalized')
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob([pngBytes], { type: 'application/octet-stream' }),
+      }),
+    )
+    const store = useConversations()
+    const rawUrl = im.fileUrl('room-bin', 9)
+    expect(store.resolveChatImage(rawUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store.resolveChatImage(rawUrl)).toBe('blob:png-normalized')
+    })
+    await vi.waitFor(async () => {
+      const items = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-bin')
+      expect(items).toHaveLength(1)
+      expect(items[0]?.blob.type).toBe('image/png')
+    })
   })
 })

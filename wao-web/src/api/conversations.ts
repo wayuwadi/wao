@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import type { AxiosProgressEvent } from 'axios'
 
 export interface Room {
   description?: string
@@ -42,6 +43,14 @@ export interface Inbox {
   people: Participant[]
   calls: Ring[]
   latestClientVersion?: string | null
+  urgent?: UrgentNotice[]
+}
+export interface UrgentNotice {
+  roomId: string
+  seq: number
+  sender: string
+  roomTitle: string
+  preview: string
 }
 export interface Message {
   seq: number
@@ -60,6 +69,16 @@ export interface Message {
   revision: number
   recalled: boolean
   nonce?: string | null
+  urgent?: boolean
+  taskCommentMention?: boolean
+}
+export interface TaskCommentPreview {
+  taskId: string
+  subId?: string | null
+  commentId: string
+  title: string
+  status: string
+  text: string
 }
 export interface MessageAttachment {
   seq: number
@@ -89,6 +108,7 @@ export interface Draft {
   body: string
   richBody?: string | null
   reply?: number
+  urgentRecipients?: string[]
 }
 const path = '/api/conversations'
 async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
@@ -146,17 +166,32 @@ export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
   data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
+export const taskCommentPreview = (id: string, seq: number, signal: AbortSignal) =>
+  data<TaskCommentPreview>(http.get(path + '/' + id + '/messages/' + seq + '/task-comment', { signal }))
 export const fileUrl = (id: string, seq: number, idx = 0) =>
   idx > 0 ? path + '/' + id + '/files/' + seq + '/' + idx : path + '/' + id + '/files/' + seq
+export const makeUrgent = (id: string, seq: number, recipients: string[]) =>
+  data<void>(http.post(path + '/' + id + '/urgent/' + seq, recipients))
+export const acknowledgeUrgent = (id: string, seq: number) =>
+  data<void>(http.put(path + '/' + id + '/urgent/' + seq + '/ack'))
+export async function readConversationFile(url: string, signal: AbortSignal): Promise<Blob> {
+  if (!/^\/api\/conversations\/[A-Za-z0-9_-]+\/files\/\d+(?:\/\d+)?$/.test(url)) {
+    throw new Error('附件地址无效')
+  }
+  const response = await http.get<Blob>(url, { responseType: 'blob', signal, timeout: 60_000 })
+  return response.data
+}
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
 export const change = (id: string, m: Message, body: string, recall = false, richBody?: string) =>
   data<void>(
     http.patch(path + '/' + id + '/messages/' + m.seq, { body, richBody, recall, revision: m.revision }),
   )
-export const react = (id: string, seq: number, emoji: string) =>
+export const react = (id: string, seq: number, emoji: string, active = true) =>
   data<void>(
-    http.put(path + '/' + id + '/messages/' + seq + '/reaction', null, { params: { emoji } }),
+    http.put(path + '/' + id + '/messages/' + seq + '/reaction', null, {
+      params: active ? { emoji } : { emoji, active: false },
+    }),
   )
 export const summarize = (id: string, sequences: number[]) =>
   data<string>(
@@ -166,7 +201,12 @@ export const summarize = (id: string, sequences: number[]) =>
       { timeout: 330000 },
     ),
   )
-export function send(id: string, draft: Draft, files?: File | File[]) {
+export function send(
+  id: string,
+  draft: Draft,
+  files?: File | File[],
+  onUploadProgress?: (event: AxiosProgressEvent) => void,
+) {
   const list = Array.isArray(files) ? files : files ? [files] : []
   if (!list.length) return data<number>(http.post(path + '/' + id + '/messages', draft))
   const form = new FormData()
@@ -174,8 +214,9 @@ export function send(id: string, draft: Draft, files?: File | File[]) {
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
+  draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
-  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
+  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000, onUploadProgress }))
 }
 
 export interface Ring {

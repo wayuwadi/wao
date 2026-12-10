@@ -123,6 +123,14 @@ export function renderMarkdown(text: string): string {
   return sanitizeContentHtml(html, { ALLOWED_TAGS, ALLOWED_ATTR: [...ALLOWED_ATTR, 'data-list-indent'] })
 }
 
+/** 会话附件预览保留文档排版，并关闭链接和外部资源加载。 */
+export function renderChatFileMarkdown(text: string): string {
+  return DOMPurify.sanitize(marked.parse(text, { async: false }), {
+    ALLOWED_TAGS: ALLOWED_TAGS.filter(tag => !['a', 'img', 'input'].includes(tag)),
+    ALLOWED_ATTR: [],
+  })
+}
+
 /**
  * 用无外联能力的专用白名单渲染聊天复盘报告。
  *

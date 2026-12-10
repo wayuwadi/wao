@@ -669,6 +669,21 @@ const subDesc = computed({
 /** 分区布局仅保存浏览位置，业务输入继续走原有任务草稿。 */
 const detailLayout = ref<InstanceType<typeof TaskDetailLayout>>()
 const detailContextKey = computed(() => `${task.value?.id ?? ''}/${openSubId.value ?? ''}`)
+const commentList = ref<HTMLElement>()
+const requestedCommentId = computed(() =>
+  route.query.task === task.value?.id && (route.query.sub ?? null) === openSubId.value
+    && typeof route.query.comment === 'string' ? route.query.comment : '',
+)
+const linkedComment = computed(() => commentSource.value.find(comment => comment.id === requestedCommentId.value))
+watch([linkedComment, commentList, detailLayout], async ([comment, list, layout]) => {
+  if (!comment || !list || !layout) return
+  await layout.selectSection('overview')
+  if (linkedComment.value !== comment) return
+  const element = Array.from(list.querySelectorAll<HTMLElement>('[data-comment-id]'))
+    .find(item => item.dataset.commentId === comment.id)
+  element?.scrollIntoView({ block: 'nearest' })
+  element?.focus({ preventScroll: true })
+}, { flush: 'post' })
 const detailIsNote=computed(()=>(openSub.value?.workItemType ?? task.value?.workItemType)==='note')
 const detailDescription = computed(() => openSub.value ? subDesc.value : desc.value)
 const detailImages = computed(() => (openSub.value ? openSub.value.images : task.value?.images) ?? [])
@@ -805,7 +820,7 @@ async function sendComment() {
   const v = commentText.value.trim()
   if (!t || !v) return
   if (openSub.value) {
-    writeSubComments([...commentSource.value, { id: `c${Date.now()}`, who: session.currentUser.id, time: nowIso(), text: v }])
+    writeSubComments([...commentSource.value, { id: `c${crypto.randomUUID().replace(/-/g, '')}`, who: session.currentUser.id, time: nowIso(), text: v }])
     commentText.value = ''
     return
   }
@@ -1345,8 +1360,11 @@ async function uploadAttachment(event: Event) {
               </div>
             </div>
             <p class="comment-help">Enter 发送 · Shift + Enter 换行<span> · @成员名 通知对方</span></p>
-            <div v-if="comments.length" class="comment-list">
-              <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment">
+            <div v-if="comments.length" ref="commentList" class="comment-list">
+              <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment"
+                :data-comment-id="cm.comment.id"
+                :class="{ 'comment-linked': !!linkedComment && cm.comment.id === linkedComment.id }"
+                :tabindex="linkedComment && cm.comment.id === linkedComment.id ? -1 : undefined">
                 <span class="c-av" :style="{ background: cm.color }">{{ cm.initial }}</span>
                 <div class="c-main">
                   <div class="c-head">
@@ -1724,6 +1742,10 @@ async function uploadAttachment(event: Event) {
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.12s;
+}
+.comment-linked {
+  background: var(--wao-primary-soft);
+  border-radius: var(--wao-radius-control);
 }
 .comment:hover .c-op {
   opacity: 1;

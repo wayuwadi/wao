@@ -183,7 +183,13 @@ V200 为远端明细新增独立可空列。远端同步替换明细，包括清
 
 模板保留标题、描述和子任务层级，不携带原负责人、完成状态、日期、评论、标签或附件关联。`PUT /api/task-templates/creations/{taskId}` 接受 `{accountId,templateId,projectId}`，在同一事务中创建任务和内嵌子任务并保存操作回执。相同编号及参数的重试只读取当前任务，不覆盖之后的修改；任务已删除时不重新创建，参数或账号不匹配时拒绝。本机保存待确认的创建编号和参数。新增 V206，不向工作区 MCP 或 CLI 令牌增加能力。
 
-待办详情侧栏的评论随任务版本和写入回执一起保存，失败重试不会重复追加，侧栏不发送提及通知。既有评论接口仍供原任务抽屉使用：新增、修改和删除在事务内锁定任务并复核权限，只更新详情字段；旧新增接口没有请求级幂等编号，响应丢失时不能保证重复提交只创建一次。
+待办详情侧栏的评论随任务版本和写入回执一起保存，失败重试不会重复追加。既有评论接口仍供原任务抽屉使用：新增、修改和删除在事务内锁定任务并复核权限，只更新详情字段；旧新增接口没有请求级幂等编号，响应丢失时不能保证重复提交只创建一次。
+
+### 任务评论的私聊提醒
+
+新保存的任务或子任务评论按正文中的 `@成员名` 识别接收人，仅向有任务访问权限且可在 WAO 通讯录找到的其他成员发送。提醒落到评论发布人与接收人的私聊，同一评论对同一成员只发送一次。私聊记录保存提示和来源引用，评论修改、历史评论保存和任务权限变动不会重发。
+
+`GET /api/conversations/{room}/messages/{seq}/task-comment` 使用成员会话认证，回读 `{taskId, subId, commentId, title, status, text}`。聊天消息和未读摘要显示通用提示，预览同时检查消息可见性、任务权限和原评论是否存在。消息列表以 `taskCommentMention` 标记支持预览的提醒。V231 添加引用字段。
 
 
 ## 任务重复与站内提醒（2026-11-06）
@@ -202,7 +208,7 @@ V200 为远端明细新增独立可空列。远端同步替换明细，包括清
 ## Agy（Antigravity）额度采样与通知
 
 - `GET /api/agy-quota`：需已登录浏览器会话，返回按账号归一去重的 Agy 额度列表 `[{key, accountLabel, groups: [{name, buckets: [{id, name, window, remainingPercent, resetsAt}]}], sources, lastSyncedAt, fresh}]`。超过 15 分钟未更新或最近一次采集失败时，`fresh` 为 `false`。
-- `POST /api/agy-quota/report`：接收 `{source, accountLabel, groups}` 脱敏快照并立即更新对应来源、触发飞书刷新检测（仅在 Gemini 或 Claude/GPT 任一窗口剩余百分比上升时向现有默认飞书群发送绿色卡片 `Agy 额度已刷新`）。鉴权仅接受具备显式 `report_agy_quota` 权限的工作区 CLI `Bearer` 令牌或管理员/超级管理员浏览器会话，不自动授予旧令牌。
+- `POST /api/agy-quota/report`：接收 `{source, accountLabel, groups}` 脱敏快照并立即更新对应来源。Gemini 或 Claude/GPT 的额度回升满足通知规则时，发送 `Agy 额度已刷新`，投递目标由服务端的[额度刷新通知配置](deployment.md#额度刷新通知)决定。鉴权仅接受具备显式 `report_agy_quota` 权限的工作区 CLI `Bearer` 令牌或管理员/超级管理员浏览器会话，不自动授予旧令牌。
 - 服务端本机采集配置：`wao.agy-quota.enabled`（环境变量 `WAO_AGY_QUOTA_ENABLED`，默认 `false`）、`wao.agy-quota.executable`（默认 `agy`）、`wao.agy-quota.source`（默认 `local`）、`wao.agy-quota.account-label`（默认 `Agy`）。开启后在全局调度关闭时也会注册独立的 `local-agy-quota-` 单线程调度每分钟只读执行 `agy --print /usage --output-format json`。
 - 本机脚本上报：可通过 `python3 scripts/sync-agy-quota.py`（使用 `WAO_API_TOKEN` 或 `--token-stdin`）把本机 `agy` 额度同步至服务端。
 
@@ -245,15 +251,22 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | PATCH /{id} | pinned、muted 为个人设置。群主及群管理员修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
 | GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。按时间正序排列，引用遵守同一可见边界 |
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
-| GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。未写入组织文件库 |
+| GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。聊天预览和下载共用该接口，预览在客户端读取附件正文。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
 | PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应 |
-| PUT /{id}/messages/{seq}/reaction | emoji 查询参数，空值取消 |
+| PUT /{id}/messages/{seq}/reaction | emoji 与可选 active（默认 true）查询参数；同一成员可同时添加多个不同表情，active=false 取消单个，emoji 为空时清空该成员在这条消息的全部回应 |
 | POST /{id}/summary | 传 through 和 sequences。显式选择同一页内可读文字，最多 24000 字符，委托已配置的只读 AI，返回前校验消息是否仍可见并未变更。保存小记另走原小记接口 |
 | POST /{id}/call?video=true 或 false | 需用户主动开启设备。返回当前设备 endpoint 和可选的 ICE 服务器，房间最多 8 个端点 |
 | PUT、DELETE /{id}/call/{endpoint} | PUT 获取本房间参与者并续约，可传 recipient 和 description 定向交换 SDP。描述只下发给目标成员端点；DELETE 挂断。断线 35 秒后失效，清理和退群级联移除信令 |
 
 部署时按需在私有环境配置 `WAO_CALLS_ICE_URLS`（逗号分隔的 stun、turn、turns 地址）和 `WAO_CALLS_TURN_SECRET`（与 TURN REST 服务一致）。服务端签发一小时的临时凭据。未配置时仅尝试直连，不能保证不同网络间接通。正式环境应使用 HTTPS，验证网络互通、设备权限、挂断释放和中继容量。语音消息作为用户确认发送的附件保存，实时通话媒体不落库。通话通知仅限活跃工作区，未集成系统电话或锁屏推送。
+
+### 加急通知
+
+- 发消息时可选填 `urgentRecipients` 成员 ID 数组，附件发送使用同名 multipart 多值字段。收件人必须是当前会话的其他有效成员。消息与加急记录一起写入，同一发送编号重试复用原消息和原收件人。
+- `POST /api/conversations/{id}/urgent/{seq}` 可加急自己已发送且未撤回的消息，正文为选中成员 ID 数组。重复对同一收件人加急不会重置他的确认状态。
+- 会话列表的 `urgent` 返回当前成员待确认的加急消息，消息页标记 `urgent`。`PUT /api/conversations/{id}/urgent/{seq}/ack` 仅确认调用者自己的加急提醒。普通已读和会话静音不影响待确认列表。退群、撤回后不再返回对应提醒。
+- WAO 前台提醒持续至确认。后台在应用仍运行并获得系统通知权限时通过已有通知渠道提醒。点击「确认并查看消息」打开对应会话并定位原消息。
 
 ## 消息、群机器人与头像
 
@@ -282,7 +295,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 }
 ```
 
-- 文字与附件消息可附带 `richBody`，行内表情通过带有表情键的 span 随正文传输，同时保留纯文本 `body` 用于搜索和旧客户端。多附件按顺序独立入队，每个附件复用自己的发送编号重试。
+- 文字与附件消息可附带 `richBody`，行内表情通过带有表情键的 span 随正文传输，同时保留纯文本 `body` 用于搜索和旧客户端。同一条消息可按顺序再附多个文件。整条消息复用同一个发送编号确认和重试。
 - `PUT /api/conversations/avatar` 接受当前成员的 256 × 256 PNG。查询本人的版本使用同路径 GET，`GET /api/conversations/avatars/{member}` 仅向本人或同会话成员返回图片。上述会话管理接口使用成员登录态，工作区 MCP 与 CLI 令牌维持原授权范围。
 - 群页签使用 `GET /api/conversations/{id}/tabs`。群主及群管理员可更新 `PUT .../announcement` 与增删 `.../links`。群成员可通过 `PUT .../pins/{seq}?pinned=true` 标记可见消息，并用 `GET .../entries?pins=true|false&before=序号` 分页浏览 Pin 或附件，沿用入群可见边界。
 

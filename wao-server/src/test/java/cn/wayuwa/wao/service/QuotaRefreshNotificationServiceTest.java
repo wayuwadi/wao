@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -27,9 +28,41 @@ class QuotaRefreshNotificationServiceTest {
 
     private final QuotaRefreshNotificationStateMapper mapper = mock(QuotaRefreshNotificationStateMapper.class);
     private final FeishuWebhookNotifier notifier = mock(FeishuWebhookNotifier.class);
+    private final QuotaGroupWebhookNotifier groupWebhook = mock(QuotaGroupWebhookNotifier.class);
     private final NotificationSettingsService notificationSettings = mock(NotificationSettingsService.class);
     private final QuotaRefreshNotificationService service = new QuotaRefreshNotificationService(
-            mapper, notifier, notificationSettings, new ObjectMapper(), "https://wao.example/");
+            mapper, notifier, groupWebhook, notificationSettings, new ObjectMapper(), "https://wao.example/");
+
+    @Test
+    void configuredGroupReceivesCodexAgyAndResetCardsWithoutFeishuFallback() {
+        var codex = baseline(20);
+        var resetCards = new QuotaRefreshNotificationStateEntity();
+        resetCards.setSnapshotJson("[{\"key\":\"reset-cards\",\"label\":\"可用重置卡\",\"remainingPercent\":2}]");
+        var agy = new QuotaRefreshNotificationStateEntity();
+        agy.setSnapshotJson("[{\"key\":\"gemini-weekly\",\"label\":\"Gemini · 周额度\",\"remainingPercent\":40}]");
+        when(mapper.selectForUpdate("runner-account:wage@example.com")).thenReturn(codex);
+        when(mapper.selectForUpdate("runner-account:wage@example.com:reset-cards")).thenReturn(resetCards);
+        when(mapper.selectForUpdate("agy-account:agy")).thenReturn(agy);
+        when(notificationSettings.allows(any())).thenReturn(true);
+        when(groupWebhook.configured()).thenReturn(true);
+        when(groupWebhook.send(any())).thenReturn(false, true, true, true);
+
+        var sample = report(0);
+        service.observeRunner("test", new RunnerCodexQuotaReport(sample.accountEmail(), sample.plan(),
+                sample.credits(), sample.limits(), new cn.wayuwa.wao.dto.CodexResetCreditsDto(3, List.of())));
+        assertThat(codex.getSnapshotJson()).contains("\"remainingPercent\":80");
+        service.observeRunner("test", sample);
+        service.observeAgy("test", agyReport(100, 100, 100, 100));
+
+        var cards = ArgumentCaptor.forClass(FeishuWebhookNotifier.Card.class);
+        verify(groupWebhook, org.mockito.Mockito.times(4)).send(cards.capture());
+        assertThat(cards.getAllValues()).extracting(FeishuWebhookNotifier.Card::title)
+                .containsExactly("Codex 额度已刷新", "Codex 重置卡已增加", "Codex 额度已刷新", "Agy 额度已刷新");
+        assertThat(codex.getSnapshotJson()).contains("\"remainingPercent\":100");
+        assertThat(resetCards.getSnapshotJson()).contains("\"remainingPercent\":3");
+        assertThat(agy.getSnapshotJson()).contains("\"remainingPercent\":100");
+        verifyNoInteractions(notifier);
+    }
 
     @Test
     void resetCardIncreaseUsesCountAboveOneHundredAndSharedAccountBaseline() {

@@ -58,9 +58,11 @@ onBeforeUnmount(stop)
 </template>
 
 <style scoped>
-.pane-resize-handle { position: absolute; inset: 0 0 0 auto; width: 8px; z-index: 10; cursor: col-resize; touch-action: none; user-select: none; }
-.pane-resize-handle::after { content: ''; position: absolute; inset: 0 0 0 auto; width: 2px; background: transparent; }
-.pane-resize-handle:hover::after, .pane-resize-handle:focus-visible::after, .pane-resize-handle.dragging::after { background: var(--wao-primary); }
+.pane-resize-handle { position: absolute; inset: 0 0 0 auto; width: 6px; z-index: 10; cursor: col-resize; touch-action: none; user-select: none; }
+.pane-resize-handle::after { content: ''; position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--wao-primary); opacity: 0; transition: opacity 0.18s ease; }
+.pane-resize-handle:hover::after { opacity: 0.45; }
+.pane-resize-handle:focus-visible::after, .pane-resize-handle.dragging::after { opacity: 1; }
 .pane-resize-handle:focus-visible { outline: 1px solid var(--wao-primary); outline-offset: -1px; }
+@media (prefers-reduced-motion: reduce) { .pane-resize-handle::after { transition: none; } }
 @media (max-width: 760px) { .pane-resize-handle { display: none; } }
 </style>

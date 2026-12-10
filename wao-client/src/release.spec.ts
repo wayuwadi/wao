@@ -80,4 +80,13 @@ describe("release artifacts", () => {
     expect(config.identifier).toBe("cn.wayuwa.wao.mac");
     expect(main).toMatchObject({ decorations: true, visible: true });
   });
+  it("allows only Feishu and Lark in Windows frames and preserves the local script and IPC policy", () => {
+    const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.windows.conf.json"), "utf8"));
+    const directives = (config.app.security.csp as string).split(";").map(directive => directive.trim());
+    expect(directives.filter(directive => directive.includes("https:"))).toEqual([
+      "frame-src 'self' blob: https://feishu.cn https://*.feishu.cn https://larksuite.com https://*.larksuite.com",
+    ]);
+    expect(directives).toContain("script-src 'self'");
+    expect(directives).toContain("connect-src 'self' ipc: http://ipc.localhost");
+  });
 });

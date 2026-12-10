@@ -1,36 +1,154 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useSessionStore } from './session'
-import { inbox, type Inbox, type Page, type Room } from '@/api/conversations'
-import { chatImageType } from '@/utils/chatImage'
+import {
+  acknowledgeUrgent,
+  avatarUrl,
+  fileUrl,
+  inbox,
+  messages as fetchMessages,
+  profileAvatar,
+  type Inbox,
+  type Page,
+  type Room,
+} from '@/api/conversations'
+import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
+import {
+  clearConversationCache,
+  deleteChatImageCache,
+  deletePageCache,
+  deleteRoomChatImages,
+  deleteRoomSeqChatImages,
+  isConversationCacheAvailable,
+  loadChatImageCache,
+  loadConversationCache,
+  loadRoomChatImagesCache,
+  pruneRoomPages,
+  saveAvatarCache,
+  saveChatImageCache,
+  saveInboxCache,
+  savePageCache,
+  touchChatImageCache,
+} from '@/utils/conversationCache'
+
+const MAX_RECENT_PAGES = 20
+const MAX_AVATAR_BYTES = 512 * 1024
+const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_MEMORY_IMAGE_URLS = 400
+const PREFETCH_CANDIDATES = 5
+const PREFETCH_BATCH_LIMIT = 3
+const PREFETCH_CONCURRENCY = 2
+const AVATAR_CONCURRENCY = 4
+const IMAGE_WARM_CONCURRENCY = 3
+const ACTIVE_ROOM_WARM_LIMIT = 30
+const PREFETCH_ROOM_WARM_LIMIT = 8
 
 export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
 }
+
+export function latestUnreadRoom(rooms: Room[]) {
+  let latest: Room | undefined
+  for (const room of rooms) {
+    if (room.muted || (room.unread <= 0 && !room.manualUnread)) continue
+    if (!latest || (room.unread > 0 && latest.unread <= 0) ||
+      ((room.unread > 0) === (latest.unread > 0) && room.updatedAt > latest.updatedAt)) {
+      latest = room
+    }
+  }
+  return latest
+}
+
+function unreadRoomTarget(room?: Room): { room: string; message?: number } | undefined {
+  if (!room) return
+  return room.unread > 0 && room.latestUnreadSeq
+    ? { room: room.id, message: room.latestUnreadSeq }
+    : { room: room.id }
+}
+
 export function communicationQuickTarget(action: string, rooms: Room[]) {
   if (action !== 'tray-click' && action !== 'communication' && !action.startsWith('communication/')) return
-  const room = action.split('/')[1] || rooms.find(r => (r.unread > 0 || r.manualUnread) && !r.muted)?.id
-  if (action === 'tray-click' && !room) return
-  return { path: '/communication', query: room ? { room } : {} }
+  const room = action.split('/')[1]
+  const target = room ? { room } : unreadRoomTarget(latestUnreadRoom(rooms))
+  if (action === 'tray-click' && !target) return
+  const query: { room?: string; message?: number } = target ?? {}
+  return { path: '/communication', query }
 }
+
+interface RecentPageEntry {
+  joinedSeq: number
+  lastSeq: number
+  page: Page
+  fetchedAt: number
+}
+
+function inboxSignature(value: Inbox): string {
+  return JSON.stringify([value.rooms, value.people, value.latestClientVersion ?? null])
+}
+
+function canFetchAssets(): boolean {
+  if (typeof fetch !== 'function' || typeof URL?.createObjectURL !== 'function') return false
+  if (typeof window === 'undefined') return false
+  const { protocol, origin } = window.location ?? {}
+  if (origin === 'null') return false
+  return protocol === 'http:' || protocol === 'https:' || protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
+}
+
 export const useConversations = defineStore('conversations', () => {
   const session = useSessionStore()
   const state = ref<Inbox>({ rooms: [], people: [], calls: [] })
   const ready = ref(false),
     error = ref('')
-  // Only the latest server page per room is shared across mounted views.
-  const recent = shallowReactive(new Map<string, { joinedSeq: number; page: Page; fetchedAt: number }>())
-  function recentPage(room: Room) {
+  // 按房间保留最近一页消息，供切换房间或跨组件挂载时秒开复用。
+  const recent = shallowReactive(new Map<string, RecentPageEntry>())
+  const avatarUrls = shallowReactive(new Map<string, string>())
+  const loadingAvatars = new Set<string>()
+  const imageUrls = shallowReactive(new Map<string, string>())
+  const imageFallback = shallowReactive(new Set<string>())
+  const imageInFlight = new Map<string, Promise<void>>()
+  const warmedRooms = new Set<string>()
+  const warmingRooms = new Map<string, Promise<void>>()
+  const prefetching = new Set<string>()
+  let lastSavedInboxSignature = ''
+  let request = 0
+
+  function currentScope(): string {
+    const accountId = session.account?.accountId
+    const userId = session.userId
+    if (!accountId || !userId || session.recoveryRequired) return ''
+    return JSON.stringify([accountId, userId])
+  }
+
+  function recentPage(room: Room): RecentPageEntry | undefined {
     const entry = recent.get(room.id)
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
   }
+
   function rememberPage(room: Room, page: Page) {
     if (!state.value.rooms.some(r => r.id === room.id && r.joinedSeq === room.joinedSeq)) return
+    const lastSeq = Math.max(room.lastSeq ?? 0, page.messages[page.messages.length - 1]?.seq ?? 0)
+    const fetchedAt = Date.now()
     recent.delete(room.id)
-    recent.set(room.id, { joinedSeq: room.joinedSeq, page, fetchedAt: Date.now() })
-    if (recent.size > 12) recent.delete(recent.keys().next().value!)
+    recent.set(room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
+    if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
+    const scope = currentScope()
+    if (scope) {
+      void savePageCache(scope, room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
+    }
+    void warmRoomImages(room.id, page, PREFETCH_ROOM_WARM_LIMIT)
   }
-  function forgetPage(id: string) { recent.delete(id) }
+
+  function forgetPage(id: string) {
+    recent.delete(id)
+    warmedRooms.delete(id)
+    evictRoomMemoryImages(id)
+    const scope = currentScope()
+    if (scope) {
+      void deletePageCache(scope, id)
+      void deleteRoomChatImages(scope, id)
+    }
+  }
+
   function roomPreview(room: Room) {
     const messages = recentPage(room)?.page.messages
     const last = messages?.[messages.length - 1]
@@ -38,48 +156,548 @@ export const useConversations = defineStore('conversations', () => {
         chatImageType(last.fileName, last.mediaType)) return last.body || '[图片]'
     return room.preview
   }
-  let request = 0
+
   const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
+  const unreadTarget = computed(() => unreadRoomTarget(latestUnreadRoom(state.value.rooms)))
+
+  function clearAvatars() {
+    if (typeof URL?.revokeObjectURL === 'function') {
+      for (const objectUrl of avatarUrls.values()) {
+        try {
+          URL.revokeObjectURL(objectUrl)
+        } catch {
+          /* 忽略清理异常 */
+        }
+      }
+    }
+    avatarUrls.clear()
+    loadingAvatars.clear()
+  }
+
+  function revokeUrlSafe(objectUrl?: string) {
+    if (!objectUrl || typeof URL?.revokeObjectURL !== 'function') return
+    try {
+      URL.revokeObjectURL(objectUrl)
+    } catch {
+      /* 忽略清理异常 */
+    }
+  }
+
+  function rememberMemoryImageUrl(url: string, blob: Blob): string | undefined {
+    if (typeof URL?.createObjectURL !== 'function') return undefined
+    const existing = imageUrls.get(url)
+    if (existing) {
+      imageUrls.delete(url)
+      imageUrls.set(url, existing)
+      imageFallback.delete(url)
+      return existing
+    }
+    let objectUrl: string
+    try {
+      objectUrl = URL.createObjectURL(blob)
+    } catch {
+      return undefined
+    }
+    imageUrls.set(url, objectUrl)
+    imageFallback.delete(url)
+    while (imageUrls.size > MAX_MEMORY_IMAGE_URLS) {
+      const oldestKey = imageUrls.keys().next().value
+      if (!oldestKey) break
+      const oldestVal = imageUrls.get(oldestKey)
+      imageUrls.delete(oldestKey)
+      revokeUrlSafe(oldestVal)
+    }
+    return objectUrl
+  }
+
+  function clearChatImages() {
+    for (const objectUrl of imageUrls.values()) {
+      revokeUrlSafe(objectUrl)
+    }
+    imageUrls.clear()
+    imageFallback.clear()
+    imageInFlight.clear()
+    warmedRooms.clear()
+    warmingRooms.clear()
+  }
+
+  function evictRoomMemoryImages(roomId: string, maxJoinedSeq?: number) {
+    for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      const parsed = parseChatFileUrl(url)
+      if (!parsed || parsed.roomId !== roomId) continue
+      if (maxJoinedSeq !== undefined && parsed.seq > maxJoinedSeq) continue
+      imageUrls.delete(url)
+      imageFallback.delete(url)
+      revokeUrlSafe(objectUrl)
+    }
+  }
+
+  function evictMessageImages(roomId: string, seq: number) {
+    for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      const parsed = parseChatFileUrl(url)
+      if (parsed && parsed.roomId === roomId && parsed.seq === seq) {
+        imageUrls.delete(url)
+        imageFallback.delete(url)
+        revokeUrlSafe(objectUrl)
+      }
+    }
+    const scope = currentScope()
+    if (scope) void deleteRoomSeqChatImages(scope, roomId, seq)
+  }
+
+  function chatImageCacheEnabled(): boolean {
+    return (
+      isConversationCacheAvailable() &&
+      typeof URL?.createObjectURL === 'function' &&
+      Boolean(currentScope())
+    )
+  }
+
+  async function normalizeImageBlob(blob: Blob): Promise<Blob> {
+    if (blob.type && blob.type.toLowerCase().startsWith('image/')) return blob
+    if (typeof blob.slice !== 'function' || typeof blob.arrayBuffer !== 'function') return blob
+    try {
+      const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+      const mime = detectImageMime(header)
+      return mime ? new Blob([blob], { type: mime }) : blob
+    } catch {
+      return blob
+    }
+  }
+
+  async function ensureChatImage(rawUrl: string): Promise<void> {
+    const scope = currentScope()
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!scope || !parsed || !chatImageCacheEnabled()) return
+    if (imageUrls.has(rawUrl) || imageFallback.has(rawUrl)) return
+    const pending = imageInFlight.get(rawUrl)
+    if (pending) return pending
+    const task = (async () => {
+      try {
+        const rawCachedBlob = await loadChatImageCache(scope, rawUrl)
+        if (scope !== currentScope()) return
+        if (rawCachedBlob && rawCachedBlob.size > 0) {
+          const cachedBlob = await normalizeImageBlob(rawCachedBlob)
+          if (scope !== currentScope()) return
+          if (rememberMemoryImageUrl(rawUrl, cachedBlob)) {
+            void touchChatImageCache(scope, rawUrl)
+            return
+          }
+        }
+        if (!canFetchAssets()) {
+          imageFallback.add(rawUrl)
+          return
+        }
+        const response = await fetch(rawUrl, { credentials: 'same-origin' })
+        if (scope !== currentScope()) return
+        if (!response.ok) {
+          if (response.status === 403 || response.status === 404) {
+            void deleteChatImageCache(scope, rawUrl)
+          }
+          imageFallback.add(rawUrl)
+          return
+        }
+        const rawBlob = await response.blob()
+        if (scope !== currentScope()) return
+        if (!rawBlob || rawBlob.size <= 0) {
+          imageFallback.add(rawUrl)
+          return
+        }
+        const blob = await normalizeImageBlob(rawBlob)
+        if (scope !== currentScope()) return
+        if (rememberMemoryImageUrl(rawUrl, blob)) {
+          if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
+            void saveChatImageCache(scope, { url: rawUrl, roomId: parsed.roomId, seq: parsed.seq, blob })
+          }
+        } else {
+          imageFallback.add(rawUrl)
+        }
+      } catch {
+        if (scope === currentScope()) imageFallback.add(rawUrl)
+      } finally {
+        imageInFlight.delete(rawUrl)
+      }
+    })()
+    imageInFlight.set(rawUrl, task)
+    return task
+  }
+
+  function resolveChatImage(rawUrl: string): string {
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!parsed || !chatImageCacheEnabled()) return rawUrl
+    const cached = imageUrls.get(rawUrl)
+    if (cached) return cached
+    if (imageFallback.has(rawUrl)) return rawUrl
+    void ensureChatImage(rawUrl)
+    return ''
+  }
+
+  function seedChatImage(rawUrl: string, blob: Blob) {
+    const scope = currentScope()
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!scope || !parsed || !blob || blob.size <= 0 || !chatImageCacheEnabled()) return
+    rememberMemoryImageUrl(rawUrl, blob)
+    if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
+      void saveChatImageCache(scope, { url: rawUrl, roomId: parsed.roomId, seq: parsed.seq, blob })
+    }
+  }
+
+  async function hydrateRoomImagesFromDb(scope: string, roomId: string) {
+    if (!scope || !roomId || warmedRooms.has(roomId) || !chatImageCacheEnabled()) return
+    const existing = warmingRooms.get(roomId)
+    if (existing) return existing
+    const task = (async () => {
+      try {
+        const items = await loadRoomChatImagesCache(scope, roomId)
+        if (scope !== currentScope()) return
+        for (const item of items) {
+          if (!imageUrls.has(item.url)) {
+            rememberMemoryImageUrl(item.url, item.blob)
+          }
+        }
+        warmedRooms.add(roomId)
+      } finally {
+        warmingRooms.delete(roomId)
+      }
+    })()
+    warmingRooms.set(roomId, task)
+    return task
+  }
+
+  function collectPageImageUrls(roomId: string, page: Page, limit: number): string[] {
+    const attachmentsBySeq = new Map<number, Page['attachments']>()
+    for (const att of page.attachments ?? []) {
+      const list = attachmentsBySeq.get(att.seq) ?? []
+      list.push(att)
+      attachmentsBySeq.set(att.seq, list)
+    }
+    const urls: string[] = []
+    const seen = new Set<string>()
+    const add = (url: string) => {
+      if (seen.has(url)) return
+      seen.add(url)
+      urls.push(url)
+    }
+    // 从最新消息倒序采集，优先保障首屏和最近图片。
+    for (let i = page.messages.length - 1; i >= 0 && urls.length < limit; i--) {
+      const m = page.messages[i]!
+      if (m.recalled) continue
+      if (m.fileName && chatImageType(m.fileName, m.mediaType)) {
+        add(fileUrl(roomId, m.seq, 0))
+      }
+      for (const att of attachmentsBySeq.get(m.seq) ?? []) {
+        if (chatImageType(att.fileName, att.mediaType)) {
+          add(fileUrl(roomId, m.seq, att.idx))
+        }
+      }
+      if (m.replySeq && m.quoteFileName && chatImageType(m.quoteFileName, m.quoteMediaType)) {
+        add(fileUrl(roomId, m.replySeq, 0))
+      }
+    }
+    return urls.slice(0, limit)
+  }
+
+  async function warmRoomImages(
+    roomId: string,
+    page: Page,
+    limit = ACTIVE_ROOM_WARM_LIMIT,
+  ): Promise<void> {
+    const scope = currentScope()
+    if (!scope || !roomId || !chatImageCacheEnabled()) return
+    for (const m of page.messages) {
+      if (m.recalled) evictMessageImages(roomId, m.seq)
+    }
+    await hydrateRoomImagesFromDb(scope, roomId)
+    if (scope !== currentScope() || !canFetchAssets()) return
+    const candidates = collectPageImageUrls(roomId, page, limit).filter(
+      (url) => !imageUrls.has(url) && !imageFallback.has(url) && !imageInFlight.has(url),
+    )
+    if (!candidates.length) return
+    const queue = [...candidates]
+    const workers = Array.from(
+      { length: Math.min(IMAGE_WARM_CONCURRENCY, queue.length) },
+      async () => {
+        while (queue.length && scope === currentScope()) {
+          const next = queue.shift()
+          if (next) await ensureChatImage(next)
+        }
+      },
+    )
+    await Promise.all(workers)
+  }
+
   function clearRooms() {
     recent.clear()
-    state.value = { rooms: [], people: [], calls: [] }
+    state.value = { rooms: [], people: [], calls: [], urgent: [] }
     ready.value = false
   }
+
+  async function ensureAvatar(rawUrl: string) {
+    const scope = currentScope()
+    if (
+      !scope ||
+      !rawUrl.startsWith('/api/conversations/') ||
+      avatarUrls.has(rawUrl) ||
+      loadingAvatars.has(rawUrl) ||
+      !canFetchAssets()
+    ) return
+    loadingAvatars.add(rawUrl)
+    try {
+      const response = await fetch(rawUrl, { credentials: 'same-origin' })
+      if (!response.ok || scope !== currentScope()) return
+      const contentType = response.headers?.get?.('content-type') || ''
+      if (contentType && !contentType.toLowerCase().startsWith('image/')) return
+      const blob = await response.blob()
+      if (
+        scope !== currentScope() ||
+        !blob ||
+        blob.size <= 0 ||
+        blob.size > MAX_AVATAR_BYTES ||
+        (blob.type && !blob.type.toLowerCase().startsWith('image/'))
+      ) return
+      if (!avatarUrls.has(rawUrl)) {
+        avatarUrls.set(rawUrl, URL.createObjectURL(blob))
+      }
+      void saveAvatarCache(scope, rawUrl, blob)
+    } catch {
+      /* 头像预热失败时保持原始 URL 展示。 */
+    } finally {
+      loadingAvatars.delete(rawUrl)
+    }
+  }
+
+  function resolveAvatar(rawUrl?: string): string | undefined {
+    if (!rawUrl) return undefined
+    const cached = avatarUrls.get(rawUrl)
+    if (cached) return cached
+    void ensureAvatar(rawUrl)
+    return rawUrl
+  }
+
+  function warmAvatars(value: Inbox) {
+    if (!currentScope() || !canFetchAssets()) return
+    const urls = new Set<string>()
+    for (const person of value.people) {
+      if (person.avatarVersion && person.avatarVersion > 0) {
+        urls.add(avatarUrl(person.memberId, person.avatarVersion))
+      }
+    }
+    for (const room of value.rooms) {
+      if (!room.direct && room.avatarVersion && room.avatarVersion > 0) {
+        urls.add(profileAvatar(room.id, room.avatarVersion))
+      }
+    }
+    const queue = [...urls].filter((url) => !avatarUrls.has(url) && !loadingAvatars.has(url))
+    if (!queue.length) return
+    const workerCount = Math.min(AVATAR_CONCURRENCY, queue.length)
+    for (let i = 0; i < workerCount; i++) {
+      void (async () => {
+        while (queue.length && currentScope()) {
+          const next = queue.shift()
+          if (next) await ensureAvatar(next)
+        }
+      })()
+    }
+  }
+
+  async function prefetchRecent(value: Inbox, scope: string) {
+    if (!scope || scope !== currentScope()) return
+    let lastRoomId: string | null = null
+    try {
+      lastRoomId = session.userId ? localStorage.getItem('wao.im.' + session.userId + '.last') : null
+    } catch {
+      lastRoomId = null
+    }
+    const score = (room: Room) =>
+      (room.id === lastRoomId ? 2 : 0) + (room.unread > 0 || room.manualUnread ? 1 : 0)
+    const candidates = value.rooms
+      .filter((room) => !room.completed && room.lastSeq > 0)
+      .slice()
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, PREFETCH_CANDIDATES)
+      .filter((room) => {
+        const cached = recentPage(room)
+        return (!cached || cached.lastSeq < room.lastSeq) && !prefetching.has(room.id)
+      })
+      .slice(0, PREFETCH_BATCH_LIMIT)
+    if (!candidates.length) return
+    const queue = [...candidates]
+    const workers = Array.from({ length: Math.min(PREFETCH_CONCURRENCY, queue.length) }, async () => {
+      while (queue.length) {
+        if (scope !== currentScope()) return
+        const room = queue.shift()
+        if (!room || prefetching.has(room.id)) continue
+        prefetching.add(room.id)
+        try {
+          const page = await fetchMessages(room.id)
+          if (scope !== currentScope()) return
+          const currentRoom = state.value.rooms.find(
+            (item) => item.id === room.id && item.joinedSeq === room.joinedSeq,
+          )
+          if (currentRoom) rememberPage(currentRoom, page)
+        } catch (e) {
+          if (scope !== currentScope()) return
+          const failure = e as { status?: number; response?: { status?: number } }
+          const status = failure?.status ?? failure?.response?.status
+          if (status === 403 || status === 404) forgetPage(room.id)
+        } finally {
+          prefetching.delete(room.id)
+        }
+      }
+    })
+    await Promise.all(workers)
+  }
+
+  async function hydrate(scope: string, key: number) {
+    const cached = await loadConversationCache(scope)
+    if (scope !== currentScope()) return
+    if (cached.inbox && request === key && !ready.value) {
+      state.value = { ...cached.inbox, calls: [], urgent: [] }
+      ready.value = true
+      lastSavedInboxSignature = inboxSignature(state.value)
+    }
+    const knownRooms = state.value.rooms.length ? state.value.rooms : (cached.inbox?.rooms ?? [])
+    const validJoined = new Map(knownRooms.map((r) => [r.id, r.joinedSeq]))
+    for (const entry of cached.pages) {
+      if (validJoined.get(entry.roomId) !== entry.joinedSeq) continue
+      if (recent.has(entry.roomId)) continue
+      recent.set(entry.roomId, {
+        joinedSeq: entry.joinedSeq,
+        lastSeq: entry.lastSeq,
+        page: entry.page,
+        fetchedAt: entry.fetchedAt,
+      })
+      if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
+    }
+    if (typeof URL?.createObjectURL === 'function') {
+      for (const item of cached.avatars) {
+        if (!avatarUrls.has(item.url)) {
+          try {
+            avatarUrls.set(item.url, URL.createObjectURL(item.blob))
+          } catch {
+            /* 忽略异常头像缓存 */
+          }
+        }
+      }
+    }
+    try {
+      const lastRoomId = session.userId ? localStorage.getItem('wao.im.' + session.userId + '.last') : null
+      if (lastRoomId && validJoined.has(lastRoomId)) {
+        void hydrateRoomImagesFromDb(scope, lastRoomId)
+      }
+    } catch {
+      /* 忽略读取上次会话记录失败 */
+    }
+  }
+
   watch(
     [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
-    () => {
+    ([, , recovery], oldValues) => {
+      const [prevAccount, prevUser] = oldValues ?? []
       ++request
       clearRooms()
+      clearAvatars()
+      clearChatImages()
+      prefetching.clear()
       error.value = ''
+      lastSavedInboxSignature = ''
+      if (recovery && prevAccount && prevUser) {
+        void clearConversationCache(JSON.stringify([prevAccount, prevUser]))
+      }
+      const scope = currentScope()
+      if (scope) void hydrate(scope, request)
     },
-    { flush: 'sync' },
+    { immediate: true, flush: 'sync' },
   )
+
   async function refresh() {
     const key = ++request
+    const scope = currentScope()
     if (!session.userId || session.recoveryRequired) return
     try {
       const value = await inbox()
       if (request !== key) return
+      const validJoinedSeqs = new Map(value.rooms.map((r) => [r.id, r.joinedSeq]))
       for (const [id, entry] of recent) {
-        if (!value.rooms.some(r => r.id === id && r.joinedSeq === entry.joinedSeq)) recent.delete(id)
+        if (validJoinedSeqs.get(id) !== entry.joinedSeq) recent.delete(id)
+      }
+      for (const url of imageUrls.keys()) {
+        const parsed = parseChatFileUrl(url)
+        if (!parsed) continue
+        const joinedSeq = validJoinedSeqs.get(parsed.roomId)
+        if (joinedSeq === undefined || parsed.seq <= joinedSeq) {
+          const objectUrl = imageUrls.get(url)
+          imageUrls.delete(url)
+          imageFallback.delete(url)
+          revokeUrlSafe(objectUrl)
+        }
       }
       state.value = value
       ready.value = true
       error.value = ''
+      if (scope && scope === currentScope()) {
+        void pruneRoomPages(scope, validJoinedSeqs)
+        const signature = inboxSignature(value)
+        if (signature !== lastSavedInboxSignature) {
+          lastSavedInboxSignature = signature
+          void saveInboxCache(scope, value)
+        }
+        warmAvatars(value)
+        void prefetchRecent(value, scope)
+      }
     } catch (e) {
       if (request !== key) return
       const failure = e as { status?: number; response?: { status?: number } }
       const status = failure?.status ?? failure?.response?.status
-      if (status === 401 || status === 403) clearRooms()
+      if (status === 401 || status === 403) {
+        clearRooms()
+        clearAvatars()
+        clearChatImages()
+        prefetching.clear()
+        lastSavedInboxSignature = ''
+        if (scope) void clearConversationCache(scope)
+      }
       error.value = e instanceof Error ? e.message : '连接失败'
     }
   }
+
   const receiptKey = () => JSON.stringify(['wao.im.read', session.account?.accountId, session.userId])
   function receiptConfirmed() {
     try {
       localStorage.setItem(receiptKey(), crypto.randomUUID())
     } catch { /* Background polling also picks up confirmed reads. */ }
+    if (typeof window !== 'undefined' && window.location?.protocol === 'waochat:') {
+      void fetch('/_wao_bridge/receipt_confirmed', { method: 'POST' }).catch(() => {})
+    }
     void refresh()
   }
-  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage, roomPreview, receiptKey, receiptConfirmed }
+  async function confirmUrgent(room: string, seq: number) {
+    const scope = receiptKey()
+    await acknowledgeUrgent(room, seq)
+    if (scope !== receiptKey()) return
+    state.value = { ...state.value, urgent: state.value.urgent?.filter(item => item.roomId !== room || item.seq !== seq) }
+    receiptConfirmed()
+  }
+
+  return {
+    state,
+    ready,
+    error,
+    refresh,
+    confirmUrgent,
+    unread,
+    unreadTarget,
+    recentPage,
+    rememberPage,
+    forgetPage,
+    roomPreview,
+    receiptKey,
+    receiptConfirmed,
+    resolveAvatar,
+    chatImageCacheEnabled,
+    resolveChatImage,
+    seedChatImage,
+    warmRoomImages,
+    evictMessageImages,
+  }
 })

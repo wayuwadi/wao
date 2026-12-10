@@ -28,6 +28,23 @@ function setup() {
   return { data, id, mountFor }
 }
 describe('任务侧栏评论', () => {
+  it('上传图片期间收起评论侧栏，待图片写入草稿后才允许刷新', async () => {
+    const { mountFor } = setup()
+    const view = mountFor()
+    const prepare = createWorkspaceReloader({ flush: async () => true, member: () => 'me', saveOnly: true })
+    let complete!: (value: Awaited<ReturnType<typeof apiUploadTaskCommentImage>>) => void
+    vi.mocked(apiUploadTaskCommentImage).mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    const input = view.get('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['image'], 'picture.png', { type: 'image/png' })] })
+    await input.trigger('change')
+    view.unmount()
+    const allowedDuringUpload = await prepare()
+    complete({ id:'uploaded', url:'/api/images/uploaded/raw' } as Awaited<ReturnType<typeof apiUploadTaskCommentImage>>)
+    await flushPromises()
+    expect(allowedDuringUpload).toBe(false)
+    expect(await prepare()).toBe(true)
+    expect(Object.values(localStorage)).toContain('![图片](/api/images/uploaded/raw)')
+  })
   it('收起任务侧栏后，刷新仍会重试写入只存在内存中的评论草稿', async () => {
     const { mountFor } = setup()
     const view = mountFor()

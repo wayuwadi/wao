@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RoomThread from '@/components/chat/RoomThread.vue'
+import ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
+import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
@@ -44,8 +46,9 @@ const page = (lo: number, hi: number): api.Page => ({
   reactions: [],
 })
 let w: VueWrapper
-function start(r = room) {
+function start(r = room, attachTo?: HTMLElement) {
   w = mount(RoomThread, {
+    attachTo,
     props: { room: r, title: r.title, people: [], contacts: [], visible: true },
   })
   return flushPromises()
@@ -63,6 +66,12 @@ describe('聊天发送与阅读', () => {
     vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
       { width: 300, height: 500 },
     ] as unknown as DOMRectList)
+    if (!Range.prototype.getClientRects) {
+      Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+    }
+    if (!Range.prototype.getBoundingClientRect) {
+      Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() })
+    }
     Element.prototype.scrollIntoView = vi.fn()
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
@@ -74,6 +83,80 @@ describe('聊天发送与阅读', () => {
     document.body.replaceChildren()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+  it('只在打开提醒时读取评论，点击跳转才选择来源', async () => {
+    const source = { taskId: 'task-1', subId: 'sub-1', commentId: 'comment-1', title: '测试子任务', status: '待办', text: '请验收' }
+    const read = vi.spyOn(api, 'taskCommentPreview').mockResolvedValue(source)
+    w = mount(TaskCommentMentionCard, { attachTo: document.body, props: { room: 'r', seq: 3, mine: false } })
+    expect(read).not.toHaveBeenCalled()
+    await w.get('[aria-label="预览任务评论"]').trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledWith('r', 3, expect.any(AbortSignal))
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('请验收')
+    expect(w.emitted('open')).toBeUndefined()
+    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '跳转到原评论')!.click()
+    await flushPromises()
+    expect(w.emitted('open')).toEqual([[source]])
+  })
+
+  it('原位编辑长消息，保存失败保留修改，重试沿用原消息版本', async () => {
+    const conversation = page(1, 1)
+    const original = Object.assign(conversation.messages[0]!, {
+      senderId: 'b', revision: 3, body: '第一段\n\n第二段',
+    })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change')
+      .mockRejectedValueOnce(new Error('保存失败，请重试'))
+      .mockImplementationOnce(async (_room, _message, body) => {
+        conversation.messages = [{ ...original, body, revision: 4 }]
+      })
+    await start({ ...room, lastSeq: 1 })
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
+    await flushPromises()
+    const edit = w.get('article[data-seq="1"] .im-inline-editor')
+    const field = edit.get<HTMLTextAreaElement>('textarea')
+    expect(field.element.value).toBe(original.body)
+    expect(edit.findAll('button').find(button => button.text() === '保存')?.attributes('disabled')).toBeDefined()
+    const revised = '第一段\n\n' + '长消息正文。'.repeat(90)
+    await field.setValue(revised)
+    await field.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    expect(edit.get('[role="alert"]').text()).toContain('保存失败')
+    expect(field.element.value).toBe(revised)
+    await edit.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(change.mock.calls.map(([, message, body]) => [message.revision, body]))
+      .toEqual([[3, revised], [3, revised]])
+    expect(w.find('.im-inline-editor').exists()).toBe(false)
+    expect(w.get('article[data-seq="1"] .im-bubble').text()).toContain('长消息正文。')
+  })
+  it('重新打开编辑能找回草稿，原消息版本变化后保留草稿并禁止覆盖', async () => {
+    const conversation = page(1, 1)
+    const original = Object.assign(conversation.messages[0]!, { senderId: 'b', revision: 1 })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change')
+    const openEditor = async () => {
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
+      await flushPromises()
+      return w.get('article[data-seq="1"] .im-inline-editor')
+    }
+    await start({ ...room, lastSeq: 1 })
+    const first = await openEditor()
+    await first.get('textarea').setValue('尚未保存的编辑')
+    w.unmount()
+    conversation.messages = [{ ...original, revision: 2, body: '另一端保存的内容' }]
+    await start({ ...room, lastSeq: 1 })
+    const restored = await openEditor()
+    expect(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe('尚未保存的编辑')
+    expect(restored.get('[role="alert"]').text()).toContain('这条消息已更新')
+    await restored.get('textarea').trigger('keydown', { key: 'Enter', metaKey: true })
+    expect(change).not.toHaveBeenCalled()
+    await restored.get('textarea').trigger('keydown', { key: 'Escape' })
+    expect(w.get('article[data-seq="1"] .im-bubble').text()).toContain('另一端保存的内容')
   })
   it('附件无法写入本机时阻止刷新，并保留尚未发送的附件', async () => {
     vi.stubGlobal('indexedDB', undefined)
@@ -88,6 +171,179 @@ describe('聊天发送与阅读', () => {
     expect(await prepare()).toBe(false)
     expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
   })
+  it('文件上传显示实际进度，失败后用同一个发送编号重试', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const pending = defer<void>()
+    const send = vi.spyOn(api, 'send').mockImplementationOnce(async (_room, _draft, _files, progress) => {
+      progress?.({ loaded: 6, total: 10, bytes: 6, lengthComputable: true })
+      await pending.promise
+      throw new Error('网络中断')
+    }).mockResolvedValueOnce(1)
+    await start()
+    const file = new File(['文件内容'], '对账.md', { type: 'text/markdown' })
+    const drop = new Event('drop', { cancelable: true, bubbles: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } })
+    w.get('.im-compose').element.dispatchEvent(drop)
+    await flushPromises()
+    await w.get('[aria-label="预览待发送文件 对账.md"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] article')?.textContent?.trim()).toBe('文件内容'))
+    document.querySelector<HTMLButtonElement>('[aria-label="关闭对账.md"]')!.click()
+    await flushPromises()
+
+    await w.get('[aria-label="发送"]').trigger('click')
+    expect(w.get('progress').attributes('value')).toBe('60')
+    expect(w.text()).toContain('正在上传 · 60%')
+    pending.resolve()
+    await flushPromises()
+    expect(w.text()).toContain('发送失败 · 网络中断')
+    const retry = w.findAll('button').find(button => button.text() === '重试发送')!
+    await retry.trigger('click')
+    await flushPromises()
+    expect(send.mock.calls[1]?.[1].nonce).toBe(send.mock.calls[0]?.[1].nonce)
+    expect(send.mock.calls[1]?.[2]).toEqual([file])
+  })
+
+  it.each(['b', 'other'])('发送方和接收方都能从消息预览同一个 Markdown 附件，身份 %s', async sender => {
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, { senderId: sender, fileName: '对账.md', mediaType: 'application/octet-stream' })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const readFile = vi.spyOn(api, 'readConversationFile').mockResolvedValue(new Blob(['# 对账结果']))
+    await start({ ...room, lastSeq: 1 })
+    const fileUrl = '/api/conversations/r/files/1'
+    expect(w.get('a[aria-label="下载 对账.md"]').attributes('href')).toBe(fileUrl)
+    await w.get('button[aria-label="预览 对账.md"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('对账结果'))
+    expect(readFile).toHaveBeenCalledWith(fileUrl, expect.any(AbortSignal))
+  })
+
+  it('桌面文件卡片使用原生保存，并避免重复打开保存对话框', async () => {
+    const completion = defer<boolean>()
+    const saveFile = vi.fn(() => completion.promise)
+    vi.stubGlobal('waoSaveChatFile', saveFile)
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, { fileName: '报告.pdf', mediaType: 'application/octet-stream' })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    await start({ ...room, lastSeq: 1 })
+    const download = w.get('button[aria-label="下载 报告.pdf"]')
+    await download.trigger('click')
+    await download.trigger('click')
+    expect(saveFile).toHaveBeenCalledExactlyOnceWith('/api/conversations/r/files/1', '报告.pdf')
+    completion.resolve(false)
+    await flushPromises()
+    expect(download.attributes('disabled')).toBeUndefined()
+  })
+
+  it('输入 @ 显示会话成员，Enter 选中候选人且不发送', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    await start()
+    await w.setProps({
+      people: [
+        { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 0 },
+        { roomId: 'r', memberId: 'other', name: '小李', joinedSeq: 0, readSeq: 0 },
+      ],
+    })
+    const textarea = w.get<HTMLTextAreaElement>('[aria-label="发送消息"]')
+    await textarea.setValue('邮件 x@y')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+    await textarea.setValue('你好@小')
+    expect(w.get('[role="listbox"]').text()).toBe('小李')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(textarea.element.value).toBe('你好@小李 ')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('富文本里的 @ 可选人并保留前面的正文', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start()
+    await w.setProps({
+      people: [{ roomId: 'r', memberId: 'other', name: '小李', joinedSeq: 0, readSeq: 0 }],
+    })
+    await w.get('button[aria-label="文本格式"]').trigger('click')
+    await flushPromises()
+    const richEditor = w.getComponent(ChatRichEditor)
+    richEditor.vm.insert('前文 @小')
+    await flushPromises()
+    await w.get('[role="option"]').trigger('click')
+    expect(w.get('[contenteditable="true"]').text()).toContain('前文 @小李')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+  })
+
+  it('初次打开和重新显示会话时直接聚焦正文', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start(room, document.body)
+    const input = w.get('[aria-label="发送消息"]').element
+    expect(document.activeElement).toBe(input)
+    await w.setProps({ visible: false })
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+    await w.setProps({ visible: true })
+    await flushPromises()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('展开时保留草稿，选择表情后关闭面板并可继续输入', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start(room, document.body)
+    const input = w.get<HTMLTextAreaElement>('[aria-label="发送消息"]')
+    await input.setValue('前后')
+    input.element.setSelectionRange(1, 1)
+    await w.get('button[aria-label="展开编辑器"]').trigger('click')
+    expect(w.get('.im-thread').classes()).toContain('im-writing-expanded')
+    const emoji = w.get('button[aria-label="表情"]')
+    await emoji.trigger('click')
+    const picker = w.get('[role="dialog"][aria-label="选择表情"]')
+    await picker.get('input[type="search"]').setValue('呲牙')
+    await picker.get('button[aria-label="呲牙"]').trigger('click')
+    expect(emoji.attributes('aria-expanded')).toBe('false')
+    expect(w.find('[role="dialog"][aria-label="选择表情"]').exists()).toBe(false)
+    const rich = w.get('[contenteditable="true"]')
+    expect(rich.text()).toBe('前😁后')
+    await vi.waitFor(() => expect(document.activeElement).toBe(rich.element))
+    await w.get('button[aria-label="收起编辑器"]').trigger('click')
+    expect(w.get('.im-thread').classes()).not.toContain('im-writing-expanded')
+    expect(rich.text()).toBe('前😁后')
+  })
+
+  it('通过发送选项加急只通知显式选择的群成员', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    await start({ ...room, direct: false })
+    await w.setProps({
+      people: ['b', 'a', 'c'].map(memberId => ({ roomId: 'r', memberId, name: memberId, joinedSeq: 0, readSeq: 0 })),
+    })
+    await w.get('[aria-label="发送消息"]').setValue('需要现在处理')
+    await w.get('[aria-label="发送选项"]').trigger('click')
+    await flushPromises()
+    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急通知')!.click()
+    await flushPromises()
+    const dialog = document.querySelector('[aria-label="发送加急通知"]')!
+    expect(dialog.querySelector('.im-urgent-body')).not.toBeNull()
+    expect(dialog.querySelector('.im-urgent-actions')).not.toBeNull()
+    const submit = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急发送')!
+    expect(submit.disabled).toBe(true)
+    const checkboxes = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(checkboxes).toHaveLength(2)
+    const toggleAll = dialog.querySelector<HTMLButtonElement>('.im-urgent-toggle')!
+    expect(toggleAll.textContent?.trim()).toBe('全选')
+    toggleAll.click()
+    await flushPromises()
+    expect(toggleAll.textContent?.trim()).toBe('取消全选')
+    expect(Array.from(checkboxes).every(input => input.checked)).toBe(true)
+    toggleAll.click()
+    await flushPromises()
+    expect(Array.from(checkboxes).every(input => !input.checked)).toBe(true)
+    checkboxes[1]!.click()
+    await flushPromises()
+    submit.click()
+    await flushPromises()
+    expect(send.mock.calls[0]![1]).toMatchObject({ body: '需要现在处理', urgentRecipients: ['c'] })
+    expect(w.get('[data-outgoing] .im-urgent-label').text()).toBe('加急')
+  })
+
   it('群主可任免管理员，管理员有成员管理入口，普通成员只读', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const setAdmin = vi.spyOn(api, 'setGroupAdmin').mockResolvedValue()
@@ -222,6 +478,25 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(w.find('[data-seq="200"]').exists()).toBe(true)
     expect(w.find('[data-seq="61"]').exists()).toBe(false)
+  })
+  it('先显示缓存时，仍在最新一页到达后定位未读消息', async () => {
+    const store = useConversations()
+    const current = { ...room, lastSeq: 5, unread: 1, latestUnreadSeq: 4 }
+    store.state.rooms = [current]
+    store.rememberPage({ ...current, lastSeq: 3 }, page(1, 3))
+    const live = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockReturnValue(live.promise)
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: { room: current, title: current.title, people: [], contacts: [], visible: true, focusMessage: 4 },
+    })
+    await flushPromises()
+    expect(w.find('[data-seq="3"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('暂时无法定位原消息')
+    live.resolve(page(1, 5))
+    await flushPromises()
+    expect(w.get('[data-seq="4"]').classes()).toContain('lit')
+    expect(document.activeElement).toBe(w.get('.im-compose textarea').element)
   })
   it('100 条积压直接显示最新页，后台不误清，切回前台自动回执到屏内末条并支持重试', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(41, 100))
@@ -559,5 +834,145 @@ describe('聊天发送与阅读', () => {
     expect(quoteBtn.find('img.im-quote-thumb').attributes('src')).toBe('/api/conversations/r/files/1')
     expect(quoteBtn.text()).not.toContain('image.png')
     expect(quoteBtn.text()).toContain('[图片]')
+  })
+
+  it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {
+    const store = useConversations()
+    const r = { ...room, lastSeq: 12, joinedSeq: 0 }
+    store.state.rooms = [r]
+    const pending = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockReturnValue(pending.promise)
+    await start(r)
+    expect(w.text()).toContain('正在读取消息')
+    store.rememberPage(r, page(11, 12))
+    await flushPromises()
+    expect(w.text()).not.toContain('正在读取消息')
+    expect(w.find('[data-seq="12"]').exists()).toBe(true)
+    pending.resolve(page(11, 12))
+    await flushPromises()
+  })
+
+  it('切离消息页签隐藏保活期间若停留在历史记录，切回时保持阅读位置不跳底', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 20))
+    await start({ ...room, lastSeq: 20 })
+    const log = w.get('[role="log"]').element as HTMLElement
+    Object.defineProperty(log, 'scrollHeight', { value: 1200, configurable: true })
+    Object.defineProperty(log, 'clientHeight', { value: 300, configurable: true })
+    Object.defineProperty(log, 'scrollTop', { value: 240, writable: true, configurable: true })
+    await w.get('[role="log"]').trigger('scroll')
+    await w.setProps({ visible: false })
+    await flushPromises()
+    await w.setProps({ visible: true })
+    await flushPromises()
+    expect(log.scrollTop).toBe(240)
+  })
+
+  it('同一成员对同一消息可同时贴多个不同表情且互不覆盖，支持单独取消与失败回滚', async () => {
+    const history = page(1, 1)
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const reactSpy = vi.spyOn(api, 'react').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 })
+    await w.setProps({
+      people: [
+        { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 1 },
+        { roomId: 'r', memberId: 'other', name: '另一人', joinedSeq: 0, readSeq: 1 },
+      ],
+    })
+
+    w.get('article[data-seq="1"] button[aria-label="点赞"]').element.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    await flushPromises()
+    expect(reactSpy).toHaveBeenNthCalledWith(1, 'r', 1, '👍', true)
+
+    await w.get('article[data-seq="1"] button[aria-label="点赞"]').trigger('pointerenter')
+    await flushPromises()
+    const paletteBtn = document.body.querySelector<HTMLButtonElement>('.im-reaction-palette button[aria-label="OK"]')
+      ?? document.body.querySelector<HTMLButtonElement>('.im-reaction-palette .im-reaction-grid button:first-child')!
+    const chosenLabel = paletteBtn.getAttribute('aria-label') || 'OK'
+    paletteBtn.click()
+    await flushPromises()
+
+    const chips = w.findAll('article[data-seq="1"] .im-reaction-chips button')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]?.attributes('aria-pressed')).toBe('true')
+    expect(chips[1]?.attributes('aria-pressed')).toBe('true')
+    expect(reactSpy).toHaveBeenCalledTimes(2)
+    expect(chosenLabel).toBeTruthy()
+
+    // 取消其中一个表情不影响另一个
+    await chips[0]!.trigger('click')
+    await flushPromises()
+    expect(reactSpy).toHaveBeenNthCalledWith(3, 'r', 1, '👍', false)
+    expect(w.findAll('article[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+
+    // 新增失败只回滚当前操作，保留已有表情
+    reactSpy.mockRejectedValueOnce(new Error('操作失败'))
+    w.get('article[data-seq="1"] button[aria-label="点赞"]').element.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    await flushPromises()
+    expect(w.findAll('article[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+  })
+
+  it('悬浮操作浮层固定在气泡侧边顶部且为己方已读回执留出间距，极窄容器回退上方', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/communication.css'), 'utf8')
+    expect(css).toContain('left: calc(100% + 6px);')
+    expect(css).toContain('.own .im-bubble-line:has(.im-receipt) .im-hover-tools { right: calc(100% + 26px); }')
+    expect(css).toContain('@container message-stream (max-width: 560px)')
+    expect(css).toContain('.im-bubble .im-image-open.is-loading')
+  })
+
+  it('图片消息不使用 lazy 加载并在解码前保留占位态防止塌缩为空白蓝块', async () => {
+    const history = page(1, 1)
+    Object.assign(history.messages[0]!, { fileName: 'pic.png', mediaType: 'image/png', body: '' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 1 })
+    const btn = w.get('article[data-seq="1"] button.im-image-open')
+    const img = btn.get('img')
+    expect(img.attributes('loading')).toBeUndefined()
+    expect(btn.classes()).toContain('is-loading')
+    await img.trigger('load')
+    await flushPromises()
+    expect(btn.classes()).not.toContain('is-loading')
+  })
+
+  it('聊天输入框支持单行纤薄态与多行稳态切换、发送拆分按钮激活、框外提示及顶缘拖拽调高', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start({ ...room, lastSeq: 0 })
+
+    const compose = w.get('.im-compose')
+    const sendGroup = w.get('.im-send-group')
+    const textarea = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+
+    expect(compose.classes()).not.toContain('im-multiline')
+    expect(sendGroup.classes()).not.toContain('ready')
+    expect(w.find('.im-compose-hint').exists()).toBe(false)
+
+    await textarea.setValue('单行消息')
+    expect(sendGroup.classes()).toContain('ready')
+    expect(compose.classes()).not.toContain('im-multiline')
+
+    await textarea.setValue('第一行\n第二行')
+    expect(compose.classes()).toContain('im-multiline')
+    expect(w.get('.im-compose-hint').text()).toBe('Shift + Enter 换行')
+
+    await textarea.setValue('')
+    expect(compose.classes()).not.toContain('im-multiline')
+    expect(sendGroup.classes()).not.toContain('ready')
+    expect(w.find('.im-compose-hint').exists()).toBe(false)
+
+    const resizer = w.get('.im-compose-resizer')
+    const down = new MouseEvent('pointerdown', { button: 0, clientY: 500, bubbles: true })
+    resizer.element.dispatchEvent(down)
+    window.dispatchEvent(new MouseEvent('pointermove', { clientY: 420 }))
+    await flushPromises()
+    expect(compose.classes()).toContain('im-multiline')
+    expect(compose.attributes('style')).toContain('height:')
+    window.dispatchEvent(new MouseEvent('pointerup'))
+    await resizer.trigger('dblclick')
+    expect(compose.attributes('style') ?? '').not.toContain('height:')
   })
 })

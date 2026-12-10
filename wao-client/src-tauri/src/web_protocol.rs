@@ -16,6 +16,81 @@ fn error(status: u16, message: &str) -> Reply {
         .unwrap()
 }
 
+fn chat_file_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "conversations", room, "files", sequence, attachment @ ..] = parts.as_slice() else {
+        return false;
+    };
+    room.len() == 32
+        && room.bytes().all(|b| b.is_ascii_hexdigit())
+        && !sequence.is_empty()
+        && sequence.bytes().all(|b| b.is_ascii_digit())
+        && sequence.parse::<u64>().is_ok_and(|n| n > 0)
+        && match attachment {
+            [] => true,
+            [index] => index.bytes().all(|b| b.is_ascii_digit())
+                && index.parse::<u8>().is_ok_and(|n| (1..20).contains(&n)),
+            _ => false,
+        }
+}
+
+pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {
+    let path = text(args, "path")?;
+    if !chat_file_path(path) {
+        return Err("附件地址无效".into());
+    }
+    let name: String = text(args, "name")?
+        .chars()
+        .map(|ch| if ch.is_control() || "/\\:*?\"<>|".contains(ch) { '_' } else { ch })
+        .take(255)
+        .collect();
+    let name = name.trim_matches(&[' ', '.'][..]);
+    let state = app.state::<State>();
+    let (cookies, root) = {
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let vault = guard.as_ref().filter(|v| v.client.is_some()).ok_or("请先联网登录")?;
+        if label != "main" && label != communication_label(&vault.profile) {
+            return Err("工作区已切换".into());
+        }
+        (vault.cookies.clone(), vault.root.clone())
+    };
+    // Reuse the normal session proxy and the server's membership and recall checks.
+    let reply = forward(app, label, Request::get(path).body(Vec::new())?)?;
+    if matches!(reply.status().as_u16(), 403 | 404) {
+        return Err("文件已撤回或访问权限已变化".into());
+    }
+    if !reply.status().is_success() {
+        return Err("文件下载失败，请检查网络后重试".into());
+    }
+    if !state
+        .lock()
+        .map_err(|_| "工作区已锁定")?
+        .as_ref()
+        .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies))
+    {
+        return Err("账号已切换".into());
+    }
+    let Some(destination) = rfd::FileDialog::new()
+        .set_file_name(if name.is_empty() { "聊天附件" } else { name })
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    let protected_root = root.canonicalize()?;
+    let parent = destination.parent().ok_or("请选择文件保存位置")?.canonicalize()?;
+    if parent.starts_with(&protected_root)
+        || destination.canonicalize().is_ok_and(|target| target.starts_with(&protected_root))
+    {
+        return Err("不能覆盖工作区".into());
+    }
+    let guard = state.lock().map_err(|_| "工作区已锁定")?;
+    if !guard.as_ref().is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+        return Err("账号已切换".into());
+    }
+    fs::write(destination, reply.body())?;
+    Ok(true)
+}
+
 // Resolve cached attachments only via a currently readable record, never by bare hash.
 fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
     let mut stmt = db.prepare(
@@ -62,8 +137,41 @@ fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
     Ok(None)
 }
 
-fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
-    let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str();
+fn is_versioned_avatar_request(method: &str, raw_path: &str, dest: &tauri::Url) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let normalized_path = dest.path();
+    if raw_path.contains("..")
+        || raw_path.contains('%')
+        || normalized_path.contains("..")
+        || normalized_path.contains('%')
+    {
+        return false;
+    }
+    let has_valid_version = dest.query_pairs().any(|(k, v)| {
+        k == "v"
+            && !v.is_empty()
+            && v.bytes().all(|b| b.is_ascii_digit())
+            && v.parse::<u64>().is_ok_and(|n| n > 0)
+    });
+    if !has_valid_version {
+        return false;
+    }
+    let segments: Vec<&str> = normalized_path.trim_start_matches('/').split('/').collect();
+    if segments.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    matches!(
+        segments.as_slice(),
+        ["api", "conversations", "avatars", _]
+            | ["api", "conversations", _, "profile", "avatar"]
+            | ["api", "conversations", _, "bots", _, "avatar"]
+    )
+}
+
+pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
+    let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str().to_owned();
     let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
     if dest.host_str() != Some("wao.wayuwa.cn") || !dest.path().starts_with("/api/") {
         return Ok(error(400, "路径无效"));
@@ -107,6 +215,24 @@ fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result
         && !matches!(dest.path(), "/api/auth/session" | "/api/auth/logout")
     {
         return Ok(error(403, "桌面端请使用现有邮箱登录"));
+    }
+    let versioned_avatar = is_versioned_avatar_request(req.method().as_str(), req.uri().path(), &dest);
+    if versioned_avatar {
+        let guard = state.lock().map_err(|_| "工作区锁定")?;
+        if let Some(bytes) = guard
+            .as_ref()
+            .filter(|v| v.profile == profile)
+            .and_then(|v| v.avatar_cache.get(&path))
+            .cloned()
+        {
+            return Ok(Response::builder()
+                .status(200)
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .body(bytes)?);
+        }
     }
     let mut remote = client.request(req.method().clone(), dest);
     for (name, value) in req.headers() {
@@ -165,14 +291,25 @@ fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result
             out = out.header(name, value);
         }
     }
+    let cacheable_avatar = versioned_avatar
+        && response.status() == reqwest::StatusCode::OK
+        && response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("image/png"));
     let bytes = response.bytes()?.to_vec();
-    if !state
-        .lock()
-        .map_err(|_| "工作区锁定")?
-        .as_ref()
-        .is_some_and(|v| v.profile == profile)
     {
-        return Ok(error(409, "工作区已切换"));
+        let mut guard = state.lock().map_err(|_| "工作区锁定")?;
+        let Some(v) = guard.as_mut().filter(|v| v.profile == profile) else {
+            return Ok(error(409, "工作区已切换"));
+        };
+        if cacheable_avatar && !bytes.is_empty() && bytes.len() <= 512 * 1024 {
+            if v.avatar_cache.len() >= 256 && !v.avatar_cache.contains_key(&path) {
+                v.avatar_cache.clear();
+            }
+            v.avatar_cache.insert(path, bytes.clone());
+        }
     }
     Ok(out.body(bytes)?)
 }
@@ -225,7 +362,7 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
     Ok(out.body(response.bytes()?.to_vec())?)
 }
 
-fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
+pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     #[cfg(feature = "live-dev")]
     if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
@@ -341,4 +478,61 @@ pub(super) fn serve(
         };
         reply.respond(response);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_versioned_avatar_request;
+
+    #[test]
+    fn recognizes_valid_versioned_avatar_requests() {
+        for url in [
+            "https://wao.wayuwa.cn/api/conversations/avatars/m1?v=3",
+            "https://wao.wayuwa.cn/api/conversations/room1/profile/avatar?v=12",
+            "https://wao.wayuwa.cn/api/conversations/room1/bots/b1/avatar?v=1",
+        ] {
+            let parsed = tauri::Url::parse(url).unwrap();
+            assert!(
+                is_versioned_avatar_request("GET", parsed.path(), &parsed),
+                "expected valid: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_unversioned_avatar_requests() {
+        for (method, raw_path, url) in [
+            ("POST", "/api/conversations/avatars/m1", "https://wao.wayuwa.cn/api/conversations/avatars/m1?v=3"),
+            ("GET", "/api/conversations/avatars/m1", "https://wao.wayuwa.cn/api/conversations/avatars/m1"),
+            ("GET", "/api/conversations/avatars/m1", "https://wao.wayuwa.cn/api/conversations/avatars/m1?v=0"),
+            ("GET", "/api/conversations/avatars/m1", "https://wao.wayuwa.cn/api/conversations/avatars/m1?v=abc"),
+            ("GET", "/api/conversations/avatars/%2e%2e", "https://wao.wayuwa.cn/api/conversations/avatars/%2e%2e?v=1"),
+            ("GET", "/api/conversations/avatars/a/../b", "https://wao.wayuwa.cn/api/conversations/avatars/a/../b?v=1"),
+            ("GET", "/api/conversations/avatars/", "https://wao.wayuwa.cn/api/conversations/avatars/?v=1"),
+            ("GET", "/api/conversations/room1/messages", "https://wao.wayuwa.cn/api/conversations/room1/messages?v=1"),
+            ("GET", "/api/conversations/room1/files/1", "https://wao.wayuwa.cn/api/conversations/room1/files/1?v=1"),
+        ] {
+            let parsed = tauri::Url::parse(url).unwrap();
+            assert!(
+                !is_versioned_avatar_request(method, raw_path, &parsed),
+                "expected reject: {method} {raw_path} {url}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_file_tests {
+    use super::chat_file_path;
+
+    #[test]
+    fn only_chat_attachments_can_use_the_save_dialog() {
+        let room = "b38ea07402954070bbbe50dcbdf0d985";
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/1")));
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/2/19")));
+        for suffix in ["files/0", "files/1/20", "files/1?x=1", "files/1/../2", "messages/1"] {
+            assert!(!chat_file_path(&format!("/api/conversations/{room}/{suffix}")));
+        }
+        assert!(!chat_file_path("/api/vault/files/1"));
+    }
 }

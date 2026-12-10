@@ -33,9 +33,8 @@ async function triggerPinClipboard() {
 }
 const chats = useConversations()
 function openUnread() {
-  const room = chats.state.rooms.find(r => r.unread && !r.muted)
   open.value = false
-  void router.push({ path: '/communication', query: room ? { room: room.id } : {} })
+  void router.push({ path: '/communication', query: chats.unreadTarget })
 }
 const router = useRouter()
 const route = useRoute()

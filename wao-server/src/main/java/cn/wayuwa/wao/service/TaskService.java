@@ -1,8 +1,11 @@
 package cn.wayuwa.wao.service;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -21,6 +24,7 @@ import cn.wayuwa.wao.dto.Step;
 import cn.wayuwa.wao.dto.TaskDetail;
 import cn.wayuwa.wao.dto.TaskDto;
 import cn.wayuwa.wao.mapper.TaskMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper.TaskCommentSource;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,6 +52,8 @@ public class TaskService {
     private TodoHistoryService todoHistory;
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.context.ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ConversationService conversations;
 
     public TaskService(TaskMapper taskMapper, ObjectMapper json, FeishuCommentNotifier commentNotifier,
             FeishuTaskNotifier taskNotifier, MemberService members, ProjectService projects, WorkItemNumberService numbers) {
@@ -275,6 +281,7 @@ public class TaskService {
     @org.springframework.transaction.annotation.Transactional
     public TaskDto replace(String id, TaskDto dto, String memberId) {
         TaskEntity previous = taskMapper.lockById(id);
+        TaskDetail previousDetail = previous == null ? null : parse(previous.getDetailJson());
         if (previous == null && (dto.editVersion() != null || dto.subtaskVersion() != null
                 || dto.number() != null || numbers.wasTaskAllocated(id))) {
             throw new NotFoundException("任务已删除或不存在，旧草稿不能重新创建任务");
@@ -282,7 +289,7 @@ public class TaskService {
         if (dto.subtaskVersion() != null || dto.editVersion() != null) {
             if (previous != null && dto.editVersion() != null && !dto.editVersion().equals(editVersion(previous)))
                 throw new cn.wayuwa.wao.common.ConflictException("任务内容已被其他窗口更新，请保留本机内容并查看服务器版本");
-            if (previous != null && dto.subtaskVersion() != null && !dto.subtaskVersion().equals(SubtaskTree.version(parse(previous.getDetailJson()).subs())))
+            if (previousDetail != null && dto.subtaskVersion() != null && !dto.subtaskVersion().equals(SubtaskTree.version(previousDetail.subs())))
                 throw new cn.wayuwa.wao.common.ConflictException("子任务已被其他窗口更新，请保留草稿并刷新后重试");
         }
         if (previous != null) {
@@ -344,6 +351,7 @@ public class TaskService {
             recordTodo(previous, e, memberId, "TASK_CHANGED", null);
             announceNewSubs(e, previous, dto.subs(), memberId);
         }
+        deliverNewCommentMentions(e, previousDetail, detail, memberId);
         announceCollecting(e, previousStatus, memberId);
         announceStatusChanged(e, previousStatus, memberId);
         if (events != null && DONE.equals(e.getStatus()) && !DONE.equals(previousStatus)) events.publishEvent(new TaskCompletedEvent(e.getId()));
@@ -571,6 +579,7 @@ public class TaskService {
         List<CommentDto> comments = new ArrayList<>(nn(detail.comments()));
         comments.add(comment);
         saveComments(entity, detail, comments, "添加了评论", memberId);
+        deliverCommentMentions(entity, List.of(new CommentLocation(null, comment)), memberId);
         try {
             TaskDto task = toDto(entity);
             String memberName = members.list().stream().filter(m -> m.id().equals(memberId)).map(m -> m.name()).findFirst().orElse(memberId);
@@ -581,6 +590,77 @@ public class TaskService {
             LOG.warn("评论通知生成失败：{}", ex.getClass().getSimpleName());
         }
         return comment;
+    }
+
+    private record CommentLocation(String subId, CommentDto comment) {}
+
+    private List<CommentLocation> commentLocations(TaskDetail detail) {
+        List<CommentLocation> locations = new ArrayList<>();
+        nn(detail.comments()).forEach(comment -> locations.add(new CommentLocation(null, comment)));
+        nn(detail.subs()).stream().filter(sub -> StringUtils.hasText(sub.id())).forEach(sub ->
+                nn(sub.comments()).forEach(comment -> locations.add(new CommentLocation(sub.id(), comment))));
+        return locations;
+    }
+
+    private void deliverNewCommentMentions(TaskEntity task, TaskDetail previous, TaskDetail current, String sender) {
+        if (!StringUtils.hasText(sender) || !StringUtils.hasText(task.getProjectId())) return;
+        var candidates = commentLocations(current).stream().filter(location -> {
+            CommentDto comment = location.comment();
+            return sender.equals(comment.who()) && StringUtils.hasText(comment.id())
+                    && comment.id().matches("[A-Za-z0-9_-]{1,64}") && StringUtils.hasText(comment.text())
+                    && comment.text().contains("@");
+        }).toList();
+        if (candidates.isEmpty()) return;
+        Set<String> known = previous == null ? new HashSet<>() : commentLocations(previous).stream()
+                .map(location -> location.comment().id()).collect(Collectors.toCollection(HashSet::new));
+        deliverCommentMentions(task, candidates.stream()
+                .filter(location -> known.add(location.comment().id())).toList(), sender);
+    }
+
+    private void deliverCommentMentions(TaskEntity task, List<CommentLocation> locations, String sender) {
+        if (conversations == null || !StringUtils.hasText(task.getProjectId())
+                || locations.stream().noneMatch(location -> location.comment().text().contains("@"))) return;
+        var names = conversations.contacts(sender).stream().filter(member -> visibleTo(task, member.id()))
+                .filter(member -> StringUtils.hasText(member.name()))
+                .collect(Collectors.groupingBy(member -> member.name().toLowerCase(Locale.ROOT)));
+        if (names.isEmpty()) return;
+        String alternation = names.keySet().stream().sorted(java.util.Comparator.comparingInt(String::length).reversed())
+                .map(Pattern::quote).collect(Collectors.joining("|"));
+        var mention = Pattern.compile("(?<![A-Za-z0-9_.+@-])@(" + alternation + ")(?![\\p{L}\\p{N}_@])",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        var deliveries = new java.util.TreeMap<String, List<CommentLocation>>();
+        for (CommentLocation location : locations) {
+            var matches = mention.matcher(location.comment().text());
+            Set<String> recipients = new HashSet<>();
+            while (matches.find()) {
+                var matching = names.get(matches.group(1).toLowerCase(Locale.ROOT));
+                if (matching != null && matching.size() == 1) recipients.add(matching.get(0).id());
+            }
+            recipients.forEach(recipient -> deliveries.computeIfAbsent(recipient, unused -> new ArrayList<>()).add(location));
+        }
+        // Lock direct conversations in a stable order while the comment write holds its task lock.
+        deliveries.forEach((recipient, comments) -> comments.forEach(location ->
+                conversations.sendTaskCommentMention(sender, recipient, task.getId(), location.subId(), location.comment().id())));
+    }
+
+    public record CommentPreview(String taskId, String subId, String commentId, String title, String status, String text) {}
+
+    public CommentPreview previewComment(TaskCommentSource source, String viewer) {
+        TaskEntity task = requireVisible(source.taskId(), viewer);
+        TaskDetail detail = parse(task.getDetailJson());
+        String title = task.getTitle(), status = task.getStatus();
+        List<CommentDto> comments = nn(detail.comments());
+        if (source.subId() != null) {
+            var sub = nn(detail.subs()).stream().filter(item -> source.subId().equals(item.id())).findFirst()
+                    .orElseThrow(() -> new NotFoundException("任务评论不可用"));
+            title = sub.text();
+            status = sub.status() == null ? (sub.done() ? "已完成" : "未开始") : sub.status();
+            comments = nn(sub.comments());
+        }
+        CommentDto comment = comments.stream().filter(item -> source.commentId().equals(item.id())
+                && source.senderId().equals(item.who())).findFirst()
+                .orElseThrow(() -> new NotFoundException("任务评论不可用"));
+        return new CommentPreview(task.getId(), source.subId(), comment.id(), title, status, comment.text());
     }
 
     /** 解析评论正文里 @ 到的成员，换成飞书 open_id；@自己不通知，没绑飞书的解析不出来就跳过。 */

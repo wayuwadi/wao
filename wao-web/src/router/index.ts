@@ -131,13 +131,17 @@ const router = createRouter({
         {
           path: '',
           name: 'home',
-          component: () => import('@/views/NavigationView.vue'),
+          beforeEnter: to => to.query.view === 'governance'
+            ? { name: 'navigation', query: to.query, hash: to.hash }
+            : undefined,
+          component: () => import('@/views/HomeView.vue'),
           meta: { module: 'home', tabKind: 'module' },
         },
         {
           path: 'navigation',
           name: 'navigation',
-          redirect: to => ({ name: 'home', query: to.query, hash: to.hash }),
+          component: () => import('@/views/NavigationView.vue'),
+          meta: { module: 'navigation', tabKind: 'module' },
         },
         {
           path: 'features',
@@ -288,6 +292,12 @@ const router = createRouter({
           name: 'quick-link',
           component: () => import('@/views/QuickLinkView.vue'),
           meta: { tabKind: 'quick-link' },
+        },
+        {
+          path: 'chat-links/:linkId',
+          name: 'chat-link',
+          component: () => import('@/views/ChatLinkView.vue'),
+          meta: { tabKind: 'chat-link' },
         },
         {
           path: 'vault',

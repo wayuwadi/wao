@@ -8,7 +8,6 @@ const errors = reactive(new Map<string, string>())
 const taskSaveErrors = reactive(new Set<string>())
 const submittedDrafts = reactive(new Map<string, string>())
 const cleanupWarnings = reactive(new Map<string, string>())
-const imageUploads = reactive(new Set<string>())
 </script>
 
 <script setup lang="ts">
@@ -18,7 +17,7 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
-import { hasPendingCommentDraft, writeCommentDraft } from '@/utils/taskCommentDraftWrites'
+import { hasPendingCommentDraft, uploadingCommentImages, writeCommentDraft } from '@/utils/taskCommentDraftWrites'
 import { commentParts } from '@/utils/taskCommentContent'
 import { useCommentMentions } from '@/composables/commentMentions'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
@@ -59,7 +58,7 @@ const comments = computed<Comment[]>(() => props.subId
   : data.taskById(props.taskId)?.comments ?? [])
 const newestFirst = computed(() => [...comments.value].reverse())
 const busy = computed(() => requests.has(key))
-const imageUploading = computed(() => imageUploads.has(key))
+const imageUploading = computed(() => uploadingCommentImages.has(key))
 const awaitingTaskSave = computed(() => submittedDrafts.has(key))
 const previewImage = ref('')
 watch(() => [session.account?.accountId, session.userId, props.taskId, props.subId], () => { previewImage.value = '' })
@@ -71,7 +70,7 @@ async function uploadImage(file: File) {
     errors.set(key, '请选择不超过 10MB 的图片')
     return
   }
-  imageUploads.add(key)
+  uploadingCommentImages.add(key)
   errors.delete(key)
   try {
     const uploaded = await apiUploadTaskCommentImage(props.taskId, file)
@@ -80,7 +79,7 @@ async function uploadImage(file: File) {
     draft.value += `${draft.value ? '\n' : ''}![图片](${uploaded.url})`
   } catch (cause) {
     if (sourceAvailable()) errors.set(key, cause instanceof Error ? cause.message : '图片上传失败，请重试')
-  } finally { imageUploads.delete(key) }
+  } finally { uploadingCommentImages.delete(key) }
 }
 function chooseImage(event: Event) {
   const input = event.target as HTMLInputElement
@@ -277,7 +276,7 @@ function requestDelete(comment: Comment) {
       <WaoButton variant="primary" :loading="busy" :disabled="!draft.trim() || imageUploading || awaitingTaskSave" @click="send">{{ busy ? '处理中' : '发送' }}</WaoButton>
     </div>
     <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><template v-for="(part, index) in commentParts(draft)" :key="index"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /></template></div>
-    <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行</p>
+    <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行 · @成员名 发送私聊提醒</p>
     <p v-if="errors.get(key) || storageWarning || cleanupWarnings.get(key)" class="comment-error" role="alert">{{ data.taskConflicts[taskId] ? (data.taskDraftErrors[taskId] ? '任务已在别处更新，修改仅保存在当前页面，请保持页面打开并查看保存问题。' : '任务已在别处更新，请查看保存问题；本机修改仍保留。') : errors.get(key) || storageWarning || cleanupWarnings.get(key) }}</p>
     <WaoButton v-if="taskSaveErrors.has(key)" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
     <div v-if="comments.length" class="comment-list">

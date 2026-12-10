@@ -90,7 +90,7 @@ const account = computed<Account | undefined>(() => {
     createdAt: "",
   };
 });
-const communicationUnread = ref(0);
+const communicationBadge = shallowRef<{ profile?: string; count: number; room?: string; message?: number }>({ count: 0 });
 const pending = computed(() =>
   rows.value.filter((r) => r.dirty && r.value.kind !== "ai"),
 );
@@ -363,7 +363,7 @@ async function open(args: object) {
     savedLogin.notice = "";
 
     updater.reset();
-    communicationUnread.value = 0;
+    communicationBadge.value = { count: 0 };
     session.value = s;
     offline.value = !s.online;
     rows.value = [];
@@ -415,7 +415,7 @@ async function lock() {
   generation++;
   await call("lock");
   updater.reset();
-  communicationUnread.value = 0;
+  communicationBadge.value = { count: 0 };
   session.value = undefined;
   taskCopies = new Map();
   drawingGroups = undefined;
@@ -990,10 +990,11 @@ watch(
     () => session.value?.profile,
     () => session.value?.online,
     todayTasks,
-    communicationUnread,
+    communicationBadge,
   ] as const,
-  ([count, blocked, profile, online, due, unread], old) => {
+  ([count, blocked, profile, online, due, badge], old) => {
     if (!isTauri()) return;
+    const unread = profile && badge.profile === profile ? badge.count : 0;
     const status = [
       due ? "今日 " + due : "",
       online && count ? "↑ " + count : "",
@@ -1001,10 +1002,12 @@ watch(
     const args = {
       title: profile ? [unread ? "未读 " + unread : "", ...status].filter(Boolean).join(" ") : "",
       menuTitle: profile ? [unread || "", ...status].filter(Boolean).join(" ") : "",
-      unread: profile ? unread : 0,
+      unread,
+      room: unread ? badge.room : undefined,
+      message: unread ? badge.message : undefined,
       alert: blocked > (old?.[1] ?? 0),
     };
-    trayUpdate = trayUpdate.then(() => call("tray", args)).catch(fail);
+    trayUpdate = trayUpdate.then(() => invoke<void>("workspace", { action: "tray", profile: profile || "", args })).catch(fail);
   },
   { immediate: true },
 );
@@ -1211,8 +1214,10 @@ defineExpose({
     await main.unminimize();
     await main.setFocus();
   },
-  openCommunication: (room?: string) => call("open_communication", { room }),
-  setCommunicationUnread: (value: number) => { communicationUnread.value = value; },
+  openCommunication: (room?: string, message?: number) => call("open_communication", { room, message }),
+  setCommunicationUnread: (count: number, room?: string, message?: number) => {
+    communicationBadge.value = { profile: session.value?.profile, count, room, message };
+  },
   notifyCommentMention: () => call("notify_communication", { room: "mentions", title: "WAO · 有人在任务评论中提到了你" }),
   notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {

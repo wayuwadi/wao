@@ -8,6 +8,7 @@ import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.service.ConversationCallService;
 import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.*;
+import cn.wayuwa.wao.service.TaskService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,8 @@ public class ConversationController {
     private final CurrentMember current;
     private final AiAssistantService ai;
     private final ConversationCallService calls;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TaskService tasks;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls) {
@@ -177,6 +180,13 @@ public class ConversationController {
         return ApiResponse.ok(null);
     }
 
+    @GetMapping("/{id}/messages/{seq}/task-comment")
+    public ApiResponse<TaskService.CommentPreview> taskComment(HttpServletRequest request,
+            @PathVariable String id, @PathVariable long seq) {
+        String member = actor(request);
+        return ApiResponse.ok(tasks.previewComment(service.taskCommentSource(member, id, seq), member));
+    }
+
     @GetMapping("/{id}/messages")
     public ApiResponse<Page> page(HttpServletRequest request, @PathVariable String id,
             @RequestParam(defaultValue = "9223372036854775807") long before,
@@ -193,7 +203,8 @@ public class ConversationController {
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
             @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
-            @RequestParam(required = false) String richBody) throws IOException {
+            @RequestParam(required = false) String richBody,
+            @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
         String me = actor(request);
         if (files == null || files.isEmpty() || files.size() > 20)
             throw new BadRequestException("请上传 1 至 20 个附件");
@@ -212,7 +223,7 @@ public class ConversationController {
                     "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             uploads.add(new Upload(name, type, file.getBytes()));
         }
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody), uploads));
+        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody, urgentRecipients), uploads));
     }
 
     @GetMapping("/{id}/files/{seq}")
@@ -234,6 +245,20 @@ public class ConversationController {
                 .contentType(MediaType.parseMediaType(file.mediaType())).body(file.payload());
     }
 
+    @PostMapping("/{id}/urgent/{seq}")
+    public ApiResponse<Void> makeUrgent(HttpServletRequest request, @PathVariable String id,
+            @PathVariable long seq, @RequestBody List<String> recipients) {
+        service.makeUrgent(actor(request), id, seq, recipients);
+        return ApiResponse.ok(null);
+    }
+
+    @PutMapping("/{id}/urgent/{seq}/ack")
+    public ApiResponse<Void> acknowledgeUrgent(HttpServletRequest request, @PathVariable String id,
+            @PathVariable long seq) {
+        service.acknowledgeUrgent(actor(request), id, seq);
+        return ApiResponse.ok(null);
+    }
+
     @PutMapping("/{id}/read/{seq}")
     public ApiResponse<Void> read(HttpServletRequest request, @PathVariable String id, @PathVariable long seq) {
         service.read(actor(request), id, seq);
@@ -249,8 +274,9 @@ public class ConversationController {
 
     @PutMapping("/{id}/messages/{seq}/reaction")
     public ApiResponse<Void> react(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
-                                   @RequestParam(defaultValue = "") String emoji) {
-        service.react(actor(request), id, seq, emoji);
+                                   @RequestParam(defaultValue = "") String emoji,
+                                   @RequestParam(defaultValue = "true") boolean active) {
+        service.react(actor(request), id, seq, emoji, active);
         return ApiResponse.ok(null);
     }
 
