@@ -161,7 +161,7 @@ describe('手机按需完整导航', () => {
     expect(search.attributes('title')).toContain(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K')
     await search.trigger('click')
     expect(wrapper.emitted('open-search')).toHaveLength(1)
-    await wrapper.get('.side-collapse').trigger('click')
+    await wrapper.get('[role=separator]').trigger('keydown', { key: 'End' })
     expect(wrapper.get('.search-text').text()).toBe('搜索功能与内容')
     expect(wrapper.get('.kbd').text()).toContain('K')
     wrapper.unmount()

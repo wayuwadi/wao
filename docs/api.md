@@ -244,10 +244,10 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | POST 根路径 | members 传其他成员 ID。双人私聊按双方 ID 去重，多人传 title 和稳定 nonce，重复请求不恢复退群者 |
 | PATCH /{id} | pinned、muted 为个人设置。群主及群管理员修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
 | GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。按时间正序排列，引用遵守同一可见边界 |
-| POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file，单件上限 20 MiB。相同发送人、会话和 nonce 重试返回原序号 |
-| GET /{id}/files/{seq} | 再查成员权限，返回禁止缓存的二进制附件。未写入组织文件库 |
+| POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
+| GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
-| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，版本冲突返回 409。撤回同时清除附件和回应 |
+| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应 |
 | PUT /{id}/messages/{seq}/reaction | emoji 查询参数，空值取消 |
 | POST /{id}/summary | 传 through 和 sequences。显式选择同一页内可读文字，最多 24000 字符，委托已配置的只读 AI，返回前校验消息是否仍可见并未变更。保存小记另走原小记接口 |
 | POST /{id}/call?video=true 或 false | 需用户主动开启设备。返回当前设备 endpoint 和可选的 ICE 服务器，房间最多 8 个端点 |

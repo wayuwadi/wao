@@ -17,7 +17,7 @@ const router = useRouter()
 const nav = useNavStore()
 const session = useSessionStore()
 const links = useQuickLinks()
-const browse = useBrowsingState('navigation', { query: '', selected: 'today', catalogPage: 1, scroll: 0 }, {
+const browse = useBrowsingState('navigation', { query: '', selected: 'all', catalogPage: 1, scroll: 0 }, {
   query: validSearch,
   selected: oneOf('all', 'links', ...NAVIGATION_CATALOG.map(section => section.id)),
   catalogPage: validPage,
@@ -26,6 +26,8 @@ const browse = useBrowsingState('navigation', { query: '', selected: 'today', ca
 const { query, selected, catalogPage } = toRefs(browse)
 const root = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
+const Home = defineAsyncComponent(() => import('@/views/HomeView.vue'))
+const today = computed(() => route.query.section === 'today')
 const governance = computed(() => route.query.view === 'governance')
 const effectiveCategory = computed(() => query.value.trim() ? 'all' : selected.value)
 const selectedLabel = computed(() => selected.value === 'all' ? '全部功能' : selected.value === 'links' ? '应用与链接' : NAVIGATION_CATALOG.find(section => section.id === selected.value)?.label)
@@ -53,17 +55,19 @@ async function showAll() {
   await nextTick()
   searchInput.value?.focus({ preventScroll: true })
 }
+const exactLabel = (id: NavItemId) => Boolean(query.value.trim()) &&
+  nav.itemMeta(id)?.label.toLowerCase() === query.value.trim().toLowerCase()
 const sections = computed(() =>
   NAVIGATION_CATALOG.map((section) => ({
     ...section,
     items: section.items
       .filter((item) => matchesFunction(item.id, nav.itemMeta(item.id)?.label ?? item.id, query.value))
-      .sort((a, b) => Number(!!a.preview) - Number(!!b.preview)),
+      .sort((a, b) => Number(exactLabel(b.id)) - Number(exactLabel(a.id)) || Number(!!a.preview) - Number(!!b.preview)),
   })).filter(
     (section) =>
       section.items.length &&
       (query.value.trim() || selected.value === 'all' || selected.value === section.id),
-  ),
+  ).sort((a, b) => Number(b.items.some(item => exactLabel(item.id))) - Number(a.items.some(item => exactLabel(item.id)))),
 )
 const previewsVisible = computed(() =>
   sections.value.some((section) => section.items.some((item) => item.preview)),
@@ -104,6 +108,10 @@ const pagedSections = computed(() => sections.value.map((section) => ({
 const pagedApps = computed(() => visibleApps.value.filter((app) => pageKeys.value.has(`app:${app.id}`)))
 const pagedLinks = computed(() => visibleLinks.value.filter((link) => pageKeys.value.has(`link:${link.id}`)))
 function open(id: NavItemId) {
+  if (id === 'home') {
+    void router.push({ path: '/', query: { section: 'today' } })
+    return
+  }
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
   if (meta.openMode === 'NEW_PAGE') {
@@ -129,22 +137,22 @@ onMounted(() => {
   <main ref="root" class="navigation-center wao-page-frame">
     <header class="hero">
       <div>
-        <span class="eyebrow">WAO / 导航</span>
-        <h1>{{ governance ? '功能治理' : '全部功能' }}</h1>
-        <p>
-          {{
-            governance ? '查看真实使用与运行情况。' : '按要做的事查找功能，点击即可打开。'
-          }}
-        </p>
+        <h1>{{ governance ? '功能治理' : '工作台' }}</h1>
+        <p v-if="governance">查看真实使用与运行情况。</p>
       </div>
       <div class="header-actions">
         <button v-if="!governance" @click="router.push('/features')"><i class="ri-compass-discover-line" aria-hidden="true"></i>版本更新</button>
-        <button v-if="governance" @click="router.replace({ path: '/navigation', query: governance ? {} : { view: 'governance' } })">
-          {{ governance ? '返回全部功能' : '功能治理' }}
+        <button v-if="governance" @click="router.replace({ path: '/', query: governance ? {} : { view: 'governance' } })">
+          返回工作台
         </button>
       </div>
     </header>
-    <Governance v-if="governance" />
+    <nav v-if="!governance" class="domains" aria-label="工作台视图">
+      <RouterLink :to="{ path: '/', query: {} }" :aria-current="!today ? 'page' : undefined">应用目录</RouterLink>
+      <RouterLink :to="{ path: '/', query: { section: 'today' } }" :aria-current="today ? 'page' : undefined">今日首页</RouterLink>
+    </nav>
+    <Home v-if="today && !governance" />
+    <Governance v-else-if="governance" />
     <template v-else>
       <label class="search"
         ><i class="ri-search-line"></i
@@ -201,9 +209,7 @@ onMounted(() => {
               <i :class="nav.itemMeta(item.id)?.icon"></i
               ><span
                 ><b>{{
-                  item.id === 'workspaces' && nav.itemMeta(item.id)?.label === '工作台'
-                    ? '链接空间'
-                    : nav.itemMeta(item.id)?.label
+                  item.id === 'home' ? '今日首页' : nav.itemMeta(item.id)?.label
                 }}<em v-if="item.preview" class="maturity-label">{{ item.preview === 'planned' ? '规划中' : '示例预览' }}</em></b
                 ><small>{{ item.description }}</small></span
               ><i
@@ -269,6 +275,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.domains a { color: var(--wao-text-2); text-decoration: none; padding: 6px 12px; }
+.domains a[aria-current] { color: var(--wao-primary-text); background: var(--wao-primary-soft); border-radius: var(--wao-radius-control); }
+
 .maturity-label {
   display: inline-block;
   margin-left: 8px;

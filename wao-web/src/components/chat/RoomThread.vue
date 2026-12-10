@@ -25,6 +25,10 @@ import GroupAvatar from './GroupAvatar.vue'
 import GroupBots from './GroupBots.vue'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
+import { publicOrigin, taskShareTarget } from '@/utils/share'
+import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { MODULES } from '@/config/nav'
+import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji, emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
@@ -133,6 +137,33 @@ const outgoingSegments = computed(() => {
   }
   return map
 })
+const linkTabs = useChatLinkTabs()
+function openMessageLink(event: MouseEvent) {
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('.im-body a[href], .im-formatted a[href]') : null
+  if (!anchor) return
+  const url = new URL(anchor.href)
+  if (url.origin !== publicOrigin() || url.pathname.startsWith('/api/') || url.pathname.startsWith('//')) return
+  const shared = taskShareTarget(url.href)
+  const path = shared
+    ? router.resolve({ path: '/todo', query: { task: shared.taskId, sub: shared.subId } }).fullPath
+    : url.pathname + url.search + url.hash
+  const target = router.resolve(path)
+  if (!target.meta.module || target.meta.public) return
+  event.preventDefault()
+  const list = target.query.list || target.params.id
+  const title = (typeof list === 'string' && data.projects.find(project => project.id === list)?.name)
+    || (shared && data.taskById(shared.taskId)?.title)
+    || MODULES[target.meta.module as keyof typeof MODULES]?.label || url.pathname
+  if (router.currentRoute.value.name === 'communication-window' && ('__TAURI_INTERNALS__' in window)) {
+    const channel = new BroadcastChannel('wao.workspace.chat-links')
+    channel.postMessage({ account, member: me, path, title })
+    channel.close()
+    return
+  }
+  linkTabs.remember(path, title)
+  void router.push(path)
+}
 const stream = ref<HTMLElement>(),
   editor = ref<HTMLTextAreaElement>(),
   picker = ref<HTMLInputElement>(),
@@ -141,6 +172,7 @@ const groupTabActive = ref(false)
 const drawer = ref(''),
   editing = ref<im.Message>(),
   editText = ref(''),
+  editHtml = ref<string>(),
   reply = ref<number>()
 const editingTitle = ref(false),
   titleDraft = ref(''),
@@ -464,7 +496,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   if (!props.room.direct) items.push({ id:'pin-message', label:'Pin 消息', icon:'ri-pushpin-line', run:() => action(() => im.pinMessage(id,m.seq,true)) })
   if (mine(m)) {
     if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
-      run: () => { editing.value = m; editText.value = m.body } })
+      run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
         run: () => action(() => im.change(id, m, '', true)) }) } })
@@ -478,7 +510,7 @@ const chosen = computed(() =>
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
 function persist() {
   try {
-    if (draft.value || reply.value || subject.value)
+    if (draft.value || richBody.value || reply.value || subject.value)
       sessionStorage.setItem(
         draftKey,
         JSON.stringify({ body: draft.value, subject: subject.value, richBody: richBody.value, reply: reply.value, nonce: token.value }),
@@ -812,6 +844,10 @@ function send() {
   const extraFiles = attachments.value.filter((a) => !a.inline).map((a) => a.file)
   let bodyHtml = richBody.value
   let files: File[] = []
+  if (flushingInline || [...draftAttachmentKeys(bodyHtml)].some(key => !inlineMap.has(key))) {
+    failure.value = '图片草稿尚未就绪，请稍后发送或重新添加图片'
+    return
+  }
   if (bodyHtml || inlineMap.size) {
     const serialized = serializeRichAttachments(bodyHtml, inlineMap, extraFiles)
     bodyHtml = serialized.html
@@ -1285,7 +1321,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive ? room.id : undefined">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <i class="ri-arrow-left-s-line" />
@@ -1386,7 +1422,7 @@ onBeforeUnmount(() => {
       @keydown.pagedown="scrollIntent"
       @keydown.end="scrollIntent"
       @scroll.passive="scrolled"
-      @click="tapReadingArea"
+      @click="openMessageLink($event); tapReadingArea($event)"
     >
       <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
       <p v-else-if="!ready" class="im-caption">正在读取消息…</p>
@@ -1432,18 +1468,20 @@ onBeforeUnmount(() => {
                     }}</span>
                   </button>
                   <div v-if="editing?.seq === m.seq">
-                    <textarea v-model="editText" class="im-field" aria-label="编辑消息" />
+                    <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
+                      :saved-image-url="idx => im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
+                      @change="(text, html) => { editText = text; editHtml = html }" />
+                    <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
                     <WaoButton @click="editing = undefined">取消</WaoButton>
                     <WaoButton
                       :loading="busy"
-                      @click="action(() => im.change(id, editing!, editText))"
+                      @click="action(() => im.change(id, editing!, editText, false, editHtml))"
                       >保存</WaoButton
                     >
                   </div>
                   <template v-else>
                     <template v-for="(seg, segIdx) in messageSegments.get(m.seq) ?? []" :key="segIdx">
-                      <div v-if="seg.kind === 'html'" class="im-formatted" v-html="seg.html" />
-                      <div v-else-if="seg.kind === 'text'" class="im-body">{{ seg.text }}</div>
+                      <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
                       <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                         <ChatImage
                           v-for="img in seg.items"
@@ -1505,8 +1543,7 @@ onBeforeUnmount(() => {
         <div class="im-packet">
           <div class="im-bubble">
             <template v-for="(seg, segIdx) in outgoingSegments.get(e.draft.nonce) ?? []" :key="segIdx">
-              <div v-if="seg.kind === 'html'" class="im-formatted" v-html="seg.html" />
-              <div v-else-if="seg.kind === 'text'" class="im-body">{{ seg.text }}</div>
+              <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
               <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                 <ChatImage
                   v-for="img in seg.items"

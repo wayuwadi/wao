@@ -1127,8 +1127,15 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  focusWorkspace: async () => {
+    const main = getCurrentWindow();
+    await main.show();
+    await main.unminimize();
+    await main.setFocus();
+  },
   openCommunication: (room?: string) => call("open_communication", { room }),
   setCommunicationUnread: (value: number) => { communicationUnread.value = value; },
+  notifyCommentMention: () => call("notify_communication", { room: "mentions", title: "WAO · 有人在任务评论中提到了你" }),
   notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;

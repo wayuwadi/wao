@@ -65,6 +65,20 @@ class ConversationServiceTest {
         verify(db,never()).dropAttachment(anyString(),anyLong());
     }
 
+    @Test void editingTextBetweenImagesKeepsTheirPositionsAndRejectsLegacyPlainEdits() {
+        String original = "<p><span data-chat-attachment=\"0\"></span>中间<span data-chat-attachment=\"1\"></span></p>";
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
+        when(db.ownRichBody("r",1,"a")).thenReturn(original);
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"纯文本",false)))
+                .isInstanceOf(ConflictException.class);
+        verify(db,never()).change(anyString(),anyLong(),anyString(),anyInt(),anyString(),anyBoolean());
+        when(db.change("r",1,"a",1,"已改",false)).thenReturn(1);
+        String edited = original.replace("中间","已改");
+        service.change("a","r",1,new Change(1,"已改",false,edited));
+        verify(db).setRichBody("r",1,edited);
+        verify(db,never()).dropExtraAttachments(anyString(),anyLong());
+    }
+
     @Test void onlyOwnerCanDissolveAndEveryWebhookIsRevokedUnderRoomLock() {
         when(db.access("room","member")).thenReturn(new Access(0,5,"owner",false,false));
         assertThatThrownBy(() -> service.dissolve("member","room")).isInstanceOf(ForbiddenException.class);
