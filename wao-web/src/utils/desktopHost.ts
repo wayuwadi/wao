@@ -11,6 +11,7 @@ export interface DesktopTaskStorage {
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
+    waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoDesktop?: {
       focusWorkspace?(): Promise<void>
       openCommunication?(room?: string): Promise<void>

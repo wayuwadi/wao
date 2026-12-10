@@ -1,7 +1,7 @@
 {
   "identifier": "cn.wayuwa.wao.mac",
   "productName": "WAO Mac",
-  "version": "2.0.0-alpha.1547",
+  "version": "2.0.0-alpha.1551",
   "app": {
     "macOSPrivateApi": false,
     "windows": [

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import * as api from '@/api/conversations'
+import ChatFileCard from './ChatFileCard.vue'
 const props = defineProps<{ room: string; canManage: boolean }>()
 const emit = defineEmits<{ active: [value: boolean]; locate: [seq: number] }>()
 const tabs = [
@@ -206,13 +207,12 @@ onMounted(() => {
     >
     <template v-else>
       <div v-for="entry in entries" :key="entry.seq" class="im-row">
-        <a
+        <ChatFileCard
           v-if="active === '文件' && entry.fileName"
-          class="im-grow"
-          :href="api.fileUrl(room, entry.seq)"
-          :download="entry.fileName"
-          >{{ entry.fileName }}</a
-        >
+          :source="api.fileUrl(room, entry.seq)"
+          :name="entry.fileName"
+          :media-type="entry.mediaType || ''"
+        />
         <button
           v-else
           class="im-grow im-clip"
