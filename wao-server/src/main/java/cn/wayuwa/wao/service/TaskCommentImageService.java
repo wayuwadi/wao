@@ -5,6 +5,7 @@ import cn.wayuwa.wao.dto.ImageItemDto;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 /** Images are private from upload onward and inherit the current task's visibility. */
@@ -21,7 +22,8 @@ public class TaskCommentImageService {
     public ImageItemDto upload(String taskId, String memberId, MultipartFile file) {
         if (memberId == null) throw new NotFoundException("任务不存在或无权访问");
         var task = tasks.get(taskId, memberId);
-        var image = images.upload(file, "任务评论", task.project());
+        String projectId = StringUtils.hasText(task.project()) ? task.project() : null;
+        var image = images.upload(file, "任务评论", projectId);
         privacy.privateUpload("images", image.id());
         jdbc.update("INSERT INTO task_comment_image(image_id,task_id) VALUES (?,?)", image.id(), taskId);
         return image;
