@@ -541,7 +541,8 @@ watch(
     }
   },
 )
-const active = () => alive && me === session.userId && account === session.account?.accountId && !session.recoveryRequired
+const sameLogin = () => me === session.userId && account === session.account?.accountId && !session.recoveryRequired
+const active = () => alive && sameLogin()
 const mine = (m: im.Message) => m.senderId === me
 const body = (m: im.Message) =>
   m.recalled
@@ -609,8 +610,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
     if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
-      run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
-        run: () => action(() => im.change(id, m, '', true)) }) } })
+      disabled: busy.value, run: () => recallMessage(m) })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void messageMenu.value?.openAt(event, '消息', items, anchor)
@@ -903,8 +903,9 @@ async function reload() {
     if (away.value && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
-    const page = await im.messages(id, before)
+    const incoming = await im.messages(id, before)
     if (!active() || request !== key) return
+    const page = store.applyRecalls(props.room, incoming)
     if (before === undefined) store.rememberPage(props.room, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
@@ -959,8 +960,9 @@ async function history() {
   older.value = true
   ++request
   try {
-    const page = await im.messages(id, rows.value[0]?.seq)
+    const incoming = await im.messages(id, rows.value[0]?.seq)
     if (!active()) return
+    const page = store.applyRecalls(props.room, incoming)
     const el = stream.value,
       h = el?.scrollHeight || 0
     rows.value.unshift(...page.messages)
@@ -1284,6 +1286,47 @@ function toggle(seq: number) {
     ? selected.value.filter((k) => k !== seq)
     : [...selected.value, seq]
 }
+async function recallMessage(message: im.Message) {
+  if (busy.value || !active()) return
+  busy.value = true
+  failure.value = ''
+  try {
+    await im.change(id, message, '', true)
+    if (!sameLogin()) return
+    store.confirmRecall(props.room, message)
+    if (!active()) return
+    const updated = store.applyRecalls(props.room, {
+      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value,
+    })
+    rows.value = updated.messages
+    reactions.value = updated.reactions
+    pageAttachments.value = updated.attachments ?? []
+    selected.value = selected.value.filter(seq => seq !== message.seq)
+    results.value = results.value.filter(result => result.seq !== message.seq)
+  } catch (e) {
+    if (active()) failure.value = reporting(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reeditRecalled(seq: number) {
+  const text = store.recalledText(props.room, seq)
+  if (!text || !active()) return
+  choosing.value = false
+  selected.value = []
+  await nextTick()
+  if (!active()) return
+  if (formatted.value) {
+    rich.value?.appendText(text)
+    return
+  }
+  draft.value = draft.value ? draft.value + '\n' + text : text
+  await nextTick()
+  editor.value?.focus()
+  editor.value?.setSelectionRange(draft.value.length, draft.value.length)
+}
+
 async function action(fn: () => Promise<unknown>) {
   if (busy.value) return
   busy.value = true
@@ -1687,96 +1730,102 @@ onBeforeUnmount(() => {
           :class="{
             own: mine(m),
             continued,
+            'im-recalled': m.recalled,
             lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
           }"
         >
+          <div v-if="m.recalled" class="im-recall-note">
+            <time :datetime="m.createdAt">{{ time(m.createdAt) }}</time>
+            <span>
+              {{ mine(m) ? '你撤回了一条消息' : m.author + '撤回了一条消息' }}
+              <button v-if="mine(m) && store.recalledText(room, m.seq)" type="button"
+                class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
+            </span>
+          </div>
           <span v-if="!m.recalled && !continued" class="im-avatar"><img v-if="avatarFor(m.senderId)" :src="avatarFor(m.senderId)" alt="" /><template v-else>{{ m.author.slice(0, 1) }}</template></span>
-          <div class="im-packet">
+          <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
               >{{ m.author }}　{{ time(m.createdAt) }}
-              {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
+              {{ m.revision ? ' · 已编辑' : '' }}</small
             >
-            <small v-else-if="m.revision && !m.recalled">已编辑</small>
-            <small v-if="m.recalled">撤回了一条消息</small>
-            <template v-else>
-              <div class="im-bubble-line">
-                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
-                  <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                  <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
-                    <img
-                      v-if="quoteIsImage(m)"
-                      class="im-quote-thumb"
-                      :src="im.fileUrl(id, m.replySeq)"
-                      alt=""
-                    />
-                    <span class="im-quote-content">
-                      <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
-                      <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
-                    </span>
-                  </button>
-                  <div v-if="editing?.seq === m.seq">
-                    <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
-                      :saved-image-url="idx => im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
-                      @change="(text, html) => { editText = text; editHtml = html }" />
-                    <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
-                    <WaoButton @click="editing = undefined">取消</WaoButton>
-                    <WaoButton
-                      :loading="busy"
-                      @click="action(() => im.change(id, editing!, editText, false, editHtml))"
-                      >保存</WaoButton
-                    >
-                  </div>
-                  <template v-else>
-                    <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
-                      <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
-                      <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
-                        <ChatImage
-                          v-for="img in seg.items"
-                          :key="img.idx"
-                          :source="img.source"
-                          :name="img.fileName"
-                          @load="!hasNewer && !away && bottom()"
-                        />
-                      </div>
+            <small v-else-if="m.revision">已编辑</small>
+            <div class="im-bubble-line">
+              <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
+                <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
+                <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
+                  <img
+                    v-if="quoteIsImage(m)"
+                    class="im-quote-thumb"
+                    :src="im.fileUrl(id, m.replySeq)"
+                    alt=""
+                  />
+                  <span class="im-quote-content">
+                    <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
+                    <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                  </span>
+                </button>
+                <div v-if="editing?.seq === m.seq">
+                  <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
+                    :saved-image-url="idx => im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
+                    @change="(text, html) => { editText = text; editHtml = html }" />
+                  <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
+                  <WaoButton @click="editing = undefined">取消</WaoButton>
+                  <WaoButton
+                    :loading="busy"
+                    @click="action(() => im.change(id, editing!, editText, false, editHtml))"
+                    >保存</WaoButton
+                  >
+                </div>
+                <template v-else>
+                  <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
+                    <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
+                    <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
-                        v-else-if="seg.kind === 'images'"
-                        :source="seg.items[0]!.source"
-                        :name="seg.items[0]!.fileName"
+                        v-for="img in seg.items"
+                        :key="img.idx"
+                        :source="img.source"
+                        :name="img.fileName"
                         @load="!hasNewer && !away && bottom()"
                       />
-                      <audio
-                        v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
-                        controls
-                        preload="none"
-                        :src="seg.item.source"
-                      />
-                      <ChatFileCard
-                        v-else-if="seg.kind === 'file'"
-                        :source="seg.item.source"
-                        :name="seg.item.fileName"
-                        :media-type="seg.item.mediaType"
-                      />
-                    </template>
+                    </div>
+                    <ChatImage
+                      v-else-if="seg.kind === 'images'"
+                      :source="seg.items[0]!.source"
+                      :name="seg.items[0]!.fileName"
+                      @load="!hasNewer && !away && bottom()"
+                    />
+                    <audio
+                      v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
+                      controls
+                      preload="none"
+                      :src="seg.item.source"
+                    />
+                    <ChatFileCard
+                      v-else-if="seg.kind === 'file'"
+                      :source="seg.item.source"
+                      :name="seg.item.fileName"
+                      :media-type="seg.item.mediaType"
+                    />
                   </template>
-                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
-                </div>
-                <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
-                <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
-                  <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
-                    @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
-                    @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
-                  <button type="button" class="im-quick-reply" @click="quote(m)">
-                    <i class="ri-reply-line" aria-hidden="true" /> 引用回复
-                  </button>
-                  <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
-                  <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
-                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
-                </div>
+                </template>
+                <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
               </div>
-              <div v-if="!pending && choosing" class="im-row im-meta">
-                <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
+              <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
+              <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
+                  @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
+                  @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
+                <button type="button" class="im-quick-reply" @click="quote(m)">
+                  <i class="ri-reply-line" aria-hidden="true" /> 引用回复
+                </button>
+                <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
+                <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
+                <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
               </div>
-            </template>
+            </div>
+            <div v-if="!pending && choosing" class="im-row im-meta">
+              <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
+            </div>
             <div v-if="pending?.files?.length && (pending.status === 'queued' || pending.status === 'sending')" class="im-file-transfer">
               <progress v-if="pending.status === 'sending' && pending.progress !== 100"
                 :value="pending.progress" max="100" aria-label="附件上传进度" />

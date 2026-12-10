@@ -261,11 +261,13 @@ public interface ConversationMapper {
         """)
     int change(String room, long seq, String me, int revision, String body, boolean recall);
 
-    @Delete("DELETE FROM im_attachment WHERE room_id=#{room} AND seq=#{seq}")
-    void dropAttachment(String room, long seq);
-
-    @Delete("DELETE FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq}")
-    void dropExtraAttachments(String room, long seq);
+    @Delete("""
+        DELETE primary_file, extra_file FROM im_message m
+        LEFT JOIN im_attachment primary_file ON primary_file.room_id=m.room_id AND primary_file.seq=m.seq
+        LEFT JOIN im_message_attachment extra_file ON extra_file.room_id=m.room_id AND extra_file.seq=m.seq
+        WHERE m.room_id=#{room} AND m.seq=#{seq}
+        """)
+    void dropMessageAttachments(String room, long seq);
 
     @Delete("DELETE FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND (#{me} IS NULL OR member_id=#{me})")
     void clearReactions(String room, long seq, String me);

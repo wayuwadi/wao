@@ -687,6 +687,55 @@ describe('聊天发送与阅读', () => {
     expect(send.mock.calls[0]?.[1]).toMatchObject({ reply: 1, body: '已有草稿' })
   })
 
+  it('单击撤回后只等待写入，在原位置显示提示并可恢复正文到已有草稿', async () => {
+    const history = page(1, 3)
+    Object.assign(history.messages[0]!, { senderId: 'b', author: '我', body: '待撤回原文' })
+    Object.assign(history.messages[1]!, { replySeq: 1, quote: '待撤回原文' })
+    Object.assign(history.messages[2]!, { recalled: true, body: '' })
+    const messages = vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const response = defer<void>()
+    const recall = vi.spyOn(api, 'change').mockReturnValue(response.promise)
+    const store = useConversations()
+    const currentRoom = { ...room, lastSeq: 3, readSeq: 3 }
+    store.state.rooms = [currentRoom]
+    await start(currentRoom)
+    const reads = messages.mock.calls.length
+    const refreshes = vi.mocked(store.refresh).mock.calls.length
+    const composer = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await composer.setValue('已有草稿')
+
+    await w.get('[data-seq="1"]').trigger('contextmenu')
+    await flushPromises()
+    const recallButton = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="撤回消息"]')!
+    recallButton.click()
+    expect(recall).toHaveBeenCalledWith('r', history.messages[0], '', true)
+    expect(document.querySelector('[role="dialog"][aria-label="撤回消息"]')).toBeNull()
+    response.resolve()
+    await flushPromises()
+
+    const note = w.get('[data-seq="1"].im-recalled')
+    expect(note.text()).toContain('你撤回了一条消息')
+    expect(note.text()).not.toContain('待撤回原文')
+    expect(w.get('[data-seq="2"] .im-quote-excerpt').text()).toBe('消息已撤回')
+    expect(w.get('[data-seq="3"]').text()).toContain('另一人撤回了一条消息')
+    expect(w.get('[data-seq="3"]').find('.im-reedit').exists()).toBe(false)
+    expect(messages).toHaveBeenCalledTimes(reads)
+    expect(store.refresh).toHaveBeenCalledTimes(refreshes)
+    expect(store.recentPage(currentRoom)?.page.messages[0]?.body).toBe('')
+
+    await note.get('.im-reedit').trigger('click')
+    await flushPromises()
+    expect(composer.element.value).toBe('已有草稿\n待撤回原文')
+
+    await composer.setValue('富文本草稿')
+    await w.get('button[aria-label="文本格式"]').trigger('click')
+    await flushPromises()
+    await note.get('.im-reedit').trigger('click')
+    await flushPromises()
+    const paragraphs = w.get('[aria-label="编辑消息正文"]').findAll('p')
+    expect(paragraphs.map(paragraph => paragraph.text())).toEqual(['富文本草稿', '待撤回原文'])
+  })
+
   it('引用图片消息展示缩略图，不再显示 image.png', async () => {
     const history = page(1, 2)
     Object.assign(history.messages[0]!, {

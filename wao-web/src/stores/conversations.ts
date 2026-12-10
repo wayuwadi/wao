@@ -8,6 +8,7 @@ import {
   messages as fetchMessages,
   profileAvatar,
   type Inbox,
+  type Message,
   type Page,
   type Room,
 } from '@/api/conversations'
@@ -23,6 +24,7 @@ import {
 } from '@/utils/conversationCache'
 
 const MAX_RECENT_PAGES = 20
+const MAX_RECENT_RECALLS = 50
 const MAX_AVATAR_BYTES = 512 * 1024
 const PREFETCH_CANDIDATES = 5
 const PREFETCH_BATCH_LIMIT = 3
@@ -69,6 +71,7 @@ export const useConversations = defineStore('conversations', () => {
   const avatarUrls = shallowReactive(new Map<string, string>())
   const loadingAvatars = new Set<string>()
   const prefetching = new Set<string>()
+  const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
   let lastSavedInboxSignature = ''
   let request = 0
 
@@ -84,8 +87,59 @@ export const useConversations = defineStore('conversations', () => {
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
   }
 
+  const recallKey = (room: Room, seq: number) => JSON.stringify([room.id, room.joinedSeq, seq])
+
+  function recalledText(room: Room, seq: number) {
+    return confirmedRecalls.get(recallKey(room, seq))?.body
+  }
+
+  function applyRecalls(room: Room, page: Page): Page {
+    if (!confirmedRecalls.size) return page
+    const isRecalled = (seq: number) => confirmedRecalls.has(recallKey(room, seq))
+    return {
+      messages: page.messages.map(message => {
+        const recall = confirmedRecalls.get(recallKey(room, message.seq))
+        if (recall && !message.recalled) return {
+          ...message, recalled: true, revision: recall.revision, body: '', richBody: null, urgent: false,
+          fileName: null, mediaType: null, replySeq: null, quote: null, quoteAuthor: null,
+          quoteFileName: null, quoteMediaType: null,
+        }
+        if (message.replySeq && isRecalled(message.replySeq)) return {
+          ...message, quote: '消息已撤回', quoteFileName: null, quoteMediaType: null,
+        }
+        return message
+      }),
+      reactions: page.reactions.filter(reaction => !isRecalled(reaction.seq)),
+      attachments: page.attachments?.filter(attachment => !isRecalled(attachment.seq)),
+    }
+  }
+
+  function confirmRecall(room: Room, message: Message) {
+    const scope = currentScope()
+    if (!scope || message.senderId !== session.userId) return
+    confirmedRecalls.set(recallKey(room, message.seq), { revision: message.revision + 1, body: message.body })
+    if (confirmedRecalls.size > MAX_RECENT_RECALLS) {
+      confirmedRecalls.delete(confirmedRecalls.keys().next().value!)
+    }
+
+    const cached = recentPage(room)
+    if (cached) rememberPage(room, cached.page)
+    // Discard an inbox read started before the recall was committed.
+    ++request
+    state.value = {
+      ...state.value,
+      rooms: state.value.rooms.map(item => (
+        item.id === room.id && item.joinedSeq === room.joinedSeq && item.lastSeq === message.seq
+          ? { ...item, preview: '消息已撤回' }
+          : item
+      )),
+    }
+    void saveInboxCache(scope, state.value)
+  }
+
   function rememberPage(room: Room, page: Page) {
     if (!state.value.rooms.some(r => r.id === room.id && r.joinedSeq === room.joinedSeq)) return
+    page = applyRecalls(room, page)
     const lastSeq = Math.max(room.lastSeq ?? 0, page.messages[page.messages.length - 1]?.seq ?? 0)
     const fetchedAt = Date.now()
     recent.delete(room.id)
@@ -129,6 +183,7 @@ export const useConversations = defineStore('conversations', () => {
 
   function clearRooms() {
     recent.clear()
+    confirmedRecalls.clear()
     state.value = { rooms: [], people: [], calls: [], urgent: [] }
     ready.value = false
   }
@@ -362,6 +417,9 @@ export const useConversations = defineStore('conversations', () => {
     error,
     refresh,
     confirmUrgent,
+    confirmRecall,
+    applyRecalls,
+    recalledText,
     unread,
     recentPage,
     rememberPage,

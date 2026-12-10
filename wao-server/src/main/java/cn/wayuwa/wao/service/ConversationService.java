@@ -519,8 +519,7 @@ public class ConversationService {
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
         if (!html.isEmpty()) db.setRichBody(room, seq, html);
         if (input.recall()) {
-            db.dropAttachment(room, seq);
-            db.dropExtraAttachments(room, seq);
+            db.dropMessageAttachments(room, seq);
             db.clearReactions(room, seq, null);
         }
     }

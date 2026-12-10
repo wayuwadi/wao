@@ -384,6 +384,26 @@
   margin: 14px 0 0;
   align-items: start;
 }
+.im-message.im-recalled {
+  justify-content: center;
+  text-align: center;
+}
+.im-recall-note {
+  display: grid;
+  gap: var(--wao-space-2);
+  max-width: 100%;
+  padding-block: var(--wao-space-1);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  overflow-wrap: anywhere;
+}
+.im button.im-reedit {
+  margin-inline-start: var(--wao-space-1);
+  padding: var(--wao-space-1);
+  color: var(--wao-primary-text);
+  border-radius: var(--wao-radius-control);
+}
+.im button.im-reedit:hover { text-decoration: underline; }
 .im-message.continued { margin-top: 4px; padding-inline-start: 45px; }
 .im-message.own.continued { padding-inline: 0 45px; }
 .im-message:first-of-type { margin-top: 0; }

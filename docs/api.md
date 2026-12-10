@@ -247,7 +247,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
 | GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。聊天预览和下载共用该接口，预览在客户端读取附件正文。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
-| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应 |
+| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应。成功返回后客户端可更新对应消息与引用，无需重读整页 |
 | PUT /{id}/messages/{seq}/reaction | emoji 查询参数，空值取消 |
 | POST /{id}/summary | 传 through 和 sequences。显式选择同一页内可读文字，最多 24000 字符，委托已配置的只读 AI，返回前校验消息是否仍可见并未变更。保存小记另走原小记接口 |
 | POST /{id}/call?video=true 或 false | 需用户主动开启设备。返回当前设备 endpoint 和可选的 ICE 服务器，房间最多 8 个端点 |

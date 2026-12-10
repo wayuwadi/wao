@@ -62,7 +62,7 @@ class ConversationServiceTest {
         verify(db,never()).advance(anyString(),anyLong());
         assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"new",false)))
                 .isInstanceOf(ConflictException.class);
-        verify(db,never()).dropAttachment(anyString(),anyLong());
+        verify(db,never()).dropMessageAttachments(anyString(),anyLong());
     }
 
     @Test void urgentSendValidatesRecipientsBeforeWritingAndRetriesOnlyOnce() {
@@ -109,7 +109,7 @@ class ConversationServiceTest {
         String edited = original.replace("中间","已改");
         service.change("a","r",1,new Change(1,"已改",false,edited));
         verify(db).setRichBody("r",1,edited);
-        verify(db,never()).dropExtraAttachments(anyString(),anyLong());
+        verify(db,never()).dropMessageAttachments(anyString(),anyLong());
     }
 
     @Test void onlyOwnerCanDissolveAndEveryWebhookIsRevokedUnderRoomLock() {
@@ -236,8 +236,8 @@ class ConversationServiceTest {
         when(db.access("r", "a")).thenReturn(new Access(0, 5, "a", true, false));
         when(db.change("r", 5, "a", 0, "", true)).thenReturn(1);
         svc.change("a", "r", 5, new Change(0, "", true));
-        verify(db).dropAttachment("r", 5);
-        verify(db).dropExtraAttachments("r", 5);
+        verify(db).dropMessageAttachments("r", 5);
+        verify(db).dropMessageAttachments("r", 5);
 
         svc.recordClientVersion("a", "2.0.0-alpha.1536", "macOS");
         svc.recordClientVersion("a", "2.0.0-alpha.1536", "macOS");
