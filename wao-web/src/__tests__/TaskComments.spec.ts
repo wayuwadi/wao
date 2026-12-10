@@ -28,6 +28,19 @@ function setup() {
   return { data, id, mountFor }
 }
 describe('任务侧栏评论', () => {
+  it('收起任务侧栏后，刷新仍会重试写入只存在内存中的评论草稿', async () => {
+    const { mountFor } = setup()
+    const view = mountFor()
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    await view.get('[aria-label="评论内容"]').setValue('离开侧栏前输入的评论')
+    const key = storage.mock.calls.find(([, text]) => text === '离开侧栏前输入的评论')![0]
+    view.unmount()
+    const prepare = createWorkspaceReloader({ flush: async () => true, member: () => 'me', saveOnly: true })
+    expect(await prepare()).toBe(false)
+    storage.mockRestore()
+    expect(await prepare()).toBe(true)
+    expect(localStorage.getItem(key)).toBe('离开侧栏前输入的评论')
+  })
   it('刷新等待评论编辑保存，写入失败时保留输入', async () => {
     const { data, id, mountFor } = setup()
     data.taskById(id)!.comments = [{ id:'mine', who:'me', time:'today', text:'原文' }]
