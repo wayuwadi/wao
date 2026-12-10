@@ -574,4 +574,19 @@ class FlywayMigrationsTest {
                 .contains("doc_rev INT NOT NULL", "excerpt VARCHAR(500) NOT NULL")
                 .doesNotContain("fk_note_mining_source_doc");
     }
+
+    @Test
+    void conversationMultiReactionMigrationAllowsMultipleEmojisPerMember() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V230__conversation_multi_reactions.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE im_reaction")
+                .contains("ADD COLUMN created_at DATETIME(6)")
+                .contains("DROP PRIMARY KEY")
+                .contains("ADD PRIMARY KEY (room_id, seq, member_id, emoji)");
+    }
 }

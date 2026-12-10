@@ -4,6 +4,7 @@ import { useSessionStore } from './session'
 import {
   acknowledgeUrgent,
   avatarUrl,
+  fileUrl,
   inbox,
   messages as fetchMessages,
   profileAvatar,
@@ -11,23 +12,36 @@ import {
   type Page,
   type Room,
 } from '@/api/conversations'
-import { chatImageType } from '@/utils/chatImage'
+import { chatImageType, parseChatFileUrl } from '@/utils/chatImage'
 import {
   clearConversationCache,
+  deleteChatImageCache,
   deletePageCache,
+  deleteRoomChatImages,
+  deleteRoomSeqChatImages,
+  isConversationCacheAvailable,
+  loadChatImageCache,
   loadConversationCache,
+  loadRoomChatImagesCache,
   pruneRoomPages,
   saveAvatarCache,
+  saveChatImageCache,
   saveInboxCache,
   savePageCache,
+  touchChatImageCache,
 } from '@/utils/conversationCache'
 
 const MAX_RECENT_PAGES = 20
 const MAX_AVATAR_BYTES = 512 * 1024
+const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_MEMORY_IMAGE_URLS = 400
 const PREFETCH_CANDIDATES = 5
 const PREFETCH_BATCH_LIMIT = 3
 const PREFETCH_CONCURRENCY = 2
 const AVATAR_CONCURRENCY = 4
+const IMAGE_WARM_CONCURRENCY = 3
+const ACTIVE_ROOM_WARM_LIMIT = 30
+const PREFETCH_ROOM_WARM_LIMIT = 8
 
 export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
@@ -68,6 +82,11 @@ export const useConversations = defineStore('conversations', () => {
   const recent = shallowReactive(new Map<string, RecentPageEntry>())
   const avatarUrls = shallowReactive(new Map<string, string>())
   const loadingAvatars = new Set<string>()
+  const imageUrls = shallowReactive(new Map<string, string>())
+  const imageFallback = shallowReactive(new Set<string>())
+  const imageInFlight = new Map<string, Promise<void>>()
+  const warmedRooms = new Set<string>()
+  const warmingRooms = new Map<string, Promise<void>>()
   const prefetching = new Set<string>()
   let lastSavedInboxSignature = ''
   let request = 0
@@ -95,12 +114,18 @@ export const useConversations = defineStore('conversations', () => {
     if (scope) {
       void savePageCache(scope, room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
     }
+    void warmRoomImages(room.id, page, PREFETCH_ROOM_WARM_LIMIT)
   }
 
   function forgetPage(id: string) {
     recent.delete(id)
+    warmedRooms.delete(id)
+    evictRoomMemoryImages(id)
     const scope = currentScope()
-    if (scope) void deletePageCache(scope, id)
+    if (scope) {
+      void deletePageCache(scope, id)
+      void deleteRoomChatImages(scope, id)
+    }
   }
 
   function roomPreview(room: Room) {
@@ -125,6 +150,242 @@ export const useConversations = defineStore('conversations', () => {
     }
     avatarUrls.clear()
     loadingAvatars.clear()
+  }
+
+  function revokeUrlSafe(objectUrl?: string) {
+    if (!objectUrl || typeof URL?.revokeObjectURL !== 'function') return
+    try {
+      URL.revokeObjectURL(objectUrl)
+    } catch {
+      /* 忽略清理异常 */
+    }
+  }
+
+  function rememberMemoryImageUrl(url: string, blob: Blob): string | undefined {
+    if (typeof URL?.createObjectURL !== 'function') return undefined
+    const existing = imageUrls.get(url)
+    if (existing) {
+      imageUrls.delete(url)
+      imageUrls.set(url, existing)
+      imageFallback.delete(url)
+      return existing
+    }
+    let objectUrl: string
+    try {
+      objectUrl = URL.createObjectURL(blob)
+    } catch {
+      return undefined
+    }
+    imageUrls.set(url, objectUrl)
+    imageFallback.delete(url)
+    while (imageUrls.size > MAX_MEMORY_IMAGE_URLS) {
+      const oldestKey = imageUrls.keys().next().value
+      if (!oldestKey) break
+      const oldestVal = imageUrls.get(oldestKey)
+      imageUrls.delete(oldestKey)
+      revokeUrlSafe(oldestVal)
+    }
+    return objectUrl
+  }
+
+  function clearChatImages() {
+    for (const objectUrl of imageUrls.values()) {
+      revokeUrlSafe(objectUrl)
+    }
+    imageUrls.clear()
+    imageFallback.clear()
+    imageInFlight.clear()
+    warmedRooms.clear()
+    warmingRooms.clear()
+  }
+
+  function evictRoomMemoryImages(roomId: string, maxJoinedSeq?: number) {
+    for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      const parsed = parseChatFileUrl(url)
+      if (!parsed || parsed.roomId !== roomId) continue
+      if (maxJoinedSeq !== undefined && parsed.seq > maxJoinedSeq) continue
+      imageUrls.delete(url)
+      imageFallback.delete(url)
+      revokeUrlSafe(objectUrl)
+    }
+  }
+
+  function evictMessageImages(roomId: string, seq: number) {
+    for (const [url, objectUrl] of [...imageUrls.entries()]) {
+      const parsed = parseChatFileUrl(url)
+      if (parsed && parsed.roomId === roomId && parsed.seq === seq) {
+        imageUrls.delete(url)
+        imageFallback.delete(url)
+        revokeUrlSafe(objectUrl)
+      }
+    }
+    const scope = currentScope()
+    if (scope) void deleteRoomSeqChatImages(scope, roomId, seq)
+  }
+
+  function chatImageCacheEnabled(): boolean {
+    return (
+      isConversationCacheAvailable() &&
+      typeof URL?.createObjectURL === 'function' &&
+      Boolean(currentScope())
+    )
+  }
+
+  async function ensureChatImage(rawUrl: string): Promise<void> {
+    const scope = currentScope()
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!scope || !parsed || !chatImageCacheEnabled()) return
+    if (imageUrls.has(rawUrl) || imageFallback.has(rawUrl)) return
+    const pending = imageInFlight.get(rawUrl)
+    if (pending) return pending
+    const task = (async () => {
+      try {
+        const cachedBlob = await loadChatImageCache(scope, rawUrl)
+        if (scope !== currentScope()) return
+        if (cachedBlob && cachedBlob.size > 0) {
+          if (rememberMemoryImageUrl(rawUrl, cachedBlob)) {
+            void touchChatImageCache(scope, rawUrl)
+            return
+          }
+        }
+        if (!canFetchAssets()) {
+          imageFallback.add(rawUrl)
+          return
+        }
+        const response = await fetch(rawUrl, { credentials: 'same-origin' })
+        if (scope !== currentScope()) return
+        if (!response.ok) {
+          if (response.status === 403 || response.status === 404) {
+            void deleteChatImageCache(scope, rawUrl)
+          }
+          imageFallback.add(rawUrl)
+          return
+        }
+        const blob = await response.blob()
+        if (scope !== currentScope()) return
+        if (!blob || blob.size <= 0) {
+          imageFallback.add(rawUrl)
+          return
+        }
+        if (rememberMemoryImageUrl(rawUrl, blob)) {
+          if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
+            void saveChatImageCache(scope, { url: rawUrl, roomId: parsed.roomId, seq: parsed.seq, blob })
+          }
+        } else {
+          imageFallback.add(rawUrl)
+        }
+      } catch {
+        if (scope === currentScope()) imageFallback.add(rawUrl)
+      } finally {
+        imageInFlight.delete(rawUrl)
+      }
+    })()
+    imageInFlight.set(rawUrl, task)
+    return task
+  }
+
+  function resolveChatImage(rawUrl: string): string {
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!parsed || !chatImageCacheEnabled()) return rawUrl
+    const cached = imageUrls.get(rawUrl)
+    if (cached) return cached
+    if (imageFallback.has(rawUrl)) return rawUrl
+    void ensureChatImage(rawUrl)
+    return ''
+  }
+
+  function seedChatImage(rawUrl: string, blob: Blob) {
+    const scope = currentScope()
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!scope || !parsed || !blob || blob.size <= 0 || !chatImageCacheEnabled()) return
+    rememberMemoryImageUrl(rawUrl, blob)
+    if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
+      void saveChatImageCache(scope, { url: rawUrl, roomId: parsed.roomId, seq: parsed.seq, blob })
+    }
+  }
+
+  async function hydrateRoomImagesFromDb(scope: string, roomId: string) {
+    if (!scope || !roomId || warmedRooms.has(roomId) || !chatImageCacheEnabled()) return
+    const existing = warmingRooms.get(roomId)
+    if (existing) return existing
+    const task = (async () => {
+      try {
+        const items = await loadRoomChatImagesCache(scope, roomId)
+        if (scope !== currentScope()) return
+        for (const item of items) {
+          if (!imageUrls.has(item.url)) {
+            rememberMemoryImageUrl(item.url, item.blob)
+          }
+        }
+        warmedRooms.add(roomId)
+      } finally {
+        warmingRooms.delete(roomId)
+      }
+    })()
+    warmingRooms.set(roomId, task)
+    return task
+  }
+
+  function collectPageImageUrls(roomId: string, page: Page, limit: number): string[] {
+    const attachmentsBySeq = new Map<number, Page['attachments']>()
+    for (const att of page.attachments ?? []) {
+      const list = attachmentsBySeq.get(att.seq) ?? []
+      list.push(att)
+      attachmentsBySeq.set(att.seq, list)
+    }
+    const urls: string[] = []
+    const seen = new Set<string>()
+    const add = (url: string) => {
+      if (seen.has(url)) return
+      seen.add(url)
+      urls.push(url)
+    }
+    // 从最新消息倒序采集，优先保障首屏和最近图片。
+    for (let i = page.messages.length - 1; i >= 0 && urls.length < limit; i--) {
+      const m = page.messages[i]!
+      if (m.recalled) continue
+      if (m.fileName && chatImageType(m.fileName, m.mediaType)) {
+        add(fileUrl(roomId, m.seq, 0))
+      }
+      for (const att of attachmentsBySeq.get(m.seq) ?? []) {
+        if (chatImageType(att.fileName, att.mediaType)) {
+          add(fileUrl(roomId, m.seq, att.idx))
+        }
+      }
+      if (m.replySeq && m.quoteFileName && chatImageType(m.quoteFileName, m.quoteMediaType)) {
+        add(fileUrl(roomId, m.replySeq, 0))
+      }
+    }
+    return urls.slice(0, limit)
+  }
+
+  async function warmRoomImages(
+    roomId: string,
+    page: Page,
+    limit = ACTIVE_ROOM_WARM_LIMIT,
+  ): Promise<void> {
+    const scope = currentScope()
+    if (!scope || !roomId || !chatImageCacheEnabled()) return
+    for (const m of page.messages) {
+      if (m.recalled) evictMessageImages(roomId, m.seq)
+    }
+    await hydrateRoomImagesFromDb(scope, roomId)
+    if (scope !== currentScope() || !canFetchAssets()) return
+    const candidates = collectPageImageUrls(roomId, page, limit).filter(
+      (url) => !imageUrls.has(url) && !imageFallback.has(url) && !imageInFlight.has(url),
+    )
+    if (!candidates.length) return
+    const queue = [...candidates]
+    const workers = Array.from(
+      { length: Math.min(IMAGE_WARM_CONCURRENCY, queue.length) },
+      async () => {
+        while (queue.length && scope === currentScope()) {
+          const next = queue.shift()
+          if (next) await ensureChatImage(next)
+        }
+      },
+    )
+    await Promise.all(workers)
   }
 
   function clearRooms() {
@@ -281,6 +542,14 @@ export const useConversations = defineStore('conversations', () => {
         }
       }
     }
+    try {
+      const lastRoomId = session.userId ? localStorage.getItem('wao.im.' + session.userId + '.last') : null
+      if (lastRoomId && validJoined.has(lastRoomId)) {
+        void hydrateRoomImagesFromDb(scope, lastRoomId)
+      }
+    } catch {
+      /* 忽略读取上次会话记录失败 */
+    }
   }
 
   watch(
@@ -290,6 +559,7 @@ export const useConversations = defineStore('conversations', () => {
       ++request
       clearRooms()
       clearAvatars()
+      clearChatImages()
       prefetching.clear()
       error.value = ''
       lastSavedInboxSignature = ''
@@ -313,6 +583,17 @@ export const useConversations = defineStore('conversations', () => {
       for (const [id, entry] of recent) {
         if (validJoinedSeqs.get(id) !== entry.joinedSeq) recent.delete(id)
       }
+      for (const url of imageUrls.keys()) {
+        const parsed = parseChatFileUrl(url)
+        if (!parsed) continue
+        const joinedSeq = validJoinedSeqs.get(parsed.roomId)
+        if (joinedSeq === undefined || parsed.seq <= joinedSeq) {
+          const objectUrl = imageUrls.get(url)
+          imageUrls.delete(url)
+          imageFallback.delete(url)
+          revokeUrlSafe(objectUrl)
+        }
+      }
       state.value = value
       ready.value = true
       error.value = ''
@@ -333,6 +614,7 @@ export const useConversations = defineStore('conversations', () => {
       if (status === 401 || status === 403) {
         clearRooms()
         clearAvatars()
+        clearChatImages()
         prefetching.clear()
         lastSavedInboxSignature = ''
         if (scope) void clearConversationCache(scope)
@@ -370,5 +652,10 @@ export const useConversations = defineStore('conversations', () => {
     receiptKey,
     receiptConfirmed,
     resolveAvatar,
+    chatImageCacheEnabled,
+    resolveChatImage,
+    seedChatImage,
+    warmRoomImages,
+    evictMessageImages,
   }
 })

@@ -716,4 +716,61 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(log.scrollTop).toBe(240)
   })
+
+  it('同一成员对同一消息可同时贴多个不同表情且互不覆盖，支持单独取消与失败回滚', async () => {
+    const history = page(1, 1)
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const reactSpy = vi.spyOn(api, 'react').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 })
+    await w.setProps({
+      people: [
+        { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 1 },
+        { roomId: 'r', memberId: 'other', name: '另一人', joinedSeq: 0, readSeq: 1 },
+      ],
+    })
+
+    w.get('article[data-seq="1"] button[aria-label="点赞"]').element.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    await flushPromises()
+    expect(reactSpy).toHaveBeenNthCalledWith(1, 'r', 1, '👍', true)
+
+    await w.get('article[data-seq="1"] button[aria-label="点赞"]').trigger('pointerenter')
+    await flushPromises()
+    const paletteBtn = document.body.querySelector<HTMLButtonElement>('.im-reaction-palette button[aria-label="OK"]')
+      ?? document.body.querySelector<HTMLButtonElement>('.im-reaction-palette .im-reaction-grid button:first-child')!
+    const chosenLabel = paletteBtn.getAttribute('aria-label') || 'OK'
+    paletteBtn.click()
+    await flushPromises()
+
+    const chips = w.findAll('article[data-seq="1"] .im-reaction-chips button')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]?.attributes('aria-pressed')).toBe('true')
+    expect(chips[1]?.attributes('aria-pressed')).toBe('true')
+    expect(reactSpy).toHaveBeenCalledTimes(2)
+    expect(chosenLabel).toBeTruthy()
+
+    // 取消其中一个表情不影响另一个
+    await chips[0]!.trigger('click')
+    await flushPromises()
+    expect(reactSpy).toHaveBeenNthCalledWith(3, 'r', 1, '👍', false)
+    expect(w.findAll('article[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+
+    // 新增失败只回滚当前操作，保留已有表情
+    reactSpy.mockRejectedValueOnce(new Error('操作失败'))
+    w.get('article[data-seq="1"] button[aria-label="点赞"]').element.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    await flushPromises()
+    expect(w.findAll('article[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+  })
+
+  it('悬浮操作浮层固定在气泡侧边顶部且为己方已读回执留出间距，极窄容器回退上方', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/communication.css'), 'utf8')
+    expect(css).toContain('left: calc(100% + 6px);')
+    expect(css).toContain('.own .im-bubble-line:has(.im-receipt) .im-hover-tools { right: calc(100% + 26px); }')
+    expect(css).toContain('@container message-stream (max-width: 560px)')
+  })
 })

@@ -264,8 +264,9 @@ public class ConversationController {
 
     @PutMapping("/{id}/messages/{seq}/reaction")
     public ApiResponse<Void> react(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
-                                   @RequestParam(defaultValue = "") String emoji) {
-        service.react(actor(request), id, seq, emoji);
+                                   @RequestParam(defaultValue = "") String emoji,
+                                   @RequestParam(defaultValue = "true") boolean active) {
+        service.react(actor(request), id, seq, emoji, active);
         return ApiResponse.ok(null);
     }
 
