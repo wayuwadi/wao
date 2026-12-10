@@ -1,4 +1,5 @@
 import { nextTick } from 'vue'
+import { retryPendingCommentDrafts } from './taskCommentDraftWrites'
 import { toast } from '@/composables/toast'
 import { clearReleaseReload, rememberReleaseReload, reportWorkspaceReloadState, type WorkspaceReloadDetail } from './versionUpdate'
 
@@ -26,6 +27,7 @@ export function createWorkspaceReloader(options: {
         detail: { waitUntil: (request: Promise<unknown>) => requests.push(request) },
       }))
       await Promise.all(requests)
+      retryPendingCommentDrafts()
       if (!(await options.flush())) throw new Error('保存失败，已保留当前页面和草稿，请重试')
       if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
         throw new Error('当前编辑尚未保存，请处理页面中的保存提示后重试')
