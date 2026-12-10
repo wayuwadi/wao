@@ -25,6 +25,7 @@ const emit = defineEmits<{ opened: []; authenticated: []; closed: []; claim: [] 
 const router = useRouter(),
   session = useSessionStore()
 const desktop = desktopHost()
+const localDevelopment = !!desktop && import.meta.env.DEV && import.meta.env.VITE_WAO_DESKTOP_DEV_ONLINE === '0'
 const method = ref<'feishu' | 'email'>('feishu')
 const authorizationFirst = ref(false)
 const showPassword = ref(false)
@@ -425,7 +426,7 @@ onBeforeUnmount(() => {
         </template>
       </template>
 
-      <template v-else>
+      <template v-else-if="!localDevelopment">
         <p class="subtitle">使用邮箱密码登录</p>
         <form :aria-busy="busy" class="email-form" @submit.prevent="submitEmail">
           <label
@@ -468,10 +469,11 @@ onBeforeUnmount(() => {
           <button class="primary" :disabled="working">{{ busy ? '正在登录…' : '登录' }}</button>
         </form>
       </template>
+      <div v-else-if="error" class="error" role="alert">{{ error }}</div>
 
       </div>
       <div v-if="desktop && !recovery" class="other-methods">
-        <button v-if="desktop.last" type="button" :disabled="working" @click="unlockDesktop(desktop.last)">离线解锁</button>
+        <button v-if="!localDevelopment && desktop.last" type="button" :disabled="working" @click="unlockDesktop(desktop.last)">离线解锁</button>
         <button type="button" :disabled="working" @click="unlockDesktop('local')">独立本地空间</button>
       </div>
       <div v-else-if="!desktop" class="other-methods">
@@ -493,7 +495,8 @@ onBeforeUnmount(() => {
           <i class="ri-mail-line"></i>邮箱
         </button>
       </div>
-      <p v-if="desktop" class="foot">使用已有账号登录后自动同步。独立本地空间仅保存在此设备。</p>
+      <p v-if="localDevelopment" class="foot">开发版的数据保存在此设备的独立本地空间。</p>
+      <p v-else-if="desktop" class="foot">使用已有账号登录后自动同步。独立本地空间仅保存在此设备。</p>
       <p v-else class="foot">
         已有 WAO
         账号？请选择已绑定的登录方式。首次使用第三方登录时，按提示确认成员身份；登录后可在账号设置中绑定其他方式。

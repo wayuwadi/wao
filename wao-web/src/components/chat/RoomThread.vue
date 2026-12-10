@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import type { Member } from '@/types'
-import { useConversationOutbox } from '@/stores/conversationOutbox'
+import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -545,16 +545,29 @@ watch(
   { flush: 'sync' },
 )
 let attachmentsTouched = false
+let restoringAttachments = false
+const attachmentDraftIssue = ref('')
 if (typeof indexedDB !== 'undefined') {
   void accessAttachmentDraft(draftKey).then(entries => {
-    if (alive && !attachmentsTouched && entries.length) {
-      attachments.value = entries
-      attachmentImageVersion.value++
-    }
-  }).catch(() => { if (alive) failure.value = '无法读取上次的附件草稿' })
+    if (!active() || attachmentsTouched || !entries.length) return
+    restoringAttachments = true
+    attachments.value = entries
+    restoringAttachments = false
+    attachmentImageVersion.value++
+  }).catch(() => {
+    if (active() && !attachmentsTouched) attachmentDraftIssue.value = '暂时无法恢复附件草稿'
+  })
   watch(attachments, entries => {
+    if (restoringAttachments) return
     attachmentsTouched = true
-    void accessAttachmentDraft(draftKey, entries).catch(() => { if (alive) failure.value = '附件草稿仅保留在当前页面' })
+    if (!entries.length) attachmentDraftIssue.value = ''
+    void accessAttachmentDraft(draftKey, entries).then(() => {
+      if (active() && entries === attachments.value) attachmentDraftIssue.value = ''
+    }).catch(() => {
+      if (active() && entries === attachments.value && entries.length) {
+        attachmentDraftIssue.value = '附件草稿未能保存，请先发送再离开'
+      }
+    })
   }, { flush: 'sync' })
 }
 useSaveBeforeRefresh(async () => {
@@ -605,10 +618,59 @@ const outgoingContinues = computed(() => {
     return continues
   })
 })
+interface TimelineItem {
+  key: string
+  message: im.Message
+  segments?: MessageSegment[]
+  continued: boolean
+  pending?: Outgoing
+}
+const timeline = computed<TimelineItem[]>(() => {
+  const quoteBySeq = new Map(rows.value.map(message => [message.seq, message]))
+  return [
+    ...rows.value.map(message => ({
+      key: message.nonce ? 'send:' + message.nonce : 'seq:' + message.seq,
+      message,
+      segments: messageSegments.value.get(message.seq),
+      continued: continuations.value.has(message.seq),
+    })),
+    ...outgoing.value.map((entry, index) => {
+      const quoted = quoteBySeq.get(entry.draft.reply ?? 0)
+      const sentAt = entry.queuedAt === undefined ? undefined : new Date(entry.queuedAt)
+      const message: im.Message = {
+        seq: entry.seq ?? 0,
+        senderId: me,
+        author: session.account?.member.name || '我',
+        body: entry.draft.body,
+        richBody: entry.draft.richBody,
+        replySeq: entry.draft.reply ?? null,
+        quote: quoted ? body(quoted) : null,
+        quoteAuthor: quoted?.author,
+        quoteFileName: quoted?.fileName,
+        quoteMediaType: quoted?.mediaType,
+        fileName: entry.fileName ?? null,
+        mediaType: entry.mediaType ?? null,
+        createdAt: sentAt
+          ? new Date(sentAt.getTime() - sentAt.getTimezoneOffset() * 60_000).toISOString().slice(0, -1)
+          : '',
+        revision: 0,
+        recalled: false,
+      }
+      return {
+        key: 'send:' + entry.draft.nonce,
+        message,
+        segments: outgoingSegments.value.get(entry.draft.nonce),
+        continued: outgoingContinues.value[index] ?? false,
+        pending: entry,
+      }
+    }),
+  ]
+})
 let advanceTo = 0
-let pageEnd: number | undefined
+const pageEnd = ref<number>()
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
 const hasNewer = computed(() => ready.value && lastLoaded.value < props.room.lastSeq)
+const canContinueHistory = computed(() => pageEnd.value !== undefined && hasNewer.value)
 let engaged = false,
   intentUntil = 0,
   readPending = 0,
@@ -715,10 +777,10 @@ function focusCompose() {
   if (!away.value && !hasNewer.value) readVisible(true)
 }
 async function nextPage() {
-  if (!hasNewer.value) return
+  if (!canContinueHistory.value) return
   readVisible(true)
   advanceTo = lastLoaded.value + 1
-  pageEnd = lastLoaded.value + 60
+  pageEnd.value = lastLoaded.value + 60
   await reload()
 }
 async function reload() {
@@ -727,9 +789,9 @@ async function reload() {
   try {
     const priorEnd = lastLoaded.value
     // Preserve the current history window when a reader has scrolled away from live messages.
-    if (away.value && pageEnd === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
-      pageEnd = priorEnd + 60
-    const before = pageEnd === undefined ? undefined : pageEnd + 1
+    if (away.value && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
+      pageEnd.value = priorEnd + 60
+    const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
     const page = await im.messages(id, before)
     if (!active() || request !== key) return
     if (before === undefined) store.rememberPage(props.room, page)
@@ -745,7 +807,7 @@ async function reload() {
       ...(page.attachments ?? []),
     ]
     outbox.reconcile(id, page.messages)
-    if (pageEnd !== undefined && pageEnd >= props.room.lastSeq) pageEnd = undefined
+    if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
     issue.value = ''
     // A failed receipt retains only the furthest position the reader already acknowledged.
     if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
@@ -1283,9 +1345,9 @@ watch(
 )
 function openLatest() {
   resetIntent()
-  const leavingHistoryPage = pageEnd !== undefined
+  const leavingHistoryPage = pageEnd.value !== undefined
   advanceTo = 0
-  pageEnd = undefined
+  pageEnd.value = undefined
   bottom()
   autoReadVisible()
   if (leavingHistoryPage) void reload()
@@ -1461,28 +1523,29 @@ onBeforeUnmount(() => {
     >
       <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
       <p v-else-if="!ready" class="im-caption">正在读取消息…</p>
-      <p v-else-if="!rows.length" class="im-caption">还没有消息，打个招呼吧</p>
+      <p v-else-if="!timeline.length" class="im-caption">还没有消息，打个招呼吧</p>
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
         {{ older ? '加载中…' : '查看更早消息' }}
       </button>
-      <template v-for="m in rows" :key="m.seq">
-        <p v-if="m.seq === initialUnread" data-unread-start class="im-caption im-unread-start">
+      <template v-for="{ key, message: m, segments, continued, pending } in timeline" :key="key">
+        <p v-if="!pending && m.seq === initialUnread" data-unread-start class="im-caption im-unread-start">
           以下为进入时的未读消息
         </p>
         <article
-          :data-seq="m.seq"
+          :data-seq="pending ? undefined : m.seq"
+          :data-outgoing="pending?.status"
           :aria-label="m.author + ' · ' + time(m.createdAt)"
-          @contextmenu="showMessageMenu($event, m)"
+          @contextmenu="!pending && showMessageMenu($event, m)"
           class="im-message"
           :class="{
             own: mine(m),
-            continued: continuations.has(m.seq),
-            lit: highlight === m.seq || (selected.includes(m.seq) && choosing),
+            continued,
+            lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
           }"
         >
-          <span v-if="!m.recalled && !continuations.has(m.seq)" class="im-avatar"><img v-if="avatarFor(m.senderId)" :src="avatarFor(m.senderId)" alt="" /><template v-else>{{ m.author.slice(0, 1) }}</template></span>
+          <span v-if="!m.recalled && !continued" class="im-avatar"><img v-if="avatarFor(m.senderId)" :src="avatarFor(m.senderId)" alt="" /><template v-else>{{ m.author.slice(0, 1) }}</template></span>
           <div class="im-packet">
-            <small v-if="!continuations.has(m.seq)"
+            <small v-if="!continued"
               >{{ m.author }}　{{ time(m.createdAt) }}
               {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
             >
@@ -1490,7 +1553,7 @@ onBeforeUnmount(() => {
             <small v-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
-                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" tabindex="0" @keydown.shift.f10="showMessageMenu($event, m)">
+                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
                     <img
                       v-if="quoteIsImage(m)"
@@ -1515,7 +1578,7 @@ onBeforeUnmount(() => {
                     >
                   </div>
                   <template v-else>
-                    <template v-for="(seg, segIdx) in messageSegments.get(m.seq) ?? []" :key="segIdx">
+                    <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
                       <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
                       <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                         <ChatImage
@@ -1544,12 +1607,15 @@ onBeforeUnmount(() => {
                         :download="seg.item.fileName"
                         ><i class="ri-download-2-line" /> {{ seg.item.fileName }}</a
                       >
+                      <span v-else-if="seg.kind === 'file'">{{
+                        isChatEmoji(seg.item.fileName) ? emojiLabel(seg.item.fileName) : seg.item.fileName
+                      }}</span>
                     </template>
                   </template>
-                  <div v-if="reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
-                <MessageReadReceipt v-if="mine(m)" :people="people" :sender="me" :seq="m.seq" />
-                <div v-if="editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
+                <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
                     @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
@@ -1559,49 +1625,19 @@ onBeforeUnmount(() => {
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
                 </div>
               </div>
-              <div v-if="choosing" class="im-row im-meta">
+              <div v-if="!pending && choosing" class="im-row im-meta">
                 <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
               </div>
+            </template>
+            <template v-if="pending?.status === 'failed'">
+              <small role="status">发送失败 · {{ pending.error }}</small>
+              <button @click="outbox.retry(pending)">重试发送</button>
+              <button @click="outbox.discard(pending)">移除</button>
             </template>
           </div>
         </article>
       </template>
-      <button v-if="hasNewer" class="im-more" @click="nextPage">继续阅读后续消息</button>
-      <article
-        v-for="(e, index) in outgoing"
-        :key="e.draft.nonce"
-        class="im-message own"
-        :class="{ continued: outgoingContinues[index] }"
-        :data-outgoing="e.status"
-      >
-        <span v-if="!outgoingContinues[index]" class="im-avatar"><img v-if="avatarFor(me)" :src="avatarFor(me)" alt="" /><template v-else>{{ session.account?.member.name?.slice(0, 1) || '我' }}</template></span>
-        <div class="im-packet">
-          <div class="im-bubble">
-            <template v-for="(seg, segIdx) in outgoingSegments.get(e.draft.nonce) ?? []" :key="segIdx">
-              <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
-              <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
-                <ChatImage
-                  v-for="img in seg.items"
-                  :key="img.idx"
-                  :source="img.source"
-                  :name="img.fileName"
-                />
-              </div>
-              <ChatImage
-                v-else-if="seg.kind === 'images'"
-                :source="seg.items[0]!.source"
-                :name="seg.items[0]!.fileName"
-              />
-              <span v-else-if="seg.kind === 'file'">{{
-                isChatEmoji(seg.item.fileName) ? emojiLabel(seg.item.fileName) : seg.item.fileName
-              }}</span>
-            </template>
-          </div>
-          <small v-if="e.status === 'failed'" role="status">发送失败 · {{ e.error }}</small>
-          <button v-if="e.status === 'failed'" @click="outbox.retry(e)">重试发送</button>
-          <button v-if="e.status === 'failed'" @click="outbox.discard(e)">移除</button>
-        </div>
-      </article>
+      <button v-if="canContinueHistory" class="im-more" @click="nextPage">继续阅读后续消息</button>
     </div>
     <button v-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
       {{ (newCount || room.unread) ? (newCount || room.unread) + ' 条新消息' : '回到最新' }} ↓
@@ -1683,6 +1719,7 @@ onBeforeUnmount(() => {
         <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="'发送给 ' + title" aria-label="发送消息"
           rows="1" @focus="focusCompose" />
       </div>
+      <small v-if="attachmentDraftIssue" class="im-caption" role="status">{{ attachmentDraftIssue }}</small>
       <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
       <div class="im-row im-compose-tools">
         <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><i class="ri-font-size" /></button>

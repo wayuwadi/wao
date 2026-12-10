@@ -107,7 +107,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    proxy: {
+    proxy: desktop ? undefined : {
       '/api': {
         target: 'http://localhost:9000',
         changeOrigin: true,
