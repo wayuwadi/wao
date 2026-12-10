@@ -11,6 +11,7 @@ import { useSessionStore } from '@/stores/session'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
 import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
@@ -45,19 +46,23 @@ function go(id: NavItemId) {
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
   clearTimeout(clickTimer)
+  if (id === 'communication' && localHost?.openCommunication) {
+    if (event.detail <= 1) {
+      void localHost.openCommunication().catch((error: unknown) =>
+        toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试'),
+      )
+    }
+    return
+  }
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
   if (event.detail === 1) clickTimer = setTimeout(() => go(id), 320)
 }
 function detach() {
   clearTimeout(clickTimer)
-  if (localHost?.openCommunication) {
-    const currentRoom = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
-    void localHost.openCommunication(currentRoom).catch(() => go('communication'))
-  } else {
-    const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
-    if (chat) chat.focus()
-    else go('communication')
-  }
+  if (localHost?.openCommunication || isMobile.value) return
+  const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
+  if (chat) chat.focus()
+  else go('communication')
 }
 onBeforeUnmount(() => clearTimeout(clickTimer))
 function goSettings() { emit('navigate'); void router.push('/settings') }
@@ -86,7 +91,9 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
         <button class="item"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
-          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="id === 'communication' ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label" @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
+          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
+          :title="id === 'communication' && !isMobile ? (localHost?.openCommunication ? '打开消息窗口' : '消息（双击打开独立窗口）') : nav.itemMeta(id)?.label"
+          @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
             <i :class="activeItem === id ? nav.itemMeta(id)?.icon?.replace(/-line$/, '-fill') : nav.itemMeta(id)?.icon" aria-hidden="true"></i>
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>

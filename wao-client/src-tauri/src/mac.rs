@@ -68,6 +68,63 @@ fn communication_label(profile: &str) -> String {
     format!("chat-{}", hash(profile.as_bytes()))
 }
 
+fn active_communication_session(app: &tauri::AppHandle) -> Option<(String, bool)> {
+    app.state::<State>()
+        .lock()
+        .ok()?
+        .as_ref()
+        .map(|vault| (communication_label(&vault.profile), vault.client.is_some()))
+}
+
+fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) -> Result<()> {
+    if !room.is_empty() && !(room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err("会话编号无效".into());
+    }
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _opening = OPENING.lock().map_err(|_| "请重试打开消息窗口")?;
+    let Some((active_label, connected)) = active_communication_session(app) else {
+        return Err("请先解锁当前工作区".into());
+    };
+    if active_label != label {
+        return Err("工作区已切换，请重试".into());
+    }
+    if !connected {
+        return Err("登录并联网后即可使用消息".into());
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        if !room.is_empty() {
+            window.eval(&format!(
+                "window.waoPendingChatRoom = '{room}'; window.dispatchEvent(new CustomEvent('wao-open-room', {{ detail: '{room}' }}));"
+            ))?;
+        }
+        window.show()?;
+        window.unminimize()?;
+        window.set_focus()?;
+    } else {
+        let url = tauri::WebviewUrl::App(format!("index.html?communicationWindow=1&room={room}").into());
+        let window = tauri::WebviewWindowBuilder::new(app, label, url)
+            .title("WAO · 消息")
+            .inner_size(1040., 760.)
+            .min_inner_size(480., 400.)
+            .build()?;
+        if !active_communication_session(app).is_some_and(|(active, connected)| active == label && connected) {
+            let _ = window.destroy();
+            return Err("工作区已切换，请重试".into());
+        }
+    }
+    Ok(())
+}
+
+fn show_communication_window(app: &tauri::AppHandle, label: String, room: String) {
+    let app = app.clone();
+    // On Windows, create the WebView outside the native event callback.
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = open_communication_window(&app, &label, &room) {
+            eprintln!("打开消息窗口失败: {error}");
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
 static CHAT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
@@ -82,14 +139,12 @@ extern "C" fn wao_open_chat_alert(scope: *const libc::c_char, room: *const libc:
 }
 
 fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
-    if !app.state::<State>().lock().ok().is_some_and(|guard|
-        guard.as_ref().is_some_and(|v| communication_label(&v.profile) == scope)) { return }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-        let action = if room == "mentions" { "comment-mentions".to_owned() } else { format!("communication/{room}") };
-        let _ = w.emit("quick", action);
+    if room == "mentions" {
+        if active_communication_session(app).is_some_and(|(active, _)| active == scope) {
+            show_main_for_quick_action(app, "comment-mentions");
+        }
+    } else {
+        show_communication_window(app, scope.to_owned(), room.to_owned());
     }
 }
 
@@ -1055,20 +1110,9 @@ async fn workspace(
         }
         if action == "open_communication" {
             let room = args.get("room").and_then(Value::as_str).unwrap_or("");
-            if !room.is_empty() && !(room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())) {
-                return Err("会话编号无效".into());
-            }
             let label = communication_label(&profile);
             drop(guard);
-            if let Some(w) = app.get_webview_window(&label) {
-                if !room.is_empty() { w.eval(&format!("window.dispatchEvent(new CustomEvent('wao-open-room',{{ detail: '{}' }}))", room))?; }
-                w.show()?;
-                w.unminimize()?;
-                w.set_focus()?;
-            } else {
-                tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(format!("index.html?communicationWindow=1&room={}", room).into()))
-                    .title("WAO · 消息").inner_size(1040., 760.).min_inner_size(480., 400.).build()?;
-            }
+            open_communication_window(&app, &label, room)?;
             return Ok(Value::Null);
         }
         if action == "notify_communication" {
@@ -1447,7 +1491,15 @@ pub fn run() {
                 .on_menu_event(|app, event| {
                     let action = match event.id().as_ref() {
                         "wao-settings" => "settings",
-                        id @ ("open" | "communication" | "task" | "note" | "drawing") => id,
+                        "communication" => {
+                            if let Some((label, true)) = active_communication_session(app) {
+                                show_communication_window(app, label, String::new());
+                            } else {
+                                show_main_for_quick_action(app, "communication");
+                            }
+                            return;
+                        }
+                        id @ ("open" | "task" | "note" | "drawing") => id,
                         _ => return,
                     };
                     show_main_for_quick_action(app, action);
@@ -1456,7 +1508,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
-            if w.label() != "main" {
+            if w.label() != "main" && !w.label().starts_with("chat-") {
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {

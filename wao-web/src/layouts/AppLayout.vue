@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useConversationAlerts } from '@/composables/conversationAlerts'
+import { toast } from '@/composables/toast'
 import { desktopHost } from '@/utils/desktopHost'
 import { useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
@@ -64,7 +65,12 @@ async function quickAction(event: Event) {
     return
   }
   const chat = communicationQuickTarget(action, conversations.state.rooms)
-  if (chat) await router.push(chat)
+  if (chat && localHost?.openCommunication) {
+    try { await localHost.openCommunication(chat.query.room) }
+    catch (error) { toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试') }
+  } else if (chat) {
+    await router.push(chat)
+  }
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return

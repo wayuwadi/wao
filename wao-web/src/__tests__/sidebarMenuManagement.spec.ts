@@ -7,12 +7,13 @@ import { useFavoritesStore } from '@/stores/favorites'
 import { useKnowledgeFavoritesStore } from '@/stores/knowledgeFavorites'
 import { seedDataStore } from './helpers/seedDataStore'
 import SideNav from '@/components/nav/SideNav.vue'
-import { FIXED_NAV_IDS, MODULES } from '@/config/nav'
+import { FIXED_NAV_IDS } from '@/config/nav'
+import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['工作台', '消息', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历']
+const labels = ['首页', '消息', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部功能']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
@@ -30,6 +31,35 @@ describe('统一主菜单', () => {
     await view.vm.$nextTick()
     expect(view.find('.side-chat-unread').exists()).toBe(false)
     view.unmount()
+  })
+  it('桌面单击消息打开独立窗口，打开失败也保留待办页', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    })
+    await router.push('/todo?view=today')
+    const openCommunication = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('窗口不可用'))
+    vi.stubGlobal('waoDesktop', { openCommunication })
+    const view = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      const button = view.get('[aria-label="消息"]')
+      button.element.dispatchEvent(new MouseEvent('click', { detail: 1 }))
+      button.element.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+      await button.trigger('dblclick')
+      await flushPromises()
+      expect(openCommunication).toHaveBeenCalledTimes(1)
+      expect(router.currentRoute.value.fullPath).toBe('/todo?view=today')
+      await button.trigger('click')
+      await flushPromises()
+      expect(openCommunication).toHaveBeenCalledTimes(2)
+      expect(router.currentRoute.value.fullPath).toBe('/todo?view=today')
+      expect(view.emitted('navigate')).toBeUndefined()
+    } finally {
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
   })
   it('桌面版的升级按钮紧邻头像上方，切换侧栏时保持位置', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
@@ -81,9 +111,11 @@ describe('统一主菜单', () => {
     await w.get('[title="待办"]').trigger('contextmenu')
     expect(w.find('.menu-actions').exists()).toBe(false)
     expect(w.find('[draggable="true"]').exists()).toBe(false)
+    const nav = useNavStore()
     for (const id of FIXED_NAV_IDS) {
-      await w.get(`[aria-label="${MODULES[id].label}"]`).trigger('click'); await flushPromises()
-      expect(router.currentRoute.value.path).toBe(MODULES[id].path)
+      const item = nav.itemMeta(id)!
+      await w.get(`[aria-label="${item.label}"]`).trigger('click'); await flushPromises()
+      expect(router.currentRoute.value.path).toBe(item.path)
     }
     useSessionStore().account = { member: { id: 'another-member' } } as AuthSession
     await flushPromises()

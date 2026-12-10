@@ -174,9 +174,10 @@ watch(() => router.currentRoute.value.query.room, (id) => {
   target = typeof id === 'string' ? id : ''
   if (target && store.state.rooms.some(r => r.id === target)) { open(target); target = '' }
 }, { immediate: true })
-// A tray click may repeat the same URL after a manual switch to another room.
+// A notification may repeat the same URL after a manual switch to another room.
 const stopRepeatOpen = router.afterEach((to, _from, failure) => {
-  if (to.name === 'communication' && typeof to.query.room === 'string' &&
+  if (to.name === (detached.value ? 'communication-window' : 'communication') &&
+      typeof to.query.room === 'string' &&
       isNavigationFailure(failure, NavigationFailureType.duplicated) &&
       store.state.rooms.some(r => r.id === to.query.room)) open(to.query.room)
 })
@@ -291,12 +292,15 @@ watch(() => router.currentRoute.value.fullPath, resume)
 watch(pageVisible, (v) => {
   if (v) resume()
 })
-function nativeOpen(event: Event) {
-  const room = (event as CustomEvent<string>).detail
-  if (room) void router.push({ name:'communication-window', query:{room} })
+function nativeOpen(event?: Event) {
+  const room = window.waoPendingChatRoom ?? (event as CustomEvent<string> | undefined)?.detail
+  if (!detached.value || !room) return
+  delete window.waoPendingChatRoom
+  void router.push({ name:'communication-window', query:{room} })
 }
 onMounted(() => {
   window.addEventListener('wao-open-room', nativeOpen)
+  nativeOpen()
   poll.start()
   window.addEventListener('online', resume)
 })
