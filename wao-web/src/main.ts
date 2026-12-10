@@ -7,6 +7,8 @@ import router from './router'
 import './styles/tokens.css'
 import './styles/page-layout.css'
 import './styles/knowledge-icons.css'
+import './styles/action-icons.css'
+import { applyPersonalActionIcons } from './config/actionIcons'
 import './assets/base.css'
 import { useTheme } from './composables/theme'
 import { installPreloadErrorRecovery } from './utils/preloadErrorRecovery'
@@ -17,6 +19,8 @@ import { installStandalonePhoneViewport } from './utils/standalonePhoneViewport'
 // Load the exact fonts shipped with the editor from the WAO release, including Chinese subsets.
 Object.assign(window, { EXCALIDRAW_ASSET_PATH: import.meta.env.DEV
   ? '/node_modules/@excalidraw/excalidraw/dist/prod/' : import.meta.env.BASE_URL + 'assets/' })
+
+applyPersonalActionIcons(document.documentElement.style)
 
 const disposePhoneViewport = installStandalonePhoneViewport()
 if (import.meta.hot) import.meta.hot.dispose(disposePhoneViewport)

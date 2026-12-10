@@ -1,0 +1,125 @@
+/* Existing Remix class names remain valid in saved settings and component selectors. */
+.ri-chat-3-line, .ri-chat-voice-fill { --wao-icon-stencil: var(--wao-icon-chat-inbox, url(../assets/action-icons/chat-inbox.svg)); }
+.ri-chat-unread-line, .ri-chat-unread-fill { --wao-icon-stencil: var(--wao-icon-chat-unread, url(../assets/action-icons/chat-unread.svg)); }
+.ri-flag-line, .ri-flag-2-line { --wao-icon-stencil: var(--wao-icon-flag, url(../assets/action-icons/flag.svg)); }
+.ri-at-line { --wao-icon-stencil: var(--wao-icon-mention, url(../assets/action-icons/mention.svg)); }
+.ri-user-3-line, .ri-user-line { --wao-icon-stencil: var(--wao-icon-person, url(../assets/action-icons/person.svg)); }
+.ri-team-line, .ri-group-line { --wao-icon-stencil: var(--wao-icon-group, url(../assets/action-icons/group.svg)); }
+.ri-file-cloud-line, .ri-file-cloud-fill { --wao-icon-stencil: var(--wao-icon-cloud-document, url(../assets/action-icons/cloud-document.svg)); }
+.ri-chat-thread-line, .ri-chat-thread-fill { --wao-icon-stencil: var(--wao-icon-thread, url(../assets/action-icons/thread.svg)); }
+.ri-checkbox-circle-line { --wao-icon-stencil: var(--wao-icon-done, url(../assets/action-icons/done.svg)); }
+.ri-price-tag-3-line, .ri-price-tag-line { --wao-icon-stencil: var(--wao-icon-tag, url(../assets/action-icons/tag.svg)); }
+.ri-menu-fold-2-line { --wao-icon-stencil: var(--wao-icon-fold-groups, url(../assets/action-icons/fold-groups.svg)); }
+.ri-folder-line, .ri-folder-2-line { --wao-icon-stencil: var(--wao-icon-folder, url(../assets/action-icons/folder.svg)); }
+.ri-folder-open-line { --wao-icon-stencil: var(--wao-icon-folder-open, url(../assets/action-icons/folder-open.svg)); }
+.ri-folder-add-line { --wao-icon-stencil: var(--wao-icon-folder-add, url(../assets/action-icons/folder-add.svg)); }
+.ri-file-text-line, .ri-file-list-2-line { --wao-icon-stencil: var(--wao-icon-document, url(../assets/action-icons/document.svg)); }
+.ri-file-add-line { --wao-icon-stencil: var(--wao-icon-document-add, url(../assets/action-icons/document-add.svg)); }
+.ri-file-paper-2-line { --wao-icon-stencil: var(--wao-icon-document-template, url(../assets/action-icons/document-template.svg)); }
+.ri-table-line, .ri-file-excel-2-line { --wao-icon-stencil: var(--wao-icon-sheet, url(../assets/action-icons/sheet.svg)); }
+.ri-artboard-line, .ri-draft-line { --wao-icon-stencil: var(--wao-icon-drawing, url(../assets/action-icons/drawing.svg)); }
+.ri-add-line { --wao-icon-stencil: var(--wao-icon-add, url(../assets/action-icons/add.svg)); }
+.ri-add-circle-line { --wao-icon-stencil: var(--wao-icon-add-circle, url(../assets/action-icons/add-circle.svg)); }
+.ri-search-line, .ri-search-2-line { --wao-icon-stencil: var(--wao-icon-search, url(../assets/action-icons/search.svg)); }
+.ri-close-line { --wao-icon-stencil: var(--wao-icon-close, url(../assets/action-icons/close.svg)); }
+.ri-check-line { --wao-icon-stencil: var(--wao-icon-check, url(../assets/action-icons/check.svg)); }
+.ri-delete-bin-line, .ri-delete-bin-6-line { --wao-icon-stencil: var(--wao-icon-delete, url(../assets/action-icons/delete.svg)); }
+.ri-more-line, .ri-more-fill { --wao-icon-stencil: var(--wao-icon-more, url(../assets/action-icons/more.svg)); }
+.ri-edit-line, .ri-pencil-line, .ri-edit-2-line { --wao-icon-stencil: var(--wao-icon-edit, url(../assets/action-icons/edit.svg)); }
+.ri-file-copy-line, .ri-file-copy-2-line { --wao-icon-stencil: var(--wao-icon-copy, url(../assets/action-icons/copy.svg)); }
+.ri-settings-3-line, .ri-settings-4-line { --wao-icon-stencil: var(--wao-icon-settings, url(../assets/action-icons/settings.svg)); }
+.ri-links-line, .ri-link-m { --wao-icon-stencil: var(--wao-icon-link, url(../assets/action-icons/link.svg)); }
+.ri-external-link-line { --wao-icon-stencil: var(--wao-icon-external, url(../assets/action-icons/external.svg)); }
+.ri-download-2-line, .ri-download-line { --wao-icon-stencil: var(--wao-icon-download, url(../assets/action-icons/download.svg)); }
+.ri-upload-2-line, .ri-upload-line { --wao-icon-stencil: var(--wao-icon-upload, url(../assets/action-icons/upload.svg)); }
+.ri-image-line, .ri-image-2-line { --wao-icon-stencil: var(--wao-icon-image, url(../assets/action-icons/image.svg)); }
+.ri-book-2-line, .ri-book-open-line { --wao-icon-stencil: var(--wao-icon-book, url(../assets/action-icons/book.svg)); }
+.ri-time-line, .ri-time-5-line { --wao-icon-stencil: var(--wao-icon-clock, url(../assets/action-icons/clock.svg)); }
+.ri-pushpin-line { --wao-icon-stencil: var(--wao-icon-pin, url(../assets/action-icons/pin.svg)); }
+.ri-lock-line, .ri-lock-2-line { --wao-icon-stencil: var(--wao-icon-lock, url(../assets/action-icons/lock.svg)); }
+.ri-arrow-right-s-line { --wao-icon-stencil: var(--wao-icon-chevron-right, url(../assets/action-icons/chevron-right.svg)); }
+.ri-arrow-down-s-line { --wao-icon-stencil: var(--wao-icon-chevron-down, url(../assets/action-icons/chevron-down.svg)); }
+.ri-arrow-left-s-line { --wao-icon-stencil: var(--wao-icon-chevron-left, url(../assets/action-icons/chevron-left.svg)); }
+.ri-arrow-up-s-line { --wao-icon-stencil: var(--wao-icon-chevron-up, url(../assets/action-icons/chevron-up.svg)); }
+.ri-arrow-down-s-fill { --wao-icon-stencil: var(--wao-icon-caret-down, url(../assets/action-icons/caret-down.svg)); }
+.ri-arrow-right-s-fill { --wao-icon-stencil: var(--wao-icon-caret-right, url(../assets/action-icons/caret-right.svg)); }
+.ri-error-warning-line, .ri-alert-line { --wao-icon-stencil: var(--wao-icon-warning, url(../assets/action-icons/warning.svg)); }
+.ri-loader-4-line { --wao-icon-stencil: var(--wao-icon-spinner, url(../assets/action-icons/spinner.svg)); }
+.ri-refresh-line, .ri-restart-line { --wao-icon-stencil: var(--wao-icon-refresh, url(../assets/action-icons/refresh.svg)); }
+.ri-information-line { --wao-icon-stencil: var(--wao-icon-info, url(../assets/action-icons/info.svg)); }
+.ri-sparkling-2-line, .ri-sparkling-line { --wao-icon-stencil: var(--wao-icon-sparkles, url(../assets/action-icons/sparkles.svg)); }
+.ri-stack-line { --wao-icon-stencil: var(--wao-icon-stack, url(../assets/action-icons/stack.svg)); }
+.ri-sticky-note-line { --wao-icon-stencil: var(--wao-icon-note, url(../assets/action-icons/note.svg)); }
+.ri-arrow-right-up-line { --wao-icon-stencil: var(--wao-icon-arrow-up-right, url(../assets/action-icons/arrow-up-right.svg)); }
+.ri-arrow-right-line { --wao-icon-stencil: var(--wao-icon-arrow-right, url(../assets/action-icons/arrow-right.svg)); }
+.ri-arrow-left-line { --wao-icon-stencil: var(--wao-icon-arrow-left, url(../assets/action-icons/arrow-left.svg)); }
+.ri-arrow-down-line { --wao-icon-stencil: var(--wao-icon-arrow-down, url(../assets/action-icons/arrow-down.svg)); }
+.ri-arrow-up-line { --wao-icon-stencil: var(--wao-icon-arrow-up, url(../assets/action-icons/arrow-up.svg)); }
+.ri-robot-2-line { --wao-icon-stencil: var(--wao-icon-robot, url(../assets/action-icons/robot.svg)); }
+.ri-notification-3-line, .ri-notification-line { --wao-icon-stencil: var(--wao-icon-bell, url(../assets/action-icons/bell.svg)); }
+.ri-history-line { --wao-icon-stencil: var(--wao-icon-history, url(../assets/action-icons/history.svg)); }
+.ri-file-line { --wao-icon-stencil: var(--wao-icon-file-blank, url(../assets/action-icons/file-blank.svg)); }
+.ri-image-add-line { --wao-icon-stencil: var(--wao-icon-image-add, url(../assets/action-icons/image-add.svg)); }
+.ri-shield-check-line { --wao-icon-stencil: var(--wao-icon-shield, url(../assets/action-icons/shield.svg)); }
+.ri-sun-line { --wao-icon-stencil: var(--wao-icon-sun, url(../assets/action-icons/sun.svg)); }
+.ri-cloud-line { --wao-icon-stencil: var(--wao-icon-cloud, url(../assets/action-icons/cloud.svg)); }
+.ri-apps-2-line, .ri-layout-grid-line { --wao-icon-stencil: var(--wao-icon-grid, url(../assets/action-icons/grid.svg)); }
+.ri-star-line { --wao-icon-stencil: var(--wao-icon-star, url(../assets/action-icons/star.svg)); }
+.ri-eye-line { --wao-icon-stencil: var(--wao-icon-eye, url(../assets/action-icons/eye.svg)); }
+.ri-calendar-line, .ri-calendar-2-line { --wao-icon-stencil: var(--wao-icon-calendar, url(../assets/action-icons/calendar.svg)); }
+.ri-calendar-check-line { --wao-icon-stencil: var(--wao-icon-calendar-check, url(../assets/action-icons/calendar-check.svg)); }
+.ri-key-2-line { --wao-icon-stencil: var(--wao-icon-key, url(../assets/action-icons/key.svg)); }
+.ri-subtract-line { --wao-icon-stencil: var(--wao-icon-minus, url(../assets/action-icons/minus.svg)); }
+.ri-attachment-line { --wao-icon-stencil: var(--wao-icon-attachment, url(../assets/action-icons/attachment.svg)); }
+.ri-save-3-line, .ri-save-line { --wao-icon-stencil: var(--wao-icon-save, url(../assets/action-icons/save.svg)); }
+.ri-archive-line { --wao-icon-stencil: var(--wao-icon-archive, url(../assets/action-icons/archive.svg)); }
+.ri-reply-line { --wao-icon-stencil: var(--wao-icon-reply, url(../assets/action-icons/reply.svg)); }
+.ri-send-plane-line { --wao-icon-stencil: var(--wao-icon-send, url(../assets/action-icons/send.svg)); }
+.ri-checkbox-multiple-line, .ri-checkbox-multiple-blank-line { --wao-icon-stencil: var(--wao-icon-select-many, url(../assets/action-icons/select-many.svg)); }
+.ri-checkbox-blank-line { --wao-icon-stencil: var(--wao-icon-checkbox-open, url(../assets/action-icons/checkbox-open.svg)); }
+.ri-checkbox-line { --wao-icon-stencil: var(--wao-icon-checkbox-done, url(../assets/action-icons/checkbox-done.svg)); }
+.ri-route-line { --wao-icon-stencil: var(--wao-icon-route, url(../assets/action-icons/route.svg)); }
+.ri-expand-diagonal-line { --wao-icon-stencil: var(--wao-icon-expand, url(../assets/action-icons/expand.svg)); }
+.ri-collapse-diagonal-line { --wao-icon-stencil: var(--wao-icon-collapse, url(../assets/action-icons/collapse.svg)); }
+.ri-camera-line { --wao-icon-stencil: var(--wao-icon-camera, url(../assets/action-icons/camera.svg)); }
+.ri-layout-left-line, .ri-side-bar-line { --wao-icon-stencil: var(--wao-icon-panel-left, url(../assets/action-icons/panel-left.svg)); }
+.ri-layout-right-line { --wao-icon-stencil: var(--wao-icon-panel-right, url(../assets/action-icons/panel-right.svg)); }
+.ri-customer-service-2-line { --wao-icon-stencil: var(--wao-icon-headset, url(../assets/action-icons/headset.svg)); }
+
+:is(i, span):is(
+  .ri-chat-3-line, .ri-chat-voice-fill, .ri-chat-unread-line, .ri-chat-unread-fill, .ri-flag-line,
+  .ri-flag-2-line, .ri-at-line, .ri-user-3-line, .ri-user-line, .ri-team-line,
+  .ri-group-line, .ri-file-cloud-line, .ri-file-cloud-fill, .ri-chat-thread-line, .ri-chat-thread-fill,
+  .ri-checkbox-circle-line, .ri-price-tag-3-line, .ri-price-tag-line, .ri-menu-fold-2-line, .ri-folder-line,
+  .ri-folder-2-line, .ri-folder-open-line, .ri-folder-add-line, .ri-file-text-line, .ri-file-list-2-line,
+  .ri-file-add-line, .ri-file-paper-2-line, .ri-table-line, .ri-file-excel-2-line, .ri-artboard-line,
+  .ri-draft-line, .ri-add-line, .ri-add-circle-line, .ri-search-line, .ri-search-2-line,
+  .ri-close-line, .ri-check-line, .ri-delete-bin-line, .ri-delete-bin-6-line, .ri-more-line,
+  .ri-more-fill, .ri-edit-line, .ri-pencil-line, .ri-edit-2-line, .ri-file-copy-line,
+  .ri-file-copy-2-line, .ri-settings-3-line, .ri-settings-4-line, .ri-links-line, .ri-link-m,
+  .ri-external-link-line, .ri-download-2-line, .ri-download-line, .ri-upload-2-line, .ri-upload-line,
+  .ri-image-line, .ri-image-2-line, .ri-book-2-line, .ri-book-open-line, .ri-time-line,
+  .ri-time-5-line, .ri-pushpin-line, .ri-lock-line, .ri-lock-2-line, .ri-arrow-right-s-line,
+  .ri-arrow-down-s-line, .ri-arrow-left-s-line, .ri-arrow-up-s-line, .ri-arrow-down-s-fill, .ri-arrow-right-s-fill,
+  .ri-error-warning-line, .ri-alert-line, .ri-loader-4-line, .ri-refresh-line, .ri-restart-line,
+  .ri-information-line, .ri-sparkling-2-line, .ri-sparkling-line, .ri-stack-line, .ri-sticky-note-line,
+  .ri-arrow-right-up-line, .ri-arrow-right-line, .ri-arrow-left-line, .ri-arrow-down-line, .ri-arrow-up-line,
+  .ri-robot-2-line, .ri-notification-3-line, .ri-notification-line, .ri-history-line, .ri-file-line,
+  .ri-image-add-line, .ri-shield-check-line, .ri-sun-line, .ri-cloud-line, .ri-apps-2-line,
+  .ri-layout-grid-line, .ri-star-line, .ri-eye-line, .ri-calendar-line, .ri-calendar-2-line,
+  .ri-calendar-check-line, .ri-key-2-line, .ri-subtract-line, .ri-attachment-line, .ri-save-3-line,
+  .ri-save-line, .ri-archive-line, .ri-reply-line, .ri-send-plane-line, .ri-checkbox-multiple-line,
+  .ri-checkbox-multiple-blank-line, .ri-checkbox-blank-line, .ri-checkbox-line, .ri-route-line, .ri-expand-diagonal-line,
+  .ri-collapse-diagonal-line, .ri-camera-line, .ri-layout-left-line, .ri-side-bar-line, .ri-layout-right-line,
+  .ri-customer-service-2-line
+)::before {
+  content: '';
+  display: inline-block;
+  inline-size: 1em;
+  block-size: 1em;
+  vertical-align: -0.12em;
+  forced-color-adjust: preserve-parent-color;
+  background: currentColor;
+  -webkit-mask: var(--wao-icon-stencil) center / contain no-repeat;
+  mask: var(--wao-icon-stencil) center / contain no-repeat;
+}

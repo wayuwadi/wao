@@ -14,15 +14,17 @@ import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
-import { personalNavigationIcon } from '@/config/navigationIcons'
+import { actionIconArtwork } from '@/config/actionIcons'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
 import '@/styles/communication.css'
 
-const messageArtwork = personalNavigationIcon('communication')
-const filesArtwork = personalNavigationIcon('files')
-const tagArtwork = personalNavigationIcon('filter-tag')
+const tagArtwork = actionIconArtwork('tag', 'filter-tag')
+const groupsArtwork = actionIconArtwork('fold-groups', 'filter-collapse')
+const settingsArtwork = actionIconArtwork('settings')
+const openTagArtwork = actionIconArtwork('caret-down', 'filter-tag-expanded')
+const closedTagArtwork = actionIconArtwork('caret-right', 'filter-tag-collapsed')
 
 const session = useSessionStore(),
   store = useConversations(),
@@ -61,17 +63,17 @@ const query = ref(''),
 const groupMode = ref(false), searchingList = ref(false)
 const groupsOpen = ref(false), groupOptions = ref(false), tagsOpen = ref(true)
 const shortcuts = [
-  ['全部', '消息', 'ri-chat-voice-fill', 'accent', messageArtwork],
-  ['未读', '未读', 'ri-chat-unread-fill', 'accent', personalNavigationIcon('filter-unread')],
-  ['标记', '标记', 'ri-flag-2-fill', 'warning', personalNavigationIcon('filter-flagged')],
-  ['@我', '@我', 'ri-at-line', 'neutral', personalNavigationIcon('filter-mention')],
+  ['全部', '消息', actionIconArtwork('chat-inbox', 'filter-messages')],
+  ['未读', '未读', actionIconArtwork('chat-unread', 'filter-unread')],
+  ['标记', '标记', actionIconArtwork('flag', 'filter-flagged')],
+  ['@我', '@我', actionIconArtwork('mention', 'filter-mention')],
 ] as const
 const categories = [
-  ['单聊', '单聊', 'ri-user-3-line', 'neutral', personalNavigationIcon('filter-person')],
-  ['群聊', '群组', 'ri-team-line', 'neutral', personalNavigationIcon('filter-group')],
-  ['云文档', '云文档', 'ri-file-cloud-fill', 'accent', filesArtwork],
-  ['话题', '话题', 'ri-chat-thread-line', 'neutral', personalNavigationIcon('filter-topic')],
-  ['已完成', '已完成', 'ri-checkbox-circle-fill', 'success', personalNavigationIcon('filter-done')],
+  ['单聊', '单聊', actionIconArtwork('person', 'filter-person')],
+  ['群聊', '群组', actionIconArtwork('group', 'filter-group')],
+  ['云文档', '云文档', actionIconArtwork('cloud-document', 'filter-documents')],
+  ['话题', '话题', actionIconArtwork('thread', 'filter-topic')],
+  ['已完成', '已完成', actionIconArtwork('done', 'filter-done')],
 ] as const
 const tags = computed(() => [...new Set(store.state.rooms.map(r => r.label).filter((l): l is string => !!l))])
 const filterTitle = computed(() => filter.value.startsWith('tag:') ? filter.value.slice(4)
@@ -388,19 +390,19 @@ onBeforeUnmount(() => {
     </div>
     <nav v-if="groupsOpen && !creating && !(folded && current)" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
       <header class="im-row">
-        <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon icon="ri-menu-fold-2-line" />分组</button>
-        <button class="im-icon" aria-label="分组设置" :aria-expanded="groupOptions" @click="groupOptions=!groupOptions"><WaoActionIcon icon="ri-settings-4-line" /></button>
+        <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-bind="groupsArtwork ?? {}" />分组</button>
+        <button class="im-icon" aria-label="分组设置" :aria-expanded="groupOptions" @click="groupOptions=!groupOptions"><WaoActionIcon v-bind="settingsArtwork ?? {}" /></button>
       </header>
       <div v-if="groupOptions" class="im-group-options">
         <button @click="start([],true)">创建群聊</button>
         <button v-if="browserNotifications && webPermission==='default'" @click="enableNotifications">开启桌面通知</button>
         <button v-if="current" @click="fold(true); groupOptions=false">收起会话列表</button>
       </div>
-      <button v-for="[id,label,icon,tone,artwork] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
-      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon :icon="tagsOpen?'ri-arrow-down-s-fill':'ri-arrow-right-s-fill'" :selected="false" variant="tile" />标签</button>
+      <button v-for="[id,label,artwork] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
+      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon v-bind="(tagsOpen ? openTagArtwork : closedTagArtwork) ?? {}" :selected="false" />标签</button>
       <template v-if="tagsOpen">
-        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon icon="ri-price-tag-3-line" v-bind="tagArtwork ?? {}" :selected="filter==='tag:'+label" variant="tile" /><span class="im-clip">{{label}}</span></button>
-        <button v-for="[id,label,icon,tone,artwork] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
+        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon v-bind="tagArtwork ?? {}" :selected="filter==='tag:'+label" /><span class="im-clip">{{label}}</span></button>
+        <button v-for="[id,label,artwork] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
       </template>
     </nav>
     <aside class="im-inbox">
