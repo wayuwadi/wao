@@ -150,9 +150,9 @@ export const fileUrl = (id: string, seq: number, idx = 0) =>
   idx > 0 ? path + '/' + id + '/files/' + seq + '/' + idx : path + '/' + id + '/files/' + seq
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
-export const change = (id: string, m: Message, body: string, recall = false) =>
+export const change = (id: string, m: Message, body: string, recall = false, richBody?: string) =>
   data<void>(
-    http.patch(path + '/' + id + '/messages/' + m.seq, { body, recall, revision: m.revision }),
+    http.patch(path + '/' + id + '/messages/' + m.seq, { body, richBody, recall, revision: m.revision }),
   )
 export const react = (id: string, seq: number, emoji: string) =>
   data<void>(

@@ -157,7 +157,11 @@ export function buildMessageSegments(input: {
     for (const child of Array.from(root.childNodes)) {
       if (child.nodeType === Node.TEXT_NODE) {
         const text = child.textContent?.trim()
-        if (text) pushHtml(segments, `<p>${text}</p>`)
+        if (text) {
+          const paragraph = document.createElement('p')
+          paragraph.textContent = text
+          pushHtml(segments, paragraph.outerHTML)
+        }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         emitElement(child as Element)
       }

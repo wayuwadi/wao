@@ -176,6 +176,9 @@ public interface ConversationMapper {
         """)
     void insert(String room, long seq, String me, String nonce, String body, Long reply, String file, String type);
 
+    @Select("SELECT rich_body FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled")
+    String ownRichBody(String room, long seq, String me);
+
     @Update("UPDATE im_message SET rich_body=#{html} WHERE room_id=#{room} AND seq=#{seq}")
     void setRichBody(String room, long seq, String html);
 

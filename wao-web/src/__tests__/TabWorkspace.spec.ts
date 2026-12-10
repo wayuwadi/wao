@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -63,6 +63,7 @@ async function setup() {
           { path: '', component: Page, meta: { module: 'home', tabKind: 'module' } },
           { path: 'kb/:id', name: 'kb', component: Page, meta: { tabKind: 'kb' } },
           { path: 'drawings', component: Page, meta: { module: 'drawings', tabKind: 'module' } },
+          { path: 'communication', component: Page, meta: { module: 'communication', tabKind: 'module' } },
           { path: 'projects/:id', name: 'project', component: Page, meta: { tabKind: 'project' } },
         ],
       },
@@ -76,8 +77,42 @@ async function setup() {
 describe('悬浮页面工作区', () => {
   beforeEach(() => localStorage.clear())
   afterEach(() => {
+    vi.unstubAllGlobals()
     wrapper?.unmount()
     document.body.innerHTML = ''
+  })
+  it('消息悬浮窗从标题栏拖出可打开当前会话，失败时保留窗口和草稿供重试', async () => {
+    const openCommunication = vi.fn().mockRejectedValueOnce(new Error('窗口不可用')).mockResolvedValueOnce(undefined)
+    vi.stubGlobal('waoDesktop', { openCommunication })
+    const { router, windows } = await setup()
+    await router.push('/communication')
+    await flushPromises()
+    windows.float('communication')
+    await flushPromises()
+    const panel = document.querySelector<HTMLElement>('[aria-label="消息悬浮窗口"]')!
+    const title = panel.querySelector<HTMLElement>('.window-title')!
+    const input = panel.querySelector('input')!
+    input.value = '草稿'
+    panel.querySelector('article')!.dataset.activeRoom = 'room-visible'
+    title.setPointerCapture = vi.fn()
+    title.hasPointerCapture = () => false
+    function pointer(type: string, x: number) {
+      title.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: 100 }))
+    }
+    for (const [end, x] of [['pointerup', 200], ['pointercancel', -10], ['pointerup', -10]] as const) {
+      pointer('pointerdown', 100)
+      pointer('pointermove', x)
+      pointer(end, x)
+      await flushPromises()
+    }
+    expect(openCommunication.mock.calls).toEqual([['room-visible']])
+    expect(panel.textContent).toContain('独立窗口打开失败')
+    expect(input.value).toBe('草稿')
+    panel.querySelector<HTMLButtonElement>('.window-title button')!.click()
+    await flushPromises()
+    expect(openCommunication).toHaveBeenCalledTimes(2)
+    expect(windows.keys).toEqual([])
+    expect(input.isConnected).toBe(true)
   })
   it('切回普通页签时后台画板仍挂载，但不再参与工作区高度计算', async () => {
     const { router } = await setup()

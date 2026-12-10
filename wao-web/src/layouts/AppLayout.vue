@@ -9,6 +9,7 @@ import { computed, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } f
 import { useRoute, useRouter } from 'vue-router'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
 import NavigationContext from '@/components/nav/NavigationContext.vue'
+import { useChatLinkTabs } from '@/stores/chatLinkTabs'
 import SideNav from '@/components/nav/SideNav.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import UploadQueueStatus from '@/components/files/UploadQueueStatus.vue'
@@ -58,6 +59,10 @@ if (localHost) provide('wao-quick-drawing', quickDrawing)
 async function quickAction(event: Event) {
   const action = (event as CustomEvent).detail
   if (typeof action !== 'string') return
+  if (action === 'comment-mentions') {
+    document.querySelector<HTMLButtonElement>('[data-desktop-action="notifications"][aria-expanded="false"]')?.click()
+    return
+  }
   const chat = communicationQuickTarget(action, conversations.state.rooms)
   if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
@@ -79,6 +84,23 @@ async function refreshDesktop(event: Event) {
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
 if (localHost) {
+  const links = useChatLinkTabs()
+  let channel: BroadcastChannel | undefined
+  onMounted(() => {
+    channel = new BroadcastChannel('wao.workspace.chat-links')
+    channel.onmessage = async ({ data: link }) => {
+      if (!link || !session.account || link.account !== session.account.accountId || link.member !== session.userId
+        || typeof link.path !== 'string' || !/^\/(?![\/\\])/.test(link.path) || typeof link.title !== 'string') return
+      const target = router.resolve(link.path)
+      if (!target.meta.module || target.meta.public || target.name === 'communication-window') return
+      links.remember(target.fullPath, link.title)
+      await router.push(target.fullPath)
+      if (link.account === session.account?.accountId && link.member === session.userId) {
+        await localHost.focusWorkspace?.()
+      }
+    }
+  })
+  onBeforeUnmount(() => channel?.close())
   onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
   onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))
@@ -341,9 +363,9 @@ function onKeydown(e: KeyboardEvent) {
 }
 function openLocatedTask() {
   const id = typeof route.query.task === 'string' ? route.query.task : ''
-  if (id && data.taskById(id)) ui.openTask(id)
+  if (id && data.taskById(id)) ui.openTask(id, typeof route.query.sub === 'string' ? route.query.sub : undefined)
 }
-watch(() => route.query.task, openLocatedTask)
+watch(() => [route.query.task, route.query.sub], openLocatedTask)
 
 // Warm only list metadata, after the initial view. The stores coalesce concurrent navigation.
 if (localHost?.previewRows) {
@@ -393,20 +415,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <main class="main" :inert="isMobile && mobileMenuOpen">
       <Teleport defer to="#mobile-tools-slot" :disabled="!isMobile">
       <header ref="toolbarRef" class="header">
-        <button
-          v-if="desktopToolbar"
-          class="fold"
-          data-desktop-action="fold"
-          :title="nav.collapsed ? '展开导航' : '折叠导航'"
-          :aria-label="nav.collapsed ? '展开导航' : '折叠导航'"
-          :aria-expanded="!nav.collapsed"
-          @click="nav.toggleCollapse"
-        >
-          <i
-            :class="nav.collapsed ? 'ri-menu-unfold-line' : 'ri-menu-fold-line'"
-            aria-hidden="true"
-          ></i>
-        </button>
         <template v-if="desktopToolbar || legacyDesktopToolbar">
           <NavigationContext class="crumb-a" :label="crumbA" />
           <template v-if="crumbB">
@@ -460,7 +468,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
     <nav class="mobile-main-nav" aria-label="手机主入口" :inert="isMobile && mobileMenuOpen">
       <RouterLink to="/" :class="{ active: route.path === '/' }"
-        ><i class="ri-home-4-line"></i>首页</RouterLink
+        ><i :class="route.path === '/' ? 'ri-apps-2-fill' : 'ri-apps-2-line'"></i>工作台</RouterLink
       >
       <RouterLink to="/todo"><i class="ri-checkbox-multiple-line"></i>待办</RouterLink>
       <RouterLink to="/communication"><i class="ri-chat-3-line"></i>消息{{ conversations.unread ? ' · '+(conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</RouterLink>

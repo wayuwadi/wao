@@ -85,7 +85,8 @@ fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
-        let _ = w.emit("quick", format!("communication/{room}"));
+        let action = if room == "mentions" { "comment-mentions".to_owned() } else { format!("communication/{room}") };
+        let _ = w.emit("quick", action);
     }
 }
 
