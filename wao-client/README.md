@@ -81,7 +81,7 @@ npm --prefix wao-client run desktop:dev
 
 ### PC 同步开发
 
-共享页面和桌面工作区从同一提交构建。代码变更自动交付服务端和网站资源，Mac 和 Windows 由使用者在本机构建安装。需要 GitHub 双端构建或 Windows 开发版热更新检查时，手动运行对应的 Actions。Windows 安装包与 Mac 本机更新分别分发，跨平台不共享密码、解锁状态、系统闹钟或本地更新密钥。
+共享页面和桌面工作区从同一提交构建。代码合入 main 后自动交付服务端和网站资源，并通过独立 Actions 构建 Windows x64 试用安装包。可在对应提交的 [Windows installer](https://github.com/wayuwadi/wao/actions/workflows/windows-installer.yml) 运行下载 EXE 制品。Mac 可在本机构建安装。GitHub 双端构建和 Windows 开发版热更新检查可手动运行。Windows 安装包与 Mac 本机更新分别分发，跨平台不共享密码、解锁状态、系统闹钟或本地更新密钥。
 
 在仓库根目录运行 `npm --prefix wao-client run pc:version -- 2.0.0-alpha.35`，将示例版本替换为高于两端现有版本的目标值。省略参数可检查一致性。构建及源代码检查会拦截版本不一致的提交。保持各端应用标识与更新地址不变。
 
