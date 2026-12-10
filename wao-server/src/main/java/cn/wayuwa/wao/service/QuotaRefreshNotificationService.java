@@ -44,15 +44,18 @@ public class QuotaRefreshNotificationService {
 
     private final QuotaRefreshNotificationStateMapper mapper;
     private final FeishuWebhookNotifier notifier;
+    private final QuotaGroupWebhookNotifier groupWebhook;
     private final NotificationSettingsService notificationSettings;
     private final ObjectMapper json;
     private final String homeUrl;
 
     public QuotaRefreshNotificationService(QuotaRefreshNotificationStateMapper mapper,
-            FeishuWebhookNotifier notifier, NotificationSettingsService notificationSettings,
+            FeishuWebhookNotifier notifier, QuotaGroupWebhookNotifier groupWebhook,
+            NotificationSettingsService notificationSettings,
             ObjectMapper json, @Value("${wao.share.base-url:}") String configuredBaseUrl) {
         this.mapper = mapper;
         this.notifier = notifier;
+        this.groupWebhook = groupWebhook;
         this.notificationSettings = notificationSettings;
         this.json = json;
         this.homeUrl = StringUtils.hasText(configuredBaseUrl)
@@ -201,7 +204,8 @@ public class QuotaRefreshNotificationService {
                 title, "green", fields,
                 changes + "\n\n额度来自最新真实采样，可以继续安排需要消耗额度的任务。",
                 homeUrl == null ? null : "查看首页额度", homeUrl);
-        boolean delivered = switch (route) {
+        boolean delivered = route != DeliveryRoute.STATION && groupWebhook.configured()
+                ? groupWebhook.send(card) : switch (route) {
             case AGY_FEISHU -> notifier.notifyAgyQuotaRefresh(card);
             case CODEX_FEISHU -> resetCards ? notifier.notifyResetCardIncrease(card)
                     : notifier.notifyCodexQuotaRefresh(card);

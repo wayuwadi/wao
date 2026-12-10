@@ -57,6 +57,10 @@ AI SSE 等待连接默认上限 16，可通过 `wao.ai.stream.max-concurrency` �
 
 每日共享卦象在北京时间 8 点后生成一次。若部署配置使用 `wao.scheduling.enabled=false`，需在独立的生产私有配置中设置 `wao.tianren.shared-daily-scheduler-enabled: true`，仅启用共享卦象任务；启动约 10 秒后补生成当天缺失结果，此后每分钟检查一次。全局调度已启用的部署沿用普通 `@Scheduled`，不会重复注册独立任务。开发环境默认不启用。
 
+## 额度刷新通知
+
+在服务端私有配置设置 `wao.notifications.quota-group-webhook-url`，值为对应 WAO 群机器人的 HTTPS Webhook 全址。配置后，Codex 额度回升、重置卡增加和 Agy 额度回升只投递到该 WAO 群。接收方返回消息序号后推进采样基线，投递失败时保留基线等待下一次真实采样。未配置此项的部署沿用默认飞书群。地址作为凭据保存。
+
 ## 考勤后台同步配置
 
 当部署使用 `wao.scheduling.enabled=false` 时，普通 `@Scheduled` 考勤任务不会注册。维护者可在独立的生产私有配置中显式设置 `wao.attendance.scheduling-enabled: true`，仅开启已启用成员的 Moka 考勤后台同步；开发环境默认不启用。应用重启后自动注册，默认启动 10 秒后同步一次，此后每次完成后等待 15 分钟，成功后继续渐进补齐历史。
