@@ -122,14 +122,17 @@ const notificationPolling = createVisibilityPoller(refresh, () => 60_000, docume
 async function navigate(path: string | null) {
   if (!path) return
   const target = router.resolve(path)
-  const previousTask = route.query.task
+  const previousPath = route.fullPath
   const identity = `${session.account?.accountId}:${session.currentUser.id}`
   close(false)
   await router.push(path)
   // A repeated task link does not change the query, so the layout's query watcher cannot reopen it.
   const id = target.query.task
-  if (typeof id === 'string' && id === previousTask && route.fullPath === target.fullPath
-      && identity === `${session.account?.accountId}:${session.currentUser.id}` && data.taskById(id)) ui.openTask(id, typeof target.query.sub === 'string' ? target.query.sub : undefined)
+  if (typeof id === 'string' && route.fullPath === previousPath && route.query.task === id
+      && route.query.sub === target.query.sub && identity === `${session.account?.accountId}:${session.currentUser.id}`
+      && data.taskById(id)) {
+    ui.openTask(id, typeof target.query.sub === 'string' ? target.query.sub : undefined)
+  }
 }
 
 function timeText(value: string | null): string {
