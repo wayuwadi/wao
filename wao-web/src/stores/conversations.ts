@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useSessionStore } from './session'
 import {
+  acknowledgeUrgent,
   avatarUrl,
   inbox,
   messages as fetchMessages,
@@ -128,7 +129,7 @@ export const useConversations = defineStore('conversations', () => {
 
   function clearRooms() {
     recent.clear()
-    state.value = { rooms: [], people: [], calls: [] }
+    state.value = { rooms: [], people: [], calls: [], urgent: [] }
     ready.value = false
   }
 
@@ -252,7 +253,7 @@ export const useConversations = defineStore('conversations', () => {
     const cached = await loadConversationCache(scope)
     if (scope !== currentScope()) return
     if (cached.inbox && request === key && !ready.value) {
-      state.value = { ...cached.inbox, calls: [] }
+      state.value = { ...cached.inbox, calls: [], urgent: [] }
       ready.value = true
       lastSavedInboxSignature = inboxSignature(state.value)
     }
@@ -347,12 +348,20 @@ export const useConversations = defineStore('conversations', () => {
     } catch { /* Background polling also picks up confirmed reads. */ }
     void refresh()
   }
+  async function confirmUrgent(room: string, seq: number) {
+    const scope = receiptKey()
+    await acknowledgeUrgent(room, seq)
+    if (scope !== receiptKey()) return
+    state.value = { ...state.value, urgent: state.value.urgent?.filter(item => item.roomId !== room || item.seq !== seq) }
+    receiptConfirmed()
+  }
 
   return {
     state,
     ready,
     error,
     refresh,
+    confirmUrgent,
     unread,
     recentPage,
     rememberPage,

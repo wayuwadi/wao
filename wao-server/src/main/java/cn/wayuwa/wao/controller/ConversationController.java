@@ -193,7 +193,8 @@ public class ConversationController {
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
             @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
-            @RequestParam(required = false) String richBody) throws IOException {
+            @RequestParam(required = false) String richBody,
+            @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
         String me = actor(request);
         if (files == null || files.isEmpty() || files.size() > 20)
             throw new BadRequestException("请上传 1 至 20 个附件");
@@ -212,7 +213,7 @@ public class ConversationController {
                     "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             uploads.add(new Upload(name, type, file.getBytes()));
         }
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody), uploads));
+        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody, urgentRecipients), uploads));
     }
 
     @GetMapping("/{id}/files/{seq}")
@@ -232,6 +233,20 @@ public class ConversationController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                 .contentType(MediaType.parseMediaType(file.mediaType())).body(file.payload());
+    }
+
+    @PostMapping("/{id}/urgent/{seq}")
+    public ApiResponse<Void> makeUrgent(HttpServletRequest request, @PathVariable String id,
+            @PathVariable long seq, @RequestBody List<String> recipients) {
+        service.makeUrgent(actor(request), id, seq, recipients);
+        return ApiResponse.ok(null);
+    }
+
+    @PutMapping("/{id}/urgent/{seq}/ack")
+    public ApiResponse<Void> acknowledgeUrgent(HttpServletRequest request, @PathVariable String id,
+            @PathVariable long seq) {
+        service.acknowledgeUrgent(actor(request), id, seq);
+        return ApiResponse.ok(null);
     }
 
     @PutMapping("/{id}/read/{seq}")

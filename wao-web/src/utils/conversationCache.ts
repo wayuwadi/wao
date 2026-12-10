@@ -177,7 +177,7 @@ export async function loadConversationCache(scope: string): Promise<LoadedConver
       const pages: CachedConversationPage[] = []
       for (const { value } of snapshotEntries) {
         if (value.kind === 'inbox' && value.inbox && Array.isArray(value.inbox.rooms)) {
-          inbox = { ...value.inbox, calls: [] }
+          inbox = { ...value.inbox, calls: [], urgent: [] }
         } else if (
           value.kind === 'page' &&
           typeof value.roomId === 'string' &&
@@ -215,6 +215,7 @@ export async function saveInboxCache(scope: string, inbox: Inbox): Promise<void>
       rooms: inbox.rooms,
       people: inbox.people,
       calls: [],
+      urgent: [],
       latestClientVersion: inbox.latestClientVersion ?? null,
     })
     await runWithRetry(async (db) => {

@@ -42,7 +42,48 @@ public interface ConversationMapper {
                   boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
-                   String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType) {}
+                   String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
+                   boolean urgent) {}
+    record UrgentNotice(String roomId, long seq, String sender, String roomTitle, String preview) {}
+
+    @Select("""
+        SELECT u.room_id,u.seq,a.name AS sender,r.title AS room_title,
+               COALESCE(NULLIF(LEFT(m.body,240),''),m.file_name,'附件') AS preview
+        FROM im_urgent_recipient u
+        JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
+        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved
+        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
+        JOIN member a ON a.id=m.sender_id
+        WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
+        ORDER BY m.created_at,u.room_id,u.seq LIMIT 50
+        """)
+    List<UrgentNotice> pendingUrgent(String me);
+
+    @Select("""
+        SELECT p.member_id FROM im_participant p
+        WHERE p.room_id=#{room} AND p.member_id<>#{me}
+          AND EXISTS (SELECT 1 FROM account a WHERE a.member_id=p.member_id AND a.status='ACTIVE')
+        """)
+    List<String> urgentCandidates(String room, String me);
+
+    @Insert("""
+        INSERT INTO im_urgent_recipient(room_id,seq,member_id) VALUES(#{room},#{seq},#{member})
+        ON DUPLICATE KEY UPDATE acknowledged_at=im_urgent_recipient.acknowledged_at
+        """)
+    void addUrgentRecipient(String room, long seq, String member);
+
+    @Select("""
+        SELECT EXISTS(SELECT 1 FROM im_message
+          WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled)
+        """)
+    boolean canUrgentMessage(String room, long seq, String me);
+
+    @Update("""
+        UPDATE im_urgent_recipient SET acknowledged_at=NOW(6)
+        WHERE room_id=#{room} AND seq=#{seq} AND member_id=#{me} AND acknowledged_at IS NULL
+        """)
+    void acknowledgeUrgent(String room, long seq, String me);
+
     record AttachmentMeta(long seq, int idx, String fileName, String mediaType) {}
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
@@ -138,7 +179,9 @@ public interface ConversationMapper {
           m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body,
           COALESCE(q.bot_name,qa.name) AS quote_author,
           CASE WHEN q.recalled THEN NULL ELSE q.file_name END AS quote_file_name,
-          CASE WHEN q.recalled THEN NULL ELSE q.media_type END AS quote_media_type
+          CASE WHEN q.recalled THEN NULL ELSE q.media_type END AS quote_media_type,
+          NOT m.recalled AND EXISTS (SELECT 1 FROM im_urgent_recipient urgent
+            WHERE urgent.room_id=m.room_id AND urgent.seq=m.seq) AS urgent
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq

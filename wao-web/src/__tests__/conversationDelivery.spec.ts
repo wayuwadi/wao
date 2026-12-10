@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RoomThread from '@/components/chat/RoomThread.vue'
+import ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
@@ -88,6 +89,68 @@ describe('聊天发送与阅读', () => {
     expect(await prepare()).toBe(false)
     expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
   })
+  it('输入 @ 显示会话成员，Enter 选中候选人且不发送', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    await start()
+    await w.setProps({
+      people: [
+        { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 0 },
+        { roomId: 'r', memberId: 'other', name: '小李', joinedSeq: 0, readSeq: 0 },
+      ],
+    })
+    const textarea = w.get<HTMLTextAreaElement>('[aria-label="发送消息"]')
+    await textarea.setValue('邮件 x@y')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+    await textarea.setValue('你好@小')
+    expect(w.get('[role="listbox"]').text()).toBe('小李')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(textarea.element.value).toBe('你好@小李 ')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('富文本里的 @ 可选人并保留前面的正文', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start()
+    await w.setProps({
+      people: [{ roomId: 'r', memberId: 'other', name: '小李', joinedSeq: 0, readSeq: 0 }],
+    })
+    await w.get('button[aria-label="文本格式"]').trigger('click')
+    await flushPromises()
+    const richEditor = w.getComponent(ChatRichEditor)
+    richEditor.vm.insert('前文 @小')
+    await flushPromises()
+    await w.get('[role="option"]').trigger('click')
+    expect(w.get('[contenteditable="true"]').text()).toContain('前文 @小李')
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+  })
+
+  it('通过发送选项加急只通知显式选择的群成员', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    await start({ ...room, direct: false })
+    await w.setProps({
+      people: ['b', 'a', 'c'].map(memberId => ({ roomId: 'r', memberId, name: memberId, joinedSeq: 0, readSeq: 0 })),
+    })
+    await w.get('[aria-label="发送消息"]').setValue('需要现在处理')
+    await w.get('[aria-label="发送选项"]').trigger('click')
+    await flushPromises()
+    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急通知')!.click()
+    await flushPromises()
+    const dialog = document.querySelector('[aria-label="发送加急通知"]')!
+    const submit = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '加急发送')!
+    expect(submit.disabled).toBe(true)
+    const checkboxes = dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+    expect(checkboxes).toHaveLength(2)
+    checkboxes[1]!.click()
+    await flushPromises()
+    submit.click()
+    await flushPromises()
+    expect(send.mock.calls[0]![1]).toMatchObject({ body: '需要现在处理', urgentRecipients: ['c'] })
+    expect(w.get('[data-outgoing] .im-urgent-label').text()).toBe('加急')
+  })
+
   it('群主可任免管理员，管理员有成员管理入口，普通成员只读', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const setAdmin = vi.spyOn(api, 'setGroupAdmin').mockResolvedValue()

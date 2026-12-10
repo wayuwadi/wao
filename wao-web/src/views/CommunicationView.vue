@@ -72,6 +72,12 @@ const skin = ref('经典'),
   skins = ['经典', '极光', '冰川', '纸墨', '森林', '星云']
 const sky = ref<InstanceType<typeof ConversationSky>>()
 const current = computed(() => store.state.rooms.find((r) => r.id === active.value))
+const focusMessage = computed(() => {
+  const { room, message } = router.currentRoute.value.query
+  if (room !== active.value || typeof message !== 'string' || !/^[1-9]\d*$/.test(message)) return undefined
+  const seq = Number(message)
+  return Number.isSafeInteger(seq) ? seq : undefined
+})
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
 const directAvatar = (r: Room) => {
   const p = r.direct && people(r.id).find(p => p.memberId !== me.value)
@@ -444,6 +450,7 @@ onBeforeUnmount(() => {
       :people="people(current.id)"
       :contacts="contacts"
       :visible="!list && !creating && pageVisible"
+      :focus-message="focusMessage"
       @contacts="loadContacts"
       @back="list = true"
       @appearance="appearance = !appearance"

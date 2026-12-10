@@ -77,9 +77,9 @@ public class ConversationService {
         return db.contacts().stream().filter(m -> !m.id().equals(me)).toList();
     }
 
-    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion) {
+    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion, List<UrgentNotice> urgent) {
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null);
+            this(rooms, people, calls, null, List.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
@@ -91,8 +91,11 @@ public class ConversationService {
         public Create(List<String> members, String title, String nonce) { this(members,title,nonce,false); }
     }
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
-    public record Send(String nonce, String body, Long reply, String richBody) {
-        public Send(String nonce, String body, Long reply) { this(nonce,body,reply,null); }
+    public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
+        public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null); }
+        public Send(String nonce, String body, Long reply, String richBody) {
+            this(nonce, body, reply, richBody, null);
+        }
     }
     public record Change(int revision, String body, boolean recall, String richBody) {
         public Change(int revision, String body, boolean recall) { this(revision, body, recall, null); }
@@ -131,7 +134,7 @@ public class ConversationService {
                     person.clientPlatform(),
                     outdated);
         }).toList();
-        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest);
+        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me));
     }
 
     @Transactional(readOnly = true)
@@ -428,6 +431,8 @@ public class ConversationService {
         String body = clean(input.body(), 12000);
         if (body.isEmpty() && files.isEmpty()) throw new BadRequestException("请填写消息");
         if (input.reply() != null) visible(a, input.reply());
+        Set<String> urgent = input.urgentRecipients() == null || input.urgentRecipients().isEmpty()
+                ? Set.of() : urgentRecipients(me, room, input.urgentRecipients());
         long seq = a.lastSeq() + 1;
         Upload primary = files.isEmpty() ? null : files.get(0);
         db.insert(room, seq, me, token, body, input.reply(),
@@ -442,8 +447,31 @@ public class ConversationService {
                 db.attachExtra(room, seq, i, extra.name(), extra.type(), extra.bytes());
             }
         }
+        for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         db.advance(room, seq);
         return seq;
+    }
+
+    private Set<String> urgentRecipients(String me, String room, List<String> requested) {
+        if (requested == null || requested.isEmpty()) throw new BadRequestException("请选择加急收件人");
+        Set<String> recipients = new LinkedHashSet<>(requested);
+        if (recipients.contains(null) || !new HashSet<>(db.urgentCandidates(room, me)).containsAll(recipients)) {
+            throw new BadRequestException("加急收件人必须是当前会话中的其他成员");
+        }
+        return recipients;
+    }
+
+    public void makeUrgent(String me, String room, long seq, List<String> requested) {
+        visible(access(me, room, true), seq);
+        if (!db.canUrgentMessage(room, seq, me)) throw new ForbiddenException("只能加急自己发送的消息");
+        for (String recipient : urgentRecipients(me, room, requested)) {
+            db.addUrgentRecipient(room, seq, recipient);
+        }
+    }
+
+    public void acknowledgeUrgent(String me, String room, long seq) {
+        visible(access(me, room, true), seq);
+        db.acknowledgeUrgent(room, seq, me);
     }
 
     public void read(String me, String room, long seq) {

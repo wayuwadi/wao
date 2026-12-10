@@ -4,6 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
+import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 
 const props = defineProps<{
@@ -15,7 +16,7 @@ const props = defineProps<{
   resolveImage?: (key: string) => File | undefined
   imageVersion?: number
 }>()
-const emit = defineEmits<{ change: [text: string, html: string]; focus: [] }>()
+const emit = defineEmits<{ change: [text: string, html: string]; focus: []; caret: [] }>()
 
 const inlineEmoji = Node.create({
   name: 'chatEmoji',
@@ -182,6 +183,12 @@ const editor = useEditor({
           .map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] })),
       },
   editorProps: {
+    handleDOMEvents: {
+      compositionend() {
+        queueMicrotask(() => emit('caret'))
+        return false
+      },
+    },
     attributes: {
       role: 'textbox',
       'aria-multiline': 'true',
@@ -194,6 +201,10 @@ const editor = useEditor({
   },
   onUpdate({ editor }) {
     emit('change', editor.getText({ blockSeparator: '\n' }), editor.getHTML())
+    if (!editor.view.composing) emit('caret')
+  },
+  onSelectionUpdate({ editor }) {
+    if (!editor.view.composing) emit('caret')
   },
 })
 
@@ -209,6 +220,7 @@ watch(
   (value) => {
     editor.value?.setOptions({
       editorProps: {
+        ...editor.value.options.editorProps,
         attributes: {
           role: 'textbox',
           'aria-multiline': 'true',
@@ -243,7 +255,37 @@ function link() {
   else if (/^https?:\/\//i.test(href)) chain?.setLink({ href }).run()
 }
 
+function textBeforeCaret() {
+  const selection = editor.value?.state.selection
+  return selection?.empty
+    ? selection.$from.parent.textBetween(0, selection.$from.parentOffset, '', '￼')
+    : ''
+}
 defineExpose({
+  mentionAtCaret() {
+    const selection = editor.value?.state.selection
+    return selection?.empty ? chatMentionAt(textBeforeCaret(), selection.from) : undefined
+  },
+  replaceMention(range: ChatMention, name: string) {
+    editor.value?.chain().focus().insertContentAt(range, { type: 'text', text: '@' + name + ' ' }).run()
+  },
+  insertMentionTrigger() {
+    const prefix = /[\p{L}\p{N}]$/u.test(textBeforeCaret()) ? ' ' : ''
+    editor.value?.chain().focus().insertContent({ type: 'text', text: prefix + '@' }).run()
+  },
+  mentionAccessibility(menuId?: string, optionId?: string) {
+    const input = editor.value?.view.dom
+    if (!input) return
+    if (menuId) {
+      input.setAttribute('aria-controls', menuId)
+      input.setAttribute('aria-autocomplete', 'list')
+      if (optionId) input.setAttribute('aria-activedescendant', optionId)
+    } else {
+      input.removeAttribute('aria-controls')
+      input.removeAttribute('aria-autocomplete')
+    }
+    if (!optionId) input.removeAttribute('aria-activedescendant')
+  },
   selectPlainRange(from: number, to: number) {
     const pos = (offset: number) => offset + props.text.slice(0, offset).split('\n').length
     editor.value?.commands.setTextSelection({ from: pos(from), to: pos(to) })
