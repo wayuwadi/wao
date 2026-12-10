@@ -7,7 +7,8 @@ const options = {
   doc: ['document-add', 'accent'],
   folder: ['folder-add', 'warning'],
   template: ['document-template', 'accent'],
-  table: ['sheet', 'success'],
+  spreadsheet: ['sheet', 'success'],
+  drawing: ['drawing', 'accent'],
 } as const
 const props = defineProps<{ kind: keyof typeof options }>()
 const artwork = computed(() => actionIconArtwork(options[props.kind][0]))
