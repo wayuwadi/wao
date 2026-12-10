@@ -60,6 +60,14 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   })
 }
 
+const surfaceKey = 'wao-theme-surface'
+const surface = ref<'mist' | 'neutral'>('mist')
+try { if (localStorage.getItem(surfaceKey) === 'neutral') surface.value = 'neutral' } catch { /* Use default. */ }
+watch(surface, value => {
+  document.documentElement.dataset.surface = value
+  try { localStorage.setItem(surfaceKey, value) } catch { /* Session only. */ }
+}, { immediate: true })
+
 export function useTheme() {
   function setTheme(next: ThemeMode) {
     mode.value = next
@@ -75,6 +83,7 @@ export function useTheme() {
   return {
     mode,
     effective,
+    surface,
     setTheme,
     toggleTheme,
   }

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 interface Point { left: number; top: number }
 
 /** 让全局悬浮入口可拖拽，并把最终位置保存在当前浏览器。 */
-export function useFloatingDrag(storageKey: string) {
+export function useFloatingDrag(storageKey: string, onDropOutside?: () => void) {
   const position = ref<Point | null>(load(storageKey))
   const dragging = ref(false)
   const moving = ref(false)
@@ -83,7 +83,10 @@ export function useFloatingDrag(storageKey: string) {
 
   function onPointerUp(event: PointerEvent) {
     if (event.pointerId !== pointerId) return
+    const outside = event.clientX < 0 || event.clientY < 0 ||
+      event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
     finishDrag()
+    if (event.type === 'pointerup' && moved && outside) onDropOutside?.()
   }
 
   function finishDrag() {

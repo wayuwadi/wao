@@ -81,8 +81,18 @@ function selectTab(tab: Tab) {
   router.push(tab.path)
 }
 
+function floatTab(key: string) {
+  if (key === 'communication' && window.waoDesktop?.openCommunication) {
+    const visibleRoom = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
+    const room = visibleRoom || new URL(tabs.tabs.find(tab => tab.key === key)?.path || '/communication', location.origin).searchParams.get('room')
+    void window.waoDesktop.openCommunication(room || undefined).catch(() => windows.float(key))
+  } else {
+    windows.float(key)
+  }
+}
+
 function floatMenuTab() {
-  windows.float(menu.key)
+  floatTab(menu.key)
   closeMenu()
 }
 
@@ -92,7 +102,7 @@ function onWorkspaceDragOver(event: DragEvent) {
 function onWorkspaceDrop(event: DragEvent) {
   if (!dragKey.value || !(event.target instanceof Element) || event.target.closest('.tabbar-shell')) return
   event.preventDefault()
-  windows.float(dragKey.value)
+  floatTab(dragKey.value)
   onDragEnd()
 }
 onMounted(() => {
@@ -127,7 +137,11 @@ function onDrop(tab: Tab) {
   dragKey.value = null
   overKey.value = null
 }
-function onDragEnd() {
+function onDragEnd(event?: DragEvent) {
+  if (dragKey.value === 'communication' && window.waoDesktop?.openCommunication && event
+    && (event.clientX < 0 || event.clientY < 0 || event.clientX >= innerWidth || event.clientY >= innerHeight)) {
+    floatTab(dragKey.value)
+  }
   dragKey.value = null
   overKey.value = null
 }
@@ -194,7 +208,7 @@ function mCloseUnpinned() {
       :aria-current="homeTab.key === tabs.activeKey ? 'page' : undefined"
       class="tab home-tab"
       :class="{ active: homeTab.key === tabs.activeKey, over: overKey === homeTab.key }"
-      title="首页固定在页签栏左侧"
+      title="工作台固定在页签栏左侧"
       @click="selectTab(homeTab)"
       @contextmenu.prevent="openMenu($event, homeTab)"
       @dragover.prevent="onDragOver(homeTab)"

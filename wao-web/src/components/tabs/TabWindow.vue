@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePreferenceStore } from '@/stores/preferences'
-import { computed, provide, watch } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 import { pageVisibleKey } from '@/composables/pageVisibility'
 import { useFloatingDrag } from '@/composables/floatingDrag'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
@@ -10,9 +10,28 @@ provide(pageVisibleKey, computed(() => props.visible))
 defineEmits<{ dock: [] }>()
 const windows = useFloatingTabsStore()
 const preferences = usePreferenceStore()
+const canDetach = computed(() => props.pageKey === 'communication' && !!window.waoDesktop?.openCommunication)
+const opening = ref(false)
+const openFailed = ref(false)
 const { elementRef, style, dragging, onPointerDown } = useFloatingDrag(
   `wao-tab-window-${props.pageKey}`,
+  detach,
 )
+async function detach() {
+  const host = window.waoDesktop
+  if (!props.floating || !canDetach.value || !host?.openCommunication || opening.value) return
+  const room = elementRef.value?.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
+  opening.value = true
+  openFailed.value = false
+  try {
+    await host.openCommunication(room)
+    windows.dock(props.pageKey)
+  } catch {
+    openFailed.value = true
+  } finally {
+    opening.value = false
+  }
+}
 const windowStyle = computed(() =>
   props.floating
     ? {
@@ -57,10 +76,12 @@ function startDrag(event: PointerEvent) {
       <header v-if="floating" class="window-title">
         <i class="ri-drag-move-2-line" aria-hidden="true"></i>
         <span :title="label">{{ label }}</span>
+        <button v-if="canDetach" type="button" :disabled="opening" @click="detach">在独立窗口打开</button>
         <button type="button" title="收回 Tab，保留页面内容" @click="$emit('dock')">
           <i class="ri-login-box-line"></i>收回 Tab
         </button>
       </header>
+      <p v-if="floating && openFailed" role="status">独立窗口打开失败，可重试。</p>
       <div class="window-content"><slot /></div>
     </section>
   </Teleport>

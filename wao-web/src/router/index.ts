@@ -131,14 +131,13 @@ const router = createRouter({
         {
           path: '',
           name: 'home',
-          component: () => import('@/views/HomeView.vue'),
+          component: () => import('@/views/NavigationView.vue'),
           meta: { module: 'home', tabKind: 'module' },
         },
         {
           path: 'navigation',
           name: 'navigation',
-          component: () => import('@/views/NavigationView.vue'),
-          meta: { module: 'navigation', tabKind: 'module' },
+          redirect: to => ({ name: 'home', query: to.query, hash: to.hash }),
         },
         {
           path: 'features',
@@ -159,7 +158,10 @@ const router = createRouter({
         {
           path: 'projects/:id',
           name: 'project',
-          redirect: to => ({ path: '/todo', query: { list: String(to.params.id), ...(to.query.view === 'list' ? { layout: 'table' } : {}) } }),
+          redirect: to => {
+            const { view, ...context } = to.query
+            return { path: '/todo', query: { ...context, list: String(to.params.id), ...(view === 'list' && { layout: 'table' }) } }
+          },
           meta: { module: 'projects', tabKind: 'project' },
         },
         ...['wao/hub', 'wao/skills', 'wao/skills/:pathMatch(.*)*'].map(path => ({ path, redirect: legacyCapabilityRedirect })),

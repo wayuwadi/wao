@@ -5,6 +5,7 @@ import { useTaskEditorUpload } from '@/composables/taskEditorUpload'
 const uploadEditorFile = useTaskEditorUpload()
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useCommentMentions } from '@/composables/commentMentions'
 import { useUiStore } from '@/stores/ui'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
@@ -134,7 +135,7 @@ function pasteCommentImage(event: ClipboardEvent) {
   const file = Array.from(event.clipboardData?.files ?? []).find(item => item.type.startsWith('image/'))
   if (file) { event.preventDefault(); void uploadCommentImage(file) }
 }
-const mentionOpen = ref(false)
+const { compose, mentionPeople, chooseMention, findMention, dismissMention } = useCommentMentions(commentText, () => task.value?.id || '')
 const sendingComment = ref(false)
 const aiStarting = ref(false)
 const aiLauncherOpen = ref(false)
@@ -170,6 +171,7 @@ watch(
   () => {
     menu.value = null
     commentText.value = ''
+    dismissMention()
     openSubId.value = null
     aiLauncherOpen.value = false
     aiUpdateOpen.value = false
@@ -288,17 +290,6 @@ const comments = computed(() =>
     }
   }).reverse(),
 )
-const mentionQuery = computed(() => {
-  const match = commentText.value.match(/(?:^|\s)@([^\s@]*)$/)
-  return match ? (match[1] ?? '').toLowerCase() : null
-})
-const mentionCandidates = computed(() => mentionQuery.value === null ? [] : session.members
-  .filter((m) => m.name.toLowerCase().includes(mentionQuery.value!)))
-function insertMention(name: string) {
-  commentText.value = commentText.value.replace(/(^|\s)@[^\s@]*$/, `$1@${name} `)
-  mentionOpen.value = false
-}
-
 // ---- 评论的修改 / 删除 ----
 const editingComment = ref<{ index: number; original: Comment } | null>(null)
 const editingText = ref('')
@@ -829,7 +820,8 @@ async function sendComment() {
 function commentKey(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
-    sendComment()
+    if (mentionPeople.value[0]) void chooseMention(mentionPeople.value[0].name)
+    else void sendComment()
   }
 }
 function setStatus(s: TaskStatus) {
@@ -1341,9 +1333,9 @@ async function uploadAttachment(event: Event) {
             <h3 class="comments-title">评论<span v-if="comments.length" class="side-count wao-tabular">{{ comments.length }}</span></h3>
             <div class="comment-input" @focusin="composerExpanded = true">
               <div class="ci-wrap">
-                <textarea v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写条评论，记录最新进展…" @focus="mentionOpen = true" @input="mentionOpen = true" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
-                <div v-if="!openSub && mentionOpen && mentionCandidates.length" class="mention-menu">
-                  <button v-for="member in mentionCandidates" :key="member.id" type="button" @mousedown.prevent="insertMention(member.name)">
+                <textarea ref="compose" v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写条评论，记录最新进展…" @focus="findMention" @input="findMention" @click="findMention" @keydown.esc="dismissMention" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
+                <div v-if="mentionPeople.length" class="mention-menu">
+                  <button v-for="member in mentionPeople" :key="member.id" type="button" @mousedown.prevent @click="chooseMention(member.name)">
                     <span :style="{ background: member.color }">{{ member.initial }}</span>{{ member.name }}
                   </button>
                 </div>
@@ -1352,7 +1344,7 @@ async function uploadAttachment(event: Event) {
                 <button type="button" class="send" :disabled="!commentText.trim() || sendingComment || commentImageUploading" :aria-label="sendingComment ? '发送中' : '发送评论'" @click="sendComment"><i :class="sendingComment ? 'ri-loader-4-line spin' : 'ri-send-plane-2-line'"></i>{{ sendingComment ? '发送中' : '发送' }}</button>
               </div>
             </div>
-            <p class="comment-help">Enter 发送 · Shift + Enter 换行<span v-if="!openSub"> · @成员名 通知对方</span></p>
+            <p class="comment-help">Enter 发送 · Shift + Enter 换行<span> · @成员名 通知对方</span></p>
             <div v-if="comments.length" class="comment-list">
               <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment">
                 <span class="c-av" :style="{ background: cm.color }">{{ cm.initial }}</span>
