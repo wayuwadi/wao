@@ -9,6 +9,9 @@ edition = "2021"
 name = "wao_client_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+live-dev = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

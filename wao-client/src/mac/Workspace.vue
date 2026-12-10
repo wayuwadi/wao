@@ -994,7 +994,7 @@ onMounted(() => {
   void call<boolean>("startup")
     .then((v) => (startup.value = v))
     .catch(fail);
-  void shortcuts();
+  if (import.meta.env.PROD) void shortcuts();
   const onOffline = () => {
     offline.value = true;
   };

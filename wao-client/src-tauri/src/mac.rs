@@ -40,7 +40,10 @@ fn cloud_status(_: &Path) -> Result<i32> {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[cfg(target_os = "macos")]
+#[cfg(not(feature = "live-dev"))]
 const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
+#[cfg(all(target_os = "macos", feature = "live-dev"))]
+const SERVICE: &str = "cn.wayuwa.wao.livedev.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -854,6 +857,18 @@ async fn workspace(
     if label != "main" && !(label.starts_with("reader-") && action == "read") {
         return Err("此窗口仅供阅读".into());
     }
+    #[cfg(feature = "live-dev")]
+    let local_only = std::env::var("WAO_DESKTOP_DEV_ONLINE").as_deref() != Ok("1");
+    #[cfg(feature = "live-dev")]
+    match action.as_str() {
+        "prepare_update" | "prepare_local_update" | "install_update" => return Err("开发版通过源码更新".into()),
+        action if action.starts_with("ui_") => return Err("开发版通过源码更新".into()),
+        "login_hint" if local_only => return Ok(Value::Null),
+        "open" if local_only && (args["email"].is_string() || args["profile"] != "local") => {
+            return Err("开发版默认使用独立本地空间".into());
+        }
+        _ => {}
+    }
     let state = state.inner().clone();
     if action == "prepare_update" {
         return prepare_update(&app, &state, &profile)
@@ -919,14 +934,18 @@ async fn workspace(
             if !args["email"].is_string() {
                 windows_vault::unlock(&window)?;
             }
-            let v = saved_login::login(&root, &login_service, &args, &profile, || {
+            let authenticate = || saved_login::login(&root, &login_service, &args, &profile, || {
                 #[cfg(windows)]
                 { windows_vault::unlock(&window) }
                 #[cfg(target_os = "macos")]
                 {
                     if unsafe { wao_unlock() } == 1 { Ok(()) } else { Err("已取消本机解锁".into()) }
                 }
-            })?;
+            });
+            #[cfg(not(feature = "live-dev"))]
+            let v = authenticate()?;
+            #[cfg(feature = "live-dev")]
+            let v = if local_only { open(root, &args)? } else { authenticate()? };
             let response = info(&v)?;
             let label = communication_label(&v.profile);
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
@@ -1334,6 +1353,9 @@ fn menu_bar_icon() -> tauri::image::Image<'static> {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "live-dev")]
+    assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     tauri::Builder::default()
         .manage(State::default())
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
@@ -1434,7 +1456,7 @@ pub fn run() {
                 let _ = w.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("WAO 启动失败")
         .run(|app, event| {
             #[cfg(windows)]

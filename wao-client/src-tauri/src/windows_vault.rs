@@ -9,7 +9,11 @@ use windows::{
     },
 };
 pub(super) fn secret(id: &str, new: bool) -> Result<String> {
-    let name = HSTRING::from(format!("cn.wayuwa.wao.desktop.v1/{id}"));
+    #[cfg(not(feature = "live-dev"))]
+    let service = "cn.wayuwa.wao.desktop.v1";
+    #[cfg(feature = "live-dev")]
+    let service = "cn.wayuwa.wao.livedev.v1";
+    let name = HSTRING::from(format!("{service}/{id}"));
     let mut data = std::ptr::null_mut();
     // Windows allocates the complete credential and blob in one buffer.
     match unsafe { CredReadW(&name, CRED_TYPE_GENERIC, None, &mut data) } {
