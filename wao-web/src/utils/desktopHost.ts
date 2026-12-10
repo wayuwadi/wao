@@ -13,6 +13,7 @@ declare global {
   interface Window {
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number
+    waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoOpenExternalLink?: (url: string) => Promise<void>
     waoDesktop?: {

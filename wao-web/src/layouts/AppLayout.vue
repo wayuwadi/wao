@@ -66,6 +66,10 @@ async function quickAction(event: Event) {
     document.querySelector<HTMLButtonElement>('[data-desktop-action="notifications"][aria-expanded="false"]')?.click()
     return
   }
+  if (action === 'chat-receipt-confirmed') {
+    void conversations.refresh()
+    return
+  }
   let chat = communicationQuickTarget(action, conversations.state.rooms)
   if (action === 'tray-click' && !chat && !conversations.ready && session.userId) {
     const account = session.account?.accountId, member = session.userId
@@ -73,12 +77,7 @@ async function quickAction(event: Event) {
     if (account !== session.account?.accountId || member !== session.userId) return
     chat = communicationQuickTarget(action, conversations.state.rooms)
   }
-  if (chat && localHost?.openCommunication) {
-    try { await localHost.openCommunication(chat.query.room, chat.query.message) }
-    catch (error) { toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试') }
-  } else if (chat) {
-    await router.push(chat)
-  }
+  if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return
@@ -122,6 +121,14 @@ async function acceptChatLink({ data: message, origin }: MessageEvent) {
     else window.focus()
   }
 }
+const onBridgeChatLink = (event: Event) => {
+  const target = (event as CustomEvent<Partial<ChatLinkTarget> | undefined>).detail
+  if (!target || !session.account) return
+  void acceptChatLink(new MessageEvent('message', {
+    data: { type: CHAT_LINK_CHANNEL, account: session.account.accountId, member: session.userId, target },
+    origin: window.location.origin,
+  }))
+}
 onMounted(() => {
   window.addEventListener('message', acceptChatLink)
   if (localHost && typeof BroadcastChannel !== 'undefined') {
@@ -131,10 +138,12 @@ onMounted(() => {
       void acceptChatLink(new MessageEvent('message', { data, origin: window.location.origin }))
     }
   }
+  if (localHost) window.addEventListener('wao-bridge-chat-link', onBridgeChatLink)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('message', acceptChatLink)
   chatLinkChannel?.close()
+  if (localHost) window.removeEventListener('wao-bridge-chat-link', onBridgeChatLink)
 })
 if (localHost) {
   onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))

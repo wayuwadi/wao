@@ -379,6 +379,11 @@ const urgentRecipients = ref<string[]>([])
 const selectedUrgent = computed(() => recipients.value
   .filter(person => urgentRecipients.value.includes(person.memberId))
   .map(person => person.memberId))
+const allUrgentSelected = computed(() => recipients.value.length > 0 && selectedUrgent.value.length === recipients.value.length)
+function toggleAllUrgent() {
+  if (urgentBusy.value) return
+  urgentRecipients.value = allUrgentSelected.value ? [] : recipients.value.map(person => person.memberId)
+}
 const hasDraft = computed(() => Boolean(subject.value.trim() || draft.value.trim() || attachments.value.length))
 function openUrgent(message?: im.Message) {
   urgentMessage.value = message
@@ -497,6 +502,73 @@ const call = ref<'audio' | 'video'>(),
 const recording = ref(false),
   waiting = ref(false),
   elapsed = ref(0)
+const composeRef = ref<HTMLElement | null>(null)
+const canSend = computed(() => !recording.value && !waiting.value && hasDraft.value)
+const multilineWrapped = ref(false)
+const customComposeHeight = ref<number | null>(null)
+const resizingCompose = ref(false)
+const composeMultiline = computed(() =>
+  Boolean(
+    expanded.value ||
+      reply.value ||
+      attachments.value.length ||
+      showFormat.value ||
+      subject.value ||
+      draft.value.includes('\n') ||
+      multilineWrapped.value ||
+      customComposeHeight.value !== null,
+  ),
+)
+const composeHintText = computed(() => (shiftSend.value ? 'Enter 换行' : 'Shift + Enter 换行'))
+function syncEditorSize() {
+  if (!draft.value && !reply.value && !attachments.value.length && !showFormat.value && !subject.value) {
+    multilineWrapped.value = false
+  }
+  const el = editor.value
+  if (!el || formatted.value) return
+  if (expanded.value) {
+    el.style.height = ''
+    return
+  }
+  el.style.height = 'auto'
+  const height = el.scrollHeight
+  if (!multilineWrapped.value && height > 34) {
+    multilineWrapped.value = true
+  }
+  el.style.height = `${Math.max(24, height)}px`
+}
+watch([draft, formatted, expanded, composeMultiline], () => void nextTick(syncEditorSize), { immediate: true })
+let composeResizeStartY = 0
+let composeResizeStartHeight = 0
+function moveComposeResize(event: PointerEvent) {
+  if (!resizingCompose.value) return
+  const delta = composeResizeStartY - event.clientY
+  const maxH = Math.round(Math.max(220, window.innerHeight * 0.55))
+  customComposeHeight.value = Math.round(
+    Math.max(116, Math.min(maxH, composeResizeStartHeight + delta)),
+  )
+}
+function stopComposeResize() {
+  if (!resizingCompose.value) return
+  resizingCompose.value = false
+  window.removeEventListener('pointermove', moveComposeResize)
+  window.removeEventListener('pointerup', stopComposeResize)
+  window.removeEventListener('pointercancel', stopComposeResize)
+}
+function startComposeResize(event: PointerEvent) {
+  if (event.button !== 0 || expanded.value) return
+  event.preventDefault()
+  composeResizeStartY = event.clientY
+  composeResizeStartHeight =
+    composeRef.value?.getBoundingClientRect().height || customComposeHeight.value || 136
+  resizingCompose.value = true
+  window.addEventListener('pointermove', moveComposeResize)
+  window.addEventListener('pointerup', stopComposeResize)
+  window.addEventListener('pointercancel', stopComposeResize)
+}
+function resetComposeHeight() {
+  customComposeHeight.value = null
+}
 let recorder: MediaRecorder | undefined, limit: ReturnType<typeof setInterval>
 function stopVoice(discard = false) {
   clearInterval(limit)
@@ -1238,6 +1310,7 @@ function send(urgent?: string[]) {
   emoji.value = false
   mention.value = undefined
   failure.value = ''
+  multilineWrapped.value = false
   void nextTick(() => editor.value?.focus())
   if (!hasNewer.value && !away.value) {
     if (readingSurface(true)) engaged = true
@@ -1692,6 +1765,7 @@ onMounted(() => {
   window.addEventListener('blur', updateReadingLock)
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('blur', leaveWindow)
+  window.addEventListener('resize', syncEditorSize)
   if (cached) {
     bottom()
     void nextTick(autoReadVisible)
@@ -1708,6 +1782,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', updateReadingLock)
   document.removeEventListener('visibilitychange', visibilityChanged)
   window.removeEventListener('blur', leaveWindow)
+  window.removeEventListener('resize', syncEditorSize)
+  stopComposeResize()
   leaveMedia()
   poll.stop()
 })
@@ -1955,9 +2031,22 @@ onBeforeUnmount(() => {
         >整理 {{ chosen.length }} 条文字</WaoButton
       >
     </footer>
-    <footer
+    <div
       v-else
-      class="im-compose" :class="{ 'im-expanded':expanded, 'im-has-content': !!reply || attachments.length || showFormat || expanded || draft.length > 80 || draft.includes('\n'), 'im-dragging': dragging }"
+      class="im-compose-wrap"
+      :class="{ 'im-compose-wrap-multiline': composeMultiline, 'im-compose-wrap-expanded': expanded }"
+    >
+    <footer
+      ref="composeRef"
+      class="im-compose"
+      :class="{
+        'im-expanded': expanded,
+        'im-has-content': composeMultiline,
+        'im-multiline': composeMultiline,
+        'im-resizing': resizingCompose,
+        'im-dragging': dragging,
+      }"
+      :style="!expanded && customComposeHeight !== null ? { height: `${customComposeHeight}px` } : undefined"
       @dragenter.prevent="dragEnterCompose"
       @dragover.prevent="hasDragFiles($event) && (dragging = true)"
       @dragleave="dragLeaveCompose"
@@ -1965,6 +2054,16 @@ onBeforeUnmount(() => {
       @keydown.esc="emoji ? dismissEmoji(true) : expanded && expand()"
       @focusout="leaveMention"
     >
+      <div
+        v-if="!expanded"
+        class="im-compose-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="调整输入框高度"
+        title="拖动调整输入框高度，双击恢复默认"
+        @pointerdown="startComposeResize"
+        @dblclick="resetComposeHeight"
+      />
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
@@ -2050,29 +2149,49 @@ onBeforeUnmount(() => {
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
         <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
-        <span class="im-send-group"><button class="im-icon im-send" aria-label="发送" title="发送"
-          :disabled="recording || waiting || !hasDraft" @click="send()"><WaoActionIcon icon="ri-send-plane-2-fill" /></button>
-          <button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><WaoActionIcon icon="ri-arrow-down-s-line" /></button></span>
+        <span class="im-send-group" :class="{ ready: canSend }"><button class="im-icon im-send" aria-label="发送" title="发送"
+          :disabled="!canSend" @click="send()"><WaoActionIcon icon="ri-send-plane-2-fill" /></button><span class="im-send-divider" aria-hidden="true" /><button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><WaoActionIcon icon="ri-arrow-down-s-line" /></button></span>
       </div>
     </footer>
+    <div v-if="composeMultiline && !expanded" class="im-compose-hint" aria-hidden="true">{{ composeHintText }}</div>
+    </div>
     <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"
       :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" @close="draftFilePreview = undefined" />
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
       width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
       :close-disabled="urgentBusy" @close="urgentOpen = false">
-      <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
-        <label v-for="person in recipients" :key="person.memberId">
-          <input v-model="urgentRecipients" type="checkbox" :value="person.memberId" :disabled="urgentBusy" />
-          {{ person.name }}
-        </label>
+      <div class="im-urgent-body">
+        <div class="im-urgent-head">
+          <span class="im-urgent-count">{{
+            recipients.length > 1 ? `提醒对象（已选 ${selectedUrgent.length} / ${recipients.length}）` : '提醒对象'
+          }}</span>
+          <button v-if="recipients.length > 1" type="button" class="im-urgent-toggle"
+            :disabled="urgentBusy" @click="toggleAllUrgent">
+            {{ allUrgentSelected ? '取消全选' : '全选' }}
+          </button>
+        </div>
+        <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
+          <label v-for="person in recipients" :key="person.memberId"
+            class="im-urgent-recipient" :class="{ selected: urgentRecipients.includes(person.memberId) }">
+            <input v-model="urgentRecipients" class="im-urgent-check" type="checkbox"
+              :value="person.memberId" :disabled="urgentBusy" />
+            <span class="im-urgent-avatar" aria-hidden="true">
+              <img v-if="avatarFor(person.memberId)" :src="avatarFor(person.memberId)" alt="" />
+              <template v-else>{{ person.name.slice(0, 1) }}</template>
+            </span>
+            <span class="im-urgent-name">{{ person.name }}</span>
+          </label>
+        </div>
+        <p v-if="urgentError" class="im-urgent-error" role="alert">{{ urgentError }}</p>
       </div>
-      <p v-if="urgentError" role="alert">{{ urgentError }}</p>
       <template #footer>
-        <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
-        <WaoButton variant="primary" :loading="urgentBusy"
-          :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
-          {{ urgentMessage ? '加急通知' : '加急发送' }}
-        </WaoButton>
+        <div class="im-urgent-actions">
+          <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
+          <WaoButton variant="primary" :loading="urgentBusy"
+            :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
+            {{ urgentMessage ? '加急通知' : '加急发送' }}
+          </WaoButton>
+        </div>
       </template>
     </SettingsDialogShell>
   </section>

@@ -1,0 +1,628 @@
+use super::{active_communication_session, external_link, hash, random, web_protocol, Result};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+use tauri::{Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
+
+const HELPER_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wao-chat-helper"));
+const CHAT_ICNS: &[u8] = include_bytes!("../icons/icon-chat-macos.icns");
+const BRIDGE_HEADER: &str = "x-wao-bridge-token";
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HEADER_LINES: usize = 256;
+
+struct HelperSession {
+    label: String,
+    child: Child,
+    stdin: ChildStdin,
+}
+
+struct BridgeServer {
+    port: u16,
+    token: String,
+    active_label: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Default)]
+struct BridgeManager {
+    server: Option<BridgeServer>,
+    session: Option<HelperSession>,
+}
+
+static MANAGER: OnceLock<Mutex<BridgeManager>> = OnceLock::new();
+
+fn manager() -> &'static Mutex<BridgeManager> {
+    MANAGER.get_or_init(|| Mutex::new(BridgeManager::default()))
+}
+
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn info_plist(bundle_id: &str, version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleDisplayName</key><string>WAO 消息</string>
+  <key>CFBundleExecutable</key><string>wao-chat-helper</string>
+  <key>CFBundleIconFile</key><string>icon-chat-macos.icns</string>
+  <key>CFBundleIdentifier</key><string>{}</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>WAO 消息</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>{}</string>
+  <key>CFBundleVersion</key><string>{}</string>
+  <key>LSMinimumSystemVersion</key><string>11.3</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#,
+        xml_escape(bundle_id),
+        xml_escape(version),
+        xml_escape(version),
+    )
+}
+
+fn materialize_bundle(cache_root: &Path, bundle_id: &str, version: &str, sign: bool) -> Result<PathBuf> {
+    let bundle = cache_root.join("WAO 消息.app");
+    let contents = bundle.join("Contents");
+    let macos = contents.join("MacOS");
+    let resources = contents.join("Resources");
+    // 校验标记写在 bundle 外侧，避免破坏 codesign 对 Contents 的密封资源校验。
+    let stamp_path = cache_root.join(".wao-chat-stamp");
+    let plist = info_plist(bundle_id, version);
+
+    let mut digest_input = Vec::with_capacity(HELPER_BIN.len() + CHAT_ICNS.len() + plist.len());
+    digest_input.extend_from_slice(HELPER_BIN);
+    digest_input.extend_from_slice(CHAT_ICNS);
+    digest_input.extend_from_slice(plist.as_bytes());
+    let stamp = hash(&digest_input);
+
+    let exe_path = macos.join("wao-chat-helper");
+    let icns_path = resources.join("icon-chat-macos.icns");
+    let plist_path = contents.join("Info.plist");
+
+    if fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
+        && exe_path.is_file()
+        && icns_path.is_file()
+        && plist_path.is_file()
+    {
+        return Ok(bundle);
+    }
+
+    fs::create_dir_all(&macos)?;
+    fs::create_dir_all(&resources)?;
+    fs::write(&exe_path, HELPER_BIN)?;
+    let mut perms = fs::metadata(&exe_path)?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&exe_path, perms)?;
+    fs::write(&icns_path, CHAT_ICNS)?;
+    fs::write(&plist_path, plist.as_bytes())?;
+
+    if sign {
+        let status = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle)
+            .status()?;
+        if !status.success() {
+            return Err("签名独立消息应用失败".into());
+        }
+    }
+    fs::write(&stamp_path, stamp.as_bytes())?;
+    Ok(bundle)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        if reader.read_line(&mut size_line)? == 0 {
+            return Err("请求体不完整".into());
+        }
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex_part, 16).map_err(|_| "无效分块长度")?;
+        if size == 0 {
+            let mut trailer = String::new();
+            loop {
+                trailer.clear();
+                if reader.read_line(&mut trailer)? == 0 || trailer == "\r\n" || trailer == "\n" {
+                    break;
+                }
+            }
+            break;
+        }
+        if out.len().saturating_add(size) > MAX_BODY_BYTES {
+            return Err("请求体过大".into());
+        }
+        let mut chunk = vec![0u8; size];
+        reader.read_exact(&mut chunk)?;
+        out.extend_from_slice(&chunk);
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf)?;
+    }
+    Ok(out)
+}
+
+fn parse_http_request<R: BufRead>(reader: &mut R) -> Result<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line)? == 0 {
+        return Err("连接已关闭".into());
+    }
+    let mut parts = request_line.trim_end_matches(['\r', '\n']).split_whitespace();
+    let method = parts.next().ok_or("缺少请求方法")?.to_ascii_uppercase();
+    let target = parts.next().ok_or("缺少请求路径")?.to_owned();
+    let _version = parts.next().ok_or("缺少协议版本")?;
+
+    let mut headers = Vec::new();
+    let mut content_length = 0usize;
+    let mut chunked = false;
+    for _ in 0..MAX_HEADER_LINES {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err("请求头不完整".into());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        let Some((name, val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let lower = name.trim().to_ascii_lowercase();
+        let value = val.trim().to_owned();
+        if lower == "content-length" {
+            content_length = value.parse::<usize>().map_err(|_| "无效内容长度")?;
+            if content_length > MAX_BODY_BYTES {
+                return Err("请求体过大".into());
+            }
+        } else if lower == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        }
+        headers.push((lower, value));
+    }
+
+    let body = if chunked {
+        read_chunked_body(reader)?
+    } else if content_length > 0 {
+        let mut buf = vec![0u8; content_length];
+        reader.read_exact(&mut buf)?;
+        buf
+    } else {
+        Vec::new()
+    };
+    Ok((method, target, headers, body))
+}
+
+fn write_reply(stream: &mut TcpStream, reply: tauri::http::Response<Vec<u8>>) -> Result<()> {
+    let status = reply.status();
+    let reason = status.canonical_reason().unwrap_or("OK");
+    let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
+    for (name, value) in reply.headers() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(lower.as_str(), "content-length" | "connection" | "transfer-encoding") {
+            continue;
+        }
+        if let Ok(text) = value.to_str() {
+            head.push_str(&format!("{}: {}\r\n", name.as_str(), text));
+        }
+    }
+    let body = reply.body();
+    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn json_reply(status: u16, value: Value) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .body(value.to_string().into_bytes())
+        .unwrap()
+}
+
+fn text_reply(status: u16, message: &str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .body(message.as_bytes().to_vec())
+        .unwrap()
+}
+
+fn handle_bridge_action(
+    app: &tauri::AppHandle,
+    label: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> tauri::http::Response<Vec<u8>> {
+    if method != "POST" {
+        return text_reply(405, "Method Not Allowed");
+    }
+    if path == "/_wao_bridge/save_file" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        return match web_protocol::save_chat_file(app, label, &args) {
+            Ok(saved) => json_reply(200, json!({ "code": 0, "data": saved })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/open_external_link" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        let Some(raw) = args.get("url").and_then(Value::as_str) else {
+            return text_reply(400, "缺少目标链接");
+        };
+        let Some(url) = external_link(raw) else {
+            return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
+        };
+        return match app.opener().open_url(url.as_str(), None::<&str>) {
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Err(error) => json_reply(500, json!({ "code": 500, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/open_link" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        let title = args.get("title").and_then(Value::as_str).unwrap_or("消息链接");
+        let icon = args.get("icon").and_then(Value::as_str).unwrap_or("ri-links-line");
+        let target = if args.get("kind").and_then(Value::as_str) == Some("preview")
+            || (args.get("kind").is_none() && args.get("url").is_some())
+        {
+            let Some(raw) = args.get("url").and_then(Value::as_str) else {
+                return text_reply(400, "缺少预览地址");
+            };
+            let Some(url) = external_link(raw) else {
+                return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
+            };
+            json!({ "kind": "preview", "url": url.as_str(), "title": title, "icon": icon })
+        } else {
+            let Some(link_path) = args.get("path").and_then(Value::as_str) else {
+                return text_reply(400, "缺少目标地址");
+            };
+            if !link_path.starts_with('/') || link_path.starts_with("//") {
+                return text_reply(400, "地址无效");
+            }
+            json!({ "kind": "workspace", "path": link_path, "title": title, "icon": icon })
+        };
+        if let Some(main) = app.get_webview_window("main") {
+            let detail = target.to_string();
+            let _ = main.eval(&format!(
+                "window.dispatchEvent(new CustomEvent('wao-bridge-chat-link', {{ detail: {detail} }}));"
+            ));
+            let _ = main.show();
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+        }
+        return json_reply(200, json!({ "code": 0, "data": true }));
+    }
+    if path == "/_wao_bridge/receipt_confirmed" {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.emit("quick", "chat-receipt-confirmed");
+        }
+        return json_reply(200, json!({ "code": 0, "data": true }));
+    }
+    text_reply(404, "Not Found")
+}
+
+fn handle_connection(
+    app: &tauri::AppHandle,
+    expected_token: &str,
+    active_label: &Arc<Mutex<Option<String>>>,
+    mut stream: TcpStream,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let cloned = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::new(cloned);
+    let (method, target, headers, body) = match parse_http_request(&mut reader) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let _ = write_reply(&mut stream, text_reply(400, &error.to_string()));
+            return;
+        }
+    };
+    let token = headers
+        .iter()
+        .find(|(k, _)| k == BRIDGE_HEADER)
+        .map(|(_, v)| v.as_bytes())
+        .unwrap_or_default();
+    if !constant_time_eq(token, expected_token.as_bytes()) {
+        let _ = write_reply(&mut stream, text_reply(403, "Forbidden"));
+        return;
+    }
+
+    let label = active_label.lock().ok().and_then(|g| g.clone());
+    let Some(label) = label else {
+        let _ = write_reply(&mut stream, text_reply(403, "消息会话未激活"));
+        return;
+    };
+    if !active_communication_session(app).is_some_and(|(active, _)| active == label) {
+        let _ = write_reply(&mut stream, text_reply(403, "工作区已切换"));
+        return;
+    }
+
+    let path_only = target.split('?').next().unwrap_or("/");
+    if path_only.starts_with("/_wao_bridge/") {
+        let reply = handle_bridge_action(app, &label, &method, path_only, &body);
+        let _ = write_reply(&mut stream, reply);
+        return;
+    }
+
+    let mut req_builder = tauri::http::Request::builder().method(method.as_str()).uri(&target);
+    for (name, value) in &headers {
+        if name == BRIDGE_HEADER {
+            continue;
+        }
+        req_builder = req_builder.header(name.as_str(), value.as_str());
+    }
+    let Ok(req) = req_builder.body(body) else {
+        let _ = write_reply(&mut stream, text_reply(400, "请求构建失败"));
+        return;
+    };
+
+    let reply = if path_only.starts_with("/api/") {
+        web_protocol::forward(app, &label, req).unwrap_or_else(|_| text_reply(503, "网络不可用，请稍后重试"))
+    } else {
+        let asset_path = if path_only == "/" || path_only == "/communication/window" {
+            "/index.html".to_owned()
+        } else {
+            path_only.to_owned()
+        };
+        web_protocol::resource(app, &label, &req, asset_path)
+    };
+    let _ = write_reply(&mut stream, reply);
+}
+
+fn ensure_server(app: &tauri::AppHandle, mgr: &mut BridgeManager) -> Result<(u16, String, Arc<Mutex<Option<String>>>)> {
+    if let Some(server) = &mgr.server {
+        return Ok((server.port, server.token.clone(), server.active_label.clone()));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let token = random()?;
+    let active_label = Arc::new(Mutex::new(None));
+
+    let app_handle = app.clone();
+    let server_token = token.clone();
+    let server_label = active_label.clone();
+    std::thread::Builder::new()
+        .name("wao-chat-bridge".into())
+        .spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(stream) = incoming else { break };
+                let app_clone = app_handle.clone();
+                let tok = server_token.clone();
+                let lbl = server_label.clone();
+                std::thread::spawn(move || handle_connection(&app_clone, &tok, &lbl, stream));
+            }
+        })?;
+
+    mgr.server = Some(BridgeServer {
+        port,
+        token: token.clone(),
+        active_label: active_label.clone(),
+    });
+    Ok((port, token, active_label))
+}
+
+fn terminate_session(mgr: &mut BridgeManager) {
+    if let Some(server) = &mgr.server {
+        if let Ok(mut g) = server.active_label.lock() {
+            *g = None;
+        }
+    }
+    if let Some(mut session) = mgr.session.take() {
+        let _ = writeln!(session.stdin, "QUIT");
+        let _ = session.stdin.flush();
+        let _ = session.child.kill();
+        let _ = session.child.wait();
+    }
+}
+
+fn refresh_session_alive(mgr: &mut BridgeManager) -> bool {
+    let alive = mgr
+        .session
+        .as_mut()
+        .map(|s| matches!(s.child.try_wait(), Ok(None)))
+        .unwrap_or(false);
+    if !alive {
+        if let Some(server) = &mgr.server {
+            if let Ok(mut g) = server.active_label.lock() {
+                *g = None;
+            }
+        }
+        mgr.session = None;
+    }
+    alive
+}
+
+pub(super) fn is_open(label: &str) -> bool {
+    let Ok(mut mgr) = manager().lock() else {
+        return false;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return false;
+    }
+    mgr.session.as_ref().is_some_and(|s| s.label == label)
+}
+
+pub(super) fn open_or_focus(
+    app: &tauri::AppHandle,
+    label: &str,
+    room: &str,
+    message: Option<u64>,
+) -> Result<()> {
+    let focus_cmd = match message {
+        Some(seq) => format!("FOCUS:{room}:{seq}"),
+        None => format!("FOCUS:{room}"),
+    };
+    let (port, token, exe_path) = {
+        let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
+        if refresh_session_alive(&mut mgr) {
+            if let Some(session) = mgr.session.as_mut() {
+                if session.label == label {
+                    if writeln!(session.stdin, "{focus_cmd}").is_ok() && session.stdin.flush().is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            terminate_session(&mut mgr);
+        }
+        let cache_root = app.path().app_cache_dir()?;
+        let bundle_id = format!("{}.chat", app.config().identifier);
+        let version = app.package_info().version.to_string();
+        let bundle = materialize_bundle(&cache_root, &bundle_id, &version, true)?;
+        let (port, token, active_label) = ensure_server(app, &mut mgr)?;
+        if let Ok(mut g) = active_label.lock() {
+            *g = Some(label.to_owned());
+        }
+        (port, token, bundle.join("Contents/MacOS/wao-chat-helper"))
+    };
+
+    let mut command = Command::new(&exe_path);
+    command
+        .env("WAO_BRIDGE_PORT", port.to_string())
+        .env("WAO_BRIDGE_TOKEN", token)
+        .env("WAO_INITIAL_ROOM", room);
+    if let Some(seq) = message {
+        command.env("WAO_INITIAL_MESSAGE", seq.to_string());
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let stdin = child.stdin.take().ok_or("无法建立消息进程控制通道")?;
+
+    let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
+    terminate_session(&mut mgr);
+    if let Some(server) = &mgr.server {
+        if let Ok(mut g) = server.active_label.lock() {
+            *g = Some(label.to_owned());
+        }
+    }
+    mgr.session = Some(HelperSession {
+        label: label.to_owned(),
+        child,
+        stdin,
+    });
+    Ok(())
+}
+
+pub(super) fn update_badge(unread: i64) {
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "BADGE:{unread}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn close_all() {
+    if let Ok(mut mgr) = manager().lock() {
+        terminate_session(&mut mgr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn materialize_bundle_writes_valid_app_metadata_and_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = materialize_bundle(dir.path(), "cn.wayuwa.wao.mac.chat", "2.0.0-alpha.1552", true).unwrap();
+        let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<string>cn.wayuwa.wao.mac.chat</string>"));
+        assert!(plist.contains("<string>WAO 消息</string>"));
+        assert!(plist.contains("<string>icon-chat-macos.icns</string>"));
+        assert!(bundle.join("Contents/Resources/icon-chat-macos.icns").is_file());
+        let exe = bundle.join("Contents/MacOS/wao-chat-helper");
+        assert!(exe.is_file());
+        assert_ne!(fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0);
+
+        let verify = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(&bundle)
+            .status()
+            .unwrap();
+        assert!(verify.success(), "codesign verify failed for materialized chat bundle");
+    }
+
+    #[test]
+    fn http_request_parser_handles_content_length_and_chunked_bodies() {
+        let raw = concat!(
+            "POST /api/conversations/r1/messages HTTP/1.1\r\n",
+            "Host: 127.0.0.1\r\n",
+            "X-WAO-Bridge-Token: abc\r\n",
+            "Content-Length: 5\r\n",
+            "\r\n",
+            "hello"
+        );
+        let mut cursor = Cursor::new(raw.as_bytes());
+        let (method, target, headers, body) = parse_http_request(&mut cursor).unwrap();
+        assert_eq!(method, "POST");
+        assert_eq!(target, "/api/conversations/r1/messages");
+        assert!(headers.iter().any(|(k, v)| k == "x-wao-bridge-token" && v == "abc"));
+        assert_eq!(body, b"hello");
+
+        let chunked = concat!(
+            "POST /_wao_bridge/save_file HTTP/1.1\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "\r\n",
+            "5\r\nhello\r\n",
+            "6\r\n world\r\n",
+            "0\r\n\r\n"
+        );
+        let mut chunked_cursor = Cursor::new(chunked.as_bytes());
+        let (_, _, _, decoded) = parse_http_request(&mut chunked_cursor).unwrap();
+        assert_eq!(decoded, b"hello world");
+    }
+
+    #[test]
+    fn constant_time_token_check_rejects_mismatch() {
+        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+}

@@ -55,6 +55,14 @@ export function useMessageLinks() {
 
   function openSidebar(target: ChatLinkTarget) {
     if (router.currentRoute.value.name === 'communication-window') {
+      if (window.location.protocol === 'waochat:') {
+        void fetch('/_wao_bridge/open_link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(target),
+        }).catch(() => {})
+        return
+      }
       const message = { type: CHAT_LINK_CHANNEL, account: session.account?.accountId, member: session.userId, target }
       if (window.waoOpenExternalLink && typeof BroadcastChannel !== 'undefined') {
         const channel = new BroadcastChannel(CHAT_LINK_CHANNEL)

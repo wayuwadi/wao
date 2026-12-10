@@ -12,7 +12,7 @@ import {
   type Page,
   type Room,
 } from '@/api/conversations'
-import { chatImageType, parseChatFileUrl } from '@/utils/chatImage'
+import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
 import {
   clearConversationCache,
   deleteChatImageCache,
@@ -91,7 +91,7 @@ function canFetchAssets(): boolean {
   if (typeof window === 'undefined') return false
   const { protocol, origin } = window.location ?? {}
   if (origin === 'null') return false
-  return protocol === 'http:' || protocol === 'https:' || protocol === 'tauri:' || protocol === 'wao:'
+  return protocol === 'http:' || protocol === 'https:' || protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
 }
 
 export const useConversations = defineStore('conversations', () => {
@@ -253,6 +253,18 @@ export const useConversations = defineStore('conversations', () => {
     )
   }
 
+  async function normalizeImageBlob(blob: Blob): Promise<Blob> {
+    if (blob.type && blob.type.toLowerCase().startsWith('image/')) return blob
+    if (typeof blob.slice !== 'function' || typeof blob.arrayBuffer !== 'function') return blob
+    try {
+      const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+      const mime = detectImageMime(header)
+      return mime ? new Blob([blob], { type: mime }) : blob
+    } catch {
+      return blob
+    }
+  }
+
   async function ensureChatImage(rawUrl: string): Promise<void> {
     const scope = currentScope()
     const parsed = parseChatFileUrl(rawUrl)
@@ -262,9 +274,11 @@ export const useConversations = defineStore('conversations', () => {
     if (pending) return pending
     const task = (async () => {
       try {
-        const cachedBlob = await loadChatImageCache(scope, rawUrl)
+        const rawCachedBlob = await loadChatImageCache(scope, rawUrl)
         if (scope !== currentScope()) return
-        if (cachedBlob && cachedBlob.size > 0) {
+        if (rawCachedBlob && rawCachedBlob.size > 0) {
+          const cachedBlob = await normalizeImageBlob(rawCachedBlob)
+          if (scope !== currentScope()) return
           if (rememberMemoryImageUrl(rawUrl, cachedBlob)) {
             void touchChatImageCache(scope, rawUrl)
             return
@@ -283,12 +297,14 @@ export const useConversations = defineStore('conversations', () => {
           imageFallback.add(rawUrl)
           return
         }
-        const blob = await response.blob()
+        const rawBlob = await response.blob()
         if (scope !== currentScope()) return
-        if (!blob || blob.size <= 0) {
+        if (!rawBlob || rawBlob.size <= 0) {
           imageFallback.add(rawUrl)
           return
         }
+        const blob = await normalizeImageBlob(rawBlob)
+        if (scope !== currentScope()) return
         if (rememberMemoryImageUrl(rawUrl, blob)) {
           if (blob.size <= MAX_CHAT_IMAGE_BYTES) {
             void saveChatImageCache(scope, { url: rawUrl, roomId: parsed.roomId, seq: parsed.seq, blob })
@@ -650,6 +666,9 @@ export const useConversations = defineStore('conversations', () => {
     try {
       localStorage.setItem(receiptKey(), crypto.randomUUID())
     } catch { /* Background polling also picks up confirmed reads. */ }
+    if (typeof window !== 'undefined' && window.location?.protocol === 'waochat:') {
+      void fetch('/_wao_bridge/receipt_confirmed', { method: 'POST' }).catch(() => {})
+    }
     void refresh()
   }
   async function confirmUrgent(room: string, seq: number) {

@@ -19,12 +19,44 @@ function protectPeer() {
   })
   protectUiWindow(label, async () => label.startsWith('reader-') || await save())
 }
-window.waoSaveChatFile = (path, name) =>
-  invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
-window.waoOpenExternalLink = url =>
-  invoke('workspace', { action: 'open_external_link', profile: '', args: { url } })
+const isBridgeChat = location.protocol === 'waochat:'
+window.waoSaveChatFile = async (path, name) => {
+  if (isBridgeChat) {
+    const response = await fetch('/_wao_bridge/save_file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, name }),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || payload?.code !== 0) {
+      throw new Error(payload?.message || '保存失败')
+    }
+    return Boolean(payload.data)
+  }
+  return invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
+}
+window.waoOpenExternalLink = async url => {
+  if (isBridgeChat) {
+    const response = await fetch('/_wao_bridge/open_external_link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || payload?.code !== 0) {
+      throw new Error(payload?.message || '链接打开失败')
+    }
+    return
+  }
+  return invoke('workspace', { action: 'open_external_link', profile: '', args: { url } })
+}
+if (isBridgeChat) {
+  window.waoChatSetBadge = (count) => {
+    window.webkit?.messageHandlers?.waoChatBridge?.postMessage({ type: 'badge', count: Number(count) || 0 })
+  }
+}
 const network = axios.getAdapter(http.defaults.adapter)
-if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
+if (isBridgeChat || new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
   http.defaults.adapter = async config => {
     await prepareDesktopUpload(config)
     return network(config)
@@ -37,7 +69,10 @@ if (new URLSearchParams(location.search).has('communicationWindow') || location.
   if (room && message) target.set('message', message)
   const search = target.toString()
   history.replaceState(null, '', '/communication/window' + (search ? '?' + search : ''))
-  void import('../../wao-web/src/main').then(async ({ mounted }) => { await mounted; protectPeer() })
+  void import('../../wao-web/src/main').then(async ({ mounted }) => {
+    await mounted
+    if (!isBridgeChat) protectPeer()
+  })
 } else {
   const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
