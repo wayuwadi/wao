@@ -857,8 +857,16 @@ async fn workspace(
         return Err("此窗口仅供阅读".into());
     }
     #[cfg(feature = "live-dev")]
-    if action.starts_with("ui_") || matches!(action.as_str(), "prepare_update" | "prepare_local_update" | "install_update") {
-        return Err("开发版通过源码更新".into());
+    let local_only = std::env::var("WAO_DESKTOP_DEV_ONLINE").as_deref() != Ok("1");
+    #[cfg(feature = "live-dev")]
+    match action.as_str() {
+        "prepare_update" | "prepare_local_update" | "install_update" => return Err("开发版通过源码更新".into()),
+        action if action.starts_with("ui_") => return Err("开发版通过源码更新".into()),
+        "login_hint" if local_only => return Ok(Value::Null),
+        "open" if local_only && (args["email"].is_string() || args["profile"] != "local") => {
+            return Err("开发版默认使用独立本地空间".into());
+        }
+        _ => {}
     }
     let state = state.inner().clone();
     if action == "prepare_update" {
@@ -925,14 +933,18 @@ async fn workspace(
             if !args["email"].is_string() {
                 windows_vault::unlock(&window)?;
             }
-            let v = saved_login::login(&root, &login_service, &args, &profile, || {
+            let authenticate = || saved_login::login(&root, &login_service, &args, &profile, || {
                 #[cfg(windows)]
                 { windows_vault::unlock(&window) }
                 #[cfg(target_os = "macos")]
                 {
                     if unsafe { wao_unlock() } == 1 { Ok(()) } else { Err("已取消本机解锁".into()) }
                 }
-            })?;
+            });
+            #[cfg(not(feature = "live-dev"))]
+            let v = authenticate()?;
+            #[cfg(feature = "live-dev")]
+            let v = if local_only { open(root, &args)? } else { authenticate()? };
             let response = info(&v)?;
             let label = communication_label(&v.profile);
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
