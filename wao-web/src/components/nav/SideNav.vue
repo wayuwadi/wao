@@ -14,6 +14,7 @@ import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
+import { personalNavigationIcon } from '@/config/navigationIcons'
 import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
 import { useTabsStore } from '@/stores/tabs'
 import { CHAT_LINK_ICONS, type ChatLinkIcon } from '@/utils/chatLinks'
@@ -40,7 +41,8 @@ function resizeNavigation(width: number) {
   if (nav.collapsed !== compact) nav.toggleCollapse()
 }
 const menuRef = ref<HTMLElement | null>(null)
-const activeItem = computed(() => route.meta.module)
+const activeLink = computed(() => linkTabs.links.find(link => link.path === route.fullPath))
+const activeItem = computed(() => activeLink.value ? undefined : route.meta.module)
 watch([isMobile, activeItem], () => {
   if (isMobile.value) void nextTick(() => menuRef.value?.querySelector<HTMLElement>('.item.active')
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
@@ -178,7 +180,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
       <button class="search" :class="{ 'compact-search': isCollapsed }" aria-label="搜索功能与内容" :title="`搜索功能与内容（${searchShortcut}）`" aria-keyshortcuts="Meta+K Control+K" @click="emit('open-search')">
         <span :class="isCollapsed ? 'compact-search-icon' : 'search-icon'">
-          <NavIcon name="search" />
+          <NavIcon name="search" :artwork="personalNavigationIcon('search')" />
         </span>
         <span class="search-text">{{ isCollapsed ? '搜索' : '搜索功能与内容' }}</span>
         <span v-if="!isCollapsed" class="kbd" aria-hidden="true">{{ searchShortcut }}</span>
@@ -191,13 +193,13 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
         <button class="item"
           :ref="(el) => { if (id === 'communication') chatButtonRef = (el as HTMLElement | null) }"
           :class="{ active: activeItem === id, center: isCollapsed }"
-          :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
+          :aria-current="activeItem === id ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
           :title="id === 'communication' && !isMobile ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label"
           @mouseenter="onItemEnter(id)" @mouseleave="onItemLeave(id)"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
-            <NavIcon :name="id" :active="activeItem === id" />
+            <NavIcon :name="id" :artwork="personalNavigationIcon(id)" :active="activeItem === id" />
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
           </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
@@ -206,10 +208,12 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
         <div v-if="linkTabs.links.length" class="custom-links" aria-label="聊天链接">
           <div class="custom-link-divider" role="separator"></div>
           <div v-for="link in linkTabs.links" :key="link.path" class="custom-link-row">
-            <RouterLink :to="link.path" class="item custom-link" :class="{ active: route.fullPath === link.path }"
+            <RouterLink :to="link.path" class="item custom-link" :class="{ active: activeLink === link }"
+              :aria-current-value="activeLink === link ? 'page' : 'false'"
               :title="link.title" :aria-label="link.title" @click="emit('navigate')"
               @contextmenu.prevent="showLinkMenu($event, link)" @keydown.shift.f10.prevent="showLinkMenu($event, link)">
-              <WaoActionIcon :icon="link.customIcon ?? link.icon" :tone="CHAT_LINK_ICONS[link.customIcon ?? link.icon].tone" variant="tile" />
+              <WaoActionIcon :icon="link.customIcon ?? link.icon" :tone="CHAT_LINK_ICONS[link.customIcon ?? link.icon].tone"
+                :selected="activeLink === link" variant="tile" />
               <span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
             </RouterLink>
             <button class="custom-link-options" type="button" :aria-label="`${link.title}的图标和链接选项`" aria-haspopup="menu"
@@ -480,10 +484,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 }
 .search:hover :deep(.nav-icon),
 .search:focus-visible :deep(.nav-icon) {
-  --nav-fill-1: var(--nav-accent-1);
-  --nav-fill-2: var(--nav-accent-2);
-  --nav-soft: var(--nav-accent-soft);
-  filter: var(--wao-nav-icon-active-shadow);
   transform: scale(1.06);
 }
 .search-text {
@@ -651,10 +651,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 }
 .item:hover :deep(.nav-icon),
 .item:focus-visible :deep(.nav-icon) {
-  --nav-fill-1: var(--nav-accent-1);
-  --nav-fill-2: var(--nav-accent-2);
-  --nav-soft: var(--nav-accent-soft);
-  filter: var(--wao-nav-icon-active-shadow);
   transform: translateY(-0.5px) scale(1.06);
 }
 .item.active {

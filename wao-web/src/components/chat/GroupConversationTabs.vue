@@ -3,15 +3,18 @@ import { computed, onMounted, ref } from 'vue'
 import * as api from '@/api/conversations'
 import ChatFileCard from './ChatFileCard.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useMessageLinks } from '@/composables/messageLinks'
 const props = defineProps<{ room: string; canManage: boolean }>()
 const emit = defineEmits<{ active: [value: boolean]; locate: [seq: number] }>()
+const messageArtwork = personalNavigationIcon('communication')
+const filesArtwork = personalNavigationIcon('files')
 const messageLinks = useMessageLinks()
 const tabs = [
-  ['云文档', 'ri-file-cloud-fill', 'accent'],
-  ['文件', 'ri-folder-3-fill', 'warning'],
-  ['群公告', 'ri-megaphone-fill', 'warning'],
-  ['Pin', 'ri-pushpin-2-fill', 'success'],
+  ['云文档', 'ri-file-cloud-fill', 'accent', filesArtwork],
+  ['文件', 'ri-folder-3-fill', 'warning', personalNavigationIcon('group-files')],
+  ['群公告', 'ri-megaphone-fill', 'warning', personalNavigationIcon('group-announcement')],
+  ['Pin', 'ri-pushpin-2-fill', 'success', personalNavigationIcon('group-pin')],
 ] as const
 const active = ref('消息'),
   links = ref<api.GroupLink[]>([]),
@@ -113,7 +116,7 @@ onMounted(() => {
 <template>
   <nav class="im-group-tabs" aria-label="群聊页签">
     <button aria-label="消息" :aria-pressed="active === '消息'" @click="select('消息')">
-      <WaoActionIcon icon="ri-chat-voice-fill" tone="accent" /> 消息
+      <WaoActionIcon icon="ri-chat-voice-fill" v-bind="messageArtwork ?? {}" tone="accent" :selected="active === '消息'" /> 消息
     </button>
     <a
       v-for="link in links.filter((l) => !l.document)"
@@ -123,16 +126,16 @@ onMounted(() => {
       rel="noopener noreferrer"
       @click="messageLinks.activate($event, link.url, link.title)"
       @auxclick.middle="messageLinks.activate($event, link.url, link.title)"
-      ><WaoActionIcon icon="ri-links-line" /> {{ link.title }}</a
+      ><WaoActionIcon icon="ri-links-line" :selected="false" /> {{ link.title }}</a
     >
     <button
-      v-for="[name, icon, tone] in tabs"
+      v-for="[name, icon, tone, artwork] in tabs"
       :key="name"
       :aria-label="name"
       :aria-pressed="active === name"
       @click="select(name)"
     >
-      <WaoActionIcon :icon="icon" :tone="tone" /> {{ name }}
+      <WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="active === name" /> {{ name }}
     </button>
     <button v-if="canManage" aria-label="管理群页签" title="管理群页签" @click="select('管理群页签')">
       <WaoActionIcon icon="ri-add-circle-line" tone="accent" />

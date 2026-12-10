@@ -10,7 +10,9 @@
 
 `PUT /api/navigation/layout` 和 `PUT /api/settings/navigation/builtin-menus` 返回 400，提示菜单由开发人员统一维护。通用偏好写入口同样拒绝旧导航布局、个人顺序、手机底栏、顶部快捷入口与快捷链接键；其他个人偏好不变。外部应用注册地址读取仍供全部功能使用，不能注入主菜单。
 
-固定菜单的位置由 `FIXED_NAV_IDS` 决定，标题沿用 `MODULES`，侧栏图标由 `SideNav` 的浅底图标配置决定。
+固定菜单的位置由 `FIXED_NAV_IDS` 决定，标题沿用 `MODULES`，侧栏图标配置在 `SideNav` 和 `navigationIcons.ts`。选中项显示彩色，其他项显示为主题灰色。当前地址与个人链接匹配时，选中状态归该链接。
+
+本机构建可从 `wao-web/src/assets/navigation-icons/private/` 读取个人图标，分别用 `<入口 id>-color.svg` 和 `<入口 id>-filled.svg` 表示选中图案和灰色图案。固定菜单沿用模块 id，消息分组使用 `filter-*`，群聊页签使用 `group-*`。只有灰色图案时，选中态用主题色为该图案着色。该目录由 Git 忽略，云端构建使用 WAO 默认图标。
 
 个人收藏的项目、知识库分别显示在对应固定菜单下方，点击可直接打开；桌面收起侧栏时隐藏子项，展开及手机完整菜单可见。收藏仍按成员隔离，不改变主菜单顺序或恢复菜单自定义。
 
