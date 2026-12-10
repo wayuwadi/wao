@@ -504,16 +504,32 @@ public class ConversationService {
         }
     }
 
+    private static final int MAX_OWN_REACTIONS = 20;
+
     private static final Set<String> DEFAULT_REACTIONS = Set.of(
         "👌 👍 🙏 💪 🫰 👏 🤜 🙌 ✅ 😀 😊 😄 😁 😆 😅 😂 🤣 🥰 😜 😎 🤓 😏 🤪 🥺 😭 😳 🤫 🫡 😒 🤧 😚 🫢 🙄 🌚 🙂 🐱 🐶 🌹 ❤️ 🎉 😌 🤭 😋 🤩 😍 😘 🥳 😇 💯 🔥 👀 🤔 👋 ✨ 💡 🚀 🎊 🤝 ☕ 🍰 💙 🫶 🌟 🤗 😴 🥲 😮 😬 😱 💕".split(" "));
 
     public void react(String me, String room, long seq, String emoji) {
+        react(me, room, seq, emoji, true);
+    }
+
+    public void react(String me, String room, long seq, String emoji, boolean active) {
         visible(access(me, room, true), seq);
-        db.clearReactions(room, seq, me);
-        if (emoji.isEmpty()) return;
+        if (emoji.isEmpty()) {
+            db.clearReactions(room, seq, me);
+            return;
+        }
+        if (!active) {
+            db.removeReaction(room, seq, me, emoji);
+            return;
+        }
         if (!DEFAULT_REACTIONS.contains(emoji) && !emoji.matches("fs\\|[a-zA-Z0-9_-]{1,64}\\|[^\\p{Cntrl}|]{1,48}"))
             throw new BadRequestException("不支持此表情");
-        if (db.react(room, seq, me, emoji) != 1) throw new ConflictException("消息已撤回");
+        if (db.hasReaction(room, seq, me, emoji)) return;
+        if (db.countOwnReactions(room, seq, me) >= MAX_OWN_REACTIONS)
+            throw new BadRequestException("单条消息最多添加 20 个不同表情");
+        if (db.react(room, seq, me, emoji) != 1 && !db.hasReaction(room, seq, me, emoji))
+            throw new ConflictException("消息已撤回");
     }
 
     @Transactional(readOnly = true)

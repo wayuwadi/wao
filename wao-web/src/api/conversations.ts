@@ -176,9 +176,11 @@ export const change = (id: string, m: Message, body: string, recall = false, ric
   data<void>(
     http.patch(path + '/' + id + '/messages/' + m.seq, { body, richBody, recall, revision: m.revision }),
   )
-export const react = (id: string, seq: number, emoji: string) =>
+export const react = (id: string, seq: number, emoji: string, active = true) =>
   data<void>(
-    http.put(path + '/' + id + '/messages/' + seq + '/reaction', null, { params: { emoji } }),
+    http.put(path + '/' + id + '/messages/' + seq + '/reaction', null, {
+      params: active ? { emoji } : { emoji, active: false },
+    }),
   )
 export const summarize = (id: string, sequences: number[]) =>
   data<string>(

@@ -73,6 +73,10 @@ const outgoing = computed(() =>
   outbox.entries.filter((e) => e.roomId === id && e.joinedSeq === props.room.joinedSeq),
 )
 const cached = store.recentPage(props.room)
+if (cached) void store.warmRoomImages(id, cached.page)
+function quoteThumbSrc(seq: number) {
+  return store.resolveChatImage(im.fileUrl(id, seq))
+}
 const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
   pageAttachments = ref<im.MessageAttachment[]>([...(cached?.page.attachments ?? [])]),
@@ -569,21 +573,38 @@ const reactionGroups = computed(() => {
   }
   return result
 })
+const ownReaction = (seq: number, emoji: string) =>
+  reactions.value.some((r) => r.seq === seq && r.memberId === me && r.emoji === emoji)
+
+function syncCachedReactions() {
+  if (pageEnd.value !== undefined) return
+  const entry = store.recentPage(props.room)
+  if (!entry) return
+  store.rememberPage(props.room, {
+    ...entry.page,
+    reactions: [...reactions.value],
+  })
+}
+
 async function reactTo(m: im.Message, emoji: string) {
   if (busy.value) return
   readVisible(true)
-  const own = (r: im.Reaction) => r.seq === m.seq && r.memberId === me
-  const previous = reactions.value.find(own)
-  const next = previous?.emoji === emoji ? '' : emoji
-  reactions.value = reactions.value.filter(r => !own(r))
-  if (next) reactions.value.push({ seq: m.seq, memberId: me, emoji: next })
+  const target = (r: im.Reaction) => r.seq === m.seq && r.memberId === me && r.emoji === emoji
+  const active = !reactions.value.some(target)
+  const previous = reactions.value.find(target)
+  if (active) reactions.value.push({ seq: m.seq, memberId: me, emoji })
+  else reactions.value = reactions.value.filter((r) => !target(r))
   busy.value = true
-  try { await im.react(id, m.seq, next) }
-  catch (e) {
-    reactions.value = reactions.value.filter(r => !own(r))
+  try {
+    await im.react(id, m.seq, emoji, active)
+    syncCachedReactions()
+  } catch (e) {
+    reactions.value = reactions.value.filter((r) => !target(r))
     if (previous) reactions.value.push(previous)
     failure.value = reporting(e)
-  } finally { busy.value = false }
+  } finally {
+    busy.value = false
+  }
 }
 function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   if (m.recalled || editing.value?.seq === m.seq) return
@@ -612,7 +633,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
       run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
-        run: () => action(() => im.change(id, m, '', true)) }) } })
+        run: () => action(async () => { await im.change(id, m, '', true); store.evictMessageImages(id, m.seq) }) }) } })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void messageMenu.value?.openAt(event, '消息', items, anchor)
@@ -908,6 +929,7 @@ async function reload() {
     const page = await im.messages(id, before)
     if (!active() || request !== key) return
     if (before === undefined) store.rememberPage(props.room, page)
+    void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
@@ -1473,6 +1495,7 @@ watch(
   () => store.recentPage(props.room),
   (entry) => {
     if (!entry || ready.value || !active()) return
+    void store.warmRoomImages(id, entry.page)
     rows.value = [...entry.page.messages]
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
@@ -1706,9 +1729,9 @@ onBeforeUnmount(() => {
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
                     <img
-                      v-if="quoteIsImage(m)"
+                      v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq)"
                       class="im-quote-thumb"
-                      :src="im.fileUrl(id, m.replySeq)"
+                      :src="quoteThumbSrc(m.replySeq)"
                       alt=""
                     />
                     <span class="im-clip">{{
@@ -1717,7 +1740,7 @@ onBeforeUnmount(() => {
                   </button>
                   <div v-if="editing?.seq === m.seq">
                     <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
-                      :saved-image-url="idx => im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
+                      :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
                       @change="(text, html) => { editText = text; editHtml = html }" />
                     <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
                     <WaoButton @click="editing = undefined">取消</WaoButton>
@@ -1759,7 +1782,7 @@ onBeforeUnmount(() => {
                       />
                     </template>
                   </template>
-                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :aria-pressed="ownReaction(m.seq, value)" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
                 <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
                 <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
@@ -1830,9 +1853,9 @@ onBeforeUnmount(() => {
       <button v-if="reply" class="im-quote im-quote-compose" @click="reply = undefined">
         <span class="im-quote-dismiss" aria-hidden="true">×</span>
         <img
-          v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType)"
+          v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(reply)"
           class="im-quote-thumb"
-          :src="im.fileUrl(id, reply)"
+          :src="quoteThumbSrc(reply)"
           alt=""
         />
         <span class="im-clip">{{ caption(reply) }}</span>
@@ -2042,6 +2065,7 @@ onBeforeUnmount(() => {
     </template>
   </aside>
   <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me"
+    :selected="reactions.filter((r) => r.seq === reactionMessage?.seq && r.memberId === me).map((r) => r.emoji)"
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />

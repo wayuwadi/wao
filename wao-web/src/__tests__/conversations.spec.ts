@@ -8,7 +8,9 @@ import { http } from '@/api/http'
 import {
   clearConversationCache,
   loadConversationCache,
+  loadRoomChatImagesCache,
   saveAvatarCache,
+  saveChatImageCache,
   saveInboxCache,
   savePageCache,
 } from '@/utils/conversationCache'
@@ -331,5 +333,75 @@ describe('沟通 · 私聊与群聊', () => {
     expect(afterClear.inbox).toBeUndefined()
     expect(afterClear.pages).toEqual([])
     expect(afterClear.avatars).toEqual([])
+  })
+
+  it('聊天图片通过 IndexedDB 空间换时间缓存：冷启动命中不重拉，撤回精准清理，切号回收', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    let seq = 0
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => `blob:img-${++seq}`)
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const roomA = { id: 'room-a', direct: true, title: '私聊', ownerId: 'other', joinedSeq: 1, readSeq: 1, lastSeq: 10, updatedAt: '2026-12-10T10:00:00', unread: 0, muted: false, pinned: false, preview: null } as im.Room
+    const imgUrl = im.fileUrl('room-a', 10)
+
+    const store1 = useConversations()
+    store1.state.rooms = [roomA]
+    expect(store1.chatImageCacheEnabled()).toBe(true)
+    expect(store1.resolveChatImage(imgUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store1.resolveChatImage(imgUrl)).toBe('blob:img-1')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 模拟重开应用：Pinia 重建，IndexedDB 仍在，冷启动命中缓存不再触发 fetch
+    setActivePinia(createPinia())
+    login('a')
+    const store2 = useConversations()
+    store2.state.rooms = [roomA]
+    expect(store2.resolveChatImage(imgUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store2.resolveChatImage(imgUrl)).toBe('blob:img-2')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 自己刚发出的图种子化后零回拉
+    const sentUrl = im.fileUrl('room-a', 11)
+    store2.seedChatImage(sentUrl, new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' }))
+    expect(store2.resolveChatImage(sentUrl)).toBe('blob:img-3')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 撤回第 10 条消息后清理对应内存 ObjectURL 与 IndexedDB 图片
+    store2.evictMessageImages('room-a', 10)
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:img-2')
+    await vi.waitFor(async () => {
+      const remaining = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-a')
+      expect(remaining.map((item) => item.url)).toEqual([sentUrl])
+    })
+
+    // 写入小图和超大批次测试 LRU：校验 saveChatImageCache 正常落库
+    await saveChatImageCache(JSON.stringify(['a', 'a']), {
+      url: im.fileUrl('room-a', 12),
+      roomId: 'room-a',
+      seq: 12,
+      blob: new Blob([new Uint8Array([5, 6])], { type: 'image/png' }),
+    })
+    const afterSave = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-a')
+    expect(afterSave.map((item) => item.seq).sort((x, y) => x - y)).toEqual([11, 12])
+
+    // 切换账号回收内存图片且不跨账号串联
+    login('b')
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:img-3')
+    const otherAccountImages = await loadRoomChatImagesCache(JSON.stringify(['b', 'b']), 'room-a')
+    expect(otherAccountImages).toEqual([])
   })
 })

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
-import { send, type Draft, type Message, type Room } from '@/api/conversations'
+import { fileUrl, send, type Draft, type Message, type Room } from '@/api/conversations'
+import { chatImageType } from '@/utils/chatImage'
 import { useSessionStore } from './session'
 import { useConversations } from './conversations'
 
@@ -96,6 +97,11 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
           if (account !== generation) return
           entry.seq = seq
           entry.status = 'confirmed'
+          entry.files?.forEach((file, idx) => {
+            if (chatImageType(file.name, file.type)) {
+              inbox.seedChatImage(fileUrl(roomId, seq, idx), file)
+            }
+          })
           saveText()
         } catch (e) {
           if (account !== generation) return

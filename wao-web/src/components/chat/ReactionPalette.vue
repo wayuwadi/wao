@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { chatEmojiPack, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
 import { reactionLabel } from '@/utils/chatReactions'
-const props = defineProps<{ anchor: HTMLElement; member: string }>()
+const props = defineProps<{ anchor: HTMLElement; member: string; selected?: string[] }>()
 const emit = defineEmits<{ choose: [value: string]; close: []; enter: []; leave: [] }>()
 const panel = ref<HTMLElement>(),
   pos = ref({ left: 0, top: 0 }),
@@ -106,6 +106,7 @@ onBeforeUnmount(() => {
           :key="value"
           :title="reactionLabel(value)"
           :aria-label="reactionLabel(value)"
+          :aria-pressed="selected?.includes(value) || false"
           @click="choose(value)"
         >
           <span :style="style(sprites.get(value))">{{ sprites.has(value) ? '' : value }}</span>
@@ -118,6 +119,7 @@ onBeforeUnmount(() => {
             v-for="value in recent"
             :key="value"
             :title="reactionLabel(value)"
+            :aria-pressed="selected?.includes(value) || false"
             @click="choose(value)"
           >
             <span :style="style(sprites.get(value))">{{

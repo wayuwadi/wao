@@ -205,7 +205,7 @@ public interface ConversationMapper {
         <script>
         SELECT seq,member_id,emoji FROM im_reaction WHERE room_id=#{room} AND seq IN
         <foreach collection="sequences" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
-        ORDER BY seq,member_id
+        ORDER BY seq,created_at,emoji,member_id
         </script>
         """)
     List<Reaction> reactions(String room, List<Long> sequences);
@@ -270,8 +270,17 @@ public interface ConversationMapper {
     @Delete("DELETE FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND (#{me} IS NULL OR member_id=#{me})")
     void clearReactions(String room, long seq, String me);
 
+    @Delete("DELETE FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND member_id=#{me} AND emoji=#{emoji}")
+    int removeReaction(String room, long seq, String me, String emoji);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND member_id=#{me} AND emoji=#{emoji})")
+    boolean hasReaction(String room, long seq, String me, String emoji);
+
+    @Select("SELECT COUNT(*) FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND member_id=#{me}")
+    int countOwnReactions(String room, long seq, String me);
+
     @Insert("""
-        INSERT INTO im_reaction(room_id,seq,member_id,emoji)
+        INSERT IGNORE INTO im_reaction(room_id,seq,member_id,emoji)
         SELECT room_id,seq,#{me},#{emoji} FROM im_message
         WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled
         """)
