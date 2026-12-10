@@ -38,4 +38,14 @@ describe('NavIcon 侧栏双层立体图标', () => {
     expect(wrapper.get('svg').classes()).toContain('is-active')
     wrapper.unmount()
   })
+
+  it('本地图案只在选中时渲染彩色版本', async () => {
+    const wrapper = mount(NavIcon, {
+      props: { name: 'communication', artwork: { asset: '/filled.svg', colorAsset: '/color.svg' } },
+    })
+    expect(wrapper.get('.wao-action-glyph').classes()).not.toContain('has-color-artwork')
+    await wrapper.setProps({ active: true })
+    expect(wrapper.get('.wao-action-glyph').classes()).toContain('has-color-artwork')
+    wrapper.unmount()
+  })
 })

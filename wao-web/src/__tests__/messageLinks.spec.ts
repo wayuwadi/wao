@@ -92,6 +92,14 @@ describe('聊天链接', () => {
     star?.click()
     await flushPromises()
     expect(view.find('.custom-link .ri-star-line').exists()).toBe(true)
+    await router.push(key)
+    await flushPromises()
+    expect(view.get('.custom-link .wao-action-icon').classes()).toContain('is-selected')
+    expect(view.get('button.item[aria-label="小记"]').attributes('aria-current')).toBeUndefined()
+    await router.push('/todo')
+    await flushPromises()
+    expect(view.get('.custom-link .wao-action-icon').classes()).toContain('is-unselected')
+    expect(view.get('button.item[aria-label="待办"]').attributes('aria-current')).toBe('page')
 
     const original = useSessionStore().account
     useSessionStore().account = { accountId: 'b', member: { id: 'm2' } } as AuthSession

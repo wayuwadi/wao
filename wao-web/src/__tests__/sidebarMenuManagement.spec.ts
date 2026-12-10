@@ -141,7 +141,8 @@ describe('统一主菜单', () => {
     expect(w.findAll('.item').map(x => x.text())).toEqual(labels)
     for (const id of FIXED_NAV_IDS) {
       const icon = w.get(`[data-icon="${id}"]`)
-      expect(icon.element.tagName.toLowerCase()).toBe('svg')
+      expect(icon.classes()).toContain('nav-icon')
+      expect(icon.attributes('aria-hidden')).toBe('true')
     }
     await w.get('.user').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.path).toBe('/settings')

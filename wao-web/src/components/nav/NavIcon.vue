@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import type { FIXED_NAV_IDS } from '@/config/nav'
+import type { NavigationIconArtwork } from '@/config/navigationIcons'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 
 export type NavIconName = (typeof FIXED_NAV_IDS)[number] | 'search'
 
@@ -8,6 +10,7 @@ const props = withDefaults(
   defineProps<{
     name: NavIconName
     active?: boolean
+    artwork?: NavigationIconArtwork
   }>(),
   { active: false },
 )
@@ -17,7 +20,10 @@ const gradId = computed(() => `wao-nav-grad-${uid}`)
 </script>
 
 <template>
+  <WaoActionIcon v-if="artwork" class="nav-icon nav-icon-personal" :class="{ 'is-active': active }"
+    :data-icon="name" v-bind="artwork" :selected="active" />
   <svg
+    v-else
     class="nav-icon"
     :class="{ 'is-active': props.active }"
     :data-icon="props.name"
@@ -184,7 +190,7 @@ const gradId = computed(() => `wao-nav-grad-${uid}`)
   width: 100%;
   height: 100%;
   flex-shrink: 0;
-  filter: var(--wao-nav-icon-shadow);
+  filter: grayscale(1) var(--wao-nav-icon-shadow);
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), filter 0.18s ease;
 }
 .nav-icon[data-icon='search'] {
@@ -247,6 +253,10 @@ const gradId = computed(() => `wao-nav-grad-${uid}`)
   --nav-fill-2: var(--nav-accent-2);
   --nav-soft: var(--nav-accent-soft);
   filter: var(--wao-nav-icon-active-shadow);
+}
+.nav-icon.nav-icon-personal {
+  display: inline-grid;
+  filter: none;
 }
 .nav-stop-start {
   stop-color: var(--nav-fill-1);

@@ -14,10 +14,14 @@ import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+import { personalNavigationIcon } from '@/config/navigationIcons'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
 import '@/styles/communication.css'
+
+const messageArtwork = personalNavigationIcon('communication')
+const filesArtwork = personalNavigationIcon('files')
 
 const session = useSessionStore(),
   store = useConversations(),
@@ -391,11 +395,11 @@ onBeforeUnmount(() => {
         <button v-if="browserNotifications && webPermission==='default'" @click="enableNotifications">开启桌面通知</button>
         <button v-if="current" @click="fold(true); groupOptions=false">收起会话列表</button>
       </div>
-      <button v-for="[id,label,icon,tone] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" :tone="tone" variant="tile" />{{label}}</button>
-      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon :icon="tagsOpen?'ri-arrow-down-s-fill':'ri-arrow-right-s-fill'" variant="tile" />标签</button>
+      <button v-for="[id,label,icon,tone] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="id === '全部' ? messageArtwork ?? {} : {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
+      <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon :icon="tagsOpen?'ri-arrow-down-s-fill':'ri-arrow-right-s-fill'" :selected="false" variant="tile" />标签</button>
       <template v-if="tagsOpen">
-        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon icon="ri-price-tag-3-line" variant="tile" /><span class="im-clip">{{label}}</span></button>
-        <button v-for="[id,label,icon,tone] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" :tone="tone" variant="tile" />{{label}}</button>
+        <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon icon="ri-price-tag-3-line" :selected="filter==='tag:'+label" variant="tile" /><span class="im-clip">{{label}}</span></button>
+        <button v-for="[id,label,icon,tone] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon :icon="icon" v-bind="id === '云文档' ? filesArtwork ?? {} : {}" :tone="tone" :selected="filter===id" variant="tile" />{{label}}</button>
       </template>
     </nav>
     <aside class="im-inbox">
