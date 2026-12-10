@@ -146,6 +146,51 @@ describe('聊天发送与阅读', () => {
     expect(send.mock.calls.map((c) => c[1].body)).toEqual(['第一条', '第二条', '第二条'])
     expect(send.mock.calls[2]?.[1].nonce).toBe(send.mock.calls[1]?.[1].nonce)
   })
+  it('发送确认与正文拉取之间不显示继续阅读按钮，原气泡保留', async () => {
+    const updated = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockResolvedValueOnce(page(1, 1)).mockReturnValue(updated.promise)
+    const send = vi.spyOn(api, 'send').mockResolvedValue(2)
+    await start({ ...room, lastSeq: 1, readSeq: 1 })
+    await w.get('[aria-label="发送消息"]').setValue('新消息')
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    await w.setProps({ room: { ...room, lastSeq: 2, readSeq: 1 } })
+    const bubble = w.get('[data-outgoing="confirmed"] .im-bubble')
+    expect(bubble.text()).toBe('新消息')
+    expect(w.text()).not.toContain('继续阅读后续消息')
+
+    const delivered = page(1, 2)
+    Object.assign(delivered.messages[1]!, { author: '我', senderId: 'b', body: '新消息', nonce: send.mock.calls[0]![1].nonce })
+    updated.resolve(delivered)
+    await flushPromises()
+    expect(w.get('[data-seq="2"] .im-bubble').element).toBe(bubble.element)
+    expect(w.find('[data-outgoing]').exists()).toBe(false)
+  })
+
+  it('翻看历史期间仍可加载后续分页', async () => {
+    const messages = vi.spyOn(api, 'messages')
+      .mockResolvedValueOnce(page(1, 20))
+      .mockResolvedValueOnce(page(21, 80))
+      .mockResolvedValueOnce(page(81, 140))
+    await start({ ...room, lastSeq: 20, readSeq: 20 })
+    const log = w.get('[role="log"]')
+    Object.defineProperties(log.element, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+      scrollTop: { value: 100, writable: true },
+    })
+    await log.trigger('scroll')
+    await w.setProps({ room: { ...room, lastSeq: 150, readSeq: 20 } })
+    await flushPromises()
+    expect(messages).toHaveBeenLastCalledWith('r', 81)
+    const more = w.findAll('button').find(button => button.text() === '继续阅读后续消息')
+    expect(more).toBeDefined()
+    await more!.trigger('click')
+    await flushPromises()
+    expect(messages).toHaveBeenLastCalledWith('r', 141)
+    expect(w.find('[data-seq="140"]').exists()).toBe(true)
+  })
+
   it('连续消息保留独立气泡，共用头像；未读分隔、换人和时间间隔重新显示头像', async () => {
     const sample = page(1, 6)
     sample.messages[4]!.senderId = 'another'
@@ -270,7 +315,7 @@ describe('聊天发送与阅读', () => {
   })
   it('粘贴截图只有缩略图，发送中和已确认均不显示状态文字且不会退回文件名', async () => {
     const ack = defer<number>()
-    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
     URL.createObjectURL = vi.fn(() => 'blob:preview')
     URL.revokeObjectURL = vi.fn()
@@ -289,13 +334,26 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     const sentFiles = send.mock.calls[0]?.[2] as File[]
     expect(sentFiles[0]?.type).toBe('image/png')
-    expect(w.get('[data-outgoing="sending"] img').attributes('src')).toBe('blob:preview')
+    const preview = w.get('[data-outgoing="sending"] img')
+    expect(preview.attributes('src')).toBe('blob:preview')
     expect(w.get('[data-outgoing="sending"]').text()).not.toContain('发送中')
     ack.resolve(7)
     await flushPromises()
-    expect(w.get('[data-outgoing="confirmed"] img').attributes('src')).toBe('/api/conversations/r/files/7')
+    expect(w.get('[data-outgoing="confirmed"] img').attributes('src')).toBe('blob:preview')
     expect(w.get('[data-outgoing="confirmed"]').text()).not.toContain('已发送')
     expect(w.get('[data-outgoing="confirmed"]').text()).not.toContain('image.png')
+    const delivered = page(7, 7)
+    const draft = send.mock.calls[0]![1]
+    Object.assign(delivered.messages[0]!, {
+      body: draft.body, senderId: 'b', nonce: draft.nonce,
+      richBody: draft.richBody, fileName: 'image.png', mediaType: 'image/png',
+    })
+    messages.mockResolvedValue(delivered)
+    await w.setProps({ room: { ...room, lastSeq: 7, readSeq: 7 } })
+    await flushPromises()
+    const received = w.get('[data-seq="7"] img')
+    expect(received.element).toBe(preview.element)
+    expect(received.attributes('src')).toBe('/api/conversations/r/files/7')
   })
 
   it('右键消息菜单展示可见表情回复并标记当前用户已选表情', async () => {

@@ -89,7 +89,6 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
           if (account !== generation) return
           entry.seq = seq
           entry.status = 'confirmed'
-          entry.files = undefined
           saveText()
         } catch (e) {
           if (account !== generation) return
