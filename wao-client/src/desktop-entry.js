@@ -17,12 +17,7 @@ function protectPeer() {
     member: () => useSessionStore().userId,
     saveOnly: true,
   })
-  protectUiWindow(label, async () => {
-    // Chat composers can contain an unsent message or queued attachments.
-    if (label.startsWith('chat-') && Array.from(document.querySelectorAll('textarea, [contenteditable="true"], input[type="file"]'))
-      .some(el => el.files?.length || (el.value || el.textContent || '').trim())) return false
-    return label.startsWith('reader-') || await save()
-  })
+  protectUiWindow(label, async () => label.startsWith('reader-') || await save())
 }
 const network = axios.getAdapter(http.defaults.adapter)
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {

@@ -132,8 +132,10 @@ async function checkUi(manual = false) {
   finally { checkingUi = false }
 }
 async function applyUi() {
-  if (!ui.value?.sequence || updating.value) return
+  if (!ui.value?.sequence || updating.value || applyingUi.value) return
   applyingUi.value = true
+  const wasInert = document.body.inert
+  document.body.inert = true
   const sequence = ui.value.sequence
   try {
     if (!(await waitForIdle(() => syncing.value || busy.value || saving.value > 0)) || !(await saveForUpdate())) {
@@ -143,7 +145,7 @@ async function applyUi() {
     const windows = await call<string[]>("ui_windows")
     await withSavedWindows(windows, () => call("ui_apply", { sequence, windows }))
   } catch (error) { uiMessage.value = String(error) }
-  finally { applyingUi.value = false }
+  finally { document.body.inert = wasInert; applyingUi.value = false }
 }
 const updater = autoUpdate({
   prepareLocal: !windows && import.meta.env.PROD

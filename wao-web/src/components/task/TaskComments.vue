@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 
 // The same task can be reopened while its request is still in flight.
 const drafts = reactive(new Map<string, string>())
+const unsavedDrafts = reactive(new Set<string>())
 const requests = reactive(new Set<string>())
 const errors = reactive(new Map<string, string>())
 const taskSaveErrors = reactive(new Set<string>())
@@ -19,6 +20,7 @@ import { useUiStore } from '@/stores/ui'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
 import { commentParts } from '@/utils/taskCommentContent'
+import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { useNow } from '@/composables/now'
 import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
 import type { Comment } from '@/types'
@@ -50,7 +52,8 @@ const draft = computed({
       else localStorage.removeItem(key)
       storageWarning.value = ''
       cleanupWarnings.delete(key)
-    } catch { storageWarning.value = '评论草稿无法保存到本机，请保持页面打开。' }
+      unsavedDrafts.delete(key)
+    } catch { unsavedDrafts.add(key); storageWarning.value = '评论草稿无法保存到本机，请保持页面打开。' }
   },
 })
 const comments = computed<Comment[]>(() => props.subId
@@ -222,6 +225,26 @@ async function saveEdit() {
   }
   finally { requests.delete(key) }
 }
+useSaveBeforeRefresh(async () => {
+  if (busy.value || imageUploading.value) throw new Error('评论正在保存或上传，请稍后再刷新')
+  if (editing.value && editingText.value !== editing.value.text) {
+    await saveEdit()
+    if (editing.value) throw new Error(errors.get(key) || '评论修改尚未保存')
+  }
+  if (taskSaveErrors.has(key) || awaitingTaskSave.value) {
+    await retryTask()
+    if (taskSaveErrors.has(key) || awaitingTaskSave.value) throw new Error('评论尚未保存，请重试')
+  }
+  if (unsavedDrafts.has(key) || cleanupWarnings.has(key)) {
+    try {
+      if (draft.value) localStorage.setItem(key, draft.value)
+      else localStorage.removeItem(key)
+    } catch { throw new Error('评论草稿无法保存到本机，请稍后再刷新') }
+    storageWarning.value = ''
+    unsavedDrafts.delete(key)
+    cleanupWarnings.delete(key)
+  }
+})
 function requestDelete(comment: Comment) {
   if (busy.value || comment.who !== member) return
   const snapshot = { ...comment }

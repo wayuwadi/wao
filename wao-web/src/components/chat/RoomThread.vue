@@ -23,6 +23,7 @@ import GroupMembers from './GroupMembers.vue'
 import GroupProfile from './GroupProfile.vue'
 import GroupAvatar from './GroupAvatar.vue'
 import GroupBots from './GroupBots.vue'
+import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
@@ -478,14 +479,16 @@ const chosen = computed(() =>
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
 function persist() {
   try {
-    if (draft.value || reply.value || subject.value)
+    if (draft.value || reply.value || subject.value || richBody.value)
       sessionStorage.setItem(
         draftKey,
         JSON.stringify({ body: draft.value, subject: subject.value, richBody: richBody.value, reply: reply.value, nonce: token.value }),
       )
     else sessionStorage.removeItem(draftKey)
+    return true
   } catch {
     failure.value = '草稿仅保留在当前页面'
+    return false
   }
 }
 try {
@@ -522,6 +525,18 @@ if (typeof indexedDB !== 'undefined') {
     void accessAttachmentDraft(draftKey, entries).catch(() => { if (alive) failure.value = '附件草稿仅保留在当前页面' })
   }, { flush: 'sync' })
 }
+useSaveBeforeRefresh(async () => {
+  if (recording.value || waiting.value || outgoing.value.some(entry => entry.status !== 'confirmed'))
+    throw new Error('请先完成录音或处理待发送消息，再刷新')
+  if ((editing.value && editText.value !== editing.value.body) ||
+      (editingTitle.value && titleDraft.value !== props.title) || savingTitle.value)
+    throw new Error('请先保存聊天中的修改，再刷新')
+  if (!persist()) throw new Error('聊天草稿无法保存到本机')
+  if (attachmentsTouched || attachments.value.length) {
+    if (typeof indexedDB === 'undefined') throw new Error('附件草稿无法保存到本机')
+    await accessAttachmentDraft(draftKey, attachments.value)
+  }
+})
 function bottom() {
   const el = stream.value
   if (el) el.scrollTop = el.scrollHeight
