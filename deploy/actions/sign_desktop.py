@@ -42,7 +42,7 @@ def trusted_run(sha, run):
     return expected
 
 
-def extract_pair(queue, work, raw, expected, base_version):
+def extract_pair(queue, work, raw, expected, base_version, stable=None):
     version = None
     for platform in ("windows", "mac"):
         # Verify the private snapshot, then extract from that exact copy.
@@ -64,8 +64,10 @@ def extract_pair(queue, work, raw, expected, base_version):
             if not 0 < item.file_size <= LIMIT:
                 raise ValueError("Unexpected extracted size")
             if platform == "windows":
-                match = re.fullmatch(r"WAO Desktop_(" + re.escape(base_version) +
-                                     r"-alpha\.[1-9][0-9]*)_x64-setup\.exe", item.filename)
+                version_pattern = re.escape(base_version) + r"-alpha\.[1-9][0-9]*"
+                if stable:
+                    version_pattern += "|" + re.escape(stable)
+                match = re.fullmatch(r"WAO Desktop_(" + version_pattern + r")_x64-setup\.exe", item.filename)
                 if not match:
                     raise ValueError("Unexpected Windows build version")
                 version = match[1]
@@ -105,7 +107,12 @@ def sign_pending(config, private):
     if base64.b64decode(public, validate=True) != base64.b64decode(
             (private / "updater.key.pub").read_text().strip(), validate=True):
         raise ValueError("Signer does not match the client trust root in this main commit")
-    base_version = tracked_json("tauri.windows.conf.json")["version"].split("-")[0]
+    configured = tracked_json("tauri.windows.conf.json")["version"]
+    stable = configured if "-" not in configured else None
+    base_version = configured.split("-")[0]
+    if stable:
+        major, minor, patch = stable.split(".")
+        base_version = f"{major}.{minor}.{int(patch) + 1}"
     with ExitStack() as cleanup:
         work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=inbox)))
         # Windows protects TemporaryDirectory with an owner-only ACL. Build the signed
@@ -113,7 +120,7 @@ def sign_pending(config, private):
         raw = inbox / (".signing-" + work.name)
         raw.mkdir()
         cleanup.callback(shutil.rmtree, raw, ignore_errors=True)
-        version = extract_pair(source, work, raw, expected, base_version)
+        version = extract_pair(source, work, raw, expected, base_version, stable)
         notes = github("commits/" + sha)["commit"]["message"].splitlines()[0][:512]
         files = sorted(raw.iterdir())
         record = raw / "release.json"
@@ -129,4 +136,10 @@ def sign_pending(config, private):
 
 if __name__ == "__main__":
     directory = Path(__file__).resolve().parent
-    sign_pending(receive.read(directory / "delivery.private.json"), directory)
+    config = receive.read(directory / "delivery.private.json")
+    try:
+        sign_pending(config, directory)
+    finally:
+        if (Path(config["desktopQueue"]) / "ui").is_dir():
+            import ui_channel
+            ui_channel.sign_pending(config, directory, github)

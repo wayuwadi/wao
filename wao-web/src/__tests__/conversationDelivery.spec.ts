@@ -1,3 +1,4 @@
+import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
@@ -73,6 +74,19 @@ describe('聊天发送与阅读', () => {
     document.body.replaceChildren()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+  it('附件无法写入本机时阻止刷新，并保留尚未发送的附件', async () => {
+    vi.stubGlobal('indexedDB', undefined)
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start()
+    const drop = new Event('drop', { cancelable: true, bubbles: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['draft'], '草稿.txt', { type: 'text/plain' })] } })
+    w.get('.im-compose').element.dispatchEvent(drop)
+    await flushPromises()
+    expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
+    const prepare = createWorkspaceReloader({ flush: async () => true, member: () => 'b', saveOnly: true })
+    expect(await prepare()).toBe(false)
+    expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
   })
   it('群主可任免管理员，管理员有成员管理入口，普通成员只读', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))

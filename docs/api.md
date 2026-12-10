@@ -285,3 +285,8 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 - 文字与附件消息可附带 `richBody`，行内表情通过带有表情键的 span 随正文传输，同时保留纯文本 `body` 用于搜索和旧客户端。多附件按顺序独立入队，每个附件复用自己的发送编号重试。
 - `PUT /api/conversations/avatar` 接受当前成员的 256 × 256 PNG。查询本人的版本使用同路径 GET，`GET /api/conversations/avatars/{member}` 仅向本人或同会话成员返回图片。上述会话管理接口使用成员登录态，工作区 MCP 与 CLI 令牌维持原授权范围。
 - 群页签使用 `GET /api/conversations/{id}/tabs`。群主及群管理员可更新 `PUT .../announcement` 与增删 `.../links`。群成员可通过 `PUT .../pins/{seq}?pinned=true` 标记可见消息，并用 `GET .../entries?pins=true|false&before=序号` 分页浏览 Pin 或附件，沿用入群可见边界。
+
+
+### 桌面界面资源更新
+
+`GET /api/desktop-updates/ui/dev/latest.json` 返回签名清单，接收可选的 `abi` 查询参数以选取兼容版本。空频道返回 204。`GET /api/desktop-updates/ui/dev/{sha256}.zip` 返回不可变桌面资源。两个接口均要求现有桌面更新成员的登录会话。授权用户访问 `/api/desktop-updates/{platform}/download` 可下载当前完整版本。原生端验证清单签名、资源摘要与内置接口指纹后启用。清单包含 Base64 编码的 payload 与 signature，payload 记录频道、发布序号、来源提交、所需后端提交、资源摘要和界面构建信息。

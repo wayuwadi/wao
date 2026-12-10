@@ -42,3 +42,13 @@ it('同一个版本更新提示文案时保留原箭头，换版本后重新提�
   expect(host.restartUpdate).not.toHaveBeenCalled()
   view.unmount()
 })
+
+it('界面热更复用保存入口并显示资源版本', async () => {
+  const restartUpdate = vi.fn()
+  const host = { update: { kind: 'ui', phase: 'ready', version: 'UI 43', notes: '界面更新已就绪', message: '' }, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: false } })
+  expect(view.get('button').attributes('aria-label')).toBe('保存并刷新到 UI 43')
+  await view.get('button').trigger('click')
+  expect(restartUpdate).toHaveBeenCalledOnce()
+  view.unmount()
+})

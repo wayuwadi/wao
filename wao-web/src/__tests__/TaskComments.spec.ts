@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createWorkspaceReloader } from '@/utils/workspaceReload'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import TaskComments from '@/components/task/TaskComments.vue'
@@ -27,6 +28,36 @@ function setup() {
   return { data, id, mountFor }
 }
 describe('任务侧栏评论', () => {
+  it('刷新等待评论编辑保存，写入失败时保留输入', async () => {
+    const { data, id, mountFor } = setup()
+    data.taskById(id)!.comments = [{ id:'mine', who:'me', time:'today', text:'原文' }]
+    const view = mountFor()
+    const prepare = createWorkspaceReloader({ flush: async () => true, member: () => 'me', saveOnly: true })
+    await view.get('[aria-label="修改评论"]').trigger('click')
+    await view.get('[aria-label="修改评论内容"]').setValue('更改')
+    vi.spyOn(data, 'flushTask').mockResolvedValue()
+    vi.spyOn(data, 'taskSaveState').mockReturnValue('saved')
+    expect(await prepare()).toBe(true)
+    expect(data.taskById(id)?.comments[0]?.text).toBe('更改')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    await view.get('[aria-label="评论内容"]').setValue('未发送')
+    expect(await prepare()).toBe(false)
+    expect(view.get('[aria-label="评论内容"]').element).toHaveProperty('value', '未发送')
+  })
+  it('八张评论图片中点击最后一张会打开对应原图', async () => {
+    const { data, id, mountFor } = setup()
+    const dialog = HTMLDialogElement.prototype
+    const original = Object.getOwnPropertyDescriptor(dialog, 'showModal')
+    if (!original) Object.defineProperty(dialog, 'showModal', { configurable: true, value() {} })
+    onTestFinished(() => { if (!original) Reflect.deleteProperty(dialog, 'showModal') })
+    const images = Array.from({ length: 8 }, (_, i) => `/api/images/image-${i + 1}/raw`)
+    data.taskById(id)!.comments = [{ id: 'eight', who: 'me', time: '2026-12-10', text: images.map(src => `![图](${src})`).join(' ') }]
+    const view = mountFor()
+    const buttons = view.findAll('button[aria-label="查看评论原图"]')
+    expect(buttons).toHaveLength(8)
+    await buttons[7]!.trigger('click')
+    expect(document.querySelector('dialog[aria-label="评论原图"] img')?.getAttribute('src')).toBe(images[7])
+  })
   it('上传图片后保留可发送草稿，并在主任务评论中显示图片', async () => {
     const { data, id, mountFor } = setup()
     vi.mocked(apiUploadTaskCommentImage).mockResolvedValue({ id:'image-1', url:'/api/images/image-1/raw' } as Awaited<ReturnType<typeof apiUploadTaskCommentImage>>)
