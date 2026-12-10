@@ -69,7 +69,7 @@ CLI 支持通过独立授权的现有托管页 API 发布一个公开 HTML 页�
 | 任务写入 | `create_task`、`update_task` | `tasks create`、`tasks update ID` |
 | 子任务编辑 | `create_subtask`、`update_subtask`、`reorder_subtasks`、`move_subtask`、`promote_subtask` | `subtasks create TASK_ID`、`subtasks update SUB_ID`、`subtasks reorder TASK_ID`、`subtasks move SUB_ID`、`subtasks promote SUB_ID --task-id TASK_ID --expected-source-version VERSION`；版本条件不自动替换，提升需独立授权 |
 | 任务关系 | `move_task`、`link_task_document` | `tasks move ID`、`tasks document ID --mode add/remove` |
-| 任务评论 | `add_task_comment`、`update_task_comment` | `tasks comment TASK_ID` / `comments add TASK_ID`、`comments update COMMENT_ID --task-id TASK_ID` |
+| 任务评论 | `add_task_comment`、`update_task_comment` | `tasks comment TASK_ID` / `comments add TASK_ID`、`comments update COMMENT_ID --task-id TASK_ID`。新增评论的 `@成员名` 沿用服务端私聊提醒；通知预览依赖已登录的会话和交互界面，继续使用 `tasks get ID` 读取有权访问的任务。 |
 | 知识库读取 | `list_knowledge_bases`、`get_knowledge_base` | `knowledge list`、`knowledge get ID` |
 | 知识库写入 | `create_knowledge_base`、`update_knowledge_base`、`move_knowledge_node` | `knowledge create`、`knowledge update ID`、`knowledge move` |
 | 文档读取 | `list_documents`、`get_document` | `documents list KB_ID`、`documents get ID` |

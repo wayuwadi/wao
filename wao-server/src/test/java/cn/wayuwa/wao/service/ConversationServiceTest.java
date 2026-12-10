@@ -55,6 +55,24 @@ class ConversationServiceTest {
         verify(db).leave("r","b");
     }
 
+    @Test void commentReminderUsesAuthorsDirectRoomAndOnlyStoresASourceReference() {
+        when(db.contacts()).thenReturn(List.of(new MemberDto("b", "乙", "", "", "")));
+        String room = service.create("a", new Create(List.of("b"), null, null));
+        when(db.access(room, "a")).thenReturn(new Access(0, 4, "a", true, false));
+        when(db.sent(eq(room), eq("a"), anyString())).thenReturn(null, 5L);
+        service.sendTaskCommentMention("a", "b", "t", "s", "comment");
+        service.sendTaskCommentMention("a", "b", "t", "s", "comment");
+        verify(db).insert(eq(room), eq(5L), eq("a"), anyString(), eq("任务评论提及"), isNull(), isNull(), isNull());
+        verify(db).setTaskCommentSource(room, 5, "t", "s", "comment");
+        verify(db).advance(room, 5);
+        assertThatThrownBy(() -> service.taskCommentSource("outsider", room, 5)).isInstanceOf(NotFoundException.class);
+        verify(db, never()).taskCommentSource(room, 5);
+        var source = new ConversationMapper.TaskCommentSource("t", "s", "comment", "a");
+        when(db.access(room, "b")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.taskCommentSource(room, 5)).thenReturn(source);
+        assertThat(service.taskCommentSource("b", room, 5)).isEqualTo(source);
+    }
+
     @Test void resendReturnsOriginalSequenceAndStaleEditsAreRejected() {
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
         when(db.sent("r","a","abcdefgh")).thenReturn(1L);

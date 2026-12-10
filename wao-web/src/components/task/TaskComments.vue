@@ -276,7 +276,7 @@ function requestDelete(comment: Comment) {
       <WaoButton variant="primary" :loading="busy" :disabled="!draft.trim() || imageUploading || awaitingTaskSave" @click="send">{{ busy ? '处理中' : '发送' }}</WaoButton>
     </div>
     <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><template v-for="(part, index) in commentParts(draft)" :key="index"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /></template></div>
-    <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行</p>
+    <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行 · @成员名 发送私聊提醒</p>
     <p v-if="errors.get(key) || storageWarning || cleanupWarnings.get(key)" class="comment-error" role="alert">{{ data.taskConflicts[taskId] ? (data.taskDraftErrors[taskId] ? '任务已在别处更新，修改仅保存在当前页面，请保持页面打开并查看保存问题。' : '任务已在别处更新，请查看保存问题；本机修改仍保留。') : errors.get(key) || storageWarning || cleanupWarnings.get(key) }}</p>
     <WaoButton v-if="taskSaveErrors.has(key)" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
     <div v-if="comments.length" class="comment-list">

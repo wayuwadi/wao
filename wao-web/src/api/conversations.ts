@@ -70,6 +70,15 @@ export interface Message {
   recalled: boolean
   nonce?: string | null
   urgent?: boolean
+  taskCommentMention?: boolean
+}
+export interface TaskCommentPreview {
+  taskId: string
+  subId?: string | null
+  commentId: string
+  title: string
+  status: string
+  text: string
 }
 export interface MessageAttachment {
   seq: number
@@ -157,6 +166,8 @@ export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
 export const messages = (id: string, before?: number, query?: string) =>
   data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
+export const taskCommentPreview = (id: string, seq: number, signal: AbortSignal) =>
+  data<TaskCommentPreview>(http.get(path + '/' + id + '/messages/' + seq + '/task-comment', { signal }))
 export const fileUrl = (id: string, seq: number, idx = 0) =>
   idx > 0 ? path + '/' + id + '/files/' + seq + '/' + idx : path + '/' + id + '/files/' + seq
 export const makeUrgent = (id: string, seq: number, recipients: string[]) =>

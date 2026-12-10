@@ -8,6 +8,7 @@ import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.service.ConversationCallService;
 import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.*;
+import cn.wayuwa.wao.service.TaskService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,8 @@ public class ConversationController {
     private final CurrentMember current;
     private final AiAssistantService ai;
     private final ConversationCallService calls;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TaskService tasks;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls) {
@@ -175,6 +178,13 @@ public class ConversationController {
     public ApiResponse<Void> settings(HttpServletRequest request, @PathVariable String id, @RequestBody Settings input) {
         service.settings(actor(request), id, input);
         return ApiResponse.ok(null);
+    }
+
+    @GetMapping("/{id}/messages/{seq}/task-comment")
+    public ApiResponse<TaskService.CommentPreview> taskComment(HttpServletRequest request,
+            @PathVariable String id, @PathVariable long seq) {
+        String member = actor(request);
+        return ApiResponse.ok(tasks.previewComment(service.taskCommentSource(member, id, seq), member));
     }
 
     @GetMapping("/{id}/messages")

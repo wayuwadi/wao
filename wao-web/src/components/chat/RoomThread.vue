@@ -19,6 +19,7 @@ import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import ChatRichEditor from './ChatRichEditor.vue'
 import InlineMessageEditor from './InlineMessageEditor.vue'
+import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
 import ReactionPalette from './ReactionPalette.vue'
 import ReactionBadge from './ReactionBadge.vue'
 import GroupConversationTabs from './GroupConversationTabs.vue'
@@ -149,6 +150,12 @@ const outgoingSegments = computed(() => {
   return map
 })
 const messageLinks = useMessageLinks()
+function openCommentSource(preview: im.TaskCommentPreview) {
+  const path = router.resolve({
+    path: '/todo', query: { task: preview.taskId, sub: preview.subId || undefined, comment: preview.commentId },
+  }).fullPath
+  messageLinks.openSidebar({ kind: 'workspace', path, title: preview.title, icon: 'ri-checkbox-circle-line' })
+}
 function openMessageLink(event: MouseEvent) {
   if (event.defaultPrevented || event.button > 1 || !(event.target instanceof Element)) return
   if (event.target.closest('.im-link-options') && showMessageLinkMenu(event)) return
@@ -655,7 +662,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m) })
-    if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+    if (m.body && !m.taskCommentMention) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       disabled: !!editing.value, run: () => beginMessageEdit(m) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
@@ -1862,7 +1869,8 @@ onBeforeUnmount(() => {
                       (m.quoteAuthor ? m.quoteAuthor + '：' : '') + (m.quote || (quoteIsImage(m) ? '[图片]' : ''))
                     }}</span>
                   </button>
-                  <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
+                  <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
+                  <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
                     <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage

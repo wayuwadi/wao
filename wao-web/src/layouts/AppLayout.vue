@@ -114,8 +114,10 @@ async function acceptChatLink({ data: message, origin }: MessageEvent) {
   } else return
   const path = chatLinks.remember(target)
   if (!path) return
+  const repeat = path === route.fullPath
   await router.push(path)
   if (message.account === session.account?.accountId && message.member === session.userId) {
+    if (repeat && route.fullPath === path && route.query.comment) void openLocatedTask()
     if (localHost) await localHost.focusWorkspace?.()
     else window.focus()
   }
@@ -415,11 +417,19 @@ function onKeydown(e: KeyboardEvent) {
     else if (ui.modal) ui.closeModal()
   }
 }
-function openLocatedTask() {
+async function openLocatedTask() {
   const id = typeof route.query.task === 'string' ? route.query.task : ''
-  if (id && data.taskById(id)) ui.openTask(id, typeof route.query.sub === 'string' ? route.query.sub : undefined)
+  if (!id) return
+  const sub = typeof route.query.sub === 'string' ? route.query.sub : undefined
+  const comment = typeof route.query.comment === 'string' ? route.query.comment : undefined
+  const path = route.fullPath, account = session.account?.accountId, member = session.userId
+  const comments = sub ? data.subById(id, sub)?.comments : data.taskById(id)?.comments
+  if (comment && !comments?.some(item => item.id === comment)) await data.hydrate(['tasks'])
+  if (path === route.fullPath && account === session.account?.accountId && member === session.userId && data.taskById(id)) {
+    ui.openTask(id, sub)
+  }
 }
-watch(() => [route.query.task, route.query.sub], openLocatedTask)
+watch(() => [route.query.task, route.query.sub, route.query.comment], openLocatedTask)
 
 // Warm only list metadata, after the initial view. The stores coalesce concurrent navigation.
 if (localHost?.previewRows) {
