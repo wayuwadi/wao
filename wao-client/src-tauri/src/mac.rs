@@ -40,7 +40,10 @@ fn cloud_status(_: &Path) -> Result<i32> {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[cfg(target_os = "macos")]
+#[cfg(not(feature = "live-dev"))]
 const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
+#[cfg(all(target_os = "macos", feature = "live-dev"))]
+const SERVICE: &str = "cn.wayuwa.wao.livedev.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -853,6 +856,10 @@ async fn workspace(
     if label != "main" && !(label.starts_with("reader-") && action == "read") {
         return Err("此窗口仅供阅读".into());
     }
+    #[cfg(feature = "live-dev")]
+    if action.starts_with("ui_") || matches!(action.as_str(), "prepare_update" | "prepare_local_update" | "install_update") {
+        return Err("开发版通过源码更新".into());
+    }
     let state = state.inner().clone();
     if action == "prepare_update" {
         return prepare_update(&app, &state, &profile)
@@ -1333,6 +1340,9 @@ fn menu_bar_icon() -> tauri::image::Image<'static> {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "live-dev")]
+    assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     tauri::Builder::default()
         .manage(State::default())
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
@@ -1433,7 +1443,7 @@ pub fn run() {
                 let _ = w.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("WAO 启动失败")
         .run(|app, event| {
             #[cfg(windows)]

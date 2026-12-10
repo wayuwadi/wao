@@ -8,7 +8,17 @@ const env = {
   PATH: `${resolve(homedir(), ".cargo/bin")}${delimiter}${process.env.PATH}`,
 };
 const args = process.argv.slice(2);
-if (args[0] === "dev") args.push("--config", "src-tauri/tauri.dev.conf.json");
+let vite;
+if (args[0] === "dev") {
+  const { startWorkspaceDevServer } = await import("./workspace-dev.mjs");
+  if (process.platform === "darwin") {
+    const runner = "bash ../scripts/mac-dev-runner.sh";
+    env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = runner;
+    env.CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER = runner;
+  }
+  vite = await startWorkspaceDevServer();
+  args.splice(1, 0, "--no-dev-server", "--config", "src-tauri/tauri.dev.conf.json");
+}
 if (args[0] === "build" && !env.TAURI_SIGNING_PRIVATE_KEY) {
   args.push(
     "--config",
@@ -20,8 +30,16 @@ const child = spawn(
   ["node_modules/@tauri-apps/cli/tauri.js", ...args],
   { cwd: new URL("..", import.meta.url), env, stdio: "inherit" },
 );
-child.on("exit", (code) => process.exit(code ?? 1));
+async function finish(code) {
+  await vite?.close();
+  process.exitCode = code;
+}
+if (vite) {
+  process.on("SIGINT", () => child.kill("SIGINT"));
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
+}
+child.on("exit", (code, signal) => void finish(code ?? (signal === "SIGINT" ? 130 : 1)));
 child.on("error", (error) => {
   console.error(error.message);
-  process.exit(1);
+  void finish(1);
 });
