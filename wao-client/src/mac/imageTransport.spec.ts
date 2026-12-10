@@ -7,10 +7,11 @@ afterEach(() => vi.unstubAllGlobals())
 
 it.each([
   ['/api/images', { source: '小记' }],
+  ['/api/tasks/task-1/comments/images', {}],
   ['/api/conversations/room/files', { nonce: 'retry-id', body: '图文', reply: '7' }],
 ] as const)('桌面代理收到完整图片、文件名和所有字段 %s', async (path, fields) => {
   vi.stubGlobal('navigator', { onLine: true })
-  const host = { account: { accountId: 'a', member: { id: 'm' } }, online: true } as Host
+  const host = { account: { accountId: 'a', member: { id: 'm' } }, online: true, sync: async () => {} } as Host
   const http = axios.create()
   const network: AxiosAdapter = async config => {
     expect(config.data).toBeInstanceOf(ArrayBuffer)
