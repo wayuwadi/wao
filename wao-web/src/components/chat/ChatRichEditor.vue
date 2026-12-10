@@ -1,9 +1,21 @@
 <script setup lang="ts">
+import { onBeforeUnmount, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+
+const props = defineProps<{
+  text: string
+  html: string
+  toolbar: boolean
+  placeholder: string
+  resolveImage?: (key: string) => File | undefined
+  imageVersion?: number
+}>()
+const emit = defineEmits<{ change: [text: string, html: string]; focus: [] }>()
+
 const inlineEmoji = Node.create({
   name: 'chatEmoji',
   group: 'inline',
@@ -34,10 +46,121 @@ const inlineEmoji = Node.create({
     return '[' + node.attrs.label + ']'
   },
 })
-const props = defineProps<{ text: string; html: string; toolbar: boolean; placeholder: string }>()
-const emit = defineEmits<{ change: [text: string, html: string] }>()
+
+const imageRefreshers = new Set<() => void>()
+
+const inlineImage = Node.create({
+  name: 'chatImage',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      attachmentKey: { default: '' },
+      name: { default: '图片' },
+    }
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'span[data-chat-attachment-key]',
+        getAttrs: (el) => ({
+          attachmentKey: el.getAttribute('data-chat-attachment-key') || '',
+          name: el.getAttribute('aria-label') || '图片',
+        }),
+      },
+    ]
+  },
+  renderHTML({ node }) {
+    return [
+      'span',
+      {
+        'data-chat-attachment-key': node.attrs.attachmentKey,
+        'aria-label': node.attrs.name,
+      },
+    ]
+  },
+  renderText() {
+    return ''
+  },
+  addNodeView() {
+    return ({ node, editor: tipEditor, getPos }) => {
+      const dom = document.createElement('span')
+      dom.className = 'im-inline-image'
+      dom.contentEditable = 'false'
+      dom.setAttribute('data-chat-attachment-key', node.attrs.attachmentKey)
+      dom.setAttribute('aria-label', node.attrs.name)
+
+      const img = document.createElement('img')
+      img.alt = node.attrs.name || '图片'
+      const remove = document.createElement('button')
+      remove.type = 'button'
+      remove.className = 'im-remove-image'
+      remove.setAttribute('aria-label', '移除 ' + (node.attrs.name || '图片'))
+      remove.title = '移除图片'
+      remove.innerHTML = '<i class="ri-close-line"></i>'
+
+      let currentUrl = ''
+      let boundFile: File | undefined
+      const syncSource = () => {
+        const file = props.resolveImage?.(node.attrs.attachmentKey)
+        if (file === boundFile && currentUrl) return
+        if (currentUrl) {
+          URL.revokeObjectURL(currentUrl)
+          currentUrl = ''
+        }
+        boundFile = file
+        if (file) {
+          currentUrl = URL.createObjectURL(file)
+          img.src = currentUrl
+        } else {
+          img.removeAttribute('src')
+        }
+      }
+      syncSource()
+      imageRefreshers.add(syncSource)
+
+      remove.addEventListener('mousedown', (event) => {
+        event.preventDefault()
+      })
+      remove.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const pos = typeof getPos === 'function' ? getPos() : undefined
+        if (typeof pos === 'number') {
+          tipEditor
+            .chain()
+            .focus()
+            .deleteRange({ from: pos, to: pos + node.nodeSize })
+            .run()
+        }
+      })
+
+      dom.append(img, remove)
+      return {
+        dom,
+        stopEvent(event) {
+          return event.target === remove || remove.contains(event.target as globalThis.Node | null)
+        },
+        destroy() {
+          imageRefreshers.delete(syncSource)
+          if (currentUrl) {
+            URL.revokeObjectURL(currentUrl)
+            currentUrl = ''
+          }
+        },
+      }
+    }
+  },
+})
+
 const editor = useEditor({
-  extensions: [inlineEmoji, StarterKit.configure({ heading: false, link: { openOnClick: false } })],
+  extensions: [
+    inlineEmoji,
+    inlineImage,
+    StarterKit.configure({ heading: false, link: { openOnClick: false } }),
+  ],
   content: props.html
     ? safeChatHtml(props.html)
     : {
@@ -54,10 +177,41 @@ const editor = useEditor({
       'data-placeholder': props.placeholder,
     },
   },
+  onFocus() {
+    emit('focus')
+  },
   onUpdate({ editor }) {
     emit('change', editor.getText({ blockSeparator: '\n' }), editor.getHTML())
   },
 })
+
+watch(
+  () => props.imageVersion,
+  () => {
+    imageRefreshers.forEach((refresh) => refresh())
+  },
+)
+
+watch(
+  () => props.placeholder,
+  (value) => {
+    editor.value?.setOptions({
+      editorProps: {
+        attributes: {
+          role: 'textbox',
+          'aria-multiline': 'true',
+          'aria-label': '编辑消息正文',
+          'data-placeholder': value,
+        },
+      },
+    })
+  },
+)
+
+onBeforeUnmount(() => {
+  imageRefreshers.clear()
+})
+
 const controls = [
   ['加粗', 'ri-bold', 'toggleBold'],
   ['删除线', 'ri-strikethrough', 'toggleStrike'],
@@ -68,6 +222,7 @@ const controls = [
   ['引用', 'ri-double-quotes-l', 'toggleBlockquote'],
   ['代码', 'ri-code-s-slash-line', 'toggleCode'],
 ] as const
+
 function link() {
   const href = window.prompt('输入链接地址', editor.value?.getAttributes('link').href || 'https://')
   if (href === null) return
@@ -75,6 +230,7 @@ function link() {
   if (!href) chain?.unsetLink().run()
   else if (/^https?:\/\//i.test(href)) chain?.setLink({ href }).run()
 }
+
 defineExpose({
   selectPlainRange(from: number, to: number) {
     const pos = (offset: number) => offset + props.text.slice(0, offset).split('\n').length
@@ -86,6 +242,27 @@ defineExpose({
       .focus()
       .insertContent({ type: 'chatEmoji', attrs: { key: emoji.key, label: emoji.label } })
       .run()
+  },
+  insertImage(attachmentKey: string, name: string) {
+    editor.value
+      ?.chain()
+      .focus()
+      .insertContent({ type: 'chatImage', attrs: { attachmentKey, name } })
+      .run()
+  },
+  removeImage(attachmentKey: string) {
+    const ed = editor.value
+    if (!ed) return
+    const ranges: { from: number; to: number }[] = []
+    ed.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'chatImage' && node.attrs.attachmentKey === attachmentKey) {
+        ranges.push({ from: pos, to: pos + node.nodeSize })
+      }
+    })
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const range = ranges[i]!
+      ed.commands.deleteRange(range)
+    }
   },
   insert(text: string) {
     editor.value?.chain().focus().insertContent({ type: 'text', text }).run()

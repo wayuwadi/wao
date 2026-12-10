@@ -227,9 +227,9 @@ describe('聊天发送与阅读', () => {
     expect(dialog.isConnected).toBe(false)
     expect(w.find('.im-bubble a[download]').exists()).toBe(false)
   })
-  it('连续添加图片分别预览，一次发送保留选择顺序和独立重试编号', async () => {
+  it('连续添加图片在输入框内图文混排，一次发送合并为单条消息并保持顺序', async () => {
     vi.spyOn(api,'messages').mockResolvedValue(page(1,0))
-    const send = vi.spyOn(api,'send').mockResolvedValueOnce(1).mockResolvedValueOnce(2)
+    const send = vi.spyOn(api,'send').mockResolvedValueOnce(1)
     URL.createObjectURL = vi.fn(() => 'blob:preview')
     URL.revokeObjectURL = vi.fn()
     await start()
@@ -238,17 +238,20 @@ describe('聊天发送与阅读', () => {
       const file = new File(['image'],name,{type:'image/png'})
       const event = new Event('paste',{cancelable:true,bubbles:true})
       Object.defineProperty(event,'clipboardData',{value:{files:[file]}})
-      w.get('textarea').element.dispatchEvent(event)
+      w.get('textarea, [role="textbox"]').element.dispatchEvent(event)
       await flushPromises()
     }
-    expect(w.findAll('.im-compose img')).toHaveLength(2)
+    expect(w.findAll('.im-compose .im-inline-image img')).toHaveLength(2)
     await w.get('[aria-label="发送"]').trigger('click')
     await flushPromises()
-    expect(send.mock.calls.map(c => c[2]?.name)).toEqual(['第一张.png','第二张.png'])
-    expect(send.mock.calls.map(c => c[1].body)).toEqual(['图文',''])
-    expect(send.mock.calls[0]![1].nonce).not.toBe(send.mock.calls[1]![1].nonce)
+    expect(send).toHaveBeenCalledTimes(1)
+    const sentFiles = send.mock.calls[0]?.[2] as File[]
+    expect(sentFiles.map(f => f.name)).toEqual(['第一张.png','第二张.png'])
+    expect(send.mock.calls[0]?.[1].body).toContain('图文')
+    expect(send.mock.calls[0]?.[1].richBody).toContain('data-chat-attachment="0"')
+    expect(send.mock.calls[0]?.[1].richBody).toContain('data-chat-attachment="1"')
   })
-  it('粘贴截图只有缩略图，从发送中到确认均不会退回文件名', async () => {
+  it('粘贴截图只有缩略图，发送中和已确认均不显示状态文字且不会退回文件名', async () => {
     const ack = defer<number>()
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
@@ -263,14 +266,18 @@ describe('聊天发送与阅读', () => {
     w.get('textarea').element.dispatchEvent(event)
     await flushPromises()
     expect(event.defaultPrevented).toBe(true)
-    expect(w.get('.im-compose img').attributes('src')).toBe('blob:preview')
+    expect(w.get('.im-compose .im-inline-image img').attributes('src')).toBe('blob:preview')
     expect(w.get('.im-compose').text()).not.toContain('image.png')
     await w.get('[aria-label="发送"]').trigger('click')
-    expect(send.mock.calls[0]?.[2]?.type).toBe('image/png')
+    await flushPromises()
+    const sentFiles = send.mock.calls[0]?.[2] as File[]
+    expect(sentFiles[0]?.type).toBe('image/png')
     expect(w.get('[data-outgoing="sending"] img').attributes('src')).toBe('blob:preview')
+    expect(w.get('[data-outgoing="sending"]').text()).not.toContain('发送中')
     ack.resolve(7)
     await flushPromises()
     expect(w.get('[data-outgoing="confirmed"] img').attributes('src')).toBe('/api/conversations/r/files/7')
+    expect(w.get('[data-outgoing="confirmed"]').text()).not.toContain('已发送')
     expect(w.get('[data-outgoing="confirmed"]').text()).not.toContain('image.png')
   })
 
@@ -290,7 +297,7 @@ describe('聊天发送与阅读', () => {
     expect(quickButtons[1]?.getAttribute('aria-checked')).toBe('false')
   })
 
-  it('草稿多图与文件在横向托盘内展示、可单独移除并支持拖拽高亮提示', async () => {
+  it('草稿托盘中多张图片支持单独移除且非图片文件保持胶囊托盘', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     URL.createObjectURL = vi.fn(() => 'blob:preview')
     URL.revokeObjectURL = vi.fn()
@@ -299,14 +306,13 @@ describe('聊天发送与阅读', () => {
       const file = new File(['image'], name, { type: 'image/png' })
       const event = new Event('paste', { cancelable: true, bubbles: true })
       Object.defineProperty(event, 'clipboardData', { value: { files: [file] } })
-      w.get('textarea').element.dispatchEvent(event)
+      w.get('textarea, [role="textbox"]').element.dispatchEvent(event)
       await flushPromises()
     }
-    expect(w.findAll('.im-draft-attachments .im-draft-image')).toHaveLength(2)
-    expect(w.find('.im-draft-attachments .im-draft-add').exists()).toBe(true)
-
+    expect(w.findAll('.im-compose .im-inline-image')).toHaveLength(2)
     await w.get('button[aria-label="移除 第一张.png"]').trigger('click')
-    expect(w.findAll('.im-draft-attachments .im-draft-image')).toHaveLength(1)
+    await flushPromises()
+    expect(w.findAll('.im-compose .im-inline-image')).toHaveLength(1)
 
     const compose = w.get('.im-compose')
     const dropped = new File(['hello'], '说明.txt', { type: 'text/plain' })
@@ -324,5 +330,114 @@ describe('聊天发送与阅读', () => {
     expect(compose.classes()).not.toContain('im-dragging')
     expect(w.findAll('.im-draft-attachments .im-draft-file')).toHaveLength(1)
     expect(w.get('.im-draft-file').text()).toContain('说明.txt')
+  })
+
+  it('单聊标题显示对方版本号，未升级时点击仅预填提醒不自动发送', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    const store = useConversations()
+    store.state.latestClientVersion = '2.0.0-alpha.1537'
+    w = mount(RoomThread, {
+      props: {
+        room,
+        title: '测试',
+        people: [
+          {
+            roomId: 'r',
+            memberId: 'other',
+            name: '对方',
+            joinedSeq: 0,
+            readSeq: 0,
+            clientVersion: '2.0.0-alpha.1536',
+            clientPlatform: 'mac',
+            clientOutdated: true,
+          },
+        ],
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+    const badge = w.get('.im-peer-version-outdated')
+    expect(badge.text()).toContain('v2.0.0-alpha.1536')
+    expect(badge.text()).toContain('未升级')
+    await badge.trigger('click')
+    await flushPromises()
+    expect((w.get('textarea').element as HTMLTextAreaElement).value).toContain('2.0.0-alpha.1536')
+    expect((w.get('textarea').element as HTMLTextAreaElement).value).toContain('2.0.0-alpha.1537')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('群主点击群名原地进入编辑态并支持回车保存与 Esc 取消', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const configure = vi.spyOn(api, 'configure').mockResolvedValue()
+    const groupRoom: api.Room = { ...room, direct: false, ownerId: 'b', title: '新群聊' }
+    await start(groupRoom)
+
+    await w.get('button.im-name-editable').trigger('click')
+    const input = w.get('input.im-name-input')
+    expect((input.element as HTMLInputElement).value).toBe('新群聊')
+    await input.setValue('前端沟通群')
+    await input.trigger('keydown.enter')
+    await flushPromises()
+    expect(configure).toHaveBeenCalledWith('r', { title: '前端沟通群' })
+
+    await w.get('button.im-name-editable').trigger('click')
+    await w.get('input.im-name-input').setValue('放弃修改')
+    await w.get('input.im-name-input').trigger('keydown.esc')
+    expect(w.find('input.im-name-input').exists()).toBe(false)
+    expect(configure).toHaveBeenCalledTimes(1)
+  })
+
+  it('宽屏打开右侧抽屉时仍可正常触发已读回执，发送消息自动推进已读', async () => {
+    const history = page(1, 3)
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const read = vi.spyOn(api, 'read').mockResolvedValue()
+    vi.spyOn(api, 'send').mockResolvedValue(4)
+    const bounds = (top: number, bottom: number) =>
+      ({ top, bottom, height: bottom - top }) as DOMRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const seq = Number(this.dataset.seq)
+      return seq ? bounds((seq - 1) * 20, seq * 20) : bounds(0, 200)
+    })
+    await start({ ...room, direct: false, ownerId: 'b', unread: 2, lastSeq: 3, readSeq: 1 })
+    await w.get('[aria-label="会话设置"]').trigger('click')
+    await flushPromises()
+    expect(w.find('.im-drawer').exists()).toBe(true)
+
+    const readHere = w.findAll('button').find((b) => b.text().includes('读至此处'))!
+    await readHere.trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledWith('r', 3)
+
+    await w.get('textarea').setValue('已读回复')
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalled()
+  })
+
+  it('引用图片消息展示缩略图，不再显示 image.png', async () => {
+    const history = page(1, 2)
+    Object.assign(history.messages[0]!, {
+      body: '',
+      fileName: 'image.png',
+      mediaType: 'image/png',
+    })
+    Object.assign(history.messages[1]!, {
+      body: '飞书的不可以',
+      replySeq: 1,
+      quote: '[图片]',
+      quoteAuthor: '另一人',
+      quoteFileName: 'image.png',
+      quoteMediaType: 'image/png',
+    })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 2 })
+    const quoteBtn = w.get('article[data-seq="2"] .im-quote')
+    expect(quoteBtn.find('img.im-quote-thumb').attributes('src')).toBe('/api/conversations/r/files/1')
+    expect(quoteBtn.text()).not.toContain('image.png')
+    expect(quoteBtn.text()).toContain('[图片]')
   })
 })

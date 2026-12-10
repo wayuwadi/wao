@@ -4,11 +4,17 @@ import { send, type Draft, type Message, type Room } from '@/api/conversations'
 import { useSessionStore } from './session'
 import { useConversations } from './conversations'
 
-interface Outgoing {
+export interface OutgoingAttachment {
+  fileName: string
+  mediaType: string
+}
+
+export interface Outgoing {
   roomId: string
   joinedSeq: number
   draft: Draft
-  file?: File
+  files?: File[]
+  attachments?: OutgoingAttachment[]
   fileName?: string
   mediaType?: string
   queuedAt?: number
@@ -28,7 +34,9 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     const account = session.account?.accountId
     if (!account) return
     try {
-      const outstanding = entries.value.filter((e) => !e.fileName && e.status !== 'confirmed')
+      const outstanding = entries.value.filter(
+        (e) => !e.attachments?.length && !e.fileName && e.status !== 'confirmed',
+      )
       if (outstanding.length)
         sessionStorage.setItem(storageKey(account), JSON.stringify(outstanding))
       else sessionStorage.removeItem(storageKey(account))
@@ -77,11 +85,11 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
         if (!entry) break
         entry.status = 'sending'
         try {
-          const seq = await send(roomId, entry.draft, entry.file)
+          const seq = await send(roomId, entry.draft, entry.files)
           if (account !== generation) return
           entry.seq = seq
           entry.status = 'confirmed'
-          entry.file = undefined
+          entry.files = undefined
           saveText()
         } catch (e) {
           if (account !== generation) return
@@ -96,15 +104,19 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       }
     }
   }
-  function enqueue(room: Room, draft: Draft, file?: File) {
+  function enqueue(room: Room, draft: Draft, files?: File | File[]) {
+    const list = Array.isArray(files) ? files : files ? [files] : []
     entries.value.push({
       queuedAt: Date.now(),
       roomId: room.id,
       joinedSeq: room.joinedSeq,
       draft,
-      file,
-      fileName: file?.name,
-      mediaType: file?.type,
+      files: list.length ? list : undefined,
+      attachments: list.length
+        ? list.map((f) => ({ fileName: f.name, mediaType: f.type }))
+        : undefined,
+      fileName: list[0]?.name,
+      mediaType: list[0]?.type,
       status: 'queued',
     })
     saveText()

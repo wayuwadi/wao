@@ -22,7 +22,7 @@ class ConversationServiceTest {
     @Test void noMembershipMeansNoHistoryReceiptsWritesOrCall() {
         assertThatThrownBy(() -> service.page("c","r",100,"")).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.read("c","r",1)).isInstanceOf(NotFoundException.class);
-        assertThatThrownBy(() -> service.send("c","r",new Send("abcdefgh","hi",null),null)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.send("c","r",new Send("abcdefgh","hi",null),List.of())).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> rtc.join("c","r",false)).isInstanceOf(NotFoundException.class);
         verify(db,never()).messages(anyString(),anyString(),anyLong(),anyString());
         verify(calls,never()).join(anyString(),anyString(),anyString(),anyBoolean());
@@ -47,7 +47,7 @@ class ConversationServiceTest {
         when(db.access("r","b")).thenReturn(new Access(15,20,"a",false,false));
         assertThatThrownBy(() -> service.react("b","r",15,"👍")).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.read("b","r",21)).isInstanceOf(NotFoundException.class);
-        assertThatThrownBy(() -> service.send("b","r",new Send("abcdefgh","hello",12L),null))
+        assertThatThrownBy(() -> service.send("b","r",new Send("abcdefgh","hello",12L),List.of()))
                 .isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.settings("b","r",new Settings(null,null,null,null,"a")))
                 .isInstanceOf(ForbiddenException.class);
@@ -58,7 +58,7 @@ class ConversationServiceTest {
     @Test void resendReturnsOriginalSequenceAndStaleEditsAreRejected() {
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
         when(db.sent("r","a","abcdefgh")).thenReturn(1L);
-        assertThat(service.send("a","r",new Send("abcdefgh","hello",null),null)).isEqualTo(1);
+        assertThat(service.send("a","r",new Send("abcdefgh","hello",null),List.of())).isEqualTo(1);
         verify(db,never()).advance(anyString(),anyLong());
         assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"new",false)))
                 .isInstanceOf(ConflictException.class);
@@ -138,5 +138,47 @@ class ConversationServiceTest {
         assertThatThrownBy(() -> rtc.poll("a","r","e",new ConversationCallService.Signal("outside","v=0")))
                 .isInstanceOf(NotFoundException.class);
         verify(calls,never()).signal(anyString(),anyString(),anyString());
+    }
+
+    @Test void multiAttachmentSendDownloadRecallAndClientVersionComparison(@org.junit.jupiter.api.io.TempDir java.nio.file.Path releaseRoot) throws Exception {
+        java.nio.file.Files.writeString(releaseRoot.resolve("latest.json"), "{\"version\":\"2.0.0-alpha.1537\"}");
+        var versionService = new DesktopReleaseVersionService(new com.fasterxml.jackson.databind.ObjectMapper(), releaseRoot.toString());
+        var svc = new ConversationService(db, calls, crypto, versionService);
+
+        when(db.access("r", "a")).thenReturn(new Access(0, 4, "a", true, false));
+        when(db.sent("r", "a", "multi-nonce")).thenReturn(null);
+        var uploads = List.of(
+                new Upload("first.png", "image/png", new byte[]{1, 2}),
+                new Upload("second.png", "image/png", new byte[]{3, 4}),
+                new Upload("doc.txt", "application/octet-stream", new byte[]{5, 6}));
+        long seq = svc.send("a", "r", new Send("multi-nonce", "", null, "<p><span data-chat-attachment=\"0\"></span></p>"), uploads);
+        assertThat(seq).isEqualTo(5);
+        verify(db).insert("r", 5, "a", "multi-nonce", "", null, "first.png", "image/png");
+        verify(db).setRichBody("r", 5, "<p><span data-chat-attachment=\"0\"></span></p>");
+        verify(db).attach("r", 5, uploads.get(0).bytes());
+        verify(db).attachExtra("r", 5, 1, "second.png", "image/png", uploads.get(1).bytes());
+        verify(db).attachExtra("r", 5, 2, "doc.txt", "application/octet-stream", uploads.get(2).bytes());
+
+        when(db.attachmentExtra("r", "a", 5, 1)).thenReturn(new ConversationMapper.Binary("second.png", "image/png", new byte[]{3, 4}));
+        assertThat(svc.file("a", "r", 5, 1).fileName()).isEqualTo("second.png");
+        assertThatThrownBy(() -> svc.file("a", "r", 5, -1)).isInstanceOf(NotFoundException.class);
+
+        when(db.access("r", "a")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.change("r", 5, "a", 0, "", true)).thenReturn(1);
+        svc.change("a", "r", 5, new Change(0, "", true));
+        verify(db).dropAttachment("r", 5);
+        verify(db).dropExtraAttachments("r", 5);
+
+        svc.recordClientVersion("a", "2.0.0-alpha.1536", "macOS");
+        svc.recordClientVersion("a", "2.0.0-alpha.1536", "macOS");
+        verify(db, times(1)).upsertClientVersion("a", "2.0.0-alpha.1536", "mac");
+
+        when(db.people("a")).thenReturn(List.of(
+                new ConversationMapper.Person("r", "b", "乙", 0, 5, null, false, "2.0.0-alpha.1536", "mac", false),
+                new ConversationMapper.Person("r", "c", "丙", 0, 5, null, false, "2.0.0-alpha.1537", "windows", false)));
+        var inbox = svc.inbox("a");
+        assertThat(inbox.latestClientVersion()).isEqualTo("2.0.0-alpha.1537");
+        assertThat(inbox.people().get(0).clientOutdated()).isTrue();
+        assertThat(inbox.people().get(1).clientOutdated()).isFalse();
     }
 }

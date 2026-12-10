@@ -38,9 +38,12 @@ public interface ConversationMapper {
         """)
     List<String> discussionRooms(String me);
 
-    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion, boolean groupAdmin) {}
+    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
+                  boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
-                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce, String richBody) {}
+                   String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
+                   String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType) {}
+    record AttachmentMeta(long seq, int idx, String fileName, String mediaType) {}
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
 
@@ -66,12 +69,22 @@ public interface ConversationMapper {
     List<Room> rooms(String me);
 
     @Select("""
-        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,p.group_admin FROM im_participant a
+        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
+               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated
+        FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
+        LEFT JOIN im_member_client c ON c.member_id=p.member_id
         WHERE a.member_id=#{me} ORDER BY p.room_id,m.id
         """)
     List<Person> people(String me);
+
+    @Insert("""
+        INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)
+        VALUES(#{memberId},#{version},#{platform},NOW(6))
+        ON DUPLICATE KEY UPDATE client_version=#{version},client_platform=#{platform},updated_at=NOW(6)
+        """)
+    void upsertClientVersion(String memberId, String version, String platform);
 
     @Select("SELECT id FROM im_room WHERE id=#{room} FOR UPDATE")
     String lock(String room);
@@ -118,16 +131,32 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT m.seq,COALESCE(m.sender_id,CONCAT('bot:',m.bot_id)) AS sender_id,COALESCE(m.bot_name,a.name) AS author,m.body,q.seq AS reply_seq,
-          CASE WHEN q.recalled THEN '消息已撤回' ELSE LEFT(COALESCE(q.file_name,q.body),120) END AS quote,
-          m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body
+          CASE WHEN q.recalled THEN '消息已撤回'
+               WHEN q.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(q.body,120),''),'[图片]')
+               WHEN q.body<>'' THEN LEFT(q.body,120)
+               ELSE LEFT(COALESCE(q.file_name,''),120) END AS quote,
+          m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body,
+          COALESCE(q.bot_name,qa.name) AS quote_author,
+          CASE WHEN q.recalled THEN NULL ELSE q.file_name END AS quote_file_name,
+          CASE WHEN q.recalled THEN NULL ELSE q.media_type END AS quote_media_type
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
+        LEFT JOIN member qa ON qa.id=q.sender_id
         WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before}
           AND (#{query}='' OR LOCATE(#{query},m.body)>0 OR LOCATE(#{query},m.file_name)>0)
         ORDER BY m.seq DESC LIMIT 60
         """)
     List<Message> messages(String room, String me, long before, String query);
+
+    @Select("""
+        <script>
+        SELECT seq,idx,file_name,media_type FROM im_message_attachment WHERE room_id=#{room} AND seq IN
+        <foreach collection="sequences" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+        ORDER BY seq,idx
+        </script>
+        """)
+    List<AttachmentMeta> messageAttachments(String room, List<Long> sequences);
 
     @Select("""
         <script>
@@ -156,6 +185,12 @@ public interface ConversationMapper {
     @Insert("INSERT INTO im_attachment(room_id,seq,payload) VALUES(#{room},#{seq},#{bytes})")
     void attach(String room, long seq, byte[] bytes);
 
+    @Insert("""
+        INSERT INTO im_message_attachment(room_id,seq,idx,file_name,media_type,payload)
+        VALUES(#{room},#{seq},#{idx},#{fileName},#{mediaType},#{bytes})
+        """)
+    void attachExtra(String room, long seq, int idx, String fileName, String mediaType, byte[] bytes);
+
     @Select("""
         SELECT m.file_name,m.media_type,f.payload FROM im_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
@@ -163,6 +198,14 @@ public interface ConversationMapper {
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
     Binary attachment(String room, String me, long seq);
+
+    @Select("""
+        SELECT f.file_name,f.media_type,f.payload FROM im_message_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        """)
+    Binary attachmentExtra(String room, String me, long seq, int idx);
 
     @Update("""
         UPDATE im_message SET body=#{body},rich_body=NULL,revision=revision+1,recalled=#{recall},
@@ -174,6 +217,9 @@ public interface ConversationMapper {
 
     @Delete("DELETE FROM im_attachment WHERE room_id=#{room} AND seq=#{seq}")
     void dropAttachment(String room, long seq);
+
+    @Delete("DELETE FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq}")
+    void dropExtraAttachments(String room, long seq);
 
     @Delete("DELETE FROM im_reaction WHERE room_id=#{room} AND seq=#{seq} AND (#{me} IS NULL OR member_id=#{me})")
     void clearReactions(String room, long seq, String me);

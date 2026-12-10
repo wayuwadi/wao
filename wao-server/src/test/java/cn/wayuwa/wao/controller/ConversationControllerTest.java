@@ -24,7 +24,7 @@ class ConversationControllerTest {
     private final Selection selection = new Selection(3, List.of(2L));
 
     private Message message(long seq, String body, boolean recalled) {
-        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null, null);
+        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null, null, null, null, null);
     }
 
     @Test void missingIdentityOrMembershipCannotSummarize() {
@@ -44,5 +44,23 @@ class ConversationControllerTest {
         verify(ai).summarizeConversation("me", "[2] 甲：计划\n");
         assertThatThrownBy(() -> controller.summary(request, "r", selection)).isInstanceOf(ConflictException.class);
         verifyNoMoreInteractions(ai);
+    }
+
+    @Test void uploadsMultipleAttachmentsAndRecordsClientHeaders() throws Exception {
+        when(current.id(request)).thenReturn("me");
+        when(request.getHeader("X-WAO-Client-Version")).thenReturn("2.0.0-alpha.1537");
+        when(request.getHeader("X-WAO-Client-Platform")).thenReturn("mac");
+        var f1 = new org.springframework.mock.web.MockMultipartFile("file", "a.png", "image/png", new byte[]{1});
+        var f2 = new org.springframework.mock.web.MockMultipartFile("file", "b.png", "image/png", new byte[]{2});
+        when(rooms.send(eq("me"), eq("r"), any(), anyList())).thenReturn(9L);
+
+        var res = controller.upload(request, "r", List.of(f1, f2), "nonce-1234", "图文", null, "<p>html</p>");
+        assertThat(res.data()).isEqualTo(9L);
+        verify(rooms).recordClientVersion("me", "2.0.0-alpha.1537", "mac");
+        verify(rooms).send(eq("me"), eq("r"), argThat(s -> "nonce-1234".equals(s.nonce())), argThat((java.util.List<ConversationService.Upload> list) -> list.size() == 2));
+
+        when(rooms.file("me", "r", 9L, 1)).thenReturn(new cn.wayuwa.wao.mapper.ConversationMapper.Binary("b.png", "image/png", new byte[]{2}));
+        var dl = controller.downloadExtra(request, "r", 9L, 1);
+        assertThat(dl.getBody()).containsExactly(2);
     }
 }

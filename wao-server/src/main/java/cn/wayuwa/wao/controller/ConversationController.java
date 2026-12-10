@@ -40,6 +40,14 @@ public class ConversationController {
     private String actor(HttpServletRequest request) {
         String id = current.id(request);
         if (id == null) throw new UnauthorizedException("请先登录");
+        String version = request.getHeader("X-WAO-Client-Version");
+        if (version != null && !version.isBlank()) {
+            try {
+                service.recordClientVersion(id, version, request.getHeader("X-WAO-Client-Platform"));
+            } catch (RuntimeException ignored) {
+                /* 版本上报失败不影响会话主流程 */
+            }
+        }
         return id;
     }
 
@@ -178,28 +186,47 @@ public class ConversationController {
 
     @PostMapping("/{id}/messages")
     public ApiResponse<Long> send(HttpServletRequest request, @PathVariable String id, @RequestBody Send input) {
-        return ApiResponse.ok(service.send(actor(request), id, input, null));
+        return ApiResponse.ok(service.send(actor(request), id, input, (Upload) null));
     }
 
     @PostMapping("/{id}/files")
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
-            @RequestParam MultipartFile file, @RequestParam String nonce,
+            @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
             @RequestParam(required = false) String richBody) throws IOException {
         String me = actor(request);
-        if (file.isEmpty() || file.getSize() > 20L * 1024 * 1024)
-            throw new BadRequestException("请上传非空且不超过 20 MB 的附件");
-        String name = Objects.toString(file.getOriginalFilename(), "").replaceAll("[\\p{Cntrl}/\\\\]", "_").strip();
-        if (name.isEmpty() || name.length() > 255) throw new BadRequestException("请检查附件名称");
-        String type = Objects.toString(file.getContentType(), "").split(";", 2)[0].strip();
-        if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "audio/webm", "audio/mp4",
-                "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody), new Upload(name, type, file.getBytes())));
+        if (files == null || files.isEmpty() || files.size() > 20)
+            throw new BadRequestException("请上传 1 至 20 个附件");
+        long totalSize = 0;
+        List<Upload> uploads = new ArrayList<>(files.size());
+        for (MultipartFile file : files) {
+            if (file == null || file.isEmpty() || file.getSize() > 20L * 1024 * 1024)
+                throw new BadRequestException("请上传非空且不超过 20 MB 的附件");
+            totalSize += file.getSize();
+            if (totalSize > 60L * 1024 * 1024)
+                throw new BadRequestException("单条消息附件总大小不能超过 60 MB");
+            String name = Objects.toString(file.getOriginalFilename(), "").replaceAll("[\\p{Cntrl}/\\\\]", "_").strip();
+            if (name.isEmpty() || name.length() > 255) throw new BadRequestException("请检查附件名称");
+            String type = Objects.toString(file.getContentType(), "").split(";", 2)[0].strip();
+            if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "audio/webm", "audio/mp4",
+                    "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
+            uploads.add(new Upload(name, type, file.getBytes()));
+        }
+        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody), uploads));
     }
 
     @GetMapping("/{id}/files/{seq}")
     public ResponseEntity<byte[]> download(HttpServletRequest request, @PathVariable String id, @PathVariable long seq) {
-        var file = service.file(actor(request), id, seq);
+        return downloadResponse(service.file(actor(request), id, seq, 0));
+    }
+
+    @GetMapping("/{id}/files/{seq}/{idx}")
+    public ResponseEntity<byte[]> downloadExtra(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq, @PathVariable int idx) {
+        return downloadResponse(service.file(actor(request), id, seq, idx));
+    }
+
+    private ResponseEntity<byte[]> downloadResponse(cn.wayuwa.wao.mapper.ConversationMapper.Binary file) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

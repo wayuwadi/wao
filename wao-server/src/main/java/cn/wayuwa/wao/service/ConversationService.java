@@ -13,7 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,14 +24,28 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class ConversationService {
+    private static final Pattern CLIENT_VERSION = Pattern.compile("^[0-9A-Za-z.+-]{1,64}$");
+
     private final ConversationMapper db;
     private final CallMapper calls;
-
     private final VaultCryptoService crypto;
+    private final DesktopReleaseVersionService releaseVersions;
+    private final Map<String, String> seenClients = new ConcurrentHashMap<>();
+
     public ConversationService(ConversationMapper db, CallMapper calls, VaultCryptoService crypto) {
+        this(db, calls, crypto, null);
+    }
+
+    @Autowired
+    public ConversationService(
+            ConversationMapper db,
+            CallMapper calls,
+            VaultCryptoService crypto,
+            DesktopReleaseVersionService releaseVersions) {
         this.crypto = crypto;
         this.calls = calls;
         this.db = db;
+        this.releaseVersions = releaseVersions;
     }
 
     public Long avatarVersion(String me) { return db.avatarVersion(me); }
@@ -60,8 +77,16 @@ public class ConversationService {
         return db.contacts().stream().filter(m -> !m.id().equals(me)).toList();
     }
 
-    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {}
-    public record Page(List<Message> messages, List<Reaction> reactions) {}
+    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion) {
+        public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
+            this(rooms, people, calls, null);
+        }
+    }
+    public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
+        public Page(List<Message> messages, List<Reaction> reactions) {
+            this(messages, reactions, List.of());
+        }
+    }
     public record Create(List<String> members, String title, String nonce, boolean group) {
         public Create(List<String> members, String title, String nonce) { this(members,title,nonce,false); }
     }
@@ -72,9 +97,39 @@ public class ConversationService {
     public record Change(int revision, String body, boolean recall) {}
     public record Upload(String name, String type, byte[] bytes) {}
 
+    public void recordClientVersion(String me, String rawVersion, String rawPlatform) {
+        if (me == null || me.isBlank() || rawVersion == null) return;
+        String version = rawVersion.trim();
+        if (version.startsWith("v") || version.startsWith("V")) version = version.substring(1);
+        if (!CLIENT_VERSION.matcher(version).matches()) return;
+        String platform = DesktopReleaseVersionService.normalizePlatform(rawPlatform);
+        String signature = platform + "\0" + version;
+        if (signature.equals(seenClients.get(me))) return;
+        db.upsertClientVersion(me, version, platform);
+        seenClients.put(me, signature);
+    }
+
     @Transactional(readOnly = true)
     public Inbox inbox(String me) {
-        return new Inbox(db.rooms(me), db.people(me), calls.rings(me));
+        String globalLatest = releaseVersions == null ? null : releaseVersions.latestVersion();
+        List<Person> people = db.people(me).stream().map(person -> {
+            if (person.clientVersion() == null || releaseVersions == null) return person;
+            String targetLatest = releaseVersions.latestVersion(person.clientPlatform());
+            if (targetLatest == null) targetLatest = globalLatest;
+            boolean outdated = DesktopReleaseVersionService.isOutdated(person.clientVersion(), targetLatest);
+            return new Person(
+                    person.roomId(),
+                    person.memberId(),
+                    person.name(),
+                    person.joinedSeq(),
+                    person.readSeq(),
+                    person.avatarVersion(),
+                    person.groupAdmin(),
+                    person.clientVersion(),
+                    person.clientPlatform(),
+                    outdated);
+        }).toList();
+        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest);
     }
 
     @Transactional(readOnly = true)
@@ -349,11 +404,18 @@ public class ConversationService {
         access(me, room, false);
         List<Message> list = new ArrayList<>(db.messages(room, me, before, clean(query, 120)));
         Collections.reverse(list);
-        if (list.isEmpty()) return new Page(list, List.of());
-        return new Page(list, db.reactions(room, list.stream().map(Message::seq).toList()));
+        if (list.isEmpty()) return new Page(list, List.of(), List.of());
+        List<Long> seqs = list.stream().map(Message::seq).toList();
+        List<AttachmentMeta> extras = db.messageAttachments(room, seqs);
+        return new Page(list, db.reactions(room, seqs), extras == null ? List.of() : extras);
     }
 
     public long send(String me, String room, Send input, Upload upload) {
+        return send(me, room, input, upload == null ? List.of() : List.of(upload));
+    }
+
+    public long send(String me, String room, Send input, List<Upload> uploads) {
+        List<Upload> files = uploads == null ? List.of() : uploads;
         Access a = access(me, room, true);
         String token = nonce(input.nonce());
         Long sent = db.sent(room, me, token);
@@ -362,13 +424,22 @@ public class ConversationService {
             return sent;
         }
         String body = clean(input.body(), 12000);
-        if (body.isEmpty() && upload == null) throw new BadRequestException("请填写消息");
+        if (body.isEmpty() && files.isEmpty()) throw new BadRequestException("请填写消息");
         if (input.reply() != null) visible(a, input.reply());
         long seq = a.lastSeq() + 1;
+        Upload primary = files.isEmpty() ? null : files.get(0);
         db.insert(room, seq, me, token, body, input.reply(),
-                upload == null ? null : upload.name(), upload == null ? null : upload.type());
-        if (input.richBody() != null && !body.isEmpty()) db.setRichBody(room,seq,clean(input.richBody(),96000));
-        if (upload != null) db.attach(room, seq, upload.bytes());
+                primary == null ? null : primary.name(), primary == null ? null : primary.type());
+        if (input.richBody() != null && !input.richBody().isBlank()) {
+            db.setRichBody(room, seq, clean(input.richBody(), 96000));
+        }
+        if (primary != null) {
+            db.attach(room, seq, primary.bytes());
+            for (int i = 1; i < files.size(); i++) {
+                Upload extra = files.get(i);
+                db.attachExtra(room, seq, i, extra.name(), extra.type(), extra.bytes());
+            }
+        }
         db.advance(room, seq);
         return seq;
     }
@@ -386,6 +457,7 @@ public class ConversationService {
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
         if (input.recall()) {
             db.dropAttachment(room, seq);
+            db.dropExtraAttachments(room, seq);
             db.clearReactions(room, seq, null);
         }
     }
@@ -404,7 +476,13 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public Binary file(String me, String room, long seq) {
-        Binary result = db.attachment(room, me, seq);
+        return file(me, room, seq, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public Binary file(String me, String room, long seq, int idx) {
+        if (idx < 0) throw new NotFoundException("附件不可用");
+        Binary result = idx == 0 ? db.attachment(room, me, seq) : db.attachmentExtra(room, me, seq, idx);
         if (result == null) throw new NotFoundException("附件不可用");
         return result;
     }
