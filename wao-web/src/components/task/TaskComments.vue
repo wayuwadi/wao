@@ -3,7 +3,6 @@ import { reactive } from 'vue'
 
 // The same task can be reopened while its request is still in flight.
 const drafts = reactive(new Map<string, string>())
-const unsavedDrafts = reactive(new Set<string>())
 const requests = reactive(new Set<string>())
 const errors = reactive(new Map<string, string>())
 const taskSaveErrors = reactive(new Set<string>())
@@ -19,6 +18,7 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
+import { hasPendingCommentDraft, writeCommentDraft } from '@/utils/taskCommentDraftWrites'
 import { commentParts } from '@/utils/taskCommentContent'
 import { useCommentMentions } from '@/composables/commentMentions'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
@@ -38,7 +38,7 @@ const now = useNow()
 const account = session.account?.accountId ?? ''
 const key = `wao-task-comment:${account}:${session.userId}:${props.taskId}:${props.subId ?? ''}`
 const member = session.userId
-const storageWarning = ref('')
+const storageWarning = ref(hasPendingCommentDraft(key) ? '评论草稿无法保存到本机，请保持页面打开。' : '')
 if (!drafts.has(key)) {
   try { drafts.set(key, localStorage.getItem(key) ?? '') }
   catch { drafts.set(key, ''); storageWarning.value = '无法读取本机评论草稿，请保持页面打开。' }
@@ -48,13 +48,10 @@ const draft = computed({
   set: (value: string) => {
     drafts.set(key, value)
     errors.delete(key)
-    try {
-      if (value) localStorage.setItem(key, value)
-      else localStorage.removeItem(key)
+    if (writeCommentDraft(key, value)) {
       storageWarning.value = ''
       cleanupWarnings.delete(key)
-      unsavedDrafts.delete(key)
-    } catch { unsavedDrafts.add(key); storageWarning.value = '评论草稿无法保存到本机，请保持页面打开。' }
+    } else storageWarning.value = '评论草稿无法保存到本机，请保持页面打开。'
   },
 })
 const comments = computed<Comment[]>(() => props.subId
@@ -99,8 +96,8 @@ function clearSentDraft(value: string) {
   // A reopened composer may already contain newer input.
   if (drafts.get(key) !== value) return
   drafts.set(key, '')
-  try { if (localStorage.getItem(key) === value) localStorage.removeItem(key); cleanupWarnings.delete(key) }
-  catch { cleanupWarnings.set(key, '评论已提交，但无法清理本机草稿；刷新前请确认，避免重复发送。') }
+  if (writeCommentDraft(key, '', value)) cleanupWarnings.delete(key)
+  else cleanupWarnings.set(key, '评论已提交，但无法清理本机草稿；刷新前请确认，避免重复发送。')
 }
 function sourceAvailable() {
   return account === (session.account?.accountId ?? '') && member === session.userId && !!data.taskById(props.taskId)
@@ -237,15 +234,6 @@ useSaveBeforeRefresh(async () => {
   if (taskSaveErrors.has(key) || awaitingTaskSave.value) {
     await retryTask()
     if (taskSaveErrors.has(key) || awaitingTaskSave.value) throw new Error('评论尚未保存，请重试')
-  }
-  if (unsavedDrafts.has(key) || cleanupWarnings.has(key)) {
-    try {
-      if (draft.value) localStorage.setItem(key, draft.value)
-      else localStorage.removeItem(key)
-    } catch { throw new Error('评论草稿无法保存到本机，请稍后再刷新') }
-    storageWarning.value = ''
-    unsavedDrafts.delete(key)
-    cleanupWarnings.delete(key)
   }
 })
 function requestDelete(comment: Comment) {
