@@ -65,6 +65,39 @@ class ConversationServiceTest {
         verify(db,never()).dropAttachment(anyString(),anyLong());
     }
 
+    @Test void urgentSendValidatesRecipientsBeforeWritingAndRetriesOnlyOnce() {
+        when(db.access("r", "a")).thenReturn(new Access(0, 2, "a", false, false));
+        when(db.urgentCandidates("r", "a")).thenReturn(List.of("b", "c"));
+        when(db.sent("r", "a", "test-nonce")).thenReturn(null);
+        assertThatThrownBy(() -> service.send("a", "r",
+                new Send("test-nonce", "联调", null, null, List.of("b", "outsider")), List.of()))
+                .isInstanceOf(BadRequestException.class);
+        verify(db, never()).insert(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), any(), any());
+
+        var send = new Send("test-nonce", "联调", null, null, List.of("b", "b"));
+        assertThat(service.send("a", "r", send, List.of())).isEqualTo(3);
+        when(db.access("r", "a")).thenReturn(new Access(0, 3, "a", false, false));
+        when(db.sent("r", "a", "test-nonce")).thenReturn(3L);
+        assertThat(service.send("a", "r", send, List.of())).isEqualTo(3);
+        verify(db).addUrgentRecipient("r", 3, "b");
+        verify(db, never()).addUrgentRecipient("r", 3, "c");
+    }
+
+    @Test void onlySenderCanMakeAnExistingMessageUrgentAndAckIsPerRecipient() {
+        when(db.access("r", "a")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.access("r", "b")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.canUrgentMessage("r", 4, "a")).thenReturn(true);
+        when(db.urgentCandidates("r", "a")).thenReturn(List.of("b"));
+        service.makeUrgent("a", "r", 4, List.of("b"));
+        verify(db).addUrgentRecipient("r", 4, "b");
+        assertThatThrownBy(() -> service.makeUrgent("b", "r", 4, List.of("a")))
+                .isInstanceOf(ForbiddenException.class);
+        service.read("b", "r", 4);
+        verify(db, never()).acknowledgeUrgent(anyString(), anyLong(), anyString());
+        service.acknowledgeUrgent("b", "r", 4);
+        verify(db).acknowledgeUrgent("r", 4, "b");
+    }
+
     @Test void editingTextBetweenImagesKeepsTheirPositionsAndRejectsLegacyPlainEdits() {
         String original = "<p><span data-chat-attachment=\"0\"></span>中间<span data-chat-attachment=\"1\"></span></p>";
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));

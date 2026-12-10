@@ -42,6 +42,14 @@ export interface Inbox {
   people: Participant[]
   calls: Ring[]
   latestClientVersion?: string | null
+  urgent?: UrgentNotice[]
+}
+export interface UrgentNotice {
+  roomId: string
+  seq: number
+  sender: string
+  roomTitle: string
+  preview: string
 }
 export interface Message {
   seq: number
@@ -60,6 +68,7 @@ export interface Message {
   revision: number
   recalled: boolean
   nonce?: string | null
+  urgent?: boolean
 }
 export interface MessageAttachment {
   seq: number
@@ -89,6 +98,7 @@ export interface Draft {
   body: string
   richBody?: string | null
   reply?: number
+  urgentRecipients?: string[]
 }
 const path = '/api/conversations'
 async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
@@ -148,6 +158,10 @@ export const messages = (id: string, before?: number, query?: string) =>
   data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
 export const fileUrl = (id: string, seq: number, idx = 0) =>
   idx > 0 ? path + '/' + id + '/files/' + seq + '/' + idx : path + '/' + id + '/files/' + seq
+export const makeUrgent = (id: string, seq: number, recipients: string[]) =>
+  data<void>(http.post(path + '/' + id + '/urgent/' + seq, recipients))
+export const acknowledgeUrgent = (id: string, seq: number) =>
+  data<void>(http.put(path + '/' + id + '/urgent/' + seq + '/ack'))
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
 export const change = (id: string, m: Message, body: string, recall = false, richBody?: string) =>
@@ -174,6 +188,7 @@ export function send(id: string, draft: Draft, files?: File | File[]) {
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
+  draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
 }

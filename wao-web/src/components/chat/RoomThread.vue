@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import type { Member } from '@/types'
@@ -15,6 +15,8 @@ import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
+import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import ChatRichEditor from './ChatRichEditor.vue'
 import ReactionPalette from './ReactionPalette.vue'
 import ReactionBadge from './ReactionBadge.vue'
@@ -51,6 +53,7 @@ const props = defineProps<{
   title: string
   contacts: Member[]
   visible: boolean
+  focusMessage?: number
 }>()
 const emit = defineEmits(['back', 'appearance', 'group', 'shine', 'contacts'])
 const store = useConversations(),
@@ -261,14 +264,117 @@ function pick(accept: string) {
 function toolActions(event: MouseEvent, label: string, items: ContextAction[]) {
   void toolsMenu.value?.openAt(event,label,items,event.currentTarget as HTMLElement)
 }
+const mention = ref<ChatMention>()
+const mentionIndex = ref(0)
+const mentionMenuId = useId()
+const recipients = computed(() => props.people.filter(person => person.memberId !== me))
+const mentionMembers = computed(() => {
+  const query = mention.value?.query.toLowerCase()
+  return query === undefined ? [] : recipients.value.filter(person => person.name.toLowerCase().includes(query))
+})
+const mentionOption = computed(() => mentionMembers.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value)
+watch([mention, mentionOption, rich], () => {
+  rich.value?.mentionAccessibility(mention.value ? mentionMenuId : undefined, mentionOption.value)
+}, { flush: 'post' })
+function syncMentions(event?: Event) {
+  if ((event as InputEvent | undefined)?.isComposing) return
+  const el = editor.value
+  const next = formatted.value
+    ? rich.value?.mentionAtCaret()
+    : el && el.selectionStart === el.selectionEnd
+      ? chatMentionAt(el.value.slice(0, el.selectionStart), el.selectionStart)
+      : undefined
+  if (next?.from !== mention.value?.from || next?.to !== mention.value?.to || next?.query !== mention.value?.query) {
+    if (next) emoji.value = false
+    mention.value = next
+    mentionIndex.value = 0
+  }
+}
+function leaveMention(event: FocusEvent) {
+  if (!(event.currentTarget instanceof HTMLElement) || !(event.relatedTarget instanceof Node)
+    || !event.currentTarget.contains(event.relatedTarget)) mention.value = undefined
+}
+function mentionMember(person: im.Participant) {
+  const range = mention.value
+  if (!range) return
+  if (formatted.value) rich.value?.replaceMention(range, person.name)
+  else {
+    const el = editor.value
+    el?.setSelectionRange(range.from, range.to)
+    insertText('@' + person.name + ' ')
+  }
+  mention.value = undefined
+}
+function mentions() {
+  const el = editor.value
+  if (formatted.value) rich.value?.insertMentionTrigger()
+  else if (el) {
+    const prefix = /[a-z0-9._%+@＠-]$/i.test(el.value.slice(0, el.selectionStart)) ? ' ' : ''
+    insertText(prefix + '@')
+  }
+  void nextTick(() => syncMentions())
+}
+function selectMention(event: KeyboardEvent) {
+  if (!mention.value) return false
+  const people = mentionMembers.value
+  if (event.key === 'Escape') mention.value = undefined
+  else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && people.length) {
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    mentionIndex.value = (mentionIndex.value + step + people.length) % people.length
+    void nextTick(() => {
+      if (mentionOption.value) document.getElementById(mentionOption.value)?.scrollIntoView({ block: 'nearest' })
+    })
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && people.length && !event.shiftKey) {
+    mentionMember(people[mentionIndex.value] ?? people[0]!)
+  } else return false
+  event.preventDefault()
+  event.stopPropagation()
+  return true
+}
+const urgentOpen = ref(false)
+const urgentMessage = ref<im.Message>()
+const urgentBusy = ref(false)
+const urgentError = ref('')
+const urgentRecipients = ref<string[]>([])
+const selectedUrgent = computed(() => recipients.value
+  .filter(person => urgentRecipients.value.includes(person.memberId))
+  .map(person => person.memberId))
+const hasDraft = computed(() => Boolean(subject.value.trim() || draft.value.trim() || attachments.value.length))
+function openUrgent(message?: im.Message) {
+  urgentMessage.value = message
+  urgentError.value = ''
+  urgentRecipients.value = props.room.direct ? recipients.value.map(person => person.memberId) : []
+  urgentOpen.value = true
+}
+async function confirmUrgent() {
+  if (!selectedUrgent.value.length || urgentBusy.value) return
+  if (!urgentMessage.value) {
+    if (send(selectedUrgent.value)) urgentOpen.value = false
+    return
+  }
+  urgentBusy.value = true
+  urgentError.value = ''
+  try {
+    await im.makeUrgent(id, urgentMessage.value.seq, selectedUrgent.value)
+    if (!active()) return
+    urgentOpen.value = false
+    void reload()
+  } catch (error) {
+    if (active()) urgentError.value = reporting(error)
+  } finally {
+    urgentBusy.value = false
+  }
+}
 function sendOptions(event: MouseEvent) {
-  toolActions(event,'发送快捷键',[false,true].map(shift => ({
+  const shortcutActions = [false,true].map(shift => ({
     id: String(shift), label: shift ? 'Shift + Enter 发送' : 'Enter 发送', checked: shift === shiftSend.value,
     run: () => { shiftSend.value = shift; localStorage.setItem(shortcutKey,shift ? 'shift' : 'enter') },
-  })))
-}
-function mentions(event: MouseEvent) {
-  toolActions(event,'提及成员',props.people.map(p => ({ id:p.memberId, label:p.name, run: () => insertText('@' + p.name + ' ') })))
+  }))
+  toolActions(event, '发送选项', [
+    { id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
+      disabled: !hasDraft.value || !recipients.value.length || recording.value || waiting.value, run: () => openUrgent() },
+    ...shortcutActions,
+  ])
 }
 async function capture() {
   let media: MediaStream | undefined
@@ -496,6 +602,8 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   ]
   if (!props.room.direct) items.push({ id:'pin-message', label:'Pin 消息', icon:'ri-pushpin-line', run:() => action(() => im.pinMessage(id,m.seq,true)) })
   if (mine(m)) {
+    items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
+      disabled: !recipients.value.length, run: () => openUrgent(m) })
     if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
@@ -655,6 +763,7 @@ const timeline = computed<TimelineItem[]>(() => {
           : '',
         revision: 0,
         recalled: false,
+        urgent: !!entry.draft.urgentRecipients?.length,
       }
       return {
         key: 'send:' + entry.draft.nonce,
@@ -880,6 +989,15 @@ async function jump(seq: number) {
     el.scrollIntoView({ block: 'center' })
   } else failure.value = '暂时无法定位原消息'
 }
+let focusedMessage: number | undefined
+watch([ready, stream, () => props.focusMessage, () => props.visible], () => {
+  const seq = props.focusMessage
+  if (!seq) focusedMessage = undefined
+  else if (ready.value && stream.value && props.visible && focusedMessage !== seq) {
+    focusedMessage = seq
+    void jump(seq)
+  }
+}, { flush: 'post' })
 const pendingInlineQueue: { key: string; name: string }[] = []
 const pendingInlineKeys = new Set<string>()
 let flushingInline = false
@@ -919,7 +1037,7 @@ function removeNonInlineAttachment(key: string) {
   attachments.value = attachments.value.filter((a) => a.key !== key)
 }
 
-function send() {
+function send(urgent?: string[]) {
   if (recording.value || waiting.value || (!subject.value.trim() && !draft.value.trim() && !attachments.value.length)) return
   const text = [subject.value.trim(), draft.value].filter(Boolean).join('\n')
   const escaped = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -957,6 +1075,7 @@ function send() {
       richBody: html || undefined,
       nonce: token.value,
       reply: reply.value,
+      ...(urgent?.length && { urgentRecipients: urgent }),
     },
     files.length ? files : undefined,
   )
@@ -972,6 +1091,7 @@ function send() {
   expanded.value = false
   showFormat.value = false
   emoji.value = false
+  mention.value = undefined
   failure.value = ''
   void nextTick(() => editor.value?.focus())
   if (!hasNewer.value && !away.value) {
@@ -980,12 +1100,12 @@ function send() {
     void flushRead()
     void nextTick(bottom)
   }
+  return true
 }
 function keydown(e: KeyboardEvent) {
   if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
+  if (e.isComposing || e.keyCode === 229 || selectMention(e)) return
   if (
-    e.isComposing ||
-    e.keyCode === 229 ||
     e.key !== 'Enter' ||
     e.shiftKey !== shiftSend.value ||
     matchMedia('(pointer:coarse)').matches
@@ -1073,6 +1193,8 @@ function pasteAttachment(event: ClipboardEvent) {
   files.forEach(attach)
 }
 async function toggleEmoji() {
+  mention.value = undefined
+  mention.value = undefined
   emoji.value = !emoji.value
   if (!emoji.value) return
   emojiMounted.value = true
@@ -1554,6 +1676,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <div class="im-bubble-line">
                 <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
+                  <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" class="im-quote" @click="jump(m.replySeq)">
                     <img
                       v-if="quoteIsImage(m)"
@@ -1666,6 +1789,7 @@ onBeforeUnmount(() => {
       @dragleave="dragLeaveCompose"
       @drop.prevent="dropCompose"
       @keydown.esc="emoji ? (emoji = false) : expanded && expand()"
+      @focusout="leaveMention"
     >
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
@@ -1713,28 +1837,61 @@ onBeforeUnmount(() => {
         <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="'发送给 ' + title"
           :resolve-image="resolveDraftImage" :image-version="attachmentImageVersion"
           @focus="focusCompose"
-          @change="onRichChange">
+          @change="onRichChange" @caret="syncMentions">
           <input v-if="expanded || subject" v-model="subject" class="im-subject" maxlength="120" aria-label="消息标题" placeholder="无标题" />
         </ChatRichEditor>
         <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="'发送给 ' + title" aria-label="发送消息"
-          rows="1" @focus="focusCompose" />
+          rows="1" @focus="focusCompose"
+          :aria-controls="mention ? mentionMenuId : undefined"
+          :aria-activedescendant="mentionOption"
+          :aria-autocomplete="mention ? 'list' : undefined"
+          @input="syncMentions" @click="syncMentions" @select="syncMentions"
+          @keyup.left="syncMentions" @keyup.right="syncMentions" @compositionend="syncMentions" />
       </div>
       <small v-if="attachmentDraftIssue" class="im-caption" role="status">{{ attachmentDraftIssue }}</small>
+      <div v-if="mention" class="im-mention-picker">
+        <div :id="mentionMenuId" role="listbox" aria-label="提及成员">
+          <button v-for="(person, index) in mentionMembers" :id="mentionMenuId + '-' + index"
+            :key="person.memberId" type="button" role="option" :tabindex="-1" :aria-selected="index === mentionIndex"
+            @mousedown.prevent @click="mentionMember(person)">
+            {{ person.name }}
+          </button>
+        </div>
+        <p v-if="!mentionMembers.length" class="im-caption">没有匹配的会话成员</p>
+      </div>
       <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
       <div class="im-row im-compose-tools">
         <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><i class="ri-font-size" /></button>
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" aria-controls="chat-emoji-picker" @mousedown.prevent @click="toggleEmoji"><i class="ri-emotion-happy-line" /></button>
-        <button class="im-icon" title="提及成员" aria-label="提及成员" @click="mentions"><i class="ri-at-line" /></button>
+        <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><i class="ri-at-line" /></button>
         <button class="im-icon" title="截图" aria-label="截图" @click="capture"><i class="ri-scissors-cut-line" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><i class="ri-add-circle-line" /></button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
         <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><i class="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
         <span class="im-send-group"><button class="im-icon im-send" aria-label="发送" title="发送"
-          :disabled="recording || waiting || (!subject.trim() && !draft.trim() && !attachments.length)" @click="send"><i class="ri-send-plane-2-fill" /></button>
+          :disabled="recording || waiting || !hasDraft" @click="send()"><i class="ri-send-plane-2-fill" /></button>
           <button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><i class="ri-arrow-down-s-line" /></button></span>
       </div>
     </footer>
+    <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
+      width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
+      :close-disabled="urgentBusy" @close="urgentOpen = false">
+      <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
+        <label v-for="person in recipients" :key="person.memberId">
+          <input v-model="urgentRecipients" type="checkbox" :value="person.memberId" :disabled="urgentBusy" />
+          {{ person.name }}
+        </label>
+      </div>
+      <p v-if="urgentError" role="alert">{{ urgentError }}</p>
+      <template #footer>
+        <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
+        <WaoButton variant="primary" :loading="urgentBusy"
+          :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
+          {{ urgentMessage ? '加急通知' : '加急发送' }}
+        </WaoButton>
+      </template>
+    </SettingsDialogShell>
   </section>
   <aside v-if="drawer" class="im-drawer im-scroll">
     <header class="im-row">

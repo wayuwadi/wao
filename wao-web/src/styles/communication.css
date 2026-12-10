@@ -976,3 +976,30 @@
   .im.im-list .im-groups + .im-inbox { width: auto; flex: 1; }
   .im.im-list .im-groups + .im-inbox header { flex-wrap: wrap; column-gap: 0; }
 }
+
+.im-mention-picker {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + var(--wao-space-1));
+  z-index: 4;
+  width: min(260px, 100%);
+  max-height: min(260px, 40dvh);
+  overflow: auto;
+  padding: var(--wao-space-1);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop);
+}
+.im .im-mention-picker button {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: var(--wao-space-1) var(--wao-space-2);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.im .im-mention-picker button[aria-selected='true'] { background: var(--wao-bg-hover); }
+.im-urgent-recipients { display: grid; gap: var(--wao-space-2); }
+.im-urgent-recipients label { display: flex; gap: var(--wao-space-2); align-items: center; overflow-wrap: anywhere; }
+.im .im-urgent-label { display: block; color: var(--wao-danger-strong); font-weight: 600; }
