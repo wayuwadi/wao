@@ -164,15 +164,18 @@ describe('聊天发送与阅读', () => {
     expect(w.find('[data-seq="200"]').exists()).toBe(true)
     expect(w.find('[data-seq="61"]').exists()).toBe(false)
   })
-  it('100 条积压直接显示最新页，只有前台明确阅读才回执到屏内末条', async () => {
+  it('100 条积压直接显示最新页，后台不误清，切回前台自动回执到屏内末条并支持重试', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(41, 100))
     const read = vi.spyOn(api, 'read').mockRejectedValueOnce(Error('网络中断')).mockResolvedValue()
+    vi.mocked(document.hasFocus).mockReturnValue(false)
     await start({ ...room, unread: 100, lastSeq: 100, firstUnreadSeq: 1 })
     expect(messages).toHaveBeenCalledWith('r', undefined)
     expect(w.find('[data-seq="100"]').exists()).toBe(true)
     expect(w.find('[data-seq="1"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('读至此处')
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
+
     const bounds = (top: number, bottom: number) =>
       ({ top, bottom, height: bottom - top }) as DOMRect
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
@@ -181,31 +184,31 @@ describe('聊天发送与阅读', () => {
       const seq = Number(this.dataset.seq)
       return seq ? bounds((seq - 41) * 20, (seq - 40) * 20) : bounds(0, 100)
     })
-    const readHere = w.findAll('button').find((b) => b.text().includes('读至此处'))!
+
     await w.get('[role="log"]').trigger('scroll')
     expect(read).not.toHaveBeenCalled()
-    vi.mocked(document.hasFocus).mockReturnValue(false)
-    await readHere.trigger('click')
-    expect(read).not.toHaveBeenCalled()
-    // iPhone WebKit can report no keyboard focus while the user reads the foreground view.
-    vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList)
+
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
-    await readHere.trigger('click')
+    window.dispatchEvent(new Event('focus'))
     expect(read).not.toHaveBeenCalled()
+
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
-    await readHere.trigger('click')
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    window.dispatchEvent(new Event('focus'))
     await flushPromises()
     expect(read.mock.calls).toEqual([['r', 45]])
+
     await w.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(read.mock.calls).toEqual([
       ['r', 45],
       ['r', 45],
     ])
+
     await w.setProps({
       room: { ...room, unread: 80, readSeq: 60, lastSeq: 100, firstUnreadSeq: 61 },
     })
-    await readHere.trigger('click')
+    window.dispatchEvent(new Event('focus'))
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
   })
@@ -389,7 +392,7 @@ describe('聊天发送与阅读', () => {
     expect(configure).toHaveBeenCalledTimes(1)
   })
 
-  it('宽屏打开右侧抽屉时仍可正常触发已读回执，发送消息自动推进已读', async () => {
+  it('宽屏打开右侧抽屉时仍可自动触发已读回执，不显示读至此处按钮', async () => {
     const history = page(1, 3)
     vi.spyOn(api, 'messages').mockResolvedValue(history)
     const read = vi.spyOn(api, 'read').mockResolvedValue()
@@ -403,19 +406,64 @@ describe('聊天发送与阅读', () => {
       return seq ? bounds((seq - 1) * 20, seq * 20) : bounds(0, 200)
     })
     await start({ ...room, direct: false, ownerId: 'b', unread: 2, lastSeq: 3, readSeq: 1 })
+    expect(w.text()).not.toContain('读至此处')
+    expect(read).toHaveBeenCalledWith('r', 3)
+
     await w.get('[aria-label="会话设置"]').trigger('click')
     await flushPromises()
     expect(w.find('.im-drawer').exists()).toBe(true)
 
-    const readHere = w.findAll('button').find((b) => b.text().includes('读至此处'))!
-    await readHere.trigger('click')
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 4))
+    await w.setProps({
+      room: { ...room, direct: false, ownerId: 'b', unread: 1, lastSeq: 4, readSeq: 3 },
+    })
     await flushPromises()
-    expect(read).toHaveBeenCalledWith('r', 3)
+    expect(read).toHaveBeenCalledWith('r', 4)
 
     await w.get('textarea').setValue('已读回复')
     await w.get('[aria-label="发送"]').trigger('click')
     await flushPromises()
     expect(read).toHaveBeenCalled()
+  })
+
+  it('前台停留在底部无需操作即自动已读新消息，翻看历史时不误标已读并显示回底按钮', async () => {
+    const messages = vi.spyOn(api, 'messages').mockResolvedValueOnce(page(1, 2)).mockResolvedValueOnce(page(1, 3)).mockResolvedValueOnce(page(1, 4))
+    const read = vi.spyOn(api, 'read').mockResolvedValue()
+    const bounds = (top: number, bottom: number) =>
+      ({ top, bottom, height: bottom - top }) as DOMRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const seq = Number(this.dataset.seq)
+      return seq ? bounds((seq - 1) * 20, seq * 20) : bounds(0, 200)
+    })
+
+    await start({ ...room, unread: 0, lastSeq: 2, readSeq: 2 })
+    expect(read).not.toHaveBeenCalled()
+    expect(w.text()).not.toContain('读至此处')
+
+    // 切走失焦再切回前台，停留在底部收到新消息，无需滚动或点击自动标已读
+    window.dispatchEvent(new Event('blur'))
+    await w.setProps({ room: { ...room, unread: 1, lastSeq: 3, readSeq: 2 } })
+    await flushPromises()
+    expect(read).toHaveBeenCalledWith('r', 3)
+    expect(messages).toHaveBeenCalledTimes(2)
+
+    // 模拟用户向上翻看历史记录（away = true）
+    const log = w.get('[role="log"]').element as HTMLElement
+    Object.defineProperty(log, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(log, 'clientHeight', { value: 200, configurable: true })
+    Object.defineProperty(log, 'scrollTop', { value: 100, writable: true, configurable: true })
+    await w.get('[role="log"]').trigger('scroll')
+    await w.setProps({ room: { ...room, unread: 1, lastSeq: 4, readSeq: 3 } })
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    const backBtn = w.findAll('button').find((b) => b.text().includes('条新消息'))
+    expect(backBtn?.exists()).toBe(true)
+
+    await backBtn!.trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledWith('r', 4)
   })
 
   it('引用图片消息展示缩略图，不再显示 image.png', async () => {
