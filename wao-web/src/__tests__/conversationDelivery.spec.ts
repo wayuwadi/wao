@@ -89,6 +89,68 @@ describe('聊天发送与阅读', () => {
     expect(await prepare()).toBe(false)
     expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
   })
+  it('文件上传显示实际进度，失败后用同一个发送编号重试', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const pending = defer<void>()
+    const send = vi.spyOn(api, 'send').mockImplementationOnce(async (_room, _draft, _files, progress) => {
+      progress?.({ loaded: 6, total: 10, bytes: 6, lengthComputable: true })
+      await pending.promise
+      throw new Error('网络中断')
+    }).mockResolvedValueOnce(1)
+    await start()
+    const file = new File(['文件内容'], '对账.md', { type: 'text/markdown' })
+    const drop = new Event('drop', { cancelable: true, bubbles: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } })
+    w.get('.im-compose').element.dispatchEvent(drop)
+    await flushPromises()
+    await w.get('[aria-label="预览待发送文件 对账.md"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] article')?.textContent?.trim()).toBe('文件内容'))
+    document.querySelector<HTMLButtonElement>('[aria-label="关闭对账.md"]')!.click()
+    await flushPromises()
+
+    await w.get('[aria-label="发送"]').trigger('click')
+    expect(w.get('progress').attributes('value')).toBe('60')
+    expect(w.text()).toContain('正在上传 · 60%')
+    pending.resolve()
+    await flushPromises()
+    expect(w.text()).toContain('发送失败 · 网络中断')
+    const retry = w.findAll('button').find(button => button.text() === '重试发送')!
+    await retry.trigger('click')
+    await flushPromises()
+    expect(send.mock.calls[1]?.[1].nonce).toBe(send.mock.calls[0]?.[1].nonce)
+    expect(send.mock.calls[1]?.[2]).toEqual([file])
+  })
+
+  it.each(['b', 'other'])('发送方和接收方都能从消息预览同一个 Markdown 附件，身份 %s', async sender => {
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, { senderId: sender, fileName: '对账.md', mediaType: 'application/octet-stream' })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const readFile = vi.spyOn(api, 'readConversationFile').mockResolvedValue(new Blob(['# 对账结果']))
+    await start({ ...room, lastSeq: 1 })
+    const fileUrl = '/api/conversations/r/files/1'
+    expect(w.get('a[aria-label="下载 对账.md"]').attributes('href')).toBe(fileUrl)
+    await w.get('button[aria-label="预览 对账.md"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('对账结果'))
+    expect(readFile).toHaveBeenCalledWith(fileUrl, expect.any(AbortSignal))
+  })
+
+  it('桌面文件卡片使用原生保存，并避免重复打开保存对话框', async () => {
+    const completion = defer<boolean>()
+    const saveFile = vi.fn(() => completion.promise)
+    vi.stubGlobal('waoSaveChatFile', saveFile)
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, { fileName: '报告.pdf', mediaType: 'application/octet-stream' })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    await start({ ...room, lastSeq: 1 })
+    const download = w.get('button[aria-label="下载 报告.pdf"]')
+    await download.trigger('click')
+    await download.trigger('click')
+    expect(saveFile).toHaveBeenCalledExactlyOnceWith('/api/conversations/r/files/1', '报告.pdf')
+    completion.resolve(false)
+    await flushPromises()
+    expect(download.attributes('disabled')).toBeUndefined()
+  })
+
   it('输入 @ 显示会话成员，Enter 选中候选人且不发送', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)

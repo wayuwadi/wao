@@ -19,6 +19,7 @@ export interface Outgoing {
   mediaType?: string
   queuedAt?: number
   status: 'queued' | 'sending' | 'confirmed' | 'failed'
+  progress?: number
   seq?: number
   error?: string
 }
@@ -85,7 +86,13 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
         if (!entry) break
         entry.status = 'sending'
         try {
-          const seq = await send(roomId, entry.draft, entry.files)
+          const seq = entry.files?.length
+            ? await send(roomId, entry.draft, entry.files, (event) => {
+                if (account === generation && entry.status === 'sending' && event.total) {
+                  entry.progress = Math.max(entry.progress ?? 0, Math.min(100, Math.floor(100 * event.loaded / event.total)))
+                }
+              })
+            : await send(roomId, entry.draft, entry.files)
           if (account !== generation) return
           entry.seq = seq
           entry.status = 'confirmed'
@@ -123,6 +130,8 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   }
   function retry(entry: Outgoing) {
     if (entry.status !== 'failed') return
+    entry.progress = undefined
+    entry.error = undefined
     entry.status = 'queued'
     void drain(entry.roomId)
   }
