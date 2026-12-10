@@ -440,6 +440,9 @@
 .im-draft-image { height: 76px; max-width: 148px; padding: 3px; }
 .im-draft-file { height: 40px; max-width: 220px; padding: 0 28px 0 10px; }
 .im-draft-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--wao-font-help); color: var(--wao-text-2); }
+.im-draft-file-name { border: 0; background: none; padding: 0; text-align: start; cursor: pointer; }
+.im-file-transfer { display: flex; align-items: center; gap: var(--wao-space-1); flex-wrap: wrap; }
+.im-file-transfer progress { width: 7rem; max-width: 100%; accent-color: var(--wao-primary); }
 .im-compose .im-image-open { display: flex; align-items: center; justify-content: center; height: 100%; }
 .im-compose .im-image-open img:not(.im-sticker-image) { display: block; max-width: 140px; max-height: 68px; object-fit: cover; border-radius: var(--wao-radius-checkbox); }
 .im .im-remove-image { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; font-size: var(--wao-font-caption); border-radius: var(--wao-radius-pill); background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line-control); box-shadow: var(--wao-shadow-sm); }

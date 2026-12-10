@@ -16,6 +16,81 @@ fn error(status: u16, message: &str) -> Reply {
         .unwrap()
 }
 
+fn chat_file_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "conversations", room, "files", sequence, attachment @ ..] = parts.as_slice() else {
+        return false;
+    };
+    room.len() == 32
+        && room.bytes().all(|b| b.is_ascii_hexdigit())
+        && !sequence.is_empty()
+        && sequence.bytes().all(|b| b.is_ascii_digit())
+        && sequence.parse::<u64>().is_ok_and(|n| n > 0)
+        && match attachment {
+            [] => true,
+            [index] => index.bytes().all(|b| b.is_ascii_digit())
+                && index.parse::<u8>().is_ok_and(|n| (1..20).contains(&n)),
+            _ => false,
+        }
+}
+
+pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {
+    let path = text(args, "path")?;
+    if !chat_file_path(path) {
+        return Err("附件地址无效".into());
+    }
+    let name: String = text(args, "name")?
+        .chars()
+        .map(|ch| if ch.is_control() || "/\\:*?\"<>|".contains(ch) { '_' } else { ch })
+        .take(255)
+        .collect();
+    let name = name.trim_matches(&[' ', '.'][..]);
+    let state = app.state::<State>();
+    let (cookies, root) = {
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let vault = guard.as_ref().filter(|v| v.client.is_some()).ok_or("请先联网登录")?;
+        if label != "main" && label != communication_label(&vault.profile) {
+            return Err("工作区已切换".into());
+        }
+        (vault.cookies.clone(), vault.root.clone())
+    };
+    // Reuse the normal session proxy and the server's membership and recall checks.
+    let reply = forward(app, label, Request::get(path).body(Vec::new())?)?;
+    if matches!(reply.status().as_u16(), 403 | 404) {
+        return Err("文件已撤回或访问权限已变化".into());
+    }
+    if !reply.status().is_success() {
+        return Err("文件下载失败，请检查网络后重试".into());
+    }
+    if !state
+        .lock()
+        .map_err(|_| "工作区已锁定")?
+        .as_ref()
+        .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies))
+    {
+        return Err("账号已切换".into());
+    }
+    let Some(destination) = rfd::FileDialog::new()
+        .set_file_name(if name.is_empty() { "聊天附件" } else { name })
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    let protected_root = root.canonicalize()?;
+    let parent = destination.parent().ok_or("请选择文件保存位置")?.canonicalize()?;
+    if parent.starts_with(&protected_root)
+        || destination.canonicalize().is_ok_and(|target| target.starts_with(&protected_root))
+    {
+        return Err("不能覆盖工作区".into());
+    }
+    let guard = state.lock().map_err(|_| "工作区已锁定")?;
+    if !guard.as_ref().is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+        return Err("账号已切换".into());
+    }
+    fs::write(destination, reply.body())?;
+    Ok(true)
+}
+
 // Resolve cached attachments only via a currently readable record, never by bare hash.
 fn cached_asset(db: &Connection, path: &str) -> Result<Option<Reply>> {
     let mut stmt = db.prepare(
@@ -294,4 +369,20 @@ pub(super) fn serve(
         };
         reply.respond(response);
     });
+}
+
+#[cfg(test)]
+mod chat_file_tests {
+    use super::chat_file_path;
+
+    #[test]
+    fn only_chat_attachments_can_use_the_save_dialog() {
+        let room = "b38ea07402954070bbbe50dcbdf0d985";
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/1")));
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/2/19")));
+        for suffix in ["files/0", "files/1/20", "files/1?x=1", "files/1/../2", "messages/1"] {
+            assert!(!chat_file_path(&format!("/api/conversations/{room}/{suffix}")));
+        }
+        assert!(!chat_file_path("/api/vault/files/1"));
+    }
 }

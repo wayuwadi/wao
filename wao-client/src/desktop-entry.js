@@ -19,6 +19,8 @@ function protectPeer() {
   })
   protectUiWindow(label, async () => label.startsWith('reader-') || await save())
 }
+window.waoSaveChatFile = (path, name) =>
+  invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
 const network = axios.getAdapter(http.defaults.adapter)
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
   http.defaults.adapter = async config => {

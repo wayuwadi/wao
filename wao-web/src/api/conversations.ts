@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import type { AxiosProgressEvent } from 'axios'
 
 export interface Room {
   description?: string
@@ -162,6 +163,13 @@ export const makeUrgent = (id: string, seq: number, recipients: string[]) =>
   data<void>(http.post(path + '/' + id + '/urgent/' + seq, recipients))
 export const acknowledgeUrgent = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/urgent/' + seq + '/ack'))
+export async function readConversationFile(url: string, signal: AbortSignal): Promise<Blob> {
+  if (!/^\/api\/conversations\/[A-Za-z0-9_-]+\/files\/\d+(?:\/\d+)?$/.test(url)) {
+    throw new Error('附件地址无效')
+  }
+  const response = await http.get<Blob>(url, { responseType: 'blob', signal, timeout: 60_000 })
+  return response.data
+}
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
 export const change = (id: string, m: Message, body: string, recall = false, richBody?: string) =>
@@ -180,7 +188,12 @@ export const summarize = (id: string, sequences: number[]) =>
       { timeout: 330000 },
     ),
   )
-export function send(id: string, draft: Draft, files?: File | File[]) {
+export function send(
+  id: string,
+  draft: Draft,
+  files?: File | File[],
+  onUploadProgress?: (event: AxiosProgressEvent) => void,
+) {
   const list = Array.isArray(files) ? files : files ? [files] : []
   if (!list.length) return data<number>(http.post(path + '/' + id + '/messages', draft))
   const form = new FormData()
@@ -190,7 +203,7 @@ export function send(id: string, draft: Draft, files?: File | File[]) {
   if (draft.reply) form.append('reply', String(draft.reply))
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
-  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
+  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000, onUploadProgress }))
 }
 
 export interface Ring {

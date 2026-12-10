@@ -854,7 +854,10 @@ async fn workspace(
     args: Value,
 ) -> std::result::Result<Value, String> {
     let label = window.label().to_owned();
-    if label != "main" && !(label.starts_with("reader-") && action == "read") {
+    if label != "main"
+        && !(label.starts_with("reader-") && action == "read")
+        && !(label.starts_with("chat-") && action == "chat_file_save")
+    {
         return Err("此窗口仅供阅读".into());
     }
     #[cfg(feature = "live-dev")]
@@ -877,6 +880,9 @@ async fn workspace(
     }
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
+        if action == "chat_file_save" {
+            return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
+        }
         #[cfg(target_os = "macos")]
         if action == "prepare_local_update" {
             let (cookies, minimum) = {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import type { Member } from '@/types'
@@ -33,8 +33,10 @@ import { useChatLinkTabs } from '@/stores/chatLinkTabs'
 import { MODULES } from '@/config/nav'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
-import { prepareChatEmoji, type ChatEmoji, emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
+import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
+import ChatFileCard from './ChatFileCard.vue'
+import { chatFileKind } from '@/utils/chatFilePreview'
 import { chatImageType } from '@/utils/chatImage'
 import {
   buildMessageSegments,
@@ -46,6 +48,7 @@ import {
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
+const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const props = defineProps<{
   room: im.Room
@@ -213,6 +216,7 @@ const busy = ref(false),
   attachments = ref<StoredAttachmentDraft[]>([]),
   attachmentImageVersion = ref(0),
   emoji = ref(false)
+const draftFilePreview = ref<File>()
 const nonInlineAttachments = computed(() => attachments.value.filter((entry) => !entry.inline))
 const resolveDraftImage = (key: string) => attachments.value.find((entry) => entry.key === key)?.file
 const emojiMounted = ref(false)
@@ -388,7 +392,7 @@ async function capture() {
     canvas.width = video.videoWidth; canvas.height = video.videoHeight
     canvas.getContext('2d')?.drawImage(video,0,0)
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve,'image/png'))
-    if (blob && active()) attach(new File([blob],'截图.png',{type:'image/png'}))
+    if (blob && active()) attachFiles([new File([blob], '截图.png', { type: 'image/png' })])
   } catch (error) { if (!(error instanceof DOMException && error.name === 'NotAllowedError')) failure.value = reporting(error) }
   finally { media?.getTracks().forEach(track => track.stop()) }
 }
@@ -1155,7 +1159,11 @@ function attach(f?: File) {
       else editor.value?.focus()
     })
   }
+}
+function attachFiles(files: File[]) {
+  if (!files.length) return
   failure.value = ''
+  for (const file of files) attach(file)
 }
 let dragDepth = 0
 const dragging = ref(false)
@@ -1177,7 +1185,7 @@ function dragLeaveCompose(event: DragEvent) {
 function dropCompose(event: DragEvent) {
   dragDepth = 0
   dragging.value = false
-  Array.from(event.dataTransfer?.files ?? []).forEach(attach)
+  attachFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 function pasteAttachment(event: ClipboardEvent) {
   const data = event.clipboardData
@@ -1190,7 +1198,7 @@ function pasteAttachment(event: ClipboardEvent) {
   if (!files.length) return
   event.preventDefault()
   event.stopPropagation()
-  files.forEach(attach)
+  attachFiles(files)
 }
 async function toggleEmoji() {
   mention.value = undefined
@@ -1211,7 +1219,7 @@ function selectEmoji(item: ChatEmoji) {
 }
 function choose(e: Event) {
   const input = e.target as HTMLInputElement
-  Array.from(input.files ?? []).forEach(attach)
+  attachFiles(Array.from(input.files ?? []))
   input.value = ''
 }
 function quote(m: im.Message) {
@@ -1724,15 +1732,12 @@ onBeforeUnmount(() => {
                         preload="none"
                         :src="seg.item.source"
                       />
-                      <a
-                        v-else-if="seg.kind === 'file' && typeof seg.item.source === 'string'"
-                        :href="seg.item.source"
-                        :download="seg.item.fileName"
-                        ><i class="ri-download-2-line" /> {{ seg.item.fileName }}</a
-                      >
-                      <span v-else-if="seg.kind === 'file'">{{
-                        isChatEmoji(seg.item.fileName) ? emojiLabel(seg.item.fileName) : seg.item.fileName
-                      }}</span>
+                      <ChatFileCard
+                        v-else-if="seg.kind === 'file'"
+                        :source="seg.item.source"
+                        :name="seg.item.fileName"
+                        :media-type="seg.item.mediaType"
+                      />
                     </template>
                   </template>
                   <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
@@ -1752,6 +1757,15 @@ onBeforeUnmount(() => {
                 <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
               </div>
             </template>
+            <div v-if="pending?.files?.length && (pending.status === 'queued' || pending.status === 'sending')" class="im-file-transfer">
+              <progress v-if="pending.status === 'sending' && pending.progress !== 100"
+                :value="pending.progress" max="100" aria-label="附件上传进度" />
+              <small role="status">{{
+                pending.status === 'queued' ? '等待发送'
+                  : pending.progress === 100 ? '等待服务器确认'
+                    : pending.progress === undefined ? '正在上传' : '正在上传 · ' + pending.progress + '%'
+              }}</small>
+            </div>
             <template v-if="pending?.status === 'failed'">
               <small role="status">发送失败 · {{ pending.error }}</small>
               <button @click="outbox.retry(pending)">重试发送</button>
@@ -1813,7 +1827,10 @@ onBeforeUnmount(() => {
             role="listitem"
             class="im-draft-file"
           >
-            <span class="im-draft-file-name"><i class="ri-attachment-line" /> {{ entry.file.name }}</span>
+            <button type="button" class="im-draft-file-name" :aria-label="'预览待发送文件 ' + entry.file.name"
+              :title="entry.file.name" @click="draftFilePreview = entry.file">
+              <i class="ri-attachment-line" aria-hidden="true" /> {{ entry.file.name }}
+            </button>
             <button type="button" class="im-remove-image" :aria-label="'移除 ' + entry.file.name" title="移除附件"
               @click="removeNonInlineAttachment(entry.key)"><i class="ri-close-line" /></button>
           </div>
@@ -1865,6 +1882,7 @@ onBeforeUnmount(() => {
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" aria-controls="chat-emoji-picker" @mousedown.prevent @click="toggleEmoji"><i class="ri-emotion-happy-line" /></button>
         <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><i class="ri-at-line" /></button>
         <button class="im-icon" title="截图" aria-label="截图" @click="capture"><i class="ri-scissors-cut-line" /></button>
+        <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><i class="ri-attachment-line" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><i class="ri-add-circle-line" /></button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
         <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><i class="ri-expand-diagonal-line" /></button>
@@ -1874,6 +1892,8 @@ onBeforeUnmount(() => {
           <button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><i class="ri-arrow-down-s-line" /></button></span>
       </div>
     </footer>
+    <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"
+      :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" @close="draftFilePreview = undefined" />
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
       width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
       :close-disabled="urgentBusy" @close="urgentOpen = false">
