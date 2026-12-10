@@ -43,7 +43,8 @@ public interface ConversationMapper {
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
-                   boolean urgent) {}
+                   boolean urgent, boolean taskCommentMention) {}
+    record TaskCommentSource(String taskId, String subId, String commentId, String senderId) {}
     record UrgentNotice(String roomId, long seq, String sender, String roomTitle, String preview) {}
 
     @Select("""
@@ -181,7 +182,8 @@ public interface ConversationMapper {
           CASE WHEN q.recalled THEN NULL ELSE q.file_name END AS quote_file_name,
           CASE WHEN q.recalled THEN NULL ELSE q.media_type END AS quote_media_type,
           NOT m.recalled AND EXISTS (SELECT 1 FROM im_urgent_recipient urgent
-            WHERE urgent.room_id=m.room_id AND urgent.seq=m.seq) AS urgent
+            WHERE urgent.room_id=m.room_id AND urgent.seq=m.seq) AS urgent,
+          NOT m.recalled AND m.task_comment_id IS NOT NULL AS task_comment_mention
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
@@ -191,6 +193,18 @@ public interface ConversationMapper {
         ORDER BY m.seq DESC LIMIT 60
         """)
     List<Message> messages(String room, String me, long before, String query);
+
+    @Update("""
+        UPDATE im_message SET task_comment_task_id=#{task}, task_comment_sub_id=#{sub}, task_comment_id=#{comment}
+        WHERE room_id=#{room} AND seq=#{seq}
+        """)
+    void setTaskCommentSource(String room, long seq, String task, String sub, String comment);
+
+    @Select("""
+        SELECT task_comment_task_id AS task_id, task_comment_sub_id AS sub_id, task_comment_id AS comment_id, sender_id
+        FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled AND task_comment_id IS NOT NULL
+        """)
+    TaskCommentSource taskCommentSource(String room, long seq);
 
     @Select("""
         <script>

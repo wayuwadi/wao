@@ -668,6 +668,48 @@ class TaskServiceTest {
     }
 
     @Test
+    void commentOnlyRemindsVisibleMembersAndPreviewRechecksAccess() {
+        TaskEntity task = todo();
+        when(mapper.selectById("t1")).thenReturn(task);
+        when(projects.get("p1", "outside")).thenThrow(new NotFoundException("项目不可见"));
+        when(members.list()).thenReturn(List.of());
+        var chat = mock(ConversationService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "conversations", chat);
+        when(chat.contacts("wg")).thenReturn(List.of(new MemberDto("bob", "小林", "", "", ""),
+                new MemberDto("prefix", "小", "", "", ""), new MemberDto("outside", "其他人", "", "", "")));
+        var comment = service.addComment("t1", "wg", "请@小林，@小林 再确认。 @其他人");
+        verify(chat).sendTaskCommentMention("wg", "bob", "t1", null, comment.id());
+        verify(chat, never()).sendTaskCommentMention(eq("wg"), eq("prefix"), anyString(), any(), anyString());
+        verify(chat, never()).sendTaskCommentMention(eq("wg"), eq("outside"), anyString(), any(), anyString());
+        var source = new cn.wayuwa.wao.mapper.ConversationMapper.TaskCommentSource("t1", null, comment.id(), "wg");
+        assertThat(service.previewComment(source, "bob").text()).isEqualTo(comment.text());
+        assertThatThrownBy(() -> service.previewComment(source, "outside")).isInstanceOf(NotFoundException.class);
+        service.deleteComment("t1", comment.id(), "wg");
+        assertThatThrownBy(() -> service.previewComment(source, "bob")).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    void taskSaveNotifiesOnlyNewCommentsOnTheEmbeddedSubtask() {
+        TaskEntity task = todo();
+        when(mapper.selectById("t1")).thenReturn(task);
+        var chat = mock(ConversationService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "conversations", chat);
+        when(chat.contacts("wg")).thenReturn(List.of(new MemberDto("bob", "小林", "", "", "")));
+        var comment = new cn.wayuwa.wao.dto.CommentDto("comment-id", "wg", "2026-12-10T10:00:00+08:00", "@小林 麻烦看一下");
+        var sub = new Step("子任务", false, "s1", "", List.of(), null, null, null, null, null,
+                null, null, null, List.of(comment));
+        when(mapper.updateById(any(TaskEntity.class))).thenAnswer(invocation -> {
+            task.setDetailJson(invocation.<TaskEntity>getArgument(0).getDetailJson());
+            return 1;
+        });
+        service.replace("t1", dtoWithSubs(List.of(sub)), "wg");
+        service.replace("t1", dtoWithSubs(List.of(sub)), "wg");
+        verify(chat).sendTaskCommentMention("wg", "bob", "t1", "s1", "comment-id");
+        var source = new cn.wayuwa.wao.mapper.ConversationMapper.TaskCommentSource("t1", "s1", "comment-id", "wg");
+        assertThat(service.previewComment(source, "bob").title()).isEqualTo("子任务");
+    }
+
+    @Test
     void commentUsesLatestLockedTaskAndDoesNotRewriteOtherColumns() throws Exception {
         TaskEntity stale = todo();
         TaskEntity current = withComment();
