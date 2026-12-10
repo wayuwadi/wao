@@ -78,9 +78,24 @@ jobs:
           MESSAGE=$(printf "【WAO main 更新】%s\n提交：%s · 作者：%s\n%s\n查看：https://github.com/%s/commit/%s" \
             "$SUBJECT" "$SHORT_SHA" "$COMMIT_ACTOR" "$UPGRADE_HINT" "$REPO_NAME" "$COMMIT_SHA")
 
-          BODY=$(jq -cn --arg text "$MESSAGE" '{text: $text}')
+          URL="https://github.com/$REPO_NAME/commit/$COMMIT_SHA"
+          LABEL="查看提交"
+          if [[ "$SUBJECT" =~ \(#([0-9]+)\)$ ]]; then
+            URL="https://github.com/$REPO_NAME/pull/${BASH_REMATCH[1]}"
+            LABEL="查看 PR #${BASH_REMATCH[1]}"
+          fi
+          BODY=$(jq -cn --arg text "$MESSAGE" --arg subject "$SUBJECT" \
+            --arg meta "$SHORT_SHA · $COMMIT_ACTOR" --arg hint "$UPGRADE_HINT" \
+            --arg label "$LABEL" --arg url "$URL" '
+              def plain($s): {tag:"plain_text", content:$s};
+              def paragraph($s): {tag:"div", text:plain($s)};
+              {msg_type:"interactive", text:$text, card:{
+                header:{title:plain("WAO · main 更新")},
+                elements:[paragraph($subject), paragraph($meta), paragraph($hint),
+                  {tag:"action", actions:[{tag:"button", text:plain($label), url:$url}]}]
+              }}')
           curl --fail --silent --show-error --max-time 15 \
             -X POST -H 'Content-Type: application/json' \
             --data-binary "$BODY" \
-            "$WEBHOOK_URL" >/dev/null
+            "$WEBHOOK_URL" | jq -e '.code == 0 and (.data | type == "number")' >/dev/null
           echo "WAO group bot notified for ${SHORT_SHA}."

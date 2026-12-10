@@ -18,7 +18,7 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-const props = defineProps<{ roomId: string; owner: boolean }>()
+const props = defineProps<{ roomId: string; canManage: boolean }>()
 const bots = ref<GroupBot[]>([]),
   loading = ref(true),
   busy = ref(false),
@@ -74,7 +74,7 @@ async function open(bot?: GroupBot) {
     avatarColor: bot?.avatarColor || avatarColors[1],
   }
   uploadMode.value = !!bot?.avatarVersion
-  if (bot && props.owner)
+  if (bot && props.canManage)
     try {
       const result = await botDetail(props.roomId, bot.id)
       if (request === detailsRequest) {
@@ -144,7 +144,7 @@ async function copy() {
   <div class="im-pref-section">
     <div class="im-row">
       <b class="im-grow">已添加 {{ bots.length }} 个机器人</b
-      ><WaoButton v-if="owner" aria-label="添加机器人" @click="open()"
+      ><WaoButton v-if="canManage" aria-label="添加机器人" @click="open()"
         ><i class="ri-robot-2-line" /> 添加机器人</WaoButton
       >
     </div>
@@ -172,7 +172,7 @@ async function copy() {
   >
     <div class="im-profile-fields">
       <b>机器人头像</b>
-      <div v-if="owner" class="im-swatch-row">
+      <div v-if="canManage" class="im-swatch-row">
         <label
           ><input
             type="radio"
@@ -200,7 +200,7 @@ async function copy() {
         <button
           class="im-avatar-preview bot"
           :style="{ background: form.avatarColor }"
-          :disabled="!owner"
+          :disabled="!canManage"
           aria-label="上传机器人头像"
           @click="() => {
             uploadMode = true
@@ -209,7 +209,7 @@ async function copy() {
         >
           <img v-if="image" :src="image" alt="" /><i v-else class="ri-robot-2-fill" /></button
         ><input ref="input" type="file" hidden accept="image/*" @change="upload" /><template
-          v-if="owner && !uploadMode"
+          v-if="canManage && !uploadMode"
           ><button
             v-for="color in avatarColors"
             :key="color"
@@ -219,9 +219,9 @@ async function copy() {
             @click="form.avatarColor = color"
         /></template>
       </div>
-      <label>机器人名称<input v-model="form.name" maxlength="60" :readonly="!owner" /></label>
-      <label>描述<textarea v-model="form.description" maxlength="256" :readonly="!owner" /></label>
-      <template v-if="owner && current"
+      <label>机器人名称<input v-model="form.name" maxlength="60" :readonly="!canManage" /></label>
+      <label>描述<textarea v-model="form.description" maxlength="256" :readonly="!canManage" /></label>
+      <template v-if="canManage && current"
         ><b>Webhook 地址</b>
         <div v-if="webhook" class="im-url-row">
           <input
@@ -242,14 +242,14 @@ async function copy() {
     <template #footer
       ><div class="im-dialog-actions">
         <WaoButton
-          v-if="current && owner"
+          v-if="current && canManage"
           variant="danger"
           class="im-push-start"
           @click="remove(current)"
           >从群组中移除</WaoButton
-        ><WaoButton :disabled="busy" @click="close">{{ owner ? '取消' : '关闭' }}</WaoButton
+        ><WaoButton :disabled="busy" @click="close">{{ canManage ? '取消' : '关闭' }}</WaoButton
         ><WaoButton
-          v-if="owner"
+          v-if="canManage"
           variant="primary"
           :disabled="!form.name.trim()"
           :loading="busy"

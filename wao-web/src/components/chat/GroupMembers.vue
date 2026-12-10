@@ -2,11 +2,13 @@
 import { computed, ref } from 'vue'
 import {
   configure,
+  setGroupAdmin,
   removeMembers,
   avatarUrl,
   type Room,
   type Participant,
 } from '@/api/conversations'
+import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
 import type { Member } from '@/types'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -16,8 +18,10 @@ const props = defineProps<{
   people: Participant[]
   contacts: Member[]
   owner: boolean
+  canManage: boolean
 }>()
 const emit = defineEmits<{ saved: [] }>()
+const rolesOpen = ref(false)
 const mode = ref<'' | 'add' | 'remove'>(''),
   query = ref(''),
   search = ref(''),
@@ -30,7 +34,7 @@ const shown = computed(() =>
 const candidates = computed(() =>
   mode.value === 'remove'
     ? props.people
-        .filter((p) => p.memberId !== props.room.ownerId)
+        .filter((p) => p.memberId !== props.room.ownerId && (props.owner || !p.groupAdmin))
         .map((p) => ({ id: p.memberId, name: p.name }))
     : props.contacts.filter((m) => !props.people.some((p) => p.memberId === m.id)),
 )
@@ -38,9 +42,12 @@ const store = useConversations()
 const source = ref(''),
   bulk = ref(false),
   bulkText = ref('')
+const session = useSessionStore()
 const groups = computed(() =>
   store.state.rooms.filter(
-    (r) => !r.direct && r.id !== props.room.id && r.ownerId === props.room.ownerId,
+    (r) => !r.direct && r.id !== props.room.id && (r.ownerId === session.userId || store.state.people.some(
+      p => p.roomId === r.id && p.memberId === session.userId && p.groupAdmin,
+    )),
   ),
 )
 const sourceMembers = computed(() => {
@@ -83,6 +90,19 @@ function open(type: 'add' | 'remove') {
   selected.value = []
   error.value = ''
 }
+async function toggleAdmin(person: Participant) {
+  if (!props.owner || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await setGroupAdmin(props.room.id, person.memberId, !person.groupAdmin)
+    await store.refresh()
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    busy.value = false
+  }
+}
 async function save() {
   if (!selected.value.length || busy.value) return
   busy.value = true
@@ -115,7 +135,7 @@ async function save() {
         v-for="p in shown"
         :key="p.memberId"
         class="im-avatar"
-        :title="p.name"
+        :title="p.name + (p.memberId === room.ownerId ? ' · 群主' : p.groupAdmin ? ' · 管理员' : '')"
         :aria-label="p.name"
         ><img
           v-if="p.avatarVersion"
@@ -124,7 +144,7 @@ async function save() {
         /><template v-else>{{ p.name.slice(0, 1) }}</template></span
       >
       <button
-        v-if="owner"
+        v-if="canManage"
         class="im-round"
         aria-label="添加群成员"
         title="添加群成员"
@@ -133,7 +153,7 @@ async function save() {
         <i class="ri-add-line" />
       </button>
       <button
-        v-if="owner"
+        v-if="canManage"
         class="im-round"
         aria-label="移除群成员"
         title="移除群成员"
@@ -142,7 +162,21 @@ async function save() {
         <i class="ri-subtract-line" />
       </button>
     </div>
+    <WaoButton v-if="owner" @click="rolesOpen = true; error = ''; search = ''">设置群管理员</WaoButton>
   </section>
+  <SettingsDialogShell v-if="rolesOpen && owner" title="设置群管理员" width="480px"
+    :close-disabled="busy" @close="rolesOpen = false">
+    <p>管理员可管理机器人、群资料和普通成员。</p>
+    <input v-model="search" type="search" class="im-field" placeholder="搜索群成员" aria-label="搜索可设置的成员" />
+    <div v-for="p in shown" :key="p.memberId" class="im-row">
+      <span class="im-grow">{{ p.name }}</span>
+      <small>{{ p.memberId === room.ownerId ? '群主' : p.groupAdmin ? '管理员' : '成员' }}</small>
+      <WaoButton v-if="p.memberId !== room.ownerId" :disabled="busy" @click="toggleAdmin(p)">
+        {{ p.groupAdmin ? '取消管理员' : '设为管理员' }}
+      </WaoButton>
+    </div>
+    <p v-if="error" role="alert">{{ error }}</p>
+  </SettingsDialogShell>
   <SettingsDialogShell
     v-if="mode"
     :title="mode === 'add' ? '添加群成员' : '移除群成员'"

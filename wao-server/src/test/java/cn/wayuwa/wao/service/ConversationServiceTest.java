@@ -32,19 +32,19 @@ class ConversationServiceTest {
         when(db.contacts()).thenReturn(List.of("a","b","c").stream()
                 .map(id -> new MemberDto(id,id,id,"","")).toList());
         String room=service.create("a",new Create(List.of("b"),"ignored","first"));
-        when(db.access(room,"b")).thenReturn(new Access(0,2,"a",true));
+        when(db.access(room,"b")).thenReturn(new Access(0,2,"a",true,false));
         assertThat(service.create("b",new Create(List.of("a"),"other","next"))).isEqualTo(room);
         verify(db,times(1)).join(room,"a",0);
         assertThatThrownBy(() -> service.settings("b",room,new Settings(null,null,null,List.of("c"),null)))
                 .isInstanceOf(BadRequestException.class);
         String group=service.create("a",new Create(List.of("b","c"),"demo","group-key"));
-        when(db.access(group,"a")).thenReturn(new Access(0,2,"a",false));
+        when(db.access(group,"a")).thenReturn(new Access(0,2,"a",false,false));
         service.create("a",new Create(List.of("b","c"),"demo","group-key"));
         verify(db,times(1)).join(group,"c",0);
     }
 
     @Test void priorAndFutureMessagesAreInaccessibleAndGroupAdministrationIsScoped() {
-        when(db.access("r","b")).thenReturn(new Access(15,20,"a",false));
+        when(db.access("r","b")).thenReturn(new Access(15,20,"a",false,false));
         assertThatThrownBy(() -> service.react("b","r",15,"👍")).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.read("b","r",21)).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.send("b","r",new Send("abcdefgh","hello",12L),null))
@@ -56,7 +56,7 @@ class ConversationServiceTest {
     }
 
     @Test void resendReturnsOriginalSequenceAndStaleEditsAreRejected() {
-        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true));
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
         when(db.sent("r","a","abcdefgh")).thenReturn(1L);
         assertThat(service.send("a","r",new Send("abcdefgh","hello",null),null)).isEqualTo(1);
         verify(db,never()).advance(anyString(),anyLong());
@@ -66,25 +66,54 @@ class ConversationServiceTest {
     }
 
     @Test void onlyOwnerCanDissolveAndEveryWebhookIsRevokedUnderRoomLock() {
-        when(db.access("room","member")).thenReturn(new Access(0,5,"owner",false));
+        when(db.access("room","member")).thenReturn(new Access(0,5,"owner",false,false));
         assertThatThrownBy(() -> service.dissolve("member","room")).isInstanceOf(ForbiddenException.class);
         verify(db,never()).removeParticipants(anyString());
-        when(db.access("room","owner")).thenReturn(new Access(0,5,"owner",false));
+        when(db.access("room","owner")).thenReturn(new Access(0,5,"owner",false,false));
         service.dissolve("owner","room");
         verify(db).removeBots("room");
         verify(db).removeParticipants("room");
         verify(db).dissolve("room");
         when(db.hook(anyString())).thenReturn(new ConversationMapper.Hook("b","room","通知"),(ConversationMapper.Hook)null);
         when(db.lastSeq("room")).thenReturn(5L);
-        assertThatThrownBy(() -> service.notifyBot("revoked","消息")).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.notifyBot("revoked","消息",null)).isInstanceOf(NotFoundException.class);
         verify(db,never()).advance(anyString(),anyLong());
     }
 
-    @Test void onlyOwnerCanReadOrRotateTheRoomScopedWebhook() {
-        when(db.access("r","m")).thenReturn(new Access(0,0,"o",false));
+    @Test void groupAdminCanManageBotsProfilesAndMembersButCannotChangeAnotherAdminsRoleOrRemoveThem() {
+        when(db.access("r","admin")).thenReturn(new Access(0,5,"owner",false,true));
+        when(db.access("r","peer")).thenReturn(new Access(0,5,"owner",false,true));
+        when(db.access("r","member")).thenReturn(new Access(0,5,"owner",false,false));
+        when(db.contacts()).thenReturn(List.of("member", "peer").stream().map(id -> new MemberDto(id,id,id,"","")).toList());
+        service.createBot("admin","r",new Profile("通知","","",null,false,null));
+        service.settings("admin","r",new Settings(null,null,"新群名",List.of("member"),null));
+        verify(db).rename("r","新群名");
+        verify(db).join("r","member",5);
+        service.removeMembers("admin","r",List.of("member"));
+        verify(db).leave("r","member");
+        assertThatThrownBy(() -> service.removeMembers("admin","r",List.of("peer"))).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> service.settings("admin","r",new Settings(null,null,null,null,"peer"))).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> service.setGroupAdmin("admin","r","member",true)).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> service.dissolve("admin","r")).isInstanceOf(ForbiddenException.class);
+        verify(db, never()).leave("r","peer");
+    }
+
+    @Test void onlyGroupOwnerAssignsExistingMembersAndRevocationAppliesImmediately() {
+        when(db.access("r","owner")).thenReturn(new Access(0,5,"owner",false,false));
+        when(db.access("r","member")).thenReturn(new Access(0,5,"owner",false,false));
+        service.setGroupAdmin("owner","r","member",true);
+        verify(db).setGroupAdmin("r","member",true);
+        service.setGroupAdmin("owner","r","member",false);
+        verify(db).setGroupAdmin("r","member",false);
+        assertThatThrownBy(() -> service.botDetail("member","r","b")).isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> service.setGroupAdmin("owner","r","absent",true)).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test void ordinaryMembersCannotReadOrRotateTheRoomScopedWebhook() {
+        when(db.access("r","m")).thenReturn(new Access(0,0,"o",false,false));
         assertThatThrownBy(() -> service.botDetail("m","r","b")).isInstanceOf(ForbiddenException.class);
         assertThatThrownBy(() -> service.resetBot("m","r","b")).isInstanceOf(ForbiddenException.class);
-        when(db.access("r","o")).thenReturn(new Access(0,0,"o",false));
+        when(db.access("r","o")).thenReturn(new Access(0,0,"o",false,false));
         when(db.bots("r")).thenReturn(List.of(new ConversationMapper.Bot("b","test","","#4989ff",0)));
         assertThatThrownBy(() -> service.botDetail("o","r","other")).isInstanceOf(NotFoundException.class);
         assertThat(service.botDetail("o","r","b").token()).isNull();
@@ -95,7 +124,7 @@ class ConversationServiceTest {
     }
 
     @Test void completionIsPerMemberAndUsesCurrentMessageSequence() {
-        when(db.access("r","b")).thenReturn(new Access(2,8,"a",false));
+        when(db.access("r","b")).thenReturn(new Access(2,8,"a",false,false));
         service.organize("b","r",new Organization(null,null,null,true));
         verify(db).read("r","b",8);
         verify(db).organize("r","b",null,null,false,true,8);
@@ -103,7 +132,7 @@ class ConversationServiceTest {
     }
 
     @Test void handshakeCannotTargetAnotherRoomOrAnotherDevice() {
-        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true));
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
         assertThatThrownBy(() -> rtc.poll("a","r","other",null)).isInstanceOf(ConflictException.class);
         when(calls.heartbeat("r","a","e")).thenReturn(1);
         assertThatThrownBy(() -> rtc.poll("a","r","e",new ConversationCallService.Signal("outside","v=0")))

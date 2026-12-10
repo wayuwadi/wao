@@ -38,7 +38,7 @@ public interface ConversationMapper {
         """)
     List<String> discussionRooms(String me);
 
-    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion) {}
+    record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion, boolean groupAdmin) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled, String nonce, String richBody) {}
     record Reaction(long seq, String memberId, String emoji) {}
@@ -66,7 +66,7 @@ public interface ConversationMapper {
     List<Room> rooms(String me);
 
     @Select("""
-        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version FROM im_participant a
+        SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,p.group_admin FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
         WHERE a.member_id=#{me} ORDER BY p.room_id,m.id
@@ -76,9 +76,9 @@ public interface ConversationMapper {
     @Select("SELECT id FROM im_room WHERE id=#{room} FOR UPDATE")
     String lock(String room);
 
-    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct) {}
+    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin) {}
     @Select("""
-        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct
+        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin
         FROM im_room r JOIN im_participant p ON r.id=p.room_id
         WHERE r.id=#{room} AND p.member_id=#{me}
         """)
@@ -100,6 +100,9 @@ public interface ConversationMapper {
 
     @Delete("DELETE FROM im_participant WHERE room_id=#{room} AND member_id=#{member} AND member_id <> (SELECT owner_id FROM im_room WHERE id=#{room})")
     void leave(String room, String member);
+
+    @Update("UPDATE im_participant SET group_admin=#{admin} WHERE room_id=#{room} AND member_id=#{member} AND member_id <> (SELECT owner_id FROM im_room WHERE id=#{room})")
+    void setGroupAdmin(String room, String member, boolean admin);
 
     @Update("UPDATE im_room SET title=#{title} WHERE id=#{room}")
     void rename(String room, String title);
@@ -242,10 +245,10 @@ public interface ConversationMapper {
     Long lastSeq(String room);
 
     @Insert("""
-        INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,created_at)
-        VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},NOW(6))
+        INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,rich_body,created_at)
+        VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},#{richBody},NOW(6))
         """)
-    void insertNotification(String room, long seq, String bot, String name, String nonce, String body);
+    void insertNotification(String room, long seq, String bot, String name, String nonce, String body, String richBody);
     @Insert("""
         INSERT INTO im_avatar(member_id,version,png) VALUES(#{me},1,#{png})
         ON DUPLICATE KEY UPDATE version=version+1,png=#{png}

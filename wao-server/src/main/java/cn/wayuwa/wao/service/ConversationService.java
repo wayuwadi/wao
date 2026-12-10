@@ -158,11 +158,11 @@ public class ConversationService {
         return new GroupInfo(db.announcement(room),db.links(room));
     }
     public void announcement(String me,String room,String text) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         db.setAnnouncement(room,clean(text,12000));
     }
     public void addLink(String me,String room,GroupLink input) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         String title = clean(input.title(),60), url = clean(input.url(),2000);
         if (title.isBlank()) throw new BadRequestException("请输入名称");
         try {
@@ -173,7 +173,7 @@ public class ConversationService {
         db.addLink(room,new GroupLink(UUID.randomUUID().toString().replace("-",""),title,url,input.document()));
     }
     public void removeLink(String me,String room,String link) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         db.removeLink(room,link);
     }
     public List<Entry> entries(String me,String room,boolean pins,long before) {
@@ -192,10 +192,25 @@ public class ConversationService {
             Boolean.TRUE.equals(input.completed()) ? Boolean.FALSE : input.unread(), input.completed(), a.lastSeq());
     }
 
-    private void requireGroupOwner(String me, String room) {
-        Access a = access(me, room, true);
-        if (a.direct() || !me.equals(a.ownerId())) throw new ForbiddenException("仅群主可以管理群组");
+    private Access requireGroupOwner(String me, String room) {
+        Access a = groupAccess(me, room, true);
+        if (!me.equals(a.ownerId())) throw new ForbiddenException("仅群主可以执行此操作");
+        return a;
     }
+
+    private Access requireGroupManager(String me, String room) {
+        Access a = groupAccess(me, room, true);
+        if (!me.equals(a.ownerId()) && !a.groupAdmin()) throw new ForbiddenException("需要群主或群管理员权限");
+        return a;
+    }
+
+    public void setGroupAdmin(String me, String room, String member, boolean admin) {
+        Access a = requireGroupOwner(me, room);
+        if (a.ownerId().equalsIgnoreCase(member.strip())) throw new BadRequestException("群主身份无需设置");
+        access(member, room, false);
+        db.setGroupAdmin(room, member, admin);
+    }
+
     public void dissolve(String me, String room) {
         requireGroupOwner(me, room);
         db.removeBots(room);
@@ -214,7 +229,7 @@ public class ConversationService {
         catch (IllegalArgumentException e) { throw new BadRequestException("头像格式错误"); }
     }
     public void profile(String me,String room,String bot,Profile input) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         String name = clean(input.name(),bot == null ? 80 : 60);
         if (name.isEmpty()) throw new BadRequestException("请输入名称");
         String description = clean(input.description(),256);
@@ -238,13 +253,13 @@ public class ConversationService {
         if (db.bots(room).stream().noneMatch(b -> b.id().equals(bot))) throw new NotFoundException("机器人不存在");
     }
     public NewBot botDetail(String me,String room,String bot) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         requireBot(room,bot);
         BotSecret secret = db.botSecret(room,bot);
         return new NewBot(bot,secret == null || secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(),secret.nonce()));
     }
     public NewBot resetBot(String me,String room,String bot) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         requireBot(room,bot);
         return saveSecret(room,bot,newToken());
     }
@@ -265,7 +280,7 @@ public class ConversationService {
         return created;
     }
     private NewBot addBot(String me, String room, String value) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         String name = clean(value,60);
         if (name.isEmpty()) throw new BadRequestException("请填写机器人名称");
         String token = newToken();
@@ -275,10 +290,10 @@ public class ConversationService {
     }
     private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     public void removeBot(String me, String room, String bot) {
-        requireGroupOwner(me,room);
+        requireGroupManager(me,room);
         db.removeBot(room,bot);
     }
-    public long notifyBot(String token, String text) {
+    public long notifyBot(String token, String text, String richBody) {
         String body = clean(text,12000);
         if (body.isBlank()) throw new BadRequestException("请填写通知文字");
         String hash = digest(token);
@@ -288,24 +303,33 @@ public class ConversationService {
         Long last = db.lastSeq(hook.roomId());
         if (last == null || db.hook(hash) == null) throw new NotFoundException("Webhook 不可用");
         long seq = last + 1;
-        db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body);
+        db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body,richBody);
         db.advance(hook.roomId(),seq);
         return seq;
     }
 
     public void removeMembers(String me,String room,List<String> members) {
-        requireGroupOwner(me,room);
+        Access a = requireGroupManager(me,room);
         Set<String> selected = directory(members);
-        if (selected.contains(me)) throw new BadRequestException("不能移除群主");
+        for (String member : selected) checkRemoval(me, room, a, member);
         for (String member : selected) db.leave(room,member);
     }
+
+    private void checkRemoval(String me, String room, Access actor, String member) {
+        if (actor.ownerId().equalsIgnoreCase(member.strip())) throw new BadRequestException("不能移除群主");
+        if (!me.equals(actor.ownerId()) && !me.equals(member)) {
+            Access target = access(member, room, false);
+            if (target.groupAdmin()) throw new ForbiddenException("仅群主可以移除管理员");
+        }
+    }
+
     public void settings(String me, String room, Settings input) {
         Access a = access(me, room, true);
         db.preferences(room, me, input.pinned(), input.muted());
         if (input.title() == null && input.invite() == null && input.remove() == null) return;
         if (a.direct()) throw new BadRequestException("请另建群聊，私聊历史不会带入群聊");
-        if (!me.equals(a.ownerId()) && (input.title() != null || input.invite() != null || !me.equals(input.remove())))
-            throw new ForbiddenException("仅群主可以管理成员和群名");
+        if (!me.equals(a.ownerId()) && !a.groupAdmin() && (input.title() != null || input.invite() != null || !me.equals(input.remove())))
+            throw new ForbiddenException("需要群主或群管理员权限");
         if (input.title() != null) {
             String title = clean(input.title(), 80);
             if (title.isEmpty()) throw new BadRequestException("请填写群名");
@@ -315,7 +339,7 @@ public class ConversationService {
             for (String id : directory(input.invite())) db.join(room, id, a.lastSeq());
         }
         if (input.remove() != null) {
-            if (a.ownerId().equalsIgnoreCase(input.remove().strip())) throw new BadRequestException("不能移除群主");
+            checkRemoval(me, room, a, input.remove());
             db.leave(room, input.remove());
         }
     }

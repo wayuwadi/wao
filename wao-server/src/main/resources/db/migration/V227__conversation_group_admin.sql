@@ -1,0 +1,1 @@
+ALTER TABLE im_participant ADD COLUMN group_admin BOOLEAN NOT NULL DEFAULT FALSE;

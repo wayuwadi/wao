@@ -121,6 +121,13 @@ public class ConversationController {
     public ApiResponse<Void> profile(HttpServletRequest r,@PathVariable String id,@RequestBody Profile input) {
         service.profile(actor(r),id,null,input); return ApiResponse.ok(null);
     }
+    @PutMapping("/{id}/members/{member}/admin")
+    public ApiResponse<Void> setGroupAdmin(HttpServletRequest request, @PathVariable String id,
+                                           @PathVariable String member, @RequestParam boolean enabled) {
+        service.setGroupAdmin(actor(request), id, member, enabled);
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/{id}/members/remove")
     public ApiResponse<Void> removeMembers(HttpServletRequest r,@PathVariable String id,@RequestBody List<String> members) {
         service.removeMembers(actor(r),id,members); return ApiResponse.ok(null);
