@@ -349,7 +349,13 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   event.preventDefault()
   const items: ContextAction[] = [
     { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
-    ...emojis.map(e => ({ id: e, label: e, quickGroup: '表情回复', run: () => reactTo(m, e) })),
+    ...emojis.map(e => ({
+      id: e,
+      label: e,
+      quickGroup: '表情回复',
+      checked: reactions.value.some(r => r.seq === m.seq && r.memberId === me && r.emoji === e),
+      run: () => reactTo(m, e),
+    })),
     { id: 'reply', label: '引用回复', icon: 'ri-reply-line', run: () => quote(m) },
     { id: 'forward', label: '转发文字', icon: 'ri-share-forward-line', disabled: !m.body, run: () => startForward(m) },
     { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', run: () => { thread.value = m.replySeq || m.seq; panel('thread') } },
@@ -672,6 +678,32 @@ function attach(f?: File) {
   const file = type && type !== f.type ? new File([f], f.name, { type, lastModified: f.lastModified }) : f
   attachments.value = [...attachments.value, { key: crypto.randomUUID(), file }]
   failure.value = ''
+  void nextTick(() => {
+    if (formatted.value) rich.value?.focus()
+    else editor.value?.focus()
+  })
+}
+let dragDepth = 0
+const dragging = ref(false)
+function hasDragFiles(event: DragEvent) {
+  const dt = event.dataTransfer
+  if (!dt) return false
+  return Array.from(dt.types ?? []).includes('Files') || (dt.files?.length ?? 0) > 0
+}
+function dragEnterCompose(event: DragEvent) {
+  if (!hasDragFiles(event)) return
+  dragDepth++
+  dragging.value = true
+}
+function dragLeaveCompose(event: DragEvent) {
+  if (!dragging.value && !hasDragFiles(event)) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (!dragDepth) dragging.value = false
+}
+function dropCompose(event: DragEvent) {
+  dragDepth = 0
+  dragging.value = false
+  Array.from(event.dataTransfer?.files ?? []).forEach(attach)
 }
 function pasteAttachment(event: ClipboardEvent) {
   const data = event.clipboardData
@@ -1154,25 +1186,54 @@ onBeforeUnmount(() => {
     </footer>
     <footer
       v-else
-      class="im-compose" :class="{ 'im-expanded':expanded, 'im-has-content': !!reply || attachments.length || showFormat || expanded || draft.length > 80 || draft.includes('\n') }"
-      @dragover.prevent @drop.prevent="Array.from($event.dataTransfer?.files ?? []).forEach(attach)"
+      class="im-compose" :class="{ 'im-expanded':expanded, 'im-has-content': !!reply || attachments.length || showFormat || expanded || draft.length > 80 || draft.includes('\n'), 'im-dragging': dragging }"
+      @dragenter.prevent="dragEnterCompose"
+      @dragover.prevent="hasDragFiles($event) && (dragging = true)"
+      @dragleave="dragLeaveCompose"
+      @drop.prevent="dropCompose"
       @keydown.esc="emoji ? (emoji = false) : expanded && expand()"
     >
+      <div v-if="dragging" class="im-drop-hint" aria-live="polite">
+        <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
+      </div>
       <button v-if="reply" class="im-quote im-clip" @click="reply = undefined">×　{{ caption(reply) }}</button>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><i class="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
+        <div v-if="attachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
+          <div
+            v-for="entry in attachments"
+            :key="entry.key"
+            role="listitem"
+            :class="entry.file.type.startsWith('image/') ? 'im-draft-image' : 'im-draft-file'"
+          >
+            <ChatImage v-if="entry.file.type.startsWith('image/')" :source="entry.file" :name="entry.file.name" />
+            <span v-else class="im-draft-file-name"><i class="ri-attachment-line" /> {{ entry.file.name }}</span>
+            <button type="button" class="im-remove-image" :aria-label="'移除 ' + entry.file.name" title="移除附件"
+              @click="attachments = attachments.filter(a => a.key !== entry.key)"><i class="ri-close-line" /></button>
+          </div>
+          <button
+            type="button"
+            class="im-icon im-draft-add"
+            title="继续添加"
+            aria-label="继续添加附件"
+            @click="
+              () => {
+                if (picker) {
+                  picker.accept = ''
+                  picker.click()
+                }
+              }
+            "
+          >
+            <i class="ri-add-line" />
+          </button>
+        </div>
         <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="'发送给 ' + title"
           @change="(text,html) => { draft = text; richBody = html }">
           <input v-if="expanded || subject" v-model="subject" class="im-subject" maxlength="120" aria-label="消息标题" placeholder="无标题" />
         </ChatRichEditor>
         <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="'发送给 ' + title" aria-label="发送消息"
           rows="1" @focus="messageMenu?.close()" />
-        <div v-for="entry in attachments" :key="entry.key" class="im-draft-image">
-          <ChatImage v-if="entry.file.type.startsWith('image/')" :source="entry.file" :name="entry.file.name" />
-          <span v-else><i class="ri-attachment-line" /> {{ entry.file.name }}</span>
-          <button type="button" class="im-remove-image" :aria-label="'移除 ' + entry.file.name" title="移除附件"
-            @click="attachments = attachments.filter(a => a.key !== entry.key)"><i class="ri-close-line" /></button>
-        </div>
       </div>
       <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
       <div class="im-row im-compose-tools">

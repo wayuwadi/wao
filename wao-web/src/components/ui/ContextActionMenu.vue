@@ -119,7 +119,7 @@ defineExpose({ openAt, close })
        <div :class="{'quick-actions':section.title}">
        <template v-for="item in section.items" :key="item.id">
         <div v-if="item.separatorBefore" class="wao-context-separator" role="separator"></div>
-        <button type="button" :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'" :aria-checked="item.checked" :aria-label="item.label" :title="item.label" :disabled="item.disabled" :class="{ danger: item.danger, checked:item.checked }" @click="choose(item)"><i v-if="item.icon" :class="item.icon" :style="{color:item.color}" aria-hidden="true" /><span v-if="!section.title">{{ item.label }}</span></button>
+        <button type="button" :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'" :aria-checked="item.checked" :aria-label="item.label" :title="item.label" :disabled="item.disabled" :class="{ danger: item.danger, checked:item.checked }" @click="choose(item)"><i v-if="item.icon" :class="item.icon" :style="{color:item.color}" aria-hidden="true" /><span v-if="!section.title || !item.icon" :class="{ 'quick-glyph': Boolean(section.title && !item.icon) }">{{ item.label }}</span></button>
        </template>
        </div>
       </div>
@@ -136,8 +136,9 @@ defineExpose({ openAt, close })
 .wao-context-menu button:disabled { opacity: .5; cursor: not-allowed; }
 .wao-context-menu button.danger { color: var(--wao-danger-strong); }
 .wao-context-separator { height: 1px; margin: 4px 5px; background: var(--wao-divider); }
-.quick-actions { display:flex; justify-content:space-between; gap:4px; padding:0 4px var(--wao-space-1); }
+.quick-actions { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; padding:0 4px var(--wao-space-1); }
 .quick-actions button { display:inline-flex; align-items:center; justify-content:center; min-width:36px; width:auto; min-height:36px; padding:var(--wao-space-1); }
+.quick-glyph { font-size: 18px; line-height: 1; }
 .wao-context-menu button.checked { background:var(--wao-primary-soft); }
 .wao-context-menu button i { margin-right:var(--wao-space-1); }.quick-actions button i { margin:0; }
 .quick-section + div:not(.quick-section) { border-top:1px solid var(--wao-line); padding-top:4px; }

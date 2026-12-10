@@ -10,6 +10,16 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: remote,
   isTauri: native,
 }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: vi.fn(async () => "1.1.10"),
+}));
+vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
+  register: vi.fn(async () => {}),
+  unregisterAll: vi.fn(async () => {}),
+}));
 afterEach(() => {
   native.mockReturnValue(false);
   vi.clearAllMocks();
@@ -267,4 +277,146 @@ it("最后一条读完时，清零必须在旧的未读图标更新完成之后�
   await flushPromises();
   expect(tray).toEqual([2, 0]);
   view.unmount();
+});
+
+it("404 附件只请求一次即归入失效附件，不阻塞备份提示且支持重试与忽略", async () => {
+  const note = {
+    key: "k1",
+    value: {
+      id: "n1",
+      kind: "note",
+      title: "失效图片小记",
+      body: "![缺失图](/api/images/missing-a/raw)",
+      shared: false,
+      version: "1:false:f",
+    },
+    base: {
+      id: "n1",
+      kind: "note",
+      title: "失效图片小记",
+      body: "![缺失图](/api/images/missing-a/raw)",
+      shared: false,
+      version: "1:false:f",
+    },
+    deadline: 0,
+    files: [],
+  } as unknown as Row;
+  let fetchCount = 0;
+  let fixed = false;
+  const prefs = new Map<string, string>();
+  remote.mockImplementation(async (cmd: string, { action, args }) => {
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") {
+      return new TextEncoder().encode(JSON.stringify([note])).buffer;
+    }
+    if (action === "preference") {
+      if (args.value !== undefined) prefs.set(args.key, args.value);
+      return prefs.get(args.key) ?? null;
+    }
+    if (action === "sync/status") {
+      return {
+        protocol: 1,
+        fingerprints: { kb: "1", project: "1", note: "1", doc: "1", task: "1", drawing: "1" },
+      };
+    }
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      return { items: [], removed: [], more: false, total: 0 };
+    }
+    if (action === "fetch_asset") {
+      fetchCount++;
+      if (!fixed) throw "附件不存在 (404)";
+      return "hash-ok";
+    }
+    if (action === "commit") return;
+  });
+
+  const view = mount(Workspace);
+  for (const dialog of view.findAll("dialog")) {
+    Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+  }
+  const host = view.vm as unknown as Host & { details(): Promise<void> };
+  await host.open({ email: "a@example.invalid" });
+  await flushPromises();
+  expect(fetchCount).toBe(1);
+
+  await host.sync();
+  await flushPromises();
+  expect(fetchCount).toBe(1);
+
+  await host.details();
+  const text = view.text();
+  expect(text).toContain("待下载附件 0 个");
+  expect(text).toContain("失效附件 1 个");
+  expect(text).not.toContain("下载完成后请再次备份");
+  expect(text).toContain("失效图片小记");
+  expect(text).toContain("远端附件不存在（可能已删除）");
+
+  const ignoreBtn = view.findAll("button").find((b) => b.text() === "忽略")!;
+  await ignoreBtn.trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("异常附件（已忽略 1 个）");
+
+  const restoreBtn = view.findAll("button").find((b) => b.text().startsWith("恢复显示"))!;
+  fixed = true;
+  await restoreBtn.trigger("click");
+  await flushPromises();
+  expect(fetchCount).toBe(2);
+  expect(view.text()).not.toContain("失效附件");
+  view.unmount();
+});
+
+it("指纹一致时跳过 sync/pull，focus 冷却期内不重复触发，立即同步可强制校验", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
+  native.mockReturnValue(true);
+  const calls: string[] = [];
+  remote.mockImplementation(async (cmd: string, { action }) => {
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "preference" || action === "startup") return action === "startup" ? false : null;
+    if (action === "sync/status") {
+      calls.push("status");
+      return {
+        protocol: 1,
+        fingerprints: { kb: "k1", project: "p1", note: "n1", doc: "d1", task: "t1", drawing: "r1" },
+      };
+    }
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      calls.push("pull");
+      return { items: [], removed: [], more: false, total: 0 };
+    }
+  });
+
+  const view = mount(Workspace);
+  try {
+    for (const dialog of view.findAll("dialog")) {
+      Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+    }
+    const host = view.vm as unknown as Host & { details(): Promise<void> };
+    await host.open({ email: "a@example.invalid" });
+    await flushPromises();
+    expect(calls.filter((c) => c === "status")).toHaveLength(1);
+    expect(calls.filter((c) => c === "pull")).toHaveLength(6);
+
+    calls.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(calls).toEqual([]);
+
+    vi.advanceTimersByTime(65_000);
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(calls).toEqual(["status"]);
+
+    calls.length = 0;
+    await host.details();
+    const syncBtn = view.findAll("button").find((b) => b.text() === "立即同步")!;
+    await syncBtn.trigger("click");
+    await flushPromises();
+    expect(calls.filter((c) => c === "status")).toHaveLength(1);
+    expect(calls.filter((c) => c === "pull")).toHaveLength(6);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
