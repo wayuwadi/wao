@@ -2806,7 +2806,7 @@ function currentContent(): RichDocContent | null {
   const e = editor.value
   return e && editorReady.value ? { version: 1, document: e.getJSON(), markdown: e.getMarkdown() } : null
 }
-defineExpose({ finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt })
+defineExpose({ finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
 watch(() => props.modelValue, applyExternal)
 watch(() => props.document, applyExternalDocument, { deep: true })
 watch(

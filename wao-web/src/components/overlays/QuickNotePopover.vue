@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import NoteComposer from '@/components/notes/NoteComposer.vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { toast } from '@/composables/toast'
@@ -7,10 +7,32 @@ import { toast } from '@/composables/toast'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
+const composer = ref<InstanceType<typeof NoteComposer>>()
+const pendingImages: File[] = []
 const mounted = ref(false)
 const saving = ref(false)
 const fullscreen = ref(false)
 let returnFocus: HTMLElement | null = null
+function flushPendingImages() {
+  if (!pendingImages.length || !composer.value?.insertImageFiles) return false
+  const ok = composer.value.insertImageFiles([...pendingImages])
+  if (ok) pendingImages.length = 0
+  return ok
+}
+function onQuickNoteImage(event: Event) {
+  const file = (event as CustomEvent<File>).detail
+  if (!(file instanceof File)) return
+  pendingImages.push(file)
+  if (!flushPendingImages()) {
+    let attempts = 0
+    const timer = window.setInterval(() => {
+      attempts++
+      if (flushPendingImages() || attempts >= 25) window.clearInterval(timer)
+    }, 80)
+  }
+}
+onMounted(() => window.addEventListener('wao-quick-note-image', onQuickNoteImage))
+onBeforeUnmount(() => window.removeEventListener('wao-quick-note-image', onQuickNoteImage))
 watch(() => props.open, async open => {
   if (!open) return
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -40,7 +62,7 @@ function saved() {
   <Teleport to="body">
     <div v-if="mounted" v-show="open" ref="panel" class="quick-note-popover" role="dialog" aria-label="新建小记">
       <header><span><i class="ri-file-add-line" aria-hidden="true"></i>新建小记</span><button class="close-note" type="button" aria-label="收起小记，保留草稿" :disabled="saving" @click="close"><i class="ri-close-line" aria-hidden="true"></i></button></header>
-      <NoteComposer draft-scope="floating" compact autofocus :active="open" @saved="saved" @saving-change="saving = $event" @fullscreen-change="fullscreen = $event" />
+      <NoteComposer ref="composer" draft-scope="floating" compact autofocus :active="open" @saved="saved" @saving-change="saving = $event" @fullscreen-change="fullscreen = $event" />
     </div>
   </Teleport>
 </template>

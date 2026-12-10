@@ -26,7 +26,8 @@
     ],
     "security": {
       "capabilities": [
-        "shell"
+        "shell",
+        "screenshot"
       ],
       "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'"
     }

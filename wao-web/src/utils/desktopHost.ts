@@ -18,6 +18,14 @@ declare global {
     waoOpenExternalLink?: (url: string) => Promise<void>
     waoDesktop?: {
       focusWorkspace?(): Promise<void>
+      startScreenshot?(options?: {
+        target?: 'free' | 'return' | 'reference' | 'note'
+        filename?: string
+        delayMs?: number
+      }): Promise<File | null>
+      pinClipboard?(): Promise<void>
+      screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
+      openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
       openCommunication?(room?: string, message?: number): Promise<void>
       setCommunicationUnread?(count: number, room?: string, message?: number): void
       notifyCommentMention?(): Promise<void>

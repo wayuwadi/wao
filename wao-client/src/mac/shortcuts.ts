@@ -4,6 +4,8 @@ export const commands = [
   { id: "note", label: "快速小记", key: "mac-quick", fallback: "CommandOrControl+Shift+J" },
   { id: "task", label: "添加任务", key: "wao-quick-task", fallback: "CommandOrControl+Shift+U" },
   { id: "drawing", label: "新建草图", key: "wao-quick-drawing", fallback: "CommandOrControl+Alt+Shift+D" },
+  { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "CommandOrControl+Shift+X" },
+  { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "CommandOrControl+Shift+T" },
 ] as const;
 
 export function readShortcuts() {

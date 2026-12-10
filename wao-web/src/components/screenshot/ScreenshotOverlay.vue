@@ -1,0 +1,1422 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  clampRect,
+  hitTestHandle,
+  moveRect,
+  normalizeRect,
+  pickSnapTarget,
+  placeMagnifier,
+  placeToolbar,
+  pointInRect,
+  resizeRectByHandle,
+  type ResizeHandle,
+} from '@/utils/screenshot/geometry'
+import {
+  drawMagnifierCanvas,
+  exportCroppedPng,
+  renderOverlayScene,
+  type OverlayThemeColors,
+} from '@/utils/screenshot/renderer'
+import type {
+  AnnotationItem,
+  AnnotationTool,
+  ColorFormatMode,
+  DesktopOverlayBridge,
+  OcrResult,
+  Point,
+  Rect,
+  ScreenshotFinishAction,
+  ScreenshotSessionInfo,
+  SnapElementRect,
+  SnapTarget,
+} from '@/utils/screenshot/types'
+
+const props = withDefaults(
+  defineProps<{
+    mode?: 'desktop' | 'web'
+    desktopBridge?: DesktopOverlayBridge
+    webSession?: {
+      width: number
+      height: number
+      imageSrc: string
+      targetMode: 'free' | 'return' | 'reference' | 'note'
+    }
+  }>(),
+  { mode: 'desktop' },
+)
+
+const emit = defineEmits<{
+  finish: [
+    payload: {
+      action: ScreenshotFinishAction
+      blob: Blob
+      base64: string
+      pixelWidth: number
+      pixelHeight: number
+      rect: Rect
+    },
+  ]
+  cancel: []
+}>()
+
+const PALETTE = [
+  '#E5484D',
+  '#F76B15',
+  '#F5D90A',
+  '#30A46C',
+  '#0090FF',
+  '#4358D6',
+  '#FFFFFF',
+  '#1A1C23',
+]
+
+const STROKE_WIDTHS = [
+  { label: '细', value: 2 },
+  { label: '中', value: 4 },
+  { label: '粗', value: 8 },
+]
+
+const TOOLS: Array<{ id: AnnotationTool; label: string; icon: string }> = [
+  { id: 'select', label: '选区/调整', icon: 'ri-cursor-line' },
+  { id: 'rect', label: '矩形', icon: 'ri-rectangle-line' },
+  { id: 'ellipse', label: '椭圆', icon: 'ri-circle-line' },
+  { id: 'arrow', label: '箭头', icon: 'ri-arrow-right-up-line' },
+  { id: 'line', label: '直线', icon: 'ri-subtract-line' },
+  { id: 'brush', label: '画笔', icon: 'ri-pencil-line' },
+  { id: 'marker', label: '荧光笔', icon: 'ri-mark-pen-line' },
+  { id: 'mosaic', label: '马赛克', icon: 'ri-grid-line' },
+  { id: 'blur', label: '模糊', icon: 'ri-blur-off-line' },
+  { id: 'text', label: '文字', icon: 'ri-text' },
+  { id: 'step', label: '序号', icon: 'ri-list-ordered' },
+]
+
+const rootEl = ref<HTMLElement | null>(null)
+const mainCanvas = ref<HTMLCanvasElement | null>(null)
+const magnifierCanvas = ref<HTMLCanvasElement | null>(null)
+const textInputEl = ref<HTMLTextAreaElement | null>(null)
+
+const session = ref<ScreenshotSessionInfo | null>(null)
+const loadError = ref('')
+const statusMessage = ref('')
+const busy = ref(false)
+
+const viewport = reactive({ width: window.innerWidth || 1280, height: window.innerHeight || 800 })
+const sourcePixels = reactive({ width: 1280, height: 800 })
+const selection = ref<Rect | null>(null)
+const hoverTarget = ref<SnapTarget | null>(null)
+const preferWindow = ref(false)
+const lastElementHit = ref<SnapElementRect | null>(null)
+
+const cursor = reactive<Point>({ x: 0, y: 0 })
+const hasPointer = ref(false)
+const colorMode = ref<ColorFormatMode>('hex')
+const currentColorText = ref('#000000')
+
+const activeTool = ref<AnnotationTool>('select')
+const activeColor = ref('#E5484D')
+const activeStroke = ref(4)
+const activeFontSize = ref(18)
+
+const annotations = ref<AnnotationItem[]>([])
+const redoStack = ref<AnnotationItem[]>([])
+const draftAnnotation = ref<AnnotationItem | null>(null)
+const nextStepNumber = computed(() => {
+  const maxStep = annotations.value.reduce(
+    (max, item) => (item.tool === 'step' ? Math.max(max, item.number) : max),
+    0,
+  )
+  return maxStep + 1
+})
+
+const textDraft = ref<{
+  open: boolean
+  point: Point
+  value: string
+  composing: boolean
+}>({
+  open: false,
+  point: { x: 0, y: 0 },
+  value: '',
+  composing: false,
+})
+
+const ocrState = ref<{
+  open: boolean
+  loading: boolean
+  error: string
+  result: OcrResult | null
+}>({
+  open: false,
+  loading: false,
+  error: '',
+  result: null,
+})
+
+let sourceImage: HTMLImageElement | null = null
+let offscreenCanvas: HTMLCanvasElement | null = null
+let offscreenCtx: CanvasRenderingContext2D | null = null
+let hitTimer: number | undefined
+let hitInFlight = false
+let lastHitQuery = { x: -1, y: -1 }
+let statusTimer: number | undefined
+let rafId = 0
+
+type DragMode =
+  | { kind: 'none' }
+  | { kind: 'create'; start: Point }
+  | { kind: 'move'; start: Point; origin: Rect }
+  | { kind: 'resize'; handle: ResizeHandle; start: Point; origin: Rect }
+  | { kind: 'draw'; start: Point }
+
+const drag = ref<DragMode>({ kind: 'none' })
+
+const showMagnifier = computed(
+  () =>
+    hasPointer.value &&
+    !ocrState.value.open &&
+    !textDraft.value.open &&
+    (selection.value === null || drag.value.kind === 'create' || drag.value.kind === 'resize'),
+)
+
+const magnifierPos = computed(() =>
+  placeMagnifier(cursor, viewport, { width: 121, height: 167 }),
+)
+
+const toolbarPos = computed(() => {
+  if (!selection.value || drag.value.kind === 'create') return null
+  return placeToolbar(selection.value, viewport, { width: 640, height: 84 })
+})
+
+const activeHoverRect = computed(() => (selection.value ? null : hoverTarget.value))
+
+const sizeBadgeText = computed(() => {
+  const r = selection.value ?? hoverTarget.value
+  if (!r) return ''
+  const w = Math.round(r.width * (sourcePixels.width / Math.max(1, viewport.width)))
+  const h = Math.round(r.height * (sourcePixels.height / Math.max(1, viewport.height)))
+  const tag = selection.value
+    ? '选区'
+    : hoverTarget.value?.kind === 'element'
+      ? `控件 · ${hoverTarget.value.label.replace(/^控件 · /, '')}`
+      : hoverTarget.value?.kind === 'window'
+        ? hoverTarget.value.label || '窗口'
+        : '全屏'
+  return `${w} × ${h} · ${tag}`
+})
+
+const sizeBadgeStyle = computed(() => {
+  const r = selection.value ?? hoverTarget.value
+  if (!r) return {}
+  const top = r.y >= 32 ? r.y - 28 : r.y + 6
+  const left = Math.min(Math.max(8, r.x), Math.max(8, viewport.width - 260))
+  return { left: `${left}px`, top: `${top}px` }
+})
+
+const returnActionLabel = computed(() => {
+  const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
+  if (mode === 'return') return '完成插入'
+  if (mode === 'reference') return '存入参考图'
+  if (mode === 'note') return '插入小记'
+  return ''
+})
+
+function showNotice(msg: string) {
+  statusMessage.value = msg
+  if (statusTimer) window.clearTimeout(statusTimer)
+  statusTimer = window.setTimeout(() => {
+    statusMessage.value = ''
+  }, 2400)
+}
+
+function readThemeColors(): OverlayThemeColors {
+  const target = rootEl.value ?? document.documentElement
+  const cs = getComputedStyle(target)
+  const val = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback
+  return {
+    mask: val('--wao-shot-mask', 'rgba(12, 16, 28, 0.46)'),
+    selectionRing: val('--wao-shot-selection-ring', '#4358d6'),
+    handleBg: val('--wao-shot-handle-bg', '#ffffff'),
+    handleBorder: val('--wao-shot-handle-border', '#4358d6'),
+    badgeBg: val('--wao-shot-hud-bg', 'rgba(255, 255, 255, 0.94)'),
+    badgeText: val('--wao-shot-hud-text', '#1a1c23'),
+    hudBorder: val('--wao-shot-hud-border', 'rgba(26, 28, 35, 0.12)'),
+  }
+}
+
+function scheduleDraw() {
+  if (rafId) return
+  rafId = window.requestAnimationFrame(() => {
+    rafId = 0
+    drawScene()
+  })
+}
+
+function drawScene() {
+  const canvas = mainCanvas.value
+  if (!canvas || !sourceImage) return
+  const dpr = Math.max(1, window.devicePixelRatio || 1)
+  const targetW = Math.round(viewport.width * dpr)
+  const targetH = Math.round(viewport.height * dpr)
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW
+    canvas.height = targetH
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.save()
+  ctx.scale(dpr, dpr)
+  const theme = readThemeColors()
+  renderOverlayScene(
+    ctx,
+    viewport,
+    sourceImage,
+    sourcePixels,
+    selection.value,
+    activeHoverRect.value,
+    annotations.value,
+    draftAnnotation.value,
+    theme,
+  )
+  ctx.restore()
+
+  if (showMagnifier.value && magnifierCanvas.value) {
+    const mctx = magnifierCanvas.value.getContext('2d')
+    if (mctx) {
+      currentColorText.value = drawMagnifierCanvas(
+        mctx,
+        sourceImage,
+        sourcePixels,
+        offscreenCtx,
+        cursor,
+        viewport,
+        colorMode.value,
+        theme,
+      )
+    }
+  }
+}
+
+function updateHoverSnap() {
+  if (selection.value) return
+  const windows = session.value?.windows ?? []
+  hoverTarget.value = pickSnapTarget(
+    cursor,
+    { x: 0, y: 0, width: viewport.width, height: viewport.height },
+    windows,
+    lastElementHit.value,
+    preferWindow.value,
+  )
+}
+
+function scheduleElementHit() {
+  if (
+    props.mode !== 'desktop' ||
+    !session.value?.permissions.accessibility ||
+    selection.value ||
+    preferWindow.value
+  ) {
+    return
+  }
+  if (hitTimer) window.clearTimeout(hitTimer)
+  hitTimer = window.setTimeout(async () => {
+    if (hitInFlight || selection.value || !session.value) return
+    const qx = Math.round(cursor.x)
+    const qy = Math.round(cursor.y)
+    if (Math.abs(qx - lastHitQuery.x) < 2 && Math.abs(qy - lastHitQuery.y) < 2) return
+    lastHitQuery = { x: qx, y: qy }
+    hitInFlight = true
+    try {
+      if (!props.desktopBridge) return
+      const hit = await props.desktopBridge.hitElement(
+        session.value.sessionId,
+        session.value.displayIndex,
+        cursor.x,
+        cursor.y,
+      )
+      if (!selection.value && Math.abs(cursor.x - qx) < 24 && Math.abs(cursor.y - qy) < 24) {
+        lastElementHit.value = hit
+        updateHoverSnap()
+        scheduleDraw()
+      }
+    } catch {
+      /* 控件探测失败静默回退到窗口吸附 */
+    } finally {
+      hitInFlight = false
+    }
+  }, 55)
+}
+
+function localPoint(event: PointerEvent | MouseEvent): Point {
+  const rect = rootEl.value?.getBoundingClientRect()
+  return {
+    x: Math.max(0, Math.min(viewport.width, event.clientX - (rect?.left ?? 0))),
+    y: Math.max(0, Math.min(viewport.height, event.clientY - (rect?.top ?? 0))),
+  }
+}
+
+function onPointerDown(event: PointerEvent) {
+  if (event.button === 2) return
+  if (textDraft.value.open) {
+    commitTextAnnotation()
+    return
+  }
+  const pt = localPoint(event)
+  cursor.x = pt.x
+  cursor.y = pt.y
+  hasPointer.value = true
+
+  if (!selection.value) {
+    drag.value = { kind: 'create', start: pt }
+    ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+    return
+  }
+
+  const handle = hitTestHandle(pt, selection.value, 9)
+  if (handle) {
+    drag.value = { kind: 'resize', handle, start: pt, origin: { ...selection.value } }
+    ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+    return
+  }
+
+  if (pointInRect(pt, selection.value)) {
+    if (activeTool.value === 'select') {
+      drag.value = { kind: 'move', start: pt, origin: { ...selection.value } }
+      ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+      return
+    }
+    if (activeTool.value === 'text') {
+      openTextEditor(pt)
+      return
+    }
+    if (activeTool.value === 'step') {
+      pushAnnotation({
+        id: crypto.randomUUID(),
+        tool: 'step',
+        color: activeColor.value,
+        strokeWidth: activeStroke.value,
+        point: pt,
+        number: nextStepNumber.value,
+        radius: Math.max(11, activeStroke.value * 2.5),
+      })
+      scheduleDraw()
+      return
+    }
+    drag.value = { kind: 'draw', start: pt }
+    const id = crypto.randomUUID()
+    if (activeTool.value === 'brush' || activeTool.value === 'marker') {
+      draftAnnotation.value = {
+        id,
+        tool: activeTool.value,
+        color: activeColor.value,
+        strokeWidth: activeStroke.value,
+        points: [pt],
+      }
+    } else {
+      draftAnnotation.value = {
+        id,
+        tool: activeTool.value,
+        color: activeColor.value,
+        strokeWidth: activeStroke.value,
+        rect: { x: pt.x, y: pt.y, width: 1, height: 1 },
+        start: pt,
+        end: pt,
+      }
+    }
+    ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+    scheduleDraw()
+    return
+  }
+
+  // 点击选区外且当前没有标注时，支持重新框选
+  if (annotations.value.length === 0) {
+    selection.value = null
+    drag.value = { kind: 'create', start: pt }
+    ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+    scheduleDraw()
+  }
+}
+
+function onPointerMove(event: PointerEvent) {
+  const pt = localPoint(event)
+  cursor.x = pt.x
+  cursor.y = pt.y
+  hasPointer.value = true
+
+  const bounds: Rect = { x: 0, y: 0, width: viewport.width, height: viewport.height }
+  const currentDrag = drag.value
+  if (currentDrag.kind === 'none') {
+    if (!selection.value) {
+      updateHoverSnap()
+      scheduleElementHit()
+    }
+    scheduleDraw()
+    return
+  }
+  if (currentDrag.kind === 'create') {
+    const r = normalizeRect(currentDrag.start, pt)
+    if (r.width >= 3 || r.height >= 3) {
+      selection.value = clampRect(r, bounds, 4)
+    }
+    scheduleDraw()
+    return
+  }
+  if (currentDrag.kind === 'move') {
+    selection.value = moveRect(currentDrag.origin, pt.x - currentDrag.start.x, pt.y - currentDrag.start.y, bounds)
+    scheduleDraw()
+    return
+  }
+  if (currentDrag.kind === 'resize') {
+    selection.value = resizeRectByHandle(
+      currentDrag.origin,
+      currentDrag.handle,
+      pt.x - currentDrag.start.x,
+      pt.y - currentDrag.start.y,
+      bounds,
+      8,
+    )
+    scheduleDraw()
+    return
+  }
+  if (currentDrag.kind === 'draw' && draftAnnotation.value) {
+    const clampedPt = selection.value
+      ? {
+          x: Math.max(selection.value.x, Math.min(selection.value.x + selection.value.width, pt.x)),
+          y: Math.max(selection.value.y, Math.min(selection.value.y + selection.value.height, pt.y)),
+        }
+      : pt
+    if (draftAnnotation.value.tool === 'brush' || draftAnnotation.value.tool === 'marker') {
+      draftAnnotation.value.points.push(clampedPt)
+    } else if ('rect' in draftAnnotation.value) {
+      draftAnnotation.value.end = clampedPt
+      draftAnnotation.value.rect = normalizeRect(draftAnnotation.value.start, clampedPt)
+    }
+    scheduleDraw()
+  }
+}
+
+function onPointerUp(event: PointerEvent) {
+  const pt = localPoint(event)
+  const currentDrag = drag.value
+  if (currentDrag.kind === 'create') {
+    const moved = Math.hypot(pt.x - currentDrag.start.x, pt.y - currentDrag.start.y)
+    if (moved < 4 && hoverTarget.value) {
+      selection.value = {
+        x: hoverTarget.value.x,
+        y: hoverTarget.value.y,
+        width: hoverTarget.value.width,
+        height: hoverTarget.value.height,
+      }
+    }
+  } else if (currentDrag.kind === 'draw' && draftAnnotation.value) {
+    const d = draftAnnotation.value
+    const valid =
+      d.tool === 'brush' || d.tool === 'marker'
+        ? d.points.length >= 1
+        : 'rect' in d && (d.rect.width >= 3 || d.rect.height >= 3)
+    if (valid) pushAnnotation(d)
+    draftAnnotation.value = null
+  }
+  drag.value = { kind: 'none' }
+  scheduleDraw()
+}
+
+function onContextMenu(event: MouseEvent) {
+  event.preventDefault()
+  if (textDraft.value.open) {
+    textDraft.value.open = false
+    return
+  }
+  if (ocrState.value.open) {
+    ocrState.value.open = false
+    return
+  }
+  if (selection.value) {
+    selection.value = null
+    annotations.value = []
+    redoStack.value = []
+    activeTool.value = 'select'
+    updateHoverSnap()
+    scheduleDraw()
+    return
+  }
+  void cancelScreenshot()
+}
+
+function onDoubleClick(event: MouseEvent) {
+  if (!selection.value || activeTool.value !== 'select') return
+  const pt = localPoint(event)
+  if (!pointInRect(pt, selection.value)) return
+  const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
+  void commitAction(mode === 'return' ? 'return' : 'copy')
+}
+
+function pushAnnotation(item: AnnotationItem) {
+  annotations.value = [...annotations.value, item]
+  redoStack.value = []
+}
+
+function undo() {
+  const last = annotations.value[annotations.value.length - 1]
+  if (!last) return
+  annotations.value = annotations.value.slice(0, -1)
+  redoStack.value = [...redoStack.value, last]
+  scheduleDraw()
+}
+
+function redo() {
+  const last = redoStack.value[redoStack.value.length - 1]
+  if (!last) return
+  redoStack.value = redoStack.value.slice(0, -1)
+  annotations.value = [...annotations.value, last]
+  scheduleDraw()
+}
+
+async function openTextEditor(pt: Point) {
+  textDraft.value = { open: true, point: pt, value: '', composing: false }
+  await nextTick()
+  textInputEl.value?.focus()
+}
+
+function commitTextAnnotation() {
+  if (!textDraft.value.open) return
+  const text = textDraft.value.value.trim()
+  const point = { ...textDraft.value.point }
+  textDraft.value.open = false
+  textDraft.value.value = ''
+  if (!text) return
+  pushAnnotation({
+    id: crypto.randomUUID(),
+    tool: 'text',
+    color: activeColor.value,
+    strokeWidth: activeStroke.value,
+    point,
+    text,
+    fontSize: activeFontSize.value,
+  })
+  scheduleDraw()
+}
+
+async function copyColorValue() {
+  try {
+    if (props.mode === 'desktop' && props.desktopBridge) {
+      await props.desktopBridge.copyText(currentColorText.value)
+    } else {
+      await navigator.clipboard?.writeText(currentColorText.value)
+    }
+    showNotice(`已复制颜色 ${currentColorText.value}`)
+  } catch {
+    showNotice('复制颜色失败')
+  }
+}
+
+async function buildSelectionPng() {
+  if (!sourceImage) throw new Error('画面尚未加载完成')
+  const rect = selection.value ?? {
+    x: 0,
+    y: 0,
+    width: viewport.width,
+    height: viewport.height,
+  }
+  const exported = await exportCroppedPng(
+    sourceImage,
+    sourcePixels,
+    viewport,
+    rect,
+    annotations.value,
+  )
+  return { ...exported, rect }
+}
+
+async function commitAction(action: ScreenshotFinishAction) {
+  if (busy.value) return
+  if (textDraft.value.open) commitTextAnnotation()
+  busy.value = true
+  try {
+    const { blob, base64, pixelWidth, pixelHeight, rect } = await buildSelectionPng()
+    if (props.mode === 'desktop' && session.value && props.desktopBridge) {
+      await props.desktopBridge.finish({
+        sessionId: session.value.sessionId,
+        displayIndex: session.value.displayIndex,
+        action,
+        pngBase64: base64,
+        screenX: rect.x,
+        screenY: rect.y,
+        width: rect.width,
+        height: rect.height,
+      })
+    } else {
+      emit('finish', { action, blob, base64, pixelWidth, pixelHeight, rect })
+    }
+  } catch (err) {
+    showNotice(err instanceof Error ? err.message : String(err))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function runOcr() {
+  if (ocrState.value.loading) return
+  if (props.mode !== 'desktop') {
+    ocrState.value = {
+      open: true,
+      loading: false,
+      error: '浏览器端暂不支持离线 OCR，请使用 WAO 桌面端（Mac / Windows）体验离线文字识别。',
+      result: null,
+    }
+    return
+  }
+  ocrState.value = { open: true, loading: true, error: '', result: null }
+  try {
+    if (!props.desktopBridge) throw new Error('桌面 OCR 桥接未就绪')
+    const { base64 } = await buildSelectionPng()
+    const res = await props.desktopBridge.ocr(base64)
+    ocrState.value = {
+      open: true,
+      loading: false,
+      error: res.text ? '' : '未在选区内识别到文字',
+      result: res,
+    }
+  } catch (err) {
+    ocrState.value = {
+      open: true,
+      loading: false,
+      error: err instanceof Error ? err.message : String(err),
+      result: null,
+    }
+  }
+}
+
+async function copyOcrText() {
+  const text = ocrState.value.result?.text ?? ''
+  if (!text) return
+  try {
+    if (props.mode === 'desktop' && props.desktopBridge) {
+      await props.desktopBridge.copyText(text)
+    } else {
+      await navigator.clipboard?.writeText(text)
+    }
+    showNotice('已复制识别文字')
+  } catch {
+    showNotice('复制失败')
+  }
+}
+
+async function cancelScreenshot() {
+  if (props.mode === 'desktop' && session.value && props.desktopBridge) {
+    try {
+      await props.desktopBridge.cancel(session.value.sessionId)
+    } catch {
+      /* 忽略已关闭 */
+    }
+  } else {
+    emit('cancel')
+  }
+}
+
+async function openPermission(kind: 'screen' | 'accessibility') {
+  if (props.mode !== 'desktop' || !props.desktopBridge) return
+  try {
+    await props.desktopBridge.openPermissionSettings(kind)
+  } catch (err) {
+    showNotice(String(err))
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (textDraft.value.open) {
+    if (textDraft.value.composing || event.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      textDraft.value.open = false
+      textDraft.value.value = ''
+    } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault()
+      commitTextAnnotation()
+    }
+    return
+  }
+
+  const mod = event.metaKey || event.ctrlKey
+  const key = event.key.toLowerCase()
+
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    if (ocrState.value.open) {
+      ocrState.value.open = false
+      return
+    }
+    void cancelScreenshot()
+    return
+  }
+
+  if (event.key === 'Tab' && !selection.value) {
+    event.preventDefault()
+    preferWindow.value = !preferWindow.value
+    updateHoverSnap()
+    scheduleDraw()
+    showNotice(preferWindow.value ? '已切换为窗口级吸附' : '已切换为控件级吸附')
+    return
+  }
+
+  if (event.key === 'Shift' && showMagnifier.value) {
+    const order: ColorFormatMode[] = ['hex', 'rgb', 'hsl']
+    colorMode.value = order[(order.indexOf(colorMode.value) + 1) % order.length] ?? 'hex'
+    scheduleDraw()
+    return
+  }
+
+  if (!mod && key === 'c' && showMagnifier.value && !selection.value) {
+    event.preventDefault()
+    void copyColorValue()
+    return
+  }
+
+  if (mod && key === 'z') {
+    event.preventDefault()
+    if (event.shiftKey) redo()
+    else undo()
+    return
+  }
+  if (mod && key === 'y') {
+    event.preventDefault()
+    redo()
+    return
+  }
+  if (mod && key === 'c' && selection.value) {
+    event.preventDefault()
+    void commitAction('copy')
+    return
+  }
+  if (mod && key === 's' && selection.value) {
+    event.preventDefault()
+    void commitAction('save')
+    return
+  }
+  if (mod && key === 't' && selection.value) {
+    event.preventDefault()
+    void commitAction('pin')
+    return
+  }
+  if (!mod && key === 'o' && selection.value) {
+    event.preventDefault()
+    void runOcr()
+    return
+  }
+  if (event.key === 'Enter' && selection.value) {
+    event.preventDefault()
+    const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
+    void commitAction(mode === 'return' ? 'return' : 'copy')
+    return
+  }
+
+  if (selection.value && ['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
+    event.preventDefault()
+    const step = event.shiftKey ? 10 : 1
+    const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0
+    const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0
+    selection.value = moveRect(selection.value, dx, dy, {
+      x: 0,
+      y: 0,
+      width: viewport.width,
+      height: viewport.height,
+    })
+    scheduleDraw()
+  }
+}
+
+async function loadImage(src: string) {
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve()
+    img.onerror = () => reject(new Error('屏幕图像加载失败'))
+    img.src = src
+  })
+  sourceImage = img
+  sourcePixels.width = img.naturalWidth || viewport.width
+  sourcePixels.height = img.naturalHeight || viewport.height
+  offscreenCanvas = document.createElement('canvas')
+  offscreenCanvas.width = sourcePixels.width
+  offscreenCanvas.height = sourcePixels.height
+  offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true })
+  offscreenCtx?.drawImage(img, 0, 0)
+  scheduleDraw()
+}
+
+function updateWebViewportSize() {
+  if (props.mode !== 'web') return
+  viewport.width = window.innerWidth
+  viewport.height = window.innerHeight
+  scheduleDraw()
+}
+
+watch(
+  () => props.webSession?.imageSrc,
+  async (src) => {
+    if (props.mode === 'web' && src && props.webSession) {
+      viewport.width = window.innerWidth || props.webSession.width
+      viewport.height = window.innerHeight || props.webSession.height
+      selection.value = null
+      annotations.value = []
+      redoStack.value = []
+      await loadImage(src)
+    }
+  },
+)
+
+onMounted(async () => {
+  window.addEventListener('keydown', onKeydown, true)
+  if (props.mode === 'web') {
+    window.addEventListener('resize', updateWebViewportSize)
+  }
+  try {
+    if (props.mode === 'desktop') {
+      if (!props.desktopBridge) throw new Error('桌面截图桥接未就绪')
+      const params = new URLSearchParams(location.search)
+      const sessionId = params.get('session') || ''
+      const displayIndex = Number(params.get('display') || '0')
+      const info = await props.desktopBridge.getSession(sessionId, displayIndex)
+      session.value = info
+      viewport.width = info.width
+      viewport.height = info.height
+      cursor.x = info.cursorX
+      cursor.y = info.cursorY
+      hasPointer.value = info.isCursorDisplay
+      await loadImage(info.imageUrl)
+      updateHoverSnap()
+      scheduleDraw()
+    } else if (props.webSession) {
+      viewport.width = window.innerWidth || props.webSession.width
+      viewport.height = window.innerHeight || props.webSession.height
+      await loadImage(props.webSession.imageSrc)
+      updateHoverSnap()
+      scheduleDraw()
+    }
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : String(err)
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('resize', updateWebViewportSize)
+  if (hitTimer) window.clearTimeout(hitTimer)
+  if (statusTimer) window.clearTimeout(statusTimer)
+  if (rafId) window.cancelAnimationFrame(rafId)
+})
+</script>
+
+<template>
+  <div
+    ref="rootEl"
+    class="wao-shot-overlay"
+    :class="{ 'is-web': mode === 'web' }"
+    role="application"
+    aria-label="WAO 截图工作室"
+    @contextmenu="onContextMenu"
+  >
+    <canvas
+      ref="mainCanvas"
+      class="wao-shot-canvas"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @dblclick="onDoubleClick"
+    />
+
+    <div v-if="loadError" class="wao-shot-error" role="alert">
+      <p>{{ loadError }}</p>
+      <button type="button" class="wao-shot-btn primary" @click="cancelScreenshot">关闭</button>
+    </div>
+
+    <div
+      v-if="sizeBadgeText && !loadError"
+      class="wao-shot-size-badge"
+      :style="sizeBadgeStyle"
+    >
+      <span>{{ sizeBadgeText }}</span>
+      <button
+        v-if="mode === 'desktop' && session && !session.permissions.accessibility"
+        type="button"
+        class="wao-shot-perm-chip"
+        @pointerdown.stop
+        @click="openPermission('accessibility')"
+      >
+        开启控件吸附
+      </button>
+    </div>
+
+    <div
+      v-if="showMagnifier && !loadError"
+      class="wao-shot-magnifier"
+      :style="{ left: `${magnifierPos.x}px`, top: `${magnifierPos.y}px` }"
+    >
+      <canvas ref="magnifierCanvas" width="121" height="167" />
+    </div>
+
+    <div
+      v-if="textDraft.open"
+      class="wao-shot-text-editor"
+      :style="{ left: `${textDraft.point.x}px`, top: `${textDraft.point.y}px` }"
+      @pointerdown.stop
+    >
+      <textarea
+        ref="textInputEl"
+        v-model="textDraft.value"
+        rows="2"
+        placeholder="输入标注文字，⌘/Ctrl+Enter 确认"
+        :style="{ color: activeColor, fontSize: `${activeFontSize}px` }"
+        @compositionstart="textDraft.composing = true"
+        @compositionend="textDraft.composing = false"
+        @blur="commitTextAnnotation"
+      />
+    </div>
+
+    <div
+      v-if="toolbarPos && !loadError"
+      class="wao-shot-toolbar"
+      :style="{ left: `${toolbarPos.x}px`, top: `${toolbarPos.y}px` }"
+      @pointerdown.stop
+      @dblclick.stop
+    >
+      <div class="wao-shot-bar-row">
+        <div class="wao-shot-group">
+          <button
+            v-for="tool in TOOLS"
+            :key="tool.id"
+            type="button"
+            class="wao-shot-icon-btn"
+            :class="{ active: activeTool === tool.id }"
+            :title="tool.label"
+            :aria-label="tool.label"
+            @click="activeTool = tool.id"
+          >
+            <i :class="tool.icon" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        <span class="wao-shot-sep" aria-hidden="true"></span>
+
+        <div class="wao-shot-group">
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="撤销 (⌘/Ctrl+Z)"
+            aria-label="撤销"
+            :disabled="!annotations.length"
+            @click="undo"
+          >
+            <i class="ri-arrow-go-back-line" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="重做 (⌘/Ctrl+Shift+Z)"
+            aria-label="重做"
+            :disabled="!redoStack.length"
+            @click="redo"
+          >
+            <i class="ri-arrow-go-forward-line" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        <span class="wao-shot-sep" aria-hidden="true"></span>
+
+        <div class="wao-shot-group actions">
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="贴图到屏幕 (⌘/Ctrl+T)"
+            aria-label="贴图"
+            :disabled="busy"
+            @click="commitAction('pin')"
+          >
+            <i class="ri-pushpin-line" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="OCR 识别文字 (O)"
+            aria-label="OCR 识别"
+            :disabled="busy"
+            @click="runOcr"
+          >
+            <i class="ri-text-spacing" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="保存到本地 (⌘/Ctrl+S)"
+            aria-label="保存"
+            :disabled="busy"
+            @click="commitAction('save')"
+          >
+            <i class="ri-download-2-line" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="存入参考图库"
+            aria-label="存入参考图库"
+            :disabled="busy"
+            @click="commitAction('reference')"
+          >
+            <i class="ri-image-add-line" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn"
+            title="插入快速小记"
+            aria-label="插入小记"
+            :disabled="busy"
+            @click="commitAction('note')"
+          >
+            <i class="ri-sticky-note-add-line" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="wao-shot-icon-btn danger"
+            title="取消 (Esc)"
+            aria-label="取消"
+            @click="cancelScreenshot"
+          >
+            <i class="ri-close-line" aria-hidden="true"></i>
+          </button>
+          <button
+            v-if="returnActionLabel"
+            type="button"
+            class="wao-shot-btn primary"
+            :disabled="busy"
+            @click="commitAction('return')"
+          >
+            <i class="ri-check-line" aria-hidden="true"></i>
+            <span>{{ returnActionLabel }}</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="wao-shot-btn primary"
+            :disabled="busy"
+            title="复制截图 (Enter)"
+            @click="commitAction('copy')"
+          >
+            <i class="ri-check-line" aria-hidden="true"></i>
+            <span>复制</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="activeTool !== 'select'" class="wao-shot-bar-row sub">
+        <div class="wao-shot-group">
+          <button
+            v-for="sw in STROKE_WIDTHS"
+            :key="sw.value"
+            type="button"
+            class="wao-shot-chip"
+            :class="{ active: activeStroke === sw.value }"
+            @click="activeStroke = sw.value"
+          >
+            {{ sw.label }}
+          </button>
+        </div>
+        <span class="wao-shot-sep" aria-hidden="true"></span>
+        <div class="wao-shot-group">
+          <button
+            v-for="color in PALETTE"
+            :key="color"
+            type="button"
+            class="wao-shot-swatch"
+            :class="{ active: activeColor === color }"
+            :style="{ backgroundColor: color }"
+            :aria-label="`颜色 ${color}`"
+            @click="activeColor = color"
+          ></button>
+        </div>
+        <template v-if="activeTool === 'text'">
+          <span class="wao-shot-sep" aria-hidden="true"></span>
+          <div class="wao-shot-group">
+            <button
+              v-for="sz in [14, 18, 24]"
+              :key="sz"
+              type="button"
+              class="wao-shot-chip"
+              :class="{ active: activeFontSize === sz }"
+              @click="activeFontSize = sz"
+            >
+              {{ sz }}
+            </button>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <section
+      v-if="ocrState.open"
+      class="wao-shot-ocr-panel"
+      aria-label="OCR 识别结果"
+      @pointerdown.stop
+      @dblclick.stop
+    >
+      <header>
+        <strong>OCR 识别文字</strong>
+        <button type="button" class="wao-shot-icon-btn" aria-label="关闭 OCR" @click="ocrState.open = false">
+          <i class="ri-close-line" aria-hidden="true"></i>
+        </button>
+      </header>
+      <p v-if="ocrState.loading" class="wao-shot-ocr-tip">正在调用系统离线识别…</p>
+      <p v-else-if="ocrState.error" class="wao-shot-ocr-tip">{{ ocrState.error }}</p>
+      <template v-else-if="ocrState.result">
+        <textarea :value="ocrState.result.text" readonly rows="8" />
+        <div class="wao-shot-ocr-actions">
+          <button type="button" class="wao-shot-btn primary" @click="copyOcrText">复制全部文字</button>
+        </div>
+      </template>
+    </section>
+
+    <div v-if="statusMessage" class="wao-shot-toast" role="status">{{ statusMessage }}</div>
+  </div>
+</template>
+
+<style scoped>
+.wao-shot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  overflow: hidden;
+  user-select: none;
+  cursor: crosshair;
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-shot-hud-text);
+}
+.wao-shot-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.wao-shot-size-badge {
+  position: fixed;
+  z-index: 9510;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  padding: 4px 10px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-shot-hud-bg);
+  color: var(--wao-shot-hud-text);
+  box-shadow: var(--wao-shadow-pop);
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+.wao-shot-perm-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.wao-shot-magnifier {
+  position: fixed;
+  z-index: 9515;
+  pointer-events: none;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-control);
+  overflow: hidden;
+  box-shadow: var(--wao-shadow-pop);
+}
+.wao-shot-magnifier canvas {
+  display: block;
+}
+.wao-shot-toolbar {
+  position: fixed;
+  z-index: 9520;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+  padding: 6px 8px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-shot-hud-bg);
+  box-shadow: var(--wao-shadow-modal);
+  backdrop-filter: blur(12px);
+}
+.wao-shot-bar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wao-shot-bar-row.sub {
+  padding-top: 4px;
+  border-top: 1px solid var(--wao-shot-hud-border);
+}
+.wao-shot-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.wao-shot-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--wao-shot-hud-border);
+}
+.wao-shot-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-shot-hud-text);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.wao-shot-icon-btn:hover:not(:disabled) {
+  background: var(--wao-shot-hud-hover);
+}
+.wao-shot-icon-btn.active {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.wao-shot-icon-btn.danger:hover:not(:disabled) {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+.wao-shot-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.wao-shot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-shot-hud-bg-2);
+  color: var(--wao-shot-hud-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.wao-shot-btn.primary {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.wao-shot-chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-shot-hud-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.wao-shot-chip.active {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.wao-shot-swatch {
+  width: 18px;
+  height: 18px;
+  margin: 0 2px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.wao-shot-swatch.active {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.wao-shot-text-editor {
+  position: fixed;
+  z-index: 9525;
+}
+.wao-shot-text-editor textarea {
+  min-width: 180px;
+  padding: 4px 8px;
+  border: 1px dashed var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-shot-hud-bg);
+  font-family: var(--wao-font);
+  font-weight: 600;
+  outline: none;
+  resize: both;
+}
+.wao-shot-ocr-panel {
+  position: fixed;
+  right: 20px;
+  top: 20px;
+  z-index: 9530;
+  width: min(380px, calc(100vw - 40px));
+  padding: 12px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-shot-hud-bg);
+  color: var(--wao-shot-hud-text);
+  box-shadow: var(--wao-shadow-modal);
+}
+.wao-shot-ocr-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.wao-shot-ocr-panel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-shot-hud-bg-2);
+  color: var(--wao-shot-hud-text);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  resize: vertical;
+}
+.wao-shot-ocr-tip {
+  margin: 4px 0;
+  color: var(--wao-shot-hud-muted);
+  font-size: var(--wao-font-help);
+}
+.wao-shot-ocr-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.wao-shot-error {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  background: var(--wao-shot-mask);
+  color: var(--wao-on-primary);
+  text-align: center;
+}
+.wao-shot-toast {
+  position: fixed;
+  left: 50%;
+  top: 20px;
+  transform: translateX(-50%);
+  z-index: 9540;
+  padding: 6px 14px;
+  border: 1px solid var(--wao-shot-hud-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-shot-hud-bg);
+  color: var(--wao-shot-hud-text);
+  box-shadow: var(--wao-shadow-pop);
+}
+</style>

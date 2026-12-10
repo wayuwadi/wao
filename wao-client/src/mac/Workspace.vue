@@ -12,6 +12,13 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands, readShortcuts, applyShortcuts } from "./shortcuts";
 import {
+  getDesktopScreenshotPermissions,
+  openDesktopScreenshotPermissions,
+  pinDesktopClipboard,
+  startDesktopScreenshot,
+  type ScreenshotPermissionStatus,
+} from "./screenshotBridge";
+import {
   clearTransientFailures,
   parsePersistedFailures,
   planAttachments,
@@ -101,6 +108,16 @@ const backupStatus = ref("");
 const shortcutKeys = ref(readShortcuts());
 const shortcutStatus = ref("");
 const bindingKeys = ref(false);
+const screenshotPerms = ref<ScreenshotPermissionStatus | null>(null);
+const screenshotStatusMsg = ref("");
+async function refreshScreenshotPermissions() {
+  if (!isTauri()) return;
+  try {
+    screenshotPerms.value = await getDesktopScreenshotPermissions();
+  } catch {
+    /* ignore */
+  }
+}
 const saving = ref(0),
   failure = ref(""),
   unsaved = new Map<string, Row>();
@@ -916,6 +933,22 @@ async function recover(row: Row) {
   }
 }
 async function quick(kind: string) {
+  if (kind === "screenshot") {
+    try {
+      await startDesktopScreenshot({ target: "free" });
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    }
+    return;
+  }
+  if (kind === "pinClipboard") {
+    try {
+      await pinDesktopClipboard();
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    }
+    return;
+  }
   const w = getCurrentWindow();
   await w.show();
   await w.unminimize();
@@ -994,6 +1027,23 @@ onMounted(() => {
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
   void listen<string>("quick", (e) => void quick(e.payload));
+  void listen<{ resultId: string; action: string }>("screenshot-result", async (e) => {
+    const action = e.payload?.action;
+    if (action !== "reference" && action !== "note") return;
+    try {
+      const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
+        resultId: e.payload.resultId,
+      });
+      const file = new File([buf], `WAO截图-${Date.now()}.png`, { type: "image/png" });
+      window.dispatchEvent(new CustomEvent("wao-screenshot-dispatch", { detail: { action, file } }));
+    } catch (err) {
+      fail(err);
+    }
+  });
+  void listen<string>("screenshot-error", (e) => {
+    if (e.payload) fail(e.payload);
+  });
+  void refreshScreenshotPermissions();
   void call<boolean>("startup")
     .then((v) => (startup.value = v))
     .catch(fail);
@@ -1200,6 +1250,10 @@ defineExpose({
     await call("task_record_clear", { key, operation });
   },
   bindUpdateGuard,
+  startScreenshot: startDesktopScreenshot,
+  pinClipboard: pinDesktopClipboard,
+  screenshotPermissions: getDesktopScreenshotPermissions,
+  openScreenshotPermissions: openDesktopScreenshotPermissions,
   update: computed(() => ui.value?.pending && !["ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
         notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),
@@ -1381,6 +1435,40 @@ defineExpose({
       </label>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
+      <h3>截图与贴图</h3>
+      <template v-if="screenshotPerms?.platform === 'macos'">
+        <p>
+          录屏权限：{{ screenshotPerms.screen ? "已授权" : "未授权（截图前需开启）" }} ·
+          辅助功能（控件级吸附）：{{ screenshotPerms.accessibility ? "已授权" : "未授权（当前为窗口级吸附）" }}
+        </p>
+        <div class="shot-perm-actions">
+          <WaoButton
+            @click="
+              openDesktopScreenshotPermissions('screen')
+                .then(() => {
+                  screenshotStatusMsg = '请在系统设置中勾选 WAO 录屏权限，授权后即可截图';
+                  void refreshScreenshotPermissions();
+                })
+                .catch(fail)
+            "
+            >录屏权限设置</WaoButton
+          >
+          <WaoButton
+            @click="
+              openDesktopScreenshotPermissions('accessibility')
+                .then(() => {
+                  screenshotStatusMsg = '请在系统设置中勾选 WAO 辅助功能权限以启用控件吸附';
+                  void refreshScreenshotPermissions();
+                })
+                .catch(fail)
+            "
+            >辅助功能设置</WaoButton
+          >
+          <WaoButton @click="refreshScreenshotPermissions">刷新状态</WaoButton>
+        </div>
+        <p v-if="screenshotStatusMsg" role="status">{{ screenshotStatusMsg }}</p>
+      </template>
+      <p v-else>本机截图、窗口/控件吸附、贴图与系统离线 OCR 已就绪。</p>
       <h3>版本更新</h3>
       <p v-if="installedVersion">安装包版本 {{ installedVersion }}</p>
       <p v-if="ui">界面版本 UI {{ ui.version }}</p>
@@ -1513,6 +1601,11 @@ defineExpose({
   margin-block: var(--wao-space-1);
 }
 .shortcut-row input { min-width: 0; }
+.shot-perm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .storage.decision {
   width: min(420px, 90vw);
 }

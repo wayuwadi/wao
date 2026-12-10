@@ -1,0 +1,213 @@
+import type { ColorFormatMode, Point, Rect, SnapElementRect, SnapTarget, SnapWindowRect } from './types'
+
+export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+
+export function normalizeRect(a: Point, b: Point): Rect {
+  const x = Math.min(a.x, b.x)
+  const y = Math.min(a.y, b.y)
+  const width = Math.abs(b.x - a.x)
+  const height = Math.abs(b.y - a.y)
+  return { x, y, width, height }
+}
+
+export function clampRect(rect: Rect, bounds: Rect, minSize = 1): Rect {
+  const maxW = Math.max(minSize, bounds.width)
+  const maxH = Math.max(minSize, bounds.height)
+  const width = Math.min(Math.max(minSize, rect.width), maxW)
+  const height = Math.min(Math.max(minSize, rect.height), maxH)
+  const x = Math.min(Math.max(bounds.x, rect.x), bounds.x + bounds.width - width)
+  const y = Math.min(Math.max(bounds.y, rect.y), bounds.y + bounds.height - height)
+  return { x, y, width, height }
+}
+
+export function moveRect(rect: Rect, dx: number, dy: number, bounds: Rect): Rect {
+  const width = Math.min(Math.max(1, rect.width), Math.max(1, bounds.width))
+  const height = Math.min(Math.max(1, rect.height), Math.max(1, bounds.height))
+  const x = Math.min(Math.max(bounds.x, rect.x + dx), bounds.x + bounds.width - width)
+  const y = Math.min(Math.max(bounds.y, rect.y + dy), bounds.y + bounds.height - height)
+  return { x, y, width, height }
+}
+
+export function pointInRect(pt: Point, rect: Rect): boolean {
+  return (
+    pt.x >= rect.x &&
+    pt.x <= rect.x + rect.width &&
+    pt.y >= rect.y &&
+    pt.y <= rect.y + rect.height
+  )
+}
+
+export function handlePoints(rect: Rect): Record<ResizeHandle, Point> {
+  const cx = rect.x + rect.width / 2
+  const cy = rect.y + rect.height / 2
+  const right = rect.x + rect.width
+  const bottom = rect.y + rect.height
+  return {
+    nw: { x: rect.x, y: rect.y },
+    n: { x: cx, y: rect.y },
+    ne: { x: right, y: rect.y },
+    e: { x: right, y: cy },
+    se: { x: right, y: bottom },
+    s: { x: cx, y: bottom },
+    sw: { x: rect.x, y: bottom },
+    w: { x: rect.x, y: cy },
+  }
+}
+
+export function hitTestHandle(pt: Point, rect: Rect, radius = 8): ResizeHandle | null {
+  const pts = handlePoints(rect)
+  const order: ResizeHandle[] = ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w']
+  for (const h of order) {
+    const p = pts[h]
+    if (Math.abs(pt.x - p.x) <= radius && Math.abs(pt.y - p.y) <= radius) {
+      return h
+    }
+  }
+  return null
+}
+
+export function resizeRectByHandle(
+  origin: Rect,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+  bounds: Rect,
+  minSize = 4,
+): Rect {
+  let left = origin.x
+  let top = origin.y
+  let right = origin.x + origin.width
+  let bottom = origin.y + origin.height
+
+  if (handle.includes('w')) left = Math.min(right - minSize, left + dx)
+  if (handle.includes('e')) right = Math.max(left + minSize, right + dx)
+  if (handle.includes('n')) top = Math.min(bottom - minSize, top + dy)
+  if (handle.includes('s')) bottom = Math.max(top + minSize, bottom + dy)
+
+  left = Math.max(bounds.x, left)
+  top = Math.max(bounds.y, top)
+  right = Math.min(bounds.x + bounds.width, right)
+  bottom = Math.min(bounds.y + bounds.height, bottom)
+
+  return {
+    x: left,
+    y: top,
+    width: Math.max(minSize, right - left),
+    height: Math.max(minSize, bottom - top),
+  }
+}
+
+export function pickSnapTarget(
+  cursor: Point,
+  viewport: Rect,
+  windows: SnapWindowRect[],
+  elementHit: SnapElementRect | null,
+  preferWindow: boolean,
+): SnapTarget {
+  const topWin = windows.find((w) => pointInRect(cursor, w)) ?? null
+  if (!preferWindow && elementHit && elementHit.width >= 4 && elementHit.height >= 4) {
+    const clipped = clampRect(elementHit, viewport, 4)
+    const insideTopWin =
+      !topWin ||
+      (clipped.x >= topWin.x - 2 &&
+        clipped.y >= topWin.y - 2 &&
+        clipped.x + clipped.width <= topWin.x + topWin.width + 2 &&
+        clipped.y + clipped.height <= topWin.y + topWin.height + 2)
+    if (insideTopWin) {
+      return {
+        ...clipped,
+        kind: 'element',
+        label: elementHit.role ? `控件 · ${elementHit.role}` : 'UI 控件',
+      }
+    }
+  }
+  if (topWin) {
+    return {
+      ...clampRect(topWin, viewport, 4),
+      kind: 'window',
+      label: topWin.owner || topWin.title || '应用窗口',
+    }
+  }
+  return {
+    ...viewport,
+    kind: 'screen',
+    label: '全屏',
+  }
+}
+
+export function placeToolbar(
+  selection: Rect,
+  viewport: { width: number; height: number },
+  bar: { width: number; height: number },
+  gap = 10,
+  margin = 10,
+): Point {
+  const maxX = Math.max(margin, viewport.width - bar.width - margin)
+  const x = Math.min(Math.max(margin, selection.x + selection.width - bar.width), maxX)
+  const below = selection.y + selection.height + gap
+  if (below + bar.height + margin <= viewport.height) {
+    return { x, y: below }
+  }
+  const above = selection.y - bar.height - gap
+  if (above >= margin) {
+    return { x, y: above }
+  }
+  return {
+    x: Math.max(margin, Math.min(selection.x + selection.width - bar.width - margin, maxX)),
+    y: Math.max(margin, Math.min(selection.y + selection.height - bar.height - margin, viewport.height - bar.height - margin)),
+  }
+}
+
+export function placeMagnifier(
+  cursor: Point,
+  viewport: { width: number; height: number },
+  loupe: { width: number; height: number },
+  offset = 18,
+  margin = 10,
+): Point {
+  const rightX = cursor.x + offset
+  const leftX = cursor.x - loupe.width - offset
+  const x = rightX + loupe.width + margin <= viewport.width ? rightX : Math.max(margin, leftX)
+  const bottomY = cursor.y + offset
+  const topY = cursor.y - loupe.height - offset
+  const y = bottomY + loupe.height + margin <= viewport.height ? bottomY : Math.max(margin, topY)
+  return { x, y }
+}
+
+export function formatPixelColor(r: number, g: number, b: number, mode: ColorFormatMode): string {
+  const cr = Math.max(0, Math.min(255, Math.round(r)))
+  const cg = Math.max(0, Math.min(255, Math.round(g)))
+  const cb = Math.max(0, Math.min(255, Math.round(b)))
+  if (mode === 'hex') {
+    const hex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase()
+    return `#${hex(cr)}${hex(cg)}${hex(cb)}`
+  }
+  if (mode === 'rgb') {
+    return `rgb(${cr}, ${cg}, ${cb})`
+  }
+  const rn = cr / 255
+  const gn = cg / 255
+  const bn = cb / 255
+  const max = Math.max(rn, gn, bn)
+  const min = Math.min(rn, gn, bn)
+  const l = (max + min) / 2
+  let h = 0
+  let s = 0
+  if (max !== min) {
+    const d = max - min
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    switch (max) {
+      case rn:
+        h = (gn - bn) / d + (gn < bn ? 6 : 0)
+        break
+      case gn:
+        h = (bn - rn) / d + 2
+        break
+      default:
+        h = (rn - gn) / d + 4
+        break
+    }
+    h /= 6
+  }
+  return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`
+}
