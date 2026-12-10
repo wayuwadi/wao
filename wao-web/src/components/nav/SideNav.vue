@@ -180,7 +180,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
       <button class="search" :class="{ 'compact-search': isCollapsed }" aria-label="搜索功能与内容" :title="`搜索功能与内容（${searchShortcut}）`" aria-keyshortcuts="Meta+K Control+K" @click="emit('open-search')">
         <span :class="isCollapsed ? 'compact-search-icon' : 'search-icon'">
-          <NavIcon name="search" />
+          <NavIcon name="search" :artwork="personalNavigationIcon('search')" />
         </span>
         <span class="search-text">{{ isCollapsed ? '搜索' : '搜索功能与内容' }}</span>
         <span v-if="!isCollapsed" class="kbd" aria-hidden="true">{{ searchShortcut }}</span>

@@ -1,5 +1,3 @@
-import type { NavItemId } from '@/config/nav'
-
 export interface NavigationIconArtwork {
   asset: string
   colorAsset?: string
@@ -11,7 +9,7 @@ const personalIcons = import.meta.glob<string>('../assets/navigation-icons/priva
   import: 'default',
 })
 
-export function personalNavigationIcon(name: NavItemId): NavigationIconArtwork | undefined {
+export function personalNavigationIcon(name: string): NavigationIconArtwork | undefined {
   const prefix = `../assets/navigation-icons/private/${name}`
   const colorAsset = personalIcons[`${prefix}-color.svg`]
   const asset = personalIcons[`${prefix}-filled.svg`] ?? colorAsset

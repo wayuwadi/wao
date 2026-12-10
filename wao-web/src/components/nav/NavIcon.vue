@@ -258,6 +258,7 @@ const gradId = computed(() => `wao-nav-grad-${uid}`)
   display: inline-grid;
   filter: none;
 }
+.nav-icon.nav-icon-personal.is-active { --icon-color: var(--nav-accent-2); }
 .nav-stop-start {
   stop-color: var(--nav-fill-1);
 }
