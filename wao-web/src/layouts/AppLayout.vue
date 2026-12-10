@@ -468,7 +468,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
     <nav class="mobile-main-nav" aria-label="手机主入口" :inert="isMobile && mobileMenuOpen">
       <RouterLink to="/" :class="{ active: route.path === '/' }"
-        ><i :class="route.path === '/' ? 'ri-apps-2-fill' : 'ri-apps-2-line'"></i>工作台</RouterLink
+        ><i :class="route.path === '/' ? 'ri-home-5-fill' : 'ri-home-5-line'"></i>首页</RouterLink
       >
       <RouterLink to="/todo"><i class="ri-checkbox-multiple-line"></i>待办</RouterLink>
       <RouterLink to="/communication"><i class="ri-chat-3-line"></i>消息{{ conversations.unread ? ' · '+(conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</RouterLink>

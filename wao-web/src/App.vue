@@ -7,6 +7,7 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { clearToasts } from '@/composables/toast'
 import { RouterView, useRouter } from 'vue-router'
+import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
 import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
@@ -73,6 +74,7 @@ onBeforeUnmount(() => {
     <RouterView />
     <SessionRecovery v-if="useSessionStore().recoveryRequired" />
     <ToastHost />
+    <ConversationUrgentAlert />
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
   </ConfigProvider>

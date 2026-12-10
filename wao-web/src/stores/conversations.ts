@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useSessionStore } from './session'
-import { inbox, type Inbox, type Page, type Room } from '@/api/conversations'
+import { acknowledgeUrgent, inbox, type Inbox, type Page, type Room } from '@/api/conversations'
 import { chatImageType } from '@/utils/chatImage'
 
 export function initialRoom(rooms: Room[], saved: string | null) {
@@ -81,5 +81,12 @@ export const useConversations = defineStore('conversations', () => {
     } catch { /* Background polling also picks up confirmed reads. */ }
     void refresh()
   }
-  return { state, ready, error, refresh, unread, recentPage, rememberPage, forgetPage, roomPreview, receiptKey, receiptConfirmed }
+  async function confirmUrgent(room: string, seq: number) {
+    const scope = receiptKey()
+    await acknowledgeUrgent(room, seq)
+    if (scope !== receiptKey()) return
+    state.value = { ...state.value, urgent: state.value.urgent?.filter(item => item.roomId !== room || item.seq !== seq) }
+    receiptConfirmed()
+  }
+  return { state, ready, error, refresh, confirmUrgent, unread, recentPage, rememberPage, forgetPage, roomPreview, receiptKey, receiptConfirmed }
 })

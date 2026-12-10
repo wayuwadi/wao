@@ -117,10 +117,10 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
   },
   communication: { id: 'communication', label: '消息', icon: 'ri-chat-3-line', path: '/communication' },
   notes: { id: 'notes', label: '小记', icon: 'ri-sticky-note-line', path: '/notes' },
-  home: { id: 'home', label: '工作台', icon: 'ri-apps-2-line', path: '/' },
+  home: { id: 'home', label: '首页', icon: 'ri-home-5-line', path: '/' },
   navigation: {
     id: 'navigation',
-    label: '全部',
+    label: '工作台',
     icon: 'ri-compass-discover-line',
     path: '/navigation',
   },
@@ -311,7 +311,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
 /** 全体用户共用的主菜单；顺序和名称只随代码发布变更。 */
 export const FIXED_NAV_IDS = [
   'home', 'communication', 'notes', 'todo', 'knowledge', 'files', 'drawings', 'vault',
-  'calendar',
+  'calendar', 'navigation',
 ] as const satisfies readonly ModuleId[]
 export const FIXED_BUILTIN_MENUS: BuiltinMenuConfig[] = FIXED_NAV_IDS.map((id, index) => ({
   id, label: MODULES[id].label, icon: MODULES[id].icon,
@@ -320,7 +320,7 @@ export const FIXED_BUILTIN_MENUS: BuiltinMenuConfig[] = FIXED_NAV_IDS.map((id, i
 
 export const DEFAULT_BUILTIN_MENUS: BuiltinMenuConfig[] = (
   [
-    { id: 'home', label: '工作台', icon: 'ri-apps-2-line', group: 'ROOT', order: 10, visible: true },
+    { id: 'home', label: '首页', icon: 'ri-home-5-line', group: 'ROOT', order: 10, visible: true },
     {
       id: 'notes',
       label: '小记',
@@ -331,7 +331,7 @@ export const DEFAULT_BUILTIN_MENUS: BuiltinMenuConfig[] = (
     },
     {
       id: 'navigation',
-      label: '全部',
+      label: '工作台',
       icon: 'ri-compass-discover-line',
       group: 'ROOT',
       order: 20,

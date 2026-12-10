@@ -67,7 +67,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   <aside class="side" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
     <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="nav.collapsed ? 64 : 236" :min="64" :max="420" @resize="resizeNavigation" />
     <div v-if="!isCollapsed && !desktopToolbar" class="side-heading">
-      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 工作台" @click="emit('navigate')">
+      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 首页" @click="emit('navigate')">
         <WaoLogo wordmark />
       </RouterLink>
     </div>
