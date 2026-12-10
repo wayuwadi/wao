@@ -7,7 +7,8 @@ import WaoField from '@/components/ui/WaoField.vue'
 import { readProjectSettingsDraft, writeProjectSettingsDraft, type ProjectSettingsValues } from '@/utils/projectSettingsDraft'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
-import { fetchMembers, apiGetProject } from '@/api/board'
+import { contacts } from '@/api/conversations'
+import { apiGetProject } from '@/api/board'
 import { useDataStore } from '@/stores/data'
 import { useSmartListVisibility } from '@/stores/smartListVisibility'
 import { toast } from '@/composables/toast'
@@ -49,11 +50,13 @@ const membersLoading = ref(false)
 const membersError = ref('')
 const memberToAdd = ref('')
 const membersChanged = computed(() => JSON.stringify([...selectedMembers.value].sort()) !== JSON.stringify([...new Set([props.project.owner, ...originalMembers.value])].sort()))
-const availableMembers = computed(() => memberDirectory.value.filter(member => !selectedMembers.value.includes(member.id)))
+const availableMembers = computed(() => memberDirectory.value.filter(member =>
+  !selectedMembers.value.includes(member.id) && !/测试账号|验收专用|验收账号|^(?:e2e|smoke|test)[-_ ]/i.test(member.name),
+))
 async function loadMembers() {
   membersLoading.value = true
   membersError.value = ''
-  try { memberDirectory.value = await fetchMembers() }
+  try { memberDirectory.value = await contacts() }
   catch { membersError.value = '成员列表读取失败，请重试；现有选择已保留。' }
   finally { membersLoading.value = false }
 }

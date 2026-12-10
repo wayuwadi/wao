@@ -12,7 +12,7 @@ import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['首页', '消息', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历', '全部']
+const labels = ['工作台', '消息', '小记', '待办', '知识库', '资源库', '草图', '密码本', '日历']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
@@ -42,7 +42,7 @@ describe('统一主菜单', () => {
         const button = view.get('.update-trigger')
         expect(button.element.nextElementSibling).toBe(view.get('.user-row').element)
         expect(button.classes().includes('compact')).toBe(compact)
-        await view.get('.side-collapse').trigger('click')
+        await view.get('[role=separator]').trigger('keydown', { key: 'End' })
       }
       expect(host.restartUpdate).not.toHaveBeenCalled()
       view.unmount()
@@ -68,7 +68,7 @@ describe('统一主菜单', () => {
     expect(w.findAll('.favorite-link')).toHaveLength(0)
     expect(w.findAll('.item').map(item => item.attributes('aria-label'))).toEqual(labels)
     expect(w.findAll('.item').map(item => item.text())).toEqual(labels)
-    await w.get('.side-collapse').trigger('click')
+    await w.get('[role=separator]').trigger('keydown', { key: 'End' })
     expect(w.findAll('.item').map(item => item.text())).toEqual(labels)
     w.unmount()
   })

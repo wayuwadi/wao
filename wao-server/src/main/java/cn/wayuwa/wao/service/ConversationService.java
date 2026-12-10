@@ -94,7 +94,9 @@ public class ConversationService {
     public record Send(String nonce, String body, Long reply, String richBody) {
         public Send(String nonce, String body, Long reply) { this(nonce,body,reply,null); }
     }
-    public record Change(int revision, String body, boolean recall) {}
+    public record Change(int revision, String body, boolean recall, String richBody) {
+        public Change(int revision, String body, boolean recall) { this(revision, body, recall, null); }
+    }
     public record Upload(String name, String type, byte[] bytes) {}
 
     public void recordClientVersion(String me, String rawVersion, String rawPlatform) {
@@ -449,12 +451,24 @@ public class ConversationService {
         db.read(room, me, seq);
     }
 
+    private static final Pattern IMAGE_INDEX = Pattern.compile("\\sdata-chat-attachment=\"([0-9]+)\"");
+    private static List<String> inlineIndices(String html) {
+        return IMAGE_INDEX.matcher(Objects.toString(html, "")).results().map(m -> m.group(1)).sorted().toList();
+    }
+
     public void change(String me, String room, long seq, Change input) {
         visible(access(me, room, true), seq);
         String text = input.recall() ? "" : clean(input.body(), 12000);
-        if (!input.recall() && text.isBlank()) throw new BadRequestException("消息不能为空");
+        String html = input.recall() ? "" : clean(input.richBody(), 96000);
+        if (!input.recall()) {
+            var original = inlineIndices(db.ownRichBody(room, seq, me));
+            if (!original.equals(inlineIndices(html)))
+                throw new ConflictException("编辑图文消息时需保留原图片，请核对后重试");
+            if (text.isBlank() && original.isEmpty()) throw new BadRequestException("消息不能为空");
+        }
         if (db.change(room, seq, me, input.revision(), text, input.recall()) != 1)
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
+        if (!html.isEmpty()) db.setRichBody(room, seq, html);
         if (input.recall()) {
             db.dropAttachment(room, seq);
             db.dropExtraAttachments(room, seq);

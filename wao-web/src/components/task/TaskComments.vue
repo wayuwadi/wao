@@ -20,6 +20,7 @@ import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
 import { hasPendingCommentDraft, writeCommentDraft } from '@/utils/taskCommentDraftWrites'
 import { commentParts } from '@/utils/taskCommentContent'
+import { useCommentMentions } from '@/composables/commentMentions'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { useNow } from '@/composables/now'
 import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
@@ -62,6 +63,7 @@ const imageUploading = computed(() => imageUploads.has(key))
 const awaitingTaskSave = computed(() => submittedDrafts.has(key))
 const previewImage = ref('')
 watch(() => [session.account?.accountId, session.userId, props.taskId, props.subId], () => { previewImage.value = '' })
+const { compose, mentionPeople, chooseMention, findMention, dismissMention } = useCommentMentions(draft, () => props.taskId)
 const imageInput = ref<HTMLInputElement | null>(null)
 async function uploadImage(file: File) {
   if (imageUploading.value || busy.value || awaitingTaskSave.value || !sourceAvailable()) return
@@ -146,7 +148,8 @@ async function send() {
 function onKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
-    void send()
+    if (mentionPeople.value[0]) void chooseMention(mentionPeople.value[0].name)
+    else void send()
   }
 }
 async function retryTask() {
@@ -265,7 +268,10 @@ function requestDelete(comment: Comment) {
   <section class="task-comments" aria-label="任务评论">
     <h3>评论 <span v-if="comments.length">{{ comments.length }}</span></h3>
     <div class="comment-compose">
-      <textarea v-model="draft" rows="1" aria-label="评论内容" placeholder="写条评论，记录最新进展…" :disabled="busy || imageUploading || awaitingTaskSave" @keydown="onKey" @paste="pasteImage" />
+      <textarea ref="compose" v-model="draft" @input="findMention" @click="findMention" @keydown.esc="dismissMention" rows="1" aria-label="评论内容" placeholder="写条评论，记录最新进展…" :disabled="busy || imageUploading || awaitingTaskSave" @keydown="onKey" @paste="pasteImage" />
+      <div v-if="mentionPeople.length" class="comment-mentions" aria-label="提及成员">
+        <button v-for="person in mentionPeople" :key="person.id" type="button" @mousedown.prevent @click="chooseMention(person.name)">@{{ person.name }}</button>
+      </div>
       <input ref="imageInput" type="file" accept="image/*" hidden @change="chooseImage" />
       <button type="button" class="comment-image-button" aria-label="添加评论图片" :disabled="busy || imageUploading || awaitingTaskSave" @click="imageInput?.click()"><i :class="imageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'" aria-hidden="true"></i></button>
       <WaoButton variant="primary" :loading="busy" :disabled="!draft.trim() || imageUploading || awaitingTaskSave" @click="send">{{ busy ? '处理中' : '发送' }}</WaoButton>
@@ -305,6 +311,10 @@ function requestDelete(comment: Comment) {
 </template>
 
 <style scoped>
+.comment-mentions { position: absolute; z-index: 2; bottom: 100%; left: 0; display: grid; max-height: 12rem; overflow: auto; background: var(--wao-bg-card); border: 1px solid var(--wao-line); box-shadow: var(--wao-shadow-pop-2); }
+.comment-mentions button { padding: 6px 12px; text-align: left; border: 0; background: transparent; color: var(--wao-text); cursor: pointer; }
+.comment-mentions button:hover, .comment-mentions button:focus-visible { background: var(--wao-primary-soft); }
+
 .task-comments { margin-block: var(--wao-space-2); padding-bottom: var(--wao-space-2); border-bottom: 1px solid var(--wao-line); }
 h3 { margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: var(--wao-weight-heading); }
 h3 span, time, .comment-help { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }

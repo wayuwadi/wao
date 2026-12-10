@@ -72,7 +72,7 @@ async function mounted() {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' } },
-      { path: '/projects/:id', component: { template: '<div />' } },
+      { name: 'project', path: '/projects/:id', component: { template: '<div />' } },
       { path: '/todo', component: { template: '<div />' } },
       { path: '/dashboard', component: { template: '<div />' } },
       { path: '/system-reports', component: { template: '<div />' } },
@@ -187,6 +187,23 @@ describe('右上角通知中心', () => {
     await wrapper.get('.event-row.clickable').trigger('click'); await flushPromises()
     expect(ui.openTaskId).toBeNull()
     expect(hydrate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('从同一清单再次点击子任务提醒会重开子任务', async () => {
+    const path = '/projects/p1?task=t1&sub=s1'
+    api.fetch.mockResolvedValue({ ...sample, events: [{ ...sample.events[0]!, targetPath: path }] })
+    const { wrapper, router, pinia } = await mounted()
+    router.addRoute({ path: '/projects/:id', name: 'project',
+      redirect: to => ({ path: '/todo', query: { ...to.query, list: 'p1' } }) })
+    useDataStore(pinia).tasks = [{ id: 't1', title: '已有任务' } as Task]
+    const targetPath = '/todo?task=t1&sub=s1&list=p1'
+    await router.push(targetPath)
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('.event-row.clickable').trigger('click')
+    await flushPromises()
+    expect(useUiStore(pinia).openTaskSubId).toBe('s1')
     wrapper.unmount()
   })
 

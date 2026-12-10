@@ -21,6 +21,10 @@ describe('侧边栏导航配置', () => {
     const redirect = router.resolve('/projects/p1?view=list').matched.slice(-1)[0]?.redirect
     expect(typeof redirect).toBe('function')
     if (typeof redirect === 'function') expect(redirect(router.resolve('/projects/p1?view=list'), router.currentRoute.value)).toEqual({path:'/todo',query:{list:'p1',layout:'table'}})
+    if (typeof redirect === 'function') {
+      const target = router.resolve('/projects/p1?task=t1&sub=s1')
+      expect(redirect(target, router.currentRoute.value)).toEqual({ path: '/todo', query: { list: 'p1', task: 't1', sub: 's1' } })
+    }
     expect(matchesFunction('projects', '项目', 'AI Run')).toBe(false)
     expect(matchesFunction('projects', '项目', 'AI 工作流')).toBe(false)
     expect(matchesFunction('projects', '项目', '任务')).toBe(false)

@@ -24,9 +24,7 @@ export function useConversationAlerts() {
     if (!before) return
     const scope = session.account?.accountId + ':' + session.userId
     for (const room of newUnreadRooms(state.rooms, before)) {
-      const title = room.direct
-        ? state.people.find(p => p.roomId === room.id && p.memberId !== session.userId)?.name || '私聊'
-        : room.title
+      const title = 'WAO 消息'
       const open = async () => { await router.push({ path: '/communication', query: { room: room.id } }) }
       const deliver = async () => {
         if (scope !== session.account?.accountId + ':' + session.userId) return

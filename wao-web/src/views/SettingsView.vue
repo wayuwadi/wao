@@ -563,6 +563,10 @@ async function bindFeishu() {
               <select class="value-select" aria-label="主题" :value="theme.mode.value" @change="theme.setTheme(($event.target as HTMLSelectElement).value as ThemeMode)"><option v-for="(label, value) in THEME_LABELS" :key="value" :value="value">{{ label }}</option></select>
             </div>
             <div class="pref-row">
+              <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label></div>
+              <select id="surface-theme" v-model="theme.surface.value" class="value-select"><option value="mist">雾蓝灰</option><option value="neutral">中性灰</option></select>
+            </div>
+            <div class="pref-row">
               <div class="pref-main"><div class="pref-name">安静陪伴</div><div class="pref-desc">暂停伙伴动作和主动回应，保留操作结果提示。本次浏览器会话生效。</div></div>
               <button class="value-btn" type="button" role="switch" aria-label="安静陪伴" :aria-checked="companionQuiet" @click="setCompanionQuiet(!companionQuiet)">{{ companionQuiet ? '已开启' : '偶尔回应' }}</button>
             </div>

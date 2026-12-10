@@ -6,9 +6,11 @@ import { saveAiProjectConfig } from '@/api/ai'
 import { useDataStore } from '@/stores/data'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useSessionStore } from '@/stores/session'
-import { fetchMembers, apiGetProject } from '@/api/board'
+import { contacts as fetchMembers } from '@/api/conversations'
+import { apiGetProject } from '@/api/board'
 import { readProjectSettingsDraft } from '@/utils/projectSettingsDraft'
-vi.mock('@/api/board', async original => ({ ...await original<typeof import('@/api/board')>(), apiGetProject: vi.fn(), fetchMembers: vi.fn(async () => [{ id: 'wg', name: '甲' }, { id: 'wd', name: '乙' }]) }))
+vi.mock('@/api/board', async original => ({ ...await original<typeof import('@/api/board')>(), apiGetProject: vi.fn() }))
+vi.mock('@/api/conversations', () => ({ contacts: vi.fn(async () => [{ id: 'wg', name: '甲' }, { id: 'wd', name: '乙' }]) }))
 
 // AI Run 下线期间设置里不展示 AI 配置；保留的配置代码在开关打开时仍需可用
 const flags = vi.hoisted(() => ({ ai: false }))
@@ -200,6 +202,23 @@ describe('清单设置', () => {
     expect(remove).toHaveBeenLastCalledWith(project.id, expect.objectContaining({ members: ['wg'], expectedMembers: ['wg', 'wd'] }))
     reopened.unmount(); remove.mockRestore()
   })
+  it('授权候选保留真实成员并过滤标记为验收用途的账号', async () => {
+    const project = useDataStore().projects[0]!
+    useSessionStore().account = { member: { id: project.owner } } as never
+    const sample = { initial: '成', color: '#888', role: 'member' }
+    vi.mocked(fetchMembers).mockResolvedValueOnce([
+      { ...sample, id: 'active', name: '陈禾' },
+      { ...sample, id: 'qa', name: '联调验收专用' },
+    ])
+    const wrapper = open(project)
+    await flushPromises()
+    await tab(wrapper, '清单成员')
+    const options = wrapper.findAll('#project-member-add option').map(option => option.text())
+    expect(options).toContain('陈禾')
+    expect(options).not.toContain('联调验收专用')
+    wrapper.unmount()
+  })
+
   it('成员目录失败可重读，普通成员不可管理，不修改成员时不回写旧快照', async () => {
     const project = useDataStore().projects[0]!
     useSessionStore().account = { member: { id: 'wd' } } as never
