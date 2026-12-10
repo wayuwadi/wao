@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { chatEmojiPack as pack, type ChatEmoji } from '@/utils/chatEmoji'
+const props = withDefaults(defineProps<{ id?: string }>(), { id: 'chat-emoji-picker' })
 const emit = defineEmits<{ select: [ChatEmoji]; close: [] }>()
 const query = ref('')
 const dialog = ref<HTMLElement>()
@@ -9,7 +10,7 @@ function outside(event: PointerEvent) {
   if (
     target instanceof Element &&
     !dialog.value?.contains(target) &&
-    !target.closest('[aria-controls="chat-emoji-picker"]')
+    target.closest('[aria-controls]')?.getAttribute('aria-controls') !== props.id
   )
     emit('close')
 }
@@ -31,7 +32,7 @@ function sprite(item: ChatEmoji) {
 </script>
 <template>
   <section
-    id="chat-emoji-picker"
+    :id="id"
     ref="dialog"
     class="im-emoji-picker"
     role="dialog"

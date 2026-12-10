@@ -18,6 +18,7 @@ import RoomCall from './RoomCall.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import ChatRichEditor from './ChatRichEditor.vue'
+import InlineMessageEditor from './InlineMessageEditor.vue'
 import ReactionPalette from './ReactionPalette.vue'
 import ReactionBadge from './ReactionBadge.vue'
 import GroupConversationTabs from './GroupConversationTabs.vue'
@@ -195,6 +196,22 @@ const drawer = ref(''),
   editText = ref(''),
   editHtml = ref<string>(),
   reply = ref<number>()
+const editSaving = ref(false)
+const editError = ref('')
+const editChanged = computed(() => !!editing.value && (
+  editText.value !== editing.value.body || editHtml.value !== (editing.value.richBody || undefined)
+))
+const editBlocker = computed(() => {
+  if (!editing.value) return ''
+  const latest = rows.value.find(message => message.seq === editing.value?.seq)
+  if (latest && (latest.recalled || latest.revision !== editing.value.revision))
+    return '这条消息已更新，请复制当前修改，取消后重新打开编辑。'
+  if (editText.value.length > 12000 || (editHtml.value?.length ?? 0) > 96000)
+    return '消息过长，请缩短后再保存。'
+  return ''
+})
+const canSaveEdit = computed(() => editChanged.value && !editBlocker.value &&
+  (!!editText.value.trim() || !!editHtml.value?.includes('data-chat-attachment=')))
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
@@ -640,7 +657,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m) })
     if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
-      run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
+      disabled: !!editing.value, run: () => beginMessageEdit(m) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       run: () => { confirmAction({ title: '撤回消息', description: '会话成员将看到撤回提示。', confirmLabel: '撤回',
         run: () => action(async () => { await im.change(id, m, '', true); store.evictMessageImages(id, m.seq) }) }) } })
@@ -652,6 +669,65 @@ const chosen = computed(() =>
   rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
 )
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
+async function beginMessageEdit(message: im.Message) {
+  if (editing.value) return
+  closeReactions()
+  editing.value = message
+  editText.value = message.body
+  editHtml.value = message.richBody || undefined
+  editError.value = ''
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(`${draftKey}.edit.${message.seq}`) || 'null')
+    if (Number.isSafeInteger(draft?.revision) && typeof draft.text === 'string') {
+      editing.value = { ...message, revision: draft.revision }
+      editText.value = draft.text
+      editHtml.value = typeof draft.html === 'string' ? draft.html : undefined
+    }
+  } catch { /* A damaged local draft does not prevent editing the original. */ }
+  await nextTick()
+  stream.value?.querySelector('.im-inline-editor')?.scrollIntoView({ block: 'nearest' })
+}
+function changeMessageEdit(text: string, html?: string) {
+  if (!editing.value) return
+  editText.value = text
+  editHtml.value = html
+  editError.value = ''
+  const key = `${draftKey}.edit.${editing.value.seq}`
+  try {
+    if (editChanged.value) sessionStorage.setItem(key, JSON.stringify({ text, html, revision: editing.value.revision }))
+    else sessionStorage.removeItem(key)
+  } catch {
+    editError.value = '修改仅保留在当前会话，请保存后再离开。'
+  }
+}
+async function finishMessageEdit() {
+  const seq = editing.value?.seq
+  try { if (seq !== undefined) sessionStorage.removeItem(`${draftKey}.edit.${seq}`) }
+  catch { /* The message change or cancellation still takes effect. */ }
+  editing.value = undefined
+  editError.value = ''
+  await nextTick()
+  stream.value?.querySelector<HTMLElement>(`[data-seq="${seq}"] .im-bubble`)?.focus({ preventScroll: true })
+}
+async function saveMessageEdit() {
+  const message = editing.value
+  if (!message || !canSaveEdit.value || editSaving.value) return
+  const text = editText.value.trim(), html = editHtml.value
+  editSaving.value = true
+  editError.value = ''
+  try {
+    await im.change(id, message, text, false, html)
+    if (!active()) return
+    rows.value = rows.value.map(row => row.seq === message.seq && row.revision === message.revision
+      ? { ...row, body: text, richBody: html, revision: row.revision + 1 }
+      : row)
+    await Promise.allSettled([finishMessageEdit(), store.refresh(), reload()])
+  } catch (error) {
+    if (active()) editError.value = reporting(error)
+  } finally {
+    editSaving.value = false
+  }
+}
 function persist() {
   try {
     if (draft.value || reply.value || subject.value || richBody.value)
@@ -716,7 +792,7 @@ if (typeof indexedDB !== 'undefined') {
 useSaveBeforeRefresh(async () => {
   if (recording.value || waiting.value || outgoing.value.some(entry => entry.status !== 'confirmed'))
     throw new Error('请先完成录音或处理待发送消息，再刷新')
-  if ((editing.value && editText.value !== editing.value.body) ||
+  if (editChanged.value || editSaving.value ||
       (editingTitle.value && titleDraft.value !== props.title) || savingTitle.value)
     throw new Error('请先保存聊天中的修改，再刷新')
   if (!persist()) throw new Error('聊天草稿无法保存到本机')
@@ -968,7 +1044,7 @@ async function reload() {
     } else if (opening) {
       bottom()
       autoReadVisible()
-    } else if (!away.value && !hasNewer.value) {
+    } else if (!editing.value && !away.value && !hasNewer.value) {
       bottom()
       if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
     } else newCount.value += Math.max(0, lastLoaded.value - prior)
@@ -1326,7 +1402,6 @@ async function action(fn: () => Promise<unknown>) {
     await fn()
     if (active()) {
       messageMenu.value?.close()
-      editing.value = undefined
       await Promise.all([store.refresh(), reload()])
     }
   } catch (e) {
@@ -1722,6 +1797,7 @@ onBeforeUnmount(() => {
           :class="{
             own: mine(m),
             continued,
+            'im-message-editing': !pending && editing?.seq === m.seq,
             lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
           }"
         >
@@ -1732,7 +1808,13 @@ onBeforeUnmount(() => {
               {{ m.revision && !m.recalled ? ' · 已编辑' : '' }}</small
             >
             <small v-else-if="m.revision && !m.recalled">已编辑</small>
-            <small v-if="m.recalled">撤回了一条消息</small>
+            <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
+              :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
+              :error="editBlocker || editError"
+              :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
+              @change="changeMessageEdit"
+              @cancel="finishMessageEdit" @save="saveMessageEdit" />
+            <small v-else-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
                 <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
@@ -1748,49 +1830,35 @@ onBeforeUnmount(() => {
                       (m.quoteAuthor ? m.quoteAuthor + '：' : '') + (m.quote || (quoteIsImage(m) ? '[图片]' : ''))
                     }}</span>
                   </button>
-                  <div v-if="editing?.seq === m.seq">
-                    <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
-                      :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
-                      @change="(text, html) => { editText = text; editHtml = html }" />
-                    <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
-                    <WaoButton @click="editing = undefined">取消</WaoButton>
-                    <WaoButton
-                      :loading="busy"
-                      @click="action(() => im.change(id, editing!, editText, false, editHtml))"
-                      >保存</WaoButton
-                    >
-                  </div>
-                  <template v-else>
-                    <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
-                      <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
-                      <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
-                        <ChatImage
-                          v-for="img in seg.items"
-                          :key="img.idx"
-                          :source="img.source"
-                          :name="img.fileName"
-                          @load="!hasNewer && !away && bottom()"
-                        />
-                      </div>
+                  <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
+                    <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
+                    <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
-                        v-else-if="seg.kind === 'images'"
-                        :source="seg.items[0]!.source"
-                        :name="seg.items[0]!.fileName"
+                        v-for="img in seg.items"
+                        :key="img.idx"
+                        :source="img.source"
+                        :name="img.fileName"
                         @load="!hasNewer && !away && bottom()"
                       />
-                      <audio
-                        v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
-                        controls
-                        preload="none"
-                        :src="seg.item.source"
-                      />
-                      <ChatFileCard
-                        v-else-if="seg.kind === 'file'"
-                        :source="seg.item.source"
-                        :name="seg.item.fileName"
-                        :media-type="seg.item.mediaType"
-                      />
-                    </template>
+                    </div>
+                    <ChatImage
+                      v-else-if="seg.kind === 'images'"
+                      :source="seg.items[0]!.source"
+                      :name="seg.items[0]!.fileName"
+                      @load="!hasNewer && !away && bottom()"
+                    />
+                    <audio
+                      v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
+                      controls
+                      preload="none"
+                      :src="seg.item.source"
+                    />
+                    <ChatFileCard
+                      v-else-if="seg.kind === 'file'"
+                      :source="seg.item.source"
+                      :name="seg.item.fileName"
+                      :media-type="seg.item.mediaType"
+                    />
                   </template>
                   <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :aria-pressed="ownReaction(m.seq, value)" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
