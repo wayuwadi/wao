@@ -253,7 +253,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
 | GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。聊天预览和下载共用该接口，预览在客户端读取附件正文。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
-| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应 |
+| PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应。成功返回后客户端可更新对应消息与引用，无需重读整页 |
 | PUT /{id}/messages/{seq}/reaction | emoji 与可选 active（默认 true）查询参数；同一成员可同时添加多个不同表情，active=false 取消单个，emoji 为空时清空该成员在这条消息的全部回应 |
 | POST /{id}/summary | 传 through 和 sequences。显式选择同一页内可读文字，最多 24000 字符，委托已配置的只读 AI，返回前校验消息是否仍可见并未变更。保存小记另走原小记接口 |
 | POST /{id}/call?video=true 或 false | 需用户主动开启设备。返回当前设备 endpoint 和可选的 ICE 服务器，房间最多 8 个端点 |
@@ -276,7 +276,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 - `PATCH /api/conversations/{id}/organization` 仅修改当前成员的 `flagged`、`label`、`unread` 或 `completed`。完成后的会话可在「已完成」恢复；出现新消息时自动回到列表。原有置顶、静音仍走会话设置接口。
 - 群主在「群设置 → 群成员 → 设置群管理员」任免当前群的管理员，接口为 `PUT /api/conversations/{id}/members/{member}/admin?enabled=true|false`。会话成员的 `groupAdmin` 字段表示当前角色。群管理员可邀请或移除普通成员，退群后再次加入时恢复为普通成员。仅群主可移除其他管理员、任免管理员或解散群。
 - 群主及群管理员使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。
-- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主及群管理员可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主及群管理员可确认后用 `POST .../bots/{bot}/reset` 更换地址。
+- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主及群管理员可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。创建回执包含 `id`、`token` 和 `profile`，编辑回执返回更新后的机器人资料（含头像版本）。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主及群管理员可确认后用 `POST .../bots/{bot}/reset` 更换地址。
 - 向机器人专属地址 `POST /api/public/group-hook/{token}`，使用 `Content-Type: application/json`，正文可为 `{"text":"构建已完成"}` 或 `{"msg_type":"text","content":{"text":"构建已完成"}}`。地址只允许向绑定群投递，成功返回消息序号，移除后返回 404。请将地址作为凭据保存。
 - 群通知也支持飞书 v1 卡片格式的一个子集。使用 `msg_type: "interactive"`，标题和正文使用 `plain_text`，操作区支持 HTTPS 链接按钮。聊天记录显示卡片，引用和搜索使用可读文字。示例：
 

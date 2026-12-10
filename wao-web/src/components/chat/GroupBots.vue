@@ -5,7 +5,7 @@ import {
   groupBots,
   botDetail,
   resetBot,
-  saveProfile,
+  saveGroupBot,
   profileAvatar,
   removeGroupBot,
   type GroupBot,
@@ -44,18 +44,28 @@ const image = computed(() =>
 )
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 let detailsRequest = 0
-async function list() {
-  bots.value = await groupBots(props.roomId)
-}
-onMounted(async () => {
+let listRequest = 0
+async function refreshList(showError = false) {
+  const request = ++listRequest
   try {
-    await list()
+    const entries = await groupBots(props.roomId)
+    if (request === listRequest) bots.value = entries
   } catch (e) {
-    error.value = String(e)
+    if (request === listRequest && showError && !form.value) error.value = String(e)
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
-})
+}
+onMounted(() => void refreshList(true))
+
+function updateList(bot: GroupBot, removed = false, refresh = false) {
+  listRequest++
+  const updated = bots.value.filter((entry) => entry.id !== bot.id)
+  if (!removed) updated.push(bot)
+  bots.value = updated.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  if (refresh || loading.value) void refreshList()
+}
+
 function close() {
   detailsRequest++
   form.value = undefined
@@ -63,11 +73,11 @@ function close() {
   token.value = null
   error.value = ''
 }
-async function open(bot?: GroupBot) {
+async function open(bot?: GroupBot, createdToken?: string) {
   const request = ++detailsRequest
   current.value = bot
-  token.value = null
-  loaded.value = false
+  token.value = createdToken ?? null
+  loaded.value = createdToken !== undefined
   copied.value = false
   error.value = ''
   form.value = {
@@ -76,7 +86,7 @@ async function open(bot?: GroupBot) {
     avatarColor: bot?.avatarColor || avatarColors[1],
   }
   uploadMode.value = !!bot?.avatarVersion
-  if (bot && props.canManage)
+  if (bot && props.canManage && createdToken === undefined)
     try {
       const result = await botDetail(props.roomId, bot.id)
       if (request === detailsRequest) {
@@ -98,17 +108,20 @@ async function upload(e: Event) {
 }
 async function save() {
   if (!form.value?.name.trim() || busy.value) return
+  const input = { ...form.value, name: form.value.name.trim(), description: form.value.description.trim() }
+  const previous = current.value
   busy.value = true
   error.value = ''
   try {
-    if (current.value) {
-      await saveProfile(props.roomId, form.value, current.value.id)
-      await list()
+    if (previous) {
+      const saved = await saveGroupBot(props.roomId, previous.id, input)
+      updateList(saved ?? provisionalBot(previous.id, input, previous.avatarVersion), false, !saved)
       close()
     } else {
-      const created = await addGroupBot(props.roomId, form.value)
-      await list()
-      await open(bots.value.find((b) => b.id === created.id))
+      const created = await addGroupBot(props.roomId, input)
+      const bot = created.profile ?? provisionalBot(created.id, input)
+      updateList(bot, false, !created.profile)
+      void open(bot, created.token)
     }
   } catch (e) {
     error.value = String(e)
@@ -116,6 +129,18 @@ async function save() {
     busy.value = false
   }
 }
+
+// An older server may confirm the write without returning the saved row.
+function provisionalBot(id: string, input: GroupProfile, avatarVersion = 0): GroupBot {
+  return {
+    id,
+    name: input.name,
+    description: input.description,
+    avatarColor: input.avatarColor,
+    avatarVersion: input.avatarImage === '' ? 0 : avatarVersion + Number(!!input.avatarImage),
+  }
+}
+
 function remove(bot: GroupBot) {
   confirmAction({
     title: '移除机器人',
@@ -124,7 +149,7 @@ function remove(bot: GroupBot) {
     run: async () => {
       await removeGroupBot(props.roomId, bot.id)
       close()
-      await list()
+      updateList(bot, true)
     },
   })
 }
@@ -172,7 +197,7 @@ async function copy() {
     :close-disabled="busy"
     @close="close"
   >
-    <div class="im-profile-fields">
+    <div class="im-profile-fields" :inert="busy">
       <b>机器人头像</b>
       <div v-if="canManage" class="im-swatch-row">
         <label
@@ -245,6 +270,7 @@ async function copy() {
       ><div class="im-dialog-actions">
         <WaoButton
           v-if="current && canManage"
+          :disabled="busy"
           variant="danger"
           class="im-push-start"
           @click="remove(current)"
