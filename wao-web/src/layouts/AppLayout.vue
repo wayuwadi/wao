@@ -64,13 +64,12 @@ async function quickAction(event: Event) {
     document.querySelector<HTMLButtonElement>('[data-desktop-action="notifications"][aria-expanded="false"]')?.click()
     return
   }
-  const chat = communicationQuickTarget(action, conversations.state.rooms)
-  if (chat && localHost?.openCommunication) {
-    try { await localHost.openCommunication(chat.query.room) }
-    catch (error) { toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试') }
-  } else if (chat) {
-    await router.push(chat)
+  if (action === 'chat-receipt-confirmed') {
+    void conversations.refresh()
+    return
   }
+  const chat = communicationQuickTarget(action, conversations.state.rooms)
+  if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return
@@ -92,21 +91,34 @@ async function refreshDesktop(event: Event) {
 if (localHost) {
   const links = useChatLinkTabs()
   let channel: BroadcastChannel | undefined
+  async function openExternalChatLink(path: string, title: string, focus = false) {
+    if (typeof path !== 'string' || !/^\/(?![\/\\])/.test(path) || typeof title !== 'string') return
+    const target = router.resolve(path)
+    if (!target.meta.module || target.meta.public || target.name === 'communication-window') return
+    links.remember(target.fullPath, title)
+    await router.push(target.fullPath)
+    if (focus) await localHost?.focusWorkspace?.()
+  }
+  const onBridgeChatLink = (event: Event) => {
+    const detail = (event as CustomEvent<{ path?: string; title?: string }>).detail
+    if (detail?.path && detail?.title) void openExternalChatLink(detail.path, detail.title, true)
+  }
   onMounted(() => {
     channel = new BroadcastChannel('wao.workspace.chat-links')
     channel.onmessage = async ({ data: link }) => {
-      if (!link || !session.account || link.account !== session.account.accountId || link.member !== session.userId
-        || typeof link.path !== 'string' || !/^\/(?![\/\\])/.test(link.path) || typeof link.title !== 'string') return
-      const target = router.resolve(link.path)
-      if (!target.meta.module || target.meta.public || target.name === 'communication-window') return
-      links.remember(target.fullPath, link.title)
-      await router.push(target.fullPath)
-      if (link.account === session.account?.accountId && link.member === session.userId) {
-        await localHost.focusWorkspace?.()
-      }
+      if (!link || !session.account || link.account !== session.account.accountId || link.member !== session.userId) return
+      await openExternalChatLink(
+        link.path,
+        link.title,
+        link.account === session.account?.accountId && link.member === session.userId,
+      )
     }
+    window.addEventListener('wao-bridge-chat-link', onBridgeChatLink)
   })
-  onBeforeUnmount(() => channel?.close())
+  onBeforeUnmount(() => {
+    channel?.close()
+    window.removeEventListener('wao-bridge-chat-link', onBridgeChatLink)
+  })
   onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
   onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))

@@ -25,11 +25,19 @@ const session = useSessionStore(),
 const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
 const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
-const browserNotifications = !('__TAURI_INTERNALS__' in window) && !!webPermission.value
+const browserNotifications =
+  !('__TAURI_INTERNALS__' in window) && window.location.protocol !== 'waochat:' && !!webPermission.value
 async function enableNotifications() {
   try { webPermission.value = await Notification.requestPermission() } catch { webPermission.value = 'denied' }
 }
 const detached = computed(() => router.currentRoute.value.name === 'communication-window')
+watch(
+  () => [detached.value, store.unread] as const,
+  ([isDetached, count]) => {
+    if (isDetached) window.waoChatSetBadge?.(count)
+  },
+  { immediate: true },
+)
 const folded = ref(false)
 function fold(value: boolean) {
   folded.value = value

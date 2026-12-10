@@ -8,6 +8,35 @@ fn main() {
         println!("cargo:rerun-if-changed=src/task_alarm.m");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         cc::Build::new().file("src/task_alarm.m").file("src/unlock.m").file("src/drawing_navigation.m").flag("-fobjc-arc").compile("unlock");
+
+        println!("cargo:rerun-if-changed=src/chat_helper_macos.m");
+        let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("missing OUT_DIR"));
+        let helper_out = out_dir.join("wao-chat-helper");
+        let mut clang = std::process::Command::new("xcrun");
+        clang.arg("clang");
+        match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => { clang.args(["-arch", "arm64"]); }
+            Ok("x86_64") => { clang.args(["-arch", "x86_64"]); }
+            _ => {}
+        }
+        let status = clang
+            .args([
+                "-fobjc-arc",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-mmacosx-version-min=11.3",
+                "src/chat_helper_macos.m",
+                "-framework",
+                "Cocoa",
+                "-framework",
+                "WebKit",
+                "-o",
+            ])
+            .arg(&helper_out)
+            .status()
+            .expect("failed to launch xcrun clang for chat_helper_macos.m");
+        assert!(status.success(), "chat_helper_macos.m compilation failed");
     }
     tauri_build::build()
 }

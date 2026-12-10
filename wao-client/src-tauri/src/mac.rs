@@ -25,6 +25,14 @@ mod ui_update;
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
+#[cfg(target_os = "macos")]
+#[path = "chat_bridge.rs"]
+mod chat_bridge;
+
+#[cfg(windows)]
+#[path = "windows_chat_window.rs"]
+mod windows_chat_window;
+
 #[cfg(windows)]
 #[path = "windows_alarm.rs"]
 mod windows_alarm;
@@ -76,6 +84,27 @@ fn active_communication_session(app: &tauri::AppHandle) -> Option<(String, bool)
         .map(|vault| (communication_label(&vault.profile), vault.client.is_some()))
 }
 
+fn is_communication_window_open(app: &tauri::AppHandle, label: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if chat_bridge::is_open(label) {
+        return true;
+    }
+    app.get_webview_window(label)
+        .is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+#[cfg(windows)]
+const CHAT_WINDOW_ICON: tauri::image::Image<'static> =
+    tauri::include_image!("icons/icon-chat-macos.png");
+
+#[cfg(windows)]
+fn apply_windows_chat_identity(window: &tauri::WebviewWindow) {
+    let _ = window.set_icon(CHAT_WINDOW_ICON.clone());
+    if let Err(error) = windows_chat_window::apply_chat_taskbar_identity(window) {
+        eprintln!("设置 Windows 消息任务栏标识失败: {error}");
+    }
+}
+
 fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) -> Result<()> {
     if !room.is_empty() && !(room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err("会话编号无效".into());
@@ -91,12 +120,19 @@ fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) ->
     if !connected {
         return Err("登录并联网后即可使用消息".into());
     }
+    #[cfg(target_os = "macos")]
+    match chat_bridge::open_or_focus(app, label, room) {
+        Ok(()) => return Ok(()),
+        Err(error) => eprintln!("启动独立消息子应用失败，回退内置窗口: {error}"),
+    }
     if let Some(window) = app.get_webview_window(label) {
         if !room.is_empty() {
             window.eval(&format!(
                 "window.waoPendingChatRoom = '{room}'; window.dispatchEvent(new CustomEvent('wao-open-room', {{ detail: '{room}' }}));"
             ))?;
         }
+        #[cfg(windows)]
+        apply_windows_chat_identity(&window);
         window.show()?;
         window.unminimize()?;
         window.set_focus()?;
@@ -111,6 +147,8 @@ fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) ->
             let _ = window.destroy();
             return Err("工作区已切换，请重试".into());
         }
+        #[cfg(windows)]
+        apply_windows_chat_identity(&window);
     }
     Ok(())
 }
@@ -139,12 +177,15 @@ extern "C" fn wao_open_chat_alert(scope: *const libc::c_char, room: *const libc:
 }
 
 fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
+    if !active_communication_session(app).is_some_and(|(active, _)| active == scope) {
+        return;
+    }
     if room == "mentions" {
-        if active_communication_session(app).is_some_and(|(active, _)| active == scope) {
-            show_main_for_quick_action(app, "comment-mentions");
-        }
-    } else {
+        show_main_for_quick_action(app, "comment-mentions");
+    } else if is_communication_window_open(app, scope) {
         show_communication_window(app, scope.to_owned(), room.to_owned());
+    } else {
+        show_main_for_quick_action(app, &format!("communication/{room}"));
     }
 }
 
@@ -1015,6 +1056,10 @@ async fn workspace(
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
             }
+            #[cfg(target_os = "macos")]
+            if !chat_bridge::is_open(&label) {
+                chat_bridge::close_all();
+            }
             return Ok(response);
         }
         if action == "startup" {
@@ -1048,6 +1093,7 @@ async fn workspace(
             {
                 window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
                 unsafe { wao_chat_badge(unread) };
+                chat_bridge::update_badge(unread);
             }
             if args["alert"] == true {
                 app.notification()
@@ -1162,6 +1208,8 @@ async fn workspace(
                     let _ = w.destroy();
                 }
             }
+            #[cfg(target_os = "macos")]
+            chat_bridge::close_all();
             return Ok(Value::Null);
         }
         if action == "backup" {
@@ -1492,7 +1540,9 @@ pub fn run() {
                     let action = match event.id().as_ref() {
                         "wao-settings" => "settings",
                         "communication" => {
-                            if let Some((label, true)) = active_communication_session(app) {
+                            if let Some((label, true)) = active_communication_session(app)
+                                .filter(|(label, _)| is_communication_window_open(app, label))
+                            {
                                 show_communication_window(app, label, String::new());
                             } else {
                                 show_main_for_quick_action(app, "communication");
@@ -1522,12 +1572,18 @@ pub fn run() {
             #[cfg(windows)]
             let _ = (app, event);
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.show();
-                    let _ = w.set_focus();
+            match event {
+                tauri::RunEvent::Reopen { .. } => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
                 }
+                tauri::RunEvent::Exit => {
+                    chat_bridge::close_all();
+                }
+                _ => {}
             }
         });
 }
@@ -1535,6 +1591,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_window_icon_asset_embeds_cleanly() {
+        let icon = tauri::include_image!("icons/icon-chat-macos.png");
+        assert_eq!(icon.width(), 512);
+        assert_eq!(icon.height(), 512);
+    }
 
     #[test]
     fn asset_response_validation_classifies_errors_and_allows_html_files() {

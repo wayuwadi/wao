@@ -166,11 +166,21 @@ function openMessageLink(event: MouseEvent) {
   const title = (typeof list === 'string' && data.projects.find(project => project.id === list)?.name)
     || (shared && data.taskById(shared.taskId)?.title)
     || MODULES[target.meta.module as keyof typeof MODULES]?.label || url.pathname
-  if (router.currentRoute.value.name === 'communication-window' && ('__TAURI_INTERNALS__' in window)) {
-    const channel = new BroadcastChannel('wao.workspace.chat-links')
-    channel.postMessage({ account, member: me, path, title })
-    channel.close()
-    return
+  if (router.currentRoute.value.name === 'communication-window') {
+    if (window.location.protocol === 'waochat:') {
+      void fetch('/_wao_bridge/open_link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, title }),
+      }).catch(() => {})
+      return
+    }
+    if ('__TAURI_INTERNALS__' in window) {
+      const channel = new BroadcastChannel('wao.workspace.chat-links')
+      channel.postMessage({ account, member: me, path, title })
+      channel.close()
+      return
+    }
   }
   linkTabs.remember(path, title)
   void router.push(path)

@@ -404,4 +404,34 @@ describe('沟通 · 私聊与群聊', () => {
     const otherAccountImages = await loadRoomChatImagesCache(JSON.stringify(['b', 'b']), 'room-a')
     expect(otherAccountImages).toEqual([])
   })
+
+  it('octet-stream 历史图片按魔数补齐真实 MIME 后写入持久化缓存', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    const OriginalURL = URL
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => 'blob:png-normalized')
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob([pngBytes], { type: 'application/octet-stream' }),
+      }),
+    )
+    const store = useConversations()
+    const rawUrl = im.fileUrl('room-bin', 9)
+    expect(store.resolveChatImage(rawUrl)).toBe('')
+    await vi.waitFor(() => {
+      expect(store.resolveChatImage(rawUrl)).toBe('blob:png-normalized')
+    })
+    await vi.waitFor(async () => {
+      const items = await loadRoomChatImagesCache(JSON.stringify(['a', 'a']), 'room-bin')
+      expect(items).toHaveLength(1)
+      expect(items[0]?.blob.type).toBe('image/png')
+    })
+  })
 })

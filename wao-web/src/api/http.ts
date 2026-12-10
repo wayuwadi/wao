@@ -154,7 +154,9 @@ http.interceptors.request.use(async (config: RetriableRequestConfig) => {
   assertSessionRequest(url)
   if (/^\/api\/auth\//.test(url)) edgeApiRouting.reset()
   if (
-    !window.waoDesktop && !('__TAURI_INTERNALS__' in window) &&
+    !window.waoDesktop &&
+    !('__TAURI_INTERNALS__' in window) &&
+    window.location.protocol !== 'waochat:' &&
     !config.waoEdgeFallback &&
     !config.waoEdgeOrigin &&
     (!config.baseURL || config.baseURL === '/')

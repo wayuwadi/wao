@@ -46,20 +46,18 @@ function go(id: NavItemId) {
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
   clearTimeout(clickTimer)
-  if (id === 'communication' && localHost?.openCommunication) {
-    if (event.detail <= 1) {
-      void localHost.openCommunication().catch((error: unknown) =>
-        toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试'),
-      )
-    }
-    return
-  }
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
-  if (event.detail === 1) clickTimer = setTimeout(() => go(id), 320)
+  if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
 function detach() {
   clearTimeout(clickTimer)
-  if (localHost?.openCommunication || isMobile.value) return
+  if (isMobile.value) return
+  if (localHost?.openCommunication) {
+    void localHost.openCommunication().catch((error: unknown) =>
+      toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试'),
+    )
+    return
+  }
   const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
   if (chat) chat.focus()
   else go('communication')
@@ -92,7 +90,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
-          :title="id === 'communication' && !isMobile ? (localHost?.openCommunication ? '打开消息窗口' : '消息（双击打开独立窗口）') : nav.itemMeta(id)?.label"
+          :title="id === 'communication' && !isMobile ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
             <i :class="activeItem === id ? nav.itemMeta(id)?.icon?.replace(/-line$/, '-fill') : nav.itemMeta(id)?.icon" aria-hidden="true"></i>

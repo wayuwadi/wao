@@ -435,6 +435,7 @@
   max-width: 100%;
 }
 .im button.im-image-open { display: block; max-width: 100%; padding: 0; cursor: zoom-in; }
+.im-bubble .im-image-open.is-loading,
 .im-image-loading {
   display: inline-grid;
   place-items: center;
@@ -444,6 +445,7 @@
   background: var(--wao-bg-sub);
   color: var(--wao-text-3);
 }
+.im-image-group .im-image-open.is-loading,
 .im-image-group .im-image-loading {
   width: 152px;
   height: 152px;

@@ -2,7 +2,10 @@
 
 /** Bundled clients run under a private WebView origin. Only outgoing links use the public site. */
 export function publicOrigin(): string {
-  return window.waoDesktop || window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost'
+  return window.waoDesktop ||
+    window.location.protocol === 'tauri:' ||
+    window.location.protocol === 'waochat:' ||
+    window.location.hostname === 'tauri.localhost'
     ? 'https://wao.wayuwa.cn'
     : window.location.origin
 }

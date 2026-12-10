@@ -12,6 +12,7 @@ export interface DesktopTaskStorage {
 declare global {
   interface Window {
     waoPendingChatRoom?: string
+    waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoDesktop?: {
       focusWorkspace?(): Promise<void>
