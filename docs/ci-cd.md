@@ -1,6 +1,6 @@
 # WAO 从 PR 到生产
 
-这张图描述服务端和网站资源的自动交付流程。开发者提交 PR。分支同步最新 main，必需检查通过且审阅讨论解决后，有写权限的维护者可以自行合并。外部 PR 由维护者审阅。
+这张图描述服务端和网站资源的自动交付流程。开发者提交 PR。工作分支同步最新 main。维护者核对相称验证和审阅讨论后，对自己创建或已获批准的 PR 启用 GitHub 自动 squash 合并，由分支保护等待必需检查。外部 PR 由维护者审阅。
 
 ```mermaid
 flowchart TD
@@ -13,7 +13,11 @@ flowchart TD
     Serve --> Verify["Actions 核对协调器回执、活动 SHA、首页与网关就绪"]
 ```
 
-在 GitHub 的 **Actions → Source checks** 看测试，在 **Production delivery** 看构建和上线结果。手动运行的 `stage` 只验证并暂存。正式网站发布以协调器回执、线上版本和网关就绪三项核对成功为准。Mac 和 Windows 由使用者按需本机构建安装，桌面工作流只接受手动触发。服务端发布独立于桌面构建。
+在 GitHub 的 **Actions → Source checks** 看测试，在 **Production delivery** 看构建和上线结果。手动运行的 `stage` 只验证并暂存。正式网站发布以协调器回执、线上版本和网关就绪三项核对成功为准。服务端发布独立于桌面构建。
+
+## Windows 试用安装包
+
+每次 main 更新，**Windows installer** 构建 Windows x64 安装包并在独立 Windows 环境验证安装、就地升级和登录页。成功后从对应提交的 Actions 运行下载 `WAO-Windows-x64-internal`，解压取得 `-setup.exe`。制品保留七天，没有代码签名。更新的 main 提交会取代仍在运行的旧构建。可通过 **PC desktop** 的 `windows` 选项单独手动构建 Windows 试用包。
 
 ## 维护者切换步骤
 

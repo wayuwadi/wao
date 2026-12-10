@@ -1,11 +1,16 @@
 name: PC desktop
 on:
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         default: full
-        options: [full, trial-ui, release-plan]
+        options: [full, windows, trial-ui, release-plan]
 permissions:
   contents: read
 jobs:
@@ -24,7 +29,8 @@ jobs:
           OPERATION: ${{ inputs.operation }}
         run: |
           set -eu
-          if [[ "$OPERATION" == trial-ui ]]; then kind=ui
+          if [[ "$OPERATION" == windows ]]; then kind=windows
+          elif [[ "$OPERATION" == trial-ui ]]; then kind=ui
           elif [[ "$OPERATION" == full ]]; then kind=full
           else kind=$(python deploy/actions/desktop_ui.py route --base 'HEAD^' --enabled "$ENABLED")
           fi
@@ -153,7 +159,7 @@ jobs:
     needs: [route, frozen]
     if: >-
       always() && needs.route.result == 'success' &&
-      (needs.route.outputs.kind == 'full' || (needs.route.outputs.kind == 'freeze' &&
+      (needs.route.outputs.kind == 'full' || needs.route.outputs.kind == 'windows' || (needs.route.outputs.kind == 'freeze' &&
       needs.frozen.result == 'success'))
     runs-on: windows-latest
     timeout-minutes: 45

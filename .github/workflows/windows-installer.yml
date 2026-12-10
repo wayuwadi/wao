@@ -1,0 +1,14 @@
+name: Windows installer
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: windows-installer-main
+  cancel-in-progress: true
+jobs:
+  windows:
+    uses: ./.github/workflows/desktop-windows.yml
+    with:
+      operation: windows
