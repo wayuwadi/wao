@@ -14,11 +14,11 @@ export function useCommentMentions(draft: Ref<string>, taskId: () => string) {
     const task = data.taskById(taskId())
     const project = data.projects.find(p => p.id === task?.project)
     const ids = new Set(project ? [project.owner, ...project.members] : [session.userId])
-    return session.members.filter(m => ids.has(m.id) && m.name.toLowerCase().includes(mentionQuery.value)).slice(0, 12)
+    return session.members.filter(m => m.id !== session.userId && ids.has(m.id) && m.name.toLowerCase().includes(mentionQuery.value)).slice(0, 12)
   })
   function findMention() {
     const end = compose.value?.selectionStart ?? draft.value.length
-    const match = draft.value.slice(0, end).match(/@([^\s@]*)$/u)
+    const match = draft.value.slice(0, end).match(/(?<![A-Za-z0-9_.+@-])@([^\s@]*)$/u)
     mentionStart.value = match ? end - match[0].length : -1
     mentionEnd.value = end
     mentionQuery.value = match?.[1]?.toLowerCase() ?? ''

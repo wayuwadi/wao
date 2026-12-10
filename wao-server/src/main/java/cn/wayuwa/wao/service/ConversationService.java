@@ -419,6 +419,26 @@ public class ConversationService {
         return send(me, room, input, upload == null ? List.of() : List.of(upload));
     }
 
+    public void sendTaskCommentMention(String sender, String recipient, String task, String sub, String comment) {
+        if (sender.equals(recipient)) throw new BadRequestException("不能提醒自己");
+        String room = create(sender, new Create(List.of(recipient), null, null));
+        String token = digest("task-comment-mention:" + task + ":" + comment);
+        Access access = access(sender, room, true);
+        if (db.sent(room, sender, token) != null) return;
+        long seq = access.lastSeq() + 1;
+        db.insert(room, seq, sender, token, "任务评论提及", null, null, null);
+        db.setTaskCommentSource(room, seq, task, sub, comment);
+        db.advance(room, seq);
+    }
+
+    @Transactional(readOnly = true)
+    public TaskCommentSource taskCommentSource(String me, String room, long seq) {
+        visible(access(me, room, false), seq);
+        TaskCommentSource source = db.taskCommentSource(room, seq);
+        if (source == null) throw new NotFoundException("评论提醒不可用");
+        return source;
+    }
+
     public long send(String me, String room, Send input, List<Upload> uploads) {
         List<Upload> files = uploads == null ? List.of() : uploads;
         Access a = access(me, room, true);
@@ -486,6 +506,8 @@ public class ConversationService {
 
     public void change(String me, String room, long seq, Change input) {
         visible(access(me, room, true), seq);
+        if (!input.recall() && db.taskCommentSource(room, seq) != null)
+            throw new BadRequestException("请到原任务编辑评论");
         String text = input.recall() ? "" : clean(input.body(), 12000);
         String html = input.recall() ? "" : clean(input.richBody(), 96000);
         if (!input.recall()) {

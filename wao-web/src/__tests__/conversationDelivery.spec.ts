@@ -5,6 +5,7 @@ import { ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
+import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
@@ -83,6 +84,21 @@ describe('聊天发送与阅读', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+  it('只在打开提醒时读取评论，点击跳转才选择来源', async () => {
+    const source = { taskId: 'task-1', subId: 'sub-1', commentId: 'comment-1', title: '测试子任务', status: '待办', text: '请验收' }
+    const read = vi.spyOn(api, 'taskCommentPreview').mockResolvedValue(source)
+    w = mount(TaskCommentMentionCard, { attachTo: document.body, props: { room: 'r', seq: 3, mine: false } })
+    expect(read).not.toHaveBeenCalled()
+    await w.get('[aria-label="预览任务评论"]').trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledWith('r', 3, expect.any(AbortSignal))
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('请验收')
+    expect(w.emitted('open')).toBeUndefined()
+    Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '跳转到原评论')!.click()
+    await flushPromises()
+    expect(w.emitted('open')).toEqual([[source]])
+  })
+
   it('原位编辑长消息，保存失败保留修改，重试沿用原消息版本', async () => {
     const conversation = page(1, 1)
     const original = Object.assign(conversation.messages[0]!, {
