@@ -242,7 +242,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | --- | --- |
 | GET 根路径、GET /contacts | 返回本人的 rooms、people、calls 和可联系的其他已绑定账号。每个房间的 firstUnreadSeq 为首条未读序号，latestUnreadSeq 为最新一条来自其他成员的未读序号，已全部读完时两者均为空。被移除的成员再访问返回 404 |
 | POST 根路径 | members 传其他成员 ID。双人私聊按双方 ID 去重，多人传 title 和稳定 nonce，重复请求不恢复退群者 |
-| PATCH /{id} | pinned、muted 为个人设置。群主修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
+| PATCH /{id} | pinned、muted 为个人设置。群主及群管理员修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
 | GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。按时间正序排列，引用遵守同一可见边界 |
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file，单件上限 20 MiB。相同发送人、会话和 nonce 重试返回原序号 |
 | GET /{id}/files/{seq} | 再查成员权限，返回禁止缓存的二进制附件。未写入组织文件库 |
@@ -259,11 +259,29 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 
 - `GET /api/conversations/filters/{group}` 返回当前成员在对应分组中的会话 ID。`mentions` 使用编辑器写入的 `@姓名` 提及，`discussions` 查找可见的引用讨论，`documents` 查找已添加云文档的群聊。
 
-- `POST /api/conversations` 传入 `group: true` 可创建独立群聊，允许暂不邀请成员。群主可用 `PATCH /api/conversations/{id}` 的 `title` 改名；`DELETE /api/conversations/{id}` 解散群，立即撤销成员访问与机器人地址。
+- `POST /api/conversations` 传入 `group: true` 可创建独立群聊，允许暂不邀请成员。群主及群管理员可用 `PATCH /api/conversations/{id}` 的 `title` 改名；仅群主可用 `DELETE /api/conversations/{id}` 解散群，立即撤销成员访问与机器人地址。
 - `PATCH /api/conversations/{id}/organization` 仅修改当前成员的 `flagged`、`label`、`unread` 或 `completed`。完成后的会话可在「已完成」恢复；出现新消息时自动回到列表。原有置顶、静音仍走会话设置接口。
-- 群主使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。
-- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主可确认后用 `POST .../bots/{bot}/reset` 更换地址。
+- 群主在「群设置 → 群成员 → 设置群管理员」任免当前群的管理员，接口为 `PUT /api/conversations/{id}/members/{member}/admin?enabled=true|false`。会话成员的 `groupAdmin` 字段表示当前角色。群管理员可邀请或移除普通成员，退群后再次加入时恢复为普通成员。仅群主可移除其他管理员、任免管理员或解散群。
+- 群主及群管理员使用 `PUT /api/conversations/{id}/profile` 保存群名称、描述及头像。群头像支持文字、颜色、描边及上传图片。邀请成员沿用会话 PATCH 的 `invite`，批量移除使用 `POST .../members/remove`，正文为成员 ID 数组。
+- `GET /api/conversations/{id}/bots` 为群成员列出机器人资料。群主及群管理员可向该地址 POST 名称、描述及头像，并在 `.../bots/{bot}` 使用 GET 查看 Webhook 密钥、PUT 编辑资料、DELETE 移除。新密钥加密保存。旧版仅存摘要的机器人仍可投递，群主及群管理员可确认后用 `POST .../bots/{bot}/reset` 更换地址。
 - 向机器人专属地址 `POST /api/public/group-hook/{token}`，使用 `Content-Type: application/json`，正文可为 `{"text":"构建已完成"}` 或 `{"msg_type":"text","content":{"text":"构建已完成"}}`。地址只允许向绑定群投递，成功返回消息序号，移除后返回 404。请将地址作为凭据保存。
+- 群通知也支持飞书 v1 卡片格式的一个子集。使用 `msg_type: "interactive"`，标题和正文使用 `plain_text`，操作区支持 HTTPS 链接按钮。聊天记录显示卡片，引用和搜索使用可读文字。示例：
+
+```json
+{
+  "msg_type": "interactive",
+  "card": {
+    "header": {"title": {"tag": "plain_text", "content": "WAO · main 更新"}},
+    "elements": [
+      {"tag": "div", "text": {"tag": "plain_text", "content": "群通知支持卡片"}},
+      {"tag": "action", "actions": [
+        {"tag": "button", "text": {"tag": "plain_text", "content": "查看提交"}, "url": "https://github.com/wayuwadi/wao/commits/main/"}
+      ]}
+    ]
+  }
+}
+```
+
 - 文字与附件消息可附带 `richBody`，行内表情通过带有表情键的 span 随正文传输，同时保留纯文本 `body` 用于搜索和旧客户端。多附件按顺序独立入队，每个附件复用自己的发送编号重试。
 - `PUT /api/conversations/avatar` 接受当前成员的 256 × 256 PNG。查询本人的版本使用同路径 GET，`GET /api/conversations/avatars/{member}` 仅向本人或同会话成员返回图片。上述会话管理接口使用成员登录态，工作区 MCP 与 CLI 令牌维持原授权范围。
-- 群页签使用 `GET /api/conversations/{id}/tabs`。群主可更新 `PUT .../announcement` 与增删 `.../links`。群成员可通过 `PUT .../pins/{seq}?pinned=true` 标记可见消息，并用 `GET .../entries?pins=true|false&before=序号` 分页浏览 Pin 或附件，沿用入群可见边界。
+- 群页签使用 `GET /api/conversations/{id}/tabs`。群主及群管理员可更新 `PUT .../announcement` 与增删 `.../links`。群成员可通过 `PUT .../pins/{seq}?pinned=true` 标记可见消息，并用 `GET .../entries?pins=true|false&before=序号` 分页浏览 Pin 或附件，沿用入群可见边界。

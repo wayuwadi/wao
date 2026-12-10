@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import * as api from '@/api/conversations'
-const props = defineProps<{ room: string; owner: boolean }>()
+const props = defineProps<{ room: string; canManage: boolean }>()
 const emit = defineEmits<{ active: [value: boolean]; locate: [seq: number] }>()
 const tabs = [
   ['云文档', 'ri-file-text-line'],
@@ -127,7 +127,7 @@ onMounted(() => {
     >
       <i :class="icon" /> {{ name }}
     </button>
-    <button v-if="owner" aria-label="管理群页签" title="管理群页签" @click="select('管理群页签')">
+    <button v-if="canManage" aria-label="管理群页签" title="管理群页签" @click="select('管理群页签')">
       <i class="ri-add-line" />
     </button>
   </nav>
@@ -136,7 +136,7 @@ onMounted(() => {
     <template v-if="active === '群公告'">
       <div v-if="draft === undefined">
         <p class="im-body">{{ announcement || '暂无群公告' }}</p>
-        <button v-if="owner" @click="draft = announcement">编辑群公告</button>
+        <button v-if="canManage" @click="draft = announcement">编辑群公告</button>
       </div>
       <form v-else @submit.prevent="saveAnnouncement">
         <textarea
@@ -198,7 +198,7 @@ onMounted(() => {
         >{{ l.title }}</a
       >
       <button
-        v-if="owner"
+        v-if="canManage"
         @click="addDocument"
       >
         添加文档链接

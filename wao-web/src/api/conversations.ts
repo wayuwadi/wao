@@ -26,6 +26,7 @@ export interface Room {
   firstUnreadSeq?: number | null
 }
 export interface Participant {
+  groupAdmin?: boolean
   roomId: string
   memberId: string
   avatarVersion?: number | null
@@ -117,6 +118,8 @@ export const profileAvatar = (room: string, version: number, bot?: string) =>
   path + '/' + room + (bot ? '/bots/' + bot : '/profile') + '/avatar?v=' + version
 export const saveProfile = (room: string, input: GroupProfile, bot?: string) =>
   data<void>(http.put(path + '/' + room + (bot ? '/bots/' + bot : '/profile'),input))
+export const setGroupAdmin = (room: string, member: string, enabled: boolean) =>
+  data<void>(http.put(path + '/' + room + '/members/' + encodeURIComponent(member) + '/admin', null, { params: { enabled } }))
 export const removeMembers = (room: string, members: string[]) =>
   data<void>(http.post(path + '/' + room + '/members/remove',members))
 export const botDetail = (room: string, bot: string) =>

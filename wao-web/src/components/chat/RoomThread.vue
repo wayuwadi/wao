@@ -48,6 +48,8 @@ const store = useConversations(),
 const account = session.account?.accountId,
   me = session.userId,
   id = props.room.id
+const isOwner = computed(() => me === props.room.ownerId)
+const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
 const outgoing = computed(() =>
   outbox.entries.filter((e) => e.roomId === id && e.joinedSeq === props.room.joinedSeq),
@@ -1031,7 +1033,7 @@ onBeforeUnmount(() => {
         <i class="ri-more-fill" />
       </button>
     </header>
-    <GroupConversationTabs v-if="!room.direct" :room="id" :owner="me === room.ownerId" @active="groupTabActive=$event" @locate="jump" />
+    <GroupConversationTabs v-if="!room.direct" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
     <button v-if="offer && !call" class="im-more" @click="call = offer.video ? 'video' : 'audio'">
       {{ offer.count }} 人正在通话 · 加入{{ offer.video ? '视频' : '语音' }}
     </button>
@@ -1081,7 +1083,7 @@ onBeforeUnmount(() => {
             <small v-if="m.recalled">撤回了一条消息</small>
             <template v-else>
               <div class="im-bubble-line">
-                <div class="im-bubble" tabindex="0" @keydown.shift.f10="showMessageMenu($event, m)">
+                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" tabindex="0" @keydown.shift.f10="showMessageMenu($event, m)">
                   <button v-if="m.replySeq" class="im-quote im-clip" @click="jump(m.replySeq)">
                     {{ m.quote }}
                   </button>
@@ -1314,12 +1316,12 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
-    <GroupBots v-else-if="drawer==='bots'" :room-id="id" :owner="me===room.ownerId"/>
-    <GroupProfile v-else-if="drawer==='profile'" :room="room" :owner="me===room.ownerId" @saved="store.refresh()"/>
+    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots'" :room-id="id" :can-manage="canManage"/>
+    <GroupProfile v-else-if="drawer==='profile'" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
     <template v-else-if="drawer === 'info'">
       <template v-if="!room.direct">
-        <button class="im-profile-link" @click="drawer='profile'"><GroupAvatar :room="room"/><span class="im-grow"><b>{{title}}</b><small>{{me===room.ownerId?'编辑群信息':'查看群信息'}}</small></span><i class="ri-arrow-right-s-line"/></button>
-        <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="me===room.ownerId" @saved="store.refresh()"/>
+        <button class="im-profile-link" @click="drawer='profile'"><GroupAvatar :room="room"/><span class="im-grow"><b>{{title}}</b><small>{{canManage?'编辑群信息':'查看群信息'}}</small></span><i class="ri-arrow-right-s-line"/></button>
+        <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
         <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
       </template>
       <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><img v-if="avatarFor(p.memberId)" :src="avatarFor(p.memberId)" alt="" /><template v-else>{{p.name.slice(0,1)}}</template></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>

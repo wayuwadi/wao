@@ -5,7 +5,7 @@ import { avatarColors, avatarPng } from '@/utils/chatAvatar'
 import GroupAvatar from './GroupAvatar.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-const props = defineProps<{ room: Room; owner: boolean }>()
+const props = defineProps<{ room: Room; canManage: boolean }>()
 const emit = defineEmits<{ saved: [] }>()
 const form = ref<GroupProfile>({
   name: props.room.title,
@@ -55,18 +55,18 @@ async function save(value: GroupProfile) {
     <button
       class="im-profile-link"
       aria-label="群头像"
-      :disabled="!owner"
+      :disabled="!canManage"
       @click="() => {
         avatar = { ...form }
         error = ''
       }"
     >
-      <b>群头像</b><GroupAvatar :room="room" /><i v-if="owner" class="ri-arrow-right-s-line" />
+      <b>群头像</b><GroupAvatar :room="room" /><i v-if="canManage" class="ri-arrow-right-s-line" />
     </button>
   </section>
   <form class="im-pref-section" @submit.prevent="save(form)">
     <label
-      >群名称<input v-model="form.name" class="im-field" maxlength="80" :readonly="!owner"
+      >群名称<input v-model="form.name" class="im-field" maxlength="80" :readonly="!canManage"
     /></label>
     <label
       >群描述<textarea
@@ -74,11 +74,11 @@ async function save(value: GroupProfile) {
         class="im-field"
         maxlength="256"
         placeholder="请输入群描述"
-        :readonly="!owner"
+        :readonly="!canManage"
       />
     </label>
     <WaoButton
-      v-if="owner"
+      v-if="canManage"
       type="submit"
       :loading="busy"
       :disabled="

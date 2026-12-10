@@ -434,6 +434,33 @@
 .im-rich .tiptap { min-height: 2em; outline: none; padding: 4px 6px; overflow-wrap: anywhere; }
 .im-formatted { overflow-wrap: anywhere; white-space: normal; }
 .im-formatted p, .im-rich p { margin: 0; }
+.im .im-bubble.im-bot-card {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--rim);
+  background: var(--wao-bg-card);
+}
+.im-bot-card .im-formatted p {
+  padding: 0 14px;
+  margin: 9px 0;
+  white-space: pre-line;
+}
+.im-bot-card .im-formatted p:first-child {
+  padding: 8px 14px;
+  margin-top: 0;
+  background: var(--tint);
+  color: var(--ink);
+}
+.im-bot-card .im-formatted a {
+  display: inline-block;
+  padding: 3px 10px;
+  margin: 2px 4px 2px 0;
+  border-radius: var(--wao-radius-control);
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  text-decoration: none;
+}
+.im-bot-card .im-formatted a:hover { text-decoration: underline; }
 .im-compose.im-expanded { position: absolute; inset: 58px 0 0; margin: 0; z-index: 3; padding: var(--wao-space-2); }
 .im-expanded .im-compose-scroll { flex: 1; max-height: none; }
 .im-expanded .im-emoji-picker { bottom: 48px; }
