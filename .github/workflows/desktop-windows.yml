@@ -158,7 +158,7 @@ jobs:
   desktop:
     needs: [route, frozen]
     if: >-
-      always() && needs.route.result == 'success' &&
+      !cancelled() && needs.route.result == 'success' &&
       (needs.route.outputs.kind == 'full' || needs.route.outputs.kind == 'windows' || (needs.route.outputs.kind == 'freeze' &&
       needs.frozen.result == 'success'))
     runs-on: windows-latest
