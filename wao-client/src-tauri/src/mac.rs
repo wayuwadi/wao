@@ -19,6 +19,9 @@ use tauri_plugin_notification::NotificationExt;
 #[path = "saved_login.rs"]
 mod saved_login;
 
+#[path = "ui_update.rs"]
+mod ui_update;
+
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
@@ -882,6 +885,9 @@ async fn workspace(
             }
             let update = v.prepared.insert(PreparedUpdate::Local(release, bytes));
             return Ok(update.metadata());
+        }
+        if action.starts_with("ui_") {
+            return ui_update::command(&app, &state, &profile, &action, &args);
         }
         if action == "read" {
             let key = label.strip_prefix("reader-").ok_or("阅读窗口无效")?;

@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: wao-desktop-update
+  group: wao-desktop-update-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 jobs:
   publish:
@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 330
     environment: production
     env:
+      DESKTOP_BUILD_RUN: ${{ github.event.workflow_run.id }}
       RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

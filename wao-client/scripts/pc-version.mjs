@@ -38,7 +38,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (version === '--main-build') {
     const count = execFileSync('git', ['rev-list', '--first-parent', '--count', 'HEAD'], { encoding: 'utf8' }).trim()
     if (!/^[1-9]\d*$/.test(count)) throw Error('无法确定 main 构建序号')
-    version = pcVersion().split('-')[0] + '-alpha.' + count
+    const configured = pcVersion()
+    const [major, minor, patch] = configured.split('-')[0].split('.')
+    const base = configured.includes('-') ? configured.split('-')[0] : [major, minor, Number(patch) + 1].join('.')
+    if (process.env.WAO_FROZEN_UI && configured.includes('-')) throw Error('定版时请同步设置两端正式版本号')
+    version = process.env.WAO_FROZEN_UI ? configured.split('-')[0] : base + '-alpha.' + count
   }
   console.log(pcVersion(version))
 }

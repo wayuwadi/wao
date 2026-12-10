@@ -44,7 +44,7 @@ declare global {
       last: string
       status: string
       details(): void
-      update: { phase: string; version: string; notes: string; message: string }
+      update: { kind?: 'ui'; phase: string; version: string; notes: string; message: string }
       restartUpdate(): Promise<void>
       bindUpdateGuard(save?: () => Promise<boolean>): void
     }

@@ -263,7 +263,10 @@ def fetch_desktop(config, sha, run, platform, address):
 
 
 def desktop_bundle(config, sha, run, platform, source):
-    queue = Path(config["desktopQueue"]) / sha / run
+    queue = Path(config["desktopQueue"])
+    if platform == "ui":
+        queue = queue / "ui"
+    queue = queue / sha / run
     queue.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=queue, delete=False) as archive:
         incoming = Path(archive.name)
@@ -342,6 +345,30 @@ def main():
     elif match := re.fullmatch(f"publish ({IDENTIFIER})", command):
         with release_lock(base):
             promote(base, match[1])
+    elif match := re.fullmatch(f"ui-fetch ({SHA}) ([1-9][0-9]{{0,19}})", command):
+        address = sys.stdin.buffer.read(8194).decode("ascii").strip()
+        fetch_desktop(config, *match.groups(), "ui", address)
+    elif match := re.fullmatch(f"ui-publish ({SHA})", command):
+        import ui_channel
+        from sign_desktop import github
+        with release_lock(base):
+            status = ui_channel.publish(base, config, match[1], github)
+        if status in {"published", "superseded"}:
+            queued = Path(config["desktopQueue"]) / "ui" / match[1]
+            if queued.is_dir():
+                shutil.rmtree(queued)
+        print(status)
+    elif match := re.fullmatch(f"ui-timing ({SHA})", command):
+        timing = read(Path(config["desktopInbox"]) / "ui" / match[1] / "timing.json")
+        print(float(timing["signSeconds"]))
+    elif match := re.fullmatch(f"ui-export ([a-f0-9]{{64}}) ({SHA})", command):
+        import ui_channel
+        with release_lock(base):
+            active = read(base / "active.json")
+            if not re.fullmatch(IDENTIFIER, active["id"]):
+                raise ValueError("Invalid active release")
+            key = read(base / "releases" / active["id"] / "wao-client/src-tauri/tauri.conf.json")["plugins"]["updater"]["pubkey"]
+            ui_channel.export(config, *match.groups(), sys.stdout.buffer, key)
     elif match := re.fullmatch(f"desktop-fetch ({SHA}) ([1-9][0-9]{{0,19}}) (mac|windows)", command):
         if read(base / "active.json")["sha"] != match[1]:
             raise ValueError("Wait for the matching website before delivering desktop artifacts")

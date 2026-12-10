@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
+import { withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -110,6 +111,40 @@ function bindUpdateGuard(save?: () => Promise<boolean>) {
   saveWorkspace = save;
 }
 const installedVersion = ref("");
+async function saveForUpdate() {
+  if (!saveWorkspace || busy.value || failure.value || !(await saveWorkspace())) return false;
+  await writes;
+  return !saving.value && !failure.value && !busy.value && !syncing.value;
+}
+type UiStatus = { version: number; pending?: number; sequence?: number; recovery: boolean }
+const ui = ref<UiStatus>()
+const uiMessage = ref("")
+const applyingUi = ref(false)
+let checkingUi = false
+let nextUiCheck = 0
+async function checkUi(manual = false) {
+  if (!import.meta.env.PROD || !session.value?.online || !navigator.onLine ||
+      checkingUi || (!manual && Date.now() < nextUiCheck)) return
+  checkingUi = true
+  nextUiCheck = Date.now() + updateInterval
+  try { ui.value = await call<UiStatus>("ui_check"); uiMessage.value = "" }
+  catch { uiMessage.value = "界面更新检查失败，稍后自动重试" }
+  finally { checkingUi = false }
+}
+async function applyUi() {
+  if (!ui.value?.sequence || updating.value) return
+  applyingUi.value = true
+  const sequence = ui.value.sequence
+  try {
+    if (!(await waitForIdle(() => syncing.value || busy.value || saving.value > 0)) || !(await saveForUpdate())) {
+      uiMessage.value = "请等待草稿保存、同步和备份完成后重试"
+      return
+    }
+    const windows = await call<string[]>("ui_windows")
+    await withSavedWindows(windows, () => call("ui_apply", { sequence, windows }))
+  } catch (error) { uiMessage.value = String(error) }
+  finally { applyingUi.value = false }
+}
 const updater = autoUpdate({
   prepareLocal: !windows && import.meta.env.PROD
     ? () => session.value ? call("prepare_local_update") : Promise.resolve(null)
@@ -118,17 +153,7 @@ const updater = autoUpdate({
     import.meta.env.PROD && !!session.value?.online && navigator.onLine,
   prepare: () => call("prepare_update"),
   wait: () => waitForIdle(() => syncing.value || busy.value || saving.value > 0),
-  save: async () => {
-    if (
-      !saveWorkspace ||
-      busy.value ||
-      failure.value ||
-      !(await saveWorkspace())
-    )
-      return false;
-    await writes;
-    return !saving.value && !failure.value && !busy.value && !syncing.value;
-  },
+  save: saveForUpdate,
   install: async (version) => {
     try { await call("install_update", { version }); }
     catch (error) {
@@ -138,7 +163,7 @@ const updater = autoUpdate({
     }
   },
 });
-const updating = computed(() => updater.state.phase === "installing");
+const updating = computed(() => applyingUi.value || updater.state.phase === "installing");
 const blocking = ref<HTMLDialogElement>();
 const updateProblem = ref<HTMLDialogElement>();
 const updateReason = ref("");
@@ -355,7 +380,7 @@ async function open(args: object) {
     } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
     if (s.online) void sync("open");
-    void updater.check();
+    void updater.check(); void checkUi();
   } finally {
     busy.value = false;
   }
@@ -979,18 +1004,19 @@ onMounted(() => {
       void persistAssetFailures(cleared);
     }
     void sync("online");
-    void updater.check();
+    void updater.check(); void checkUi();
   };
   const onFocus = () => {
     void sync("focus");
-    void updater.check();
+    void updater.check(); void checkUi();
   };
   window.addEventListener("offline", onOffline);
   window.addEventListener("online", onOnline);
   window.addEventListener("focus", onFocus);
+  void call<UiStatus>("ui_status").then(value => { ui.value = value }).catch(() => {});
   void getVersion().then((v) => (installedVersion.value = v)).catch(() => {});
   const tUpdate = setInterval(() => {
-    if (session.value) void updater.check();
+    if (session.value) { void updater.check(); void checkUi(); }
   }, updateInterval);
   const tSync = setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
@@ -1160,8 +1186,10 @@ defineExpose({
     await call("task_record_clear", { key, operation });
   },
   bindUpdateGuard,
-  update: updater.state,
-  restartUpdate: updater.restart,
+  update: computed(() => ui.value?.pending && !["ready", "installing"].includes(updater.state.phase)
+    ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
+        notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),
+  restartUpdate: () => ui.value?.pending && updater.state.phase !== "ready" ? applyUi() : updater.restart(),
   preference,
   open,
   lock,
@@ -1186,7 +1214,8 @@ defineExpose({
     <WaoButton @click="updateProblem?.close()">知道了</WaoButton>
   </dialog>
   <dialog ref="blocking" class="storage upgrade" aria-label="正在升级" @cancel.prevent>
-    <UpgradeProgress v-if="updating" :version="updater.state.version" :step="updater.state.step" />
+    <p v-if="applyingUi" role="status">正在保存工作区并刷新界面…</p>
+    <UpgradeProgress v-else-if="updating" :version="updater.state.version" :step="updater.state.step" />
   </dialog>
   <dialog
     ref="popup"
@@ -1339,7 +1368,12 @@ defineExpose({
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
       <h3>版本更新</h3>
-      <p v-if="installedVersion">当前版本 {{ installedVersion }}</p>
+      <p v-if="installedVersion">安装包版本 {{ installedVersion }}</p>
+      <p v-if="ui">界面版本 UI {{ ui.version }}</p>
+      <p v-if="ui?.pending" role="status">界面更新已就绪 · UI {{ ui.pending }}</p>
+      <WaoButton v-if="ui?.pending" :disabled="updating" @click="applyUi">保存并刷新</WaoButton>
+      <p v-if="ui?.recovery">界面资源缺失，下次启动恢复上一版。</p>
+      <p v-if="uiMessage" role="status">{{ uiMessage }}</p>
       <p>{{ updater.state.message }}</p>
       <WaoButton v-if="updater.state.phase === 'ready'" @click="updater.restart"
         >重启并升级</WaoButton
@@ -1349,7 +1383,7 @@ defineExpose({
         :disabled="
           (windows && !session.online) || updating || updater.state.phase === 'checking'
         "
-        @click="updater.check(true)"
+        @click="updater.check(true); checkUi(true)"
         >检查更新</WaoButton
       >
       <h3>加密备份</h3>

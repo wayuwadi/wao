@@ -6,6 +6,7 @@ import { macSession } from '@/api/mac'
 
 const session = useSessionStore()
 const workspace = useDataStore()
+const mayDownload = ref(false)
 const partner = ref(''), title = ref(''), message = ref(''), busy = ref(false)
 type Client = ReturnType<typeof macSession>
 const pairs = ref<Awaited<ReturnType<Client['libraries']>>>([])
@@ -19,6 +20,7 @@ async function run(action: (client: Client) => Promise<string>) {
 }
 async function inspect(client: Client) {
   partner.value = (await client.status()).partner
+  mayDownload.value = true
   const rows = await client.libraries()
   pairs.value = rows.filter(k => k.status?.startsWith('双人:'))
   await workspace.hydrate(['knowledge'])
@@ -42,6 +44,10 @@ async function create(client: Client) {
     <div class="card-title">桌面端 · 同步与备份</div>
     <button class="btn-ghost" :disabled="busy" @click="run(inspect)">检查桌面同步</button>
     <p class="hint" role="status" style="overflow-wrap:anywhere">{{ message }}</p>
+    <p v-if="mayDownload" class="hint">
+      <a href="/api/desktop-updates/windows/download" download>下载 Windows 桌面版</a>
+      · <a href="/api/desktop-updates/mac/download" download>下载 Mac 桌面版（Apple 芯片）</a>
+    </p>
     <template v-if="partner">
       <div class="hint">新库仅你和 {{ session.memberById(partner).name }}（{{ partner }}）可以查看和编辑。</div>
       <form class="credential-form" @submit.prevent="run(create)">

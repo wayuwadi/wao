@@ -32,7 +32,7 @@ flowchart TD
 
 ## 桌面更新自动发布
 
-主分支的 PC desktop 为 Mac arm64 和 Windows x64 构建同一版本。正式版本沿用主版本号，以主分支提交的第一父链计数作为 alpha 序号，同一提交重跑沿用原版本。网页或后端单独更新时也生成配套安装包。
+主分支的 PC desktop 为 Mac arm64 和 Windows x64 构建同一版本。正式版本沿用主版本号，以主分支提交的第一父链计数作为 alpha 序号，同一提交重跑沿用原版本。热更开关关闭期间，main 继续生成配套安装包。
 
 仓库变量 `WAO_DESKTOP_AUTO_ENABLED=true` 启用 Desktop update delivery。它等待网站切换到同一提交，通过生产环境已有的受限 SSH 入口发送短时下载地址，由 Windows2 直接取回两份 GitHub 原始 ZIP。Windows2 签名任务用 GitHub 的工作流、提交、仓库和制品摘要独立核对后，使用原生 Tauri CLI 为两端和发布收据签名。接收器按活动网站公钥验签，最后原子切换共享清单。迟到的构建让位于更新的 main。可在 Actions 手动重跑 Desktop update delivery 恢复中断的交付。
 
@@ -42,3 +42,15 @@ flowchart TD
 - 签名任务使用独立的非管理员账号。管理员安装本仓库的 `sign_desktop.py`、`receive.py`、Node 和与 `wao-client/package-lock.json` 匹配的 Tauri CLI。签名目录放置 `updater.key` 和 `updater.key.pub`。同目录私有配置包含 `desktopQueue`、`desktopInbox` 和指向受信任 Node 程序的 `verificationNode`。任务账号可读取程序和密钥、读取传输目录、写入签名收件目录。接收器的 `verificationNode` 指向部署账号可执行、由管理员维护的 Node 程序。签名收件目录向部署账号授予继承的只读权限。部署账号不能读取签名密钥。私钥备份须按主机私有凭据流程保存。
 - 在任务计划程序按分钟执行 `python sign_desktop.py`，设置同一时刻仅允许运行一个实例。程序只处理当前 main 的完整制品对，失败可重试。网页活动版本、签名收据和两端验签均满足后，Actions 才报告发布成功。
 - 首次换钥由成员从 WAO 授权下载入口安装一次带新公钥的正式基础包，保留现有应用标识与账号数据。之后联网登录，应用准备好更新后点击「升级」。发布状态和用户实际安装版本分别核对。停用自动发布可关闭 `WAO_DESKTOP_AUTO_ENABLED`；回退清单沿用现有签名历史。
+
+
+## 桌面界面 dev 频道
+
+基础包内置界面和接口指纹。已获桌面更新权限的成员联网登录后，每分钟查询一次兼容更新。设置中的「版本更新」分别显示安装包和界面版本。待生效版本可在保存后刷新，也可在下次启动时使用。离线使用本机已验证的资源。
+
+1. Windows2 管理员将当前版本的 `receive.py`、`ui_channel.py`、`sign_desktop.py` 以及更新的 `prepare-private-updates.py` 安装到已有受限接收器和私有签名任务的程序目录。接收端保留已有 Node 验签工具。沿用原密钥和账号隔离，签名账号另需读取已发布的 UI 资源，以便签署回退。资源保存在私有配置的 `desktopReleaseDirectory/ui/dev`。先备份现行程序和清单；保持 `WAO_DESKTOP_UI_ENABLED` 关闭。
+2. 部署 API 和基础整包，旧客户端沿原有安装包渠道升级。授权会话读取 `/api/desktop-updates/ui/dev/latest.json`，空频道返回 204；带 `?abi=<指纹>` 返回该基础包最新兼容的签名清单。资源地址为同目录的 `<sha256>.zip`。启动失败自动恢复上一可用界面，内置界面可离线启动。
+3. 测试一个比基础包更新、原生接口兼容的 main 提交。在 PC desktop 手动选择 `trial-ui`。签名机核对官方成功构建、同提交 Source checks、GitHub 制品摘要与签名公钥；接收器核对签名及所需后端提交已经上线，再原子更新频道。用 Windows 验证在线刷新和保存失败，用 Mac 构建与自动测试验证同一资源；Mac 用户自行下载安装并试用。验证通过后设置 `WAO_DESKTOP_UI_ENABLED=true`。两类桌面发布都沿用 `WAO_DESKTOP_AUTO_ENABLED`。
+4. 开关开启后，常规界面变更走单次桌面模式构建；服务端单独变更只发服务端；原生、依赖、构建配置以及无法分类的变更走双端整包。网站继续沿 production 环境交付。Actions 的 UI job 和发布摘要记录构建、传输、签名等待以及源码检查完成至频道回执的时间。
+5. 定版时先运行 `npm --prefix wao-client run pc:version -- 2.3.0`（用本次正式版本号替换示例），在同一个 PR 中提交 `wao-client/ui-release.json`，填入 `{"operation":"freeze","commit":"已验收界面的40位提交","sha256":"已验收归档的64位摘要"}`。合入 main 后从已签名历史导出并固定该份字节，Mac 和 Windows 构建时复核摘要、来源和兼容性。两个包通过原发布流程分发。已授权成员可在网页「设置 → 账号与登录 → 检查桌面同步」下载当前双端安装包，新装时直接加载内置界面。改变原生接口后需先验收兼容的候选包。
+6. 回退时单独提交同一文件，把 operation 改为 `rollback`，并填入上一可用资源的提交和摘要。新清单使用本次 main 的递增序号，已下载问题版的客户端也能恢复。发布目录保留最近 20 个发布序号、每个原生接口最新兼容资源和定版引用。紧急暂停新热更时关闭 `WAO_DESKTOP_UI_ENABLED`。用户数据、草稿和本地密钥独立于界面资源。

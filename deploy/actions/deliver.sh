@@ -27,11 +27,51 @@ publish() {
   python3 deploy/actions/check_public.py "$sha"
   echo "Verified active release $id and public readiness" >> "$GITHUB_STEP_SUMMARY"
 }
-current_main
+if [[ "$action" == ui-export ]]; then
+  current_main
+  digest=$(jq -er .sha256 wao-client/ui-release.json)
+  commit=$(jq -er .commit wao-client/ui-release.json)
+  [[ "$digest" =~ ^[a-f0-9]{64}$ && "$commit" =~ ^[a-f0-9]{40}$ ]]
+  remote "ui-export $digest $commit" > ui.zip
+  [[ "$(sha256sum ui.zip | cut -d' ' -f1)" == "$digest" ]]
+  exit 0
+fi
 if [[ "$action" == desktop-auto ]]; then
-  run=$(gh api "repos/wayuwadi/wao/actions/workflows/desktop-windows.yml/runs?branch=main&head_sha=$sha&status=success" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .head_repository.full_name=="wayuwadi/wao")] | first.id')
+  run=${DESKTOP_BUILD_RUN:-$(gh api "repos/wayuwadi/wao/actions/workflows/desktop-windows.yml/runs?branch=main&head_sha=$sha&status=success" --jq '[.workflow_runs[] | select((.event=="push" or .event=="workflow_dispatch") and .head_repository.full_name=="wayuwadi/wao")] | first.id')}
   [[ "$run" =~ ^[0-9]+$ ]]
   gh api "repos/wayuwadi/wao/actions/runs/$run/artifacts" > "$work/artifacts.json"
+  ui=$(jq -r '[.artifacts[] | select(.name=="WAO-desktop-ui" and (.expired|not))] | first.id // empty' "$work/artifacts.json")
+  if [[ -n "$ui" ]]; then
+    [[ "$ui" =~ ^[0-9]+$ ]]
+    start=$SECONDS
+    checked=$(gh api "repos/wayuwadi/wao/actions/workflows/source-check.yml/runs?event=push&branch=main&head_sha=$sha" --jq '[.workflow_runs[]|select(.conclusion=="success")]|first.updated_at // empty')
+    gh api "repos/wayuwadi/wao/actions/runs/$run/jobs" --jq '.jobs[]|select(.name=="ui")|"UI build: "+.started_at+" → "+.completed_at' >> "$GITHUB_STEP_SUMMARY"
+
+    curl --fail --silent --show-error --dump-header "$work/headers" --output /dev/null \
+      --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/wayuwadi/wao/actions/artifacts/$ui/zip"
+    sed -nE 's/^[Ll]ocation:[[:space:]]*(.*)\r$/\1/p' "$work/headers" > "$work/address"
+    test -s "$work/address"
+    remote "ui-fetch $sha $run" < "$work/address"
+    echo "UI artifact transferred in $((SECONDS-start))s" >> "$GITHUB_STEP_SUMMARY"
+    for ((i=0; i<540; i++)); do
+      state=$(remote "ui-publish $sha" | tr -d '\r') || { sleep 15; continue; }
+      if [[ "$state" == published || "$state" == superseded ]]; then
+        if [[ -z "$checked" ]]; then
+          checked=$(gh api "repos/wayuwadi/wao/actions/workflows/source-check.yml/runs?event=push&branch=main&head_sha=$sha" --jq '[.workflow_runs[]|select(.conclusion=="success")]|first.updated_at // empty')
+        fi
+        if [[ -n "$checked" ]]; then echo "Source checks to channel receipt: $(( $(date +%s) - $(date -d "$checked" +%s) ))s" >> "$GITHUB_STEP_SUMMARY"; fi
+        echo "Private signer verification and signing: $(remote "ui-timing $sha" | tr -d '\r')s" >> "$GITHUB_STEP_SUMMARY"
+        echo "UI $state after $((SECONDS-start))s including private signing and backend readiness" >> "$GITHUB_STEP_SUMMARY"
+        exit 0
+      fi
+      sleep 15
+    done
+    exit 1
+  fi
+  if ! jq -e 'any(.artifacts[]; .name=="WAO-Mac-arm64-internal")' "$work/artifacts.json" >/dev/null; then
+    echo "This change requires no desktop delivery" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
   for ((i=0; i<540; i++)); do
     current_main
     [[ "$(remote base | tr -d '\r')" == "$sha" ]] && break
@@ -69,6 +109,7 @@ if [[ "$action" == desktop-auto ]]; then
   echo 'Desktop manifest did not reach the requested commit' >&2
   exit 1
 fi
+current_main
 if [[ "$action" == desktop ]]; then
   remote "desktop $sha"
   exit 0

@@ -93,7 +93,11 @@ def publish(root, raw, destination, sha, *, node=None, automatic=False):
     version = version_of(root)
     if automatic:
         candidate = json.loads((raw / "release.json").read_text(encoding="utf-8"))["version"]
-        if not re.fullmatch(re.escape(version.split("-")[0]) + r"-alpha\.[1-9][0-9]{0,8}", candidate):
+        base = version.split("-")[0]
+        if "-" not in version:
+            major, minor, patch = base.split(".")
+            base = f"{major}.{minor}.{int(patch) + 1}"
+        if not (candidate == version and "-" not in version) and not re.fullmatch(re.escape(base) + r"-alpha\.[1-9][0-9]{0,8}", candidate):
             raise ValueError("Invalid automatic build version")
         version = candidate
     destination.mkdir(parents=True, exist_ok=True)

@@ -33,4 +33,5 @@ app.use(router)
 // 在挂载前初始化主题，避免首屏闪烁
 useTheme()
 
-void prepareNoteDraftStorage().then(() => app.mount('#app'))
+export const mounted = prepareNoteDraftStorage().then(() => app.mount('#app'))
+export const firstRouteReady = router.isReady()
