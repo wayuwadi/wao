@@ -13,6 +13,7 @@ import NavigationContext from '@/components/nav/NavigationContext.vue'
 import { chatLinkTabKey, useChatLinkTabs } from '@/stores/chatLinkTabs'
 import { CHAT_LINK_CHANNEL, chatLinkUrl, isChatLinkIcon, type ChatLinkTarget } from '@/utils/chatLinks'
 import SideNav from '@/components/nav/SideNav.vue'
+import NavIcon from '@/components/nav/NavIcon.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import UploadQueueStatus from '@/components/files/UploadQueueStatus.vue'
 import DataLoadStatus from '@/components/ui/DataLoadStatus.vue'
@@ -36,7 +37,8 @@ import AiAssistantPanel from '@/components/assistant/AiAssistantPanel.vue'
 import FloatingChat from '@/components/chat/FloatingChat.vue'
 import PageSectionNav from '@/components/navigation/PageSectionNav.vue'
 import ReleaseHighlightsHost from '@/components/release/ReleaseHighlightsHost.vue'
-import { externalAppItemId, RETIRED_MODULE_IDS, tabFromRoute } from '@/config/nav'
+import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/config/nav'
+import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
@@ -57,6 +59,7 @@ import type { ModuleId } from '@/types'
 const localHost = desktopHost()
 const router = useRouter()
 const chatLinks = useChatLinkTabs()
+const mobileEntries = ['home', 'todo', 'communication', 'notes'] as const
 const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
 async function quickAction(event: Event) {
@@ -540,13 +543,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     </button>
 
     <nav class="mobile-main-nav" aria-label="手机主入口" :inert="isMobile && mobileMenuOpen">
-      <RouterLink to="/" :class="{ active: route.path === '/' }"
-        ><i :class="route.path === '/' ? 'ri-home-5-fill' : 'ri-home-5-line'"></i>首页</RouterLink
-      >
-      <RouterLink to="/todo"><i class="ri-checkbox-multiple-line"></i>待办</RouterLink>
-      <RouterLink to="/communication"><i class="ri-chat-3-line"></i>消息{{ conversations.unread ? ' · '+(conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</RouterLink>
-      <RouterLink to="/notes"><i class="ri-sticky-note-line"></i>小记</RouterLink>
-      <button ref="mobileMenuButton" aria-label="打开完整菜单" aria-haspopup="dialog" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = true"><i class="ri-menu-line" aria-hidden="true"></i>更多</button>
+      <RouterLink v-for="id in mobileEntries" :key="id" v-slot="{ isExactActive }" :to="MODULES[id].path">
+        <NavIcon class="mobile-entry-icon" :name="id" :artwork="personalNavigationIcon(id)" :active="isExactActive" />
+        <span>{{ MODULES[id].label }}{{ id === 'communication' && conversations.unread ? ' · ' + (conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</span>
+      </RouterLink>
+      <button ref="mobileMenuButton" aria-label="打开完整菜单" aria-haspopup="dialog" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = true">
+        <NavIcon class="mobile-entry-icon" name="navigation" :artwork="personalNavigationIcon('navigation')" :active="mobileMenuOpen" />
+        更多
+      </button>
     </nav>
     <TaskDrawer />
     <TaskAlarmDialog />
@@ -621,10 +625,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     color: var(--wao-text-3);
     background: transparent;
   }
-  .mobile-main-nav i {
-    font-size: 20px;
+  .mobile-main-nav .mobile-entry-icon {
+    inline-size: var(--wao-font-title);
+    block-size: var(--wao-font-title);
+    font-size: var(--wao-font-title);
   }
-  .mobile-main-nav .active,
   .mobile-main-nav .router-link-exact-active {
     color: var(--wao-primary-text);
   }
