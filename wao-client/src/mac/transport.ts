@@ -353,7 +353,9 @@ export async function writeLocal(
 export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
   const path = config.url ?? "";
   if (config.method !== "post" || !(config.data instanceof FormData) ||
-      !(path === "/api/images" || /^\/api\/conversations\/[^/]+\/files$/.test(path))) return;
+      !(path === "/api/images" ||
+        /^\/api\/conversations\/[^/]+\/files$/.test(path) ||
+        /^\/api\/tasks\/[^/]+\/comments\/images$/.test(path))) return;
   const form = new Response(config.data);
   config.headers.setContentType(form.headers.get("Content-Type")!);
   config.data = await form.arrayBuffer();
