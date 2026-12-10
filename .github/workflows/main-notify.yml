@@ -75,15 +75,22 @@ jobs:
             UPGRADE_HINT="说明：本次仅变更 ${MODULES% }，不涉及桌面端包体代码。"
           fi
 
-          MESSAGE=$(printf "【WAO main 更新】%s\n提交：%s · 作者：%s\n%s\n查看：https://github.com/%s/commit/%s" \
-            "$SUBJECT" "$SHORT_SHA" "$COMMIT_ACTOR" "$UPGRADE_HINT" "$REPO_NAME" "$COMMIT_SHA")
-
           URL="https://github.com/$REPO_NAME/commit/$COMMIT_SHA"
           LABEL="查看提交"
+          PR_NUMBER=""
           if [[ "$SUBJECT" =~ \(#([0-9]+)\)$ ]]; then
-            URL="https://github.com/$REPO_NAME/pull/${BASH_REMATCH[1]}"
-            LABEL="查看 PR #${BASH_REMATCH[1]}"
+            PR_NUMBER=${BASH_REMATCH[1]}
+          elif [[ "$SUBJECT" =~ ^Merge[[:space:]]pull[[:space:]]request[[:space:]]#([0-9]+)[[:space:]]from[[:space:]] ]]; then
+            PR_NUMBER=${BASH_REMATCH[1]}
+            TITLE=$(git log -1 --format=%b "$COMMIT_SHA" | awk 'NF && !seen {print; seen=1}')
+            SUBJECT=${TITLE:-$SUBJECT}
           fi
+          if [[ -n "$PR_NUMBER" ]]; then
+            URL="https://github.com/$REPO_NAME/pull/$PR_NUMBER"
+            LABEL="查看 PR #$PR_NUMBER"
+          fi
+          MESSAGE=$(printf "【WAO main 更新】%s\n提交：%s · 作者：%s\n%s\n查看：%s" \
+            "$SUBJECT" "$SHORT_SHA" "$COMMIT_ACTOR" "$UPGRADE_HINT" "$URL")
           BODY=$(jq -cn --arg text "$MESSAGE" --arg subject "$SUBJECT" \
             --arg meta "$SHORT_SHA · $COMMIT_ACTOR" --arg hint "$UPGRADE_HINT" \
             --arg label "$LABEL" --arg url "$URL" '

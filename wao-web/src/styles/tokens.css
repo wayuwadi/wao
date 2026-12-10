@@ -23,7 +23,7 @@
 
   /* 背景层级 */
   --wao-bg-page: #ffffff;
-  --wao-bg-side: #fafafa;
+  --wao-bg-side: #edf2f7;
   --wao-bg-card: #ffffff;
   --wao-bg-sub: #fafafa;
   --wao-bg-sub-2: #f7f7f7;
@@ -342,4 +342,17 @@
   --wao-im-paper: #e4af70;
   --wao-im-forest: #79dca6;
   --wao-im-nebula: #dba3f4;
+}
+
+:root[data-surface='mist']:not([data-theme='dark']) {
+  --wao-bg-page: #f6f8fa;
+  --wao-bg-side: #edf2f7;
+}
+:root[data-surface='neutral']:not([data-theme='dark']) {
+  --wao-bg-page: #ffffff;
+  --wao-bg-side: #fafafa;
+}
+:root[data-surface='mist'][data-theme='dark'] {
+  --wao-bg-page: #15191f;
+  --wao-bg-side: #1b222b;
 }

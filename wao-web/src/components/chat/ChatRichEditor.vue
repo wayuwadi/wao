@@ -11,6 +11,7 @@ const props = defineProps<{
   html: string
   toolbar: boolean
   placeholder: string
+  savedImageUrl?: (index: number) => string
   resolveImage?: (key: string) => File | undefined
   imageVersion?: number
 }>()
@@ -58,11 +59,17 @@ const inlineImage = Node.create({
   addAttributes() {
     return {
       attachmentKey: { default: '' },
+      index: { default: null },
       name: { default: '图片' },
     }
   },
   parseHTML() {
     return [
+      {
+        tag: 'span[data-chat-attachment]',
+        getAttrs: el => props.savedImageUrl && /^\d+$/.test(el.getAttribute('data-chat-attachment') || '')
+          ? { index: Number(el.getAttribute('data-chat-attachment')), name: el.getAttribute('aria-label') || '图片' } : false,
+      },
       {
         tag: 'span[data-chat-attachment-key]',
         getAttrs: (el) => ({
@@ -76,7 +83,7 @@ const inlineImage = Node.create({
     return [
       'span',
       {
-        'data-chat-attachment-key': node.attrs.attachmentKey,
+        [node.attrs.index == null ? 'data-chat-attachment-key' : 'data-chat-attachment']: node.attrs.index ?? node.attrs.attachmentKey,
         'aria-label': node.attrs.name,
       },
     ]
@@ -104,6 +111,10 @@ const inlineImage = Node.create({
       let currentUrl = ''
       let boundFile: File | undefined
       const syncSource = () => {
+        if (node.attrs.index != null && props.savedImageUrl) {
+          img.src = props.savedImageUrl(node.attrs.index)
+          return
+        }
         const file = props.resolveImage?.(node.attrs.attachmentKey)
         if (file === boundFile && currentUrl) return
         if (currentUrl) {
@@ -137,7 +148,8 @@ const inlineImage = Node.create({
         }
       })
 
-      dom.append(img, remove)
+      dom.append(img)
+      if (node.attrs.index == null) dom.append(remove)
       return {
         dom,
         stopEvent(event) {

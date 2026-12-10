@@ -56,6 +56,16 @@ async function load(silent = false): Promise<boolean> {
   loadPromise = fetchNotificationCenter()
     .then((value) => {
       if (session.currentUser.id !== member) return false
+      const previous = snapshot.value
+      if (previous && window.waoDesktop?.notifyCommentMention) {
+        const seen = new Set(previous.events.map(event => event.id))
+        const newest = previous.events[0]?.occurredAt
+        if (value.events.some(event => event.id.startsWith('mention-') && event.id.includes('comment:')
+            && !seen.has(event.id) && event.occurredAt && (!newest || event.occurredAt >= newest)
+            && (!value.readAt || event.occurredAt > value.readAt))) {
+          void window.waoDesktop.notifyCommentMention().catch(() => {})
+        }
+      }
       snapshot.value = value
       publishNotificationSnapshot(member, value)
       return true
@@ -107,19 +117,22 @@ async function refresh() {
   if (loaded && open.value && !document.hidden) await markRead()
 }
 
-const notificationPolling = createVisibilityPoller(refresh, () => 60_000, document, hasDesktopToolbar)
+const notificationPolling = createVisibilityPoller(refresh, () => 60_000, document, () => !!window.waoDesktop || hasDesktopToolbar())
 
 async function navigate(path: string | null) {
   if (!path) return
   const target = router.resolve(path)
-  const previousTask = route.query.task
+  const previousPath = route.fullPath
   const identity = `${session.account?.accountId}:${session.currentUser.id}`
   close(false)
   await router.push(path)
   // A repeated task link does not change the query, so the layout's query watcher cannot reopen it.
   const id = target.query.task
-  if (typeof id === 'string' && id === previousTask && route.fullPath === target.fullPath
-      && identity === `${session.account?.accountId}:${session.currentUser.id}` && data.taskById(id)) ui.openTask(id)
+  if (typeof id === 'string' && route.fullPath === previousPath && route.query.task === id
+      && route.query.sub === target.query.sub && identity === `${session.account?.accountId}:${session.currentUser.id}`
+      && data.taskById(id)) {
+    ui.openTask(id, typeof target.query.sub === 'string' ? target.query.sub : undefined)
+  }
 }
 
 function timeText(value: string | null): string {

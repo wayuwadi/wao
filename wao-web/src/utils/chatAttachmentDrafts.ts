@@ -55,7 +55,7 @@ export async function accessAttachmentDraft(
     const store = tx.objectStore('drafts')
     const request = entries
       ? entries.length
-        ? store.put(entries, key)
+        ? store.put(entries.map(({ key, file, inline }) => ({ key, file, inline })), key)
         : store.delete(key)
       : store.get(key)
     tx.oncomplete = () => resolve(entries || normalizeDrafts(request.result))

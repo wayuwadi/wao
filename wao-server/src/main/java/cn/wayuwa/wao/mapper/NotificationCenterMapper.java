@@ -49,6 +49,24 @@ public interface NotificationCenterMapper {
                AND SUBSTRING(comment.text, LOCATE(CONCAT('@', recipient.name), comment.text) + CHAR_LENGTH(recipient.name) + 1) REGEXP '^([[:space:][:punct:]]|$)'
                AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
             UNION ALL
+            SELECT CONCAT('mention-sub-comment:', t.id, ':', comment.sub_id, ':', comment.ordinality) AS event_id,
+                   'INTERNAL' AS event_type, t.title,
+                   comment.text AS detail, sender.name AS actor_name,
+                   STR_TO_DATE(LEFT(REPLACE(comment.time, 'T', ' '), 19), '%Y-%m-%d %H:%i:%s') AS occurred_at,
+                   CONCAT('/projects/', t.project_id, '?task=', t.id, '&sub=', comment.sub_id) AS target_path, 'INFO' AS severity
+              FROM task t
+              JOIN project p ON p.id = t.project_id
+              JOIN member recipient ON recipient.id = #{memberId}
+              JOIN JSON_TABLE(t.detail_json, '$.subs[*]' COLUMNS (sub_id VARCHAR(64) PATH '$.id',
+                   NESTED PATH '$.comments[*]' COLUMNS (
+                   ordinality FOR ORDINALITY, who VARCHAR(64) PATH '$.who',
+                   text TEXT PATH '$.text', time VARCHAR(64) PATH '$.time'))) AS comment
+              LEFT JOIN member sender ON sender.id = comment.who
+             WHERE comment.who <> #{memberId}
+               AND LOCATE(CONCAT('@', recipient.name), comment.text) > 0
+               AND SUBSTRING(comment.text, LOCATE(CONCAT('@', recipient.name), comment.text) + CHAR_LENGTH(recipient.name) + 1) REGEXP '^([[:space:][:punct:]]|$)'
+               AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
+            UNION ALL
             SELECT CONCAT('ai-run:', r.id) AS event_id, 'AI_RUN' AS event_type,
                    COALESCE(t.title, '已删除的开发任务') AS title,
                    CASE r.status WHEN 'succeeded' THEN 'AI 运行成功'

@@ -498,6 +498,7 @@ export const useNavStore = defineStore('nav', () => {
     if (!id) return undefined
     const module = MODULES[id as ModuleId]
     const configured = builtinMenus.value.find((menu) => menu.id === id)
+    if (id === 'home') return { ...module, openMode: 'TAB' as const }
     return configured
       ? {
           ...module,

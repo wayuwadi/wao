@@ -10,6 +10,8 @@ import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
+import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+const linkTabs = useChatLinkTabs()
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
 import { useConversations } from '@/stores/conversations'
@@ -23,6 +25,11 @@ const desktopToolbar = hasDesktopToolbar()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
 const navigationWidth = ref(236)
+function resizeNavigation(width: number) {
+  navigationWidth.value = width
+  const compact = width < 140
+  if (nav.collapsed !== compact) nav.toggleCollapse()
+}
 const menuRef = ref<HTMLElement | null>(null)
 const activeItem = computed(() => route.meta.module)
 watch([isMobile, activeItem], () => {
@@ -44,7 +51,8 @@ function selectItem(id: NavItemId, event: MouseEvent) {
 function detach() {
   clearTimeout(clickTimer)
   if (localHost?.openCommunication) {
-    void localHost.openCommunication().catch(() => go('communication'))
+    const currentRoom = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
+    void localHost.openCommunication(currentRoom).catch(() => go('communication'))
   } else {
     const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
     if (chat) chat.focus()
@@ -57,21 +65,11 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 
 <template>
   <aside class="side" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
-    <PaneResizeHandle v-if="!isCollapsed && !isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="236" :max="420" @resize="navigationWidth = $event" />
-    <div class="side-heading">
-      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 首页" @click="emit('navigate')">
+    <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="nav.collapsed ? 64 : 236" :min="64" :max="420" @resize="resizeNavigation" />
+    <div v-if="!isCollapsed && !desktopToolbar" class="side-heading">
+      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 工作台" @click="emit('navigate')">
         <WaoLogo wordmark />
       </RouterLink>
-      <button
-        class="side-collapse"
-        :aria-label="isCollapsed ? '展开侧栏' : '折叠侧栏'"
-        :title="isCollapsed ? '展开侧栏' : '折叠侧栏'"
-        :aria-expanded="!isCollapsed"
-        @click="nav.toggleCollapse()"
-      >
-        <i :class="isCollapsed ? 'ri-side-bar-line' : 'ri-sidebar-fold-line'"></i
-        ><span v-if="!isCollapsed && desktopToolbar">折叠侧栏</span>
-      </button>
     </div>
 
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
@@ -90,12 +88,18 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label" :title="id === 'communication' ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label" @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
-            <i :class="nav.itemMeta(id)?.icon" aria-hidden="true"></i>
+            <i :class="activeItem === id ? nav.itemMeta(id)?.icon?.replace(/-line$/, '-fill') : nav.itemMeta(id)?.icon" aria-hidden="true"></i>
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
           </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
         </button>
         </template>
+        <div v-for="link in linkTabs.links" :key="link.path" class="favorite-child">
+          <RouterLink :to="link.path" class="item favorite-link" :class="{ active: route.fullPath === link.path }" :title="link.title" @click="emit('navigate')">
+            <i class="ri-links-line" aria-hidden="true" /><span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
+          </RouterLink>
+          <button class="favorite-unfavorite" :aria-label="'关闭 ' + link.title" @click="linkTabs.close(link.path)">×</button>
+        </div>
       </div>
     </nav>
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
@@ -150,28 +154,9 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
   justify-content: center;
   padding: 4px;
 }
-.side-collapse {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  flex-shrink: 0;
-  height: 30px;
-  margin: 0;
-  padding: 0 8px;
-  border: 1px solid var(--wao-line);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--wao-text-weak);
-  cursor: pointer;
-  font-size: 12px;
-}
 .side-brand { display: inline-flex; color: var(--wao-primary-text); text-decoration: none; border-radius: 6px; }
 .side-brand :deep(.wao-logo-name) { font-weight: 600; }
-.side-collapse:hover {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
+
 
 .side-nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .side-chat-unread {
@@ -676,7 +661,6 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 @media (max-width: 760px) {
   .side { width: 100%; height: 100%; min-height: 0; border: 0; background: var(--wao-bg-card); box-shadow: none; }
   .side-heading { display: flex; padding: 8px 12px 0; }
-  .side-collapse { display: none; }
   .search { height: 40px; font-size: 13px; }
   .search-row { padding: 8px 12px; }
   .kbd { display: none; }

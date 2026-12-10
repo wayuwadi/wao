@@ -41,7 +41,7 @@ function stop() {
   dragging.value = false
 }
 function keydown(event: KeyboardEvent) {
-  const value = event.key === 'ArrowRight' ? width.value + 16 : event.key === 'ArrowLeft' ? width.value - 16 : event.key === 'Home' ? props.defaultWidth : null
+  const value = event.key === 'ArrowRight' ? width.value + 16 : event.key === 'ArrowLeft' ? width.value - 16 : event.key === 'Home' ? props.defaultWidth : event.key === 'End' ? maximum.value : null
   if (value == null) return
   event.preventDefault()
   setWidth(value)
