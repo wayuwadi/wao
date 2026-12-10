@@ -32,7 +32,8 @@ describe('统一主菜单', () => {
     expect(view.find('.side-chat-unread').exists()).toBe(false)
     view.unmount()
   })
-  it('桌面单击消息打开独立窗口，打开失败也保留待办页', async () => {
+  it('桌面单击消息进主窗口，双击才打开独立窗口并在失败时保留原页', async () => {
+    vi.useFakeTimers()
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
@@ -41,22 +42,40 @@ describe('统一主菜单', () => {
     const openCommunication = vi.fn()
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('窗口不可用'))
+    const store = useConversations()
+    store.state.rooms = [{ id: 'room', unread: 2, latestUnreadSeq: 7, muted: false } as typeof store.state.rooms[number]]
     vi.stubGlobal('waoDesktop', { openCommunication })
     const view = mount(SideNav, { global: { plugins: [router] } })
     try {
-      const button = view.get('[aria-label="消息"]')
+      const button = view.get('[aria-label="消息，2 条未读"]')
+      // 双击打开独立窗口且不切走主窗口
       button.element.dispatchEvent(new MouseEvent('click', { detail: 1 }))
       button.element.dispatchEvent(new MouseEvent('click', { detail: 2 }))
       await button.trigger('dblclick')
+      await vi.advanceTimersByTimeAsync(300)
       await flushPromises()
       expect(openCommunication).toHaveBeenCalledTimes(1)
+      expect(openCommunication).toHaveBeenLastCalledWith('room', 7)
       expect(router.currentRoute.value.fullPath).toBe('/todo?view=today')
-      await button.trigger('click')
+
+      // 再次双击（打开失败场景）仍保留原页面
+      button.element.dispatchEvent(new MouseEvent('click', { detail: 1 }))
+      button.element.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+      await button.trigger('dblclick')
+      await vi.advanceTimersByTimeAsync(300)
       await flushPromises()
       expect(openCommunication).toHaveBeenCalledTimes(2)
       expect(router.currentRoute.value.fullPath).toBe('/todo?view=today')
-      expect(view.emitted('navigate')).toBeUndefined()
+
+      // 单击则在主窗口导航至 /communication，不再弹独立窗
+      button.element.dispatchEvent(new MouseEvent('click', { detail: 1 }))
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(openCommunication).toHaveBeenCalledTimes(2)
+      expect(router.currentRoute.value.path).toBe('/communication')
+      expect(view.emitted('navigate')).toHaveLength(1)
     } finally {
+      vi.useRealTimers()
       view.unmount()
       vi.unstubAllGlobals()
     }
@@ -120,6 +139,11 @@ describe('统一主菜单', () => {
     useSessionStore().account = { member: { id: 'another-member' } } as AuthSession
     await flushPromises()
     expect(w.findAll('.item').map(x => x.text())).toEqual(labels)
+    for (const id of FIXED_NAV_IDS) {
+      const icon = w.get(`[data-icon="${id}"]`)
+      expect(icon.classes()).toContain('nav-icon')
+      expect(icon.attributes('aria-hidden')).toBe('true')
+    }
     await w.get('.user').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.path).toBe('/settings')
     w.unmount()

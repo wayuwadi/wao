@@ -9,6 +9,7 @@ import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.service.ConversationCallService;
 import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.*;
+import cn.wayuwa.wao.service.TaskService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,8 @@ public class ConversationController {
     private final CurrentMember current;
     private final AiAssistantService ai;
     private final ConversationCallService calls;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TaskService tasks;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls) {
@@ -178,6 +181,13 @@ public class ConversationController {
         return ApiResponse.ok(null);
     }
 
+    @GetMapping("/{id}/messages/{seq}/task-comment")
+    public ApiResponse<TaskService.CommentPreview> taskComment(HttpServletRequest request,
+            @PathVariable String id, @PathVariable long seq) {
+        String member = actor(request);
+        return ApiResponse.ok(tasks.previewComment(service.taskCommentSource(member, id, seq), member));
+    }
+
     @GetMapping("/{id}/messages")
     public ApiResponse<Page> page(HttpServletRequest request, @PathVariable String id,
             @RequestParam(defaultValue = "9223372036854775807") long before,
@@ -265,8 +275,9 @@ public class ConversationController {
 
     @PutMapping("/{id}/messages/{seq}/reaction")
     public ApiResponse<Void> react(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
-                                   @RequestParam(defaultValue = "") String emoji) {
-        service.react(actor(request), id, seq, emoji);
+                                   @RequestParam(defaultValue = "") String emoji,
+                                   @RequestParam(defaultValue = "true") boolean active) {
+        service.react(actor(request), id, seq, emoji, active);
         return ApiResponse.ok(null);
     }
 

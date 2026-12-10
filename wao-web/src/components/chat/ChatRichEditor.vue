@@ -6,12 +6,14 @@ import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 
 const props = defineProps<{
   text: string
   html: string
   toolbar: boolean
   placeholder: string
+  readonly?: boolean
   savedImageUrl?: (index: number) => string
   resolveImage?: (key: string) => File | undefined
   imageVersion?: number
@@ -169,6 +171,7 @@ const inlineImage = Node.create({
 })
 
 const editor = useEditor({
+  editable: !props.readonly,
   extensions: [
     inlineEmoji,
     inlineImage,
@@ -214,6 +217,7 @@ watch(
     imageRefreshers.forEach((refresh) => refresh())
   },
 )
+watch(() => props.readonly, value => editor.value?.setEditable(!value, false))
 
 watch(
   () => props.placeholder,
@@ -331,8 +335,8 @@ defineExpose({
     const end = instance.state.doc.content.size
     instance.chain().focus('end').insertContentAt(instance.isEmpty ? { from: 0, to: end } : end, paragraphs).run()
   },
-  focus() {
-    editor.value?.commands.focus()
+  focus(position?: 'end') {
+    editor.value?.commands.focus(position)
   },
 })
 </script>
@@ -348,7 +352,7 @@ defineExpose({
       @mousedown.prevent
       @click="editor?.chain().focus()[command]().run()"
     >
-      <i :class="icon" />
+      <WaoActionIcon :icon="icon" />
     </button>
     <button
       type="button"
@@ -358,7 +362,7 @@ defineExpose({
       @mousedown.prevent
       @click="link"
     >
-      <i class="ri-link" />
+      <WaoActionIcon icon="ri-link" />
     </button>
   </div>
   <slot />

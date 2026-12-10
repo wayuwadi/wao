@@ -98,6 +98,7 @@
 
   /* 圆角 */
   --wao-radius-card: 12px;
+  --wao-radius-nav: 10px;
   --wao-radius-control: 8px;
   --wao-radius-checkbox: 4px;
   --wao-radius-pill: 999px;
@@ -132,11 +133,83 @@
 
   /* 尺寸常量 */
   --wao-side-w: 236px;
-  --wao-side-w-collapsed: 62px;
+  --wao-side-w-collapsed: 68px;
   --wao-header-h: 52px;
   --wao-tabbar-h: 39px;
   /* 页面铺满可用宽度（与项目表格、小记一致），不再居中留白 */
   --wao-content-max: none;
+
+  /* 侧栏交互表面与双色立体图标 Token */
+  --wao-nav-hover-bg: rgba(255, 255, 255, 0.72);
+  --wao-nav-hover-border: rgba(67, 88, 214, 0.08);
+  --wao-nav-hover-shadow: 0 2px 6px rgba(18, 32, 68, 0.045);
+  --wao-nav-active-bg: #ffffff;
+  --wao-nav-active-border: rgba(67, 88, 214, 0.14);
+  --wao-nav-active-shadow: 0 2px 8px rgba(24, 39, 75, 0.07), 0 1px 2px rgba(24, 39, 75, 0.04);
+  --wao-nav-press-bg: rgba(255, 255, 255, 0.92);
+  --wao-nav-search-pill-bg: rgba(255, 255, 255, 0.72);
+  --wao-nav-search-pill-border: rgba(24, 39, 75, 0.07);
+  --wao-nav-badge-ring: 0 0 0 1.5px #edf2f7;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #ffffff;
+  --wao-nav-avatar-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.85), 0 1px 3px rgba(24, 39, 75, 0.12);
+
+  --wao-nav-icon-base: #7a869c;
+  --wao-nav-icon-base-end: #5f6c84;
+  --wao-nav-icon-soft: #b8c3d6;
+  --wao-nav-icon-cutout: #f5f7fb;
+  --wao-nav-icon-gleam: rgba(255, 255, 255, 0.36);
+  --wao-nav-icon-shadow: drop-shadow(0 1px 1.5px rgba(24, 39, 75, 0.1));
+  --wao-nav-icon-active-shadow: drop-shadow(0 2px 4px rgba(48, 70, 175, 0.22));
+
+  --wao-nav-icon-search-1: #5a6ee5;
+  --wao-nav-icon-search-2: #3b4ec7;
+  --wao-nav-icon-search-soft: #dce2fc;
+  --wao-nav-icon-home-1: #5b6ff0;
+  --wao-nav-icon-home-2: #3a4cc2;
+  --wao-nav-icon-home-soft: #b6c2ff;
+  --wao-nav-icon-communication-1: #3b82f6;
+  --wao-nav-icon-communication-2: #1d5ed8;
+  --wao-nav-icon-communication-soft: #43cbbc;
+  --wao-nav-icon-notes-1: #f5a638;
+  --wao-nav-icon-notes-2: #d97c18;
+  --wao-nav-icon-notes-soft: #ffe2a8;
+  --wao-nav-icon-todo-1: #2ec28b;
+  --wao-nav-icon-todo-2: #169467;
+  --wao-nav-icon-todo-soft: #a7efd3;
+  --wao-nav-icon-knowledge-1: #8b68ea;
+  --wao-nav-icon-knowledge-2: #6241c4;
+  --wao-nav-icon-knowledge-soft: #d5c7fa;
+  --wao-nav-icon-files-1: #4ca3f7;
+  --wao-nav-icon-files-2: #2478d6;
+  --wao-nav-icon-files-soft: #a8d4ff;
+  --wao-nav-icon-drawings-1: #f06a93;
+  --wao-nav-icon-drawings-2: #ca416e;
+  --wao-nav-icon-drawings-soft: #fcc4d6;
+  --wao-nav-icon-vault-1: #25b3b8;
+  --wao-nav-icon-vault-2: #14858d;
+  --wao-nav-icon-vault-soft: #9ce4e7;
+  --wao-nav-icon-calendar-1: #f06560;
+  --wao-nav-icon-calendar-2: #d4423d;
+  --wao-nav-icon-calendar-soft: #e2e8f4;
+  --wao-nav-icon-navigation-1: #5b6ff0;
+  --wao-nav-icon-navigation-2: #3f50cb;
+  --wao-nav-icon-navigation-soft: #98a8ff;
+
+  /* 加急全屏轻微光晕特效 */
+  --wao-urgent-aura-shadow:
+    inset 0 0 0 2px rgba(214, 84, 84, 0.2),
+    inset 0 0 36px rgba(214, 84, 84, 0.13),
+    inset 0 0 72px rgba(67, 88, 214, 0.08);
+  --wao-urgent-aura-shadow-peak:
+    inset 0 0 0 2.5px rgba(214, 84, 84, 0.34),
+    inset 0 0 54px rgba(214, 84, 84, 0.2),
+    inset 0 0 92px rgba(217, 161, 59, 0.12);
+  --wao-urgent-sheen-bg:
+    radial-gradient(circle at 18% 0%, rgba(214, 84, 84, 0.13), transparent 46%),
+    radial-gradient(circle at 82% 100%, rgba(67, 88, 214, 0.11), transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(217, 161, 59, 0.09), transparent 40%);
+  --wao-urgent-ripple-border: rgba(214, 84, 84, 0.24);
+  --wao-urgent-ripple-shadow: 0 0 30px rgba(214, 84, 84, 0.14);
 }
 
 @media (max-width: 760px) {
@@ -230,6 +303,78 @@
   --wao-shadow-pop-2: 0 10px 30px rgba(0, 0, 0, 0.42);
   --wao-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.52);
   --wao-mask-bg: #00000099;
+
+  /* 深色侧栏交互表面与双色立体图标 Token */
+  --wao-nav-hover-bg: rgba(255, 255, 255, 0.075);
+  --wao-nav-hover-border: rgba(255, 255, 255, 0.08);
+  --wao-nav-hover-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  --wao-nav-active-bg: #222738;
+  --wao-nav-active-border: rgba(164, 176, 255, 0.22);
+  --wao-nav-active-shadow: 0 3px 10px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --wao-nav-press-bg: rgba(255, 255, 255, 0.11);
+  --wao-nav-search-pill-bg: rgba(255, 255, 255, 0.075);
+  --wao-nav-search-pill-border: rgba(255, 255, 255, 0.09);
+  --wao-nav-badge-ring: 0 0 0 1.5px #13151c;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #222738;
+  --wao-nav-avatar-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.14), 0 1px 4px rgba(0, 0, 0, 0.35);
+
+  --wao-nav-icon-base: #9aa5bc;
+  --wao-nav-icon-base-end: #7d88a1;
+  --wao-nav-icon-soft: #4d576e;
+  --wao-nav-icon-cutout: #171b26;
+  --wao-nav-icon-gleam: rgba(255, 255, 255, 0.22);
+  --wao-nav-icon-shadow: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
+  --wao-nav-icon-active-shadow: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.44));
+
+  --wao-nav-icon-search-1: #8c9bff;
+  --wao-nav-icon-search-2: #6375f2;
+  --wao-nav-icon-search-soft: #313b66;
+  --wao-nav-icon-home-1: #8c9bff;
+  --wao-nav-icon-home-2: #6375f2;
+  --wao-nav-icon-home-soft: #46549a;
+  --wao-nav-icon-communication-1: #60a5fa;
+  --wao-nav-icon-communication-2: #3b82f6;
+  --wao-nav-icon-communication-soft: #5eead4;
+  --wao-nav-icon-notes-1: #fbbf24;
+  --wao-nav-icon-notes-2: #ea8c1e;
+  --wao-nav-icon-notes-soft: #785524;
+  --wao-nav-icon-todo-1: #4ade80;
+  --wao-nav-icon-todo-2: #22b86d;
+  --wao-nav-icon-todo-soft: #255a45;
+  --wao-nav-icon-knowledge-1: #a78bfa;
+  --wao-nav-icon-knowledge-2: #7c5ce6;
+  --wao-nav-icon-knowledge-soft: #483978;
+  --wao-nav-icon-files-1: #60b8ff;
+  --wao-nav-icon-files-2: #3b8ee6;
+  --wao-nav-icon-files-soft: #2b4c78;
+  --wao-nav-icon-drawings-1: #fb719d;
+  --wao-nav-icon-drawings-2: #e04d7c;
+  --wao-nav-icon-drawings-soft: #6c334c;
+  --wao-nav-icon-vault-1: #45d1d6;
+  --wao-nav-icon-vault-2: #21a6ad;
+  --wao-nav-icon-vault-soft: #24575c;
+  --wao-nav-icon-calendar-1: #f87171;
+  --wao-nav-icon-calendar-2: #e04a4a;
+  --wao-nav-icon-calendar-soft: #32394b;
+  --wao-nav-icon-navigation-1: #8c9bff;
+  --wao-nav-icon-navigation-2: #6375f2;
+  --wao-nav-icon-navigation-soft: #5968bd;
+
+  /* 深色加急全屏轻微光晕特效 */
+  --wao-urgent-aura-shadow:
+    inset 0 0 0 2px rgba(232, 110, 110, 0.24),
+    inset 0 0 40px rgba(232, 110, 110, 0.15),
+    inset 0 0 80px rgba(83, 101, 216, 0.12);
+  --wao-urgent-aura-shadow-peak:
+    inset 0 0 0 2.5px rgba(232, 110, 110, 0.4),
+    inset 0 0 58px rgba(232, 110, 110, 0.22),
+    inset 0 0 100px rgba(224, 172, 82, 0.14);
+  --wao-urgent-sheen-bg:
+    radial-gradient(circle at 18% 0%, rgba(232, 110, 110, 0.17), transparent 46%),
+    radial-gradient(circle at 82% 100%, rgba(164, 176, 255, 0.13), transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(224, 172, 82, 0.11), transparent 40%);
+  --wao-urgent-ripple-border: rgba(232, 110, 110, 0.32);
+  --wao-urgent-ripple-shadow: 0 0 34px rgba(232, 110, 110, 0.2);
 }
 
 /* 全局动画 —— 与原型 keyframes 命名一致 */
@@ -351,8 +496,18 @@
 :root[data-surface='neutral']:not([data-theme='dark']) {
   --wao-bg-page: #ffffff;
   --wao-bg-side: #fafafa;
+  --wao-nav-hover-bg: rgba(67, 88, 214, 0.065);
+  --wao-nav-hover-border: rgba(67, 88, 214, 0.08);
+  --wao-nav-hover-shadow: none;
+  --wao-nav-active-bg: #ffffff;
+  --wao-nav-active-border: rgba(67, 88, 214, 0.16);
+  --wao-nav-active-shadow: 0 2px 8px rgba(24, 39, 75, 0.08), 0 1px 2px rgba(24, 39, 75, 0.04);
+  --wao-nav-search-pill-bg: #ffffff;
+  --wao-nav-search-pill-border: rgba(24, 39, 75, 0.09);
+  --wao-nav-badge-ring: 0 0 0 1.5px #fafafa;
 }
 :root[data-surface='mist'][data-theme='dark'] {
   --wao-bg-page: #15191f;
   --wao-bg-side: #1b222b;
+  --wao-nav-badge-ring: 0 0 0 1.5px #1b222b;
 }

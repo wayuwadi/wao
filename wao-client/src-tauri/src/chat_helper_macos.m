@@ -1,0 +1,457 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#include <dispatch/dispatch.h>
+
+static NSString *const kBridgeHeader = @"X-WAO-Bridge-Token";
+static NSString *const kScheme = @"waochat";
+static const NSUInteger kMaxRequestBodyBytes = 64u * 1024u * 1024u;
+
+static NSData *ReadBodyFromRequest(NSURLRequest *request) {
+    if (request.HTTPBody) {
+        return request.HTTPBody;
+    }
+    NSInputStream *stream = request.HTTPBodyStream;
+    if (!stream) {
+        return [NSData data];
+    }
+    NSMutableData *data = [NSMutableData data];
+    uint8_t buffer[65536];
+    [stream open];
+    @try {
+        while ([stream hasBytesAvailable] || stream.streamStatus == NSStreamStatusOpen) {
+            NSInteger readBytes = [stream read:buffer maxLength:sizeof(buffer)];
+            if (readBytes <= 0) {
+                break;
+            }
+            if (data.length + (NSUInteger)readBytes > kMaxRequestBodyBytes) {
+                break;
+            }
+            [data appendBytes:buffer length:(NSUInteger)readBytes];
+        }
+    } @finally {
+        [stream close];
+    }
+    return data;
+}
+
+static NSString *JsonStringLiteral(NSString *value) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:(value ?: @"") options:NSJSONWritingFragmentsAllowed error:nil];
+    if (!data) {
+        return @"\"\"";
+    }
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"\"\"";
+}
+
+@interface WaoChatSchemeHandler : NSObject <WKURLSchemeHandler>
+@property(nonatomic, assign) NSInteger port;
+@property(nonatomic, copy) NSString *token;
+@property(nonatomic, strong) NSURLSession *session;
+@property(nonatomic, strong) NSMutableSet<id<WKURLSchemeTask>> *activeTasks;
+@property(nonatomic, strong) NSMapTable<id<WKURLSchemeTask>, NSURLSessionDataTask *> *netTasks;
+@end
+
+@implementation WaoChatSchemeHandler
+
+- (instancetype)initWithPort:(NSInteger)port token:(NSString *)token {
+    self = [super init];
+    if (self) {
+        _port = port;
+        _token = [token copy];
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 120;
+        cfg.timeoutIntervalForResource = 300;
+        cfg.HTTPShouldSetCookies = NO;
+        _session = [NSURLSession sessionWithConfiguration:cfg];
+        _activeTasks = [NSMutableSet set];
+        _netTasks = [NSMapTable strongToStrongObjectsMapTable];
+    }
+    return self;
+}
+
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+    (void)webView;
+    NSURL *url = urlSchemeTask.request.URL;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSString *path = parts.percentEncodedPath.length ? parts.percentEncodedPath : @"/index.html";
+    if ([path isEqualToString:@"/"]) {
+        path = @"/index.html";
+    }
+    NSString *query = parts.percentEncodedQuery.length ? [@"?" stringByAppendingString:parts.percentEncodedQuery] : @"";
+    NSString *targetStr = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@%@", (long)self.port, path, query];
+    NSURL *targetUrl = [NSURL URLWithString:targetStr];
+    if (!targetUrl) {
+        NSError *err = [NSError errorWithDomain:@"WAOChatBridge" code:400 userInfo:@{NSLocalizedDescriptionKey: @"无效本地请求地址"}];
+        [urlSchemeTask didFailWithError:err];
+        return;
+    }
+
+    NSMutableURLRequest *forward = [NSMutableURLRequest requestWithURL:targetUrl];
+    forward.HTTPMethod = urlSchemeTask.request.HTTPMethod ?: @"GET";
+    [urlSchemeTask.request.allHTTPHeaderFields enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *val, BOOL *stop) {
+        (void)stop;
+        NSString *lower = key.lowercaseString;
+        if ([lower isEqualToString:@"content-type"] ||
+            [lower isEqualToString:@"accept"] ||
+            [lower isEqualToString:@"range"] ||
+            [lower isEqualToString:@"if-match"] ||
+            [lower isEqualToString:@"if-none-match"] ||
+            [lower isEqualToString:@"if-modified-since"] ||
+            [lower isEqualToString:@"idempotency-key"] ||
+            [lower hasPrefix:@"x-wao-"]) {
+            [forward setValue:val forHTTPHeaderField:key];
+        }
+    }];
+    [forward setValue:self.token forHTTPHeaderField:kBridgeHeader];
+
+    if (![forward.HTTPMethod isEqualToString:@"GET"] && ![forward.HTTPMethod isEqualToString:@"HEAD"]) {
+        forward.HTTPBody = ReadBodyFromRequest(urlSchemeTask.request);
+    }
+
+    @synchronized(self.activeTasks) {
+        [self.activeTasks addObject:urlSchemeTask];
+    }
+
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *dataTask = [self.session dataTaskWithRequest:forward completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __strong typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        BOOL stillActive = NO;
+        @synchronized(strongSelf.activeTasks) {
+            stillActive = [strongSelf.activeTasks containsObject:urlSchemeTask];
+            if (stillActive) {
+                [strongSelf.activeTasks removeObject:urlSchemeTask];
+                [strongSelf.netTasks removeObjectForKey:urlSchemeTask];
+            }
+        }
+        if (!stillActive) {
+            return;
+        }
+        if (error) {
+            [urlSchemeTask didFailWithError:error];
+            return;
+        }
+        NSHTTPURLResponse *httpResp = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        NSInteger statusCode = httpResp ? httpResp.statusCode : 500;
+        NSMutableDictionary *headers = [NSMutableDictionary dictionary];
+        if (httpResp) {
+            [httpResp.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+                (void)stop;
+                if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
+                    NSString *lower = ((NSString *)key).lowercaseString;
+                    if (![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"connection"] && ![lower isEqualToString:@"transfer-encoding"]) {
+                        headers[(NSString *)key] = (NSString *)obj;
+                    }
+                }
+            }];
+        }
+        if (!headers[@"Content-Type"] && !headers[@"content-type"]) {
+            headers[@"Content-Type"] = @"application/octet-stream";
+        }
+        NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                               statusCode:statusCode
+                                                              HTTPVersion:@"HTTP/1.1"
+                                                             headerFields:headers];
+        if (reply) {
+            [urlSchemeTask didReceiveResponse:reply];
+            if (data.length > 0) {
+                [urlSchemeTask didReceiveData:data];
+            }
+            [urlSchemeTask didFinish];
+        } else {
+            NSError *fallbackErr = [NSError errorWithDomain:@"WAOChatBridge" code:502 userInfo:@{NSLocalizedDescriptionKey: @"无法构造本地响应"}];
+            [urlSchemeTask didFailWithError:fallbackErr];
+        }
+    }];
+
+    @synchronized(self.activeTasks) {
+        if ([self.activeTasks containsObject:urlSchemeTask]) {
+            [self.netTasks setObject:dataTask forKey:urlSchemeTask];
+        }
+    }
+    [dataTask resume];
+}
+
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+    (void)webView;
+    NSURLSessionDataTask *netTask = nil;
+    @synchronized(self.activeTasks) {
+        [self.activeTasks removeObject:urlSchemeTask];
+        netTask = [self.netTasks objectForKey:urlSchemeTask];
+        [self.netTasks removeObjectForKey:urlSchemeTask];
+    }
+    [netTask cancel];
+}
+
+@end
+
+@interface WaoChatAppDelegate : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+@property(nonatomic, assign) NSInteger port;
+@property(nonatomic, copy) NSString *token;
+@property(nonatomic, copy) NSString *initialRoom;
+@property(nonatomic, copy) NSString *initialMessage;
+@property(nonatomic, strong) NSWindow *window;
+@property(nonatomic, strong) WKWebView *webView;
+@property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
+@end
+
+@implementation WaoChatAppDelegate
+
+- (void)installMenus {
+    NSMenu *mainMenu = [[NSMenu alloc] init];
+
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"WAO 消息"];
+    [appMenu addItemWithTitle:@"隐藏 WAO 消息" action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem *hideOthers = [appMenu addItemWithTitle:@"隐藏其他" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+    hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [appMenu addItemWithTitle:@"全部显示" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"退出 WAO 消息" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appItem setSubmenu:appMenu];
+    [mainMenu addItem:appItem];
+
+    NSMenuItem *editItem = [[NSMenuItem alloc] init];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+    NSMenuItem *redo = [editMenu addItemWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"z"];
+    redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [editMenu addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [editMenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [editItem setSubmenu:editMenu];
+    [mainMenu addItem:editItem];
+
+    NSMenuItem *windowItem = [[NSMenuItem alloc] init];
+    NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"窗口"];
+    [windowMenu addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [windowMenu addItemWithTitle:@"关闭窗口" action:@selector(performClose:) keyEquivalent:@"w"];
+    [windowItem setSubmenu:windowMenu];
+    [mainMenu addItem:windowItem];
+
+    [NSApp setMainMenu:mainMenu];
+}
+
+static BOOL IsDigitsOnly(NSString *value) {
+    if (value.length == 0) {
+        return NO;
+    }
+    NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    return [value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+}
+
+- (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
+    if (self.window) {
+        if (self.window.isMiniaturized) {
+            [self.window deminiaturize:nil];
+        }
+        [self.window makeKeyAndOrderFront:nil];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+    if (self.webView && (room.length > 0 || notifyWhenEmpty)) {
+        NSString *escaped = JsonStringLiteral(room ?: @"");
+        NSString *msgExpr = IsDigitsOnly(message) ? message : @"undefined";
+        NSString *script = [NSString stringWithFormat:
+            @"window.waoPendingChatRoom = %@; window.waoPendingChatMessage = %@; window.dispatchEvent(new CustomEvent('wao-open-room', { detail: %@ }));",
+            escaped, msgExpr, escaped];
+        [self.webView evaluateJavaScript:script completionHandler:nil];
+    }
+}
+
+- (void)updateBadgeCount:(NSInteger)count {
+    NSString *label = count > 0 ? [NSString stringWithFormat:@"%ld", (long)count] : nil;
+    [[NSApp dockTile] setBadgeLabel:label];
+}
+
+- (void)startStdinControlLoop {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        char buf[1024];
+        while (fgets(buf, sizeof(buf), stdin) != NULL) {
+            NSString *line = [[NSString stringWithUTF8String:buf]
+                stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+            if ([line isEqualToString:@"QUIT"]) {
+                break;
+            }
+            if ([line hasPrefix:@"FOCUS:"]) {
+                NSString *payload = [line substringFromIndex:6];
+                NSString *room = payload;
+                NSString *message = @"";
+                NSRange sep = [payload rangeOfString:@":"];
+                if (sep.location != NSNotFound) {
+                    room = [payload substringToIndex:sep.location];
+                    message = [payload substringFromIndex:sep.location + 1];
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self focusWithRoom:room message:message notifyWhenEmpty:YES];
+                });
+            } else if ([line hasPrefix:@"BADGE:"]) {
+                NSInteger count = [[line substringFromIndex:6] integerValue];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self updateBadgeCount:count];
+                });
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp terminate:nil];
+        });
+    });
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    [self installMenus];
+
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    self.schemeHandler = [[WaoChatSchemeHandler alloc] initWithPort:self.port token:self.token];
+    [config setURLSchemeHandler:self.schemeHandler forURLScheme:kScheme];
+    [config.userContentController addScriptMessageHandler:self name:@"waoChatBridge"];
+
+    NSRect frame = NSMakeRect(0, 0, 1040, 760);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    self.window = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"WAO · 消息";
+    self.window.minSize = NSMakeSize(480, 400);
+    [self.window center];
+    [self.window setFrameAutosaveName:@"WAOChatWindow"];
+
+    self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
+    self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.webView.UIDelegate = self;
+    self.webView.navigationDelegate = self;
+    self.window.contentView = self.webView;
+
+    NSMutableString *query = [NSMutableString stringWithString:@"communicationWindow=1"];
+    if (self.initialRoom.length > 0) {
+        NSString *encodedRoom = [self.initialRoom stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+        if (encodedRoom.length > 0) {
+            [query appendFormat:@"&room=%@", encodedRoom];
+            if (IsDigitsOnly(self.initialMessage)) {
+                [query appendFormat:@"&message=%@", self.initialMessage];
+            }
+        }
+    }
+    NSURL *entryUrl = [NSURL URLWithString:[NSString stringWithFormat:@"%@://localhost/index.html?%@", kScheme, query]];
+    [self.webView loadRequest:[NSURLRequest requestWithURL:entryUrl]];
+
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self startStdinControlLoop];
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    (void)sender;
+    return YES;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+    return YES;
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    if (![message.name isEqualToString:@"waoChatBridge"] || ![message.body isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+    NSDictionary *dict = (NSDictionary *)message.body;
+    if ([dict[@"type"] isEqualToString:@"badge"]) {
+        NSNumber *count = [dict[@"count"] isKindOfClass:[NSNumber class]] ? dict[@"count"] : @0;
+        [self updateBadgeCount:count.integerValue];
+    }
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    (void)webView;
+    NSURL *url = navigationAction.request.URL;
+    if ([url.scheme.lowercaseString isEqualToString:kScheme]) {
+        decisionHandler(WKNavigationActionPolicyAllow);
+        return;
+    }
+    if ([url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"]) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+    decisionHandler(WKNavigationActionPolicyCancel);
+}
+
+- (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(WKWindowFeatures *)windowFeatures {
+    (void)webView;
+    (void)configuration;
+    (void)windowFeatures;
+    NSURL *url = navigationAction.request.URL;
+    if (url && ([url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"])) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+    return nil;
+}
+
+- (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"WAO · 消息";
+    alert.informativeText = message ?: @"";
+    [alert addButtonWithTitle:@"确定"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+        (void)returnCode;
+        completionHandler();
+    }];
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"WAO · 消息";
+    alert.informativeText = message ?: @"";
+    [alert addButtonWithTitle:@"确定"];
+    [alert addButtonWithTitle:@"取消"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+        completionHandler(returnCode == NSAlertFirstButtonReturn);
+    }];
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    (void)argc;
+    (void)argv;
+    @autoreleasepool {
+        NSDictionary<NSString *, NSString *> *env = [[NSProcessInfo processInfo] environment];
+        NSString *portStr = env[@"WAO_BRIDGE_PORT"];
+        NSString *token = env[@"WAO_BRIDGE_TOKEN"];
+        NSString *room = env[@"WAO_INITIAL_ROOM"] ?: @"";
+        NSString *message = env[@"WAO_INITIAL_MESSAGE"] ?: @"";
+        NSInteger port = portStr.integerValue;
+        if (port <= 0 || token.length == 0) {
+            return 2;
+        }
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        WaoChatAppDelegate *delegate = [[WaoChatAppDelegate alloc] init];
+        delegate.port = port;
+        delegate.token = token;
+        delegate.initialRoom = room;
+        delegate.initialMessage = IsDigitsOnly(message) ? message : @"";
+        [NSApp setDelegate:delegate];
+        [NSApp run];
+    }
+    return 0;
+}

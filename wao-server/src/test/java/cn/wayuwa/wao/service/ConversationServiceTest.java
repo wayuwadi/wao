@@ -55,6 +55,24 @@ class ConversationServiceTest {
         verify(db).leave("r","b");
     }
 
+    @Test void commentReminderUsesAuthorsDirectRoomAndOnlyStoresASourceReference() {
+        when(db.contacts()).thenReturn(List.of(new MemberDto("b", "乙", "", "", "")));
+        String room = service.create("a", new Create(List.of("b"), null, null));
+        when(db.access(room, "a")).thenReturn(new Access(0, 4, "a", true, false));
+        when(db.sent(eq(room), eq("a"), anyString())).thenReturn(null, 5L);
+        service.sendTaskCommentMention("a", "b", "t", "s", "comment");
+        service.sendTaskCommentMention("a", "b", "t", "s", "comment");
+        verify(db).insert(eq(room), eq(5L), eq("a"), anyString(), eq("任务评论提及"), isNull(), isNull(), isNull());
+        verify(db).setTaskCommentSource(room, 5, "t", "s", "comment");
+        verify(db).advance(room, 5);
+        assertThatThrownBy(() -> service.taskCommentSource("outsider", room, 5)).isInstanceOf(NotFoundException.class);
+        verify(db, never()).taskCommentSource(room, 5);
+        var source = new ConversationMapper.TaskCommentSource("t", "s", "comment", "a");
+        when(db.access(room, "b")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.taskCommentSource(room, 5)).thenReturn(source);
+        assertThat(service.taskCommentSource("b", room, 5)).isEqualTo(source);
+    }
+
     @Test void resendReturnsOriginalSequenceAndStaleEditsAreRejected() {
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
         when(db.sent("r","a","abcdefgh")).thenReturn(1L);
@@ -250,5 +268,44 @@ class ConversationServiceTest {
         assertThat(inbox.latestClientVersion()).isEqualTo("2.0.0-alpha.1537");
         assertThat(inbox.people().get(0).clientOutdated()).isTrue();
         assertThat(inbox.people().get(1).clientOutdated()).isFalse();
+    }
+
+    @Test void supportsMultipleReactionsPerMemberOnSameMessageAndIndividualRemoval() {
+        when(db.access("r", "a")).thenReturn(new Access(0, 5, "a", true, false));
+        when(db.react("r", 2, "a", "👍")).thenReturn(1);
+        when(db.react("r", 2, "a", "👌")).thenReturn(1);
+
+        service.react("a", "r", 2, "👍");
+        service.react("a", "r", 2, "👌", true);
+
+        verify(db, never()).clearReactions(anyString(), anyLong(), anyString());
+        verify(db).react("r", 2, "a", "👍");
+        verify(db).react("r", 2, "a", "👌");
+
+        // 幂等重复添加同一表情不会重复写库
+        when(db.hasReaction("r", 2, "a", "👍")).thenReturn(true);
+        service.react("a", "r", 2, "👍", true);
+        verify(db, times(1)).react("r", 2, "a", "👍");
+
+        // 取消单个表情仅删除对应行
+        service.react("a", "r", 2, "👍", false);
+        verify(db).removeReaction("r", 2, "a", "👍");
+
+        // 传空表情保持旧版清空兼容
+        service.react("a", "r", 2, "", true);
+        verify(db).clearReactions("r", 2, "a");
+
+        // 超过单条消息个人表情上限拒绝写入
+        when(db.hasReaction("r", 2, "a", "🎉")).thenReturn(false);
+        when(db.countOwnReactions("r", 2, "a")).thenReturn(20);
+        assertThatThrownBy(() -> service.react("a", "r", 2, "🎉", true))
+                .isInstanceOf(BadRequestException.class);
+
+        // 消息已撤回且行不存在时抛出冲突
+        when(db.countOwnReactions("r", 3, "a")).thenReturn(0);
+        when(db.react("r", 3, "a", "👍")).thenReturn(0);
+        when(db.hasReaction("r", 3, "a", "👍")).thenReturn(false);
+        assertThatThrownBy(() -> service.react("a", "r", 3, "👍", true))
+                .isInstanceOf(ConflictException.class);
     }
 }

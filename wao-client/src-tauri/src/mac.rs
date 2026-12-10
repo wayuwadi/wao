@@ -15,6 +15,7 @@ use std::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
 
 #[path = "saved_login.rs"]
 mod saved_login;
@@ -24,6 +25,14 @@ mod ui_update;
 
 #[path = "web_protocol.rs"]
 mod web_protocol;
+
+#[cfg(target_os = "macos")]
+#[path = "chat_bridge.rs"]
+mod chat_bridge;
+
+#[cfg(windows)]
+#[path = "windows_chat_window.rs"]
+mod windows_chat_window;
 
 #[cfg(windows)]
 #[path = "windows_alarm.rs"]
@@ -76,8 +85,62 @@ fn active_communication_session(app: &tauri::AppHandle) -> Option<(String, bool)
         .map(|vault| (communication_label(&vault.profile), vault.client.is_some()))
 }
 
-fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) -> Result<()> {
-    if !room.is_empty() && !(room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())) {
+fn is_communication_window_open(app: &tauri::AppHandle, label: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if chat_bridge::is_open(label) {
+        return true;
+    }
+    app.get_webview_window(label)
+        .is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+#[cfg(windows)]
+const CHAT_WINDOW_ICON: tauri::image::Image<'static> =
+    tauri::include_image!("icons/icon-chat-macos.png");
+
+#[cfg(windows)]
+fn apply_windows_chat_identity(window: &tauri::WebviewWindow) {
+    let _ = window.set_icon(CHAT_WINDOW_ICON.clone());
+    if let Err(error) = windows_chat_window::apply_chat_taskbar_identity(window) {
+        eprintln!("设置 Windows 消息任务栏标识失败: {error}");
+    }
+}
+
+pub(super) fn external_link(raw: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()
+        && url.username().is_empty() && url.password().is_none())
+    .then_some(url)
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct TrayChatTarget {
+    label: String,
+    room: String,
+    message: Option<u64>,
+}
+
+#[cfg(windows)]
+static TRAY_CHAT_TARGET: Mutex<Option<TrayChatTarget>> = Mutex::new(None);
+
+fn valid_communication_room(room: &str) -> bool {
+    room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn communication_message(args: &Value) -> Option<u64> {
+    args["message"]
+        .as_u64()
+        .filter(|seq| (1..=9_007_199_254_740_991u64).contains(seq))
+}
+
+fn open_communication_window(
+    app: &tauri::AppHandle,
+    label: &str,
+    room: &str,
+    message: Option<u64>,
+) -> Result<()> {
+    if !room.is_empty() && !valid_communication_room(room) {
         return Err("会话编号无效".into());
     }
     static OPENING: Mutex<()> = Mutex::new(());
@@ -91,17 +154,33 @@ fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) ->
     if !connected {
         return Err("登录并联网后即可使用消息".into());
     }
+    #[cfg(target_os = "macos")]
+    match chat_bridge::open_or_focus(app, label, room, message) {
+        Ok(()) => return Ok(()),
+        Err(error) => eprintln!("启动独立消息子应用失败，回退内置窗口: {error}"),
+    }
     if let Some(window) = app.get_webview_window(label) {
+        let message = message.map_or_else(|| "undefined".to_owned(), |seq| seq.to_string());
+        let notify = || window.eval(&format!(
+            "window.waoPendingChatRoom = '{room}'; window.waoPendingChatMessage = {message}; window.dispatchEvent(new CustomEvent('wao-open-room', {{ detail: '{room}' }}));"
+        ));
         if !room.is_empty() {
-            window.eval(&format!(
-                "window.waoPendingChatRoom = '{room}'; window.dispatchEvent(new CustomEvent('wao-open-room', {{ detail: '{room}' }}));"
-            ))?;
+            notify()?;
         }
+        #[cfg(windows)]
+        apply_windows_chat_identity(&window);
         window.show()?;
         window.unminimize()?;
         window.set_focus()?;
+        if room.is_empty() {
+            notify()?;
+        }
     } else {
-        let url = tauri::WebviewUrl::App(format!("index.html?communicationWindow=1&room={room}").into());
+        let mut path = format!("index.html?communicationWindow=1&room={room}");
+        if let Some(seq) = message {
+            path.push_str(&format!("&message={seq}"));
+        }
+        let url = tauri::WebviewUrl::App(path.into());
         let window = tauri::WebviewWindowBuilder::new(app, label, url)
             .title("WAO · 消息")
             .inner_size(1040., 760.)
@@ -111,18 +190,35 @@ fn open_communication_window(app: &tauri::AppHandle, label: &str, room: &str) ->
             let _ = window.destroy();
             return Err("工作区已切换，请重试".into());
         }
+        #[cfg(windows)]
+        apply_windows_chat_identity(&window);
     }
     Ok(())
 }
 
-fn show_communication_window(app: &tauri::AppHandle, label: String, room: String) {
+fn show_communication_window(app: &tauri::AppHandle, label: String, room: String, message: Option<u64>) {
     let app = app.clone();
     // On Windows, create the WebView outside the native event callback.
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = open_communication_window(&app, &label, &room) {
+        if let Err(error) = open_communication_window(&app, &label, &room, message) {
             eprintln!("打开消息窗口失败: {error}");
         }
     });
+}
+
+#[cfg(windows)]
+fn open_windows_tray(app: &tauri::AppHandle) {
+    let target = TRAY_CHAT_TARGET.lock().ok().and_then(|target| target.clone());
+    if let Some(TrayChatTarget { label, room, message }) = target {
+        if active_communication_session(app).is_some_and(|(active, connected)| active == label && connected)
+            && is_communication_window_open(app, &label)
+        {
+            show_communication_window(app, label, room, message);
+            return;
+        }
+    }
+    // Older bundled interfaces still handle tray clicks through the main window.
+    show_main_for_quick_action(app, "tray-click");
 }
 
 #[cfg(target_os = "macos")]
@@ -139,12 +235,15 @@ extern "C" fn wao_open_chat_alert(scope: *const libc::c_char, room: *const libc:
 }
 
 fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
+    if !active_communication_session(app).is_some_and(|(active, _)| active == scope) {
+        return;
+    }
     if room == "mentions" {
-        if active_communication_session(app).is_some_and(|(active, _)| active == scope) {
-            show_main_for_quick_action(app, "comment-mentions");
-        }
+        show_main_for_quick_action(app, "comment-mentions");
+    } else if is_communication_window_open(app, scope) {
+        show_communication_window(app, scope.to_owned(), room.to_owned(), None);
     } else {
-        show_communication_window(app, scope.to_owned(), room.to_owned());
+        show_main_for_quick_action(app, &format!("communication/{room}"));
     }
 }
 
@@ -913,7 +1012,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && action == "chat_file_save")
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -939,6 +1038,14 @@ async fn workspace(
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
+        }
+        if action == "open_external_link" {
+            if label != "main" && !active_communication_session(&app).is_some_and(|(active, _)| active == label) {
+                return Err("消息窗口的账号已切换，请重试".into());
+            }
+            let url = external_link(text(&args, "url")?).ok_or("仅支持 HTTP 和 HTTPS 链接")?;
+            app.opener().open_url(url.as_str(), None::<&str>)?;
+            return Ok(Value::Null);
         }
         #[cfg(target_os = "macos")]
         if action == "prepare_local_update" {
@@ -1015,6 +1122,10 @@ async fn workspace(
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
             }
+            #[cfg(target_os = "macos")]
+            if !chat_bridge::is_open(&label) {
+                chat_bridge::close_all();
+            }
             return Ok(response);
         }
         if action == "startup" {
@@ -1033,6 +1144,15 @@ async fn workspace(
             if let Some(tray) = app.tray_by_id("mac") {
                 #[cfg(windows)]
                 {
+                    if let Ok(mut target) = TRAY_CHAT_TARGET.lock() {
+                        *target = args["room"].as_str()
+                            .filter(|room| unread > 0 && !profile.is_empty() && valid_communication_room(room))
+                            .map(|room| TrayChatTarget {
+                                label: communication_label(&profile),
+                                room: room.to_owned(),
+                                message: communication_message(&args),
+                            });
+                    }
                     if let Some(base) = app.default_window_icon() {
                         tray.set_icon(Some(windows_tray_icon(base, unread)))?;
                     }
@@ -1048,6 +1168,7 @@ async fn workspace(
             {
                 window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
                 unsafe { wao_chat_badge(unread) };
+                chat_bridge::update_badge(unread);
             }
             if args["alert"] == true {
                 app.notification()
@@ -1112,7 +1233,7 @@ async fn workspace(
             let room = args.get("room").and_then(Value::as_str).unwrap_or("");
             let label = communication_label(&profile);
             drop(guard);
-            open_communication_window(&app, &label, room)?;
+            open_communication_window(&app, &label, room, communication_message(&args))?;
             return Ok(Value::Null);
         }
         if action == "notify_communication" {
@@ -1162,6 +1283,8 @@ async fn workspace(
                     let _ = w.destroy();
                 }
             }
+            #[cfg(target_os = "macos")]
+            chat_bridge::close_all();
             return Ok(Value::Null);
         }
         if action == "backup" {
@@ -1423,6 +1546,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_webview_window("main") {
@@ -1484,7 +1608,7 @@ pub fn run() {
                         button_state: MouseButtonState::Up,
                         ..
                     } = event {
-                        show_main_for_quick_action(tray.app_handle(), "tray-click");
+                        open_windows_tray(tray.app_handle());
                     }
                 });
             tray.menu(&menu)
@@ -1492,8 +1616,10 @@ pub fn run() {
                     let action = match event.id().as_ref() {
                         "wao-settings" => "settings",
                         "communication" => {
-                            if let Some((label, true)) = active_communication_session(app) {
-                                show_communication_window(app, label, String::new());
+                            if let Some((label, true)) = active_communication_session(app)
+                                .filter(|(label, _)| is_communication_window_open(app, label))
+                            {
+                                show_communication_window(app, label, String::new(), None);
                             } else {
                                 show_main_for_quick_action(app, "communication");
                             }
@@ -1522,12 +1648,18 @@ pub fn run() {
             #[cfg(windows)]
             let _ = (app, event);
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.show();
-                    let _ = w.set_focus();
+            match event {
+                tauri::RunEvent::Reopen { .. } => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
                 }
+                tauri::RunEvent::Exit => {
+                    chat_bridge::close_all();
+                }
+                _ => {}
             }
         });
 }
@@ -1535,6 +1667,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_window_icon_asset_embeds_cleanly() {
+        let icon = tauri::include_image!("icons/icon-chat-macos.png");
+        assert_eq!(icon.width(), 512);
+        assert_eq!(icon.height(), 512);
+    }
+
+    #[test]
+    fn browser_opener_accepts_only_http_links_without_credentials() {
+        assert!(external_link("https://example.test/path#anchor").is_some());
+        assert!(external_link("http://example.test/").is_some());
+        for invalid in ["file:///example.txt", "javascript:alert(1)", "mailto:test@example.test", "https://user:pass@example.test"] {
+            assert!(external_link(invalid).is_none());
+        }
+    }
 
     #[test]
     fn asset_response_validation_classifies_errors_and_allows_html_files() {
@@ -1577,6 +1725,15 @@ mod tests {
         }
         assert!(newer_release(&semver::Version::parse("2.0.0-alpha.36").unwrap(), &floor));
     }
+
+    #[test]
+    fn chat_target_accepts_only_positive_webview_message_sequences() {
+        assert_eq!(communication_message(&json!({"message": 42})), Some(42));
+        for value in [json!(0), json!(-1), json!(1.5), json!("42"), json!(9_007_199_254_740_992u64), Value::Null] {
+            assert_eq!(communication_message(&json!({"message": value})), None);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_tray_dot_preserves_the_mark_and_clears_after_reading() {

@@ -170,7 +170,7 @@ fn is_versioned_avatar_request(method: &str, raw_path: &str, dest: &tauri::Url) 
     )
 }
 
-fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
+pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
     let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str().to_owned();
     let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
     if dest.host_str() != Some("wao.wayuwa.cn") || !dest.path().starts_with("/api/") {
@@ -362,7 +362,7 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
     Ok(out.body(response.bytes()?.to_vec())?)
 }
 
-fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
+pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     #[cfg(feature = "live-dev")]
     if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));

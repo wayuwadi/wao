@@ -18,6 +18,8 @@ import RoomCall from './RoomCall.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import ChatRichEditor from './ChatRichEditor.vue'
+import InlineMessageEditor from './InlineMessageEditor.vue'
+import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
 import ReactionPalette from './ReactionPalette.vue'
 import ReactionBadge from './ReactionBadge.vue'
 import GroupConversationTabs from './GroupConversationTabs.vue'
@@ -28,9 +30,7 @@ import GroupBots from './GroupBots.vue'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
-import { publicOrigin, taskShareTarget } from '@/utils/share'
-import { useChatLinkTabs } from '@/stores/chatLinkTabs'
-import { MODULES } from '@/config/nav'
+import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
@@ -46,6 +46,7 @@ import {
   type NormalizedAttachment,
 } from '@/utils/chatMessageSegments'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
 const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
@@ -73,6 +74,10 @@ const outgoing = computed(() =>
   outbox.entries.filter((e) => e.roomId === id && e.joinedSeq === props.room.joinedSeq),
 )
 const cached = store.recentPage(props.room)
+if (cached) void store.warmRoomImages(id, cached.page)
+function quoteThumbSrc(seq: number) {
+  return store.resolveChatImage(im.fileUrl(id, seq))
+}
 const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
   pageAttachments = ref<im.MessageAttachment[]>([...(cached?.page.attachments ?? [])]),
@@ -144,43 +149,67 @@ const outgoingSegments = computed(() => {
   }
   return map
 })
-const linkTabs = useChatLinkTabs()
+const messageLinks = useMessageLinks()
+function openCommentSource(preview: im.TaskCommentPreview) {
+  const path = router.resolve({
+    path: '/todo', query: { task: preview.taskId, sub: preview.subId || undefined, comment: preview.commentId },
+  }).fullPath
+  messageLinks.openSidebar({ kind: 'workspace', path, title: preview.title, icon: 'ri-checkbox-circle-line' })
+}
 function openMessageLink(event: MouseEvent) {
-  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-  const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('.im-body a[href], .im-formatted a[href]') : null
-  if (!anchor) return
-  const url = new URL(anchor.href)
-  if (url.origin !== publicOrigin() || url.pathname.startsWith('/api/') || url.pathname.startsWith('//')) return
-  const shared = taskShareTarget(url.href)
-  const path = shared
-    ? router.resolve({ path: '/todo', query: { task: shared.taskId, sub: shared.subId } }).fullPath
-    : url.pathname + url.search + url.hash
-  const target = router.resolve(path)
-  if (!target.meta.module || target.meta.public) return
+  if (event.defaultPrevented || event.button > 1 || !(event.target instanceof Element)) return
+  if (event.target.closest('.im-link-options') && showMessageLinkMenu(event)) return
+  const anchor = messageAnchor(event.target)
+  if (anchor) messageLinks.activate(event, anchor.href, anchor.textContent || '')
+}
+function messageAnchor(element: Element) {
+  return element.closest<HTMLAnchorElement>('.im-body a[href], .im-formatted a[href]')
+}
+function showMessageLinkMenu(event: MouseEvent | KeyboardEvent) {
+  if (!(event.target instanceof Element)) return false
+  const trigger = event.target.closest<HTMLButtonElement>('.im-link-options')
+  const anchor = trigger ? trigger.previousElementSibling : messageAnchor(event.target)
+  if (!(anchor instanceof HTMLAnchorElement)) return false
+  const href = anchor.href
+  const target = messageLinks.targetFor(href, anchor.textContent || '')
+  const items: ContextAction[] = [
+    { id: 'link-browser', label: '在浏览器中打开', icon: 'ri-external-link-line', run: () => messageLinks.openBrowser(href) },
+    ...(target ? [{ id: 'link-sidebar', label: '在侧边栏打开', icon: 'ri-layout-left-line', run: () => messageLinks.openSidebar(target) }] : []),
+    { id: 'link-copy', label: '复制链接', icon: 'ri-file-copy-line', run: () => copyText(href) },
+  ]
+  if (!messageMenu.value) return false
+  event.stopPropagation()
   event.preventDefault()
-  const list = target.query.list || target.params.id
-  const title = (typeof list === 'string' && data.projects.find(project => project.id === list)?.name)
-    || (shared && data.taskById(shared.taskId)?.title)
-    || MODULES[target.meta.module as keyof typeof MODULES]?.label || url.pathname
-  if (router.currentRoute.value.name === 'communication-window' && ('__TAURI_INTERNALS__' in window)) {
-    const channel = new BroadcastChannel('wao.workspace.chat-links')
-    channel.postMessage({ account, member: me, path, title })
-    channel.close()
-    return
-  }
-  linkTabs.remember(path, title)
-  void router.push(path)
+  void messageMenu.value.openAt(event, '链接', items, trigger ?? (event.type === 'contextmenu' && event instanceof MouseEvent && event.button === 2 ? undefined : anchor))
+  return true
 }
 const stream = ref<HTMLElement>(),
   editor = ref<HTMLTextAreaElement>(),
   picker = ref<HTMLInputElement>(),
   titleInput = ref<HTMLInputElement>()
 const groupTabActive = ref(false)
+const groupTabs = ref<InstanceType<typeof GroupConversationTabs>>()
 const drawer = ref(''),
   editing = ref<im.Message>(),
   editText = ref(''),
   editHtml = ref<string>(),
   reply = ref<number>()
+const editSaving = ref(false)
+const editError = ref('')
+const editChanged = computed(() => !!editing.value && (
+  editText.value !== editing.value.body || editHtml.value !== (editing.value.richBody || undefined)
+))
+const editBlocker = computed(() => {
+  if (!editing.value) return ''
+  const latest = rows.value.find(message => message.seq === editing.value?.seq)
+  if (latest && (latest.recalled || latest.revision !== editing.value.revision))
+    return '这条消息已更新，请复制当前修改，取消后重新打开编辑。'
+  if (editText.value.length > 12000 || (editHtml.value?.length ?? 0) > 96000)
+    return '消息过长，请缩短后再保存。'
+  return ''
+})
+const canSaveEdit = computed(() => editChanged.value && !editBlocker.value &&
+  (!!editText.value.trim() || !!editHtml.value?.includes('data-chat-attachment=')))
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
@@ -219,7 +248,8 @@ const busy = ref(false),
 const draftFilePreview = ref<File>()
 const nonInlineAttachments = computed(() => attachments.value.filter((entry) => !entry.inline))
 const resolveDraftImage = (key: string) => attachments.value.find((entry) => entry.key === key)?.file
-const emojiMounted = ref(false)
+const emojiId = useId()
+const emojiHistoryScope = JSON.stringify([account, me])
 const subject = ref('')
 const expanded = ref(false), formatted = ref(false), showFormat = ref(false), richBody = ref('')
 const rich = ref<InstanceType<typeof ChatRichEditor>>()
@@ -249,9 +279,15 @@ function toggleFormat() {
   void nextTick(() => rich.value?.focus())
 }
 function expand() {
+  const selection = !formatted.value && editor.value
+    ? [editor.value.selectionStart, editor.value.selectionEnd] as const
+    : undefined
   expanded.value = !expanded.value
   if (expanded.value) { formatted.value = true; showFormat.value = true }
-  void nextTick(() => rich.value?.focus())
+  void nextTick(() => {
+    if (selection) rich.value?.selectPlainRange(...selection)
+    rich.value?.focus()
+  })
 }
 function insertText(text: string) {
   if (formatted.value) rich.value?.insert(text)
@@ -343,6 +379,11 @@ const urgentRecipients = ref<string[]>([])
 const selectedUrgent = computed(() => recipients.value
   .filter(person => urgentRecipients.value.includes(person.memberId))
   .map(person => person.memberId))
+const allUrgentSelected = computed(() => recipients.value.length > 0 && selectedUrgent.value.length === recipients.value.length)
+function toggleAllUrgent() {
+  if (urgentBusy.value) return
+  urgentRecipients.value = allUrgentSelected.value ? [] : recipients.value.map(person => person.memberId)
+}
 const hasDraft = computed(() => Boolean(subject.value.trim() || draft.value.trim() || attachments.value.length))
 function openUrgent(message?: im.Message) {
   urgentMessage.value = message
@@ -461,6 +502,73 @@ const call = ref<'audio' | 'video'>(),
 const recording = ref(false),
   waiting = ref(false),
   elapsed = ref(0)
+const composeRef = ref<HTMLElement | null>(null)
+const canSend = computed(() => !recording.value && !waiting.value && hasDraft.value)
+const multilineWrapped = ref(false)
+const customComposeHeight = ref<number | null>(null)
+const resizingCompose = ref(false)
+const composeMultiline = computed(() =>
+  Boolean(
+    expanded.value ||
+      reply.value ||
+      attachments.value.length ||
+      showFormat.value ||
+      subject.value ||
+      draft.value.includes('\n') ||
+      multilineWrapped.value ||
+      customComposeHeight.value !== null,
+  ),
+)
+const composeHintText = computed(() => (shiftSend.value ? 'Enter 换行' : 'Shift + Enter 换行'))
+function syncEditorSize() {
+  if (!draft.value && !reply.value && !attachments.value.length && !showFormat.value && !subject.value) {
+    multilineWrapped.value = false
+  }
+  const el = editor.value
+  if (!el || formatted.value) return
+  if (expanded.value) {
+    el.style.height = ''
+    return
+  }
+  el.style.height = 'auto'
+  const height = el.scrollHeight
+  if (!multilineWrapped.value && height > 34) {
+    multilineWrapped.value = true
+  }
+  el.style.height = `${Math.max(24, height)}px`
+}
+watch([draft, formatted, expanded, composeMultiline], () => void nextTick(syncEditorSize), { immediate: true })
+let composeResizeStartY = 0
+let composeResizeStartHeight = 0
+function moveComposeResize(event: PointerEvent) {
+  if (!resizingCompose.value) return
+  const delta = composeResizeStartY - event.clientY
+  const maxH = Math.round(Math.max(220, window.innerHeight * 0.55))
+  customComposeHeight.value = Math.round(
+    Math.max(116, Math.min(maxH, composeResizeStartHeight + delta)),
+  )
+}
+function stopComposeResize() {
+  if (!resizingCompose.value) return
+  resizingCompose.value = false
+  window.removeEventListener('pointermove', moveComposeResize)
+  window.removeEventListener('pointerup', stopComposeResize)
+  window.removeEventListener('pointercancel', stopComposeResize)
+}
+function startComposeResize(event: PointerEvent) {
+  if (event.button !== 0 || expanded.value) return
+  event.preventDefault()
+  composeResizeStartY = event.clientY
+  composeResizeStartHeight =
+    composeRef.value?.getBoundingClientRect().height || customComposeHeight.value || 136
+  resizingCompose.value = true
+  window.addEventListener('pointermove', moveComposeResize)
+  window.addEventListener('pointerup', stopComposeResize)
+  window.addEventListener('pointercancel', stopComposeResize)
+}
+function resetComposeHeight() {
+  customComposeHeight.value = null
+}
 let recorder: MediaRecorder | undefined, limit: ReturnType<typeof setInterval>
 function stopVoice(discard = false) {
   clearInterval(limit)
@@ -568,24 +676,42 @@ const reactionGroups = computed(() => {
   }
   return result
 })
+const ownReaction = (seq: number, emoji: string) =>
+  reactions.value.some((r) => r.seq === seq && r.memberId === me && r.emoji === emoji)
+
+function syncCachedReactions() {
+  if (pageEnd.value !== undefined) return
+  const entry = store.recentPage(props.room)
+  if (!entry) return
+  store.rememberPage(props.room, {
+    ...entry.page,
+    reactions: [...reactions.value],
+  })
+}
+
 async function reactTo(m: im.Message, emoji: string) {
   if (busy.value) return
   readVisible(true)
-  const own = (r: im.Reaction) => r.seq === m.seq && r.memberId === me
-  const previous = reactions.value.find(own)
-  const next = previous?.emoji === emoji ? '' : emoji
-  reactions.value = reactions.value.filter(r => !own(r))
-  if (next) reactions.value.push({ seq: m.seq, memberId: me, emoji: next })
+  const target = (r: im.Reaction) => r.seq === m.seq && r.memberId === me && r.emoji === emoji
+  const active = !reactions.value.some(target)
+  const previous = reactions.value.find(target)
+  if (active) reactions.value.push({ seq: m.seq, memberId: me, emoji })
+  else reactions.value = reactions.value.filter((r) => !target(r))
   busy.value = true
-  try { await im.react(id, m.seq, next) }
-  catch (e) {
-    reactions.value = reactions.value.filter(r => !own(r))
+  try {
+    await im.react(id, m.seq, emoji, active)
+    syncCachedReactions()
+  } catch (e) {
+    reactions.value = reactions.value.filter((r) => !target(r))
     if (previous) reactions.value.push(previous)
     failure.value = reporting(e)
-  } finally { busy.value = false }
+  } finally {
+    busy.value = false
+  }
 }
 function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   if (m.recalled || editing.value?.seq === m.seq) return
+  if (showMessageLinkMenu(event)) return
   event.preventDefault()
   const items: ContextAction[] = [
     { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
@@ -607,8 +733,8 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m) })
-    if (m.body) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
-      run: () => { editing.value = m; editText.value = m.body; editHtml.value = m.richBody || undefined } })
+    if (m.body && !m.taskCommentMention) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+      disabled: !!editing.value, run: () => beginMessageEdit(m) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       disabled: busy.value, run: () => recallMessage(m) })
   }
@@ -619,6 +745,65 @@ const chosen = computed(() =>
   rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
 )
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
+async function beginMessageEdit(message: im.Message) {
+  if (editing.value) return
+  closeReactions()
+  editing.value = message
+  editText.value = message.body
+  editHtml.value = message.richBody || undefined
+  editError.value = ''
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(`${draftKey}.edit.${message.seq}`) || 'null')
+    if (Number.isSafeInteger(draft?.revision) && typeof draft.text === 'string') {
+      editing.value = { ...message, revision: draft.revision }
+      editText.value = draft.text
+      editHtml.value = typeof draft.html === 'string' ? draft.html : undefined
+    }
+  } catch { /* A damaged local draft does not prevent editing the original. */ }
+  await nextTick()
+  stream.value?.querySelector('.im-inline-editor')?.scrollIntoView({ block: 'nearest' })
+}
+function changeMessageEdit(text: string, html?: string) {
+  if (!editing.value) return
+  editText.value = text
+  editHtml.value = html
+  editError.value = ''
+  const key = `${draftKey}.edit.${editing.value.seq}`
+  try {
+    if (editChanged.value) sessionStorage.setItem(key, JSON.stringify({ text, html, revision: editing.value.revision }))
+    else sessionStorage.removeItem(key)
+  } catch {
+    editError.value = '修改仅保留在当前会话，请保存后再离开。'
+  }
+}
+async function finishMessageEdit() {
+  const seq = editing.value?.seq
+  try { if (seq !== undefined) sessionStorage.removeItem(`${draftKey}.edit.${seq}`) }
+  catch { /* The message change or cancellation still takes effect. */ }
+  editing.value = undefined
+  editError.value = ''
+  await nextTick()
+  stream.value?.querySelector<HTMLElement>(`[data-seq="${seq}"] .im-bubble`)?.focus({ preventScroll: true })
+}
+async function saveMessageEdit() {
+  const message = editing.value
+  if (!message || !canSaveEdit.value || editSaving.value) return
+  const text = editText.value.trim(), html = editHtml.value
+  editSaving.value = true
+  editError.value = ''
+  try {
+    await im.change(id, message, text, false, html)
+    if (!active()) return
+    rows.value = rows.value.map(row => row.seq === message.seq && row.revision === message.revision
+      ? { ...row, body: text, richBody: html, revision: row.revision + 1 }
+      : row)
+    await Promise.allSettled([finishMessageEdit(), store.refresh(), reload()])
+  } catch (error) {
+    if (active()) editError.value = reporting(error)
+  } finally {
+    editSaving.value = false
+  }
+}
 function persist() {
   try {
     if (draft.value || reply.value || subject.value || richBody.value)
@@ -683,7 +868,7 @@ if (typeof indexedDB !== 'undefined') {
 useSaveBeforeRefresh(async () => {
   if (recording.value || waiting.value || outgoing.value.some(entry => entry.status !== 'confirmed'))
     throw new Error('请先完成录音或处理待发送消息，再刷新')
-  if ((editing.value && editText.value !== editing.value.body) ||
+  if (editChanged.value || editSaving.value ||
       (editingTitle.value && titleDraft.value !== props.title) || savingTitle.value)
     throw new Error('请先保存聊天中的修改，再刷新')
   if (!persist()) throw new Error('聊天草稿无法保存到本机')
@@ -801,6 +986,7 @@ function readingSurface(interacting = false) {
     (document.hasFocus() || (interacting && window.matchMedia('(pointer: coarse)').matches)) &&
     !drawerCoversStream() &&
     !groupTabActive.value &&
+    !expanded.value &&
     !call.value &&
     !!stream.value?.getClientRects().length
   )
@@ -887,6 +1073,22 @@ function focusCompose() {
   messageMenu.value?.close()
   if (!away.value && !hasNewer.value) readVisible(true)
 }
+async function focusComposer({ showMessages = false, atEnd = false, revealMessage = false } = {}) {
+  await nextTick()
+  if (!active() || !props.visible || !['communication', 'communication-window'].includes(String(router.currentRoute.value.name))) return
+  if (showMessages && (groupTabActive.value || drawer.value || (revealMessage && expanded.value))) {
+    if (groupTabActive.value) groupTabs.value?.openMessages()
+    if (revealMessage) expanded.value = false
+    drawer.value = ''
+    await nextTick()
+  }
+  if (!active() || !props.visible || groupTabActive.value || drawerCoversStream() || call.value || urgentOpen.value) return
+  if (formatted.value) rich.value?.focus(atEnd ? 'end' : undefined)
+  else if (editor.value) {
+    editor.value.focus({ preventScroll: true })
+    if (atEnd) editor.value.setSelectionRange(draft.value.length, draft.value.length)
+  }
+}
 async function nextPage() {
   if (!canContinueHistory.value) return
   readVisible(true)
@@ -907,6 +1109,7 @@ async function reload() {
     if (!active() || request !== key) return
     const page = store.applyRecalls(props.room, incoming)
     if (before === undefined) store.rememberPage(props.room, page)
+    void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
@@ -935,7 +1138,7 @@ async function reload() {
     } else if (opening) {
       bottom()
       autoReadVisible()
-    } else if (!away.value && !hasNewer.value) {
+    } else if (!editing.value && !away.value && !hasNewer.value) {
       bottom()
       if (readingSurface() && (props.room.unread > 0 || lastLoaded.value > prior)) readVisible()
     } else newCount.value += Math.max(0, lastLoaded.value - prior)
@@ -994,13 +1197,23 @@ async function jump(seq: number) {
   } else failure.value = '暂时无法定位原消息'
 }
 let focusedMessage: number | undefined
-watch([ready, stream, () => props.focusMessage, () => props.visible], () => {
+function locateMessage(seq: number) {
+  if (!ready.value || !stream.value || !props.visible || groupTabActive.value || expanded.value || focusedMessage === seq) return
+  if (seq > lastLoaded.value) {
+    if (pageEnd.value !== undefined) openLatest()
+    return
+  }
+  focusedMessage = seq
+  void jump(seq)
+}
+function reopenMessage(seq: number) {
+  focusedMessage = undefined
+  locateMessage(seq)
+}
+watch([ready, stream, lastLoaded, groupTabActive, expanded, () => props.focusMessage, () => props.visible], () => {
   const seq = props.focusMessage
   if (!seq) focusedMessage = undefined
-  else if (ready.value && stream.value && props.visible && focusedMessage !== seq) {
-    focusedMessage = seq
-    void jump(seq)
-  }
+  else locateMessage(seq)
 }, { flush: 'post' })
 const pendingInlineQueue: { key: string; name: string }[] = []
 const pendingInlineKeys = new Set<string>()
@@ -1097,6 +1310,7 @@ function send(urgent?: string[]) {
   emoji.value = false
   mention.value = undefined
   failure.value = ''
+  multilineWrapped.value = false
   void nextTick(() => editor.value?.focus())
   if (!hasNewer.value && !away.value) {
     if (readingSurface(true)) engaged = true
@@ -1202,10 +1416,8 @@ function pasteAttachment(event: ClipboardEvent) {
 }
 async function toggleEmoji() {
   mention.value = undefined
-  mention.value = undefined
   emoji.value = !emoji.value
   if (!emoji.value) return
-  emojiMounted.value = true
   if (!formatted.value) {
     const start = editor.value?.selectionStart ?? draft.value.length
     const end = editor.value?.selectionEnd ?? start
@@ -1215,7 +1427,12 @@ async function toggleEmoji() {
   }
 }
 function selectEmoji(item: ChatEmoji) {
+  emoji.value = false
   rich.value?.insertEmoji(item)
+}
+function dismissEmoji(returnFocus = false) {
+  emoji.value = false
+  if (returnFocus) void focusComposer()
 }
 function choose(e: Event) {
   const input = e.target as HTMLInputElement
@@ -1295,6 +1512,7 @@ async function recallMessage(message: im.Message) {
     if (!sameLogin()) return
     store.confirmRecall(props.room, message)
     if (!active()) return
+    messageMenu.value?.close()
     const updated = store.applyRecalls(props.room, {
       messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value,
     })
@@ -1335,7 +1553,6 @@ async function action(fn: () => Promise<unknown>) {
     await fn()
     if (active()) {
       messageMenu.value?.close()
-      editing.value = undefined
       await Promise.all([store.refresh(), reload()])
     }
   } catch (e) {
@@ -1506,6 +1723,7 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) return
+    void focusComposer()
     if (away.value || props.focusMessage) void poll.trigger()
     else void nextTick(openLatest)
   },
@@ -1514,6 +1732,7 @@ watch(
   () => store.recentPage(props.room),
   (entry) => {
     if (!entry || ready.value || !active()) return
+    void store.warmRoomImages(id, entry.page)
     rows.value = [...entry.page.messages]
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
@@ -1530,7 +1749,7 @@ watch(
 watch(
   () => router.currentRoute.value.name,
   (name) => {
-    if (['communication', 'communication-window'].includes(String(name))) void nextTick(openLatest)
+    if (['communication', 'communication-window'].includes(String(name)) && !props.focusMessage) void nextTick(openLatest)
   },
 )
 function openLatest() {
@@ -1543,7 +1762,7 @@ function openLatest() {
   if (leavingHistoryPage) void reload()
   else void poll.trigger()
 }
-defineExpose({ openLatest })
+defineExpose({ openLatest, focusComposer, reopenMessage })
 let blurredAtSeq = props.room.lastSeq
 function leaveWindow() {
   blurredAtSeq = props.room.lastSeq
@@ -1576,17 +1795,19 @@ function updateReadingLock() {
     releaseReading = undefined
   }
 }
-watch([away, drawer, groupTabActive, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
+watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
   updateReadingLock()
   autoReadVisible()
 }, { flush: 'post' })
 onMounted(() => {
   void prepareChatEmoji()
+  void focusComposer({ atEnd: true })
   updateReadingLock()
   window.addEventListener('focus', focusWindow)
   window.addEventListener('blur', updateReadingLock)
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('blur', leaveWindow)
+  window.addEventListener('resize', syncEditorSize)
   if (cached) {
     bottom()
     void nextTick(autoReadVisible)
@@ -1603,15 +1824,17 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', updateReadingLock)
   document.removeEventListener('visibilitychange', visibilityChanged)
   window.removeEventListener('blur', leaveWindow)
+  window.removeEventListener('resize', syncEditorSize)
+  stopComposeResize()
   leaveMedia()
   poll.stop()
 })
 </script>
 <template>
-  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive ? room.id : undefined">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive && !expanded ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
-        <i class="ri-arrow-left-s-line" />
+        <WaoActionIcon icon="ri-arrow-left-s-line" />
       </button>
       <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><img v-if="headingAvatar" :src="headingAvatar" alt="" /><template v-else>{{ title.slice(0, 1) }}</template></span>
       <div class="im-grow im-title-wrap">
@@ -1672,7 +1895,7 @@ onBeforeUnmount(() => {
         :disabled="recording || waiting"
         @click="call = 'audio'"
       >
-        <i class="ri-phone-line" />
+        <WaoActionIcon icon="ri-phone-line" tone="success" />
       </button>
       <button
         class="im-icon im-wide"
@@ -1680,19 +1903,19 @@ onBeforeUnmount(() => {
         :disabled="recording || waiting"
         @click="call = 'video'"
       >
-        <i class="ri-vidicon-line" />
+        <WaoActionIcon icon="ri-video-on-line" tone="success" />
       </button>
       <button class="im-icon im-wide" aria-label="外观" @click="emit('appearance')">
-        <i class="ri-palette-line" />
+        <WaoActionIcon icon="ri-palette-line" />
       </button>
       <button class="im-icon" aria-label="搜索聊天" @click="panel('find')">
-        <i class="ri-search-line" />
+        <WaoActionIcon icon="ri-search-2-line" />
       </button>
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">
-        <i class="ri-more-fill" />
+        <WaoActionIcon icon="ri-more-fill" />
       </button>
     </header>
-    <GroupConversationTabs v-if="!room.direct" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
+    <GroupConversationTabs v-if="!room.direct" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
     <button v-if="offer && !call" class="im-more" @click="call = offer.video ? 'video' : 'audio'">
       {{ offer.count }} 人正在通话 · 加入{{ offer.video ? '视频' : '语音' }}
     </button>
@@ -1710,6 +1933,7 @@ onBeforeUnmount(() => {
       @keydown.end="scrollIntent"
       @scroll.passive="scrolled"
       @click="openMessageLink($event); tapReadingArea($event)"
+      @auxclick="openMessageLink"
     >
       <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
       <p v-else-if="!ready" class="im-caption">正在读取消息…</p>
@@ -1731,6 +1955,7 @@ onBeforeUnmount(() => {
             own: mine(m),
             continued,
             'im-recalled': m.recalled,
+            'im-message-editing': !pending && editing?.seq === m.seq,
             lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
           }"
         >
@@ -1748,36 +1973,31 @@ onBeforeUnmount(() => {
               >{{ m.author }}　{{ time(m.createdAt) }}
               {{ m.revision ? ' · 已编辑' : '' }}</small
             >
-            <small v-else-if="m.revision">已编辑</small>
-            <div class="im-bubble-line">
-              <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
-                <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
-                <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
-                  <img
-                    v-if="quoteIsImage(m)"
-                    class="im-quote-thumb"
-                    :src="im.fileUrl(id, m.replySeq)"
-                    alt=""
-                  />
-                  <span class="im-quote-content">
-                    <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
-                    <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
-                  </span>
-                </button>
-                <div v-if="editing?.seq === m.seq">
-                  <ChatRichEditor v-if="m.richBody" :text="editText" :html="editHtml || ''" :toolbar="false"
-                    :saved-image-url="idx => im.fileUrl(id, m.seq, idx)" placeholder="编辑消息"
-                    @change="(text, html) => { editText = text; editHtml = html }" />
-                  <textarea v-else v-model="editText" class="im-field" aria-label="编辑消息" />
-                  <WaoButton @click="editing = undefined">取消</WaoButton>
-                  <WaoButton
-                    :loading="busy"
-                    @click="action(() => im.change(id, editing!, editText, false, editHtml))"
-                    >保存</WaoButton
-                  >
-                </div>
-                <template v-else>
-                  <template v-for="(seg, segIdx) in segments ?? []" :key="segIdx">
+            <small v-else-if="m.revision && !m.recalled">已编辑</small>
+            <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
+              :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
+              :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
+              :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
+              @change="changeMessageEdit"
+              @cancel="finishMessageEdit" @save="saveMessageEdit" />
+            <template v-else>
+              <div class="im-bubble-line">
+                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
+                  <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
+                  <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
+                    <img
+                      v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq)"
+                      class="im-quote-thumb"
+                      :src="quoteThumbSrc(m.replySeq)"
+                      alt=""
+                    />
+                    <span class="im-quote-content">
+                      <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
+                      <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                    </span>
+                  </button>
+                  <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
+                  <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
                     <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
@@ -1807,22 +2027,22 @@ onBeforeUnmount(() => {
                       :media-type="seg.item.mediaType"
                     />
                   </template>
-                </template>
-                <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :aria-pressed="ownReaction(m.seq, value)" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                </div>
+                <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
+                <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                  <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
+                    @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
+                    @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
+                  <button type="button" class="im-quick-reply" @click="quote(m)">
+                    <i class="ri-reply-line" aria-hidden="true" /> 引用回复
+                  </button>
+                  <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
+                  <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
+                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
+                </div>
               </div>
-              <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
-              <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
-                <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
-                  @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
-                  @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
-                <button type="button" class="im-quick-reply" @click="quote(m)">
-                  <i class="ri-reply-line" aria-hidden="true" /> 引用回复
-                </button>
-                <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
-                <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
-                <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
-              </div>
-            </div>
+            </template>
             <div v-if="!pending && choosing" class="im-row im-meta">
               <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
             </div>
@@ -1848,7 +2068,7 @@ onBeforeUnmount(() => {
     <button v-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
       {{ (newCount || room.unread) ? (newCount || room.unread) + ' 条新消息' : '回到最新' }} ↓
     </button>
-    <div v-if="failure" role="alert" class="im-failure">
+    <div v-if="failure && !expanded" role="alert" class="im-failure">
       {{ failure }} <button @click="failure = ''">关闭</button>
     </div>
     <footer v-if="choosing" class="im-compose im-row">
@@ -1864,25 +2084,48 @@ onBeforeUnmount(() => {
         >整理 {{ chosen.length }} 条文字</WaoButton
       >
     </footer>
-    <footer
+    <div
       v-else
-      class="im-compose" :class="{ 'im-expanded':expanded, 'im-has-content': !!reply || attachments.length || showFormat || expanded || draft.length > 80 || draft.includes('\n'), 'im-dragging': dragging }"
+      class="im-compose-wrap"
+      :class="{ 'im-compose-wrap-multiline': composeMultiline, 'im-compose-wrap-expanded': expanded }"
+    >
+    <footer
+      ref="composeRef"
+      class="im-compose"
+      :class="{
+        'im-expanded': expanded,
+        'im-has-content': composeMultiline,
+        'im-multiline': composeMultiline,
+        'im-resizing': resizingCompose,
+        'im-dragging': dragging,
+      }"
+      :style="!expanded && customComposeHeight !== null ? { height: `${customComposeHeight}px` } : undefined"
       @dragenter.prevent="dragEnterCompose"
       @dragover.prevent="hasDragFiles($event) && (dragging = true)"
       @dragleave="dragLeaveCompose"
       @drop.prevent="dropCompose"
-      @keydown.esc="emoji ? (emoji = false) : expanded && expand()"
+      @keydown.esc="emoji ? dismissEmoji(true) : expanded && expand()"
       @focusout="leaveMention"
     >
+      <div
+        v-if="!expanded"
+        class="im-compose-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="调整输入框高度"
+        title="拖动调整输入框高度，双击恢复默认"
+        @pointerdown="startComposeResize"
+        @dblclick="resetComposeHeight"
+      />
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
       <div v-if="reply" class="im-quote-compose">
         <div class="im-quote">
           <img
-            v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType)"
+            v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(reply)"
             class="im-quote-thumb"
-            :src="im.fileUrl(id, reply)"
+            :src="quoteThumbSrc(reply)"
             alt=""
           />
           <span class="im-quote-content">
@@ -1894,7 +2137,7 @@ onBeforeUnmount(() => {
           <i class="ri-close-line" aria-hidden="true" />
         </button>
       </div>
-      <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><i class="ri-collapse-diagonal-line" /></button>
+      <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><WaoActionIcon icon="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
         <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
           <div
@@ -1942,6 +2185,9 @@ onBeforeUnmount(() => {
           @keyup.left="syncMentions" @keyup.right="syncMentions" @compositionend="syncMentions" />
       </div>
       <small v-if="attachmentDraftIssue" class="im-caption" role="status">{{ attachmentDraftIssue }}</small>
+      <div v-if="failure && expanded" role="alert" class="im-failure">
+        {{ failure }} <button type="button" @click="failure = ''">关闭</button>
+      </div>
       <div v-if="mention" class="im-mention-picker">
         <div :id="mentionMenuId" role="listbox" aria-label="提及成员">
           <button v-for="(person, index) in mentionMembers" :id="mentionMenuId + '-' + index"
@@ -1952,40 +2198,60 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="!mentionMembers.length" class="im-caption">没有匹配的会话成员</p>
       </div>
-      <ChatEmojiPicker v-if="emojiMounted" v-show="emoji" @select="selectEmoji" @close="emoji = false" />
+      <ChatEmojiPicker v-if="emoji" :id="emojiId" :history-scope="emojiHistoryScope" @select="selectEmoji" @close="dismissEmoji" />
       <div class="im-row im-compose-tools">
-        <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><i class="ri-font-size" /></button>
-        <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" aria-controls="chat-emoji-picker" @mousedown.prevent @click="toggleEmoji"><i class="ri-emotion-happy-line" /></button>
-        <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><i class="ri-at-line" /></button>
-        <button class="im-icon" title="截图" aria-label="截图" @click="capture"><i class="ri-scissors-cut-line" /></button>
-        <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><i class="ri-attachment-line" /></button>
-        <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><i class="ri-add-circle-line" /></button>
+        <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
+        <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" :aria-controls="emojiId" @mousedown.prevent @click="toggleEmoji"><WaoActionIcon icon="ri-emotion-happy-line" tone="warning" /></button>
+        <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><WaoActionIcon icon="ri-at-line" /></button>
+        <button class="im-icon" title="截图" aria-label="截图" @click="capture"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
+        <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><WaoActionIcon icon="ri-attachment-2" /></button>
+        <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><WaoActionIcon icon="ri-add-circle-line" tone="accent" /></button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
-        <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><i class="ri-expand-diagonal-line" /></button>
+        <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
-        <span class="im-send-group"><button class="im-icon im-send" aria-label="发送" title="发送"
-          :disabled="recording || waiting || !hasDraft" @click="send()"><i class="ri-send-plane-2-fill" /></button>
-          <button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><i class="ri-arrow-down-s-line" /></button></span>
+        <span class="im-send-group" :class="{ ready: canSend }"><button class="im-icon im-send" aria-label="发送" title="发送"
+          :disabled="!canSend" @click="send()"><WaoActionIcon icon="ri-send-plane-2-fill" /></button><span class="im-send-divider" aria-hidden="true" /><button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><WaoActionIcon icon="ri-arrow-down-s-line" /></button></span>
       </div>
     </footer>
+    <div v-if="composeMultiline && !expanded" class="im-compose-hint" aria-hidden="true">{{ composeHintText }}</div>
+    </div>
     <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"
       :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" @close="draftFilePreview = undefined" />
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
       width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
       :close-disabled="urgentBusy" @close="urgentOpen = false">
-      <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
-        <label v-for="person in recipients" :key="person.memberId">
-          <input v-model="urgentRecipients" type="checkbox" :value="person.memberId" :disabled="urgentBusy" />
-          {{ person.name }}
-        </label>
+      <div class="im-urgent-body">
+        <div class="im-urgent-head">
+          <span class="im-urgent-count">{{
+            recipients.length > 1 ? `提醒对象（已选 ${selectedUrgent.length} / ${recipients.length}）` : '提醒对象'
+          }}</span>
+          <button v-if="recipients.length > 1" type="button" class="im-urgent-toggle"
+            :disabled="urgentBusy" @click="toggleAllUrgent">
+            {{ allUrgentSelected ? '取消全选' : '全选' }}
+          </button>
+        </div>
+        <div class="im-urgent-recipients" role="group" aria-label="加急收件人">
+          <label v-for="person in recipients" :key="person.memberId"
+            class="im-urgent-recipient" :class="{ selected: urgentRecipients.includes(person.memberId) }">
+            <input v-model="urgentRecipients" class="im-urgent-check" type="checkbox"
+              :value="person.memberId" :disabled="urgentBusy" />
+            <span class="im-urgent-avatar" aria-hidden="true">
+              <img v-if="avatarFor(person.memberId)" :src="avatarFor(person.memberId)" alt="" />
+              <template v-else>{{ person.name.slice(0, 1) }}</template>
+            </span>
+            <span class="im-urgent-name">{{ person.name }}</span>
+          </label>
+        </div>
+        <p v-if="urgentError" class="im-urgent-error" role="alert">{{ urgentError }}</p>
       </div>
-      <p v-if="urgentError" role="alert">{{ urgentError }}</p>
       <template #footer>
-        <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
-        <WaoButton variant="primary" :loading="urgentBusy"
-          :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
-          {{ urgentMessage ? '加急通知' : '加急发送' }}
-        </WaoButton>
+        <div class="im-urgent-actions">
+          <WaoButton :disabled="urgentBusy" @click="urgentOpen = false">取消</WaoButton>
+          <WaoButton variant="primary" :loading="urgentBusy"
+            :disabled="!selectedUrgent.length || (!urgentMessage && !hasDraft)" @click="confirmUrgent">
+            {{ urgentMessage ? '加急通知' : '加急发送' }}
+          </WaoButton>
+        </div>
       </template>
     </SettingsDialogShell>
   </section>
@@ -2099,6 +2365,7 @@ onBeforeUnmount(() => {
     </template>
   </aside>
   <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me"
+    :selected="reactions.filter((r) => r.seq === reactionMessage?.seq && r.memberId === me).map((r) => r.emoji)"
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />

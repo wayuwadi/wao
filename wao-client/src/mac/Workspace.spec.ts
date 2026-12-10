@@ -255,27 +255,28 @@ it.each(["Windows NT 10.0", "Macintosh"])("%s 可读取本机首屏、加密草�
 
 it("最后一条读完时，清零必须在旧的未读图标更新完成之后送达", async () => {
   let finish!: () => void;
-  const tray: number[] = [];
+  const room = "a".repeat(32);
+  const tray: { unread: number; room?: string; message?: number }[] = [];
   remote.mockImplementation(async (cmd, { action, args }) => {
     if (action === "open") return { profile: "local", online: false };
     if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     if (action === "tray") {
-      tray.push(args.unread);
+      tray.push({ unread: args.unread, room: args.room, message: args.message });
       if (args.unread === 2) await new Promise<void>(resolve => { finish = resolve; });
     }
   });
   const view = mount(Workspace);
-  const host = view.vm as unknown as Host & { setCommunicationUnread(n: number): void };
+  const host = view.vm as unknown as Host & { setCommunicationUnread(n: number, room?: string, message?: number): void };
   await host.open({ profile: "local" });
   native.mockReturnValue(true);
-  host.setCommunicationUnread(2);
+  host.setCommunicationUnread(2, room, 19);
   await flushPromises();
   host.setCommunicationUnread(0);
   await flushPromises();
-  expect(tray).toEqual([2]);
+  expect(tray).toEqual([{ unread: 2, room, message: 19 }]);
   finish();
   await flushPromises();
-  expect(tray).toEqual([2, 0]);
+  expect(tray).toEqual([{ unread: 2, room, message: 19 }, { unread: 0 }]);
   view.unmount();
 });
 
