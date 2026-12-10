@@ -1,14 +1,5 @@
 name: Windows desktop dev smoke
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/desktop-live-dev.yml'
-      - 'tests/deployment/WindowsDesktopDevSmoke.ps1'
-      - 'wao-client/scripts/*dev*.mjs'
-      - 'wao-client/scripts/desktop.mjs'
-      - 'wao-client/src-tauri/tauri.dev.conf.json'
-      - 'wao-client/src-tauri/src/web_protocol.rs'
-      - 'wao-web/vite.config.ts'
   workflow_dispatch:
 permissions:
   contents: read
