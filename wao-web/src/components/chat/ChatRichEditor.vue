@@ -12,6 +12,7 @@ const props = defineProps<{
   html: string
   toolbar: boolean
   placeholder: string
+  readonly?: boolean
   savedImageUrl?: (index: number) => string
   resolveImage?: (key: string) => File | undefined
   imageVersion?: number
@@ -169,6 +170,7 @@ const inlineImage = Node.create({
 })
 
 const editor = useEditor({
+  editable: !props.readonly,
   extensions: [
     inlineEmoji,
     inlineImage,
@@ -214,6 +216,7 @@ watch(
     imageRefreshers.forEach((refresh) => refresh())
   },
 )
+watch(() => props.readonly, value => editor.value?.setEditable(!value, false))
 
 watch(
   () => props.placeholder,
@@ -321,8 +324,8 @@ defineExpose({
   insert(text: string) {
     editor.value?.chain().focus().insertContent({ type: 'text', text }).run()
   },
-  focus() {
-    editor.value?.commands.focus()
+  focus(position?: 'end') {
+    editor.value?.commands.focus(position)
   },
 })
 </script>
