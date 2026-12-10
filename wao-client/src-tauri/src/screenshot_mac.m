@@ -1,0 +1,588 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <Vision/Vision.h>
+#import <dlfcn.h>
+#import <stdlib.h>
+#import <string.h>
+#import <unistd.h>
+
+typedef struct {
+  CGDirectDisplayID displayId;
+  double x;
+  double y;
+  double width;
+  double height;
+  double scale;
+  BOOL isCursorDisplay;
+} WaoScreenSnapshotInfo;
+
+static char *wao_strdup_nsstring(NSString *str) {
+  if (!str) return NULL;
+  const char *utf8 = [str UTF8String];
+  return utf8 ? strdup(utf8) : NULL;
+}
+
+static char *wao_json_strdup(id obj) {
+  if (!obj || ![NSJSONSerialization isValidJSONObject:obj]) return NULL;
+  NSError *err = nil;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&err];
+  if (!data || err) return NULL;
+  NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  return wao_strdup_nsstring(str);
+}
+
+static NSData *wao_encode_cgimage_png(CGImageRef image) {
+  if (!image) return nil;
+  NSMutableData *data = [NSMutableData data];
+  CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+      (__bridge CFMutableDataRef)data, CFSTR("public.png"), 1, NULL);
+  if (!dest) return nil;
+  CGImageDestinationAddImage(dest, image, NULL);
+  BOOL ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  return ok ? data : nil;
+}
+
+static CGImageRef wao_capture_display_legacy(CGDirectDisplayID displayId) {
+  typedef CGImageRef (*FnCGDisplayCreateImage)(CGDirectDisplayID);
+  FnCGDisplayCreateImage fn = (FnCGDisplayCreateImage)dlsym(RTLD_DEFAULT, "CGDisplayCreateImage");
+  return fn ? fn(displayId) : NULL;
+}
+
+static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
+                                          double width,
+                                          double height,
+                                          double scale) {
+  if (@available(macOS 14.0, *)) {
+    if (![SCShareableContent class] || ![SCScreenshotManager class]) {
+      return NULL;
+    }
+    __block NSArray<SCDisplay *> *displays = nil;
+    __block NSArray<SCRunningApplication *> *apps = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [SCShareableContent
+        getShareableContentExcludingDesktopWindows:NO
+                               onScreenWindowsOnly:YES
+                                 completionHandler:^(SCShareableContent *content, NSError *error) {
+                                   if (!error && content) {
+                                     displays = content.displays;
+                                     apps = content.applications;
+                                   }
+                                   dispatch_semaphore_signal(sem);
+                                 }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+    if (!displays) return NULL;
+
+    SCDisplay *target = nil;
+    for (SCDisplay *d in displays) {
+      if (d.displayID == displayId) {
+        target = d;
+        break;
+      }
+    }
+    if (!target) return NULL;
+
+    pid_t selfPid = getpid();
+    NSMutableArray<SCRunningApplication *> *excludedApps = [NSMutableArray array];
+    for (SCRunningApplication *app in apps) {
+      if (app.processID == selfPid) {
+        [excludedApps addObject:app];
+      }
+    }
+
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target
+                                                 excludingApplications:excludedApps
+                                                      exceptingWindows:@[]];
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = (size_t)llround(width * scale);
+    cfg.height = (size_t)llround(height * scale);
+    cfg.showsCursor = NO;
+    if ([cfg respondsToSelector:@selector(setCapturesAudio:)]) {
+      cfg.capturesAudio = NO;
+    }
+    cfg.scalesToFit = NO;
+
+    __block CGImageRef captured = NULL;
+    dispatch_semaphore_t capSem = dispatch_semaphore_create(0);
+    [SCScreenshotManager
+        captureImageWithFilter:filter
+                 configuration:cfg
+             completionHandler:^(CGImageRef sampleBufferImage, NSError *error) {
+               if (!error && sampleBufferImage) {
+                 captured = CGImageRetain(sampleBufferImage);
+               }
+               dispatch_semaphore_signal(capSem);
+             }];
+    dispatch_semaphore_wait(capSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    return captured;
+  }
+  return NULL;
+}
+
+static void wao_run_on_main_sync(dispatch_block_t block) {
+  if ([NSThread isMainThread]) {
+    block();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), block);
+  }
+}
+
+char *wao_screenshot_permission_status(void) {
+  @autoreleasepool {
+    BOOL screen = CGPreflightScreenCaptureAccess();
+    BOOL accessibility = AXIsProcessTrusted();
+    return wao_json_strdup(@{
+      @"screen" : @(screen),
+      @"accessibility" : @(accessibility),
+      @"platform" : @"macos"
+    });
+  }
+}
+
+int wao_screenshot_request_permission(int kind) {
+  @autoreleasepool {
+    if (kind == 0) {
+      CGRequestScreenCaptureAccess();
+      NSURL *url = [NSURL URLWithString:
+                              @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+      wao_run_on_main_sync(^{
+        [[NSWorkspace sharedWorkspace] openURL:url];
+      });
+      return 1;
+    }
+    if (kind == 1) {
+      NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
+      AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+      NSURL *url = [NSURL URLWithString:
+                              @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+      wao_run_on_main_sync(^{
+        [[NSWorkspace sharedWorkspace] openURL:url];
+      });
+      return 1;
+    }
+    return 0;
+  }
+}
+
+int wao_screenshot_capture_displays(char **out_json,
+                                    uint8_t ***out_pngs,
+                                    size_t **out_lens,
+                                    size_t *out_count) {
+  @autoreleasepool {
+    if (!out_json || !out_pngs || !out_lens || !out_count) return -1;
+    *out_json = NULL;
+    *out_pngs = NULL;
+    *out_lens = NULL;
+    *out_count = 0;
+
+    if (!CGPreflightScreenCaptureAccess()) {
+      return -2;
+    }
+
+    __block NSMutableArray<NSValue *> *screenInfos = [NSMutableArray array];
+    __block NSPoint cursorGlobalTopLeft = NSMakePoint(0, 0);
+    wao_run_on_main_sync(^{
+      NSArray<NSScreen *> *screens = [NSScreen screens];
+      if (!screens.count) return;
+      CGFloat primaryH = screens.firstObject.frame.size.height;
+      NSPoint mouse = [NSEvent mouseLocation];
+      cursorGlobalTopLeft = NSMakePoint(mouse.x, primaryH - mouse.y);
+
+      for (NSScreen *scr in screens) {
+        NSRect f = scr.frame;
+        WaoScreenSnapshotInfo info;
+        info.displayId = [scr.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        info.x = f.origin.x;
+        info.y = primaryH - (f.origin.y + f.size.height);
+        info.width = f.size.width;
+        info.height = f.size.height;
+        info.scale = scr.backingScaleFactor > 0 ? scr.backingScaleFactor : 1.0;
+        info.isCursorDisplay = NSPointInRect(mouse, f);
+        [screenInfos addObject:[NSValue valueWithBytes:&info objCType:@encode(WaoScreenSnapshotInfo)]];
+      }
+    });
+
+    size_t count = screenInfos.count;
+    if (count == 0) return -3;
+
+    // 枚举屏幕上可见窗口（按从前到后的顺序）
+    pid_t selfPid = getpid();
+    CFArrayRef windowList = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    NSMutableArray<NSDictionary *> *rawWindows = [NSMutableArray array];
+    if (windowList) {
+      CFIndex winCount = CFArrayGetCount(windowList);
+      for (CFIndex i = 0; i < winCount; i++) {
+        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windowList, i);
+        NSNumber *layer = dict[(__bridge NSString *)kCGWindowLayer];
+        NSNumber *alpha = dict[(__bridge NSString *)kCGWindowAlpha];
+        NSNumber *ownerPid = dict[(__bridge NSString *)kCGWindowOwnerPID];
+        NSDictionary *boundsDict = dict[(__bridge NSString *)kCGWindowBounds];
+        if (!layer || layer.intValue != 0) continue;
+        if (!alpha || alpha.doubleValue <= 0.01) continue;
+        if (ownerPid && ownerPid.intValue == selfPid) continue;
+        CGRect bounds = CGRectZero;
+        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(
+                               (__bridge CFDictionaryRef)boundsDict, &bounds)) {
+          continue;
+        }
+        if (bounds.size.width < 8 || bounds.size.height < 8) continue;
+        [rawWindows addObject:@{
+          @"x" : @(bounds.origin.x),
+          @"y" : @(bounds.origin.y),
+          @"width" : @(bounds.size.width),
+          @"height" : @(bounds.size.height),
+          @"title" : dict[(__bridge NSString *)kCGWindowName] ?: @"",
+          @"owner" : dict[(__bridge NSString *)kCGWindowOwnerName] ?: @""
+        }];
+      }
+      CFRelease(windowList);
+    }
+
+    uint8_t **pngs = (uint8_t **)calloc(count, sizeof(uint8_t *));
+    size_t *lens = (size_t *)calloc(count, sizeof(size_t));
+    if (!pngs || !lens) {
+      free(pngs);
+      free(lens);
+      return -4;
+    }
+
+    NSMutableArray<NSDictionary *> *displayMeta = [NSMutableArray arrayWithCapacity:count];
+    for (size_t i = 0; i < count; i++) {
+      WaoScreenSnapshotInfo info;
+      [screenInfos[i] getValue:&info];
+
+      CGImageRef img = wao_capture_display_sck(info.displayId, info.width, info.height, info.scale);
+      if (!img) {
+        img = wao_capture_display_legacy(info.displayId);
+      }
+      if (!img) {
+        for (size_t j = 0; j < i; j++) free(pngs[j]);
+        free(pngs);
+        free(lens);
+        return -5;
+      }
+
+      size_t pixelWidth = CGImageGetWidth(img);
+      size_t pixelHeight = CGImageGetHeight(img);
+      NSData *pngData = wao_encode_cgimage_png(img);
+      CGImageRelease(img);
+      if (!pngData || pngData.length == 0) {
+        for (size_t j = 0; j < i; j++) free(pngs[j]);
+        free(pngs);
+        free(lens);
+        return -6;
+      }
+
+      uint8_t *buf = (uint8_t *)malloc(pngData.length);
+      if (!buf) {
+        for (size_t j = 0; j < i; j++) free(pngs[j]);
+        free(pngs);
+        free(lens);
+        return -4;
+      }
+      memcpy(buf, pngData.bytes, pngData.length);
+      pngs[i] = buf;
+      lens[i] = pngData.length;
+
+      // 裁剪可见窗口到当前屏，并转为屏内逻辑坐标
+      CGRect screenRect = CGRectMake(info.x, info.y, info.width, info.height);
+      NSMutableArray<NSDictionary *> *screenWins = [NSMutableArray array];
+      for (NSDictionary *w in rawWindows) {
+        CGRect wr = CGRectMake([w[@"x"] doubleValue], [w[@"y"] doubleValue],
+                               [w[@"width"] doubleValue], [w[@"height"] doubleValue]);
+        CGRect inter = CGRectIntersection(screenRect, wr);
+        if (CGRectIsNull(inter) || inter.size.width < 8 || inter.size.height < 8) continue;
+        [screenWins addObject:@{
+          @"x" : @(inter.origin.x - info.x),
+          @"y" : @(inter.origin.y - info.y),
+          @"width" : @(inter.size.width),
+          @"height" : @(inter.size.height),
+          @"title" : w[@"title"],
+          @"owner" : w[@"owner"]
+        }];
+      }
+
+      [displayMeta addObject:@{
+        @"index" : @(i),
+        @"x" : @(info.x),
+        @"y" : @(info.y),
+        @"width" : @(info.width),
+        @"height" : @(info.height),
+        @"pixelWidth" : @(pixelWidth),
+        @"pixelHeight" : @(pixelHeight),
+        @"scale" : @(info.scale),
+        @"isCursorDisplay" : @(info.isCursorDisplay),
+        @"cursorX" : @(cursorGlobalTopLeft.x - info.x),
+        @"cursorY" : @(cursorGlobalTopLeft.y - info.y),
+        @"windows" : screenWins
+      }];
+    }
+
+    char *json = wao_json_strdup(displayMeta);
+    if (!json) {
+      for (size_t j = 0; j < count; j++) free(pngs[j]);
+      free(pngs);
+      free(lens);
+      return -7;
+    }
+
+    *out_json = json;
+    *out_pngs = pngs;
+    *out_lens = lens;
+    *out_count = count;
+    return 0;
+  }
+}
+
+void wao_screenshot_free_capture(char *json, uint8_t **pngs, size_t *lens, size_t count) {
+  if (json) free(json);
+  if (pngs) {
+    for (size_t i = 0; i < count; i++) {
+      if (pngs[i]) free(pngs[i]);
+    }
+    free(pngs);
+  }
+  if (lens) free(lens);
+}
+
+static BOOL wao_ax_read_rect(AXUIElementRef el, CGRect *outRect) {
+  if (!el || !outRect) return NO;
+  CFTypeRef posVal = NULL;
+  CFTypeRef sizeVal = NULL;
+  if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &posVal) != kAXErrorSuccess ||
+      !posVal) {
+    return NO;
+  }
+  if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sizeVal) != kAXErrorSuccess ||
+      !sizeVal) {
+    CFRelease(posVal);
+    return NO;
+  }
+  CGPoint pt = CGPointZero;
+  CGSize sz = CGSizeZero;
+  BOOL okPos = AXValueGetValue((AXValueRef)posVal, kAXValueCGPointType, &pt);
+  BOOL okSize = AXValueGetValue((AXValueRef)sizeVal, kAXValueCGSizeType, &sz);
+  CFRelease(posVal);
+  CFRelease(sizeVal);
+  if (!okPos || !okSize || sz.width < 4 || sz.height < 4) return NO;
+  *outRect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+  return YES;
+}
+
+char *wao_screenshot_hit_element(double global_x, double global_y) {
+  @autoreleasepool {
+    if (!AXIsProcessTrusted()) return NULL;
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return NULL;
+    AXUIElementRef el = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !el) return NULL;
+
+    pid_t elPid = 0;
+    if (AXUIElementGetPid(el, &elPid) == kAXErrorSuccess && elPid == getpid()) {
+      CFRelease(el);
+      return NULL;
+    }
+
+    CGRect rect = CGRectZero;
+    if (!wao_ax_read_rect(el, &rect)) {
+      CFTypeRef parent = NULL;
+      if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) == kAXErrorSuccess &&
+          parent) {
+        wao_ax_read_rect((AXUIElementRef)parent, &rect);
+        CFRelease(parent);
+      }
+    }
+
+    NSString *role = @"";
+    CFTypeRef roleVal = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleVal) == kAXErrorSuccess &&
+        roleVal) {
+      if (CFGetTypeID(roleVal) == CFStringGetTypeID()) {
+        role = (__bridge NSString *)roleVal;
+      }
+      CFRelease(roleVal);
+    }
+    CFRelease(el);
+
+    if (rect.size.width < 4 || rect.size.height < 4) return NULL;
+    return wao_json_strdup(@{
+      @"x" : @(rect.origin.x),
+      @"y" : @(rect.origin.y),
+      @"width" : @(rect.size.width),
+      @"height" : @(rect.size.height),
+      @"role" : role ?: @""
+    });
+  }
+}
+
+char *wao_screenshot_ocr_png(const uint8_t *bytes, size_t len) {
+  @autoreleasepool {
+    if (!bytes || len == 0) return NULL;
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!src) return NULL;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    if (!image) return NULL;
+
+    __block NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
+    __block NSMutableArray<NSString *> *texts = [NSMutableArray array];
+    __block NSError *ocrError = nil;
+
+    VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc]
+        initWithCompletionHandler:^(VNRequest *request, NSError *error) {
+          if (error) {
+            ocrError = error;
+            return;
+          }
+          for (VNRecognizedTextObservation *obs in request.results) {
+            VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+            if (!top || !top.string.length) continue;
+            CGRect bbox = obs.boundingBox;
+            [texts addObject:top.string];
+            [lines addObject:@{
+              @"text" : top.string,
+              @"confidence" : @(top.confidence),
+              @"x" : @(bbox.origin.x),
+              @"y" : @(1.0 - bbox.origin.y - bbox.size.height),
+              @"width" : @(bbox.size.width),
+              @"height" : @(bbox.size.height)
+            }];
+          }
+        }];
+    req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    req.usesLanguageCorrection = YES;
+    req.recognitionLanguages = @[ @"zh-Hans", @"zh-Hant", @"en-US" ];
+
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+    NSError *performError = nil;
+    [handler performRequests:@[ req ] error:&performError];
+    CGImageRelease(image);
+    if (performError || ocrError) {
+      NSString *msg = (performError ?: ocrError).localizedDescription ?: @"OCR 识别失败";
+      return wao_json_strdup(@{ @"error" : msg, @"text" : @"", @"lines" : @[] });
+    }
+    return wao_json_strdup(@{
+      @"text" : [texts componentsJoinedByString:@"\n"],
+      @"lines" : lines
+    });
+  }
+}
+
+int wao_screenshot_copy_png(const uint8_t *bytes, size_t len) {
+  @autoreleasepool {
+    if (!bytes || len == 0) return 0;
+    NSData *pngData = [NSData dataWithBytes:bytes length:len];
+    NSImage *img = [[NSImage alloc] initWithData:pngData];
+    __block BOOL ok = NO;
+    wao_run_on_main_sync(^{
+      NSPasteboard *pb = [NSPasteboard generalPasteboard];
+      [pb clearContents];
+      ok = [pb setData:pngData forType:NSPasteboardTypePNG];
+      if (img) {
+        NSData *tiff = [img TIFFRepresentation];
+        if (tiff) {
+          [pb setData:tiff forType:NSPasteboardTypeTIFF];
+        }
+      }
+    });
+    return ok ? 1 : 0;
+  }
+}
+
+int wao_screenshot_copy_text(const char *utf8) {
+  @autoreleasepool {
+    if (!utf8) return 0;
+    NSString *str = [NSString stringWithUTF8String:utf8];
+    if (!str) return 0;
+    __block BOOL ok = NO;
+    wao_run_on_main_sync(^{
+      NSPasteboard *pb = [NSPasteboard generalPasteboard];
+      [pb clearContents];
+      ok = [pb setString:str forType:NSPasteboardTypeString];
+    });
+    return ok ? 1 : 0;
+  }
+}
+
+int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out_text) {
+  @autoreleasepool {
+    if (!out_png || !out_len || !out_text) return -1;
+    *out_png = NULL;
+    *out_len = 0;
+    *out_text = NULL;
+
+    __block NSData *pngData = nil;
+    __block NSString *text = nil;
+    wao_run_on_main_sync(^{
+      NSPasteboard *pb = [NSPasteboard generalPasteboard];
+      pngData = [pb dataForType:NSPasteboardTypePNG];
+      if (!pngData) {
+        NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
+        if (tiff) {
+          NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+          pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        }
+      }
+      if (!pngData) {
+        text = [pb stringForType:NSPasteboardTypeString];
+      }
+    });
+
+    if (pngData && pngData.length > 0) {
+      uint8_t *buf = (uint8_t *)malloc(pngData.length);
+      if (!buf) return -2;
+      memcpy(buf, pngData.bytes, pngData.length);
+      *out_png = buf;
+      *out_len = pngData.length;
+      return 1;
+    }
+    if (text && text.length > 0) {
+      *out_text = wao_strdup_nsstring(text);
+      return 2;
+    }
+    return 0;
+  }
+}
+
+void wao_screenshot_configure_overlay_window(void *ns_window) {
+  if (!ns_window) return;
+  wao_run_on_main_sync(^{
+    NSWindow *win = (__bridge NSWindow *)ns_window;
+    [win setLevel:NSMainMenuWindowLevel + 2];
+    [win setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorStationary];
+    [win setHasShadow:NO];
+    [win setOpaque:NO];
+    [win setBackgroundColor:[NSColor clearColor]];
+    [win setAcceptsMouseMovedEvents:YES];
+  });
+}
+
+void wao_screenshot_configure_pin_window(void *ns_window, int all_spaces, int has_shadow) {
+  if (!ns_window) return;
+  wao_run_on_main_sync(^{
+    NSWindow *win = (__bridge NSWindow *)ns_window;
+    [win setLevel:NSFloatingWindowLevel];
+    NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if (all_spaces) {
+      behavior |= NSWindowCollectionBehaviorCanJoinAllSpaces;
+    } else {
+      behavior |= NSWindowCollectionBehaviorMoveToActiveSpace;
+    }
+    [win setCollectionBehavior:behavior];
+    [win setHasShadow:has_shadow != 0];
+    [win setOpaque:NO];
+    [win setBackgroundColor:[NSColor clearColor]];
+  });
+}

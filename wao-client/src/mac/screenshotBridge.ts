@@ -1,0 +1,87 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export interface ScreenshotStartOptions {
+  target?: "free" | "return" | "reference" | "note";
+  filename?: string;
+  delayMs?: number;
+}
+
+export interface ScreenshotPermissionStatus {
+  screen: boolean;
+  accessibility: boolean;
+  platform: "macos" | "windows" | "web" | "unknown";
+}
+
+export async function startDesktopScreenshot(
+  options: ScreenshotStartOptions = {},
+): Promise<File | null> {
+  const target = options.target ?? "free";
+  if (target !== "return") {
+    await invoke("screenshot_start", {
+      args: { target, delayMs: options.delayMs ?? 0 },
+    });
+    return null;
+  }
+
+  return await new Promise<File | null>((resolve, reject) => {
+    let settled = false;
+    const cleanups: Array<() => void> = [];
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      while (cleanups.length) cleanups.pop()?.();
+      cb();
+    };
+
+    void Promise.all([
+      listen<{ resultId: string; action: string }>("screenshot-result", async (event) => {
+        if (event.payload?.action !== "return") return;
+        try {
+          const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
+            resultId: event.payload.resultId,
+          });
+          const file = new File([buf], options.filename || `WAO截图-${Date.now()}.png`, {
+            type: "image/png",
+          });
+          finish(() => resolve(file));
+        } catch (err) {
+          finish(() => reject(err));
+        }
+      }),
+      listen("screenshot-cancelled", () => {
+        finish(() => resolve(null));
+      }),
+      listen<string>("screenshot-error", (event) => {
+        finish(() => reject(new Error(event.payload || "截图失败")));
+      }),
+    ])
+      .then((unsubs) => {
+        if (settled) {
+          unsubs.forEach((u) => u());
+          return;
+        }
+        cleanups.push(...unsubs);
+        return invoke("screenshot_start", {
+          args: { target: "return", delayMs: options.delayMs ?? 0 },
+        });
+      })
+      .catch((err) => {
+        finish(() => reject(err));
+      });
+  });
+}
+
+export async function pinDesktopClipboard(): Promise<void> {
+  await invoke("screenshot_pin_clipboard");
+}
+
+export async function getDesktopScreenshotPermissions(): Promise<ScreenshotPermissionStatus> {
+  return await invoke<ScreenshotPermissionStatus>("screenshot_permission_status");
+}
+
+export async function openDesktopScreenshotPermissions(
+  kind: "screen" | "accessibility",
+): Promise<void> {
+  await invoke("screenshot_open_permission_settings", { kind });
+}

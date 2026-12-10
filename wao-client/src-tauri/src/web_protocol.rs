@@ -227,7 +227,7 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
 
 fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     #[cfg(feature = "live-dev")]
-    if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") {
+    if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
     }
     #[cfg(not(feature = "live-dev"))]
@@ -270,6 +270,53 @@ pub(super) fn serve(
             .body(include_bytes!("drawing-frame.html").to_vec())
             .unwrap());
         return;
+    }
+    if label.starts_with("screenshot-") && req.method() == "GET" {
+        if let Some(rest) = path.strip_prefix("/_wao/screenshot/") {
+            if let Some((session_id, file)) = rest.split_once('/') {
+                if let Some(idx_str) = file.strip_suffix(".png") {
+                    if let Ok(idx) = idx_str.parse::<usize>() {
+                        if let Some(bytes) = super::screenshot::serve_capture_png(
+                            &app.state::<super::screenshot::ScreenshotState>(),
+                            session_id,
+                            idx,
+                        ) {
+                            reply.respond(
+                                Response::builder()
+                                    .header("Content-Type", "image/png")
+                                    .header("Cache-Control", "no-store")
+                                    .header("X-Content-Type-Options", "nosniff")
+                                    .body(bytes)
+                                    .unwrap(),
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+            reply.respond(error(404, "截图资源不存在"));
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/_wao/screenshot-pin/") {
+            if let Some(pin_id) = rest.strip_suffix(".png") {
+                if let Some(bytes) = super::screenshot::serve_pin_png(
+                    &app.state::<super::screenshot::ScreenshotState>(),
+                    pin_id,
+                ) {
+                    reply.respond(
+                        Response::builder()
+                            .header("Content-Type", "image/png")
+                            .header("Cache-Control", "no-store")
+                            .header("X-Content-Type-Options", "nosniff")
+                            .body(bytes)
+                            .unwrap(),
+                    );
+                    return;
+                }
+            }
+            reply.respond(error(404, "贴图资源不存在"));
+            return;
+        }
     }
     // WebView2 frame navigation is independent of the top-level navigation
     // handler. Never forward a cross-site or frame request with vault cookies.

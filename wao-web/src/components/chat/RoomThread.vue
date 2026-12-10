@@ -270,21 +270,15 @@ function sendOptions(event: MouseEvent) {
 function mentions(event: MouseEvent) {
   toolActions(event,'提及成员',props.people.map(p => ({ id:p.memberId, label:p.name, run: () => insertText('@' + p.name + ' ') })))
 }
+import { useScreenshotCapture } from '@/composables/screenshotCapture'
+const { captureForFile } = useScreenshotCapture()
 async function capture() {
-  let media: MediaStream | undefined
   try {
-    if (!navigator.mediaDevices?.getDisplayMedia) throw Error('当前环境请使用系统截图快捷键，截图后粘贴到输入框')
-    media = await navigator.mediaDevices.getDisplayMedia({ video: true })
-    const video = document.createElement('video')
-    video.srcObject = media
-    await video.play()
-    const canvas = document.createElement('canvas')
-    canvas.width = video.videoWidth; canvas.height = video.videoHeight
-    canvas.getContext('2d')?.drawImage(video,0,0)
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve,'image/png'))
-    if (blob && active()) attach(new File([blob],'截图.png',{type:'image/png'}))
-  } catch (error) { if (!(error instanceof DOMException && error.name === 'NotAllowedError')) failure.value = reporting(error) }
-  finally { media?.getTracks().forEach(track => track.stop()) }
+    const file = await captureForFile(`聊天截图-${Date.now()}.png`)
+    if (file && active()) attach(file)
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'NotAllowedError')) failure.value = reporting(error)
+  }
 }
 function extras(event: MouseEvent) {
   toolActions(event,'添加',[

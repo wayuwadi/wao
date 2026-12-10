@@ -331,6 +331,19 @@
   --wao-im-paper: #bf8849;
   --wao-im-forest: #439875;
   --wao-im-nebula: #b16fce;
+
+  /* 截图与贴图工作室 HUD */
+  --wao-shot-hud-bg: rgba(255, 255, 255, 0.94);
+  --wao-shot-hud-bg-2: rgba(247, 248, 252, 0.96);
+  --wao-shot-hud-border: rgba(26, 28, 35, 0.12);
+  --wao-shot-hud-text: #1a1c23;
+  --wao-shot-hud-muted: #5a5e6b;
+  --wao-shot-hud-hover: rgba(67, 88, 214, 0.1);
+  --wao-shot-mask: rgba(12, 16, 28, 0.46);
+  --wao-shot-selection-ring: #4358d6;
+  --wao-shot-handle-bg: #ffffff;
+  --wao-shot-handle-border: #4358d6;
+  --wao-shot-pin-bg: rgba(255, 255, 255, 0.98);
 }
 :root[data-theme='dark'] {
   --wao-im-sky: #0a1023;
@@ -342,6 +355,19 @@
   --wao-im-paper: #e4af70;
   --wao-im-forest: #79dca6;
   --wao-im-nebula: #dba3f4;
+
+  /* 截图与贴图工作室 HUD（深色模式） */
+  --wao-shot-hud-bg: rgba(26, 28, 36, 0.94);
+  --wao-shot-hud-bg-2: rgba(33, 36, 46, 0.96);
+  --wao-shot-hud-border: rgba(240, 241, 245, 0.14);
+  --wao-shot-hud-text: #f0f1f5;
+  --wao-shot-hud-muted: #afb4c2;
+  --wao-shot-hud-hover: rgba(164, 176, 255, 0.16);
+  --wao-shot-mask: rgba(6, 8, 14, 0.56);
+  --wao-shot-selection-ring: #7c8cff;
+  --wao-shot-handle-bg: #1a1c24;
+  --wao-shot-handle-border: #a4b0ff;
+  --wao-shot-pin-bg: rgba(26, 28, 36, 0.98);
 }
 
 :root[data-surface='mist']:not([data-theme='dark']) {

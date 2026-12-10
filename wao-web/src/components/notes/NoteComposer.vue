@@ -38,7 +38,7 @@ const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('p', { role: 'status' }, '正在加载编辑器…') }),
 })
-const noteEditor = ref<{ finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean } | null>(null)
+const noteEditor = ref<{ finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -681,7 +681,12 @@ function appendPlainText(value: string, messageId?: string) {
   return inserted
 }
 function focusImageReference(index: number) { return noteEditor.value?.focusImageReference?.(index) ?? false }
-defineExpose({ save, dirty, appendPlainText, requestExit, focusImageReference })
+function insertImageFiles(files: File[]) {
+  if (!noteEditor.value?.insertImages || !files.length) return false
+  noteEditor.value.insertImages(files)
+  return true
+}
+defineExpose({ save, dirty, appendPlainText, requestExit, focusImageReference, insertImageFiles })
 useSaveBeforeRefresh(async () => {
   if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
   if (saving.value || finishingUploads.value) throw new Error('小记正在保存，请完成后再刷新')

@@ -8,6 +8,29 @@ import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { blockCompanions } from '@/composables/quietCompanions'
 
 import { useConversations } from '@/stores/conversations'
+import { useScreenshotCapture } from '@/composables/screenshotCapture'
+import { desktopHost } from '@/utils/desktopHost'
+import { toast } from '@/composables/toast'
+const { startFreeCapture, pinClipboard } = useScreenshotCapture()
+const isDesktop = !!desktopHost()?.startScreenshot
+async function triggerScreenshot() {
+  open.value = false
+  try {
+    await startFreeCapture()
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'NotAllowedError')) {
+      toast(err instanceof Error ? err.message : String(err), 'ri-error-warning-line')
+    }
+  }
+}
+async function triggerPinClipboard() {
+  open.value = false
+  try {
+    await pinClipboard()
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err), 'ri-error-warning-line')
+  }
+}
 const chats = useConversations()
 function openUnread() {
   const room = chats.state.rooms.find(r => r.unread && !r.muted)
@@ -59,6 +82,9 @@ onBeforeUnmount(() => { window.removeEventListener('resize', place); window.remo
         <NotificationCenter row :return-focus="trigger" @unread-change="unread = $event" @opened="open = false" />
         <VersionUpdateNotice row :anchor="trigger" @available-change="updateAvailable = $event" @updated-change="justUpdated = $event" @arrival-change="updateArriving = $event" @opened="open = false" />
         <p class="activity-hint">消息有回应，更新有来处。</p>
+        <hr>
+        <button class="tools-row" type="button" @click="triggerScreenshot"><i class="ri-scissors-cut-line" aria-hidden="true"></i><span>屏幕截图</span><small>{{ isDesktop ? '⌘/Ctrl+⇧+X' : '选区 · 标注' }}</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
+        <button class="tools-row" type="button" @click="triggerPinClipboard"><i class="ri-pushpin-line" aria-hidden="true"></i><span>贴图剪贴板</span><small>{{ isDesktop ? '⌘/Ctrl+⇧+T' : '图片贴图' }}</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
         <hr>
         <button class="tools-row" type="button" @click="preferences"><i class="ri-settings-3-line" aria-hidden="true"></i><span>外观与偏好</span><small>快捷键 · 陪伴</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
       </section>

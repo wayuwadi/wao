@@ -25,6 +25,13 @@ mod ui_update;
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
+#[path = "screenshot.rs"]
+mod screenshot;
+
+#[cfg(windows)]
+#[path = "windows_screenshot.rs"]
+mod windows_screenshot;
+
 #[cfg(windows)]
 #[path = "windows_alarm.rs"]
 mod windows_alarm;
@@ -1105,6 +1112,7 @@ async fn workspace(
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
+            screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {
                 if label.starts_with("reader-") || label.starts_with("chat-") {
                     let _ = w.destroy();
@@ -1358,6 +1366,7 @@ pub fn run() {
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     tauri::Builder::default()
         .manage(State::default())
+        .manage(screenshot::ScreenshotState::default())
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
@@ -1382,7 +1391,23 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![workspace, workspace_snapshot])
+        .invoke_handler(tauri::generate_handler![
+            workspace,
+            workspace_snapshot,
+            screenshot::screenshot_start,
+            screenshot::screenshot_session,
+            screenshot::screenshot_hit_element,
+            screenshot::screenshot_ocr,
+            screenshot::screenshot_copy_text,
+            screenshot::screenshot_finish,
+            screenshot::screenshot_cancel,
+            screenshot::screenshot_take_result,
+            screenshot::screenshot_pin_clipboard,
+            screenshot::screenshot_pin_get,
+            screenshot::screenshot_pin_action,
+            screenshot::screenshot_permission_status,
+            screenshot::screenshot_open_permission_settings,
+        ])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
@@ -1412,6 +1437,10 @@ pub fn run() {
             let menu = MenuBuilder::new(app)
                 .text("open", "打开 WAO")
                 .text("communication", "打开消息")
+                .separator()
+                .text("screenshot", "截图")
+                .text("pin-clipboard", "贴图剪贴板")
+                .separator()
                 .text("note", "快速小记")
                 .text("task", "添加任务")
                 .text("drawing", "新建草图")
@@ -1437,12 +1466,16 @@ pub fn run() {
                 });
             tray.menu(&menu)
                 .on_menu_event(|app, event| {
-                    let action = match event.id().as_ref() {
-                        "wao-settings" => "settings",
-                        id @ ("open" | "communication" | "task" | "note" | "drawing") => id,
-                        _ => return,
-                    };
-                    show_main_for_quick_action(app, action);
+                    match event.id().as_ref() {
+                        id @ ("screenshot" | "pin-clipboard") => {
+                            screenshot::trigger_from_tray(app, id);
+                        }
+                        "wao-settings" => show_main_for_quick_action(app, "settings"),
+                        id @ ("open" | "communication" | "task" | "note" | "drawing") => {
+                            show_main_for_quick_action(app, id);
+                        }
+                        _ => {}
+                    }
                 })
                 .build(app)?;
             Ok(())

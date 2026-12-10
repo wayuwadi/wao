@@ -1,0 +1,416 @@
+import { handlePoints } from './geometry'
+import type { AnnotationItem, ColorFormatMode, Point, Rect, ShapeAnnotation } from './types'
+import { formatPixelColor } from './geometry'
+
+export interface OverlayThemeColors {
+  mask: string
+  selectionRing: string
+  handleBg: string
+  handleBorder: string
+  badgeBg: string
+  badgeText: string
+  hudBorder: string
+}
+
+export function drawAnnotation(
+  ctx: CanvasRenderingContext2D,
+  item: AnnotationItem,
+  source: CanvasImageSource,
+  scaleX: number,
+  scaleY: number,
+  offset: Point = { x: 0, y: 0 },
+) {
+  ctx.save()
+  ctx.translate(-offset.x, -offset.y)
+  ctx.strokeStyle = item.color
+  ctx.fillStyle = item.color
+  ctx.lineWidth = item.strokeWidth
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+
+  switch (item.tool) {
+    case 'rect': {
+      ctx.strokeRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height)
+      break
+    }
+    case 'ellipse': {
+      const rx = item.rect.width / 2
+      const ry = item.rect.height / 2
+      ctx.beginPath()
+      ctx.ellipse(item.rect.x + rx, item.rect.y + ry, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2)
+      ctx.stroke()
+      break
+    }
+    case 'line': {
+      ctx.beginPath()
+      ctx.moveTo(item.start.x, item.start.y)
+      ctx.lineTo(item.end.x, item.end.y)
+      ctx.stroke()
+      break
+    }
+    case 'arrow': {
+      drawArrow(ctx, item)
+      break
+    }
+    case 'brush': {
+      drawSmoothPath(ctx, item.points)
+      break
+    }
+    case 'marker': {
+      ctx.globalAlpha = 0.36
+      ctx.lineWidth = Math.max(10, item.strokeWidth * 3.5)
+      drawSmoothPath(ctx, item.points)
+      break
+    }
+    case 'mosaic': {
+      drawMosaic(ctx, source, item.rect, Math.max(6, Math.round(item.strokeWidth * 2.5)), scaleX, scaleY)
+      break
+    }
+    case 'blur': {
+      drawBlur(ctx, source, item.rect, Math.max(6, Math.round(item.strokeWidth * 2)), scaleX, scaleY)
+      break
+    }
+    case 'text': {
+      ctx.font = `600 ${item.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif`
+      ctx.textBaseline = 'top'
+      const lines = item.text.split('\n')
+      const lineHeight = Math.round(item.fontSize * 1.35)
+      lines.forEach((line, idx) => {
+        ctx.fillText(line, item.point.x, item.point.y + idx * lineHeight)
+      })
+      break
+    }
+    case 'step': {
+      const r = item.radius
+      ctx.beginPath()
+      ctx.arc(item.point.x, item.point.y, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.font = `700 ${Math.round(r * 1.15)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(String(item.number), item.point.x, item.point.y + 0.5)
+      break
+    }
+  }
+  ctx.restore()
+}
+
+function drawSmoothPath(ctx: CanvasRenderingContext2D, points: Point[]) {
+  const first = points[0]
+  if (!first) return
+  if (points.length === 1) {
+    ctx.beginPath()
+    ctx.arc(first.x, first.y, ctx.lineWidth / 2, 0, Math.PI * 2)
+    ctx.fill()
+    return
+  }
+  ctx.beginPath()
+  ctx.moveTo(first.x, first.y)
+  for (let i = 1; i < points.length - 1; i++) {
+    const curr = points[i]
+    const next = points[i + 1]
+    if (!curr || !next) continue
+    const midX = (curr.x + next.x) / 2
+    const midY = (curr.y + next.y) / 2
+    ctx.quadraticCurveTo(curr.x, curr.y, midX, midY)
+  }
+  const last = points[points.length - 1]
+  if (last) ctx.lineTo(last.x, last.y)
+  ctx.stroke()
+}
+
+function drawArrow(ctx: CanvasRenderingContext2D, item: ShapeAnnotation) {
+  const dx = item.end.x - item.start.x
+  const dy = item.end.y - item.start.y
+  const len = Math.hypot(dx, dy)
+  if (len < 2) return
+  const angle = Math.atan2(dy, dx)
+  const headLen = Math.min(len * 0.45, Math.max(12, item.strokeWidth * 4))
+  const headSpread = 0.42
+  const neckDist = headLen * 0.72
+  const neckX = item.end.x - Math.cos(angle) * neckDist
+  const neckY = item.end.y - Math.sin(angle) * neckDist
+
+  // 锥形杆身 + 箭头头部
+  ctx.beginPath()
+  ctx.moveTo(item.start.x, item.start.y)
+  ctx.lineTo(
+    neckX + Math.cos(angle + Math.PI / 2) * (item.strokeWidth * 0.55),
+    neckY + Math.sin(angle + Math.PI / 2) * (item.strokeWidth * 0.55),
+  )
+  ctx.lineTo(
+    item.end.x - headLen * Math.cos(angle - headSpread),
+    item.end.y - headLen * Math.sin(angle - headSpread),
+  )
+  ctx.lineTo(item.end.x, item.end.y)
+  ctx.lineTo(
+    item.end.x - headLen * Math.cos(angle + headSpread),
+    item.end.y - headLen * Math.sin(angle + headSpread),
+  )
+  ctx.lineTo(
+    neckX + Math.cos(angle - Math.PI / 2) * (item.strokeWidth * 0.55),
+    neckY + Math.sin(angle - Math.PI / 2) * (item.strokeWidth * 0.55),
+  )
+  ctx.closePath()
+  ctx.fill()
+}
+
+function drawMosaic(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  rect: Rect,
+  blockSize: number,
+  scaleX: number,
+  scaleY: number,
+) {
+  if (rect.width < 2 || rect.height < 2) return
+  const cols = Math.max(1, Math.ceil(rect.width / blockSize))
+  const rows = Math.max(1, Math.ceil(rect.height / blockSize))
+  const tmp = document.createElement('canvas')
+  tmp.width = cols
+  tmp.height = rows
+  const tctx = tmp.getContext('2d')
+  if (!tctx) return
+  tctx.imageSmoothingEnabled = true
+  tctx.drawImage(
+    source,
+    rect.x * scaleX,
+    rect.y * scaleY,
+    rect.width * scaleX,
+    rect.height * scaleY,
+    0,
+    0,
+    cols,
+    rows,
+  )
+  const prevSmooth = ctx.imageSmoothingEnabled
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(tmp, 0, 0, cols, rows, rect.x, rect.y, rect.width, rect.height)
+  ctx.imageSmoothingEnabled = prevSmooth
+}
+
+function drawBlur(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  rect: Rect,
+  radius: number,
+  scaleX: number,
+  scaleY: number,
+) {
+  if (rect.width < 2 || rect.height < 2) return
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(rect.x, rect.y, rect.width, rect.height)
+  ctx.clip()
+  ctx.filter = `blur(${radius}px)`
+  ctx.drawImage(
+    source,
+    rect.x * scaleX,
+    rect.y * scaleY,
+    rect.width * scaleX,
+    rect.height * scaleY,
+    rect.x,
+    rect.y,
+    rect.width,
+    rect.height,
+  )
+  ctx.restore()
+}
+
+export function renderOverlayScene(
+  ctx: CanvasRenderingContext2D,
+  viewport: { width: number; height: number },
+  source: CanvasImageSource,
+  sourcePixels: { width: number; height: number },
+  selection: Rect | null,
+  hoverTarget: Rect | null,
+  annotations: AnnotationItem[],
+  draftAnnotation: AnnotationItem | null,
+  theme: OverlayThemeColors,
+) {
+  const scaleX = sourcePixels.width / viewport.width
+  const scaleY = sourcePixels.height / viewport.height
+  ctx.clearRect(0, 0, viewport.width, viewport.height)
+  ctx.drawImage(source, 0, 0, viewport.width, viewport.height)
+
+  // 遮罩层
+  ctx.fillStyle = theme.mask
+  const active = selection ?? hoverTarget
+  if (!active || active.width < 1 || active.height < 1) {
+    ctx.fillRect(0, 0, viewport.width, viewport.height)
+    return
+  }
+
+  // 四边分块遮罩，保持选区内 100% 原色不失真
+  const x = Math.round(active.x)
+  const y = Math.round(active.y)
+  const w = Math.round(active.width)
+  const h = Math.round(active.height)
+  ctx.fillRect(0, 0, viewport.width, y)
+  ctx.fillRect(0, y + h, viewport.width, viewport.height - (y + h))
+  ctx.fillRect(0, y, x, h)
+  ctx.fillRect(x + w, y, viewport.width - (x + w), h)
+
+  // 在选区内裁剪渲染标注
+  if (selection) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(x, y, w, h)
+    ctx.clip()
+    for (const item of annotations) {
+      drawAnnotation(ctx, item, source, scaleX, scaleY)
+    }
+    if (draftAnnotation) {
+      drawAnnotation(ctx, draftAnnotation, source, scaleX, scaleY)
+    }
+    ctx.restore()
+  }
+
+  // 选区边框
+  ctx.save()
+  ctx.strokeStyle = theme.selectionRing
+  ctx.lineWidth = selection ? 2 : 2.5
+  ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1))
+
+  if (selection) {
+    const pts = handlePoints({ x, y, width: w, height: h })
+    const size = 8
+    ctx.fillStyle = theme.handleBg
+    ctx.strokeStyle = theme.handleBorder
+    ctx.lineWidth = 1.5
+    for (const key of Object.keys(pts) as Array<keyof typeof pts>) {
+      const p = pts[key]
+      ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size)
+      ctx.strokeRect(p.x - size / 2, p.y - size / 2, size, size)
+    }
+  }
+  ctx.restore()
+}
+
+export function readSourcePixel(
+  offscreenCtx: CanvasRenderingContext2D | null,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number,
+): [number, number, number] {
+  if (!offscreenCtx) return [0, 0, 0]
+  const px = Math.max(0, Math.min(maxW - 1, Math.floor(x)))
+  const py = Math.max(0, Math.min(maxH - 1, Math.floor(y)))
+  const data = offscreenCtx.getImageData(px, py, 1, 1).data
+  return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0]
+}
+
+export function drawMagnifierCanvas(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  sourcePixels: { width: number; height: number },
+  offscreenCtx: CanvasRenderingContext2D | null,
+  cursor: Point,
+  viewport: { width: number; height: number },
+  colorMode: ColorFormatMode,
+  theme: OverlayThemeColors,
+): string {
+  const grid = 11
+  const cell = 11
+  const previewW = grid * cell
+  const totalW = previewW
+  const totalH = previewW + 46
+  ctx.clearRect(0, 0, totalW, totalH)
+
+  const scaleX = sourcePixels.width / viewport.width
+  const scaleY = sourcePixels.height / viewport.height
+  const sx = Math.floor(cursor.x * scaleX)
+  const sy = Math.floor(cursor.y * scaleY)
+  const half = Math.floor(grid / 2)
+
+  ctx.save()
+  ctx.fillStyle = theme.badgeBg
+  ctx.fillRect(0, 0, totalW, totalH)
+
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(
+    source,
+    sx - half,
+    sy - half,
+    grid,
+    grid,
+    0,
+    0,
+    previewW,
+    previewW,
+  )
+
+  // 十字准星高亮中心像素
+  const center = half * cell
+  ctx.strokeStyle = theme.selectionRing
+  ctx.lineWidth = 2
+  ctx.strokeRect(center + 0.5, center + 0.5, cell - 1, cell - 1)
+
+  const [r, g, b] = readSourcePixel(offscreenCtx, sx, sy, sourcePixels.width, sourcePixels.height)
+  const colorText = formatPixelColor(r, g, b, colorMode)
+
+  // 底栏信息
+  ctx.fillStyle = theme.badgeBg
+  ctx.fillRect(0, previewW, totalW, 46)
+  ctx.fillStyle = `rgb(${r},${g},${b})`
+  ctx.fillRect(8, previewW + 9, 12, 12)
+  ctx.strokeStyle = theme.hudBorder
+  ctx.lineWidth = 1
+  ctx.strokeRect(8.5, previewW + 9.5, 11, 11)
+
+  ctx.fillStyle = theme.badgeText
+  ctx.font = '600 11px ui-monospace, "SF Mono", Menlo, monospace'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(colorText, 25, previewW + 15)
+  ctx.font = '400 10px ui-monospace, "SF Mono", Menlo, monospace'
+  ctx.fillText(`${Math.round(cursor.x)}, ${Math.round(cursor.y)} · C复制 Shift切`, 8, previewW + 34)
+  ctx.restore()
+  return colorText
+}
+
+export async function exportCroppedPng(
+  source: CanvasImageSource,
+  sourcePixels: { width: number; height: number },
+  viewport: { width: number; height: number },
+  selection: Rect,
+  annotations: AnnotationItem[],
+): Promise<{ blob: Blob; base64: string; pixelWidth: number; pixelHeight: number }> {
+  const scaleX = sourcePixels.width / viewport.width
+  const scaleY = sourcePixels.height / viewport.height
+  const pw = Math.max(1, Math.round(selection.width * scaleX))
+  const ph = Math.max(1, Math.round(selection.height * scaleY))
+
+  const canvas = document.createElement('canvas')
+  canvas.width = pw
+  canvas.height = ph
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('无法创建导出画布')
+
+  ctx.drawImage(
+    source,
+    selection.x * scaleX,
+    selection.y * scaleY,
+    selection.width * scaleX,
+    selection.height * scaleY,
+    0,
+    0,
+    pw,
+    ph,
+  )
+
+  ctx.save()
+  ctx.scale(scaleX, scaleY)
+  for (const item of annotations) {
+    drawAnnotation(ctx, item, source, scaleX, scaleY, { x: selection.x, y: selection.y })
+  }
+  ctx.restore()
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+  })
+  const dataUrl = canvas.toDataURL('image/png')
+  const base64 = dataUrl.replace(/^data:image\/png;base64,/, '')
+  return { blob, base64, pixelWidth: pw, pixelHeight: ph }
+}

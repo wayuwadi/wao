@@ -3,6 +3,24 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import { createAssistantConversation, fetchAssistantStatus, streamChat } from '@/api/assistant'
 import { listReferenceImages, uploadReferenceImage, type ReferenceImage } from '@/api/referenceImages'
+import { useScreenshotCapture } from '@/composables/screenshotCapture'
+
+const { captureForFile } = useScreenshotCapture()
+const capturing = ref(false)
+async function captureScreen() {
+  if (capturing.value || uploading.value) return
+  capturing.value = true
+  try {
+    const file = await captureForFile(`参考截图-${Date.now()}.png`)
+    if (file) await upload([file])
+  } catch (cause) {
+    if (!(cause instanceof DOMException && cause.name === 'NotAllowedError')) {
+      loadError.value = errorMessage(cause, '截图失败，请重试')
+    }
+  } finally {
+    capturing.value = false
+  }
+}
 
 const session = useSessionStore()
 const images = ref<ReferenceImage[]>([])
@@ -137,7 +155,10 @@ onMounted(() => {
   <main class="reference-page wao-page-frame" @paste="paste">
     <header class="page-head">
       <div><div class="eyebrow">看见就收，想用就发</div><h1>参考图库</h1><p>把好图留给下一次灵感。选几张图，附一句需求，交给 AI 参考。</p></div>
-      <button class="primary-button" type="button" :disabled="uploading" @click="input?.click()">{{ uploading ? '正在收图…' : '收进截图' }}</button>
+      <div class="head-actions">
+        <button class="secondary-button" type="button" :disabled="uploading || capturing" @click="captureScreen">{{ capturing ? '正在截图…' : '屏幕截图' }}</button>
+        <button class="primary-button" type="button" :disabled="uploading" @click="input?.click()">{{ uploading ? '正在收图…' : '收进截图' }}</button>
+      </div>
     </header>
     <section class="capture" :class="{ dragging: dropActive }" aria-label="收集截图区域"
       @dragenter.prevent="dropActive = true" @dragover.prevent="dropActive = true"
@@ -192,6 +213,7 @@ onMounted(() => {
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .page-head { flex-wrap: wrap; }
 .page-head > div { flex: 1 1 240px; min-width: 0; }
+.head-actions { display: flex; align-items: center; gap: var(--wao-space-1); margin-left: auto; flex: none; }
 .page-head > button { flex: none; margin-left: auto; }
 .tab-page-window.floating .reference-page { padding-bottom: var(--wao-space-2); }
 .tab-page-window.floating .composer { position: static; width: 100%; margin-top: var(--wao-space-2); }
