@@ -142,44 +142,49 @@ impl Runtime {
         }
         checked_zip(fs::read(path)?, r)
     }
+    fn commit_selection(&mut self, next: Journal, bundle: Option<Loaded>) -> Result<()> {
+        let trial = next.trial;
+        self.persist(next)?;
+        self.current = bundle;
+        self.awaiting_ready = trial;
+        self.rejected = false;
+        Ok(())
+    }
     fn restore(&mut self) -> Result<()> {
         let mut next = self.journal.clone();
         next.active = next.previous.take();
-        self.current = next.active.as_ref().and_then(|e| self.load(e).ok());
-        if self.current.is_none() {
+        let previous = next.active.as_ref().and_then(|e| self.load(e).ok());
+        if previous.is_none() {
             next.active = None;
         }
         next.trial = false;
-        self.awaiting_ready = false;
-        self.rejected = false;
-        self.persist(next)
+        self.commit_selection(next, previous)
     }
     fn boot(&mut self) -> Result<()> {
-        if self.journal.trial {
-            self.restore()?;
-        }
         let mut next = self.journal.clone();
+        if next.trial {
+            next.active = next.previous.take();
+            next.trial = false;
+        }
         if let Some(pending) = next.pending.take() {
             if let Ok(bundle) = self.load(&pending) {
                 next.previous = next.active.take();
                 next.active = Some(pending);
                 next.trial = true;
-                self.current = Some(bundle);
+                self.commit_selection(next, Some(bundle))?;
+                self.cleanup();
+                return Ok(());
             }
         }
-        if self.current.is_none() {
-            self.current = next.active.as_ref().and_then(|e| self.load(e).ok());
-            if self.current.is_none() {
-                next.active = next.previous.take();
-                self.current = next.active.as_ref().and_then(|e| self.load(e).ok());
-                if self.current.is_none() {
-                    next.active = None;
-                }
-                next.trial = false;
+        let mut bundle = next.active.as_ref().and_then(|e| self.load(e).ok());
+        if bundle.is_none() {
+            next.active = next.previous.take();
+            bundle = next.active.as_ref().and_then(|e| self.load(e).ok());
+            if bundle.is_none() {
+                next.active = None;
             }
         }
-        self.awaiting_ready = next.trial;
-        self.persist(next)?;
+        self.commit_selection(next, bundle)?;
         self.cleanup();
         Ok(())
     }
@@ -505,6 +510,18 @@ mod tests {
         restarted.boot().unwrap();
         assert_eq!(restarted.status()["version"], 41);
         assert_eq!(restarted.journal.high_water, 43);
+    }
+    #[test]
+    fn failed_state_write_keeps_running_version_and_retryable_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, envelope, bytes) = fixture(dir.path());
+        fs::write(dir.path().join(format!("{}.zip", hash(&bytes))), bytes).unwrap();
+        state.journal.pending = Some(envelope);
+        fs::create_dir(dir.path().join("state.json")).unwrap();
+        assert!(state.boot().is_err());
+        assert_eq!(state.status()["version"], 41);
+        assert_eq!(state.status()["pending"], 42);
+        assert!(!state.awaiting_ready);
     }
     #[test]
     fn signature_digest_compatibility_and_bundled_floor() {

@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import zipfile
 
+from receive import safe_member
+
 PIN = "wao-client/ui-release.json"
 BACKEND = ("wao-server/", "wao-gateway/", "deploy/ai-runner/")
 SHA = r"[0-9a-f]{40}"
@@ -78,10 +80,10 @@ def unpack(archive, dist, pin):
         seen = set()
         for entry in bundle.infolist():
             name = entry.filename
-            if (name in seen or any(p in ("", ".", "..") for p in name.split("/"))
-                    or "\\" in name or ":" in name or (entry.external_attr >> 16) & 0o170000 == 0o120000):
+            if (name.casefold() in seen or not safe_member("web/" + name)
+                    or (entry.external_attr >> 16) & 0o170000 == 0o120000):
                 raise ValueError("Unexpected UI resource path")
-            seen.add(name)
+            seen.add(name.casefold())
         if not {"index.html", "wao-ui.json"} <= seen:
             raise ValueError("Incomplete UI archive")
         with tempfile.TemporaryDirectory(dir=dist.parent) as folder:

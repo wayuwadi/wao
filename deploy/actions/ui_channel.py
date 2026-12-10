@@ -44,7 +44,7 @@ def verify(config, envelope, key):
         for name, data in (("public", key), ("record", envelope["payload"]), ("sig", envelope["signature"])):
             (temp / name).write_bytes(base64.b64decode(data, validate=True))
         subprocess.run([config["verificationNode"], str(verifier()),
-                        str(temp / "public"), str(temp / "record"), str(temp / "sig")], check=True)
+                        str(temp / "public"), str(temp / "record"), str(temp / "sig")], check=True, capture_output=True)
     return record
 
 
