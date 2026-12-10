@@ -531,6 +531,28 @@ fn info(v: &Vault) -> Result<Value> {
     Ok(identity)
 }
 
+fn validate_asset_response(
+    status: reqwest::StatusCode,
+    content_type: Option<&str>,
+    is_image: bool,
+) -> Result<()> {
+    match status.as_u16() {
+        404 | 410 => return Err(format!("附件不存在 ({})", status.as_u16()).into()),
+        403 => return Err("无权访问该附件 (403)".into()),
+        401 => return Err("会话过期，请重新登录 (401)".into()),
+        400 => return Err("附件地址无效 (400)".into()),
+        _ if !status.is_success() => {
+            return Err(format!("服务端返回错误 ({})", status.as_u16()).into())
+        }
+        _ => {}
+    }
+    let ct = content_type.unwrap_or("").trim().to_ascii_lowercase();
+    if ct.starts_with("application/json") || (is_image && ct.starts_with("text/html")) {
+        return Err("附件不可用".into());
+    }
+    Ok(())
+}
+
 fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
@@ -1164,20 +1186,25 @@ async fn workspace(
                 {
                     return Err("附件地址无效".into());
                 }
+                let is_image = parts[2] == "images";
                 drop(guard);
                 let response = client
                     .get(format!("https://wao.wayuwa.cn{path}"))
                     .timeout(Duration::from_secs(300))
-                    .send()?
-                    .error_for_status()?;
-                if response
+                    .send()
+                    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                        if e.is_timeout() {
+                            "下载超时".into()
+                        } else {
+                            format!("网络连接失败：{e}").into()
+                        }
+                    })?;
+                let content_type = response
                     .headers()
                     .get("content-type")
                     .and_then(|v| v.to_str().ok())
-                    .is_some_and(|t| t.starts_with("application/json"))
-                {
-                    return Err("附件不可用".into());
-                }
+                    .map(|s| s.to_string());
+                validate_asset_response(response.status(), content_type.as_deref(), is_image)?;
                 let bytes = response.bytes()?;
                 let id = hash(&bytes);
                 let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
@@ -1278,10 +1305,26 @@ fn windows_tray_icon<'a>(base: &tauri::image::Image<'a>, unread: i64) -> tauri::
     tauri::image::Image::new_owned(rgba, width, height)
 }
 
-// AppKit uses the small brand mark's alpha mask and supplies the menu bar tint.
+// AppKit supplies the tint. Leave room around the mark so it reads smaller
+// when the tray scales the square image to the menu bar height.
 #[cfg(target_os = "macos")]
 const MENU_BAR_MARK: tauri::image::Image<'static> =
     tauri::include_image!("../../wao-web/public/brand/wao-soft-loop-64-v4.png");
+
+#[cfg(target_os = "macos")]
+fn menu_bar_icon() -> tauri::image::Image<'static> {
+    const INSET: usize = 8;
+    const RGBA_BYTES: usize = 4;
+    let mark = MENU_BAR_MARK;
+    let width = mark.width() as usize + 2 * INSET;
+    let height = mark.height() as usize + 2 * INSET;
+    let mut pixels = vec![0; width * height * RGBA_BYTES];
+    for (row, source) in mark.rgba().chunks_exact(mark.width() as usize * RGBA_BYTES).enumerate() {
+        let start = ((row + INSET) * width + INSET) * RGBA_BYTES;
+        pixels[start..start + source.len()].copy_from_slice(source);
+    }
+    tauri::image::Image::new_owned(pixels, width as u32, height as u32)
+}
 
 pub fn run() {
     tauri::Builder::default()
@@ -1348,7 +1391,7 @@ pub fn run() {
                 .build()?;
             let tray = TrayIconBuilder::with_id("mac");
             #[cfg(target_os = "macos")]
-            let tray = tray.icon_templated(MENU_BAR_MARK);
+            let tray = tray.icon_templated(menu_bar_icon());
             #[cfg(windows)]
             let tray = tray
                 .icon(app.default_window_icon().unwrap().clone())
@@ -1405,6 +1448,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn asset_response_validation_classifies_errors_and_allows_html_files() {
+        use reqwest::StatusCode;
+        assert!(validate_asset_response(StatusCode::NOT_FOUND, None, true)
+            .unwrap_err()
+            .to_string()
+            .contains("404"));
+        assert!(validate_asset_response(StatusCode::GONE, None, false)
+            .unwrap_err()
+            .to_string()
+            .contains("410"));
+        assert!(validate_asset_response(StatusCode::FORBIDDEN, None, true)
+            .unwrap_err()
+            .to_string()
+            .contains("403"));
+        assert!(validate_asset_response(StatusCode::UNAUTHORIZED, None, true)
+            .unwrap_err()
+            .to_string()
+            .contains("401"));
+        assert!(validate_asset_response(StatusCode::BAD_REQUEST, None, false)
+            .unwrap_err()
+            .to_string()
+            .contains("400"));
+        assert!(validate_asset_response(StatusCode::INTERNAL_SERVER_ERROR, None, true)
+            .unwrap_err()
+            .to_string()
+            .contains("500"));
+        assert!(validate_asset_response(StatusCode::OK, Some("application/json"), true).is_err());
+        assert!(validate_asset_response(StatusCode::OK, Some("text/html; charset=utf-8"), true).is_err());
+        assert!(validate_asset_response(StatusCode::OK, Some("text/html; charset=utf-8"), false).is_ok());
+        assert!(validate_asset_response(StatusCode::OK, Some("image/png"), true).is_ok());
+    }
+
+    #[test]
     fn signed_cache_only_advances() {
         let floor = semver::Version::parse("2.0.0-alpha.35").unwrap();
         for version in ["2.0.0-alpha.8", "2.0.0-alpha.35", "2.0.0-alpha.35+rebuilt"] {
@@ -1435,11 +1511,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn menu_bar_mark_has_a_transparent_background_and_visible_strokes() {
-        let mark = MENU_BAR_MARK;
+        let mark = menu_bar_icon();
         let pixels = mark.rgba().chunks_exact(4);
         let opaque = pixels.clone().filter(|p| p[3] > 200).count();
         let clear = pixels.clone().filter(|p| p[3] == 0).count();
-        assert!(opaque > pixels.len() / 8);
+        assert_eq!((mark.width(), mark.height()), (80, 80));
+        assert!(opaque > pixels.len() / 12);
         assert!(clear > pixels.len() / 2);
     }
 

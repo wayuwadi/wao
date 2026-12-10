@@ -43,9 +43,14 @@ public class MacController {
     @PostMapping("/sync/status")
     public ApiResponse<?> status(@RequestBody Request r, HttpServletRequest http) {
         verify(r,http,syncMembers);
-        return ApiResponse.ok(Map.of("device",r.device(),"protocol",1,"partner",sync.partner(r.member()),"receipts",
-                db.queryForObject("SELECT COUNT(*) FROM mac_sync_receipt WHERE account_id=? AND member_id=? AND device=?",
-                        Long.class,r.account(),r.member(),r.device())));
+        return ApiResponse.ok(Map.of(
+                "device", r.device(),
+                "protocol", 1,
+                "partner", sync.partner(r.member()),
+                "fingerprints", sync.fingerprints(r.member()),
+                "receipts", db.queryForObject(
+                        "SELECT COUNT(*) FROM mac_sync_receipt WHERE account_id=? AND member_id=? AND device=?",
+                        Long.class, r.account(), r.member(), r.device())));
     }
 
     @PostMapping({"/sync/bootstrap","/sync/pull"})

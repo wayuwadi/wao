@@ -10,7 +10,16 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands, readShortcuts, applyShortcuts } from "./shortcuts";
-import { references, attachmentQueue } from "./attachments";
+import {
+  clearTransientFailures,
+  parsePersistedFailures,
+  planAttachments,
+  pruneAssetFailures,
+  recordAssetFailure,
+  references,
+  serializePersistedFailures,
+  type AssetFailureMap,
+} from "./attachments";
 import type { Account } from "./transport";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
@@ -323,8 +332,11 @@ async function open(args: object) {
     pins.value = JSON.parse(localStorage.getItem("pin-" + s.profile) || "[]");
     generation++;
     syncing.value = false;
-    assetCount.value = 0;
-    assetFailed.value = 0;
+    lastSyncAt = 0;
+    syncedFingerprints = {};
+    pendingWriteSync = false;
+    assetFailures.value = {};
+    nowTick.value = seconds();
     if (s.profile !== "local") {
       last.value = s.profile;
       localStorage.setItem("mac-profile", s.profile);
@@ -332,14 +344,17 @@ async function open(args: object) {
     drawingGroups = undefined;
     const groups = preference("drawing-groups-v1").catch(() => null);
     taskCopies = new Map(await call<[string, string][]>("task_drafts"));
+    const failureCache = preference("asset-failures-v1").catch(() => null);
     const snapshot = await invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile });
     rows.value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshot));
+    assetFailures.value = parsePersistedFailures(await failureCache);
+    nowTick.value = seconds();
     try {
       const index = JSON.parse((await groups) || "null");
       if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
     } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
-    if (s.online) void sync();
+    if (s.online) void sync("open");
     void updater.check();
   } finally {
     busy.value = false;
@@ -374,6 +389,11 @@ async function lock() {
   cloudStatus.value = 0;
   error.value = "";
   syncing.value = false;
+  lastSyncAt = 0;
+  syncedFingerprints = {};
+  pendingWriteSync = false;
+  assetFailures.value = {};
+  nowTick.value = seconds();
 }
 async function pushTask(row: Row, check: () => void) {
   const taskFlight = taskEnvelope(row);
@@ -412,14 +432,35 @@ async function pushTask(row: Row, check: () => void) {
     throw Error("任务未确认，将按原操作重试");
   await persist([taskSaved(live, result.data)]);
 }
-async function sync() {
-  if (
-    updating.value ||
-    !session.value?.online ||
-    syncing.value ||
-    failure.value
-  )
+type SyncTrigger = "open" | "manual" | "online" | "write" | "focus" | "timer";
+const FOCUS_SYNC_COOLDOWN = 60;
+const IDLE_SYNC_INTERVAL = 180;
+let lastSyncAt = 0;
+let syncedFingerprints: Partial<Record<Kind, string>> = {};
+let pendingWriteSync = false;
+
+async function sync(trigger: SyncTrigger = "write") {
+  if (updating.value || !session.value?.online || failure.value) return;
+  if (syncing.value) {
+    if (trigger === "write") pendingWriteSync = true;
     return;
+  }
+  if (
+    trigger === "focus" &&
+    pending.value.length === 0 &&
+    lastSyncAt > 0 &&
+    seconds() - lastSyncAt < FOCUS_SYNC_COOLDOWN
+  ) {
+    return;
+  }
+  if (trigger === "manual") {
+    syncedFingerprints = {};
+    const cleared = clearTransientFailures(assetFailures.value);
+    if (Object.keys(cleared).length !== Object.keys(assetFailures.value).length) {
+      assetFailures.value = cleared;
+      void persistAssetFailures(cleared);
+    }
+  }
   syncing.value = true;
   const run = generation;
   const check = () => {
@@ -428,9 +469,11 @@ async function sync() {
   try {
     await writes;
     check();
-    const status = await call<{ protocol: number; partner?: string }>(
-      "sync/status",
-    );
+    const status = await call<{
+      protocol: number;
+      partner?: string;
+      fingerprints?: Partial<Record<Kind, string>>;
+    }>("sync/status");
     check();
     partner.value = status.partner || "";
     offline.value = false;
@@ -445,10 +488,31 @@ async function sync() {
       "drawing",
     ] as Kind[]) {
       if (kind === "drawing") void downloadAssets(run);
-      message.value = "同步" + labels[kind];
-      for (const key of pending.value
+      const pendingKeys = pending.value
         .filter((r) => r.value.kind === kind)
-        .map((r) => r.key)) {
+        .map((r) => r.key);
+      const remoteFp = status.fingerprints?.[kind];
+      const needsLocalRefresh = rows.value.some(
+        (r) =>
+          r.value.kind === kind &&
+          (r.refresh ||
+            (!r.web && ["task", "kb", "project", "note"].includes(kind)) ||
+            (r.deadline > 0 &&
+              r.base &&
+              !r.blocked &&
+              r.deadline < seconds() + 6 * 86400)),
+      );
+      if (
+        pendingKeys.length === 0 &&
+        !needsLocalRefresh &&
+        remoteFp &&
+        syncedFingerprints[kind] === remoteFp
+      ) {
+        continue;
+      }
+      message.value = "同步" + labels[kind];
+      let pushedKind = false;
+      for (const key of pendingKeys) {
         check();
         let r = rows.value.find((r) => r.key === key);
         if (
@@ -460,6 +524,7 @@ async function sync() {
           !r.value.title.trim()
         )
           continue;
+        pushedKind = true;
         if (!r.flight && !r.deleted && (kind === "note" || kind === "doc")) {
           for (const file of r.files.filter((f) => !f.path)) {
             const path = await call<string>("send_asset", {
@@ -529,6 +594,9 @@ async function sync() {
           await store([{ ...live, blocked, flight: undefined }]);
         } else await store(acknowledge(rows.value, live, result));
       }
+      if (pushedKind) {
+        delete syncedFingerprints[kind];
+      }
       const seen: Record<string, string> = {};
       for (;;) {
         check();
@@ -572,11 +640,19 @@ async function sync() {
           labels[kind] + " · " + Object.keys(seen).length + " / " + page.total;
         if (!page.more) {
           if (updated.delete(kind)) notifyWorkspace([kind]);
+          const hasRefresh = rows.value.some(
+            (r) => r.value.kind === kind && r.refresh,
+          );
+          if (!pushedKind && remoteFp && !hasRefresh) {
+            syncedFingerprints[kind] = remoteFp;
+          }
           break;
         }
       }
     }
 
+    lastSyncAt = seconds();
+    nowTick.value = lastSyncAt;
     message.value = "上次同步 " + new Date().toLocaleTimeString();
   } catch (e) {
     if (run === generation) {
@@ -586,24 +662,88 @@ async function sync() {
       message.value = "同步异常 · " + message.value + " · " + String(e);
     }
   } finally {
-    if (run === generation) syncing.value = false;
+    if (run === generation) {
+      syncing.value = false;
+      if (pendingWriteSync) {
+        pendingWriteSync = false;
+        if (!offline.value && !failure.value) void sync("write");
+      }
+    }
   }
 }
 function notifyWorkspace(kinds: Kind[]) {
   window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
 }
 let downloading = -1;
-const assetCount = ref(0),
-  assetFailed = ref(0);
+const nowTick = ref(seconds());
+const assetFailures = ref<AssetFailureMap>({});
+const assetPlan = computed(() =>
+  planAttachments(rows.value, pins.value, assetFailures.value, nowTick.value),
+);
+const assetPending = computed(
+  () => assetPlan.value.due.length + assetPlan.value.retrying.length,
+);
+const assetFailedItems = computed(() => assetPlan.value.failed);
 const pins = ref<string[]>([]),
   startup = ref(false);
+function persistAssetFailures(map: AssetFailureMap) {
+  if (!session.value?.online) return Promise.resolve();
+  return preference("asset-failures-v1", serializePersistedFailures(map)).catch(() => {});
+}
+function retryAsset(path?: string) {
+  if (!session.value?.online) return;
+  const next: AssetFailureMap = {};
+  for (const [key, value] of Object.entries(assetFailures.value)) {
+    if (path ? key !== path : value.ignored) {
+      next[key] = value;
+    }
+  }
+  assetFailures.value = next;
+  nowTick.value = seconds();
+  void persistAssetFailures(next);
+  void downloadAssets(generation);
+}
+function ignoreAsset(path: string) {
+  const prev = assetFailures.value[path];
+  const next: AssetFailureMap = {
+    ...assetFailures.value,
+    [path]: {
+      attempts: prev?.attempts || 1,
+      permanent: true,
+      reason: prev?.reason || "已忽略",
+      lastErrorAt: prev?.lastErrorAt || seconds(),
+      nextRetryAt: 0,
+      ignored: true,
+    },
+  };
+  assetFailures.value = next;
+  nowTick.value = seconds();
+  void persistAssetFailures(next);
+}
+function restoreIgnoredAssets() {
+  const next: AssetFailureMap = {};
+  for (const [key, value] of Object.entries(assetFailures.value)) {
+    if (!value.ignored) {
+      next[key] = value;
+    }
+  }
+  assetFailures.value = next;
+  nowTick.value = seconds();
+  void persistAssetFailures(next);
+  void downloadAssets(generation);
+}
 async function downloadAssets(run: number) {
   if (downloading === run || run !== generation || offline.value) return;
   downloading = run;
   try {
-    const queue = Array.from(attachmentQueue(rows.value, pins.value));
-    assetCount.value = queue.length;
-    assetFailed.value = 0;
+    const plan = planAttachments(rows.value, pins.value, assetFailures.value, seconds());
+    const pruned = pruneAssetFailures(assetFailures.value, plan.allPaths);
+    if (Object.keys(pruned).length !== Object.keys(assetFailures.value).length) {
+      assetFailures.value = pruned;
+      void persistAssetFailures(pruned);
+    }
+    const queue = [...plan.due];
+    if (!queue.length) return;
     const worker = async () => {
       while (
         run === generation &&
@@ -635,15 +775,26 @@ async function downloadAssets(run: number) {
               })),
             );
           }
-          if (run === generation) assetCount.value--;
-        } catch {
-          if (run === generation) assetFailed.value++;
+          if (run === generation && assetFailures.value[path]) {
+            const next = { ...assetFailures.value };
+            delete next[path];
+            assetFailures.value = next;
+            void persistAssetFailures(next);
+          }
+        } catch (err) {
+          if (run === generation) {
+            const next = recordAssetFailure(assetFailures.value, path, err, seconds());
+            assetFailures.value = next;
+            nowTick.value = seconds();
+            void persistAssetFailures(next);
+          }
         }
       }
     };
     await Promise.all([worker(), worker()]);
   } finally {
     if (downloading === run) downloading = -1;
+    nowTick.value = seconds();
   }
 }
 type Backup = {
@@ -804,7 +955,11 @@ function openSettings(event: KeyboardEvent) {
   event.stopPropagation();
   if (!event.repeat) void quick("settings");
 }
-onBeforeUnmount(() => window.removeEventListener("keydown", openSettings, true));
+const cleanups: (() => void)[] = [];
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", openSettings, true);
+  while (cleanups.length) cleanups.pop()?.();
+});
 onMounted(() => {
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
@@ -813,30 +968,48 @@ onMounted(() => {
     .then((v) => (startup.value = v))
     .catch(fail);
   void shortcuts();
-  window.addEventListener("offline", () => {
+  const onOffline = () => {
     offline.value = true;
-  });
-  window.addEventListener("online", () => {
-    void sync();
+  };
+  const onOnline = () => {
+    offline.value = false;
+    const cleared = clearTransientFailures(assetFailures.value);
+    if (Object.keys(cleared).length !== Object.keys(assetFailures.value).length) {
+      assetFailures.value = cleared;
+      void persistAssetFailures(cleared);
+    }
+    void sync("online");
     void updater.check();
-  });
-  window.addEventListener("focus", () => {
-    void sync();
+  };
+  const onFocus = () => {
+    void sync("focus");
     void updater.check();
-  });
+  };
+  window.addEventListener("offline", onOffline);
+  window.addEventListener("online", onOnline);
+  window.addEventListener("focus", onFocus);
   void getVersion().then((v) => (installedVersion.value = v)).catch(() => {});
-  setInterval(() => {
+  const tUpdate = setInterval(() => {
     if (session.value) void updater.check();
   }, updateInterval);
-  setInterval(() => {
+  const tSync = setInterval(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
-    void sync();
+    nowTick.value = seconds();
+    if (
+      pending.value.length > 0 ||
+      !lastSyncAt ||
+      seconds() - lastSyncAt >= IDLE_SYNC_INTERVAL
+    ) {
+      void sync("timer");
+    } else if (assetPlan.value.due.length > 0) {
+      void downloadAssets(generation);
+    }
   }, 30000);
-  setInterval(() => void automaticBackup(), 300000);
-  setInterval(() => {
+  const tBackup = setInterval(() => void automaticBackup(), 300000);
+  const tCloud = setInterval(() => {
     if (settings.value) void probeCloud().catch(fail);
   }, 15000);
-  setInterval(() => {
+  const tLease = setInterval(() => {
     const expired = rows.value.filter(
       (r) => r.deadline && r.deadline <= seconds(),
     );
@@ -847,6 +1020,16 @@ onMounted(() => {
       notifyWorkspace(expired.map((r) => r.value.kind));
     }
   }, 1000);
+  cleanups.push(
+    () => window.removeEventListener("offline", onOffline),
+    () => window.removeEventListener("online", onOnline),
+    () => window.removeEventListener("focus", onFocus),
+    () => clearInterval(tUpdate),
+    () => clearInterval(tSync),
+    () => clearInterval(tBackup),
+    () => clearInterval(tCloud),
+    () => clearInterval(tLease),
+  );
 });
 const status = computed(
   () =>
@@ -926,7 +1109,7 @@ async function share(row: Row) {
         },
       },
     ]);
-    await sync();
+    await sync("write");
   } catch (e) {
     fail(e);
   }
@@ -940,6 +1123,7 @@ function pin(row: Row) {
     "pin-" + session.value!.profile,
     JSON.stringify(pins.value),
   );
+  nowTick.value = seconds();
   void downloadAssets(generation);
 }
 defineExpose({
@@ -1023,16 +1207,19 @@ defineExpose({
       <p role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
       <p v-if="session.online">
         本机 {{ rows.length }} 条 · 待提交 {{ pending.length }} 条 · 待下载附件
-        {{ assetCount }} 个
-        <span v-if="assetFailed"
-          >（其中 {{ assetFailed }} 个失败，下一轮自动重试）</span
+        {{ assetPending }} 个
+        <span v-if="assetFailedItems.length"
+          >· 失效附件 {{ assetFailedItems.length }} 个</span
+        >
+        <span v-else-if="assetPlan.retrying.length"
+          >（其中 {{ assetPlan.retrying.length }} 个等待退避重试）</span
         >
       </p>
-      <p v-if="session.online && (syncing || assetCount)">
+      <p v-if="session.online && (syncing || assetPending)">
         当前快照仅含已落库的资料和附件。下载完成后请再次备份。
       </p>
       <p v-if="failure" role="status">正在自动重试保存，请保持窗口打开</p>
-      <WaoButton v-if="session.online" :disabled="syncing" @click="sync"
+      <WaoButton v-if="session.online" :disabled="syncing" @click="sync('manual')"
         >立即同步</WaoButton
       >
       <WaoButton :disabled="busy || !!failure" @click="leave"
@@ -1057,6 +1244,54 @@ defineExpose({
           <WaoButton :disabled="syncing || busy || offline" @click="share(r)">{{
             r.value.status === "仅自己" ? "共享给 " + partner : "停止共享"
           }}</WaoButton>
+        </div>
+      </details>
+      <details
+        v-if="
+          session.online &&
+          (assetFailedItems.length || assetPlan.retrying.length || assetPlan.ignoredCount)
+        "
+        class="asset-issues"
+      >
+        <summary>
+          {{
+            assetFailedItems.length + assetPlan.retrying.length
+              ? `异常附件（${assetFailedItems.length + assetPlan.retrying.length}）`
+              : `异常附件（已忽略 ${assetPlan.ignoredCount} 个）`
+          }}
+        </summary>
+        <div class="asset-issue-toolbar">
+          <WaoButton
+            v-if="assetFailedItems.length + assetPlan.retrying.length > 0"
+            :disabled="offline"
+            @click="retryAsset()"
+            >重试全部</WaoButton
+          >
+          <WaoButton
+            v-if="assetPlan.ignoredCount > 0"
+            @click="restoreIgnoredAssets"
+            >恢复显示（{{ assetPlan.ignoredCount }} 个已忽略）</WaoButton
+          >
+        </div>
+        <div
+          v-for="item in [...assetFailedItems, ...assetPlan.retrying]"
+          :key="item.path"
+          class="asset-issue-row"
+        >
+          <div class="asset-issue-meta">
+            <strong>{{
+              item.sources.map((s) => `${labels[s.kind]} · ${s.title}`).join(" / ") ||
+              "未关联记录"
+            }}</strong>
+            <span>{{ item.failure.reason }}</span>
+            <code class="asset-path">{{ item.path }}</code>
+          </div>
+          <div class="asset-issue-actions">
+            <WaoButton :disabled="offline" @click="retryAsset(item.path)"
+              >重试</WaoButton
+            >
+            <WaoButton @click="ignoreAsset(item.path)">忽略</WaoButton>
+          </div>
         </div>
       </details>
       <details v-if="session.online">
@@ -1292,5 +1527,44 @@ pre {
   white-space: pre-wrap;
   max-height: 220px;
   overflow: auto;
+}
+.asset-issues {
+  margin: 10px 0;
+}
+.asset-issue-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.asset-issue-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-top: 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: 10px;
+  background: var(--wao-bg-card);
+}
+.asset-issue-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+.asset-issue-meta span {
+  color: var(--wao-text-secondary);
+}
+.asset-path {
+  font-size: 12px;
+  color: var(--wao-text-secondary);
+  overflow-wrap: anywhere;
+}
+.asset-issue-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
 }
 </style>

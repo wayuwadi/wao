@@ -53,6 +53,34 @@ class MacSyncTest {
         assertThat(sync.pull("m","task",Map.of("t1",page.items().get(0).version())).items()).isEmpty();
     }
 
+    @Test void fingerprintsTrackChangesAndExposeInStatus() {
+        var initial = sync.fingerprints("m");
+        assertThat(initial).containsKey("task");
+        assertThat(sync.fingerprints("m")).isEqualTo(initial);
+
+        var updated = new TaskDto("t1","任务已修改","p","待办","P2","m",List.of(),null,"",null,"正文",
+                List.of(),List.of(),List.of(),List.of(),List.of(),List.of(),List.of(),List.of(),List.of()).withEditVersion("2");
+        when(tasks.list("m")).thenReturn(List.of(updated));
+        var afterEdit = sync.fingerprints("m");
+        assertThat(afterEdit.get("task")).isNotEqualTo(initial.get("task"));
+
+        when(tasks.list("m")).thenReturn(List.of());
+        var afterDelete = sync.fingerprints("m");
+        assertThat(afterDelete.get("task")).isNotEqualTo(afterEdit.get("task"));
+
+        var members = mock(CurrentMember.class);
+        var http = new MockHttpServletRequest();
+        var controller = new MacController(members, sync, jdbc);
+        when(members.id(http)).thenReturn("m");
+        when(members.accountId(http)).thenReturn("a");
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "syncMembers", "m");
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) controller.status(
+                new MacController.Request("a", "m", device, null, null, null, null, null), http).data();
+        assertThat(body).containsKey("fingerprints");
+        assertThat(body.get("fingerprints")).isEqualTo(afterDelete);
+    }
+
     @Test void idempotentAcrossLostReplies() {
         var item = sync.pull("m","task",Map.of()).items().get(0);
         var c = new MacSync.Change("1".repeat(32),item,null,false);

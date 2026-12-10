@@ -94,9 +94,65 @@ public class MacSync {
                 d.folderId(), d.content(), docVersion(d, shared), shared, null);
     }
 
+    private String drawingVersion(int revision, String title, String kbId) {
+        return digest(Arrays.asList(revision, title, kbId));
+    }
+
     private Item drawing(DrawingFileDto d) {
         return new Item("drawing", d.id(), d.title(), d.sceneJson(), null, d.kbId(), null, null,
-                digest(Arrays.asList(d.revision(), d.title(), d.kbId())), d.kbId() != null, null);
+                drawingVersion(d.revision(), d.title(), d.kbId()), d.kbId() != null, null);
+    }
+
+    /** 为各同步类型计算轻量指纹，供客户端无变更时跳过 sync/pull 全量扫描。 */
+    @Transactional(readOnly = true)
+    public Map<String, String> fingerprints(String member) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (knowledge != null) {
+            Map<String, String> kbVersions = new TreeMap<>();
+            Map<String, String> owners = new HashMap<>();
+            for (KbDto k : knowledge.listKbs()) {
+                owners.put(k.id(), k.ownerId());
+                if (!Boolean.TRUE.equals(k.notes())) {
+                    kbVersions.put(k.id(), digest(k));
+                }
+            }
+            Map<String, String> docVersions = new TreeMap<>();
+            Map<String, String> noteVersions = new TreeMap<>();
+            for (DocDto d : knowledge.catalog(false)) {
+                boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
+                if (note && !member.equals(d.author())) continue;
+                if ("drawing".equals(d.pageType()) || "spreadsheet".equals(d.pageType())) continue;
+                boolean shared = !member.equals(note ? d.author() : owners.get(d.kbId()));
+                String version = docVersion(d, shared);
+                if (note) noteVersions.put(d.id(), version);
+                else docVersions.put(d.id(), version);
+            }
+            result.put("kb", digest(kbVersions));
+            result.put("doc", digest(docVersions));
+            result.put("note", digest(noteVersions));
+        }
+        if (projects != null) {
+            Map<String, String> projectVersions = new TreeMap<>();
+            for (ProjectDto p : projects.list(member)) {
+                projectVersions.put(p.id(), project(p, member).version());
+            }
+            result.put("project", digest(projectVersions));
+        }
+        if (tasks != null) {
+            Map<String, String> taskVersions = new TreeMap<>();
+            for (TaskDto t : tasks.list(member)) {
+                taskVersions.put(t.id(), task(t).version());
+            }
+            result.put("task", digest(taskVersions));
+        }
+        if (drawings != null) {
+            Map<String, String> drawingVersions = new TreeMap<>();
+            for (DrawingFileSummaryDto d : drawings.list(member)) {
+                drawingVersions.put(d.id(), drawingVersion(d.revision(), d.title(), d.kbId()));
+            }
+            result.put("drawing", digest(drawingVersions));
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)

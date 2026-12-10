@@ -157,3 +157,109 @@ it("相同图片只拉取一次，失败项下轮保留，过期、删除或已�
   second.files.push({ path, name: "a", hash: "hash" });
   expect(attachmentQueue(rows, []).size).toBe(0);
 });
+
+it("忽略代码块与行内代码中的示例附件路径，仍准确提取正文和富文本图片引用", async () => {
+  const { references } = await import("./attachments");
+  const note = create("note");
+  note.value.body = [
+    "示例 `GET /api/images/inline-code/raw`",
+    "```md",
+    "![示例](/api/images/fenced-code/raw)",
+    "```",
+    "真实图片：![图](/api/images/real-body/raw)",
+  ].join("\n");
+  note.value.rich = {
+    version: 1,
+    markdown: "`/api/images/inline-md/raw`\n~~~\n/api/images/tilde-code/raw\n~~~\n/api/images/real-md/raw",
+    document: {
+      type: "doc",
+      content: [
+        { type: "codeBlock", content: [{ type: "text", text: "/api/images/doc-codeblock/raw" }] },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "/api/images/doc-codemarks/raw", marks: [{ type: "code" }] },
+            { type: "image", attrs: { src: "/api/images/doc-image/raw" } },
+          ],
+        },
+      ],
+    },
+  };
+  expect(references(note)).toEqual([
+    "/api/images/real-body/raw",
+    "/api/images/real-md/raw",
+    "/api/images/doc-image/raw",
+  ]);
+});
+
+it("附件错误按永久/临时分级退避，达上限停止并支持忽略、恢复与陈旧清理", async () => {
+  const {
+    ASSET_BACKOFF_SECONDS,
+    MAX_TRANSIENT_ASSET_ATTEMPTS,
+    classifyAssetError,
+    clearTransientFailures,
+    parsePersistedFailures,
+    planAttachments,
+    pruneAssetFailures,
+    recordAssetFailure,
+    serializePersistedFailures,
+  } = await import("./attachments");
+  expect(classifyAssetError("附件不存在 (404)")).toEqual({
+    permanent: true,
+    reason: "远端附件不存在（可能已删除）",
+  });
+  expect(classifyAssetError("无权访问该附件 (403)")).toEqual({
+    permanent: true,
+    reason: "无权访问该附件",
+  });
+  expect(classifyAssetError("下载超时")).toEqual({
+    permanent: false,
+    reason: "下载超时",
+  });
+
+  const note = create("note");
+  note.value.title = "带失效图的小记";
+  const p404 = "/api/images/missing-404/raw";
+  const pTimeout = "/api/images/slow-timeout/raw";
+  note.value.body = `${p404} ${pTimeout}`;
+
+  let failures = recordAssetFailure({}, p404, "附件不存在 (404)", 1000);
+  expect(failures[p404].permanent).toBe(true);
+  expect(failures[p404].nextRetryAt).toBe(0);
+
+  for (let i = 0; i < ASSET_BACKOFF_SECONDS.length; i++) {
+    failures = recordAssetFailure(failures, pTimeout, "下载超时", 1000);
+    expect(failures[pTimeout].nextRetryAt).toBe(1000 + ASSET_BACKOFF_SECONDS[i]);
+  }
+  const planRetrying = planAttachments([note], [], failures, 1010);
+  expect(planRetrying.due).toEqual([]);
+  expect(planRetrying.failed).toHaveLength(1);
+  expect(planRetrying.failed[0].sources[0]).toMatchObject({ kind: "note", title: "带失效图的小记" });
+  expect(planRetrying.retrying).toHaveLength(1);
+
+  const planDue = planAttachments([note], [], failures, 1000 + ASSET_BACKOFF_SECONDS[2]);
+  expect(planDue.due.map(([p]) => p)).toEqual([pTimeout]);
+
+  failures = recordAssetFailure(failures, pTimeout, "下载超时", 3000);
+  expect(failures[pTimeout].attempts).toBe(MAX_TRANSIENT_ASSET_ATTEMPTS);
+  expect(failures[pTimeout].nextRetryAt).toBe(0);
+
+  const raw = serializePersistedFailures(failures);
+  const restored = parsePersistedFailures(raw);
+  expect(restored[p404]).toMatchObject({ permanent: true });
+  expect(restored[pTimeout]).toMatchObject({ attempts: MAX_TRANSIENT_ASSET_ATTEMPTS, nextRetryAt: 0 });
+  expect(parsePersistedFailures(undefined)).toEqual({});
+
+  const ignored = { ...failures, [p404]: { ...failures[p404], ignored: true } };
+  const planIgnored = planAttachments([note], [], ignored, 3000);
+  expect(planIgnored.ignoredCount).toBe(1);
+  expect(planIgnored.failed.map((x) => x.path)).toEqual([pTimeout]);
+
+  const cleared = clearTransientFailures(ignored);
+  expect(cleared[p404]).toBeDefined();
+  expect(cleared[pTimeout]).toBeUndefined();
+
+  const pruned = pruneAssetFailures(ignored, new Set([pTimeout]));
+  expect(pruned[p404]).toBeUndefined();
+  expect(pruned[pTimeout]).toBeDefined();
+});

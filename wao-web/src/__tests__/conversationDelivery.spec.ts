@@ -70,6 +70,7 @@ describe('聊天发送与阅读', () => {
   })
   afterEach(() => {
     w?.unmount()
+    document.body.replaceChildren()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -237,5 +238,57 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(w.get('[data-outgoing="confirmed"] img').attributes('src')).toBe('/api/conversations/r/files/7')
     expect(w.get('[data-outgoing="confirmed"]').text()).not.toContain('image.png')
+  })
+
+  it('右键消息菜单展示可见表情回复并标记当前用户已选表情', async () => {
+    const history = page(1, 1)
+    history.reactions = [{ seq: 1, memberId: 'b', emoji: '👍' }]
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 1 })
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    expect(menu).toBeTruthy()
+    const quickButtons = Array.from(menu.querySelectorAll<HTMLButtonElement>('.quick-actions button'))
+    expect(quickButtons.map((b) => b.textContent?.trim())).toEqual(['👍', '❤️', '😂', '🎉', '👀', '✅'])
+    expect(quickButtons[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(quickButtons[0]?.classList.contains('checked')).toBe(true)
+    expect(quickButtons[1]?.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('草稿多图与文件在横向托盘内展示、可单独移除并支持拖拽高亮提示', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    URL.createObjectURL = vi.fn(() => 'blob:preview')
+    URL.revokeObjectURL = vi.fn()
+    await start()
+    for (const name of ['第一张.png', '第二张.png']) {
+      const file = new File(['image'], name, { type: 'image/png' })
+      const event = new Event('paste', { cancelable: true, bubbles: true })
+      Object.defineProperty(event, 'clipboardData', { value: { files: [file] } })
+      w.get('textarea').element.dispatchEvent(event)
+      await flushPromises()
+    }
+    expect(w.findAll('.im-draft-attachments .im-draft-image')).toHaveLength(2)
+    expect(w.find('.im-draft-attachments .im-draft-add').exists()).toBe(true)
+
+    await w.get('button[aria-label="移除 第一张.png"]').trigger('click')
+    expect(w.findAll('.im-draft-attachments .im-draft-image')).toHaveLength(1)
+
+    const compose = w.get('.im-compose')
+    const dropped = new File(['hello'], '说明.txt', { type: 'text/plain' })
+    const dragEnter = new Event('dragenter', { cancelable: true, bubbles: true })
+    Object.defineProperty(dragEnter, 'dataTransfer', { value: { types: ['Files'], files: [dropped] } })
+    compose.element.dispatchEvent(dragEnter)
+    await flushPromises()
+    expect(compose.classes()).toContain('im-dragging')
+    expect(compose.text()).toContain('松开以添加图片或文件')
+
+    const drop = new Event('drop', { cancelable: true, bubbles: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [dropped] } })
+    compose.element.dispatchEvent(drop)
+    await flushPromises()
+    expect(compose.classes()).not.toContain('im-dragging')
+    expect(w.findAll('.im-draft-attachments .im-draft-file')).toHaveLength(1)
+    expect(w.get('.im-draft-file').text()).toContain('说明.txt')
   })
 })
