@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
+import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
@@ -44,13 +45,80 @@ function go(id: NavItemId) {
   emit('navigate')
   void router.push(meta.path)
 }
+const chatButtonRef = ref<HTMLElement | null>(null)
+const chatPreviewOpen = ref(false)
+const chatPreviewHold = ref(false)
+const pointerInAnchor = ref(false)
+const pointerInPopover = ref(false)
+let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
+let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
+const canPreviewChat = computed(
+  () => !isMobile.value && activeItem.value !== 'communication' && conversations.unread > 0,
+)
+function clearPreviewTimers() {
+  clearTimeout(previewOpenTimer)
+  clearTimeout(previewCloseTimer)
+}
+function closeChatPreview() {
+  clearPreviewTimers()
+  chatPreviewOpen.value = false
+  pointerInAnchor.value = false
+  pointerInPopover.value = false
+}
+function scheduleClosePreview() {
+  clearTimeout(previewCloseTimer)
+  if (chatPreviewHold.value || pointerInAnchor.value || pointerInPopover.value) return
+  previewCloseTimer = setTimeout(() => {
+    if (!chatPreviewHold.value && !pointerInAnchor.value && !pointerInPopover.value) {
+      chatPreviewOpen.value = false
+    }
+  }, 220)
+}
+function onItemEnter(id: NavItemId) {
+  if (id !== 'communication') return
+  pointerInAnchor.value = true
+  clearTimeout(previewCloseTimer)
+  if (!canPreviewChat.value || chatPreviewOpen.value) return
+  clearTimeout(previewOpenTimer)
+  previewOpenTimer = setTimeout(() => {
+    if (canPreviewChat.value && pointerInAnchor.value) chatPreviewOpen.value = true
+  }, 140)
+}
+function onItemLeave(id: NavItemId) {
+  if (id !== 'communication') return
+  pointerInAnchor.value = false
+  clearTimeout(previewOpenTimer)
+  scheduleClosePreview()
+}
+function onPopoverEnter() {
+  pointerInPopover.value = true
+  clearTimeout(previewCloseTimer)
+}
+function onPopoverLeave() {
+  pointerInPopover.value = false
+  scheduleClosePreview()
+}
+function onHoldChange(held: boolean) {
+  chatPreviewHold.value = held
+  if (!held) scheduleClosePreview()
+}
+function openChatRoom(roomId?: string) {
+  closeChatPreview()
+  emit('navigate')
+  void router.push(roomId ? { path: '/communication', query: { room: roomId } } : '/communication')
+}
+watch(canPreviewChat, (allowed) => {
+  if (!allowed) closeChatPreview()
+})
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
+  closeChatPreview()
   clearTimeout(clickTimer)
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
   if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
 function detach() {
+  closeChatPreview()
   clearTimeout(clickTimer)
   if (isMobile.value) return
   if (localHost?.openCommunication) {
@@ -63,7 +131,10 @@ function detach() {
   if (chat) chat.focus()
   else go('communication')
 }
-onBeforeUnmount(() => clearTimeout(clickTimer))
+onBeforeUnmount(() => {
+  clearTimeout(clickTimer)
+  clearPreviewTimers()
+})
 function goSettings() { emit('navigate'); void router.push('/settings') }
 </script>
 
@@ -90,10 +161,12 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
       <div class="items">
         <template v-for="id in FIXED_NAV_IDS" :key="id">
         <button class="item"
+          :ref="(el) => { if (id === 'communication') chatButtonRef = (el as HTMLElement | null) }"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="route.path === nav.itemMeta(id)?.path ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
           :title="id === 'communication' && !isMobile ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          @mouseenter="onItemEnter(id)" @mouseleave="onItemLeave(id)"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
             <NavIcon :name="id" :active="activeItem === id" />
@@ -131,6 +204,15 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
       </button>
     </div>
 
+    <NavChatPreviewPopover
+      :open="chatPreviewOpen"
+      :anchor-el="chatButtonRef"
+      @pointer-enter="onPopoverEnter"
+      @pointer-leave="onPopoverLeave"
+      @close="closeChatPreview"
+      @open-room="openChatRoom"
+      @hold-change="onHoldChange"
+    />
   </aside>
 </template>
 
@@ -141,7 +223,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 .favorite-children { margin-left: 22px; border-left: 1px solid var(--wao-line); padding-left: 4px; }
 .favorite-child { display: flex; align-items: center; gap: 2px; }
 .favorite-child > .item { flex: 1; min-width: 0; width: auto; }
-.favorite-unfavorite { flex: 0 0 26px; width: 26px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--wao-warning-strong); cursor: pointer; }
+.favorite-unfavorite { flex: 0 0 26px; width: 26px; height: 28px; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-warning-strong); cursor: pointer; }
 .favorite-unfavorite:hover { background: var(--wao-warning-bg); }
 .favorite-unfavorite:disabled { opacity: .5; cursor: wait; }
 @media (hover: hover) and (pointer: fine) {

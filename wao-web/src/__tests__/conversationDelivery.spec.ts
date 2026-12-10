@@ -858,4 +858,41 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(btn.classes()).not.toContain('is-loading')
   })
+
+  it('聊天输入框支持单行纤薄态与多行稳态切换、发送拆分按钮激活、框外提示及顶缘拖拽调高', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start({ ...room, lastSeq: 0 })
+
+    const compose = w.get('.im-compose')
+    const sendGroup = w.get('.im-send-group')
+    const textarea = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+
+    expect(compose.classes()).not.toContain('im-multiline')
+    expect(sendGroup.classes()).not.toContain('ready')
+    expect(w.find('.im-compose-hint').exists()).toBe(false)
+
+    await textarea.setValue('单行消息')
+    expect(sendGroup.classes()).toContain('ready')
+    expect(compose.classes()).not.toContain('im-multiline')
+
+    await textarea.setValue('第一行\n第二行')
+    expect(compose.classes()).toContain('im-multiline')
+    expect(w.get('.im-compose-hint').text()).toBe('Shift + Enter 换行')
+
+    await textarea.setValue('')
+    expect(compose.classes()).not.toContain('im-multiline')
+    expect(sendGroup.classes()).not.toContain('ready')
+    expect(w.find('.im-compose-hint').exists()).toBe(false)
+
+    const resizer = w.get('.im-compose-resizer')
+    const down = new MouseEvent('pointerdown', { button: 0, clientY: 500, bubbles: true })
+    resizer.element.dispatchEvent(down)
+    window.dispatchEvent(new MouseEvent('pointermove', { clientY: 420 }))
+    await flushPromises()
+    expect(compose.classes()).toContain('im-multiline')
+    expect(compose.attributes('style')).toContain('height:')
+    window.dispatchEvent(new MouseEvent('pointerup'))
+    await resizer.trigger('dblclick')
+    expect(compose.attributes('style') ?? '').not.toContain('height:')
+  })
 })
