@@ -560,4 +560,35 @@ describe('聊天发送与阅读', () => {
     expect(quoteBtn.text()).not.toContain('image.png')
     expect(quoteBtn.text()).toContain('[图片]')
   })
+
+  it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {
+    const store = useConversations()
+    const r = { ...room, lastSeq: 12, joinedSeq: 0 }
+    store.state.rooms = [r]
+    const pending = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockReturnValue(pending.promise)
+    await start(r)
+    expect(w.text()).toContain('正在读取消息')
+    store.rememberPage(r, page(11, 12))
+    await flushPromises()
+    expect(w.text()).not.toContain('正在读取消息')
+    expect(w.find('[data-seq="12"]').exists()).toBe(true)
+    pending.resolve(page(11, 12))
+    await flushPromises()
+  })
+
+  it('切离消息页签隐藏保活期间若停留在历史记录，切回时保持阅读位置不跳底', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 20))
+    await start({ ...room, lastSeq: 20 })
+    const log = w.get('[role="log"]').element as HTMLElement
+    Object.defineProperty(log, 'scrollHeight', { value: 1200, configurable: true })
+    Object.defineProperty(log, 'clientHeight', { value: 300, configurable: true })
+    Object.defineProperty(log, 'scrollTop', { value: 240, writable: true, configurable: true })
+    await w.get('[role="log"]').trigger('scroll')
+    await w.setProps({ visible: false })
+    await flushPromises()
+    await w.setProps({ visible: true })
+    await flushPromises()
+    expect(log.scrollTop).toBe(240)
+  })
 })

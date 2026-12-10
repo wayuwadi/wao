@@ -185,7 +185,7 @@ const query = ref(''),
   highlight = ref(0)
 const avatarFor = (member: string) => {
   const version = props.people.find(p => p.memberId === member)?.avatarVersion
-  return version ? im.avatarUrl(member,version) : undefined
+  return version ? store.resolveAvatar(im.avatarUrl(member,version)) : undefined
 }
 const peer = computed(() =>
   props.room.direct ? props.people.find((p) => p.memberId !== me) : undefined,
@@ -1334,7 +1334,26 @@ watch(
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) void nextTick(openLatest)
+    if (!visible) return
+    if (away.value) void poll.trigger()
+    else void nextTick(openLatest)
+  },
+)
+watch(
+  () => store.recentPage(props.room),
+  (entry) => {
+    if (!entry || ready.value || !active()) return
+    rows.value = [...entry.page.messages]
+    reactions.value = [...entry.page.reactions]
+    pageAttachments.value = [...(entry.page.attachments ?? [])]
+    hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
+    outbox.reconcile(id, entry.page.messages)
+    ready.value = true
+    void nextTick(() => {
+      if (!active()) return
+      bottom()
+      autoReadVisible()
+    })
   },
 )
 watch(

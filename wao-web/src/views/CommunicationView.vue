@@ -7,6 +7,7 @@ import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import { avatarUrl, filteredRooms, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { usePageVisibility } from '@/composables/pageVisibility'
 import { useTheme } from '@/composables/theme'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import type { ContextAction } from '@/types/contextAction'
@@ -19,7 +20,8 @@ import '@/styles/communication.css'
 
 const session = useSessionStore(),
   store = useConversations(),
-  router = useRouter()
+  router = useRouter(),
+  pageVisible = usePageVisibility()
 const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
 const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
@@ -73,7 +75,7 @@ const current = computed(() => store.state.rooms.find((r) => r.id === active.val
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
 const directAvatar = (r: Room) => {
   const p = r.direct && people(r.id).find(p => p.memberId !== me.value)
-  return p && p.avatarVersion ? avatarUrl(p.memberId,p.avatarVersion) : undefined
+  return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
 }
 const name = (r: Room) =>
   r.direct ? people(r.id).find((p) => p.memberId !== me.value)?.name || '私聊' : r.title
@@ -280,6 +282,9 @@ function resume() {
   }
 }
 watch(() => router.currentRoute.value.fullPath, resume)
+watch(pageVisible, (v) => {
+  if (v) resume()
+})
 function nativeOpen(event: Event) {
   const room = (event as CustomEvent<string>).detail
   if (room) void router.push({ name:'communication-window', query:{room} })
@@ -438,7 +443,7 @@ onBeforeUnmount(() => {
       :title="name(current)"
       :people="people(current.id)"
       :contacts="contacts"
-      :visible="!list && !creating"
+      :visible="!list && !creating && pageVisible"
       @contacts="loadContacts"
       @back="list = true"
       @appearance="appearance = !appearance"

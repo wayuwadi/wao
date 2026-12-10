@@ -441,6 +441,7 @@ struct Vault {
     client: Option<Client>,
     root: PathBuf,
     preview: Option<Connection>,
+    avatar_cache: std::collections::HashMap<String, Vec<u8>>,
 }
 type State = Arc<Mutex<Option<Vault>>>;
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
@@ -522,6 +523,7 @@ fn open(root: PathBuf, args: &Value) -> Result<Vault> {
         client,
         root,
         preview: None,
+        avatar_cache: std::collections::HashMap::new(),
     })
 }
 fn info(v: &Vault) -> Result<Value> {
@@ -1573,6 +1575,7 @@ mod tests {
                 client: None,
                 root: root.clone(),
                 preview: None,
+                avatar_cache: std::collections::HashMap::new(),
             })
         };
         let mut vault = reopen()?;

@@ -14,11 +14,13 @@ import {
 import { absoluteUrl } from '@/utils/share'
 import { copyToClipboard } from '@/utils/clipboard'
 import { avatarPng, avatarColors } from '@/utils/chatAvatar'
+import { useConversations } from '@/stores/conversations'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 const props = defineProps<{ roomId: string; canManage: boolean }>()
+const store = useConversations()
 const bots = ref<GroupBot[]>([]),
   loading = ref(true),
   busy = ref(false),
@@ -37,7 +39,7 @@ const image = computed(() =>
   form.value?.avatarImage
     ? 'data:image/png;base64,' + form.value.avatarImage
     : form.value?.avatarImage === undefined && current.value?.avatarVersion
-      ? profileAvatar(props.roomId, current.value.avatarVersion, current.value.id)
+      ? store.resolveAvatar(profileAvatar(props.roomId, current.value.avatarVersion, current.value.id))
       : '',
 )
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
@@ -153,7 +155,7 @@ async function copy() {
       <span class="im-avatar" :style="{ background: bot.avatarColor, color: 'white' }"
         ><img
           v-if="bot.avatarVersion"
-          :src="profileAvatar(roomId, bot.avatarVersion, bot.id)"
+          :src="store.resolveAvatar(profileAvatar(roomId, bot.avatarVersion, bot.id))"
           alt="" /><i v-else class="ri-robot-2-fill" /></span
       ><span
         ><b>{{ bot.name }}</b

@@ -139,7 +139,7 @@ async function save() {
         :aria-label="p.name"
         ><img
           v-if="p.avatarVersion"
-          :src="avatarUrl(p.memberId, p.avatarVersion)"
+          :src="store.resolveAvatar(avatarUrl(p.memberId, p.avatarVersion))"
           alt=""
         /><template v-else>{{ p.name.slice(0, 1) }}</template></span
       >

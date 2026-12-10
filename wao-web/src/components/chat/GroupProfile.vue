@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { profileAvatar, saveProfile, type Room, type GroupProfile } from '@/api/conversations'
+import { useConversations } from '@/stores/conversations'
 import { avatarColors, avatarPng } from '@/utils/chatAvatar'
 import GroupAvatar from './GroupAvatar.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 const props = defineProps<{ room: Room; canManage: boolean }>()
 const emit = defineEmits<{ saved: [] }>()
+const store = useConversations()
 const form = ref<GroupProfile>({
   name: props.room.title,
   description: props.room.description || '',
@@ -22,7 +24,7 @@ const image = computed(() =>
   avatar.value?.avatarImage
     ? 'data:image/png;base64,' + avatar.value.avatarImage
     : avatar.value?.avatarImage === undefined && props.room.avatarVersion
-      ? profileAvatar(props.room.id, props.room.avatarVersion)
+      ? store.resolveAvatar(profileAvatar(props.room.id, props.room.avatarVersion))
       : '',
 )
 async function upload(e: Event) {
