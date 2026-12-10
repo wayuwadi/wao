@@ -2,13 +2,13 @@ use super::{json, Result, Value};
 use std::io::Cursor;
 use std::mem::size_of;
 use windows::{
-    core::HSTRING,
+    core::{BOOL, HSTRING},
     Globalization::Language,
     Graphics::Imaging::BitmapDecoder,
     Media::Ocr::OcrEngine,
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     Win32::{
-        Foundation::{BOOL, COLORREF, HWND, LPARAM, POINT, RECT},
+        Foundation::{COLORREF, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
             Gdi::{
