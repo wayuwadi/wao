@@ -2,13 +2,16 @@
 import { computed, onMounted, ref } from 'vue'
 import * as api from '@/api/conversations'
 import ChatFileCard from './ChatFileCard.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+import { useMessageLinks } from '@/composables/messageLinks'
 const props = defineProps<{ room: string; canManage: boolean }>()
 const emit = defineEmits<{ active: [value: boolean]; locate: [seq: number] }>()
+const messageLinks = useMessageLinks()
 const tabs = [
-  ['云文档', 'ri-file-text-line'],
-  ['文件', 'ri-folder-line'],
-  ['群公告', 'ri-megaphone-line'],
-  ['Pin', 'ri-pushpin-line'],
+  ['云文档', 'ri-file-cloud-fill', 'accent'],
+  ['文件', 'ri-folder-3-fill', 'warning'],
+  ['群公告', 'ri-megaphone-fill', 'warning'],
+  ['Pin', 'ri-pushpin-2-fill', 'success'],
 ] as const
 const active = ref('消息'),
   links = ref<api.GroupLink[]>([]),
@@ -100,6 +103,7 @@ function locate(seq: number) {
   select('消息')
   emit('locate',seq)
 }
+defineExpose({ openMessages: () => select('消息') })
 onMounted(() => {
   void info().catch((e) => {
     error.value = String(e)
@@ -109,7 +113,7 @@ onMounted(() => {
 <template>
   <nav class="im-group-tabs" aria-label="群聊页签">
     <button aria-label="消息" :aria-pressed="active === '消息'" @click="select('消息')">
-      <i class="ri-chat-3-line" /> 消息
+      <WaoActionIcon icon="ri-chat-voice-fill" tone="accent" /> 消息
     </button>
     <a
       v-for="link in links.filter((l) => !l.document)"
@@ -117,19 +121,21 @@ onMounted(() => {
       :href="link.url"
       target="_blank"
       rel="noopener noreferrer"
-      ><i class="ri-links-line" /> {{ link.title }}</a
+      @click="messageLinks.activate($event, link.url, link.title)"
+      @auxclick.middle="messageLinks.activate($event, link.url, link.title)"
+      ><WaoActionIcon icon="ri-links-line" /> {{ link.title }}</a
     >
     <button
-      v-for="[name, icon] in tabs"
+      v-for="[name, icon, tone] in tabs"
       :key="name"
       :aria-label="name"
       :aria-pressed="active === name"
       @click="select(name)"
     >
-      <i :class="icon" /> {{ name }}
+      <WaoActionIcon :icon="icon" :tone="tone" /> {{ name }}
     </button>
     <button v-if="canManage" aria-label="管理群页签" title="管理群页签" @click="select('管理群页签')">
-      <i class="ri-add-line" />
+      <WaoActionIcon icon="ri-add-circle-line" tone="accent" />
     </button>
   </nav>
   <div v-if="active !== '消息'" class="im-tab-page im-scroll im-grow">
@@ -196,6 +202,8 @@ onMounted(() => {
         :href="l.url"
         target="_blank"
         rel="noopener noreferrer"
+        @click="messageLinks.activate($event, l.url, l.title, true)"
+        @auxclick.middle="messageLinks.activate($event, l.url, l.title)"
         >{{ l.title }}</a
       >
       <button

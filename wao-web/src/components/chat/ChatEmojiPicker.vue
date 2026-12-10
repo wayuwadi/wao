@@ -1,10 +1,37 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { chatEmojiPack as pack, type ChatEmoji } from '@/utils/chatEmoji'
-const props = withDefaults(defineProps<{ id?: string }>(), { id: 'chat-emoji-picker' })
-const emit = defineEmits<{ select: [ChatEmoji]; close: [] }>()
+import { chatEmojiPack as pack, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
+
+const props = withDefaults(defineProps<{ id?: string; historyScope?: string }>(), { id: 'chat-emoji-picker' })
+const emit = defineEmits<{ select: [ChatEmoji]; close: [returnFocus?: boolean] }>()
 const query = ref('')
 const dialog = ref<HTMLElement>()
+const itemsByKey = new Map(pack.items.map(item => [item.key, item]))
+const itemLimit = 8
+const key = props.historyScope && ('wao.im.composer-emoji.' + props.historyScope)
+function readHistory(): string[] {
+  if (!key) return []
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return [...new Set(saved.filter((item): item is string => typeof item === 'string' && itemsByKey.has(item)))].slice(0, itemLimit)
+  } catch {
+    return []
+  }
+}
+const history = ref(readHistory())
+const recent = computed(() => history.value.flatMap(key => itemsByKey.get(key) ?? []))
+function select(item: ChatEmoji) {
+  if (key) {
+    history.value = [...new Set([item.key, ...readHistory(), ...history.value])].slice(0, itemLimit)
+    try {
+      localStorage.setItem(key, JSON.stringify(history.value))
+    } catch {
+      // Storage can be unavailable while composing.
+    }
+  }
+  emit('select', item)
+}
 function outside(event: PointerEvent) {
   const target = event.target
   if (
@@ -18,17 +45,12 @@ const items = computed(() => {
   const term = query.value.trim().toLowerCase()
   return term ? pack.items.filter((e) => (e.label + ' ' + e.key).toLowerCase().includes(term)) : pack.items
 })
+const showRecent = computed(() => !query.value.trim() && recent.value.length > 0)
+const grids = computed(() => showRecent.value
+  ? [{ label: '最近使用', items: recent.value }, { label: '全部表情', items: items.value }]
+  : [{ label: '', items: items.value }])
 onMounted(() => document.addEventListener('pointerdown', outside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
-function sprite(item: ChatEmoji) {
-  const scale = 25 / Math.max(item.width, item.height)
-  return {
-    width: item.width * scale + 'px',
-    height: item.height * scale + 'px',
-    backgroundSize: pack.width * scale + 'px ' + pack.height * scale + 'px',
-    backgroundPosition: -item.x * scale + 'px ' + -item.y * scale + 'px',
-  }
-}
 </script>
 <template>
   <section
@@ -37,7 +59,7 @@ function sprite(item: ChatEmoji) {
     class="im-emoji-picker"
     role="dialog"
     aria-label="选择表情"
-    @keydown.esc.stop="emit('close')"
+    @keydown.esc.prevent.stop="emit('close', true)"
   >
     <input
       v-model="query"
@@ -46,21 +68,22 @@ function sprite(item: ChatEmoji) {
       aria-label="搜索表情"
       placeholder="搜索表情"
     />
-    <div
-      class="im-emoji-grid"
-      :style="{ '--im-emoji-sheet': 'url(' + pack.image + ')' }"
-    >
-      <button
-        v-for="item in items"
-        :key="item.key"
-        :title="item.label"
-        :aria-label="item.label"
-        @mousedown.prevent
-        @click="emit('select', item)"
-      >
-        <span aria-hidden="true" :style="sprite(item)" />
-      </button>
-      <small v-if="!items.length">没有匹配的表情</small>
-    </div>
+    <template v-for="grid in grids" :key="grid.label">
+      <small v-if="grid.label" class="im-emoji-section-label">{{ grid.label }}</small>
+      <div class="im-emoji-grid" :role="grid.label ? 'group' : undefined" :aria-label="grid.label || undefined">
+        <button
+          v-for="item in grid.items"
+          :key="item.key"
+          type="button"
+          :title="item.label"
+          :aria-label="item.label"
+          @mousedown.prevent
+          @click="select(item)"
+        >
+          <span aria-hidden="true" :style="spriteStyle(pack, item, 25)" />
+        </button>
+      </div>
+    </template>
+    <small v-if="!items.length">没有匹配的表情</small>
   </section>
 </template>

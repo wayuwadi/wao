@@ -65,7 +65,9 @@ export const useTabsStore = defineStore('tabs', () => {
   }
 
   function persist() {
-    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: tabs.value, activeKey: activeKey.value }))
+    const persistentTabs = tabs.value.filter(tab => !tab.key.startsWith('chat-link:'))
+    const persistentActive = activeKey.value.startsWith('chat-link:') ? 'home' : activeKey.value
+    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: persistentTabs, activeKey: persistentActive }))
   }
 
   /**

@@ -29,16 +29,20 @@ import { toast } from '@/composables/toast'
 import { renderMarkdown } from '@/utils/markdown'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
+import { openChatLinkInBrowser } from '@/utils/chatLinks'
 
 async function openSharedLink(event: MouseEvent) {
   const ticket = accountGeneration.value
   if (!isCurrent(ticket)) return
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-  const href = link?.getAttribute('href') || ''
-  const target = link ? taskShareTarget(href) : null
-  const documentTarget = link ? docShareTarget(href) : null
-  if (!target && !documentTarget) return
+  if (!(link instanceof HTMLAnchorElement)) return
+  const href = link.getAttribute('href') || ''
+  const target = taskShareTarget(href)
+  const documentTarget = docShareTarget(href)
+  if ((!target && !documentTarget) || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    await openChatLinkInBrowser(link.href, event)?.catch(() => toast('链接打开失败，请复制链接后在浏览器中打开'))
+    return
+  }
   event.preventDefault()
   if (target) {
     ui.closeChat()
@@ -878,6 +882,7 @@ onBeforeUnmount(() => {
         @scroll.passive="onStreamScroll"
         @load.capture="onMediaLoaded"
         @click="openSharedLink"
+        @auxclick.middle="openSharedLink"
         @contextmenu="imageContext"
       >
         <div v-if="loading" class="state-card">

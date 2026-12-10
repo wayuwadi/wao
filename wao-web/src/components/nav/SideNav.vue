@@ -4,15 +4,21 @@ import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import { hasDesktopToolbar } from '@/utils/desktopToolbar'
 import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
-import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
+import { useTabsStore } from '@/stores/tabs'
+import { CHAT_LINK_ICONS, type ChatLinkIcon } from '@/utils/chatLinks'
 import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
+const tabs = useTabsStore()
+const linkMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
 import { useConversations } from '@/stores/conversations'
@@ -33,6 +39,18 @@ function resizeNavigation(width: number) {
 }
 const menuRef = ref<HTMLElement | null>(null)
 const activeItem = computed(() => route.meta.module)
+const fixedIcons = {
+  home: ['ri-home-5-fill', 'neutral'],
+  communication: ['ri-chat-voice-fill', 'accent'],
+  notes: ['ri-sticky-note-2-fill', 'warning'],
+  todo: ['ri-task-fill', 'success'],
+  knowledge: ['ri-book-shelf-fill', 'accent'],
+  files: ['ri-folder-3-fill', 'warning'],
+  drawings: ['ri-quill-pen-fill', 'accent'],
+  vault: ['ri-shield-keyhole-fill', 'neutral'],
+  calendar: ['ri-calendar-2-fill', 'accent'],
+  navigation: ['ri-apps-2-fill', 'neutral'],
+} as const satisfies Record<(typeof FIXED_NAV_IDS)[number], readonly [string, 'neutral' | 'accent' | 'success' | 'warning']>
 watch([isMobile, activeItem], () => {
   if (isMobile.value) void nextTick(() => menuRef.value?.querySelector<HTMLElement>('.item.active')
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
@@ -41,14 +59,16 @@ function go(id: NavItemId) {
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
   emit('navigate')
-  void router.push(meta.path)
+  const target = id === 'communication' ? conversations.unreadTarget : undefined
+  void router.push(target ? { path: meta.path, query: target } : meta.path)
 }
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
   clearTimeout(clickTimer)
   if (id === 'communication' && localHost?.openCommunication) {
     if (event.detail <= 1) {
-      void localHost.openCommunication().catch((error: unknown) =>
+      const target = conversations.unreadTarget
+      void localHost.openCommunication(target?.room, target?.message).catch((error: unknown) =>
         toast(typeof error === 'string' ? error : '消息窗口打开失败，请重试'),
       )
     }
@@ -60,12 +80,32 @@ function selectItem(id: NavItemId, event: MouseEvent) {
 function detach() {
   clearTimeout(clickTimer)
   if (localHost?.openCommunication || isMobile.value) return
-  const chat = window.open('/communication/window', 'wao-communication', 'popup,width=1040,height=760')
+  const href = router.resolve({ path: '/communication/window', query: conversations.unreadTarget }).href
+  const chat = window.open(href, 'wao-communication', 'popup,width=1040,height=760')
   if (chat) chat.focus()
   else go('communication')
 }
 onBeforeUnmount(() => clearTimeout(clickTimer))
 function goSettings() { emit('navigate'); void router.push('/settings') }
+function closeLink(link: ChatLinkTab) {
+  const key = chatLinkTabKey(link.path)
+  const next = key ? tabs.close(key) : null
+  linkTabs.close(link.path)
+  if (key && route.fullPath === link.path) void router.push(next?.path || '/')
+}
+function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
+  const icons = (Object.keys(CHAT_LINK_ICONS) as ChatLinkIcon[]).map(icon => ({
+    id: icon, label: CHAT_LINK_ICONS[icon].label, icon,
+    checked: (link.customIcon ?? link.icon) === icon,
+    run: () => linkTabs.setIcon(link.path, icon),
+  }))
+  const anchor = event.type === 'contextmenu' ? undefined : event.currentTarget as HTMLElement
+  void linkMenu.value?.openAt(event, link.title, [
+    ...icons,
+    { id: 'reset-icon', label: '恢复默认图标', icon: 'ri-restart-line', disabled: !link.customIcon, run: () => linkTabs.setIcon(link.path) },
+    { id: 'close', label: '关闭链接', icon: 'ri-close-line', separatorBefore: true, run: () => closeLink(link) },
+  ], anchor)
+}
 </script>
 
 <template>
@@ -79,7 +119,7 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
 
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
       <button class="search" :class="{ 'compact-search': isCollapsed }" aria-label="搜索功能与内容" :title="`搜索功能与内容（${searchShortcut}）`" aria-keyshortcuts="Meta+K Control+K" @click="emit('open-search')">
-        <i class="ri-search-line" aria-hidden="true"></i>
+        <WaoActionIcon icon="ri-search-2-line" />
         <span class="search-text">{{ isCollapsed ? '搜索' : '搜索功能与内容' }}</span>
         <span v-if="!isCollapsed" class="kbd" aria-hidden="true">{{ searchShortcut }}</span>
       </button>
@@ -95,17 +135,26 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
           :title="id === 'communication' && !isMobile ? (localHost?.openCommunication ? '打开消息窗口' : '消息（双击打开独立窗口）') : nav.itemMeta(id)?.label"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
-            <i :class="activeItem === id ? nav.itemMeta(id)?.icon?.replace(/-line$/, '-fill') : nav.itemMeta(id)?.icon" aria-hidden="true"></i>
+            <WaoActionIcon :icon="fixedIcons[id][0]" :tone="fixedIcons[id][1]" variant="tile" />
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
           </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
         </button>
         </template>
-        <div v-for="link in linkTabs.links" :key="link.path" class="favorite-child">
-          <RouterLink :to="link.path" class="item favorite-link" :class="{ active: route.fullPath === link.path }" :title="link.title" @click="emit('navigate')">
-            <i class="ri-links-line" aria-hidden="true" /><span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
-          </RouterLink>
-          <button class="favorite-unfavorite" :aria-label="'关闭 ' + link.title" @click="linkTabs.close(link.path)">×</button>
+        <div v-if="linkTabs.links.length" class="custom-links" aria-label="聊天链接">
+          <div class="custom-link-divider" role="separator"></div>
+          <div v-for="link in linkTabs.links" :key="link.path" class="custom-link-row">
+            <RouterLink :to="link.path" class="item custom-link" :class="{ active: route.fullPath === link.path }"
+              :title="link.title" :aria-label="link.title" @click="emit('navigate')"
+              @contextmenu.prevent="showLinkMenu($event, link)" @keydown.shift.f10.prevent="showLinkMenu($event, link)">
+              <WaoActionIcon :icon="link.customIcon ?? link.icon" :tone="CHAT_LINK_ICONS[link.customIcon ?? link.icon].tone" variant="tile" />
+              <span v-if="!isCollapsed" class="item-label">{{ link.title }}</span>
+            </RouterLink>
+            <button class="custom-link-options" type="button" :aria-label="`${link.title}的图标和链接选项`" aria-haspopup="menu"
+              title="更换图标或关闭链接" @click="showLinkMenu($event, link)">
+              <WaoActionIcon icon="ri-more-2-fill" />
+            </button>
+          </div>
         </div>
       </div>
     </nav>
@@ -125,27 +174,28 @@ function goSettings() { emit('navigate'); void router.push('/settings') }
             <span class="user-name">{{ session.currentUser.name }}</span>
             <span class="user-role">{{ session.currentUser.role }}</span>
           </span>
-          <i class="ri-settings-3-line"></i>
+          <WaoActionIcon icon="ri-settings-4-line" />
         </template>
       </button>
     </div>
 
+    <ContextActionMenu ref="linkMenu" />
   </aside>
 </template>
 
 <style scoped>
-.favorite-link { text-decoration: none; min-width: 0; }
+.custom-link-divider { border-top: 1px solid var(--wao-line-control); margin: var(--wao-space-1) 0; }
+.custom-link-row { display: flex; align-items: center; min-width: 0; }
+.custom-link-row .custom-link { flex: 1; min-width: 0; text-decoration: none; }
+.custom-link-options { display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); cursor: pointer; }
+.custom-link-options:hover, .custom-link-options:focus-visible { background: var(--wao-bg-hover); }
+.side.collapsed .custom-link { padding-inline: 4px; }
 .favorite-drop-target { outline: 1px solid var(--wao-primary); background: var(--wao-primary-soft); }
 .favorite-order-status { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .favorite-children { margin-left: 22px; border-left: 1px solid var(--wao-line); padding-left: 4px; }
-.favorite-child { display: flex; align-items: center; gap: 2px; }
-.favorite-child > .item { flex: 1; min-width: 0; width: auto; }
-.favorite-unfavorite { flex: 0 0 26px; width: 26px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--wao-warning-strong); cursor: pointer; }
-.favorite-unfavorite:hover { background: var(--wao-warning-bg); }
-.favorite-unfavorite:disabled { opacity: .5; cursor: wait; }
 @media (hover: hover) and (pointer: fine) {
-  .favorite-unfavorite { opacity: 0; pointer-events: none; }
-  .favorite-child:hover .favorite-unfavorite, .favorite-child:focus-within .favorite-unfavorite { opacity: 1; pointer-events: auto; }
+  .custom-link-options { opacity: 0; pointer-events: none; }
+  .custom-link-row:hover .custom-link-options, .custom-link-row:focus-within .custom-link-options { opacity: 1; pointer-events: auto; }
 }
 .side.collapsed .item.center { height: auto; min-height: 54px; flex-direction: column; gap: 3px; padding: 7px 2px; }
 .side.collapsed .item .compact-label { display:block; width:100%; text-align:center; font-size:var(--wao-font-caption); line-height:1.4; white-space:nowrap; }
