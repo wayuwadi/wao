@@ -45,8 +45,9 @@ const page = (lo: number, hi: number): api.Page => ({
   reactions: [],
 })
 let w: VueWrapper
-function start(r = room) {
+function start(r = room, attachTo?: HTMLElement) {
   w = mount(RoomThread, {
+    attachTo,
     props: { room: r, title: r.title, people: [], contacts: [], visible: true },
   })
   return flushPromises()
@@ -64,6 +65,12 @@ describe('聊天发送与阅读', () => {
     vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
       { width: 300, height: 500 },
     ] as unknown as DOMRectList)
+    if (!Range.prototype.getClientRects) {
+      Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+    }
+    if (!Range.prototype.getBoundingClientRect) {
+      Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() })
+    }
     Element.prototype.scrollIntoView = vi.fn()
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
@@ -247,6 +254,44 @@ describe('聊天发送与阅读', () => {
     expect(w.find('[role="listbox"]').exists()).toBe(false)
   })
 
+  it('初次打开和重新显示会话时直接聚焦正文', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start(room, document.body)
+    const input = w.get('[aria-label="发送消息"]').element
+    expect(document.activeElement).toBe(input)
+    await w.setProps({ visible: false })
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+    await w.setProps({ visible: true })
+    await flushPromises()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('展开时保留草稿，选择表情后关闭面板并可继续输入', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start(room, document.body)
+    const input = w.get<HTMLTextAreaElement>('[aria-label="发送消息"]')
+    await input.setValue('前后')
+    input.element.setSelectionRange(1, 1)
+    await w.get('button[aria-label="展开编辑器"]').trigger('click')
+    expect(w.get('.im-thread').classes()).toContain('im-writing-expanded')
+    const emoji = w.get('button[aria-label="表情"]')
+    await emoji.trigger('click')
+    const picker = w.get('[role="dialog"][aria-label="选择表情"]')
+    await picker.get('input[type="search"]').setValue('呲牙')
+    await picker.get('button[aria-label="呲牙"]').trigger('click')
+    expect(emoji.attributes('aria-expanded')).toBe('false')
+    expect(w.find('[role="dialog"][aria-label="选择表情"]').exists()).toBe(false)
+    const rich = w.get('[contenteditable="true"]')
+    expect(rich.text()).toBe('前😁后')
+    await vi.waitFor(() => expect(document.activeElement).toBe(rich.element))
+    await w.get('button[aria-label="收起编辑器"]').trigger('click')
+    expect(w.get('.im-thread').classes()).not.toContain('im-writing-expanded')
+    expect(rich.text()).toBe('前😁后')
+  })
+
   it('通过发送选项加急只通知显式选择的群成员', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)
@@ -417,6 +462,25 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(w.find('[data-seq="200"]').exists()).toBe(true)
     expect(w.find('[data-seq="61"]').exists()).toBe(false)
+  })
+  it('先显示缓存时，仍在最新一页到达后定位未读消息', async () => {
+    const store = useConversations()
+    const current = { ...room, lastSeq: 5, unread: 1, latestUnreadSeq: 4 }
+    store.state.rooms = [current]
+    store.rememberPage({ ...current, lastSeq: 3 }, page(1, 3))
+    const live = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockReturnValue(live.promise)
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: { room: current, title: current.title, people: [], contacts: [], visible: true, focusMessage: 4 },
+    })
+    await flushPromises()
+    expect(w.find('[data-seq="3"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('暂时无法定位原消息')
+    live.resolve(page(1, 5))
+    await flushPromises()
+    expect(w.get('[data-seq="4"]').classes()).toContain('lit')
+    expect(document.activeElement).toBe(w.get('.im-compose textarea').element)
   })
   it('100 条积压直接显示最新页，后台不误清，切回前台自动回执到屏内末条并支持重试', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(41, 100))

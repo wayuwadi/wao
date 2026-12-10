@@ -190,6 +190,7 @@ static NSString *JsonStringLiteral(NSString *value) {
 @property(nonatomic, assign) NSInteger port;
 @property(nonatomic, copy) NSString *token;
 @property(nonatomic, copy) NSString *initialRoom;
+@property(nonatomic, copy) NSString *initialMessage;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
@@ -234,7 +235,15 @@ static NSString *JsonStringLiteral(NSString *value) {
     [NSApp setMainMenu:mainMenu];
 }
 
-- (void)focusWithRoom:(NSString *)room {
+static BOOL IsDigitsOnly(NSString *value) {
+    if (value.length == 0) {
+        return NO;
+    }
+    NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+    return [value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+}
+
+- (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
     if (self.window) {
         if (self.window.isMiniaturized) {
             [self.window deminiaturize:nil];
@@ -242,11 +251,12 @@ static NSString *JsonStringLiteral(NSString *value) {
         [self.window makeKeyAndOrderFront:nil];
     }
     [NSApp activateIgnoringOtherApps:YES];
-    if (room.length > 0 && self.webView) {
-        NSString *escaped = JsonStringLiteral(room);
+    if (self.webView && (room.length > 0 || notifyWhenEmpty)) {
+        NSString *escaped = JsonStringLiteral(room ?: @"");
+        NSString *msgExpr = IsDigitsOnly(message) ? message : @"undefined";
         NSString *script = [NSString stringWithFormat:
-            @"window.waoPendingChatRoom = %@; window.dispatchEvent(new CustomEvent('wao-open-room', { detail: %@ }));",
-            escaped, escaped];
+            @"window.waoPendingChatRoom = %@; window.waoPendingChatMessage = %@; window.dispatchEvent(new CustomEvent('wao-open-room', { detail: %@ }));",
+            escaped, msgExpr, escaped];
         [self.webView evaluateJavaScript:script completionHandler:nil];
     }
 }
@@ -266,9 +276,16 @@ static NSString *JsonStringLiteral(NSString *value) {
                 break;
             }
             if ([line hasPrefix:@"FOCUS:"]) {
-                NSString *room = [line substringFromIndex:6];
+                NSString *payload = [line substringFromIndex:6];
+                NSString *room = payload;
+                NSString *message = @"";
+                NSRange sep = [payload rangeOfString:@":"];
+                if (sep.location != NSNotFound) {
+                    room = [payload substringToIndex:sep.location];
+                    message = [payload substringFromIndex:sep.location + 1];
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self focusWithRoom:room];
+                    [self focusWithRoom:room message:message notifyWhenEmpty:YES];
                 });
             } else if ([line hasPrefix:@"BADGE:"]) {
                 NSInteger count = [[line substringFromIndex:6] integerValue];
@@ -307,10 +324,16 @@ static NSString *JsonStringLiteral(NSString *value) {
     self.webView.navigationDelegate = self;
     self.window.contentView = self.webView;
 
-    NSString *query = self.initialRoom.length > 0
-        ? [NSString stringWithFormat:@"communicationWindow=1&room=%@",
-            [self.initialRoom stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]]]
-        : @"communicationWindow=1";
+    NSMutableString *query = [NSMutableString stringWithString:@"communicationWindow=1"];
+    if (self.initialRoom.length > 0) {
+        NSString *encodedRoom = [self.initialRoom stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+        if (encodedRoom.length > 0) {
+            [query appendFormat:@"&room=%@", encodedRoom];
+            if (IsDigitsOnly(self.initialMessage)) {
+                [query appendFormat:@"&message=%@", self.initialMessage];
+            }
+        }
+    }
     NSURL *entryUrl = [NSURL URLWithString:[NSString stringWithFormat:@"%@://localhost/index.html?%@", kScheme, query]];
     [self.webView loadRequest:[NSURLRequest requestWithURL:entryUrl]];
 
@@ -327,7 +350,7 @@ static NSString *JsonStringLiteral(NSString *value) {
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
-    [self focusWithRoom:@""];
+    [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
     return YES;
 }
 
@@ -415,6 +438,7 @@ int main(int argc, const char *argv[]) {
         NSString *portStr = env[@"WAO_BRIDGE_PORT"];
         NSString *token = env[@"WAO_BRIDGE_TOKEN"];
         NSString *room = env[@"WAO_INITIAL_ROOM"] ?: @"";
+        NSString *message = env[@"WAO_INITIAL_MESSAGE"] ?: @"";
         NSInteger port = portStr.integerValue;
         if (port <= 0 || token.length == 0) {
             return 2;
@@ -425,6 +449,7 @@ int main(int argc, const char *argv[]) {
         delegate.port = port;
         delegate.token = token;
         delegate.initialRoom = room;
+        delegate.initialMessage = IsDigitsOnly(message) ? message : @"";
         [NSApp setDelegate:delegate];
         [NSApp run];
     }

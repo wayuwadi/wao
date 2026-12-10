@@ -42,10 +42,12 @@ describe('统一主菜单', () => {
     const openCommunication = vi.fn()
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('窗口不可用'))
+    const store = useConversations()
+    store.state.rooms = [{ id: 'room', unread: 2, latestUnreadSeq: 7, muted: false } as typeof store.state.rooms[number]]
     vi.stubGlobal('waoDesktop', { openCommunication })
     const view = mount(SideNav, { global: { plugins: [router] } })
     try {
-      const button = view.get('[aria-label="消息"]')
+      const button = view.get('[aria-label="消息，2 条未读"]')
       // 双击打开独立窗口且不切走主窗口
       button.element.dispatchEvent(new MouseEvent('click', { detail: 1 }))
       button.element.dispatchEvent(new MouseEvent('click', { detail: 2 }))
@@ -53,6 +55,7 @@ describe('统一主菜单', () => {
       await vi.advanceTimersByTimeAsync(300)
       await flushPromises()
       expect(openCommunication).toHaveBeenCalledTimes(1)
+      expect(openCommunication).toHaveBeenLastCalledWith('room', 7)
       expect(router.currentRoute.value.fullPath).toBe('/todo?view=today')
 
       // 再次双击（打开失败场景）仍保留原页面

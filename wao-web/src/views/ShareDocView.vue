@@ -16,9 +16,10 @@ import KnowledgeSheet from '@/components/knowledge/KnowledgeSheet.vue'
 import { WORKBOOK_NODE } from '@/utils/knowledgeSheet'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 
+const props = defineProps<{ embeddedToken?: string }>()
 const route = useRoute()
 const docId = computed(() => String(route.params.id))
-const token = computed(() => typeof route.params.token === 'string' ? route.params.token : '')
+const token = computed(() => props.embeddedToken ?? (typeof route.params.token === 'string' ? route.params.token : ''))
 const expiresAt = ref('')
 let requestId = 0
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -79,7 +80,7 @@ async function copyMd() {
 </script>
 
 <template>
-  <div class="share-page">
+  <div class="share-page" :class="{ 'share-page-embedded': embeddedToken }">
     <div class="share-card" :class="{ 'workbook-card': isWorkbook }">
       <div v-if="loading" class="state" role="status">正在加载…</div>
       <div v-else-if="error" class="state err" role="alert">
@@ -134,6 +135,7 @@ async function copyMd() {
   background: var(--wao-bg-page, #f6f7fa);
   padding: 40px 20px 60px;
 }
+.share-page-embedded { min-height: 100%; padding: var(--wao-space-2); }
 .share-card {
   max-width: 760px;
   margin: 0 auto;

@@ -35,6 +35,21 @@ window.waoSaveChatFile = async (path, name) => {
   }
   return invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
 }
+window.waoOpenExternalLink = async url => {
+  if (isBridgeChat) {
+    const response = await fetch('/_wao_bridge/open_external_link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || payload?.code !== 0) {
+      throw new Error(payload?.message || '链接打开失败')
+    }
+    return
+  }
+  return invoke('workspace', { action: 'open_external_link', profile: '', args: { url } })
+}
 if (isBridgeChat) {
   window.waoChatSetBadge = (count) => {
     window.webkit?.messageHandlers?.waoChatBridge?.postMessage({ type: 'badge', count: Number(count) || 0 })
@@ -46,8 +61,14 @@ if (isBridgeChat || new URLSearchParams(location.search).has('communicationWindo
     await prepareDesktopUpload(config)
     return network(config)
   }
-  const room = new URLSearchParams(location.search).get('room')
-  history.replaceState(null, '', '/communication/window' + (room ? '?room=' + encodeURIComponent(room) : ''))
+  const query = new URLSearchParams(location.search)
+  const target = new URLSearchParams()
+  const room = query.get('room')
+  const message = query.get('message')
+  if (room) target.set('room', room)
+  if (room && message) target.set('message', message)
+  const search = target.toString()
+  history.replaceState(null, '', '/communication/window' + (search ? '?' + search : ''))
   void import('../../wao-web/src/main').then(async ({ mounted }) => {
     await mounted
     if (!isBridgeChat) protectPeer()

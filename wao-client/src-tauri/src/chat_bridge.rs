@@ -1,4 +1,4 @@
-use super::{active_communication_session, hash, random, web_protocol, Result};
+use super::{active_communication_session, external_link, hash, random, web_protocol, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use tauri::{Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 const HELPER_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wao-chat-helper"));
 const CHAT_ICNS: &[u8] = include_bytes!("../icons/icon-chat-macos.icns");
@@ -275,19 +276,48 @@ fn handle_bridge_action(
             Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
         };
     }
+    if path == "/_wao_bridge/open_external_link" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        let Some(raw) = args.get("url").and_then(Value::as_str) else {
+            return text_reply(400, "缺少目标链接");
+        };
+        let Some(url) = external_link(raw) else {
+            return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
+        };
+        return match app.opener().open_url(url.as_str(), None::<&str>) {
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Err(error) => json_reply(500, json!({ "code": 500, "message": error.to_string() })),
+        };
+    }
     if path == "/_wao_bridge/open_link" {
         let Ok(args) = serde_json::from_slice::<Value>(body) else {
             return text_reply(400, "参数无效");
         };
-        let Some(link_path) = args.get("path").and_then(Value::as_str) else {
-            return text_reply(400, "缺少目标地址");
-        };
         let title = args.get("title").and_then(Value::as_str).unwrap_or("消息链接");
-        if !link_path.starts_with('/') || link_path.starts_with("//") {
-            return text_reply(400, "地址无效");
-        }
+        let icon = args.get("icon").and_then(Value::as_str).unwrap_or("ri-links-line");
+        let target = if args.get("kind").and_then(Value::as_str) == Some("preview")
+            || (args.get("kind").is_none() && args.get("url").is_some())
+        {
+            let Some(raw) = args.get("url").and_then(Value::as_str) else {
+                return text_reply(400, "缺少预览地址");
+            };
+            let Some(url) = external_link(raw) else {
+                return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
+            };
+            json!({ "kind": "preview", "url": url.as_str(), "title": title, "icon": icon })
+        } else {
+            let Some(link_path) = args.get("path").and_then(Value::as_str) else {
+                return text_reply(400, "缺少目标地址");
+            };
+            if !link_path.starts_with('/') || link_path.starts_with("//") {
+                return text_reply(400, "地址无效");
+            }
+            json!({ "kind": "workspace", "path": link_path, "title": title, "icon": icon })
+        };
         if let Some(main) = app.get_webview_window("main") {
-            let detail = json!({ "path": link_path, "title": title }).to_string();
+            let detail = target.to_string();
             let _ = main.eval(&format!(
                 "window.dispatchEvent(new CustomEvent('wao-bridge-chat-link', {{ detail: {detail} }}));"
             ));
@@ -451,13 +481,22 @@ pub(super) fn is_open(label: &str) -> bool {
     mgr.session.as_ref().is_some_and(|s| s.label == label)
 }
 
-pub(super) fn open_or_focus(app: &tauri::AppHandle, label: &str, room: &str) -> Result<()> {
+pub(super) fn open_or_focus(
+    app: &tauri::AppHandle,
+    label: &str,
+    room: &str,
+    message: Option<u64>,
+) -> Result<()> {
+    let focus_cmd = match message {
+        Some(seq) => format!("FOCUS:{room}:{seq}"),
+        None => format!("FOCUS:{room}"),
+    };
     let (port, token, exe_path) = {
         let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
         if refresh_session_alive(&mut mgr) {
             if let Some(session) = mgr.session.as_mut() {
                 if session.label == label {
-                    if writeln!(session.stdin, "FOCUS:{room}").is_ok() && session.stdin.flush().is_ok() {
+                    if writeln!(session.stdin, "{focus_cmd}").is_ok() && session.stdin.flush().is_ok() {
                         return Ok(());
                     }
                 }
@@ -475,10 +514,15 @@ pub(super) fn open_or_focus(app: &tauri::AppHandle, label: &str, room: &str) -> 
         (port, token, bundle.join("Contents/MacOS/wao-chat-helper"))
     };
 
-    let mut child = Command::new(&exe_path)
+    let mut command = Command::new(&exe_path);
+    command
         .env("WAO_BRIDGE_PORT", port.to_string())
         .env("WAO_BRIDGE_TOKEN", token)
-        .env("WAO_INITIAL_ROOM", room)
+        .env("WAO_INITIAL_ROOM", room);
+    if let Some(seq) = message {
+        command.env("WAO_INITIAL_MESSAGE", seq.to_string());
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())

@@ -1,31 +1,22 @@
 name: Desktop update delivery
 on:
-  workflow_run:
-    workflows: ['PC desktop']
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: wao-desktop-update-${{ github.event.workflow_run.head_sha || github.sha }}
+  group: wao-desktop-update-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   publish:
     if: >-
       github.repository == 'wayuwadi/wao' && github.ref == 'refs/heads/main' &&
-      vars.WAO_DESKTOP_AUTO_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
+      vars.WAO_DESKTOP_AUTO_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     environment: production
     env:
-      DESKTOP_BUILD_RUN: ${{ github.event.workflow_run.id }}
-      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      RELEASE_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

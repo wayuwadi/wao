@@ -294,6 +294,12 @@ const router = createRouter({
           meta: { tabKind: 'quick-link' },
         },
         {
+          path: 'chat-links/:linkId',
+          name: 'chat-link',
+          component: () => import('@/views/ChatLinkView.vue'),
+          meta: { tabKind: 'chat-link' },
+        },
+        {
           path: 'vault',
           name: 'vault',
           component: () => import('@/views/VaultView.vue'),

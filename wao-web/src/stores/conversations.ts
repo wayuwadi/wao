@@ -47,11 +47,32 @@ export function initialRoom(rooms: Room[], saved: string | null) {
   return rooms.find((r) => r.id === saved) ?? rooms.find((r) => r.direct) ?? rooms[0]
 }
 
+export function latestUnreadRoom(rooms: Room[]) {
+  let latest: Room | undefined
+  for (const room of rooms) {
+    if (room.muted || (room.unread <= 0 && !room.manualUnread)) continue
+    if (!latest || (room.unread > 0 && latest.unread <= 0) ||
+      ((room.unread > 0) === (latest.unread > 0) && room.updatedAt > latest.updatedAt)) {
+      latest = room
+    }
+  }
+  return latest
+}
+
+function unreadRoomTarget(room?: Room): { room: string; message?: number } | undefined {
+  if (!room) return
+  return room.unread > 0 && room.latestUnreadSeq
+    ? { room: room.id, message: room.latestUnreadSeq }
+    : { room: room.id }
+}
+
 export function communicationQuickTarget(action: string, rooms: Room[]) {
   if (action !== 'tray-click' && action !== 'communication' && !action.startsWith('communication/')) return
-  const room = action.split('/')[1] || rooms.find(r => (r.unread > 0 || r.manualUnread) && !r.muted)?.id
-  if (action === 'tray-click' && !room) return
-  return { path: '/communication', query: room ? { room } : {} }
+  const room = action.split('/')[1]
+  const target = room ? { room } : unreadRoomTarget(latestUnreadRoom(rooms))
+  if (action === 'tray-click' && !target) return
+  const query: { room?: string; message?: number } = target ?? {}
+  return { path: '/communication', query }
 }
 
 interface RecentPageEntry {
@@ -137,6 +158,7 @@ export const useConversations = defineStore('conversations', () => {
   }
 
   const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
+  const unreadTarget = computed(() => unreadRoomTarget(latestUnreadRoom(state.value.rooms)))
 
   function clearAvatars() {
     if (typeof URL?.revokeObjectURL === 'function') {
@@ -664,6 +686,7 @@ export const useConversations = defineStore('conversations', () => {
     refresh,
     confirmUrgent,
     unread,
+    unreadTarget,
     recentPage,
     rememberPage,
     forgetPage,

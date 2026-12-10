@@ -15,7 +15,9 @@ export function newUnreadRooms(rooms: Room[], previous: Room[]) {
 export function useConversationAlerts() {
   const store = useConversations(), session = useSessionStore(), router = useRouter()
   const host = desktopHost()
-  watch(() => store.unread, count => host?.setCommunicationUnread?.(count), { immediate: true })
+  watch([() => store.unread, () => store.unreadTarget?.room, () => store.unreadTarget?.message], ([count, room, message]) => {
+    host?.setCommunicationUnread?.(count, room, message)
+  }, { immediate: true })
   let baseline: Room[] | undefined
   watch(() => store.state, state => {
     if (!store.ready) { baseline = undefined; return }

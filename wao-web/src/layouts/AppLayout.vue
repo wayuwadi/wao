@@ -10,7 +10,8 @@ import { computed, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } f
 import { useRoute, useRouter } from 'vue-router'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
 import NavigationContext from '@/components/nav/NavigationContext.vue'
-import { useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { chatLinkTabKey, useChatLinkTabs } from '@/stores/chatLinkTabs'
+import { CHAT_LINK_CHANNEL, chatLinkUrl, isChatLinkIcon, type ChatLinkTarget } from '@/utils/chatLinks'
 import SideNav from '@/components/nav/SideNav.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import UploadQueueStatus from '@/components/files/UploadQueueStatus.vue'
@@ -55,6 +56,7 @@ import type { ModuleId } from '@/types'
 
 const localHost = desktopHost()
 const router = useRouter()
+const chatLinks = useChatLinkTabs()
 const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
 async function quickAction(event: Event) {
@@ -68,7 +70,13 @@ async function quickAction(event: Event) {
     void conversations.refresh()
     return
   }
-  const chat = communicationQuickTarget(action, conversations.state.rooms)
+  let chat = communicationQuickTarget(action, conversations.state.rooms)
+  if (action === 'tray-click' && !chat && !conversations.ready && session.userId) {
+    const account = session.account?.accountId, member = session.userId
+    await conversations.refresh()
+    if (account !== session.account?.accountId || member !== session.userId) return
+    chat = communicationQuickTarget(action, conversations.state.rooms)
+  }
   if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
@@ -88,37 +96,54 @@ async function refreshDesktop(event: Event) {
   if (domains.length) await data.hydrate(domains)
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
-if (localHost) {
-  const links = useChatLinkTabs()
-  let channel: BroadcastChannel | undefined
-  async function openExternalChatLink(path: string, title: string, focus = false) {
-    if (typeof path !== 'string' || !/^\/(?![\/\\])/.test(path) || typeof title !== 'string') return
-    const target = router.resolve(path)
-    if (!target.meta.module || target.meta.public || target.name === 'communication-window') return
-    links.remember(target.fullPath, title)
-    await router.push(target.fullPath)
-    if (focus) await localHost?.focusWorkspace?.()
+let chatLinkChannel: BroadcastChannel | undefined
+async function acceptChatLink({ data: message, origin }: MessageEvent) {
+  if (origin !== window.location.origin || message?.type !== CHAT_LINK_CHANNEL || !session.account
+    || message.account !== session.account.accountId || message.member !== session.userId) return
+  const input = message.target as Partial<ChatLinkTarget> | undefined
+  if (!input || typeof input.title !== 'string' || !isChatLinkIcon(input.icon)) return
+  const metadata = { title: input.title.slice(0, 120), icon: input.icon }
+  let target: ChatLinkTarget
+  if (input.kind === 'preview' && typeof input.url === 'string' && chatLinkUrl(input.url)) {
+    target = { ...metadata, kind: 'preview', url: input.url }
+  } else if (input.kind === 'workspace' && typeof input.path === 'string' && /^\/(?![\/\\])/.test(input.path)) {
+    const route = router.resolve(input.path)
+    if (!route.meta.module || route.meta.public || route.name === 'communication-window') return
+    target = { ...metadata, kind: 'workspace', path: route.fullPath }
+  } else return
+  const path = chatLinks.remember(target)
+  if (!path) return
+  await router.push(path)
+  if (message.account === session.account?.accountId && message.member === session.userId) {
+    if (localHost) await localHost.focusWorkspace?.()
+    else window.focus()
   }
-  const onBridgeChatLink = (event: Event) => {
-    const detail = (event as CustomEvent<{ path?: string; title?: string }>).detail
-    if (detail?.path && detail?.title) void openExternalChatLink(detail.path, detail.title, true)
-  }
-  onMounted(() => {
-    channel = new BroadcastChannel('wao.workspace.chat-links')
-    channel.onmessage = async ({ data: link }) => {
-      if (!link || !session.account || link.account !== session.account.accountId || link.member !== session.userId) return
-      await openExternalChatLink(
-        link.path,
-        link.title,
-        link.account === session.account?.accountId && link.member === session.userId,
-      )
+}
+const onBridgeChatLink = (event: Event) => {
+  const target = (event as CustomEvent<Partial<ChatLinkTarget> | undefined>).detail
+  if (!target || !session.account) return
+  void acceptChatLink(new MessageEvent('message', {
+    data: { type: CHAT_LINK_CHANNEL, account: session.account.accountId, member: session.userId, target },
+    origin: window.location.origin,
+  }))
+}
+onMounted(() => {
+  window.addEventListener('message', acceptChatLink)
+  if (localHost && typeof BroadcastChannel !== 'undefined') {
+    chatLinkChannel = new BroadcastChannel(CHAT_LINK_CHANNEL)
+    chatLinkChannel.onmessage = ({ data }) => {
+      // The channel is already scoped to the origin, including custom WebView origins.
+      void acceptChatLink(new MessageEvent('message', { data, origin: window.location.origin }))
     }
-    window.addEventListener('wao-bridge-chat-link', onBridgeChatLink)
-  })
-  onBeforeUnmount(() => {
-    channel?.close()
-    window.removeEventListener('wao-bridge-chat-link', onBridgeChatLink)
-  })
+  }
+  if (localHost) window.addEventListener('wao-bridge-chat-link', onBridgeChatLink)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('message', acceptChatLink)
+  chatLinkChannel?.close()
+  if (localHost) window.removeEventListener('wao-bridge-chat-link', onBridgeChatLink)
+})
+if (localHost) {
   onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
   onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))
@@ -232,6 +257,7 @@ watch(() => session.currentUser.id, (memberId) => {
 useShortcuts()
 
 const crumbA = computed(() => {
+  if (route.meta.tabKind === 'chat-link') return chatLinks.links.find(link => link.path === route.path)?.title ?? '聊天链接'
   if (route.meta.tabKind === 'external') {
     return nav.externalAppById(String(route.params.appId))?.label ?? '外部应用'
   }
@@ -278,6 +304,13 @@ watch(
           tab.label = link.label
           tab.icon = link.icon
           tab.labelPlaceholder = false
+        }
+      }
+      if (route.meta.tabKind === 'chat-link') {
+        const link = chatLinks.links.find(item => item.path === route.path)
+        if (link) {
+          tab.label = link.title
+          tab.icon = link.customIcon ?? link.icon
         }
       }
       tabs.open(tab)
@@ -347,6 +380,18 @@ watch(
   },
   { immediate: true },
 )
+
+watch(() => chatLinks.links, links => {
+  for (const link of links) {
+    const key = chatLinkTabKey(link.path)
+    if (key) tabs.setMeta(key, { label: link.title, icon: link.customIcon ?? link.icon })
+  }
+}, { deep: true, immediate: true })
+watch([() => session.account?.accountId, () => session.userId], ([account, member], [oldAccount, oldMember]) => {
+  if (!oldAccount || !oldMember || (account === oldAccount && member === oldMember)) return
+  for (const tab of tabs.tabs.filter(item => item.key.startsWith('chat-link:'))) tabs.close(tab.key)
+  if (route.name === 'chat-link') void router.replace('/')
+})
 
 function newTask() {
   ui.openModal('task')

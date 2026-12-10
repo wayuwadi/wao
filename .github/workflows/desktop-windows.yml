@@ -1,15 +1,11 @@
 name: PC desktop
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         default: full
-        options: [full, trial-ui]
+        options: [full, trial-ui, release-plan]
 permissions:
   contents: read
 jobs:
@@ -24,14 +20,13 @@ jobs:
           persist-credentials: false
       - id: route
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           ENABLED: ${{ vars.WAO_DESKTOP_UI_ENABLED }}
           OPERATION: ${{ inputs.operation }}
         run: |
           set -eu
           if [[ "$OPERATION" == trial-ui ]]; then kind=ui
           elif [[ "$OPERATION" == full ]]; then kind=full
-          else kind=$(python deploy/actions/desktop_ui.py route --base "${BASE:-HEAD^}" --enabled "$ENABLED")
+          else kind=$(python deploy/actions/desktop_ui.py route --base 'HEAD^' --enabled "$ENABLED")
           fi
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
   ui:
@@ -57,7 +52,7 @@ jobs:
           npm run build --prefix wao-client
       - run: python deploy/actions/desktop_ui.py candidate
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         with:
           name: WAO-desktop-ui
           path: |
@@ -66,7 +61,7 @@ jobs:
           retention-days: 7
   frozen:
     needs: route
-    if: needs.route.outputs.kind == 'freeze' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: needs.route.outputs.kind == 'freeze' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -92,7 +87,7 @@ jobs:
     if: >-
       always() && needs.route.result == 'success' &&
       (needs.route.outputs.kind == 'full' || (needs.route.outputs.kind == 'freeze' &&
-      (needs.frozen.result == 'success' || github.event_name == 'pull_request')))
+      needs.frozen.result == 'success'))
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -115,7 +110,7 @@ jobs:
       - if: needs.frozen.result == 'success'
         shell: bash
         run: echo "WAO_FROZEN_UI=$GITHUB_WORKSPACE/frozen-ui/ui.zip" >> "$GITHUB_ENV"
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - if: github.ref == 'refs/heads/main'
         run: node wao-client/scripts/pc-version.mjs --main-build
       - run: node wao-client/scripts/pc-version.mjs
       - run: npm ci --prefix wao-game
@@ -130,7 +125,7 @@ jobs:
           python -m unittest discover -s deploy/jenkins/client -p 'test_*.py'
           python -m unittest discover -s tests/deployment -p 'test_ui_channel.py'
       - run: npm test --prefix wao-client
-      # No signing identity, private update key or release credentials on PRs.
+      # The bundle is built without the private release key.
       - run: npm run tauri build -- --bundles app
         working-directory: wao-client
       - run: cargo test --release --locked --lib
@@ -148,7 +143,7 @@ jobs:
           codesign --verify --deep --strict "WAO Mac.app"
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/WAO.app.tar.gz" "WAO Mac.app"
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         with:
           name: WAO-Mac-arm64-internal
           path: ${{ runner.temp }}/WAO.app.tar.gz
@@ -159,7 +154,7 @@ jobs:
     if: >-
       always() && needs.route.result == 'success' &&
       (needs.route.outputs.kind == 'full' || (needs.route.outputs.kind == 'freeze' &&
-      (needs.frozen.result == 'success' || github.event_name == 'pull_request')))
+      needs.frozen.result == 'success'))
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -182,7 +177,7 @@ jobs:
       - if: needs.frozen.result == 'success'
         shell: bash
         run: echo "WAO_FROZEN_UI=$GITHUB_WORKSPACE/frozen-ui/ui.zip" >> "$GITHUB_ENV"
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - if: github.ref == 'refs/heads/main'
         run: node wao-client/scripts/pc-version.mjs --main-build
       - uses: actions/cache@v4
         with:
