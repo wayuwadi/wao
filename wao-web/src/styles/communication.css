@@ -646,7 +646,7 @@
 .im-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 2px; }
 .im-emoji-grid button { display: grid; place-items: center; min-height: 34px; padding: 0; border-radius: var(--wao-radius-control); }
 .im .im-emoji-grid button:hover { background: var(--wao-bg-sub); }
-.im-emoji-grid button span { background-image: var(--im-emoji-sheet); background-repeat: no-repeat; }
+.im-emoji-section-label { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .im .im-image-open img.im-sticker-image { width: auto; max-width: 120px; height: 30px; object-fit: contain; vertical-align: middle; }
 /* Keep the editable content full width whenever a draft or attachment is present. */
 .im-thread { position: relative; }
@@ -683,7 +683,8 @@
   text-decoration: none;
 }
 .im-bot-card .im-formatted a:hover { text-decoration: underline; }
-.im-compose.im-expanded { position: absolute; inset: 58px 0 0; margin: 0; z-index: 3; padding: var(--wao-space-2); }
+.im .im-compose.im-expanded { position: absolute; inset: 0; margin: 0; z-index: 3; padding: var(--wao-space-2); }
+.im-writing-expanded > :is(.im-top, .im-group-tabs, .im-stream, .im-more) { visibility: hidden; }
 .im-expanded .im-compose-scroll { flex: 1; max-height: none; }
 .im-expanded .im-emoji-picker { bottom: 48px; }
 .im-expanded .im-format { padding-inline-end: 38px; }
@@ -1025,7 +1026,6 @@
 .im-tab-page form { display: grid; max-width: 540px; gap: var(--wao-space-1); }
 .im-tab-page button { align-self: start; color: var(--wao-primary-text); }
 .im-thread.im-tab-open > :is(.im-stream,.im-compose,.im-more) { display:none; }
-.im-group-thread .im-compose.im-expanded { top: 82px; }
 @container (max-width:680px) { .im-group-tabs { padding-inline: 8px; } }
 .im-reaction-chips { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px }
 .im .im-reaction-chips button { display:inline-flex; align-items:center; gap:5px; border:1px solid transparent; border-radius:var(--wao-radius-pill); padding:2px 8px; background:color-mix(in srgb,var(--wao-primary) 11%,transparent); color:var(--wao-text-2); font-size:var(--wao-font-caption) }

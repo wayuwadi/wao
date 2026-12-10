@@ -6,6 +6,7 @@ import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 
 const props = defineProps<{
   text: string
@@ -341,7 +342,7 @@ defineExpose({
       @mousedown.prevent
       @click="editor?.chain().focus()[command]().run()"
     >
-      <i :class="icon" />
+      <WaoActionIcon :icon="icon" />
     </button>
     <button
       type="button"
@@ -351,7 +352,7 @@ defineExpose({
       @mousedown.prevent
       @click="link"
     >
-      <i class="ri-link" />
+      <WaoActionIcon icon="ri-link" />
     </button>
   </div>
   <slot />

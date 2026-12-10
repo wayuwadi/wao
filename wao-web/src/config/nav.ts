@@ -729,11 +729,11 @@ export function tabFromRoute(route: RouteLocationNormalized): Tab | null {
       closable: true,
     }
   }
-  if (kind === 'quick-link') {
+  if (kind === 'quick-link' || kind === 'chat-link') {
     const id = String(route.params.linkId)
     return {
-      key: `quick-link:${id}`,
-      label: '快捷链接',
+      key: `${kind}:${id}`,
+      label: kind === 'chat-link' ? '聊天链接' : '快捷链接',
       labelPlaceholder: true,
       icon: 'ri-links-line',
       path: route.path,

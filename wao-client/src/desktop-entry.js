@@ -21,14 +21,22 @@ function protectPeer() {
 }
 window.waoSaveChatFile = (path, name) =>
   invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
+window.waoOpenExternalLink = url =>
+  invoke('workspace', { action: 'open_external_link', profile: '', args: { url } })
 const network = axios.getAdapter(http.defaults.adapter)
 if (new URLSearchParams(location.search).has('communicationWindow') || location.pathname === '/communication/window') {
   http.defaults.adapter = async config => {
     await prepareDesktopUpload(config)
     return network(config)
   }
-  const room = new URLSearchParams(location.search).get('room')
-  history.replaceState(null, '', '/communication/window' + (room ? '?room=' + encodeURIComponent(room) : ''))
+  const query = new URLSearchParams(location.search)
+  const target = new URLSearchParams()
+  const room = query.get('room')
+  const message = query.get('message')
+  if (room) target.set('room', room)
+  if (room && message) target.set('message', message)
+  const search = target.toString()
+  history.replaceState(null, '', '/communication/window' + (search ? '?' + search : ''))
   void import('../../wao-web/src/main').then(async ({ mounted }) => { await mounted; protectPeer() })
 } else {
   const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))

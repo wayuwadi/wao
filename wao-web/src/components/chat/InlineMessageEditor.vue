@@ -11,6 +11,7 @@ const props = defineProps<{
   saving: boolean
   canSave: boolean
   error: string
+  emojiHistoryScope: string
   savedImageUrl: (index: number) => string
 }>()
 const emit = defineEmits<{
@@ -25,12 +26,14 @@ const formatsOpen = ref(false)
 const emojiOpen = ref(false)
 const emojiId = useId()
 
-function focusEditor() {
-  if (isRich.value) richInput.value?.focus('end')
+function focusEditor(atEnd = false) {
+  if (isRich.value) richInput.value?.focus(atEnd ? 'end' : undefined)
   else if (textInput.value) {
     textInput.value.focus({ preventScroll: true })
-    textInput.value.setSelectionRange(props.text.length, props.text.length)
-    textInput.value.scrollTop = textInput.value.scrollHeight
+    if (atEnd) {
+      textInput.value.setSelectionRange(props.text.length, props.text.length)
+      textInput.value.scrollTop = textInput.value.scrollHeight
+    }
   }
 }
 
@@ -47,6 +50,7 @@ async function toggleFormats() {
 }
 
 async function insertEmoji(emoji: ChatEmoji) {
+  emojiOpen.value = false
   if (isRich.value) {
     richInput.value?.insertEmoji(emoji)
   } else if (textInput.value) {
@@ -58,7 +62,11 @@ async function insertEmoji(emoji: ChatEmoji) {
     input.focus({ preventScroll: true })
     input.setSelectionRange(selectionStart + token.length, selectionStart + token.length)
   }
+}
+
+function dismissEmoji(returnFocus = false) {
   emojiOpen.value = false
+  if (returnFocus) focusEditor()
 }
 
 function handleKeys(event: KeyboardEvent) {
@@ -66,7 +74,7 @@ function handleKeys(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
-    if (emojiOpen.value) emojiOpen.value = false
+    if (emojiOpen.value) dismissEmoji(true)
     else if (!props.saving) emit('cancel')
   } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault()
@@ -74,7 +82,7 @@ function handleKeys(event: KeyboardEvent) {
     if (props.canSave && !props.saving) emit('save')
   }
 }
-onMounted(focusEditor)
+onMounted(() => focusEditor(true))
 </script>
 
 <template>
@@ -98,7 +106,8 @@ onMounted(focusEditor)
           <i class="ri-emotion-happy-line" aria-hidden="true" />
         </button>
       </div>
-      <ChatEmojiPicker v-if="emojiOpen && !saving" :id="emojiId" @select="insertEmoji" @close="emojiOpen = false" />
+      <ChatEmojiPicker v-if="emojiOpen && !saving" :id="emojiId" :history-scope="emojiHistoryScope"
+        @select="insertEmoji" @close="dismissEmoji" />
       <div class="im-inline-edit-actions">
         <WaoButton :disabled="saving" @click="emit('cancel')">取消</WaoButton>
         <WaoButton variant="primary" :loading="saving" :disabled="!canSave" @click="emit('save')">

@@ -97,7 +97,13 @@ describe('消息提醒', () => {
       }
       await nextTick()
       await Promise.resolve()
-      expect(setCommunicationUnread).toHaveBeenLastCalledWith(3)
+      expect(setCommunicationUnread).toHaveBeenLastCalledWith(3, 'r', 5)
+      store.state = {
+        ...store.state,
+        rooms: [{ ...room, id: 'newest', unread: 3, latestUnreadSeq: 7 }],
+      }
+      await nextTick()
+      expect(setCommunicationUnread).toHaveBeenLastCalledWith(3, 'newest', 7)
       expect(toastSpy).not.toHaveBeenCalled()
     } finally {
       wrapper.unmount()

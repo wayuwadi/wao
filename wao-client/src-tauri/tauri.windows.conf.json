@@ -1,7 +1,7 @@
 {
   "identifier": "cn.wayuwa.wao.desktop",
   "productName": "WAO Desktop",
-  "version": "2.0.0-alpha.1551",
+  "version": "2.0.0-alpha.1556",
   "app": {
     "macOSPrivateApi": false,
     "windows": [
@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob:; worker-src 'self' blob:"
+      "csp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob: https://feishu.cn https://*.feishu.cn https://larksuite.com https://*.larksuite.com; worker-src 'self' blob:"
     }
   },
   "plugins": {

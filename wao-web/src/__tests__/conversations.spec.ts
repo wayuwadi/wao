@@ -174,6 +174,16 @@ describe('沟通 · 私聊与群聊', () => {
     expect(communicationQuickTarget('communication', [])).toEqual({ path: '/communication', query: {} })
     expect(communicationQuickTarget('communication/group', [direct])).toEqual({ path: '/communication', query: { room: 'group' } })
   })
+  it('未读入口按会话活动时间选新消息，跳过静音和仅手动标记的会话', () => {
+    const pinned = { ...direct, pinned: true, updatedAt: '2026-12-10T08:00:00', latestUnreadSeq: 50 }
+    const newest = { ...direct, id: 'latest', updatedAt: '2026-12-10T09:00:00', latestUnreadSeq: 8 }
+    const manual = { ...newest, id: 'manual', unread: 0, manualUnread: true, updatedAt: '2026-12-10T10:00:00' }
+    const muted = { ...newest, id: 'muted', muted: true, updatedAt: '2026-12-10T11:00:00' }
+    expect(communicationQuickTarget('tray-click', [pinned, manual, muted, newest]))
+      .toEqual({ path: '/communication', query: { room: 'latest', message: 8 } })
+    expect(communicationQuickTarget('tray-click', [manual, muted]))
+      .toEqual({ path: '/communication', query: { room: 'manual' } })
+  })
   it('迟到的成员数据不能进入新账号', async () => {
     let resolve!: (v: im.Inbox) => void
     vi.spyOn(im, 'inbox').mockReturnValueOnce(new Promise((r) => (resolve = r)))
