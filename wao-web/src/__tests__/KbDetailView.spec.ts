@@ -122,7 +122,8 @@ describe('知识库详情目录体验', () => {
     data.kbs = []
     data.loadStates.knowledge = 'loading'
     const wrapper = await mountView('/kb/missing')
-    expect(wrapper.text()).toContain('正在读取知识库')
+    expect(wrapper.find('[data-kb-read-pending]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在读取知识库')
     expect(wrapper.text()).not.toContain('知识库不存在')
     data.loadStates.knowledge = 'error'
     data.recoveringDomains.add('knowledge')

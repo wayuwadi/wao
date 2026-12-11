@@ -185,7 +185,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div v-if="loading" class="market-card market-empty">正在读取 Skill…</div>
+  <div v-if="loading" class="market-card market-empty" aria-busy="true"></div>
   <div v-else-if="error" class="market-error">{{ error }} <button @click="load">重试</button></div>
   <template v-else-if="detail && selectedVersion">
     <section class="detail-hero market-card">
@@ -272,9 +272,7 @@ onMounted(load)
                 <i class="ri-file-copy-line"></i>复制
               </button>
             </header>
-            <div v-if="fileLoading" class="panel-empty">
-              <i class="ri-loader-4-line spin"></i>正在读取文件…
-            </div>
+            <div v-if="fileLoading" class="panel-empty" aria-busy="true"></div>
             <div v-else-if="fileError" class="market-error">
               {{ fileError }} <button @click="showFile(selectedFilePath)">重试</button>
             </div>

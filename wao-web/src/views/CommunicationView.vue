@@ -458,7 +458,7 @@ onBeforeUnmount(() => {
         />
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-scroll im-grow">
-          <p v-if="findingRooms || (!store.ready && !store.error)" role="status">{{findingRooms ? '正在读取分组…' : '正在连接…'}}</p>
+          <div v-if="findingRooms || (!store.ready && !store.error)" aria-busy="true"></div>
           <p v-else-if="store.ready && !shown.length" class="im-caption">
             {{ store.state.rooms.length ? '没有匹配的会话' : '和通讯录里的成员开始聊天' }}
           </p>

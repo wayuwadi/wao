@@ -36,7 +36,7 @@ const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name:
 const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
-  loadingComponent: defineComponent({ setup: () => () => h('p', { role: 'status' }, '正在加载编辑器…') }),
+  loadingComponent: defineComponent({ setup: () => () => h('div', { 'aria-busy': 'true', class: 'wao-read-placeholder' }) }),
 })
 const noteEditor = ref<{ finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
 const data = useDataStore()
@@ -359,7 +359,7 @@ const contentDirty = computed(() => text.value !== savedSnapshot.value.text
   || generatedTitle.value !== savedSnapshot.value.title)
 const dirty = computed(() => contentDirty.value || polishChanged.value || !!recoverableSketch.value)
 const footerStatus = computed(() => {
-  if (props.loading) return '正在加载…'
+  if (props.loading) return ''
   if (saving.value) return '保存中…'
   if (error.value || uploadError.value || draftError.value) return ''
   if (dirty.value) return '草稿待保存'

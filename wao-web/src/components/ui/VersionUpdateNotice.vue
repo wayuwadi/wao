@@ -497,7 +497,7 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div class="panel-content" :aria-busy="loading">
-          <p v-if="loading" role="status">正在读取本次更新内容…</p>
+          <p v-if="loading" aria-busy="true"></p>
           <div v-else-if="loadError" class="error" role="alert">
             <p>{{ loadError }}</p>
             <button type="button" class="text-button" @click="load">重试读取</button>

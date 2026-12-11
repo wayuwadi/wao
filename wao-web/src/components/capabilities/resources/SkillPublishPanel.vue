@@ -150,7 +150,7 @@ watch(requestedSkillId, async (skillId) => {
 
 <template>
   <header class="page-head"><div><h1 class="market-title">{{ requestedSkillId ? '上传 Skill 新版本' : '发布新 Skill' }}</h1><p class="market-lead">上传后只解析与安全扫描，不会执行包内任何脚本。</p></div><RouterLink class="market-button" :to="marketRoutes.path('/manage')">查看草稿</RouterLink></header>
-  <div v-if="loading" class="market-card market-empty">正在加载发布工作台…</div>
+  <div v-if="loading" class="market-card market-empty" aria-busy="true"></div>
   <template v-else>
     <div v-if="error" class="market-error">{{ error }}</div>
     <div v-if="draftStorageError" class="market-error" role="status">{{ draftStorageError }}</div>

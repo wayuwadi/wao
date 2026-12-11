@@ -36,7 +36,7 @@ async function toggle(id: string) {
 <template>
   <section class="project-policy">
     <header><div><h2>按项目通知</h2><p>项目静音与上方系统策略同时生效，任一关闭都不会发送任务卡片。</p></div><span>{{ enabledCount }} / {{ projects.length }} 个项目通知中</span></header>
-    <div v-if="loading" class="empty"><i class="ri-loader-4-line spin"></i>正在读取真实项目…</div>
+    <div v-if="loading" class="empty" aria-busy="true"></div>
     <div v-else-if="loadError" class="error" role="alert">{{ loadError }}<button type="button" @click="data.hydrate()">重新读取</button></div>
     <div v-else-if="error" class="error" role="alert">{{ error }}</div>
     <div v-if="!loading && !loadError && projects.length" class="project-list">

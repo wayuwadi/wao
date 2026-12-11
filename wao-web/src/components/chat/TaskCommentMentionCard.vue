@@ -57,7 +57,7 @@ onBeforeUnmount(close)
   </button>
   <SettingsDialogShell v-if="open" title="任务评论预览" icon="ri-chat-quote-line"
     width="520px" height="auto" appearance="compact" @close="close">
-    <p v-if="loading" role="status">正在读取任务评论…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <p v-else-if="error" role="alert">{{ error }}</p>
     <template v-else-if="preview">
       <h3 class="task-comment-preview-title">{{ preview.title }}</h3>

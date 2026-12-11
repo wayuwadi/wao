@@ -265,7 +265,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
     </p>
     <p v-if="notice" role="status" class="alert">{{ notice }}</p>
     <p v-if="pollError" role="status" class="alert error">{{ pollError }}</p>
-    <div v-if="loading && !ready" class="empty">正在读取同步配置与内容数量…</div>
+    <div v-if="loading && !ready" class="empty" aria-busy="true"></div>
     <template v-if="ready">
       <div class="stats">
         <article>
@@ -453,7 +453,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
           关闭
         </button>
         <h2>WAO 当前来源</h2>
-        <p v-if="sourceLoading" role="status">正在读取当前来源…</p>
+        <p v-if="sourceLoading" aria-busy="true"></p>
         <p v-if="sourceError" role="alert">{{ sourceError }} <button @click="showSource(sourceKey)">重试读取</button></p>
         <template v-if="source"
           ><p class="muted">

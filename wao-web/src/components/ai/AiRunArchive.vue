@@ -135,7 +135,7 @@ async function continueRun(runId: string) {
       <span>AI 执行记录</span>
       <em v-if="activeRun"><i></i>实时更新中</em>
     </div>
-    <div v-if="loading && !runs.length" class="ai-archive-loading"><i class="ri-loader-4-line"></i>正在读取 AI 记录…</div>
+    <div v-if="loading && !runs.length" class="ai-archive-loading" aria-busy="true"></div>
     <details v-for="(run, index) in runs" v-else :key="run.id" class="ai-run-entry" :open="run.id === requestedRunId || index === 0">
       <summary>
         <span class="ai-run-state" :class="statusUnreported(run) ? 'state-unconfirmed' : `state-${run.status}`">{{ stateLabel(run) }}</span>

@@ -112,7 +112,7 @@ defineExpose({ confirmLeave, reload: load })
     <p>
       每天上海时间 00:00，把前一天的群消息保存到知识库。同一天只执行一次，不补扫历史、不同步表情。
     </p>
-    <p v-if="loading" role="status">正在读取每日归档…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <template v-else-if="state">
       <label class="switch-row"
         ><span>启用每日归档</span

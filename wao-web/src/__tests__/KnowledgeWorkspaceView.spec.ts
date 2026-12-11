@@ -88,7 +88,8 @@ describe('知识库工作区', () => {
   it('读取中、失败、真实空库与搜索无结果互不混淆', async () => {
     const { wrapper, data } = await setup()
     data.kbs = []; data.loadStates.knowledge = 'loading'; await flushPromises()
-    expect(wrapper.text()).toContain('正在读取知识库')
+    expect(wrapper.find('.wao-read-placeholder[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在读取知识库')
     expect(wrapper.text()).not.toContain('还没有知识库')
     data.loadStates.knowledge = 'error'; await flushPromises()
     expect(wrapper.text()).toContain('知识库读取失败')

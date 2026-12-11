@@ -119,9 +119,7 @@ function reset() {
         <p v-if="localError || store.error" class="config-error" role="alert">
           {{ localError || store.error }}
         </p>
-        <p v-else-if="store.state === 'loading'" class="config-status" role="status">
-          正在读取你的快捷键配置…
-        </p>
+        <p v-else-if="store.state === 'loading'" class="config-status" aria-busy="true"></p>
         <p v-else-if="store.state === 'saved'" class="config-status saved" role="status">
           快捷键已保存并同步到桌面客户端
         </p>

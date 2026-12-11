@@ -141,7 +141,7 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
     <div v-else-if="errors.has(key)" role="alert">
       {{ errors.get(key) }} <button @click="loadPage(key)">重试</button>
     </div>
-    <div v-else role="status">正在加载页面…</div>
+    <div v-else aria-busy="true"></div>
   </TabWindow>
   <p v-if="windows.keys.includes(active)">
     此页面已在悬浮窗口打开。<button @click="dock(active)">收回 Tab</button>

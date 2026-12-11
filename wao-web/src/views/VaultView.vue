@@ -362,7 +362,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           </div>
           <i class="ri-arrow-right-s-line item-go"></i>
         </button>
-        <WaoEmptyState v-if="!items.length && data.loadStates.vault === 'loading'" title="正在读取密码库…" icon="ri-loader-4-line" role="status" />
+        <div v-if="!items.length && data.loadStates.vault === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
         <WaoEmptyState v-else-if="filtered.length === 0 && !data.vaultError" :title="query.trim() ? '没有匹配的条目' : '这个分组还没有条目'" :description="query.trim() ? '试试其他名称、账号或网址。' : '添加条目后，可以在这里查看和复制。'">
           <template #actions>
             <WaoButton v-if="query.trim()" @click="query = ''">清除搜索</WaoButton>

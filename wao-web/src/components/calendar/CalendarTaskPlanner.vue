@@ -76,7 +76,6 @@ defineExpose({ editTask })
     <p class="hint">拖到日历安排时间，或点“安排”精确设置。截止日期保持不变。</p>
     <div class="planner-filters"><label>范围<select v-model="scope"><option value="unplanned">未安排执行时间</option><option value="all">全部未完成任务</option></select></label><label>清单<select v-model="project"><option value="*">所有清单</option><option value="">收集箱</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label class="planner-query">搜索<input v-model="query" type="search" placeholder="任务或清单名称" /></label></div>
     <p v-if="loadError" role="alert">任务读取失败，结果可能不完整。<WaoButton @click="emit('retry')">重试</WaoButton></p>
-    <p v-else-if="loading" role="status">正在读取任务…</p>
     <div v-if="id" ref="editor" class="planner-editor" @input="remember" @change="remember">
       <template v-if="selected"><strong>{{ selected.title }}</strong><small>上海时间 · {{ selected.due ? `截止 ${selected.due}` : '无截止日期' }}</small>
       <label>安排方式<select v-model="mode" :disabled="busy"><option value="day">全天</option><option value="time">时间段</option></select></label>
@@ -88,7 +87,7 @@ defineExpose({ editTask })
       <div class="planner-actions"><WaoButton :disabled="busy || changedElsewhere" @click="submit()">{{ busy ? '保存中…' : '保存安排' }}</WaoButton><WaoButton :disabled="busy || changedElsewhere || (!selected.start && !selected.startAt)" @click="submit(true)">取消排期</WaoButton><WaoButton :disabled="busy" @click="closeEditor">收起</WaoButton></div></template>
       <p v-else role="status">任务已完成或不在当前成员范围内。<WaoButton @click="closeEditor">收起</WaoButton></p>
     </div>
-    <div class="planner-list"><p class="hint">{{ candidates.length }} 项</p><p v-if="!loading && !loadError && !candidates.length">{{ query || project!=='*' ? '没有符合筛选的任务' : '没有待安排的任务' }}</p>
+    <div class="planner-list" :aria-busy="loading && !candidates.length"><p v-if="candidates.length || !loading" class="hint">{{ candidates.length }} 项</p><p v-if="!loading && !loadError && !candidates.length">{{ query || project!=='*' ? '没有符合筛选的任务' : '没有待安排的任务' }}</p>
       <article v-for="task in visible" :key="task.id" class="planner-task" :data-planner-task="task.id" :draggable="!busy" @dragstart="emit('drag',task.id,$event)" @dragend="emit('dragend')"><button class="task-title" @click="emit('open',task.id)">{{ task.title }}</button><small>{{ projects.find(p=>p.id===task.project)?.name || '收集箱' }} · {{ task.pr }}</small><small>{{ scheduleSummary(task) }}<template v-if="task.due"> · 截止 {{ task.due }}</template></small><WaoButton :disabled="busy" @click="editTask(task.id)">安排</WaoButton></article>
       <WaoButton v-if="visible.length<candidates.length" @click="count+=50">继续显示 {{ Math.min(50,candidates.length-visible.length) }} 项</WaoButton>
     </div>

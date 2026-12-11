@@ -66,7 +66,7 @@ async function retry() { focus.error = ''; await focus.load() }
     <header class="focus-heading"><h1>番茄钟</h1><RouterLink to="/todo">回到待办 <i class="ri-arrow-right-line"></i></RouterLink></header>
     <div class="focus-feedback" aria-live="polite">
       <span v-if="focus.error || focus.draftError" class="focus-error" role="alert">{{ focus.error || focus.draftError }} <button v-if="focus.error" @click="retry">重新读取</button></span>
-      <span v-else-if="!focus.ready">正在读取专注记录…</span>
+      <span v-else-if="!focus.ready" aria-busy="true"></span>
     </div>
     <div class="focus-columns">
       <section class="timer-panel" aria-label="专注计时">

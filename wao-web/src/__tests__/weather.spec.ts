@@ -7,7 +7,7 @@ import WeatherPanel from '@/components/calendar/WeatherPanel.vue'
 const api = vi.hoisted(() => ({ fetchPreference: vi.fn(), savePreference: vi.fn(), fetchWeather: vi.fn(), searchWeatherLocations: vi.fn() }))
 vi.mock('@/api/favorites', () => api)
 vi.mock('@/api/weather', () => api)
-vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ currentUser: { id: 'weather-member' } }) }))
+vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ account: { accountId: 'weather-account' }, userId: 'weather-member', recoveryRequired: false }) }))
 const city = { name: '上海', latitude: 31.23, longitude: 121.47 }
 const initial = () => ({ location: city, rhythmVisible: true, calendarVisible: true, readingsVisible: true })
 const forecast = () => ({ fetchedAt: new Date().toISOString(), days: [{ date: '2026-09-04', code: 0, low: 21, high: 29, rain: 0, wind: 10 }] })

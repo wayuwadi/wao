@@ -219,7 +219,7 @@ onUnmounted(() => {
     <p class="hub-note">
       只想使用宠物？<RouterLink to="/capabilities?type=Pet">去宠物仓库挑选</RouterLink>，无需准备素材或填写创建表单。
     </p>
-    <div v-if="loading" role="status">正在加载作者身份与草稿…</div>
+    <div v-if="loading" aria-busy="true"></div>
     <div v-if="error" class="hub-error" role="alert">
       {{ error }}
       <button v-if="!ready || !publisher" class="hub-button" @click="initialize">重新加载</button>

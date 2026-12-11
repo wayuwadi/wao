@@ -49,7 +49,6 @@ watch(() => props.selection, () => { menu.value = null; settingsOpen.value = fal
 
 <template>
   <div class="view-controls" :aria-busy="!ready">
-    <span v-if="!ready && !syncError" role="status">正在读取视图设置…</span>
     <button v-if="view.layout!=='quadrant'" :disabled="!ready" ref="order" class="control" type="button" title="分组与排序" aria-label="分组与排序" aria-haspopup="menu" :aria-expanded="menu==='order'" @click="toggle('order')"><i class="ri-sort-desc" aria-hidden="true" /></button>
     <button :disabled="!ready" ref="more" class="control view-trigger" type="button" title="更多视图选项" aria-label="更多视图选项" aria-haspopup="menu" :aria-expanded="menu==='view'" @click="toggle('view')"><span>视图</span><i class="ri-more-line" aria-hidden="true" /></button>
   </div>

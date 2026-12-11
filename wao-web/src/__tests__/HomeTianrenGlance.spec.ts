@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
+import { createPinia } from 'pinia'
+import { useSessionStore } from '@/stores/session'
 import HomeTianrenGlance from '@/components/home/HomeTianrenGlance.vue'
 import { fetchSharedTodayTianrenReading, type TianrenReading } from '@/api/tianren'
 
@@ -13,15 +15,20 @@ const record: TianrenReading = {
 }
 const wrappers: ReturnType<typeof mount>[] = []
 function setup() {
-  const wrapper = mount(HomeTianrenGlance, { props: { integrated: true }, attachTo: document.body, global: { stubs: { APopover: PopoverStub, Popover: PopoverStub } } })
+  const pinia = createPinia()
+  useSessionStore(pinia).$patch({ account: { accountId: 'home-a', member: { id: 'test' } } } as never)
+  const wrapper = mount(HomeTianrenGlance, { props: { integrated: true }, attachTo: document.body, global: { plugins: [pinia], stubs: { APopover: PopoverStub, Popover: PopoverStub } } })
   wrappers.push(wrapper)
   return wrapper
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-03T10:00:00+08:00'))
+  localStorage.clear()
   vi.mocked(fetchSharedTodayTianrenReading).mockResolvedValue(record)
 })
-afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
+afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
 describe('首页卦象预览', () => {
   it('首页直接显示共享卦象，预览中显示同一结果且没有主动起卦入口', async () => {
     const wrapper = setup()
@@ -49,6 +56,19 @@ describe('首页卦象预览', () => {
     await flushPromises()
     expect(wrapper.get('.tianren-link').attributes('aria-expanded')).toBe('false')
   })
+  it('同一天复用上次成功的卦名，跨日后只展示当天数据', async () => {
+    const first = setup()
+    await flushPromises()
+    vi.mocked(fetchSharedTodayTianrenReading).mockImplementation(() => new Promise(() => {}))
+    const sameDay = setup()
+    expect(sameDay.get('.tianren-link').text()).toContain('巽卦')
+    expect(sameDay.get('.tianren-link').text()).not.toContain('读取中')
+    vi.setSystemTime(new Date('2026-10-04T00:10:00+08:00'))
+    const nextDay = setup()
+    expect(nextDay.get('.tianren-link').text()).not.toContain('巽卦')
+    expect(first.get('.tianren-link').text()).toContain('巽卦')
+  })
+
   it('读取失败可重试并显示共享卦象', async () => {
     vi.mocked(fetchSharedTodayTianrenReading).mockRejectedValueOnce(new Error('读取失败'))
     const wrapper = setup()

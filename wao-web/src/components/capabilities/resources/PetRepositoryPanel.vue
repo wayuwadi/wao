@@ -90,7 +90,7 @@ watch(
     <div v-if="error" class="hub-error" role="alert">
       {{ error }} <button class="hub-button" @click="load(page)">重新加载</button>
     </div>
-    <p v-if="loading" role="status">正在加载宠物…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="!items.length && !error" class="hub-empty">
       {{
         mine

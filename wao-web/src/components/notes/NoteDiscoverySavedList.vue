@@ -21,7 +21,7 @@ watch(() => [props.mode, props.memberId], () => { generation++; items.value = []
 </script>
 <template>
   <section aria-label="已保留的发现">
-    <p v-if="loading" role="status">读取中…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <p v-if="error" role="alert">{{ error }} <button type="button" :disabled="loading" @click="load(!!items.length)">重试</button></p>
     <p v-if="!loading && !error && !items.length">{{ mode === 'saved' ? '还没有收藏的发现。收藏只是保留，不代表确认结论正确。' : '没有旧版生成内容。' }}</p>
     <NoteDiscoveryInline v-for="item in items" :key="item.id" :item="item" @changed="changed" @source="(id, doc, event) => emit('source', id, doc, event)" />

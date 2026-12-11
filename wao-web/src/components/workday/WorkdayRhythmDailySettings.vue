@@ -269,9 +269,7 @@ onMounted(load)
       </div>
       <button type="button" @click="load"><i class="ri-refresh-line"></i>刷新</button>
     </header>
-    <div v-if="loading" class="settings-state">
-      <i class="ri-loader-4-line spin"></i>正在读取每日面板设置…
-    </div>
+    <div v-if="loading" class="settings-state" aria-busy="true"></div>
     <div v-else-if="!form" class="settings-state error">
       <i class="ri-error-warning-line"></i>{{ error }}<button @click="load">重试</button>
     </div>

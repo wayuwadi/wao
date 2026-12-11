@@ -624,7 +624,8 @@ describe('FilesView', () => {
       global: { plugins: [pinia], stubs: { DemoBanner: true, FileSettingsModal: true } },
     })
     await flushPromises()
-    expect(wrapper.text()).toContain('正在读取文件')
+    expect(wrapper.find('.wao-read-placeholder[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在读取文件')
     expect(wrapper.text()).not.toContain('还没有文件')
     data.fileLoadState = 'error'
     await flushPromises()

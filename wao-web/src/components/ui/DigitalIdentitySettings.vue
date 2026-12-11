@@ -102,7 +102,7 @@ watch(
               : '只影响下一次手动配图；已排队的任务保留原选择。'
           }}
         </p>
-        <p v-if="loading" role="status">正在读取形象…</p>
+        <p v-if="loading" aria-busy="true"></p>
         <p v-else-if="error" class="error" role="alert">
           {{ error }} <WaoButton @click="load">重试</WaoButton>
         </p>

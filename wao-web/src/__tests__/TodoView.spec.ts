@@ -89,7 +89,8 @@ describe('TodoView', () => {
 
     const wrapper = mount(TodoView)
 
-    expect(wrapper.get('[role="status"]').text()).toContain('正在加载中')
+    expect(wrapper.find('.wao-read-placeholder[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载中')
     expect(wrapper.text()).not.toContain(fixtureTitle)
     expect(wrapper.find('.trow').exists()).toBe(false)
     wrapper.unmount()

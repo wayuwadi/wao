@@ -223,7 +223,7 @@ onMounted(async () => {
     </template>
       <section class="history-card">
         <header><div><span>回顾档案</span><h2>过去生成的周期</h2></div></header>
-        <div v-if="historyLoading" role="status">正在读取历史档案…</div>
+        <div v-if="historyLoading" aria-busy="true"></div>
         <div v-else-if="historyError" class="inline-error" role="alert"><span>{{ historyError }}</span><button @click="loadHistory">重试读取档案</button></div>
         <p v-else-if="!history.length">还没有已生成的回顾档案。</p>
         <div v-else class="history-list">

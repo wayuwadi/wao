@@ -56,7 +56,7 @@ onMounted(load)
       <button class="all-projects" @click="router.push('/projects')"><i class="ri-stack-line"></i>全部项目</button>
     </header>
     <p v-if="error" class="error">{{ error }} <button @click="error = ''">关闭</button></p>
-    <p v-if="loading" class="empty">正在加载历史点子…</p>
+    <p v-if="loading" class="empty" aria-busy="true"></p>
 
     <section v-if="pendingHistorical.length" class="legacy">
       <div class="section-head"><div><h2>历史点子待归并</h2><p>旧八阶段记录不会删除；归并后会生成项目历史文档，原文档和链接保持不变。</p></div></div>

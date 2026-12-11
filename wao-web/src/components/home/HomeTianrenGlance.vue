@@ -3,6 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { Popover } from 'ant-design-vue'
 import { fetchSharedTodayTianrenReading, type TianrenReading } from '@/api/tianren'
+import { readAccessDenied } from '@/utils/readRecovery'
+import { useSessionStore } from '@/stores/session'
+import { shanghaiDateKey } from '@/utils/noteDailyCharacters'
+import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/homeReadSummary'
+import { createVisibilityPoller } from '@/composables/visibilityPolling'
 
 defineProps<{ integrated?: boolean }>()
 const emit = defineEmits<{ preview: [] }>()
@@ -10,7 +15,8 @@ const open = ref(false)
 const trigger = ref<HTMLButtonElement>()
 const closeButton = ref<HTMLButtonElement>()
 watch(closeButton, element => { if (open.value) element?.focus() }, { flush: 'post' })
-let disposed = false
+const session = useSessionStore()
+const owner = computed(() => session.readOwner)
 const lines = computed(() => [...(reading.value?.lines ?? [])].reverse())
 const summary = computed(() => {
   const value = reading.value
@@ -36,29 +42,63 @@ const { isTopmost } = useOverlayDismiss(() => open.value, () => close(true))
 defineExpose({ close })
 
 const reading = ref<TianrenReading | null>(null)
-const loading = ref(true)
+const loading = ref(false)
+const loaded = ref(false)
 const error = ref('')
-let timer: ReturnType<typeof setInterval> | undefined
+const today = ref(shanghaiDateKey(new Date()))
+const cached = ref<Record<string, string>>({})
+const cachedToday = computed(() => cached.value.date === today.value ? cached.value : {})
+const primaryName = computed(() => reading.value?.primary.name || cachedToday.value.primary)
+const relatedName = computed(() => reading.value?.relating?.name || cachedToday.value.relating)
 let request = 0
 
 async function load() {
+  if (!owner.value || loading.value) return
   const current = ++request
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
-  if (reading.value?.date !== today) reading.value = null
-  if (!reading.value) loading.value = true
+  today.value = shanghaiDateKey(new Date())
+  if (reading.value?.date !== today.value) {
+    reading.value = null
+    loaded.value = false
+  }
+  loading.value = true
   error.value = ''
   try {
     const result = await fetchSharedTodayTianrenReading()
-    if (!disposed && current === request) reading.value = result
+    if (current !== request) return
+    reading.value = result?.date === today.value ? result : null
+    loaded.value = true
+    cached.value = reading.value ? {
+      date: reading.value.date,
+      primary: reading.value.primary.name,
+      relating: reading.value.relating?.name ?? '',
+    } : {}
+    saveHomeSummary('tianren', owner.value, cached.value)
   } catch (cause) {
-    if (!disposed && current === request) error.value = cause instanceof Error ? cause.message : '今日卦象暂时无法读取'
+    if (current !== request) return
+    if (readAccessDenied(cause)) {
+      reading.value = null
+      cached.value = {}
+      clearHomeSummaries('tianren')
+    }
+    error.value = cause instanceof Error ? cause.message : '今日卦象暂时无法读取'
   } finally {
-    if (!disposed && current === request) loading.value = false
+    if (current === request) loading.value = false
   }
 }
 
-onMounted(() => { void load(); timer = setInterval(() => void load(), 60_000) })
-onBeforeUnmount(() => { disposed = true; clearInterval(timer) })
+const poller = createVisibilityPoller(load, () => 60_000)
+watch(owner, identity => {
+  request++
+  close()
+  reading.value = null
+  cached.value = readHomeSummary('tianren', identity)
+  loading.value = false
+  loaded.value = false
+  error.value = ''
+  void load()
+}, { immediate: true, flush: 'sync' })
+onMounted(() => poller.start(false))
+onBeforeUnmount(() => { request++; poller.stop() })
 </script>
 
 <template>
@@ -68,26 +108,23 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer) })
       <span v-if="!integrated" class="tianren-icon" aria-hidden="true">☯</span>
       <span class="tianren-copy">
         <small><span v-if="integrated" class="integrated-icon" aria-hidden="true">☯</span>今日卦象</small>
-        <strong v-if="loading">读取中…</strong>
-        <strong v-else-if="reading">{{ reading.primary.name }}卦</strong>
-        <strong v-else-if="error">暂不可用</strong>
-        <strong v-else>每天 8 点生成</strong>
-        <span v-if="integrated" class="tianren-hint">{{ reading?.relating ? `之 ${reading.relating.name}卦 · 查看卦象` : '查看卦象' }}<i class="ri-arrow-down-s-line" aria-hidden="true"></i></span>
+        <strong>{{ primaryName ? `${primaryName}卦` : error ? '暂不可用' : '—' }}</strong>
+        <span v-if="integrated" class="tianren-hint">{{ relatedName ? `之 ${relatedName}卦 · 查看卦象` : '查看卦象' }}<i class="ri-arrow-down-s-line" aria-hidden="true"></i></span>
       </span>
       <span v-if="!integrated" class="tianren-symbol" aria-hidden="true">{{ reading?.primary.symbol || '☰' }}</span>
     </button>
     <template #content>
       <section class="preview-content" aria-label="今日卦象预览">
         <header><span>今日卦象<span v-if="reading"> · {{ reading.date }}</span></span><button ref="closeButton" type="button" aria-label="关闭卦象预览" @click="close(true)"><i class="ri-close-line" aria-hidden="true"></i></button></header>
-        <p v-if="loading" role="status">正在读取今日卦象…</p>
-        <div v-else-if="error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新读取</button></div>
-        <template v-else-if="reading">
+        <div v-if="error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新读取</button></div>
+        <template v-if="reading">
           <div class="preview-title"><span class="preview-symbol" aria-hidden="true">{{ reading.primary.symbol }}</span><div><h2>{{ reading.primary.name }}卦</h2><p>第 {{ reading.primary.number }} 卦 · 上{{ reading.primary.upper.name }}下{{ reading.primary.lower.name }} · {{ reading.changingLines.length ? `${reading.changingLines.length} 个变爻` : '无变爻' }}</p></div></div>
           <p v-if="reading.relating">之卦 · {{ reading.relating.name }}（第 {{ reading.relating.number }} 卦）</p>
           <div class="preview-summary" aria-live="polite"><small>今日共享卦象</small><p>{{ summary }}</p></div>
           <details><summary>展开卦象结构</summary><div class="preview-lines" aria-label="六爻，从上爻到初爻"><div v-for="(line, index) in lines" :key="index"><small>{{ ['上', '五', '四', '三', '二', '初'][index] }}</small><span :class="{ yin: line % 2 === 0 }"><i></i><i v-if="line % 2 === 0"></i></span><small>{{ line }}{{ line === 6 || line === 9 ? ' · 变' : '' }}</small></div></div></details>
         </template>
-        <p v-else>今日共享卦象将在早上 8 点生成，生成后自动显示在首页。</p>
+        <p v-else-if="loaded && !error">每天 8 点生成今日共享卦象。</p>
+        <p v-else-if="primaryName">{{ primaryName }}卦</p>
         <footer><button type="button" @click="close(true)">关闭</button></footer>
       </section>
     </template>

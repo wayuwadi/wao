@@ -136,7 +136,7 @@ defineExpose({ confirmLeave, load, save, loading, loaded, saving, dirty, error, 
     :class="{ embedded: props.embedded }"
   >
     <h3 v-if="!props.embedded">天人一卦通知</h3>
-    <p v-if="loading" role="status">正在读取…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <p v-if="error" role="alert">{{ error }}</p>
     <WorkdayNotificationRoutes v-if="loaded" v-model="draft" only-tianren :disabled="saving" />
     <div v-if="!props.embedded" class="actions">

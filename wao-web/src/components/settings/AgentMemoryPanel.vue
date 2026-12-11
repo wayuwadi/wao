@@ -260,7 +260,7 @@ defineExpose({ confirmLeave: () => !saving.value && (!draftStorageError.value ||
 
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="listError" role="alert" class="memory-error">{{ listError }} <WaoButton @click="load()">重试</WaoButton></p>
-    <p v-else-if="loading" role="status">正在读取记忆…</p>
+    <p v-else-if="loading" aria-busy="true"></p>
     <p v-else-if="!rows.length && !draft">当前筛选没有记忆。</p>
 
     <WaoCard v-if="draft" padding="roomy">
@@ -333,7 +333,7 @@ defineExpose({ confirmLeave: () => !saving.value && (!draftStorageError.value ||
         </details>
         <details v-if="base" @toggle="(event) => { if ((event.target as HTMLDetailsElement).open && !history) void fetchHistory() }">
           <summary>版本历史</summary>
-          <p v-if="historyBusy" role="status">正在读取版本…</p>
+          <p v-if="historyBusy" aria-busy="true"></p>
           <details v-for="item in history" :key="item.revisionId">
             <summary>版本 {{ item.version }} · {{ dateLabel(item.createdAt) }} · {{ sources[item.source] }} · {{ item.title }}</summary>
             <p v-if="item.sourceSummary">{{ item.sourceSummary }}</p><pre>{{ item.content }}</pre>

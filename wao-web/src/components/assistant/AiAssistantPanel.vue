@@ -513,9 +513,7 @@ onBeforeUnmount(stopStatusRefresh)
             </label>
             <div class="history-label"><span>聊天记录</span><span>{{ conversations.length }}</span></div>
             <div class="history-list">
-              <div v-if="historyLoading && conversations.length === 0" class="history-empty">
-                <i class="ri-loader-4-line spin"></i>正在加载…
-              </div>
+              <div v-if="historyLoading && conversations.length === 0" class="history-empty" aria-busy="true"></div>
               <div v-else-if="historyError && conversations.length === 0" class="history-empty error">
                 {{ historyError }}<button @click="loadConversations(true)">重试</button>
               </div>
@@ -575,9 +573,7 @@ onBeforeUnmount(stopStatusRefresh)
               <div v-if="historyError && conversations.length > 0" class="inline-error">
                 <i class="ri-error-warning-line"></i>{{ historyError }}<button @click="retryHistory">重试</button>
               </div>
-              <div v-if="historyLoading && activeConversationId && messages.length === 0" class="chat-loading">
-                <i class="ri-loader-4-line spin"></i>正在读取聊天记录…
-              </div>
+              <div v-if="historyLoading && activeConversationId && messages.length === 0" class="chat-loading" aria-busy="true"></div>
               <div v-else-if="messages.length === 0" class="welcome">
                 <span class="welcome-icon"><i class="ri-robot-2-line"></i></span>
                 <h2>有什么可以帮你？</h2>
@@ -622,9 +618,7 @@ onBeforeUnmount(stopStatusRefresh)
                 <div v-if="sourceOptionsError" class="source-options-error">
                   {{ sourceOptionsError }}<button @click="loadSourceOptions">重试</button>
                 </div>
-                <div v-else-if="sourceOptionsLoading" class="source-options-loading">
-                  <i class="ri-loader-4-line spin"></i>正在读取资产范围…
-                </div>
+                <div v-else-if="sourceOptionsLoading" class="source-options-loading" aria-busy="true"></div>
                 <template v-else>
                   <section class="filter-section">
                     <label>资产类型</label>

@@ -30,7 +30,7 @@ onMounted(() => void health.load(true))
     <div v-if="health.error.value" role="alert">
       {{ health.error.value }} <button @click="health.load(true)">重试</button>
     </div>
-    <p v-if="health.loading.value" role="status">正在读取统计…</p>
+    <p v-if="health.loading.value" aria-busy="true"></p>
     <div v-if="health.overview.value && !health.error.value && archivedFunctions.length" class="archive-switch">
       <button type="button" :aria-pressed="showRetired" @click="showRetired = !showRetired">{{ showRetired ? '返回在用功能' : `查看历史模块（${archivedFunctions.length}）` }}</button>
       <span v-if="showRetired">已退场模块，仅保留访问记录，不提供重新启用入口。</span>

@@ -157,7 +157,7 @@ useSaveBeforeRefresh(async () => { if (ready && ['dirty', 'error'].includes(stat
       </button>
     </header>
     <p class="review-hint">随时记下做得好的、遇到的痛点和下次改进。</p>
-    <p v-if="state === 'loading'" role="status">正在读取今日复盘…</p>
+    <p v-if="state === 'loading'" aria-busy="true"></p>
     <div v-if="error" class="review-error" role="alert">
       <span>{{ error }}</span>
       <button type="button" @click="ready ? refreshLatest() : load()">

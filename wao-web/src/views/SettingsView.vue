@@ -593,7 +593,7 @@ async function bindFeishu() {
             </div>
 
             <div v-if="preferences.loadError" class="preference-error" role="alert"><span>{{ preferences.loadError }}</span><button class="btn-ghost" :disabled="preferences.loading" @click="reloadPreferences">重新读取</button></div>
-            <p v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" role="status">正在读取个人偏好…</p>
+            <p v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></p>
             <p v-else class="hint">{{ personalPreferenceSaving ? '保存中…' : '主题和安静陪伴即时应用；庆祝动画跨设备保存。' }}</p>
           </div>
           <HomeDateReminderSettings :key="session.userId" ref="homeDateSettings" />
@@ -611,8 +611,7 @@ async function bindFeishu() {
                 <div class="pref-desc">按当前成员跨设备保存，不会改变功能和已选数据。</div>
               </div>
               <span v-if="controlStyleSaving" class="connected"><span class="c-dot"></span>保存中…</span>
-              <span v-else-if="preferences.loading || !preferences.loaded" class="connected"><span class="c-dot"></span>读取中…</span>
-              <span v-else-if="!preferences.loadError && !controlStyleError" class="connected"><span class="c-dot"></span>已保存</span>
+              <span v-else-if="preferences.loaded && !preferences.loadError && !controlStyleError" class="connected"><span class="c-dot"></span>已保存</span>
             </div>
             <div v-if="preferences.loadError" class="preference-error" role="alert">
               <span>{{ preferences.loadError }}</span>
@@ -620,9 +619,7 @@ async function bindFeishu() {
                 {{ preferences.loading ? '重新读取中…' : '重新读取' }}
               </button>
             </div>
-            <div v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-live="polite">
-              <i class="ri-loader-4-line"></i>正在读取当前成员的界面风格…
-            </div>
+            <div v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></div>
             <template v-else>
               <div class="control-style-options" role="radiogroup" aria-label="界面控件风格">
                 <button
@@ -684,8 +681,7 @@ async function bindFeishu() {
                 <div class="pref-desc">编辑内容一段时间未保存时，轻声提示进入全屏；只在小记编辑器内显示。</div>
               </div>
               <span v-if="noteReminderSaving" class="connected"><span class="c-dot"></span>保存中…</span>
-              <span v-else-if="preferences.loading || !preferences.loaded" class="connected"><span class="c-dot"></span>读取中…</span>
-              <span v-else-if="!preferences.loadError && !noteReminderError" class="connected"><span class="c-dot"></span>{{ noteReminderDirty ? '有未保存修改' : '已保存' }}</span>
+              <span v-else-if="preferences.loaded && !preferences.loadError && !noteReminderError" class="connected"><span class="c-dot"></span>{{ noteReminderDirty ? '有未保存修改' : '已保存' }}</span>
             </div>
             <div v-if="preferences.loadError || noteReminderError" class="preference-error" role="alert">
               <span>{{ noteReminderError || preferences.loadError }}</span>
@@ -694,9 +690,7 @@ async function bindFeishu() {
               </button>
               <button v-if="noteReminderError" type="button" class="btn-ghost sm" :disabled="noteReminderSaving || !noteReminderDirty" @click="saveNoteReminderPreferences">重试保存</button>
             </div>
-            <div v-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-live="polite">
-              <i class="ri-loader-4-line"></i>正在读取小记提醒偏好…
-            </div>
+            <div v-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></div>
             <template v-else-if="!preferences.loadError">
               <div class="pref-row">
                 <div class="pref-main">

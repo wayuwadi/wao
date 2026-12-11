@@ -172,9 +172,7 @@ onMounted(() => {
     </div>
 
     <p class="visibility-notice" role="note">每日提醒目前不会出现在通知中心；执行成功仅表示记录已保存。</p>
-    <div v-if="loading && !drafts.length" class="reminder-state">
-      <i class="ri-loader-4-line spin"></i>正在读取真实提醒…
-    </div>
+    <div v-if="loading && !drafts.length" class="reminder-state" aria-busy="true"></div>
     <div v-else-if="error && !drafts.length" class="reminder-state error" role="alert">
       {{ error }}<button type="button" @click="load">重新加载</button>
     </div>

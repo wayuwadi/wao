@@ -56,7 +56,8 @@ describe('项目详情读取状态', () => {
     const data = useDataStore()
     const retry = vi.spyOn(data, 'hydrate').mockResolvedValue()
     const wrapper = await open()
-    expect(wrapper.text()).toContain('正在加载项目信息')
+    expect(wrapper.find('.wao-read-placeholder[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载项目信息')
     expect(wrapper.text()).not.toContain('项目不存在')
     data.loadStates.projects = 'error'
     await flushPromises()
@@ -78,7 +79,8 @@ describe('项目详情读取状态', () => {
     expect(wrapper.get('.project-task-count').text()).toBe('任务 —')
     data.taskLoadState = 'loading'
     await flushPromises()
-    expect(wrapper.text()).toContain('正在加载任务')
+    expect(wrapper.find('.project-task-content[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载任务')
     expect(wrapper.get('.project-normal-tasks').isVisible()).toBe(false)
     data.taskLoadState = 'loaded'
     await flushPromises()

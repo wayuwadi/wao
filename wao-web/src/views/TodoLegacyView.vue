@@ -157,11 +157,7 @@ function onDropStatus(status: TaskStatus) {
       </div>
     </div>
 
-    <div v-if="workspace === 'all' && data.taskLoadState === 'loading'" class="task-state" role="status" aria-live="polite">
-      <i class="ri-loader-4-line spinning"></i>
-      <b>正在加载中</b>
-      <span>正在读取你的真实任务…</span>
-    </div>
+    <div v-if="workspace === 'all' && data.taskLoadState === 'loading' && !data.taskSnapshotReady" class="wao-read-placeholder" aria-busy="true"></div>
 
     <div v-else-if="workspace === 'all' && data.taskLoadState === 'error'" class="task-state error" role="alert">
       <i class="ri-wifi-off-line"></i>

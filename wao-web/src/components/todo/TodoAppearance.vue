@@ -24,7 +24,7 @@ const open = ref(false)
       </div>
       <div class="palette-preview" :data-todo-palette="palette" aria-label="待办背景预览"><div>清单导航</div><div>任务列表</div><div>任务详情</div></div>
       <p v-if="error" role="status">{{ error }} <WaoButton variant="ghost" @click="$emit('retry')">重试</WaoButton></p>
-      <p v-else-if="ready === false" role="status">正在读取外观设置…</p>
+      <p v-else-if="ready === false" aria-busy="true"></p>
     </div>
   </SettingsDialogShell>
 </template>

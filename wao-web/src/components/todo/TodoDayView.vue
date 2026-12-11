@@ -292,7 +292,7 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
         <input :value="date" type="date" aria-label="选择待办日期" @change="emit('update:date', ($event.target as HTMLInputElement).value || date)" />
       </nav>
     </header>
-    <div v-if="days.states[date] === 'loading' && !day" class="day-state" role="status">正在读取当天记录…</div>
+    <div v-if="days.states[date] === 'loading' && !day" class="day-state" aria-busy="true"></div>
     <div v-else-if="days.states[date] === 'error'" class="day-state" role="alert">
       <b>当天记录暂时没有加载出来</b><p>{{ days.errors[date] }}</p>
       <WaoButton @click="days.load(date, true)">重新加载</WaoButton><WaoButton variant="ghost" @click="emit('all')">查看全部待办</WaoButton>

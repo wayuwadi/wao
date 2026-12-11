@@ -902,9 +902,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div v-if="loading" class="state-card">
-      <i class="ri-loader-4-line spin"></i>正在读取你的工作日节奏…
-    </div>
+    <div v-if="loading" class="state-card" aria-busy="true"></div>
     <div v-else-if="loadError" class="state-card error" role="alert">
       <i class="ri-error-warning-line"></i><b>今日节奏暂时没读出来</b><span>{{ loadError }}</span>
       <button type="button" @click="load">重新加载</button>
@@ -1120,9 +1118,7 @@ onBeforeUnmount(() => {
                   <h2>明日重点</h2>
                 </div>
               </header>
-              <div v-if="tomorrowState === 'loading'" class="tomorrow-state">
-                <i class="ri-loader-4-line spin"></i>正在读取明日计划…
-              </div>
+              <div v-if="tomorrowState === 'loading'" class="tomorrow-state" aria-busy="true"></div>
               <div
                 v-else-if="tomorrowState === 'error' && !tomorrowDay.focus.some(Boolean)"
                 class="tomorrow-state error"
@@ -1595,9 +1591,7 @@ onBeforeUnmount(() => {
             <i :class="historyLoading ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>刷新
           </button>
         </div>
-        <div v-if="historyLoading && !history" class="history-state">
-          <i class="ri-loader-4-line spin"></i>正在读取你的真实历史记录…
-        </div>
+        <div v-if="historyLoading && !history" class="history-state" aria-busy="true"></div>
         <div v-else-if="historyError" class="history-state error" role="alert">
           <i class="ri-error-warning-line"></i><span>{{ historyError }}</span>
           <button type="button" @click="loadHistory">重试</button>

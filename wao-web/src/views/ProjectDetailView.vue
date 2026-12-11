@@ -900,7 +900,7 @@ watch(visibleTaskIds, (ids) => {
       项目信息加载失败，暂时无法确认项目是否可访问。{{ data.loadErrors.projects }}
       <button class="btn-ghost" @click="data.hydrate()">重新加载项目</button>
     </template>
-    <template v-else-if="data.loadStates.projects !== 'loaded'">正在加载项目信息…</template>
+    <div v-else-if="data.loadStates.projects !== 'loaded'" class="wao-read-placeholder" aria-busy="true"></div>
     <template v-else>项目不存在或当前账号无权访问。<button class="btn-ghost" @click="router.push('/projects')">返回全部项目</button></template>
   </div>
   <div v-else class="detail wao-page-frame" :class="{ 'detail-quadrant': projTab === '任务' && pdTaskView === 'quadrant', 'selecting-tasks': pdTaskView !== 'list' && (batchSelectionOpen || selectedTaskIds.length) }">
@@ -998,7 +998,7 @@ watch(visibleTaskIds, (ids) => {
             <div class="table-seg" role="group" aria-label="字段快捷配置"><button type="button" @click="saveColumns([...DEFAULT_PROJECT_TABLE_COLUMNS])">常用字段</button><button type="button" @click="saveColumns(PROJECT_TABLE_COLUMNS.map(column => column.key))">全部字段</button></div>
             <div class="column-choices" role="group" aria-label="表格可见字段"><label v-for="column in PROJECT_TABLE_COLUMNS" :key="column.key"><input type="checkbox" :checked="visibleColumnKeys.includes(column.key)" :disabled="column.key === 'title'" @change="toggleColumn(column.key)" />{{ column.label }}</label></div>
             <p v-if="taskPreferences.columnsError" role="alert">{{ taskPreferences.columnsError }}<button type="button" @click="taskPreferences.retryColumns()">重试同步字段</button></p>
-            <small v-else role="status">{{ taskPreferences.columnsState === 'loading' ? '正在读取账号偏好…' : taskPreferences.columnsState === 'saving' ? '正在同步字段…' : taskPreferences.columnsState === 'saved' ? '已同步到账号，其他设备打开时恢复' : '登录后可同步到其他设备' }}</small>
+            <small v-else role="status">{{ taskPreferences.columnsState === 'loading' ? '' : taskPreferences.columnsState === 'saving' ? '正在同步字段…' : taskPreferences.columnsState === 'saved' ? '已同步到账号，其他设备打开时恢复' : '登录后可同步到其他设备' }}</small>
             <button type="button" class="width-reset" @click="columnWidths.set({})">恢复默认列宽</button>
             <span class="display-settings-label">表格分组方式</span>
             <div class="table-seg" role="group" aria-label="表格分组方式">
@@ -1012,12 +1012,11 @@ watch(visibleTaskIds, (ids) => {
     </div>
 
     <!-- 任务 -->
-    <div v-if="projTab === '任务'" class="project-task-content">
+    <div v-if="projTab === '任务'" class="project-task-content" :aria-busy="data.taskLoadState === 'loading' && !ptasks.length">
       <div v-if="data.taskLoadState === 'error'" class="task-scope" role="alert">
         {{ ptasks.length ? '任务刷新失败，当前保留已读取的任务及未保存输入；以下数量和结果可能不是最新。' : '任务加载失败，暂时无法确认任务数量；输入仍保留。' }}{{ data.taskLoadError }}
         <button @click="data.hydrate()">重新加载任务</button>
       </div>
-      <div v-else-if="data.taskLoadState === 'loading'" class="task-scope" role="status">正在加载任务，已显示的任务和本机草稿会继续保留。</div>
       <div v-if="effectiveCreator || effectiveOwner || actionFilter !== 'all'" class="task-scope" role="status">
         当前仅显示{{ effectiveOwner ? ` ${activeOwnerName} 负责的` : '' }}{{ effectiveCreator ? ` ${activeCreatorName} 创建的` : '' }}{{ activeActionLabel ? ` ${activeActionLabel}的` : '' }}任务
         <template v-if="!tasksUnavailable"> · 筛选内未收尾 {{ filteredCompletion.open }}／共 {{ resultTasks.length }} 项任务（项目共 {{ ptasks.length }} 项；任务按全部子项判定收尾）</template>
@@ -1188,19 +1187,17 @@ watch(visibleTaskIds, (ids) => {
                   @menu="(event, subId) => openTaskMenu(event, t.id, subId)"
                 />
               </template>
-              <tbody v-if="section.header && !section.total && quickAddGroup !== section.id">
-                <tr><td :colspan="visibleColumns.length" class="empty-inline">{{ data.taskLoadState === 'error' ? '任务加载失败，请重新加载' : data.taskLoadState === 'loading' ? '正在加载任务…' : '这个分组还没有任务，点分组名旁的「+」添加' }}</td></tr>
+              <tbody v-if="section.header && !section.total && quickAddGroup !== section.id && data.taskLoadState !== 'loading'">
+                <tr><td :colspan="visibleColumns.length" class="empty-inline">{{ data.taskLoadState === 'error' ? '任务加载失败，请重新加载' : '这个分组还没有任务，点分组名旁的「+」添加' }}</td></tr>
               </tbody>
             </template>
           </template>
-          <tbody v-if="!allTasks.length && !tableGrouped">
+          <tbody v-if="!allTasks.length && !tableGrouped && data.taskLoadState !== 'loading'">
             <tr>
               <td :colspan="visibleColumns.length" class="empty-inline">
                 {{
                   data.taskLoadState === 'error'
                     ? '任务加载失败，暂时无法确认任务数量，请重新加载'
-                    : data.taskLoadState === 'loading'
-                    ? '正在加载任务…'
                     : ptasks.length
                     ? '当前筛选没有任务，请调整快捷条件、负责人或创建人'
                     : '还没有任务——点右上角「新建任务」开始拆解'

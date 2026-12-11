@@ -594,9 +594,7 @@ function goHome() { router.push('/') }
 
     <CodexMembershipPanel />
 
-    <section v-if="loading" class="loading">
-      <i class="ri-loader-4-line spin"></i>正在读取统计数据…
-    </section>
+    <section v-if="loading" class="loading" aria-busy="true"></section>
 
     <section v-else-if="loadError && !summary" class="load-error">
       <i class="ri-error-warning-line"></i>

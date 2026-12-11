@@ -44,7 +44,7 @@ watch(
       @error="failed = true"
     />
     <div v-if="failed" role="alert">图集加载失败，请刷新重试。</div>
-    <div v-else-if="!loaded" role="status">正在加载图集…</div>
+    <div v-else-if="!loaded" aria-busy="true"></div>
     <div
       v-else
       :key="state"

@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
 
     <p v-if="scope" class="scope" :title="`本次范围：${scope}`"><i class="ri-focus-3-line"></i>本次范围：{{ scope }}</p>
 
-    <div v-if="loading" class="loading"><i class="ri-loader-4-line spin"></i>正在读取可用的电脑…</div>
+    <div v-if="loading" class="loading" aria-busy="true"></div>
     <template v-else>
       <div v-if="!preferences.compactControls" class="label">AI 工具</div>
       <div class="engine-picker">

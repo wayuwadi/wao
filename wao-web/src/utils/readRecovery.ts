@@ -1,5 +1,11 @@
 const RETRY_DELAYS = [1_000, 3_000, 10_000, 30_000]
 
+export function readAccessDenied(cause: unknown): boolean {
+  const error = cause as { status?: number; response?: { status?: number } } | null
+  const status = error?.response?.status ?? error?.status
+  return status === 401 || status === 403
+}
+
 export function isTransientReadFailure(cause: unknown): boolean {
   const error = cause as { status?: number; response?: { status?: number }; code?: string; message?: string } | null
   const status = error?.response?.status ?? error?.status

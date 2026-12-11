@@ -257,9 +257,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
     </nav>
 
     <section v-if="settingsOpen" class="settings-card" aria-label="系统报告设置">
-      <div v-if="settingsLoading" class="settings-state">
-        <i class="ri-loader-4-line spin"></i>正在读取团队共享设置…
-      </div>
+      <div v-if="settingsLoading" class="settings-state" aria-busy="true"></div>
       <div v-else-if="!settingsDraft" class="settings-state error">
         <span>{{ settingsError || '没有读取到报告设置' }}</span>
         <button type="button" @click="loadSettings">重新读取</button>
@@ -348,9 +346,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
       </button>
     </section>
 
-    <section v-if="loading" class="state">
-      <i class="ri-loader-4-line spin"></i><b>正在读取系统真实记录…</b>
-    </section>
+    <section v-if="loading" class="state" aria-busy="true"></section>
     <section v-else-if="error && !report" class="state error">
       <i class="ri-error-warning-line"></i><b>{{ error }}</b
       ><button @click="load()">重新读取</button>

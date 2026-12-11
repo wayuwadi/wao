@@ -24,7 +24,7 @@ onMounted(load)
   <header class="page-head"><div><h1 class="market-title">我的发布</h1><p class="market-lead">已提交版本不可覆盖；新版本审核期间，旧版本仍可下载。</p></div><RouterLink class="market-button primary" :to="marketRoutes.path('/publish')">发布 Skill</RouterLink></header>
   <div v-if="error" class="market-error">{{ error }} <button @click="load">重试</button></div>
   <div v-if="draftError" class="market-error" role="alert">{{ draftError }}</div><p v-if="notice" role="status">{{ notice }}</p>
-  <div v-if="loading" class="market-card market-empty">正在读取发布记录…</div>
+  <div v-if="loading" class="market-card market-empty" aria-busy="true"></div>
   <template v-else>
     <section v-if="publisher" class="market-card identity"><div><b>@{{ publisher.handle }}</b><p class="market-muted">公开 handle 已锁定，可修改昵称。</p></div><label class="market-label">公开昵称<input v-model.trim="form.displayName" class="market-input"></label><button class="market-button" :disabled="busy==='publisher'" @click="updatePublisher">保存昵称</button></section>
     <section v-if="!items.length" class="market-card market-empty"><h2>还没有发布记录</h2><p>从 ZIP 或文件夹创建你的第一个 Skill。</p></section>

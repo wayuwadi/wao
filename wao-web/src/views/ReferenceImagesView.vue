@@ -178,7 +178,7 @@ onMounted(() => {
     <div class="library-head"><h2>我的参考图 <small v-if="!loading">{{ images.length }} 张</small></h2>
       <label class="search-label"><span class="sr-only">按文件名找图</span><input v-model="search" type="search" placeholder="按图片名称找图"></label>
     </div>
-    <div v-if="loading" class="state">正在加载参考图…</div>
+    <div v-if="loading" class="state" aria-busy="true"></div>
     <div v-else-if="loadError" class="state error" role="alert">{{ loadError }} <button type="button" @click="load">重试加载</button></div>
     <div v-else-if="!images.length" class="state">还没有参考图。粘贴一张截图，就能开始收集。</div>
     <div v-else-if="!visible.length" class="state">没有找到匹配的图片。<button type="button" @click="search = ''">清除搜索</button></div>

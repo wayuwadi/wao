@@ -115,7 +115,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
       <span v-else-if="savedAt" class="save-state saved"><i class="ri-check-line"></i>{{ savedAt }} 已保存</span>
     </header>
 
-    <div v-if="loading && !snapshot" class="panel-state"><i class="ri-loader-4-line spin"></i>正在读取真实配置…</div>
+    <div v-if="loading && !snapshot" class="panel-state" aria-busy="true"></div>
     <div v-else-if="error && !snapshot" class="panel-state error" role="alert">
       <i class="ri-wifi-off-line"></i>{{ error }}<button type="button" @click="load">重新加载</button>
     </div>

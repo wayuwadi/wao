@@ -38,7 +38,7 @@ function resourcePanel(loader: AsyncComponentLoader) {
     delay: 0,
     timeout: 20000,
     loadingComponent: {
-      render: () => h('p', { role: 'status', class: 'cap-muted' }, '正在加载工作台…'),
+      render: () => h('div', { 'aria-busy': 'true', class: 'wao-read-placeholder' }),
     },
     errorComponent: {
       render: () =>
@@ -570,7 +570,7 @@ onBeforeUnmount(() => {
           }}</span
           ><span>{{ entries.length }} 项</span>
         </div>
-        <div v-if="loading" role="status" class="cap-muted">正在读取…</div>
+        <div v-if="loading" class="cap-muted" aria-busy="true"></div>
         <div v-if="error" class="cap-error" role="alert">
           {{ error }} <button type="button" @click="load(page)">重试</button>
         </div>
@@ -747,7 +747,7 @@ onBeforeUnmount(() => {
                 连接方式
               </button>
             </div>
-            <p v-if="catalogLoading" role="status" class="cap-muted">正在读取真实能力目录…</p>
+            <p v-if="catalogLoading" class="cap-muted" aria-busy="true"></p>
             <template v-if="catalogPane === 'connect'"
               ><h3>连接方式</h3>
               <code>{{

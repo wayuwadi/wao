@@ -338,10 +338,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <section v-if="loading" class="state-card">
-      <i class="ri-loader-4-line spin"></i>
-      <span>正在读取你的润色方法与历史…</span>
-    </section>
+    <section v-if="loading" class="state-card" aria-busy="true"></section>
     <section v-else-if="loadError" class="state-card error-state">
       <i class="ri-error-warning-line"></i>
       <strong>润色工作台加载失败</strong>

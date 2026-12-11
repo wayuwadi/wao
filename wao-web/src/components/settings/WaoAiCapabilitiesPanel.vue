@@ -85,7 +85,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
       <a href="/wao/skills">打开 Skill 市场</a>
     </header>
 
-    <div v-if="loading" class="state"><i class="ri-loader-4-line spin"></i>正在读取真实能力配置…</div>
+    <div v-if="loading" class="state" aria-busy="true"></div>
     <div v-else-if="loadError" class="state error" role="alert">
       <i class="ri-error-warning-line"></i><span>{{ loadError }}</span><button @click="load">重试</button>
     </div>

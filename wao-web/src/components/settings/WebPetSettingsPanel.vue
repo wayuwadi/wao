@@ -124,9 +124,7 @@ useSaveBeforeRefresh(async () => {
     </button>
   </div>
 
-  <div v-if="pet.loadState === 'loading' && !draft" class="state-card">
-    <i class="ri-loader-4-line spin"></i>正在读取宠物设置…
-  </div>
+  <div v-if="pet.loadState === 'loading' && !draft" class="state-card" aria-busy="true"></div>
   <div v-else-if="pet.loadState === 'error' && !draft" class="state-card error" role="alert">
     <span>{{ pet.error }}</span><button type="button" @click="load(true)">重新读取</button>
   </div>

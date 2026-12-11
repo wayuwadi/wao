@@ -8,6 +8,7 @@ import { fetchAlternateWorkWeek, saveAlternateWorkWeek } from '@/api/workSchedul
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
+import { useCalendarSources } from '@/stores/calendarSources'
 import { useWeatherStore } from '@/stores/weather'
 import {
   fetchHolidayEvents,
@@ -628,6 +629,72 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(wrapper.text()).toContain('春节调休上班')
     expect(wrapper.find('.day-mark.work').text()).toBe('班')
     expect(wrapper.findAll('.work-week-mark').length).toBeGreaterThan(0)
+  })
+
+  it('跨年补位不占用日历视图，调休来源留在节日设置', async () => {
+    const session = useSessionStore(pinia)
+    const member = { id: 'u', name: '测试', initial: '测', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member, identities: [], createdAt: '2026-01-01T00:00:00' })
+    vi.mocked(fetchHolidayEvents).mockResolvedValue({
+      events: [],
+      years: [{ year: 2027, officialScheduleAvailable: false, sourceName: '测试来源', sourceUrl: 'https://example.test/calendar', message: '' }],
+    })
+    const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.get('[aria-label="选择日历日期"]').setValue('2026-12-15')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('调休安排')
+    await wrapper.get('.holiday-settings-entry').trigger('click')
+    expect(wrapper.get('.holiday-modal').text()).toContain('2027 年调休安排待收录')
+    expect(wrapper.get('.holiday-modal a').attributes('href')).toBe('https://example.test/calendar')
+  })
+
+  it('复用已预读的考勤，换月与后台刷新保持正确月份，旧账号响应不回流', async () => {
+    const session = useSessionStore(pinia)
+    const member = { id: 'u', name: '测试', initial: '测', color: '#4358D6', role: '管理员' }
+    const login = (accountId: string) => session.accept({ accountId, member, identities: [], createdAt: '2026-01-01T00:00:00' })
+    login('a1')
+    localStorage.setItem('wao-attendance-mode:u', 'true')
+    sessionStorage.setItem('wao-task-view-v1:a1:u:calendar', JSON.stringify({ date: '2026-12-15', view: 'month' }))
+    const sources = useCalendarSources(pinia)
+    const december = { from: '2026-12-01', to: '2026-12-31' }
+    const accountData: Awaited<ReturnType<typeof fetchAttendance>> = {
+      ...december, totalHours: 23, monthDailyAverageHours: 11.5, validDays: 2, weeks: [], days: [],
+      config: {
+        enabled: true, username: null, vaultItemId: null, status: 'OK', lastSyncedAt: null, lastError: null,
+        historySyncedFrom: null, historyTargetFrom: '2025-12-01', historyComplete: false,
+      },
+    }
+    vi.mocked(fetchAttendance).mockResolvedValueOnce(accountData)
+    sources.warm('2026-12-15', 'month', false)
+    await flushPromises()
+    const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.get('.attendance-sidebar-toggle').trigger('click')
+    expect(wrapper.get('.attendance-metrics').text()).toContain('23.00')
+    expect(fetchAttendance).toHaveBeenCalledOnce()
+
+    let resolveJanuary!: (value: typeof accountData) => void
+    vi.mocked(fetchAttendance).mockImplementationOnce(() => new Promise(resolve => { resolveJanuary = resolve }))
+    await wrapper.get('[aria-label="下一时间段"]').trigger('click')
+    expect(wrapper.find('.attendance-metrics').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('正在读取我的考勤')
+    await wrapper.get('[aria-label="上一时间段"]').trigger('click')
+    expect(wrapper.get('.attendance-metrics').text()).toContain('23.00')
+    resolveJanuary({ ...accountData, totalHours: 90 })
+    await flushPromises()
+    expect(wrapper.get('.attendance-metrics').text()).toContain('23.00')
+
+    let resolveRefresh!: (value: typeof accountData) => void
+    vi.mocked(fetchAttendance).mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve }))
+    const refreshing = sources.attendance.read(december)
+    await flushPromises()
+    expect(wrapper.get('.attendance-metrics').text()).toContain('23.00')
+    vi.mocked(fetchAttendance).mockImplementation(() => new Promise(() => {}))
+    login('a2')
+    resolveRefresh({ ...accountData, totalHours: 77 })
+    await refreshing
+    await flushPromises()
+    expect(sources.attendance.get(december)?.data).toBeUndefined()
+    expect(wrapper.find('.attendance-metrics').exists()).toBe(false)
   })
 
   it('节假日加载失败时给出可用的重试入口', async () => {

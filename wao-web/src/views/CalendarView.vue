@@ -2,34 +2,31 @@
 import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
 import CountdownsView from '@/views/CountdownsView.vue'
-import { fetchRoutineDateEvents, type RoutineDateEvent } from '@/api/personalRoutines'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { scheduleAtTime, timeLanes, validateSchedule } from '@/utils/calendarPlanning'
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { moveTaskSchedule, sameSchedule, scheduleSnapshot, taskCalendarEntries, type TaskSchedule } from '@/utils/taskSchedule'
 import { useTaskViewMemory, useTaskScrollMemory } from '@/composables/taskViewMemory'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { fetchAlternateWorkWeek, saveAlternateWorkWeek } from '@/api/workSchedule'
 import {
-  fetchHolidayEvents,
   fetchHolidaySettings,
   saveHolidayReminder,
   saveHolidaySettings,
   type HolidayDayType,
   type HolidayEvent,
   type HolidaySettings,
-  type HolidayYearSource,
 } from '@/api/holiday'
 import {
   createFamilyImportantDate,
   convertCalendarDate,
   deleteFamilyImportantDate,
-  fetchFamilyImportantDates,
   updateFamilyImportantDate,
   type FamilyImportantDate,
   type FamilyImportantDateEvent,
@@ -41,7 +38,8 @@ import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import AttendancePanel from '@/components/calendar/AttendancePanel.vue'
 import WeatherPanel from '@/components/calendar/WeatherPanel.vue'
 import { useWeatherStore } from '@/stores/weather'
-import { fetchCalendarTianrenReadings, type TianrenReading } from '@/api/tianren'
+import { useCalendarSources } from '@/stores/calendarSources'
+import { calendarHolidayRange, calendarIso as iso, calendarMonthRange, calendarVisibleRange, type CalendarMode } from '@/utils/calendarRange'
 import { weatherAdvice, weatherName, weatherTemperature } from '@/utils/weather'
 import type { AttendanceDay } from '@/api/attendance'
 import { attendanceCaption, attendanceStatus, leaveDescription } from '@/utils/attendancePresentation'
@@ -82,9 +80,7 @@ const route = useRoute()
 const weather = useWeatherStore()
 const weatherPanel = ref<InstanceType<typeof WeatherPanel> | null>(null)
 const attendancePanel = ref<InstanceType<typeof AttendancePanel> | null>(null)
-const calendarReadings = ref<TianrenReading[]>([])
-const readingsLoading = ref(false), readingsError = ref('')
-let readingsSequence = 0
+const sources = useCalendarSources()
 
 const calendarMemory = useTaskViewMemory('calendar', () => ({ date:data.today, view:'month', plannerOpen:window.innerWidth>640 }))
 const now = new Date(`${data.today}T00:00:00`)
@@ -94,12 +90,15 @@ const calD = ref(now.getDate())
 watch([calY, calM], ([year, month]) => {
   calD.value = Math.min(calD.value, new Date(year, month + 1, 0).getDate())
 })
-type CalendarMode = 'year' | 'month' | 'week' | 'day'
 const viewMode = computed<CalendarMode>({ get:()=>['year','month','week','day'].includes(calendarMemory.value.view) ? calendarMemory.value.view as CalendarMode : 'month', set:value=>{calendarMemory.value.view=value} })
 watch(()=>calendarMemory.value.date, value=>{ const date=new Date(`${value}T00:00:00`);if(!Number.isFinite(date.getTime()) || iso(date)!==value)return;calY.value=date.getFullYear();calM.value=date.getMonth();calD.value=date.getDate() },{immediate:true})
 watch([calY,calM,calD],()=>{calendarMemory.value.date=iso(new Date(calY.value,calM.value,calD.value))})
 const attendanceMode = ref(localStorage.getItem(`wao-attendance-mode:${session.currentUser.id}`) === 'true')
-const attendanceDays = ref<AttendanceDay[]>([])
+const attendanceDays = computed(() => {
+  if (!attendanceMode.value || calendarMemberId.value !== session.userId) return []
+  const view = sources.attendance.get(attendanceRange.value)?.data
+  return (view?.config.status === 'UNCONFIGURED' ? view.days.filter(day => day.manualOverride) : view?.days) ?? []
+})
 const attendanceByDate = computed(() => new Map(attendanceDays.value.map(day => [day.date, day])))
 function expectedAttendanceWorkday(day: AttendanceDay) {
   const holiday = holidayEvents.value.find(event => event.date === day.date && event.category === 'CHINA' && event.dayType !== 'FESTIVAL')
@@ -118,18 +117,18 @@ function dayAttendance(date: string) {
 const selectedAttendanceDate = ref<string | null>(null)
 /** 日历默认只看当前人；切换后才加载另一成员的任务，避免跨成员任务默认混在一起。 */
 const calendarMemberId = ref(session.currentUser.id)
-watch(() => session.currentUser.id, (memberId) => {
+watch(() => sources.owner, () => {
+  const memberId = session.userId
   calendarMemberId.value = memberId
   attendanceMode.value = localStorage.getItem(`wao-attendance-mode:${memberId}`) === 'true'
 }, { immediate: true })
 watch(attendanceMode, (enabled) => {
   localStorage.setItem(`wao-attendance-mode:${session.currentUser.id}`, String(enabled))
-  if (!enabled) { attendanceDays.value = []; selectedAttendanceDate.value = null }
+  if (!enabled) selectedAttendanceDate.value = null
 })
 watch(calendarMemberId, (memberId) => {
   if (memberId !== session.currentUser.id) {
     attendanceMode.value = false
-    attendanceDays.value = []
   }
 })
 
@@ -152,8 +151,8 @@ watch(() => session.currentUser.id, (memberId) => {
 
 const thisWeekInfo = computed(() => workWeekForDate(data.today, workSchedule.value))
 const workScheduleState = computed(() => {
-  if (workScheduleLoading.value) return { label: '我的大小周 · 读取中', dot: '#9A9DA9' }
   if (workScheduleLoadError.value) return { label: '我的大小周 · 读取失败', dot: '#D9634C' }
+  if (workScheduleLoading.value && !thisWeekInfo.value) return { label: '', dot: '#9A9DA9' }
   if (!thisWeekInfo.value) return { label: '设置我的大小周', dot: '#9A9DA9' }
   return {
     label: `本周 · ${thisWeekInfo.value.label} · ${thisWeekInfo.value.restLabel}`,
@@ -162,17 +161,21 @@ const workScheduleState = computed(() => {
 })
 
 async function loadWorkSchedule() {
+  const owner = sources.owner
+  if (!owner) return
   workScheduleLoading.value = true
   workScheduleLoadError.value = ''
   try {
-    workSchedule.value = await fetchAlternateWorkWeek(data.today)
+    const saved = await fetchAlternateWorkWeek(data.today)
+    if (owner !== sources.owner) return
+    workSchedule.value = saved
     if (showWorkScheduleConfig.value && !localStorage.getItem(workScheduleDraftKey.value)) {
       copyWorkSchedule(workScheduleDraft, workSchedule.value)
     }
   } catch (error) {
-    workScheduleLoadError.value = error instanceof Error ? error.message : '读取大小周配置失败'
+    if (owner === sources.owner) workScheduleLoadError.value = error instanceof Error ? error.message : '读取大小周配置失败'
   } finally {
-    workScheduleLoading.value = false
+    if (owner === sources.owner) workScheduleLoading.value = false
   }
 }
 
@@ -224,68 +227,48 @@ async function submitWorkSchedule() {
   }
 }
 
-// ---------- 内置节假日 ----------
-const holidayEvents = ref<HolidayEvent[]>([])
-const holidayYears = ref<HolidayYearSource[]>([])
-const holidayState = ref<'loading' | 'ready' | 'error'>('loading')
-let holidayRequestSequence = 0
+// ---------- 日历数据 ----------
 const legacyDateManager = ref(route.query.dates === '1')
 watch(() => route.query.dates, value => { if (value === '1') legacyDateManager.value = true })
-watch(() => session.currentUser.id, () => { routineDateEvents.value = []; legacyDateManager.value = false; void loadRoutineDates() })
-const routineDateEvents = ref<RoutineDateEvent[]>([])
-const routineDateError = ref('')
-let routineDateSequence = 0
-async function loadRoutineDates() {
-  const sequence = ++routineDateSequence
-  const { from, to } = visibleRange()
-  try {
-    const events = await fetchRoutineDateEvents(iso(from), iso(to))
-    if (sequence === routineDateSequence) { routineDateEvents.value = events; routineDateError.value = '' }
-  } catch {
-    if (sequence === routineDateSequence) { routineDateEvents.value = []; routineDateError.value = '日期记录读取失败' }
-  }
-}
-const importantDateItems = ref<FamilyImportantDate[]>([])
-const importantDateEvents = ref<FamilyImportantDateEvent[]>([])
-const importantDateState = ref<'loading' | 'ready' | 'error'>('loading')
-const importantDateLoadError = ref('')
-const importantDateChannelAvailable = ref(false)
-const importantDateChannelHint = ref('正在读取飞书提醒通道状态…')
-const importantDateGroupChannelAvailable = ref(false)
-const importantDateGroupChannelHint = ref('正在读取 WAO 提醒通道状态…')
-let importantDateRequestSequence = 0
 
-/** 当前视图真实可见的日期窗，年视图覆盖完整自然年。 */
 function visibleRange() {
-  if (viewMode.value === 'year') {
-    return { from: new Date(calY.value, 0, 1), to: new Date(calY.value, 11, 31) }
-  }
-  if (viewMode.value === 'day') {
-    const day = new Date(calY.value, calM.value, calD.value)
-    return { from: day, to: day }
-  }
-  if (viewMode.value === 'week') {
-    const pivot = new Date(calY.value, calM.value, calD.value)
-    const offset = preferences.weekStart === '周日' ? pivot.getDay() : (pivot.getDay() + 6) % 7
-    const from = new Date(pivot)
-    from.setDate(pivot.getDate() - offset)
-    const to = new Date(from)
-    to.setDate(from.getDate() + 6)
-    return { from, to }
-  }
-  const first = new Date(calY.value, calM.value, 1)
-  const offset = preferences.weekStart === '周日' ? first.getDay() : (first.getDay() + 6) % 7
-  const days = new Date(calY.value, calM.value + 1, 0).getDate()
-  const cellCount = Math.ceil((offset + days) / 7) * 7
-  const from = new Date(calY.value, calM.value, 1 - offset)
-  const to = new Date(from)
-  to.setDate(from.getDate() + cellCount - 1)
-  return { from, to }
+  return calendarVisibleRange(calY.value, calM.value, calD.value, viewMode.value, preferences.weekStart === '周日')
 }
-
-const attendanceRange = computed(() => {
-  return { from: iso(new Date(calY.value, calM.value, 1)), to: iso(new Date(calY.value, calM.value + 1, 0)) }
+const visibleDates = computed(() => {
+  const { from, to } = visibleRange()
+  return { from: iso(from), to: iso(to) }
 })
+const attendanceRange = computed(() => calendarMonthRange(calY.value, calM.value))
+const holidayRange = computed(() => calendarHolidayRange(visibleDates.value, attendanceRange.value))
+const holiday = computed(() => sources.holidays.get(holidayRange.value))
+const holidayEvents = computed(() => holiday.value?.data?.events ?? [])
+const holidayState = computed(() => holiday.value?.data ? 'ready' : holiday.value?.error ? 'error' : 'loading')
+
+const dateRecords = computed(() => sources.dateRecords.get(visibleDates.value))
+const routineDateEvents = computed(() => dateRecords.value?.data ?? [])
+const routineDateError = computed(() => dateRecords.value?.error || '')
+
+const importantDates = computed(() => sources.importantDates.get(visibleDates.value))
+const importantDateItems = computed(() => importantDates.value?.data?.items ?? [])
+const importantDateEvents = computed(() => importantDates.value?.data?.events ?? [])
+const importantDateLoadError = computed(() => importantDates.value?.error || '')
+const importantDateState = computed(() => importantDates.value?.data ? 'ready' : importantDateLoadError.value ? 'error' : 'loading')
+const importantDateChannelAvailable = computed(() => Boolean(importantDates.value?.data?.reminderChannelAvailable))
+const importantDateChannelHint = computed(() => importantDates.value?.data?.reminderChannelHint || '')
+const importantDateGroupChannelAvailable = computed(() => Boolean(importantDates.value?.data?.groupChannelAvailable))
+const importantDateGroupChannelHint = computed(() => importantDates.value?.data?.groupChannelHint || 'WAO 提醒通道暂不可用')
+
+const showReadings = computed(() => weather.loaded && weather.prefs.readingsVisible && calendarMemberId.value === session.userId)
+const readings = computed(() => showReadings.value ? sources.readings.get(visibleDates.value) : undefined)
+const calendarReadings = computed(() => readings.value?.data ?? [])
+const readingsError = computed(() => readings.value?.error || '')
+
+function loadRoutineDates() { return sources.dateRecords.read(visibleDates.value) }
+function loadHolidays() { return sources.holidays.read(holidayRange.value) }
+function loadImportantDates() { return sources.importantDates.read(visibleDates.value) }
+function loadCalendarReadings() {
+  if (showReadings.value) return sources.readings.read(visibleDates.value)
+}
 
 function toggleAttendanceMode() {
   if (calendarMemberId.value !== session.currentUser.id) {
@@ -300,86 +283,46 @@ async function toggleWeatherVisibility(field: 'calendarVisible' | 'readingsVisib
   if (!saved) toast(weather.error || '天气设置尚未读取，请稍后重试', 'ri-error-warning-line')
 }
 
-/** 拉取内置节假日；序号避免快速翻页时旧响应覆盖新日期窗。 */
-async function loadHolidays() {
-  const requestSequence = ++holidayRequestSequence
-  const { from, to } = visibleRange()
-  holidayState.value = 'loading'
-  try {
-    // Attendance always summarizes the whole month, even in day/week views.
-    const result = await fetchHolidayEvents(
-      iso(from) < attendanceRange.value.from ? iso(from) : attendanceRange.value.from,
-      iso(to) > attendanceRange.value.to ? iso(to) : attendanceRange.value.to,
-    )
-    if (requestSequence !== holidayRequestSequence) return
-    holidayEvents.value = result.events
-    holidayYears.value = result.years
-    holidayState.value = 'ready'
-  } catch {
-    if (requestSequence !== holidayRequestSequence) return
-    holidayEvents.value = []
-    holidayYears.value = []
-    holidayState.value = 'error'
-  }
-}
+const warmReadAge = 5_000
+watch([() => holidayRange.value.from, () => holidayRange.value.to, () => sources.owner], () => {
+  void sources.holidays.read(holidayRange.value, warmReadAge)
+}, { immediate: true })
+watch([() => visibleDates.value.from, () => visibleDates.value.to, () => sources.owner], () => {
+  void sources.importantDates.read(visibleDates.value, warmReadAge)
+  void sources.dateRecords.read(visibleDates.value, warmReadAge)
+}, { immediate: true })
+watch([() => visibleDates.value.from, () => visibleDates.value.to, showReadings, () => sources.owner], () => {
+  if (showReadings.value) void sources.readings.read(visibleDates.value, warmReadAge)
+}, { immediate: true })
 
-/** 拉取当前成员维护的家庭重要日；旧日期窗响应不能覆盖快速翻页后的结果。 */
-async function loadImportantDates() {
-  const requestSequence = ++importantDateRequestSequence
-  const { from, to } = visibleRange()
-  importantDateState.value = 'loading'
-  importantDateLoadError.value = ''
-  try {
-    const result = await fetchFamilyImportantDates(iso(from), iso(to))
-    if (requestSequence !== importantDateRequestSequence) return
-    importantDateItems.value = result.items
-    importantDateEvents.value = result.events
-    importantDateChannelAvailable.value = result.reminderChannelAvailable
-    importantDateChannelHint.value = result.reminderChannelHint
-    importantDateGroupChannelAvailable.value = Boolean(result.groupChannelAvailable)
-    importantDateGroupChannelHint.value = result.groupChannelHint || 'WAO 提醒通道暂不可用'
-    importantDateState.value = 'ready'
-  } catch (error) {
-    if (requestSequence !== importantDateRequestSequence) return
-    importantDateItems.value = []
-    importantDateEvents.value = []
-    importantDateLoadError.value = error instanceof Error ? error.message : '读取家庭重要日失败'
-    importantDateState.value = 'error'
-  }
-}
-
-function loadCalendarSources() {
-  loadHolidays()
-  loadImportantDates()
-  loadRoutineDates()
-  loadCalendarReadings()
-}
-
-async function loadCalendarReadings() {
-  const request = ++readingsSequence
-  calendarReadings.value = []; readingsError.value = ''; readingsLoading.value = false
-  if (!weather.loaded || !weather.prefs.readingsVisible || calendarMemberId.value !== session.currentUser.id) return
-  const { from, to } = visibleRange()
-  readingsLoading.value = true
-  try {
-    const rows = await fetchCalendarTianrenReadings(iso(from), iso(to))
-    if (request === readingsSequence) calendarReadings.value = rows
-  } catch (e) { if (request === readingsSequence) readingsError.value = e instanceof Error ? e.message : '卦名读取失败' }
-  finally { if (request === readingsSequence) readingsLoading.value = false }
-}
-watch([() => weather.loaded, () => weather.prefs.readingsVisible, calendarMemberId, () => session.currentUser.id], loadCalendarReadings)
-
-function iso(d: Date) {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
+const calendarPoller = createVisibilityPoller(() => Promise.all([
+  sources.holidays.read(holidayRange.value, 60_000),
+  sources.importantDates.read(visibleDates.value, 60_000),
+  sources.dateRecords.read(visibleDates.value, 60_000),
+  showReadings.value ? sources.readings.read(visibleDates.value, warmReadAge) : undefined,
+  attendanceMode.value && calendarMemberId.value === session.userId
+    ? sources.attendance.read(attendanceRange.value, warmReadAge) : undefined,
+]), () => 60_000)
 
 onMounted(() => {
-  loadWorkSchedule()
-  loadHolidaySettings()
-  loadCalendarSources()
+  void loadWorkSchedule()
+  void loadHolidaySettings()
+  calendarPoller.start(false)
 })
-watch([calY, calM, calD, viewMode, () => preferences.weekStart], loadCalendarSources)
+onBeforeUnmount(calendarPoller.stop)
+watch(() => sources.owner, () => {
+  selectedAttendanceDate.value = null
+  legacyDateManager.value = false
+  showHolidaySettings.value = false
+  activeHoliday.value = null
+  showImportantDates.value = false
+  importantDateEditorOpen.value = false
+  holidaySettings.value = null
+  workSchedule.value = defaultAlternateWorkWeek(data.today)
+  showWorkScheduleConfig.value = false
+  void loadWorkSchedule()
+  void loadHolidaySettings()
+})
 
 // ---------- 图例：固定来源 ----------
 const legend = computed(() => {
@@ -511,6 +454,7 @@ const searchResults = computed(() => {
 })
 
 async function selectSearchResult(event: CalEvt) {
+  const item = event.importantDate && importantDateItems.value.find(value => value.id === event.importantDate?.importantDateId)
   const date = new Date(`${event.date}T00:00:00`)
   calY.value = date.getFullYear()
   calM.value = date.getMonth()
@@ -518,7 +462,10 @@ async function selectSearchResult(event: CalEvt) {
   viewMode.value = 'day'
   calendarSearch.value = ''
   await nextTick()
-  if (event.go) event.go()
+  if (item) {
+    showImportantDates.value = true
+    editImportantDate(item)
+  } else if (event.go) event.go()
   else searchPreview.value = event
 }
 
@@ -712,17 +659,20 @@ const holidaySettingsSaving = ref(false)
 const holidaySettingsSaveError = ref('')
 const holidayCategoryDraft = ref<string[]>([])
 const holidaySettingsDraftKey = computed(() => `wao-holiday-settings-draft:${session.currentUser.id || 'anonymous'}`)
-const missingHolidayYears = computed(() => holidayYears.value.filter((year) => !year.officialScheduleAvailable))
+const missingHolidayYears = computed(() => holiday.value?.data?.years.filter(year => !year.officialScheduleAvailable) ?? [])
 
 async function loadHolidaySettings() {
+  const owner = sources.owner
+  if (!owner) return
   holidaySettingsLoading.value = true
   holidaySettingsLoadError.value = ''
   try {
-    holidaySettings.value = await fetchHolidaySettings()
+    const settings = await fetchHolidaySettings()
+    if (owner === sources.owner) holidaySettings.value = settings
   } catch (error) {
-    holidaySettingsLoadError.value = error instanceof Error ? error.message : '读取节日设置失败'
+    if (owner === sources.owner) holidaySettingsLoadError.value = error instanceof Error ? error.message : '读取节日设置失败'
   } finally {
-    holidaySettingsLoading.value = false
+    if (owner === sources.owner) holidaySettingsLoading.value = false
   }
 }
 
@@ -755,9 +705,13 @@ async function submitHolidaySettings() {
   holidaySettingsSaving.value = true
   holidaySettingsSaveError.value = ''
   try {
-    holidaySettings.value = await saveHolidaySettings(holidayCategoryDraft.value)
+    const owner = sources.owner
+    const saved = await saveHolidaySettings(holidayCategoryDraft.value)
+    if (!owner || owner !== sources.owner) return
+    holidaySettings.value = saved
     localStorage.removeItem(holidaySettingsDraftKey.value)
     showHolidaySettings.value = false
+    sources.holidays.invalidate(holidayRange.value)
     await loadHolidays()
     toast(holidayCategoryDraft.value.length
       ? `已订阅 ${holidayCategoryDraft.value.length} 类国际节日`
@@ -816,14 +770,22 @@ async function submitHolidayReminder() {
   holidayReminderSaving.value = true
   holidayReminderSaveError.value = ''
   try {
+    const owner = sources.owner
+    const draftKey = holidayReminderDraftKey.value
     const saved = await saveHolidayReminder(holiday.code, {
       enabled: holidayReminderEnabled.value,
       reminderTime: holidayReminderEnabled.value ? holidayReminderTime.value : null,
     })
-    localStorage.removeItem(holidayReminderDraftKey.value)
-    holidayEvents.value = holidayEvents.value.map((event) => event.code === holiday.code
-      ? { ...event, reminderEnabled: saved.enabled, reminderTime: saved.reminderTime }
-      : event)
+    if (!owner || owner !== sources.owner) return
+    localStorage.removeItem(draftKey)
+    const range = holidayRange.value
+    sources.holidays.invalidate(range)
+    sources.holidays.update(range, value => ({
+      ...value,
+      events: value.events.map(event => event.code === holiday.code
+        ? { ...event, reminderEnabled: saved.enabled, reminderTime: saved.reminderTime }
+        : event),
+    }))
     activeHoliday.value = null
     toast(saved.enabled ? `${holiday.name}提醒已设为 ${saved.reminderTime}` : `${holiday.name}提醒已关闭`,
       saved.enabled ? 'ri-notification-3-line' : 'ri-notification-off-line')
@@ -1031,6 +993,7 @@ async function submitImportantDate() {
   }
   importantDateSaving.value = true
   importantDateSaveError.value = ''
+  const owner = sources.owner
   const draftKey = importantDateDraftKey.value
   const payload: SaveFamilyImportantDate = {
     ...importantDateDraft,
@@ -1044,10 +1007,12 @@ async function submitImportantDate() {
     } else {
       await createFamilyImportantDate(payload)
     }
+    if (owner !== sources.owner) return
     localStorage.removeItem(draftKey)
     const name = payload.name
     editingImportantDateId.value = null
     importantDateEditorOpen.value = false
+    sources.importantDates.invalidate(visibleDates.value)
     await loadImportantDates()
     toast(`${name}已保存，并会每年显示在日历中`, 'ri-heart-3-line')
     window.dispatchEvent(new Event('wao-home-date-changed'))
@@ -1060,15 +1025,18 @@ async function submitImportantDate() {
 
 async function removeImportantDate(value: FamilyImportantDate) {
   if (!window.confirm(`删除“${value.name}”？日历事件和飞书提醒也会一并删除。`)) return
+  const owner = sources.owner
   importantDateDeletingId.value = value.id
   importantDateSaveError.value = ''
   try {
     await deleteFamilyImportantDate(value.id)
+    if (owner !== sources.owner) return
     localStorage.removeItem(`wao-family-important-date-draft:${session.currentUser.id || 'anonymous'}:${value.id}`)
     if (editingImportantDateId.value === value.id) {
       editingImportantDateId.value = null
       importantDateEditorOpen.value = false
     }
+    sources.importantDates.invalidate(visibleDates.value)
     await loadImportantDates()
     toast(`${value.name}已删除`, 'ri-delete-bin-line')
     window.dispatchEvent(new Event('wao-home-date-changed'))
@@ -1152,7 +1120,7 @@ function continueCreateReminder() {
 // 考勤统计默认收起，数据仍持续供日历事件使用。
 const showAttendance = ref(false)
 watch(selectedAttendanceDate, (date) => { if (date) showAttendance.value = true })
-watch(() => session.currentUser.id, () => { showAttendance.value = false })
+watch(() => sources.owner, () => { showAttendance.value = false })
 const searchOpen = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
 async function openSearch() {
@@ -1315,8 +1283,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
         <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
         <button v-if="attendanceMode" class="attendance-resync" type="button" :disabled="!attendancePanel?.canSync" :title="attendancePanel?.canSync ? '重新同步当前范围的 Moka 考勤' : '启用 Moka 考勤并等待当前同步完成后即可重试'" @click="attendancePanel?.sync()"><i :class="attendancePanel?.syncing ? 'ri-loader-4-line spinning' : 'ri-refresh-line'"></i>{{ attendancePanel?.syncing ? '同步中…' : '重新同步' }}</button>
         <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
-        <span v-if="holidayState === 'loading'" class="holiday-status"><i class="ri-loader-4-line spin"></i>节假日加载中</span>
-        <button v-else-if="holidayState === 'error'" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
+        <button v-if="holiday?.error" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
         <div class="spacer"></div>
         <WaoButton class="planner-toggle" aria-label="任务排期" title="任务排期" :aria-pressed="plannerOpen" @click="plannerOpen=!plannerOpen"><i class="ri-calendar-todo-line" aria-hidden="true" /><span>任务排期</span></WaoButton>
         <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
@@ -1333,14 +1300,14 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
         <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日历设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日历设置</span></summary><div class="calendar-menu-popover">
           <button v-if="calendarMemberId === session.userId" class="mobile-day-records" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
           <button type="button" @click="weatherPanel?.openSettings()"><i class="ri-sun-line"></i><span><b>天气位置</b><small>选择或更换天气城市</small></span></button>
-          <button class="holiday-settings-entry" type="button" @click="openHolidaySettings"><i class="ri-earth-line"></i><span><b>节日设置</b><small>{{ holidaySettings?.selectedInternationalCategories.length ?? 0 }} 类国际节日</small></span></button>
+          <button class="holiday-settings-entry" type="button" @click="openHolidaySettings"><i class="ri-earth-line"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
           <button type="button" @click="legacyDateManager = true"><i class="ri-calendar-event-line"></i><span><b>日期记录</b><small>倒数日、纪念日与生日</small></span></button>
-          <button class="important-date-entry" type="button" @click="openImportantDateManager"><i :class="importantDateState === 'loading' ? 'ri-loader-4-line spinning' : importantDateState === 'error' ? 'ri-error-warning-line' : 'ri-heart-3-line'"></i><span><b>提醒事项</b><small>{{ importantDateState === 'error' ? '读取失败' : `${importantDateItems.length} 个` }}</small></span></button>
+          <button class="important-date-entry" type="button" @click="openImportantDateManager"><i class="ri-heart-3-line"></i><span><b>提醒事项</b><small v-if="importantDateState === 'error'">读取失败</small><small v-else-if="importantDateState === 'ready'">{{ importantDateItems.length }} 个</small></span></button>
           <button class="work-schedule" type="button" @click="openWorkScheduleConfig"><span class="cd-dot" :style="{ background: workScheduleState.dot }"></span><span><b>大小周配置</b><small>{{ workScheduleState.label }}</small></span></button>
         </div></details>
       </div>
       <details class="calendar-auxiliary">
-        <summary>天气与辅助信息<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用 · 展开重试</span><span v-else-if="weather.forecasting" class="auxiliary-status" role="status">正在更新天气…</span></summary>
+        <summary>天气与辅助信息<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用 · 展开重试</span></summary>
         <div class="calendar-auxiliary-content">
           <div class="calendar-visibility" role="group" aria-label="日历显示内容">
             <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日历天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日历天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
@@ -1354,8 +1321,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
     </div>
 
 
-    <p v-if="readingsLoading" class="holiday-status">正在读取已保存卦名…</p>
-    <p v-else-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
+    <p v-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
     <div class="cal-body" :class="{ 'has-planner':plannerOpen }">
       <CalendarTaskPlanner v-if="plannerOpen" ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @close="plannerOpen=false" />
       <div class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日历内容，可滚动查看">
@@ -1366,11 +1332,6 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
           <div class="legend">
             <span v-for="l in legend" :key="l.label" class="leg"><span class="leg-dot" :style="{ background: l.color }"></span>{{ l.label }}</span>
           </div>
-        </div>
-        <div v-if="missingHolidayYears.length" class="holiday-source-warning">
-          <i class="ri-information-line"></i>
-          <span>{{ missingHolidayYears.map((year) => `${year.year} 年`).join('、') }}法定放假调休安排尚未收录；当前只显示可由历法确定的节日本日，不推测调休。</span>
-          <a :href="missingHolidayYears[0]!.sourceUrl" target="_blank" rel="noopener">查看历法来源</a>
         </div>
         <template v-if="viewMode === 'month'"><div class="dows">
           <div v-for="d in DOWS" :key="d" class="dow">{{ d }}</div>
@@ -1489,6 +1450,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
         </button>
         <div v-show="showAttendance" class="attendance-sidebar-content">
           <AttendancePanel
+            :key="sources.owner"
             ref="attendancePanel"
             :active="attendanceMode"
             :holidays="holidayEvents"
@@ -1496,7 +1458,6 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
             :from="attendanceRange.from"
             :to="attendanceRange.to"
             :selected-date="selectedAttendanceDate"
-            @loaded="attendanceDays = $event"
             @close-day="selectedAttendanceDate = null"
           />
         </div>
@@ -1533,7 +1494,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
           <button class="cd-close" aria-label="关闭大小周配置" :disabled="workScheduleSaving" @click="closeWorkScheduleConfig"><i class="ri-close-line"></i></button>
         </div>
         <div class="work-schedule-body">
-          <div v-if="workScheduleLoading" class="work-schedule-state"><i class="ri-loader-4-line spinning"></i>正在读取已保存的大小周配置…</div>
+          <div v-if="workScheduleLoading" class="work-schedule-state" aria-busy="true"></div>
           <div v-else-if="workScheduleLoadError" class="work-schedule-state error">
             <span>读取失败：{{ workScheduleLoadError }}</span>
             <button type="button" @click="retryLoadWorkSchedule">重新读取</button>
@@ -1661,7 +1622,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
               </div>
               <button type="button" @click="startNewImportantDate()"><i class="ri-add-line"></i>新增提醒事项</button>
             </div>
-            <div v-if="importantDateState === 'loading'" class="work-schedule-state"><i class="ri-loader-4-line spinning"></i>正在读取已保存的重要日…</div>
+            <div v-if="importantDateState === 'loading'" aria-busy="true"></div>
             <div v-else-if="importantDateState === 'error'" class="work-schedule-state error">
               <span>读取失败：{{ importantDateLoadError }}</span>
               <button type="button" @click="loadImportantDates">重新读取</button>
@@ -1704,7 +1665,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
           <button class="cd-close" aria-label="关闭节日设置" :disabled="holidaySettingsSaving" @click="closeHolidaySettings"><i class="ri-close-line"></i></button>
         </div>
         <div class="holiday-modal-body">
-          <div v-if="holidaySettingsLoading" class="work-schedule-state"><i class="ri-loader-4-line spinning"></i>正在读取节日设置…</div>
+          <div v-if="holidaySettingsLoading" class="work-schedule-state" aria-busy="true"></div>
           <div v-else-if="holidaySettingsLoadError || !holidaySettings" class="work-schedule-state error">
             <span>读取失败：{{ holidaySettingsLoadError || '没有拿到节日设置' }}</span>
             <button type="button" @click="loadHolidaySettings">重新读取</button>
@@ -1717,6 +1678,10 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
                 <span><b>{{ category.name }}</b><small>{{ category.description }}</small></span>
               </label>
             </div>
+            <p v-for="year in missingHolidayYears" :key="year.year" class="holiday-setting-note">
+              {{ year.year }} 年调休安排待收录。
+              <a :href="year.sourceUrl" target="_blank" rel="noopener">查看历法来源</a>
+            </p>
             <p class="holiday-setting-note">关闭类别会同时关闭该类别下已经设置的提醒，避免隐藏的节日仍然发送通知。</p>
             <div v-if="holidaySettingsSaveError" class="work-schedule-state error compact">保存失败：{{ holidaySettingsSaveError }}。选择草稿仍在，可直接重试。</div>
             <div class="work-schedule-actions">
@@ -2345,21 +2310,7 @@ button.holiday-status { cursor: pointer; }
   padding: 0 20px 20px;
   overflow-y: auto;
 }
-.holiday-source-warning {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  margin: 0 14px 12px;
-  padding: 9px 11px;
-  border: 1px solid var(--wao-warning-line);
-  border-radius: 8px;
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
-  font-size: var(--wao-font-caption);
-  line-height: 1.5;
-}
-.holiday-source-warning span { flex: 1; }
-.holiday-source-warning a { flex-shrink: 0; color: var(--wao-warning-strong); }
+
 .holiday-modal {
   position: fixed;
   top: 50%;
@@ -2537,8 +2488,6 @@ button.holiday-status { cursor: pointer; }
 .field-error { color: var(--wao-danger) !important; }.field-error button { padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); cursor: pointer; }
 @container app-main (max-width: 640px) {
   .cal { padding-inline: 12px; }
-  .holiday-source-warning { flex-wrap: wrap; }
-  .holiday-source-warning a { margin-left: 22px; }
   .calendar-visibility { flex-basis: 100%; }
   .cal-heading-row { position: relative; }
   .calendar-menu { position: static; }
@@ -2558,7 +2507,7 @@ button.holiday-status { cursor: pointer; }
 }
 /* 月视图均分剩余高度；时间轴只由 cal-card 滚动。 */
 .cal-month .cal-card { display: flex; flex-direction: column; overflow: hidden; }
-.cal-head, .dows, .holiday-source-warning { flex-shrink: 0; }
+.cal-head, .dows { flex-shrink: 0; }
 .cal-head { gap: 12px; flex-wrap: wrap; padding: 12px 16px; }
 .cal-month .week { flex: 1; min-height: 0; }
 .cal-month .day { min-height: 0; display: flex; flex-direction: column; padding: 4px 6px; }

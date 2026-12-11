@@ -123,3 +123,8 @@ button:disabled {
   white-space: nowrap !important;
   border: 0 !important;
 }
+
+/* Reserve a small surface for a cold read. Refreshes keep the rendered content. */
+.wao-read-placeholder {
+  min-block-size: var(--wao-space-4);
+}

@@ -505,7 +505,7 @@ watch(() => true, load, { immediate: true })
         <span class="secure"><i class="ri-shield-keyhole-line"></i>凭据由 AES-256-GCM 加密</span>
       </div>
 
-      <div v-if="!loaded && busy" class="empty-state"><i class="ri-loader-4-line spin"></i><b>正在读取账号…</b></div>
+      <div v-if="!loaded && busy" class="empty-state" aria-busy="true"></div>
       <div v-else-if="accounts.length === 0" class="empty-state">
         <i class="ri-shield-user-line"></i><b>还没有 AI 账号</b><p>从上方 OAuth 登录，或添加模型网关 / DeepSeek / 自定义 API。</p>
       </div>

@@ -29,7 +29,7 @@ onBeforeUnmount(() => clearInterval(timer))
 <template>
   <aside class="hero-hexagram" aria-label="今日卦象">
     <div class="hexagram-head"><small>天人一卦 · 今日卦象</small></div>
-    <div v-if="loading" class="hexagram-state"><i class="ri-loader-4-line spin"></i>正在读取今日卦象…</div>
+    <div v-if="loading" class="hexagram-state" aria-busy="true"></div>
     <div v-else-if="loadError" class="hexagram-state error" role="alert"><span>{{ loadError }}</span><button type="button" @click="load">重试</button></div>
     <template v-else-if="reading">
       <div class="hexagram-result"><strong>{{ reading.primary.symbol }}</strong><span><b>{{ reading.primary.name }}卦</b><small v-if="reading.relating">变化后 · {{ reading.relating.name }}卦</small><small v-else>今日无变爻</small></span></div>

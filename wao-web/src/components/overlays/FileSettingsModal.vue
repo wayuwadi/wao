@@ -79,7 +79,7 @@ onMounted(load)
     @close="close"
   >
     <form id="file-settings-form" class="file-settings-body" @submit.prevent="save">
-      <div v-if="loading" class="state"><i class="ri-loader-4-line spin"></i>正在读取真实设置…</div>
+      <div v-if="loading" class="state" aria-busy="true"></div>
       <div v-else-if="!loaded" class="load-error" role="alert">
         <i class="ri-error-warning-line"></i><span>{{ error }}</span
         ><button type="button" @click="load">重新读取</button>

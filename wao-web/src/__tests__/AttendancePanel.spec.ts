@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AttendancePanel from '@/components/calendar/AttendancePanel.vue'
 import { fetchAttendance, syncAttendance, type AttendanceView } from '@/api/attendance'
+import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import type { HolidayEvent } from '@/api/holiday'
 
@@ -22,6 +23,10 @@ const view = (status: AttendanceView['config']['status'], lastError: string | nu
 async function panel() {
   const pinia = createPinia()
   setActivePinia(pinia)
+  useSessionStore(pinia).accept({
+    accountId: 'attendance-account', member: { id: 'attendance-member', name: '测试', initial: '测', color: '#000', role: '' },
+    identities: [], createdAt: '2026-01-01T00:00:00',
+  })
   vi.spyOn(useDataStore(pinia), 'reloadVault').mockResolvedValue(true)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
   await router.push('/')

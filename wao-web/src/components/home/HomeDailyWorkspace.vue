@@ -103,7 +103,7 @@ const writings = computed(() =>
       <header>
         <div>
           <h2 id="home-today-title">
-            今日待办 <span v-if="data.loadStates.tasks === 'loaded'">{{ todayTasks.length }}</span>
+            今日待办 <span v-if="todayTasks.length || data.loadStates.tasks === 'loaded'">{{ todayTasks.length }}</span>
           </h2>
           <p>我负责或参与 · 含逾期未完成</p>
         </div>
@@ -112,13 +112,7 @@ const writings = computed(() =>
       <p v-if="data.loadErrors.tasks" class="state error" role="alert">
         待办读取失败 <button @click="data.hydrate()">重试</button>
       </p>
-      <p
-        v-else-if="['idle', 'loading'].includes(data.loadStates.tasks)"
-        class="state"
-        role="status"
-      >
-        正在读取待办…
-      </p>
+      <div v-else-if="!todayTasks.length && ['idle', 'loading'].includes(data.loadStates.tasks)" class="wao-read-placeholder" aria-busy="true"></div>
       <ul v-else-if="todayTasks.length" class="task-list">
         <li v-for="task in todayTasks.slice(0, 5)" :key="task.id">
           <button class="task-row" @click="ui.openTask(task.id)">
@@ -162,13 +156,7 @@ const writings = computed(() =>
           重试
         </button>
       </p>
-      <p
-        v-else-if="docsLoading || ['idle', 'loading'].includes(data.loadStates.knowledge)"
-        class="state"
-        role="status"
-      >
-        正在读取最近创作…
-      </p>
+      <div v-else-if="!writings.length && (docsLoading || ['idle', 'loading'].includes(data.loadStates.knowledge))" class="wao-read-placeholder" aria-busy="true"></div>
       <ul v-else-if="writings.length" class="writing-list">
         <li v-for="item in writings" :key="item.doc.id">
           <RouterLink
@@ -180,9 +168,7 @@ const writings = computed(() =>
             <small
               ><span>{{ relativeTime(item.doc.updated, now) }}</span
               ><span v-if="item.count !== null">{{ item.count.toLocaleString('zh-CN') }} 字</span
-              ><span v-else>{{
-                data.docLoadErrors[item.doc.id] ? '正文读取失败' : '正在读取字数…'
-              }}</span
+              ><span v-else-if="data.docLoadErrors[item.doc.id]">正文读取失败</span
               ><span class="continue">继续编辑 <i class="ri-arrow-right-s-line" /></span
             ></small>
           </RouterLink>
@@ -212,13 +198,7 @@ const writings = computed(() =>
       <p v-if="data.loadErrors.projects" class="state error" role="alert">
         项目读取失败 <button @click="data.hydrate()">重试</button>
       </p>
-      <p
-        v-else-if="['idle', 'loading'].includes(data.loadStates.projects)"
-        class="state"
-        role="status"
-      >
-        正在读取项目…
-      </p>
+      <div v-else-if="!recentProjects.length && ['idle', 'loading'].includes(data.loadStates.projects)" class="wao-read-placeholder" aria-busy="true"></div>
       <div v-else-if="recentProjects.length" class="project-list">
         <RouterLink
           v-for="project in recentProjects"
@@ -240,8 +220,7 @@ const writings = computed(() =>
       <div class="writing-count-main">
         <h2 id="home-writing-count-title">今日输入</h2>
         <p v-if="data.loadErrors.docs || data.loadErrors.knowledge" class="writing-count-state" role="alert">读取失败 · <button @click="data.loadErrors.knowledge ? data.hydrate() : data.refreshDocs()">重试</button></p>
-        <p v-else-if="docsLoading || ['idle', 'loading'].includes(data.loadStates.knowledge)" class="writing-count-state" role="status">正在统计…</p>
-        <strong v-else>{{ todayNoteCharacters.toLocaleString('zh-CN') }}<small> 字</small></strong>
+        <strong v-else-if="todayNoteCharacters || (!docsLoading && data.loadStates.knowledge === 'loaded')">{{ todayNoteCharacters.toLocaleString('zh-CN') }}<small> 字</small></strong>
         <span>今日新建小记正文字符</span>
       </div>
       <RouterLink to="/notes" class="writing-count-link" aria-label="打开小记">查看小记 <i class="ri-arrow-right-s-line" /></RouterLink>

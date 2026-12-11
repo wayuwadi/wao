@@ -321,7 +321,7 @@ async function removePage(page: HostedPage) {
     </div>
 
     <div v-if="tab === 'files'" class="asset-list">
-      <div v-if="data.fileLoadState === 'loading' && !files.length" class="asset-empty" role="status">正在加载项目文件…</div>
+      <div v-if="data.fileLoadState === 'loading' && !files.length" class="asset-empty" aria-busy="true"></div>
       <div v-if="data.fileLoadState === 'error'" class="asset-error" role="alert">{{ data.fileLoadError }}<WaoButton @click="data.refreshFiles()">重新加载</WaoButton></div>
       <div v-for="file in files" :key="file.id" class="asset-row">
         <i :class="file.icon"></i>
@@ -350,7 +350,7 @@ async function removePage(page: HostedPage) {
     </div>
 
     <div v-else-if="tab === 'images'" class="image-grid">
-      <div v-if="data.loadStates.images === 'loading' && !images.length" class="asset-empty" role="status">正在加载项目图片…</div>
+      <div v-if="data.loadStates.images === 'loading' && !images.length" class="asset-empty" aria-busy="true"></div>
       <div v-if="data.loadStates.images === 'error'" class="asset-error" role="alert">{{ data.loadErrors.images }}<WaoButton @click="data.refreshImages()">重新加载</WaoButton></div>
       <article v-for="image in images" :key="image.id" class="image-card">
         <button
@@ -376,7 +376,7 @@ async function removePage(page: HostedPage) {
     </div>
 
     <div v-else class="asset-list">
-      <div v-if="data.hostedPageLoadState === 'loading'" class="asset-empty" role="status">正在加载项目 HTML…</div>
+      <div v-if="data.hostedPageLoadState === 'loading'" class="asset-empty" aria-busy="true"></div>
       <div v-else-if="data.hostedPageLoadState === 'error'" class="asset-error" role="alert">
         {{ data.hostedPageLoadError }}
         <button @click="data.refreshHostedPages()">重新加载</button>

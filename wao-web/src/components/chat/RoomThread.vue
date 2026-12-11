@@ -2082,7 +2082,7 @@ onBeforeUnmount(() => {
       @auxclick="openMessageLink"
     >
       <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
-      <p v-else-if="!ready" class="im-caption">正在读取消息…</p>
+      <p v-else-if="!ready && !timeline.length" class="im-caption" aria-busy="true"></p>
       <p v-else-if="!timeline.length" class="im-caption">还没有消息，打个招呼吧</p>
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
         {{ older ? '加载中…' : '查看更早消息' }}

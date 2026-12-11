@@ -519,9 +519,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="!feishuSyncRetired" class="config-card">
-      <div v-if="configLoading" class="state-inline">
-        <i class="ri-loader-4-line spin"></i>正在读取群聊与发言人…
-      </div>
+      <div v-if="configLoading" class="state-inline" aria-busy="true"></div>
       <div v-else-if="!config" class="state-inline error">
         <i class="ri-error-warning-line"></i><span>{{ configError || '配置读取失败' }}</span>
         <button type="button" @click="loadConfig">重试</button>
@@ -752,9 +750,7 @@ onBeforeUnmount(() => {
 
     <div class="archive-layout">
       <section class="report-panel">
-        <div v-if="detailLoading" class="detail-state">
-          <i class="ri-loader-4-line spin"></i>正在读取复盘详情…
-        </div>
+        <div v-if="detailLoading" class="detail-state" aria-busy="true"></div>
         <div v-else-if="detailError" class="detail-state error">
           <i class="ri-error-warning-line"></i><span>{{ detailError }}</span>
           <button type="button" @click="selectRun(selectedId)">重试</button>
@@ -880,9 +876,7 @@ onBeforeUnmount(() => {
           </div>
           <em>{{ history.length }} 条</em>
         </header>
-        <div v-if="listLoading" class="history-state">
-          <i class="ri-loader-4-line spin"></i>读取中…
-        </div>
+        <div v-if="listLoading" class="history-state" aria-busy="true"></div>
         <div v-else-if="listError" class="history-state error">
           <i class="ri-error-warning-line"></i><span>{{ listError }}</span
           ><button type="button" @click="loadOverview(true)">重试</button>

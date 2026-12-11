@@ -143,7 +143,7 @@ watch(
       <i class="ri-calendar-heart-line" aria-hidden="true"></i><strong>首页记得你的重要日子</strong>
     </div>
     <p>提醒短暂出现，随后回到留白。安静陪伴时保留文字，不播放小仪式。</p>
-    <p v-if="loading" role="status">正在读取账号设置…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <template v-if="server">
       <label class="home-reminder-row"
         ><span><b>首页轻提醒</b><small>生日、纪念日和日历重要事项</small></span

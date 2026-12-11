@@ -258,6 +258,7 @@ const neededDomains = computed(() =>
 const incompleteDomains = computed(() =>
   neededDomains.value.filter((domain) => data.loadStates[domain] !== 'loaded'),
 )
+const failedDomains = computed(() => incompleteDomains.value.filter(domain => data.loadStates[domain] === 'error'))
 const domainLabels = { tasks: '任务', files: '文件', projects: '项目' }
 const needsDocs = computed(() => scope.value === 'all' || scope.value === 'docs')
 
@@ -338,35 +339,21 @@ async function searchAll() {
         </select></label>
         <WaoButton v-if="needsDocs" variant="ghost" :loading="cache.refreshing" @click="loadDocuments">刷新正文</WaoButton>
       </div>
-      <p
-        v-for="domain in incompleteDomains"
-        :key="domain"
-        class="g-label"
-        :role="data.loadStates[domain] === 'error' ? 'alert' : 'status'"
-      >
-        {{ domainLabels[domain]
-        }}{{ data.loadStates[domain] === 'error' ? '读取失败，无法确认完整结果。' : '正在读取…'
-        }}<WaoButton
-          v-if="data.loadStates[domain] === 'error'"
-          variant="ghost"
-          @click="data.retryDomain(domain)"
-          >重试{{ domainLabels[domain] }}</WaoButton
-        >
+      <p v-for="domain in failedDomains" :key="domain" class="g-label" role="alert">
+        {{ domainLabels[domain] }}读取失败，无法确认完整结果。
+        <WaoButton variant="ghost" @click="data.retryDomain(domain)">重试{{ domainLabels[domain] }}</WaoButton>
       </p>
       <div v-if="nav.layoutError" class="g-label" role="alert">
         {{ nav.layoutError }} <button @click="nav.loadMenus(true)">重试导航</button>
       </div>
-      <p v-if="needsDocs && documentState === 'loading'" class="g-label" role="status">
-        正在读取可访问的小记与文档全文…{{
-          cache.documents.length ? '当前显示上次读取的内容。' : ''
-        }}
-      </p>
-      <p v-else-if="needsDocs && documentState === 'error'" class="g-label" role="alert">
+      <p v-if="needsDocs && documentState === 'error'" class="g-label" role="alert">
         小记与文档读取失败，尚不能确认是否有匹配。{{
           cache.documents.length ? '以下为上次读取的结果。' : ''
         }}<button @click="loadDocuments">重试正文读取</button>
       </p>
-      <div id="global-search-results" class="results" role="listbox" aria-label="搜索结果">
+      <div id="global-search-results" class="results" role="listbox" aria-label="搜索结果"
+        :aria-busy="incompleteDomains.some(domain => data.loadStates[domain] !== 'error') || (needsDocs && documentState === 'loading')"
+      >
         <template v-for="g in groups" :key="g.label">
           <div class="g-label">{{ g.label }}</div>
           <button

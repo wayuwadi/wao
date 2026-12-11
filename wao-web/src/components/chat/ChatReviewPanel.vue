@@ -226,7 +226,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
           </aside>
 
           <main class="review-result">
-            <div v-if="loading && !detail" class="result-state"><i class="ri-loader-4-line spin"></i>正在读取复盘…</div>
+            <div v-if="loading && !detail" class="result-state" aria-busy="true"></div>
             <div v-else-if="!detail" class="result-state"><i class="ri-chat-history-line"></i><b>选择范围开始第一次复盘</b><span>只会读取已落库的真实聊天消息。</span></div>
             <template v-else>
               <header class="result-head"><div><em>聊天复盘</em><h3>{{ rangeText(detail) }}</h3><p>{{ detail.createdByName }} 发起 · {{ detail.messageCount }} 条真实消息</p></div><span :class="detail.stage.toLowerCase()">{{ stageLabel[detail.stage] }}</span></header>

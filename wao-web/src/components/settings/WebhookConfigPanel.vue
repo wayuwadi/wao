@@ -458,7 +458,7 @@ defineExpose({ confirmLeave })
           重新读取
         </button>
       </div>
-      <div v-if="loading && !endpoints.length" class="state" role="status">正在读取机器人…</div>
+      <div v-if="loading && !endpoints.length" class="state" aria-busy="true"></div>
       <div v-else-if="loadError && !endpoints.length" class="state error" role="alert">
         {{ loadError }}<button class="ghost" type="button" @click="load()">重新读取</button>
       </div>

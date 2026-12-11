@@ -243,9 +243,7 @@ onBeforeUnmount(() => {
           </button>
         </nav>
 
-        <div v-if="loading" class="notification-state" role="status">
-          <i class="ri-loader-4-line spin"></i>正在读取真实记录…
-        </div>
+        <div v-if="loading && !snapshot" class="wao-read-placeholder" aria-busy="true"></div>
         <div v-else-if="loadError && !snapshot" class="notification-state error" role="alert">
           <i class="ri-wifi-off-line"></i><b>通知中心暂时不可用</b><span>{{ loadError }}</span>
           <button type="button" @click="load()">重新加载</button>

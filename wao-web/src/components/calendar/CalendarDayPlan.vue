@@ -32,7 +32,7 @@ watch(() => session.currentUser.id, () => { void load() }, { immediate: true })
 <template>
   <section class="day-plan" aria-label="每日计划参考">
     <header><strong>{{ date === today ? '今日计划' : `${date} 计划` }}</strong><span>每日节奏模板 · 参考安排</span><button type="button" @click="router.push('/workday-rhythm')">调整模板<i class="ri-arrow-right-up-line"></i></button></header>
-    <p v-if="loading" role="status">正在读取计划模板…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <p v-else-if="error" role="alert">{{ error }} <button type="button" @click="load">重试</button></p>
     <div v-else-if="blocks.length" class="plan-blocks">
       <article v-for="block in blocks" :key="block.id"><time>{{ block.start }}–{{ block.end }}{{ block.end <= block.start ? ' 次日' : '' }}</time><b>{{ block.title }}</b><p>{{ block.guidance }}</p></article>

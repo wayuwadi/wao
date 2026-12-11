@@ -47,7 +47,7 @@ onMounted(()=>{timer=setInterval(refresh,60_000);window.addEventListener('focus'
  <div v-if="!editing&&store.drafts.habit?.revision" class="draft-banner">有未保存的习惯草稿 <WaoButton @click="editing=true">继续编辑</WaoButton><WaoButton @click="store.clear('habit')">舍弃草稿</WaoButton></div>
  <div v-if="store.logDraft" class="draft-banner">有未保存的打卡日志（{{store.logDraft.date}}） <WaoButton @click="logging=true">继续填写</WaoButton><WaoButton @click="store.logDraft=null">舍弃日志草稿</WaoButton></div>
  <div class="routine-toolbar"><select v-model="group" aria-label="习惯分组筛选"><option :value="null">全部分组</option><option v-for="g in groups" :key="g" :value="g">{{g||'其他'}}</option></select><select v-model="status" aria-label="习惯状态筛选"><option value="active">进行中</option><option value="archived">已归档</option><option value="trash">回收站</option></select></div>
- <p v-if="!store.state && !store.error" role="status">{{store.loading?'正在读取习惯…':'习惯尚未读取'}}</p>
+ <div v-if="!store.state && !store.error" class="wao-read-placeholder" aria-busy="true"></div>
  <WaoEmptyState v-else-if="store.state && !items.length && !store.error" :title="filtering?'没有符合条件的习惯':'还没有进行中的习惯'" :description="filtering?'换个分组或状态，查看已有的习惯。':'选择一个小目标，从今天开始。'" icon="ri-seedling-line"><template #actions><WaoButton v-if="filtering" @click="clearFilters">清除筛选</WaoButton><WaoButton v-else variant="primary" @click="edit()">添加习惯</WaoButton></template></WaoEmptyState>
  <div v-if="items.length" class="habit-layout">
   <section aria-label="习惯清单"><div class="week-strip"><span v-for="day in week" :key="day">{{['日','一','二','三','四','五','六'][new Date(day+'T12:00:00Z').getUTCDay()]}}<b>{{day.slice(8)}}</b></span></div>

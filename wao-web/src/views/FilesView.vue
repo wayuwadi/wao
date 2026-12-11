@@ -1110,20 +1110,10 @@ onBeforeUnmount(() => {
       <div v-if="fileSettingsLoaded" class="note">
         文件上限 {{ fileSettings.fileMaxMb }}MB · 分享下载需{{ fileSettings.downloadCaptchaEnabled ? '验证' : '确认' }}
       </div>
-      <div v-else class="note">
-        {{
-          fileSettingsError
-            ? '上传限制读取失败，上传时将自动校验。'
-            : '正在读取上传与下载设置…'
-        }}
-      </div>
+      <div v-else-if="fileSettingsError" class="note">上传限制读取失败，上传时将自动校验。</div>
       <div class="file-drop" @dragover.prevent @drop.prevent="onDrop">
-        <WaoEmptyState
-          v-if="!data.files.length && data.fileLoadState === 'loading'"
-          title="正在读取文件…"
-          icon="ri-loader-4-line"
-          role="status"
-        />
+        <div
+          v-if="!data.files.length && data.fileLoadState === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
         <WaoEmptyState
           v-else-if="data.fileLoadState === 'error'"
           title="文件读取失败"
@@ -1247,20 +1237,10 @@ onBeforeUnmount(() => {
         站内上传的图片统一整理在这里，单图不超过
         {{ fileSettings.imageMaxMb }}MB。图片链接沿用原内容的访问权限。
       </div>
-      <div v-else class="note">
-        {{
-          fileSettingsError
-            ? '图床上限读取失败，上传时仍由服务端按真实设置校验。'
-            : '正在读取图床设置…'
-        }}
-      </div>
+      <div v-else-if="fileSettingsError" class="note">图床上限读取失败，上传时由服务端校验。</div>
       <div class="img-drop" @dragover.prevent @drop.prevent="onDrop">
-        <WaoEmptyState
-          v-if="!data.imgs.length && data.loadStates.images === 'loading'"
-          title="正在读取图片…"
-          icon="ri-loader-4-line"
-          role="status"
-        />
+        <div
+          v-if="!data.imgs.length && data.loadStates.images === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
         <WaoEmptyState
           v-else-if="data.loadStates.images === 'error'"
           title="图片读取失败"
@@ -1372,12 +1352,8 @@ onBeforeUnmount(() => {
           {{ option.label }}
         </button>
       </div>
-      <WaoEmptyState
-        v-if="!data.hostedPages.length && data.hostedPageLoadState === 'loading'"
-        title="正在读取托管网页…"
-        icon="ri-loader-4-line"
-        role="status"
-      />
+      <div
+        v-if="!data.hostedPages.length && data.hostedPageLoadState === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
       <WaoEmptyState
         v-else-if="data.hostedPageLoadState === 'error'"
         title="托管网页读取失败"

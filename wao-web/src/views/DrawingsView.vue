@@ -1802,9 +1802,7 @@ defineExpose({ flush: flushEmbedded })
         ><input v-model="search" type="search" aria-label="搜索草图" placeholder="搜索草图"
       /></label>
 
-      <div v-if="loadingList && !files.length" class="list-state">
-        <i class="ri-loader-4-line spin"></i>正在读取文件
-      </div>
+      <div v-if="loadingList && !files.length" class="list-state" aria-busy="true"></div>
       <div v-else-if="listError" class="list-state empty-list" role="alert">
         <span>{{ listError }}</span
         ><WaoButton @click="loadList">重试读取</WaoButton>
@@ -1820,7 +1818,7 @@ defineExpose({ flush: flushEmbedded })
       </div>
       <div v-if="backgroundNotice" class="group-error" role="status">{{ backgroundNotice }} <button type="button" @click="refreshDirectoryOnReturn">重试</button></div>
       <div v-if="groupError" class="group-error" role="alert">{{ groupError }} <button type="button" @click="loadGroups">重试</button></div>
-      <div v-else-if="groupLoading && !initialGroups && !files.length" class="list-state" role="status">正在读取分组…</div>
+      <div v-else-if="groupLoading && !initialGroups && !files.length" class="list-state" aria-busy="true"></div>
       <button type="button" class="group-create" :disabled="groupLoading || !!groupError || actionBusy" @click="showDialog('new-group')"><i class="ri-folder-add-line"></i>新建分组</button>
       <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
        <section v-for="group in fileGroups" :key="group.id || 'ungrouped'" class="drawing-group">
@@ -1937,7 +1935,7 @@ defineExpose({ flush: flushEmbedded })
             <p v-if="versionsError" role="alert">
               {{ versionsError }} <button @click="loadVersions()">重试</button>
             </p>
-            <p v-else-if="loadingVersions && !versions.length">正在读取版本…</p>
+            <p v-else-if="loadingVersions && !versions.length" aria-busy="true"></p>
             <p v-else-if="!versions.length">暂无历史版本</p>
             <button
               v-for="version in versions"

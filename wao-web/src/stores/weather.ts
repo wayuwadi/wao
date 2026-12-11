@@ -29,6 +29,7 @@ export const useWeatherStore = defineStore('weather', () => {
   const forecast = ref<WeatherForecast | null>(null)
   const days = computed(() => stale.value ? [] : forecast.value?.days ?? [])
   let member = '', version = 0, forecastVersion = 0, applying = false
+  let forecastLocation = ''
   const key = () => `wao-weather-draft-v1:${member}`
   function keepDraft() {
     try { localStorage.setItem(key(), JSON.stringify({ prefs: draft.value, query: query.value })) }
@@ -95,7 +96,14 @@ export const useWeatherStore = defineStore('weather', () => {
   }
   async function refresh() {
     const request = ++forecastVersion, location = prefs.value.location
-    forecast.value = null; stale.value = false; forecastError.value = ''; forecasting.value = false
+    const locationKey = location ? JSON.stringify(location) : ''
+    if (forecastLocation !== locationKey) {
+      forecast.value = null
+      stale.value = false
+      forecastLocation = locationKey
+    }
+    checkFreshness()
+    forecastError.value = ''; forecasting.value = false
     // 两个开关只控制日历和节奏页；首页的天气速览仍使用成员保存的位置。
     if (!location) return
     forecasting.value = true
@@ -111,18 +119,20 @@ export const useWeatherStore = defineStore('weather', () => {
     message.value = '已恢复保存的设置'; error.value = ''
     try { localStorage.removeItem(key()) } catch { /* 不影响已读服务端值。 */ }
   }
-  watch(() => session.currentUser.id, (id) => {
-    version++; forecastVersion++; member = id || ''
+  watch([() => session.account?.accountId, () => session.userId, () => session.recoveryRequired], ([account, id, recovering]) => {
+    version++; forecastVersion++; member = recovering ? '' : id
+    forecastLocation = ''
+    stale.value = false; forecasting.value = false; forecastError.value = ''
     loaded.value = false; loading.value = false; saving.value = false; dirty.value = false
     prefs.value = defaults(); applyDraft(defaults()); forecast.value = null; error.value = ''; message.value = ''
     applying = true; query.value = ''; applying = false
-    if (member) {
+    if (account && member) {
       try {
         const raw = localStorage.getItem(key())
         if (raw) { const value = JSON.parse(raw); applyDraft(parseWeatherPreferences(JSON.stringify(value.prefs))); applying = true; query.value = String(value.query || '').slice(0, 80); applying = false; dirty.value = true; message.value = '已恢复未保存的天气设置' }
       } catch { applying = false }
       void load()
     }
-  }, { immediate: true })
+  }, { immediate: true, flush: 'sync' })
   return { prefs, draft, query, loaded, loading, saving, dirty, error, message, forecasting, forecastError, forecast, stale, days, load, save, setCalendarVisibility, refresh, checkFreshness, resetDraft }
 })

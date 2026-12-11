@@ -148,7 +148,7 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
     <template v-if="kind === 'drawingCard'">
       <div class="drawing-preview" :role="props.editor.isEditable || inNote && attrs.snapshot ? 'button' : undefined" :tabindex="props.editor.isEditable || inNote && attrs.snapshot ? 0 : undefined" :aria-label="props.editor.isEditable ? `画板：${label}，双击编辑` : `查看画板：${label}`" :title="props.editor.isEditable ? '双击编辑画板' : undefined" @click.stop="showDrawingPreview" @dblclick.stop="openDrawing" @keydown.enter.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()" @keydown.space.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()">
         <img v-if="liveSnapshot || attrs.snapshot" :src="liveSnapshot || attrs.snapshot" :alt="label" />
-        <div v-else class="drawing-placeholder"><i :class="icon" />{{ refreshing ? '正在加载画板…' : '空白画板' }}</div>
+        <div v-else class="drawing-placeholder"><i :class="icon" />{{ refreshing ? '' : '空白画板' }}</div>
       </div>
       <div class="drawing-caption">
         <input v-if="naming" ref="titleInput" v-model="titleDraft" aria-label="草图名称" maxlength="128" :disabled="renaming" @blur="saveTitle" @keydown.enter.prevent="!$event.isComposing && saveTitle()" @keydown.esc.stop.prevent="naming = false" />
@@ -170,7 +170,7 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
     <audio v-if="props.editor.isEditable && kind === 'mediaCard' && attrs.mime?.startsWith('audio/')" :src="href" controls preload="metadata"></audio>
     <video v-else-if="props.editor.isEditable && kind === 'mediaCard' && attrs.mime?.startsWith('video/')" :src="href" controls preload="metadata"></video>
     <SettingsDialogShell v-if="previewOpen" :title="String(label)" description="附件预览" width="1000px" height="min(760px, calc(100dvh - 32px))" @close="closePreview">
-      <div v-if="previewLoading" class="file-preview-state">正在加载预览…</div>
+      <div v-if="previewLoading" class="file-preview-state" aria-busy="true"></div>
       <div v-else-if="previewError" class="file-preview-state" role="alert">{{ previewError }} <button type="button" @click="openPreview">重试</button></div>
       <div v-else-if="previewKind === 'unsupported'" class="file-preview-state">此格式暂不支持在线预览，请下载后打开。</div>
       <pre v-else-if="previewKind === 'text' || previewKind === 'docx'" class="file-preview-text">{{ previewText || '文件没有可显示的文字' }}</pre>

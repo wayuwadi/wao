@@ -39,7 +39,7 @@ async function save(style: PageLayoutStyle) {
     <span class="layout-status" role="status" aria-live="polite">{{ saving ? '保存中…' : preferences.loadError ? '读取失败' : !ready ? '读取中…' : error || pending ? '尚未保存' : '已保存' }}</span>
   </header>
   <div v-if="preferences.loadError" class="layout-message" role="alert"><span>{{ preferences.loadError }}</span><button type="button" :disabled="preferences.loading" @click="preferences.load(true)">重新读取</button></div>
-  <p v-else-if="!ready" class="layout-loading" role="status">正在读取当前成员的页面布局…</p>
+  <p v-else-if="!ready" class="layout-loading" aria-busy="true"></p>
   <div v-else class="layout-choices" role="radiogroup" aria-label="页面布局">
     <button v-for="option in PAGE_LAYOUT_OPTIONS" :key="option.value" type="button" role="radio"
       :aria-checked="preferences.pageLayoutStyle === option.value" :disabled="saving"

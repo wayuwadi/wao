@@ -175,7 +175,7 @@ async function copy() {
         ><i class="ri-robot-2-line" /> 添加机器人</WaoButton
       >
     </div>
-    <small v-if="loading">正在读取…</small><small v-else-if="!bots.length">尚未添加机器人</small>
+    <small v-if="loading && !bots.length" aria-busy="true"></small><small v-else-if="!bots.length">尚未添加机器人</small>
     <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="open(bot)">
       <span class="im-avatar" :style="{ background: bot.avatarColor, color: 'white' }"
         ><img
@@ -262,7 +262,7 @@ async function copy() {
           <small>此机器人创建于旧版本，原地址仍有效。</small>
           <WaoButton @click="rotate(current)">重新生成地址</WaoButton>
         </div>
-        <small v-else-if="!error">正在读取地址…</small></template
+        </template
       >
       <p v-if="error" role="alert">{{ error }}</p>
     </div>

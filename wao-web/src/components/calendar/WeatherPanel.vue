@@ -23,11 +23,12 @@ const advice = computed(() => today.value ? weatherAdvice(today.value) : '')
 const glanceCondition = computed(() => today.value ? weatherGlance(today.value.code) : null)
 const glanceCity = computed(() => weather.prefs.location?.name.split(/\s*[·,，]\s*/)[0]?.trim() || '未设城市')
 const glanceLabel = computed(() => {
-  if (!weather.loaded) return weather.error ? '天气设置读取失败' : '天气读取中'
+  if (!weather.loaded) return weather.error ? '天气设置读取失败' : ''
   if (!weather.prefs.location) return '请设置城市'
-  if (weather.forecasting) return '更新中'
+  if (glanceCondition.value) return glanceCondition.value.text
+  if (weather.forecasting) return ''
   if (weather.forecastError || weather.stale) return '暂不可用'
-  return glanceCondition.value?.text || '暂无预报'
+  return '暂无预报'
 })
 let sequence = 0, active = true, timer: ReturnType<typeof setInterval> | undefined
 watch(() => weather.query, () => { sequence++; locations.value = []; searched.value = false; searching.value = false; locating.value = false; locationError.value = '' })
@@ -71,8 +72,8 @@ onUnmounted(() => { active = false; sequence++; if (timer) clearInterval(timer) 
   <section v-if="showPanel" class="weather-panel" :class="{ 'weather-compact': compact, 'weather-toolbar': toolbar, 'weather-glance': glance }" aria-label="天气与卦名设置">
     <template v-if="glance">
       <div class="weather-glance-line" :title="weather.forecastError || weather.error || weather.prefs.location?.name || ''">
-        <span class="weather-glance-icon" aria-hidden="true">{{ glanceCondition && !weather.stale && !weather.forecastError ? glanceCondition.icon : '🌡️' }}</span>
-        <span role="status">{{ weather.loaded && weather.prefs.location ? `${glanceCity} · ${glanceLabel}` : glanceLabel }}</span>
+        <span class="weather-glance-icon" aria-hidden="true">{{ glanceCondition ? glanceCondition.icon : '🌡️' }}</span>
+        <span v-if="glanceLabel" role="status">{{ weather.loaded && weather.prefs.location ? `${glanceCity} · ${glanceLabel}` : glanceLabel }}</span>
         <button v-if="weather.error && !weather.loaded" type="button" aria-label="重试读取天气设置" title="重试读取天气设置" @click="weather.load"><i class="ri-refresh-line" /></button>
         <button v-if="weather.loaded && weather.prefs.location && (weather.forecastError || weather.stale)" type="button" aria-label="重试更新天气" title="重试更新天气" @click="weather.refresh"><i class="ri-refresh-line" /></button>
         <button type="button" aria-label="天气设置" title="天气设置" :aria-expanded="settingsOpen" @click="settingsOpen ? closeSettings() : openSettings()"><i class="ri-settings-3-line" /></button>
@@ -80,13 +81,11 @@ onUnmounted(() => { active = false; sequence++; if (timer) clearInterval(timer) 
     </template>
     <template v-else>
     <header><strong>天气<span v-if="weather.prefs.location"> · {{ weather.prefs.location.name }}</span></strong><span v-if="!visible">已隐藏</span><button type="button" @click="settingsOpen ? closeSettings() : openSettings()" :aria-expanded="settingsOpen">天气设置</button></header>
-    <p v-if="weather.loading">正在读取天气设置…</p>
     <p v-if="weather.error" role="alert">{{ weather.error }} <button v-if="!weather.loaded" @click="weather.load">重新读取</button></p>
     <template v-if="visible && weather.loaded">
       <p v-if="!weather.prefs.location">选择城市或使用当前位置，查看天气和出行提醒。</p>
-      <p v-else-if="weather.forecasting">正在更新预报…</p>
       <p v-else-if="weather.forecastError || weather.stale" role="alert" :title="weather.forecastError || '预报已超过半小时，请更新后查看'">{{ weather.forecastError || '预报已超过半小时，请更新后查看' }} <button @click="weather.refresh">重试更新</button></p>
-      <template v-else-if="weather.forecast">
+      <template v-if="weather.forecast && !weather.stale">
         <div v-if="compact" class="weather-two-days">
           <span v-for="day in twoDays" :key="day.date" :title="day.forecast ? weatherAdvice(day.forecast) : ''">
             <b>{{ day.label }}</b>

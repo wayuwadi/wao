@@ -87,7 +87,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div v-if="loading" class="ql-state"><i class="ri-loader-4-line spin"></i>正在读取快捷链接…</div>
+        <div v-if="loading" class="ql-state" aria-busy="true"></div>
         <div v-else-if="loadError" class="ql-state error">
           <span>读取失败，当前显示默认链接</span>
           <button @click="retryLoad">重试</button>

@@ -24,7 +24,7 @@ onMounted(refresh)
     <p v-if="since">已观测起点：{{ since }}（北京时间）</p>
     <p>只统计本功能上线后的真实请求，不含飞书登录、Webhook 和其他应用；不能替代飞书租户账单或还原此前调用量。刷新此表不调用飞书。</p>
     <p v-if="error" role="alert">{{ error }} <button :disabled="loading" @click="refresh">重试</button></p>
-    <p v-else-if="loading" role="status">正在读取调用统计…</p>
+    <p v-else-if="loading" aria-busy="true"></p>
     <p v-else-if="!rows.length">尚无已记录请求；后台产生真实调用后再刷新。</p>
     <div v-if="rows.length" class="table-wrap">
       <table><thead><tr><th>接口（按调用量降序）</th><th>次数</th><th>占比</th></tr></thead>

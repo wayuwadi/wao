@@ -91,7 +91,7 @@ async function save() {
   <WaoCard class="routine-section" role="region" aria-label="每日固定事项">
     <header><button type="button" :aria-expanded="expanded" @click="expanded=!expanded">{{ expanded?'⌄':'›' }} 每日固定 <small>{{ occurrences.filter(item=>item.status==='DONE').length }}/{{ occurrences.length }}</small></button><button type="button" :aria-expanded="managing" @click="manage">{{ managing?'收起管理':'管理' }}</button></header>
     <template v-if="expanded">
-      <p v-if="loading && !range" role="status">正在读取固定事项…</p><p v-if="error" role="alert">固定事项暂时无法读取：{{ error }} <button type="button" @click="load">重新加载</button></p>
+      <p v-if="loading && !range" aria-busy="true"></p><p v-if="error" role="alert">固定事项暂时无法读取：{{ error }} <button type="button" @click="load">重新加载</button></p>
       <template v-else-if="range"><nav aria-label="固定事项时段"><button type="button" :aria-pressed="period==='MORNING'" @click="period='MORNING'">☀ 早晨</button><button type="button" :aria-pressed="period==='EVENING'" @click="period='EVENING'">☾ 晚上</button></nav>
         <p v-if="!writable" class="muted">{{ date<data.today?'当天记录只读':'先看计划，完成与跳过留给当天' }}</p>
         <p v-if="!group.length" class="muted">这个时段还没有固定事项。<button v-if="writable" type="button" @click="managing=true; restore()">添加一项</button></p>

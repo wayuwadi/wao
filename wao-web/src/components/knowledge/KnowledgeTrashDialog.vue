@@ -65,7 +65,7 @@ onBeforeUnmount(() => { disposed = true })
       <p>最近删除的{{ entryDescription }}保留 7 天，恢复后回到原来的位置。</p>
       <p v-if="error" role="alert" class="error">{{ error }} <WaoButton v-if="!busy" variant="ghost" @click="load">重新读取</WaoButton></p>
       <p v-if="status" role="status">{{ status }}</p>
-      <p v-if="loading" role="status">正在读取回收站…</p>
+      <p v-if="loading" aria-busy="true"></p>
       <ul v-else-if="entries.length">
         <li v-for="item in entries" :key="`${item.type}:${item.id}`">
           <div>

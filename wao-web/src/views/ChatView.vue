@@ -885,9 +885,7 @@ onBeforeUnmount(() => {
         @auxclick.middle="openSharedLink"
         @contextmenu="imageContext"
       >
-        <div v-if="loading" class="state-card">
-          <i class="ri-loader-4-line spin"></i> 正在读取聊天记录…
-        </div>
+        <div v-if="loading && !messages.length" class="wao-read-placeholder" aria-busy="true"></div>
         <div v-else-if="loadError && !messages.length" class="state-card error-state">
           <span>{{ loadError }}</span
           ><button type="button" @click="load(true)">重新读取</button>

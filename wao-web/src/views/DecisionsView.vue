@@ -17,6 +17,7 @@ import WaoPagination from '@/components/ui/WaoPagination.vue'
 
 const session = useSessionStore()
 const decisions = ref<MemoryDocument[]>([])
+const loadedQuery = ref('')
 const loading = ref(true)
 const loadError = ref('')
 const query = ref('')
@@ -167,6 +168,7 @@ async function load() {
     const result = await fetchMemories({ query: requestedQuery || undefined })
     if (!isCurrent() || sequence !== loadSequence || requestedQuery !== query.value.trim()) return
     decisions.value = result
+    loadedQuery.value = requestedQuery
   } catch (error) {
     if (!isCurrent() || sequence !== loadSequence || requestedQuery !== query.value.trim()) return
     loadError.value = error instanceof Error ? error.message : '决策读取失败，请重试'
@@ -355,18 +357,18 @@ onMounted(load)
       <label class="search"><i class="ri-search-line"></i><input v-model="query" placeholder="搜索情境、决定或原因" /></label>
     </section>
 
-    <section v-if="loading" class="state-card"><i class="ri-loader-4-line spin"></i><span>正在读取你的决策…</span></section>
-    <section v-else-if="loadError" class="state-card error" role="alert">
+    <section v-if="loading && (!decisions.length || loadedQuery !== query.trim())" class="wao-read-placeholder" aria-busy="true"></section>
+    <section v-if="loadError" class="state-card error" role="alert">
       <i class="ri-error-warning-line"></i><span>{{ loadError }}</span><button type="button" @click="load">重新加载</button>
     </section>
-    <section v-else-if="!decisions.length" class="state-card empty">
+    <section v-if="!loading && !loadError && loadedQuery === query.trim() && !decisions.length" class="state-card empty">
       <i class="ri-compass-discover-line"></i>
       <h2>{{ query ? '没有匹配的决策' : '还没有沉淀决策' }}</h2>
       <p>{{ query ? '换个关键词，或清空搜索后查看全部。' : '从一次消耗精力的经历开始，写下下次要怎么选。' }}</p>
       <button v-if="!query" class="primary" type="button" @click="openCreate">记录第一条决策</button>
     </section>
 
-    <section v-else class="decision-list" aria-live="polite">
+    <section v-if="loadedQuery === query.trim() && decisions.length" class="decision-list" aria-live="polite">
       <article v-for="item in visibleDecisions" :key="item.id" class="decision-card">
         <header><div><span>确认决策 · v{{ item.revision.versionNo }}</span><h2>{{ item.revision.title }}</h2></div><i class="ri-route-line"></i></header>
         <dl>

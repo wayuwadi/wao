@@ -185,9 +185,7 @@ onMounted(() => {
             : '快捷链接读取失败：' + links.loadError.value
         }}<button @click="retry">重试读取</button>
       </div>
-      <div v-else-if="nav.layoutLoading || links.loading.value" class="status" role="status">
-        正在读取功能目录…
-      </div>
+      <div v-else-if="nav.layoutLoading || links.loading.value" class="status" aria-busy="true"></div>
       <section v-for="section in pagedSections" :key="section.id" class="catalog-section">
         <header>
           <div>

@@ -39,7 +39,7 @@ watch(() => route.params.id, load, { immediate: true })
 </script>
 <template>
   <RouterLink to="/capabilities?type=Pet">← Pet 仓库</RouterLink>
-  <p v-if="loading" role="status">正在加载宠物…</p>
+  <p v-if="loading" aria-busy="true"></p>
   <div v-if="error" class="hub-error" role="alert">
     {{ error }}<button class="hub-button" @click="load">重试</button>
   </div>

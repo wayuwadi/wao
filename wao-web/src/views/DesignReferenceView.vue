@@ -145,9 +145,9 @@ const states: { id: State; label: string; title: string; description: string; ic
   {
     id: 'loading',
     label: '加载中',
-    title: '正在读取内容…',
-    description: '保留页面结构，读取完成后再显示内容。',
-    icon: 'ri-loader-4-line',
+    title: '',
+    description: '',
+    icon: '',
   },
   {
     id: 'empty',
@@ -639,9 +639,12 @@ const detailLabels = ref('')
               aria-live="polite"
               :class="['state-copy', { danger: stateId === 'error', success: stateId === 'saved' }]"
             >
-              <i :class="state.icon" aria-hidden="true"></i>
-              <h2>{{ state.title }}</h2>
-              <p>{{ state.description }}</p>
+              <div v-if="stateId === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
+              <template v-else>
+                <i :class="state.icon" aria-hidden="true"></i>
+                <h2>{{ state.title }}</h2>
+                <p>{{ state.description }}</p>
+              </template>
             </div>
             <div class="state-actions">
               <WaoButton v-if="stateId === 'error'" variant="primary" @click="retry"
@@ -666,9 +669,9 @@ const detailLabels = ref('')
           </p>
           <WaoCard class="feedback-examples" padding="roomy">
             <h2>公共反馈组件 · 合成演示</h2>
-            <WaoButton @click="demoDomainStates.docs = demoDomainStates.docs === 'loading' ? 'loaded' : 'loading'">切换读取状态（正文位置保持不变）</WaoButton>
+            <WaoButton @click="demoDomainStates.docs = demoDomainStates.docs === 'loading' ? 'loaded' : 'loading'">演示后台刷新</WaoButton>
             <SaveHint :saving="stateId === 'saving'" :draft="stateId === 'draft'" :failed="stateId === 'error'" :saved-at="stateId === 'saved' ? '2026-10-29T09:00:00+08:00' : null" />
-            <DataLoadStatus :states="demoDomainStates" :errors="{ docs: '演示：文档请求超时，上次内容仍保留。', files: '演示：文件请求超时。' }" :recovering="demoRecoveringDomains" :active-domains="['docs']" @retry="demoDomainStates[$event] = 'loaded'" />
+            <DataLoadStatus :states="demoDomainStates" :recovering="demoRecoveringDomains" :active-domains="['docs']" @retry="demoDomainStates[$event] = 'loaded'" />
             <WaoEmptyState title="还没有项目" description="合成演示：空页面直接提供下一步。" icon="ri-stack-line"><template #actions><WaoButton variant="primary" @click="feedback = '演示创建入口，没有创建真实项目。'">创建第一个项目</WaoButton></template></WaoEmptyState>
             <WaoButton @click="showConfirmExample">演示删除确认与失败重试</WaoButton>
             <p>分页在窄屏显示当前页、上一页和下一页，保留页码跳转；触屏操作区至少 44px。</p>

@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
                 刷新记录
               </button>
             </div>
-            <p v-if="activityLoading" role="status">正在读取本人记录…</p>
+            <p v-if="activityLoading" aria-busy="true"></p>
             <p v-else-if="activityError" role="alert">
               {{ activityError }} <button class="light" @click="loadActivity">重试</button>
             </p>
@@ -404,7 +404,7 @@ onBeforeUnmount(() => {
             </button>
           </header>
           <div class="detail-content">
-            <p v-if="resourcesLoading" role="status">正在读取真实执行资源…</p>
+            <p v-if="resourcesLoading" aria-busy="true"></p>
             <template v-if="resource === 'local'"
               ><div class="info-card">
                 <i class="ri-cpu-line" aria-hidden="true" />

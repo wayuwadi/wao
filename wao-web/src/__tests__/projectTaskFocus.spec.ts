@@ -121,7 +121,8 @@ describe('项目页聚焦任务', () => {
     expect(wrapper.text()).not.toContain('还没有任务')
     await wrapper.get('[role="alert"] button').trigger('click')
     expect(reload).toHaveBeenCalledOnce()
-    expect(wrapper.text()).toContain('正在加载任务')
+    expect(wrapper.find('.project-task-content').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载任务')
     expect(wrapper.text()).not.toContain('还没有任务')
     data.tasks = originalTasks
     await flushPromises()

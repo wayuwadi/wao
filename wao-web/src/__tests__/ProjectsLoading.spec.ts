@@ -52,7 +52,8 @@ describe('项目真实数据加载', () => {
     fetchProjects.mockReturnValue(new Promise(() => {}))
     const wrapper = mountView()
 
-    expect(wrapper.text()).toContain('正在加载项目')
+    expect(wrapper.find('.wao-read-placeholder[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载项目')
     expect(wrapper.text()).not.toContain('WAO 1.0 原型')
     expect(wrapper.findAll('.proj-card')).toHaveLength(0)
     expect(respondWithCompanion).not.toHaveBeenCalled()

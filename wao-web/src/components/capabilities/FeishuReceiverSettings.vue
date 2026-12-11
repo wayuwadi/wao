@@ -255,7 +255,7 @@ defineExpose({ confirmLeave })
   <section class="receiver-settings" aria-label="接收应用与群配置">
     <h3>接收应用与群</h3>
     <p class="muted">@ 快捷记录与每日归档共用这套应用和目标群，分别控制开关。</p>
-    <p v-if="loading" role="status">正在读取接收配置…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="!loaded" role="alert">
       <p class="error">{{ error }}</p>
       <button class="ghost" type="button" @click="load">重新读取</button>

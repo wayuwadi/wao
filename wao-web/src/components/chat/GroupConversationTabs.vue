@@ -244,7 +244,7 @@ onMounted(() => {
           取消 Pin
         </button>
       </div>
-      <p v-if="loading">正在读取…</p>
+      <p v-if="loading" aria-busy="true"></p>
       <p v-else-if="!entries.length && !error">
         {{ active === 'Pin' ? '还没有 Pin 的消息' : '暂无群文件' }}
       </p>

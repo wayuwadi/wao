@@ -66,7 +66,7 @@ onBeforeUnmount(() => { sequence++ })
 <template>
   <section v-if="loading || error || skippedCount || rows.length" class="pending-focus" aria-label="昨日未完成目标提醒" :aria-busy="loading">
     <header><b>昨日未完成 <span v-if="rows.length">{{ rows.filter(row => !row.completed).length }}</span></b><button type="button" :disabled="loading || rows.some(row => row.saving)" @click="load">刷新</button></header>
-    <p v-if="loading" role="status">正在读取未完成事项…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <p v-if="error" role="alert">{{ error }} <button type="button" @click="load">重试读取</button></p>
     <p v-if="skippedCount" role="alert">昨日存档无法读取，请到历史记录检查。</p>
     <div v-if="rows.length" class="pending-list" tabindex="0" aria-label="昨日未完成目标列表">

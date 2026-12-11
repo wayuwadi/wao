@@ -116,7 +116,7 @@ onBeforeUnmount(() => {
   <section class="profile-facts">
     <h3>我的基本事实</h3>
     <p>用于理解小记中的“我”；家人与宠物在数字成员图库独立填写。</p>
-    <p v-if="loading" role="status">正在读取个人事实…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="profile && draft" class="facts-form">
       <WaoField v-slot="field" label="性别"
         ><select :id="field.id" v-model="draft.gender" :disabled="saving">

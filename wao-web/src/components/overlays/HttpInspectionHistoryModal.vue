@@ -102,7 +102,7 @@ onMounted(load)
       </header>
 
       <div class="history-content">
-      <div v-if="loading" class="state"><i class="ri-loader-4-line spin"></i>正在读取巡检历史…</div>
+      <div v-if="loading" class="state" aria-busy="true"></div>
       <div v-else-if="error" class="state error" role="alert">
         <i class="ri-error-warning-line"></i><b>巡检历史暂时不可用</b><span>{{ error }}</span>
         <button type="button" @click="load">重新读取</button>

@@ -286,18 +286,14 @@ onBeforeUnmount(() => {
     <!-- header -->
     <div class="ptop">
       <div class="ptitle">项目</div>
-      <span class="ptip">{{ filteredProjects.length }} 个项目 · 软件项目与人生大事都值得正式立项</span>
+      <span v-if="data.loadStates.projects === 'loaded' || data.projects.length" class="ptip">{{ filteredProjects.length }} 个项目</span>
       <button class="btn-primary" :disabled="data.loadStates.projects !== 'loaded' || !layout.state.loaded" @click="startCreateProject()">
         <i class="ri-add-line"></i>新建项目
       </button>
     </div>
 
-    <div v-if="data.loadStates.projects === 'loading'" class="load-state" role="status" aria-live="polite">
-      <i class="ri-loader-4-line spin"></i>
-      <b>正在加载项目…</b>
-      <span>项目数据返回前不会展示示例内容。</span>
-    </div>
-    <div v-else-if="data.loadStates.projects === 'error'" class="load-state error" role="alert">
+    <div v-if="data.loadStates.projects === 'loading' && !data.projects.length" class="wao-read-placeholder" aria-busy="true"></div>
+    <div v-if="data.loadStates.projects === 'error'" class="load-state error" role="alert">
       <i class="ri-error-warning-line"></i>
       <b>项目加载失败</b>
       <span>{{ data.loadErrors.projects || '暂时无法读取项目，请稍后重试' }}</span>
@@ -305,7 +301,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 项目视图 -->
-    <template v-else>
+    <template v-if="data.loadStates.projects === 'loaded' || data.projects.length">
       <div class="toolbar">
         <div v-if="openDrop" class="drop-mask" @click="openDrop = null"></div>
         <div class="search">
@@ -347,9 +343,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="layout.state.loading || layout.state.saving || layout.state.error || layout.state.dirty" class="project-layout-status" role="status" aria-live="polite">
-        <span v-if="layout.state.loading"><i class="ri-loader-4-line spin"></i>正在读取个人分组与排序…</span>
-        <span v-else-if="layout.state.saving"><i class="ri-loader-4-line spin"></i>个人布局保存中…</span>
+      <div v-if="layout.state.saving || layout.state.error || layout.state.dirty" class="project-layout-status" role="status" aria-live="polite">
+        <span v-if="layout.state.saving"><i class="ri-loader-4-line spin"></i>个人布局保存中…</span>
         <span v-else-if="layout.state.error" role="alert"><i class="ri-error-warning-line"></i>{{ layout.state.loaded ? '个人布局保存失败' : '个人布局读取失败' }}：{{ layout.state.error }}</span>
         <span v-else-if="layout.state.dirty"><i class="ri-cloud-off-line"></i>个人布局尚未保存</span>
         <button v-if="layout.state.error || layout.state.dirty" type="button" @click="layout.retry(data.areas, data.projects)">{{ layout.state.loaded ? '重试保存' : '重新读取' }}</button>

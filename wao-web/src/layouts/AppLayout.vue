@@ -47,6 +47,7 @@ import { useDataStore } from '@/stores/data'
 import { usePreferenceStore } from '@/stores/preferences'
 import { useSessionStore } from '@/stores/session'
 import { useQuickLinks } from '@/composables/quickLinks'
+import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useShortcuts } from '@/composables/shortcuts'
 import { useFunctionHealth } from '@/composables/functionHealth'
 import {
@@ -462,6 +463,34 @@ if (localHost?.previewRows) {
   onBeforeUnmount(() => { window.clearTimeout(docsTimer); window.clearTimeout(imagesTimer) })
 }
 
+// Warm the remembered calendar range after the initial page has started loading.
+const calendarMemory = useTaskViewMemory('calendar', () => ({ date: data.today, view: 'month' }))
+watch([() => session.account?.accountId, () => session.userId, () => session.recoveryRequired], ([account, member, recovering], _, cleanup) => {
+  if (!account || !member || recovering) return
+  let cancelled = false
+  let stopWeather: (() => void) | undefined
+  const timer = window.setTimeout(async () => {
+    if (document.hidden || route.meta.module === 'calendar') return
+    const [{ useCalendarSources }, { useWeatherStore }] = await Promise.all([
+      import('@/stores/calendarSources'), import('@/stores/weather'),
+    ]).catch(() => [])
+    if (cancelled || !useCalendarSources || !useWeatherStore || route.name === 'calendar') return
+    const warm = () => {
+      const { date, view } = calendarMemory.value
+      const mode = view === 'year' || view === 'week' || view === 'day' ? view : 'month'
+      useCalendarSources().warm(date, mode, preferences.weekStart === '周日')
+    }
+    warm()
+    const weather = useWeatherStore()
+    if (!weather.loaded) stopWeather = watch(() => weather.loaded, ready => { if (ready) warm() }, { once: true })
+  }, 1_200)
+  cleanup(() => {
+    cancelled = true
+    window.clearTimeout(timer)
+    stopWeather?.()
+  })
+}, { immediate: true })
+
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   void session.refreshDirectory()
@@ -524,7 +553,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
       <div ref="contentRef" class="content" :class="{ 'focus-content': route.path === '/focus' }">
         <UploadQueueStatus />
-        <DataLoadStatus :states="data.loadStates" :errors="data.loadErrors" :recovering="data.recoveringDomains" :active-domains="visibleDataDomains" @retry="data.retryDomain" />
+        <DataLoadStatus :states="data.loadStates" :recovering="data.recoveringDomains" :active-domains="visibleDataDomains" @retry="data.retryDomain" />
         <!-- 页面主体撑满剩余高度；复杂页面可用本页锚点，首页留给主要内容。 -->
         <div class="page-stage">
           <PageSectionNav v-if="route.path !== '/'" :root="pageBodyRef" :scroll-container="contentRef" />

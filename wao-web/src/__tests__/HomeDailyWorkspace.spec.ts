@@ -142,7 +142,7 @@ it('未知正文不显示零字，读取失败可重试，正文返回后显示�
   data.docs = { unloaded: doc('unloaded', { bodyLoaded: false }) }
   const { wrapper } = await render()
   expect(data.ensureDocLoaded).toHaveBeenCalledWith('unloaded')
-  expect(wrapper.get('.writing-row').text()).toContain('正在读取字数')
+  expect(wrapper.get('.writing-row').text()).not.toContain('正在读取字数')
   expect(wrapper.get('.writing-row').text()).not.toContain('0 字')
   data.docLoadErrors.unloaded = '网络断开'
   await flushPromises()

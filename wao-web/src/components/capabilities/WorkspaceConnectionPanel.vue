@@ -548,7 +548,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="!['pages', 'pets', 'vault', 'ai', 'memories'].includes(group)" ref="scopeSection" class="cap-resource-scope">
       <h3>数据范围 · {{ scopeLabel }}</h3>
-      <p v-if="resourcesLoading" role="status">正在读取可选范围…</p>
+      <p v-if="resourcesLoading" aria-busy="true"></p>
       <div v-if="resourcesError" class="cap-error" role="alert">
         {{ resourcesError }} <button type="button" @click="loadResources">重新读取</button>
       </div>

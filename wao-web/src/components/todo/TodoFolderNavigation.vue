@@ -90,7 +90,7 @@ function toggle(id: string) { collapsed.value=collapsed.value.includes(id)?colla
     <p v-if="preferences.error.value" class="feedback" role="status">{{ preferences.error.value }}<button @click="preferences.retry()">重试</button></p>
     <SettingsDialogShell v-if="manage" title="整理清单文件夹" description="文件夹只整理你的导航，不移动任务或改变共享权限；修改随账号保存。" width="640px" height="min(680px, calc(100dvh - 48px))" icon="ri-folder-settings-line" :close-disabled="preferences.state.value==='saving'" @close="protect();manage=false">
       <div class="folder-form">
-        <p v-if="!preferences.loaded.value" role="status">{{ preferences.error.value ? '恢复同步后可继续编辑。' : '正在读取账号文件夹…' }}</p>
+        <p v-if="!preferences.loaded.value && preferences.error.value" role="status">恢复同步后可继续编辑。</p>
         <form @submit.prevent="saveFolder"><WaoField v-slot="field" :label="editing ? '重命名文件夹' : '新建文件夹'"><input :id="field.id" v-model="name" maxlength="40" :disabled="!ready" @input="protect" placeholder="例如：工作、生活" /></WaoField><div class="name-actions"><WaoButton type="submit" :disabled="!ready || !name.trim()">{{ editing?'保存名称':'创建文件夹' }}</WaoButton><WaoButton v-if="editing" type="button" variant="ghost" @click="name='';editing='';protect()">取消重命名</WaoButton></div></form>
         <p v-if="formError || preferences.error.value" class="error" role="alert">{{ formError || preferences.error.value }}<WaoButton v-if="preferences.error.value" variant="ghost" @click="preferences.retry()">重试同步</WaoButton></p>
         <div v-if="preferences.conflict.value" class="conflict-choice" role="status"><details><summary>查看账号版本</summary><ul><li v-for="group in organizedProjectGroups(projects,preferences.remote.value)" :key="group.id">{{ group.name || '未分组' }}：{{ group.projects.map(project=>project.name).join('、') || '暂无清单' }}</li></ul></details><WaoButton :disabled="preferences.state.value==='loading' || !preferences.remoteReady.value" @click="preferences.useRemote()">使用账号版本</WaoButton><WaoButton :disabled="preferences.state.value==='loading' || !preferences.remoteReady.value" @click="preferences.keepLocal()">保留本机版本并保存</WaoButton></div>
@@ -98,7 +98,7 @@ function toggle(id: string) { collapsed.value=collapsed.value.includes(id)?colla
         <WaoField v-slot="field" label="搜索要整理的清单"><input :id="field.id" v-model="editorSearch" type="search" placeholder="按清单名称搜索" /></WaoField>
         <div class="assignments"><label v-for="project in editProjects" :key="project.id"><span>{{ project.name }}</span><select :value="settings.assignments[project.id]||''" :disabled="!ready" :aria-label="`${project.name}的文件夹`" @change="assign(project.id,$event)"><option value="">未分组</option><option v-for="folder in settings.folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option></select></label><p v-if="!editProjects.length">没有匹配的清单。</p></div>
       </div>
-      <template #footer><div class="folder-footer"><small role="status">{{ preferences.state.value==='saving'?'正在保存…':preferences.error.value?'本机修改已保留，等待同步':preferences.loaded.value?'已同步到账号':'读取中…' }}</small><WaoButton :disabled="preferences.state.value==='saving'" @click="protect();manage=false">完成</WaoButton></div></template>
+      <template #footer><div class="folder-footer"><small role="status">{{ preferences.state.value==='saving'?'正在保存…':preferences.error.value?'本机修改已保留，等待同步':preferences.loaded.value?'已同步到账号':'' }}</small><WaoButton :disabled="preferences.state.value==='saving'" @click="protect();manage=false">完成</WaoButton></div></template>
     </SettingsDialogShell>
   </section>
 </template>

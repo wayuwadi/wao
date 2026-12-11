@@ -539,7 +539,7 @@ onBeforeUnmount(() => {
         <i class="ri-add-line"></i>新建成员
       </WaoButton>
     </header>
-    <p v-if="loading" class="empty" role="status">正在读取成员图库…</p>
+    <p v-if="loading" class="empty" aria-busy="true"></p>
     <div v-if="loadError" class="error state" role="alert">
       {{ loadError }} <WaoButton @click="load">重试读取</WaoButton>
     </div>

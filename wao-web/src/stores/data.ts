@@ -241,6 +241,7 @@ export const useDataStore = defineStore('data', () => {
   const apiLive = ref(false)
   /** 任务必须以服务端结果为准；加载期间和失败后都不能把 fixtures 当成用户数据展示。 */
   const taskLoadState = ref<DataLoadState>('loading')
+  const taskSnapshotReady = ref(false)
   const taskLoadError = ref('')
   /** 文件库也是播放器的真实曲目源；失败时必须显式报错，不能把空列表伪装成“没有音乐”。 */
   const fileLoadState = ref<DataLoadState>('loading')
@@ -303,6 +304,7 @@ export const useDataStore = defineStore('data', () => {
   const resourceSession = useSessionStore()
   watch(() => `${resourceSession.account?.accountId ?? ''}:${resourceSession.userId}`, () => {
     dataLoadGeneration++
+    taskSnapshotReady.value = false
     loadRecovery.reset()
     automationRequest = null
     // Clear immediately, including logout and an account change with the same member id.
@@ -335,6 +337,7 @@ export const useDataStore = defineStore('data', () => {
       }
       for (const domain of EAGER_DATA_DOMAINS) requested.add(domain)
       tasks.value = []
+      taskSnapshotReady.value = false
       projects.value = []
       areas.value = []
       kbs.value = []
@@ -357,6 +360,7 @@ export const useDataStore = defineStore('data', () => {
         projects.value = preview.projects
         kbs.value = preview.kbs
         tasks.value = preview.tasks.filter(task => !taskDeletionBlocked(task.id))
+        taskSnapshotReady.value = true
         rememberSubBases(tasks.value, new Set())
         for (const task of tasks.value) {
           const draft = taskDrafts.value[task.id]
@@ -442,6 +446,7 @@ export const useDataStore = defineStore('data', () => {
             if (remote) taskSubBases[id] = copyTaskData(remote.subs ?? [])
           }
         }
+        taskSnapshotReady.value = true
         taskLoadState.value = 'loaded'
         loadStates.tasks = 'loaded'
         apiLive.value = true
@@ -3139,7 +3144,7 @@ export const useDataStore = defineStore('data', () => {
 
   return {
     today, areas, projects, tasks, kbs, docs, archivedDocIds, autos, files, imgs, vault,
-    schedule, suggestions, goals, myGroups, apiLive, taskLoadState, taskLoadError,
+    schedule, suggestions, goals, myGroups, apiLive, taskLoadState, taskLoadError, taskSnapshotReady,
     fileLoadState, fileLoadError, loadStates, loadErrors, recoveringDomains, hydrate, retryDomain,
     areaById, projectById, taskById, tasksByProject, kbById, docById,
     isDocArchived, archivedDocsOf, areaColor,

@@ -3119,7 +3119,7 @@ onBeforeUnmount(() => {
           <i class="ri-search-line" aria-hidden="true"></i>
           <input v-model="drawingSearch" type="search" aria-label="搜索画板" placeholder="搜索画板" :disabled="drawingsLoading || drawingsBusy" />
         </div>
-        <div v-if="drawingsLoading" class="drawing-state" role="status">正在加载…</div>
+        <div v-if="drawingsLoading" class="drawing-state" aria-busy="true"></div>
         <div v-else-if="drawingsError" class="drawing-state error" role="alert">{{ drawingsError }} <button type="button" @click="loadDrawings">重试</button></div>
         <template v-else>
           <div class="drawing-list-heading">{{ drawingSearch.trim() ? '搜索结果' : '最近编辑' }}</div>

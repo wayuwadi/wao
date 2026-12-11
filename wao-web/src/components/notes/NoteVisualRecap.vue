@@ -80,7 +80,7 @@ onBeforeUnmount(() => {
     <p v-if="error" role="alert">{{ error }} <WaoButton @click="load">重新读取</WaoButton></p>
     <p v-if="props.blocked" role="status">请先保存当前编辑，再生成图文整理。</p>
     <p v-if="result?.stale" role="status">原文已有更新，当前展示的是此前版本的整理。</p>
-    <p v-if="loading" role="status">正在读取整理结果…</p>
+    <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="running" class="recap-empty" role="status">
       <h3>正在理解内容、梳理关系与设计版式…</h3>
       <p>可以关闭窗口，稍后回来查看。</p>

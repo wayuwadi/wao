@@ -113,8 +113,8 @@ describe('确认操作的可恢复反馈', () => {
 it('其他模块仍加载时可重试当前失败模块，次要错误默认折叠', async () => {
   const states = Object.fromEntries(Object.keys(DATA_DOMAIN_LABELS).map(domain => [domain, 'loaded'])) as Record<DataDomain, DataLoadState>
   states.docs = 'error'; states.files = 'error'; states.tasks = 'loading'
-  const wrapper = mount(DataLoadStatus, { props: { states, errors: { docs: '文档超时', files: '文件超时' }, activeDomains: ['docs'] } })
-  expect(wrapper.get('[role="alert"]').text()).toContain('文档超时')
+  const wrapper = mount(DataLoadStatus, { props: { states, activeDomains: ['docs'] } })
+  expect(wrapper.get('[role="alert"]').text()).toContain('文档读取失败')
   expect(wrapper.get('[role="alert"]').text()).not.toContain('文件超时')
   expect(wrapper.get('details').attributes('open')).toBeUndefined()
   expect(wrapper.find('[role="status"]').exists()).toBe(false)
@@ -131,11 +131,12 @@ it('保存重试覆盖旧错误，草稿不误报为已同步', async () => {
   expect(wrapper.text()).toBe('本机草稿 · 尚未同步')
 })
 
-it('临时读取故障展示自动重试状态，无需逐项点击重试', () => {
+it('临时读取故障简洁反馈，自动恢复无需逐项点击', () => {
   const states = Object.fromEntries(Object.keys(DATA_DOMAIN_LABELS).map(domain => [domain, 'loaded'])) as Record<DataDomain, DataLoadState>
   states.knowledge = 'error'; states.files = 'error'
-  const wrapper = mount(DataLoadStatus, { props: { states, errors: { knowledge: 'timeout of 10000ms exceeded' }, activeDomains: ['knowledge'], recovering: new Set<DataDomain>(['knowledge', 'files']) } })
-  expect(wrapper.text()).toContain('正在自动重新读取')
+  const wrapper = mount(DataLoadStatus, { props: { states, activeDomains: ['knowledge'], recovering: new Set<DataDomain>(['knowledge', 'files']) } })
+  expect(wrapper.text()).toContain('连接暂时不稳定')
+  expect(wrapper.text()).not.toContain('正在自动重新读取')
   expect(wrapper.text()).not.toContain('timeout of 10000ms exceeded')
   expect(wrapper.findAll('button')).toHaveLength(0)
 })
@@ -165,13 +166,13 @@ it('设置搜索能找到每周起始日，中文取消候选不清词，清除�
   wrapper.unmount()
 })
 
-it('各模块刷新只显示非占位加载指示，成功后清除', async () => {
+it('各模块刷新不渲染全局提示', async () => {
   const states = Object.fromEntries(Object.keys(DATA_DOMAIN_LABELS).map(domain => [domain, 'loaded'])) as Record<DataDomain, DataLoadState>
-  const wrapper = mount(DataLoadStatus, { props: { states, errors: {}, activeDomains: ['docs', 'tasks', 'schedule'] } })
+  const wrapper = mount(DataLoadStatus, { props: { states, activeDomains: ['docs', 'tasks', 'schedule'] } })
   for (const domain of ['docs', 'tasks', 'schedule'] as DataDomain[]) {
     await wrapper.setProps({ states: { ...states, [domain]: 'loading' } })
-    expect(wrapper.get('[role="status"]').classes()).toContain('data-loading')
-    expect(wrapper.get('[role="status"]').text()).toContain(DATA_DOMAIN_LABELS[domain])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
     expect(wrapper.find('.data-load-status').exists()).toBe(false)
     await wrapper.setProps({ states: { ...states } })
     expect(wrapper.find('[role="status"]').exists()).toBe(false)

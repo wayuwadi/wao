@@ -49,11 +49,11 @@ function respond(accounts: CodexQuotaAccount[]) {
 function respondAgy(accounts: AgyQuotaAccount[]) {
   vi.mocked(fetchAgyQuotas).mockResolvedValue(accounts)
 }
-function setup() {
+function setup(accountId = 'home-account') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
-  session.$patch({ account: { member: { id: 'home-test' } } } as never)
+  session.$patch({ account: { accountId, member: { id: 'home-test' } } } as never)
   const wrapper = mount(HomeOverviewCard, { attachTo: document.body, global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } } })
   wrappers.push(wrapper)
   return { wrapper, session }
@@ -85,6 +85,29 @@ describe('首页四等分信息卡片', () => {
     expect(card.text()).not.toContain('3 张')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(false)
   })
+  it('新实例首屏直接回显缓存数字，同账号更新原位且不串账号', async () => {
+    const first = setup()
+    await flushPromises()
+    let finish!: (value: Awaited<ReturnType<typeof fetchCodexMemberships>>) => void
+    vi.mocked(fetchCodexMemberships).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    vi.mocked(fetchAgyQuotas).mockImplementation(() => new Promise(() => {}))
+    const same = setup()
+    expect(same.wrapper.get('.overview-card').text()).toContain('68%')
+    expect(same.wrapper.get('.overview-card').text()).toContain('79%')
+    expect(same.wrapper.get('.overview-card').text()).not.toContain('读取中')
+    expect(localStorage.getItem('wao-home-summary-v1:codex')).not.toContain('@example.test')
+    const metric = same.wrapper.get('.overview-metric').element
+    const updated = account()
+    updated.limits[0]!.windows[0]!.usedPercent = 43
+    finish([{ account: updated, membership: { accountKey: updated.key, purchasedAt: null, proExpiresAt: null, revision: '' } }])
+    await flushPromises()
+    expect(same.wrapper.get('.overview-metric').text()).toContain('57%')
+    expect(same.wrapper.get('.overview-metric').element).toBe(metric)
+    const other = setup('other-account')
+    expect(other.wrapper.get('.overview-card').text()).not.toMatch(/57%|68%|79%/)
+    expect(first.wrapper.get('.overview-card').text()).toContain('68%')
+  })
+
   it('历史和多账号分别显示，不合计；刷新失败保留旧快照并可重试', async () => {
     respond([account('a', false), account('b', false)])
     const { wrapper } = setup()

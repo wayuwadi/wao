@@ -1548,7 +1548,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
     <template v-if="data.loadStates.knowledge === 'loaded'">知识库不存在。</template>
     <template v-else-if="data.recoveringDomains?.has('knowledge')">连接暂时不稳定，正在自动重新读取知识库…</template>
     <template v-else-if="data.loadStates.knowledge === 'error'">知识库暂时未能读取，{{ data.loadErrors.knowledge || '请稍后重试。' }}</template>
-    <template v-else>正在读取知识库…</template>
+    <div v-else data-kb-read-pending aria-busy="true"></div>
   </div>
   <div v-else ref="workspace" class="kb-detail wao-page-frame" :class="{ 'directory-collapsed': !directoryVisible, 'document-reading': reading, 'document-focused': focused }" @keydown="onWorkspaceKeydown">
     <button v-show="!focused" ref="directoryTrigger" type="button" class="directory-toggle" :class="{ 'with-label': !doc && !directoryVisible }" :title="`${directoryVisible ? '收起' : '展开'}${directoryName}`" :aria-label="`${directoryVisible ? '收起' : '展开'}${directoryName}`" aria-controls="kb-directory" :aria-expanded="directoryVisible" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true"></i><span v-if="!doc && !directoryVisible">{{ directoryName === '知识库目录管理' ? '目录管理' : '展开目录' }}</span></button>
@@ -1618,7 +1618,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
             <span v-if="archivedDocs.length" class="folder-count wao-tabular">{{ archivedDocs.length }}</span>
           </button>
           <div v-if="archivedOpen" class="doc-tree archived-list">
-            <div v-if="archivedLoading" class="archive-state"><i class="ri-loader-4-line spin"></i>正在读取归档…</div>
+            <div v-if="archivedLoading" class="archive-state" aria-busy="true"></div>
             <div v-else-if="archivedError" class="archive-state error">归档读取失败<button @click="loadArchivedDocs">重试</button></div>
             <div v-else-if="!archivedDocs.length" class="archive-state">还没有归档文档</div>
             <template v-else>
@@ -1743,7 +1743,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
               <button class="library-star" :disabled="creatingDoc" @click="createAction('doc')"><i class="ri-add-line" aria-hidden="true"></i>新建文档</button>
             </div>
             <div v-if="data.loadStates.docs === 'error'" class="home-load-error" role="alert"><span>{{ data.recoveringDomains?.has('docs') ? '连接暂时不稳定，正在自动重新读取目录…' : `目录加载失败：${data.loadErrors.docs || '请检查网络后重试'}` }}</span><button v-if="!data.recoveringDomains?.has('docs')" class="library-star" @click="data.refreshDocs()">重试</button></div>
-            <div v-else-if="data.loadStates.docs !== 'loaded'" class="doc-empty" role="status">正在加载目录…</div>
+            <div v-else-if="data.loadStates.docs !== 'loaded'" class="doc-empty" aria-busy="true"></div>
             <div v-else-if="!docTotal" class="doc-empty">从第一篇文档开始整理知识。</div>
             <div v-if="docTotal" class="home-list-heading"><span class="home-result-count" role="status">{{ homeSearch ? `找到 ${homeResultCount} 篇文档` : `${docTotal} 篇文档` }}</span><button v-if="!homeSearch && homeGroups.length" class="home-collapse" :aria-expanded="allHomeGroupsOpen" @click="toggleHomeGroups">{{ allHomeGroupsOpen ? '折叠全部分组' : '展开全部分组' }}</button><button v-if="homeSearch" class="home-clear-search" @click="treeQuery = ''">清空搜索</button></div>
             <p v-if="homeSearch && !homeGroups.length && data.loadStates.docs === 'loaded'" class="doc-empty">没有匹配的文件夹或文档，试试其他关键词。</p>
@@ -1852,7 +1852,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
           </template>
           <div v-else-if="docId" class="doc-empty pad" role="status">
             <template v-if="data.docLoadErrors[docId]">文档正文加载失败：{{ data.docLoadErrors[docId] }} <button @click="loadSelectedDoc">重试</button></template>
-            <template v-else>正在加载文档正文…</template>
+            <template v-else></template>
           </div>
         </div>
 
@@ -1887,7 +1887,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
     </SettingsDialogShell>
     <SettingsDialogShell v-if="newDocFolderId && templatePickerOpen" title="新建文档" description="选择空白文档，或复用已有模板的正文结构。" icon="ri-file-add-line" width="680px" height="auto" appearance="compact" :close-disabled="creatingDoc" @close="newDocFolderId = null; templatePickerOpen = false">
       <section class="template-modal template-shell-body">
-        <div v-if="templateLoading" class="template-state"><i class="ri-loader-4-line spin"></i>正在加载模板…</div>
+        <div v-if="templateLoading" class="template-state" aria-busy="true"></div>
         <div v-else-if="templateError" class="template-state error">{{ templateError }}<button @click="loadTemplates">重试</button></div>
         <div v-else class="template-grid">
           <button class="template-card blank" :disabled="creatingDoc" @click="createDocFrom()"><i class="ri-file-add-line"></i><b>空白文档</b><span>从空白页面开始写作</span></button>
@@ -1904,7 +1904,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
 
     <SettingsDialogShell v-if="templateManagerOpen" title="文档模板管理" description="模板属于当前账号；删除模板不会影响已创建的文档。" icon="ri-file-copy-2-line" width="780px" height="min(760px, calc(100dvh - 48px))" appearance="compact" :close-disabled="editingTemplateSaving || templateConflictRefreshing || !!confirmation" @close="closeTemplateManager">
       <section class="template-modal manager template-shell-body">
-        <div v-if="templateLoading" class="template-state"><i class="ri-loader-4-line spin"></i>正在加载模板…</div>
+        <div v-if="templateLoading" class="template-state" aria-busy="true"></div>
         <div v-else-if="templateError" class="template-state error">{{ templateError }}<button @click="loadTemplates">重试</button></div>
         <div v-else-if="!templates.length" class="template-state empty"><i class="ri-file-copy-2-line"></i><b>还没有模板</b><span>打开任意文档，点击顶部“另存为模板”即可创建。</span></div>
         <div v-else class="template-list">

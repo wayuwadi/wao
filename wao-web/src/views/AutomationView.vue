@@ -232,9 +232,7 @@ onMounted(() => {
       text="查看定时任务是否启用，以及每次运行发生了什么。已启用只代表允许按计划运行；已入队或已提交执行不代表任务完成。不再需要的任务可以暂停。"
       storage-key="automation"
     />
-    <div v-if="data.loadStates.automation === 'loading'" class="automation-state" role="status">
-      <i class="ri-loader-4-line spin"></i>正在读取自动化任务与真实运行记录…
-    </div>
+    <div v-if="data.loadStates.automation === 'loading'" class="automation-state" aria-busy="true"></div>
     <div
       v-else-if="data.loadStates.automation === 'error'"
       class="automation-state error"
