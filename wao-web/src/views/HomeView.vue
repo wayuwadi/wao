@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { homeJourneyExperience } from '@/composables/homeJourneyExperience'
 import WaoLogo from '@/components/WaoLogo.vue'
@@ -11,32 +11,97 @@ import HomeCompanions from '@/components/home/HomeCompanions.vue'
 import HomeSurprises from '@/components/home/HomeSurprises.vue'
 import HomeHiddenWorld from '@/components/home/HomeHiddenWorld.vue'
 import HomePointerPlay from '@/components/home/HomePointerPlay.vue'
+import HomeWaoTimeStage from '@/components/home/HomeWaoTimeStage.vue'
+import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
+import { formatWaoTimeRange, isWaoTimeActive } from '@/components/home/waoTime'
 import { createWorldChoices } from '@/components/home/companionWorld'
 import type { SurpriseStyle } from '@/components/home/companionSurprises'
 import { useDataStore } from '@/stores/data'
 import { useWeatherStore } from '@/stores/weather'
 import { useSessionStore } from '@/stores/session'
+import { usePreferenceStore } from '@/stores/preferences'
 import { livingWeather } from '@/components/home/livingWeather'
 const data = useDataStore()
 const weather = useWeatherStore()
 const session = useSessionStore()
+const preferences = usePreferenceStore()
 const living = computed(() => livingWeather(weather.days.find(day => day.date === data.today), weather.loaded && !!weather.prefs.location && !weather.forecasting && !weather.forecastError && !weather.stale))
 const companions = ref<InstanceType<typeof HomeCompanions>>()
 const surprises = ref<InstanceType<typeof HomeSurprises>>()
 const world = ref<InstanceType<typeof HomeHiddenWorld>>()
 const pointerPlay = ref<InstanceType<typeof HomePointerPlay>>()
+const waoTimeStage = ref<InstanceType<typeof HomeWaoTimeStage>>()
+const waoTimeDialogOpen = ref(false)
+const manualPreview = ref<'on' | 'off' | null>(null)
+const now = ref(new Date())
+const scheduledWaoTime = computed(() => isWaoTimeActive(preferences.homeWaoTime, now.value))
+const waoTimeActive = computed(() =>
+  manualPreview.value === 'on' ? true : manualPreview.value === 'off' ? false : scheduledWaoTime.value,
+)
+const waoTimeRangeLabel = computed(() => formatWaoTimeRange(preferences.homeWaoTime))
+const waoClockText = computed(() => {
+  const current = now.value
+  return [current.getHours(), current.getMinutes(), current.getSeconds()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':')
+})
+let clockTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleClockTick() {
+  clearTimeout(clockTimer)
+  const delay = waoTimeActive.value ? 1000 : 15000
+  clockTimer = setTimeout(() => {
+    now.value = new Date()
+    scheduleClockTick()
+  }, delay)
+}
+function syncClockNow() {
+  now.value = new Date()
+  scheduleClockTick()
+}
+function toggleWaoTimePreview() {
+  manualPreview.value = waoTimeActive.value ? 'off' : 'on'
+  waoTimeDialogOpen.value = false
+}
+function clearManualPreview() {
+  manualPreview.value = null
+}
+watch(waoTimeActive, () => scheduleClockTick())
+watch(() => [preferences.homeWaoTime.enabled, preferences.homeWaoTime.startMinute, preferences.homeWaoTime.endMinute], () => {
+  manualPreview.value = null
+  now.value = new Date()
+})
+onMounted(() => {
+  syncClockNow()
+  window.addEventListener('focus', syncClockNow)
+  document.addEventListener('visibilitychange', syncClockNow)
+})
+onBeforeUnmount(() => {
+  clearTimeout(clockTimer)
+  window.removeEventListener('focus', syncClockNow)
+  document.removeEventListener('visibilitychange', syncClockNow)
+})
 const choices = createWorldChoices()
 const anchors = () => companions.value?.anchors() ?? []
 function surprise(style: SurpriseStyle) { surprises.value?.celebrate(style); world.value?.celebrated() }
 function clearSurprises() { surprises.value?.clear(); world.value?.clear(); pointerPlay.value?.clear() }
 function tap(event: MouseEvent) {
+  if (waoTimeActive.value && !(event.target instanceof Element && event.target.closest('button, a, input, select'))) {
+    waoTimeStage.value?.burst(event.clientX, event.clientY)
+  }
   if (pointerPlay.value?.consumeTap(event)) return
   surprises.value?.tap(event); world.value?.tap(event)
 }
 function beginRandom() { companions.value?.settle(); surprises.value?.clear(); world.value?.clear() }
 function down(event: PointerEvent) { pointerPlay.value?.down(event); world.value?.down(event) }
-function move(event: PointerEvent) { pointerPlay.value?.move(event); surprises.value?.sweep(event); world.value?.move(event) }
+function move(event: PointerEvent) {
+  if (waoTimeActive.value) waoTimeStage.value?.moveCursor(event.clientX, event.clientY)
+  pointerPlay.value?.move(event); surprises.value?.sweep(event); world.value?.move(event)
+}
 function up(event: PointerEvent) { pointerPlay.value?.up(event); world.value?.up(event) }
+function leaveStage() {
+  pointerPlay.value?.release()
+  waoTimeStage.value?.leaveCursor()
+}
 function actions(event: MouseEvent | KeyboardEvent, index?: number) {
   pointerPlay.value?.trigger(event, index)
 }
@@ -69,16 +134,47 @@ function write(replay = false) { begin('writing', replay) }
 </script>
 
 <template>
-  <main class="home wao-page-frame" @contextmenu="actions" @click="tap" @pointerdown="down" @pointermove="move" @pointerup="up" @pointerleave="pointerPlay?.release()" @pointercancel="clearSurprises">
-    <section class="home-rest-welcome">
+  <main class="home wao-page-frame" @contextmenu="actions" @click="tap" @pointerdown="down" @pointermove="move" @pointerup="up" @pointerleave="leaveStage" @pointercancel="clearSurprises">
+    <section class="home-rest-welcome" :class="{ 'is-wao-time': waoTimeActive }">
+      <HomeWaoTimeStage ref="waoTimeStage" :active="waoTimeActive" :now="now" />
       <header class="home-day">
         <HomeOverviewCard />
-        <div class="home-weather-glance" title="今日天气预报，非实时天气"><WeatherPanel surface="calendar" :date="data.today" toolbar glance /></div>
+        <div class="home-day-aside">
+          <div class="home-weather-glance" title="今日天气预报，非实时天气"><WeatherPanel surface="calendar" :date="data.today" toolbar glance /></div>
+          <div class="wao-time-controls">
+            <button
+              type="button"
+              class="wao-time-trigger"
+              :class="{ active: waoTimeActive }"
+              :aria-label="`设置 娃与娃Time（当前 ${waoTimeRangeLabel}）`"
+              :title="`娃与娃Time：${preferences.homeWaoTime.enabled ? waoTimeRangeLabel : '已关闭'}`"
+              @click.stop="waoTimeDialogOpen = true"
+            >
+              <span class="wao-time-dot" aria-hidden="true" />
+              <span>娃与娃Time</span>
+              <small v-if="preferences.homeWaoTime.enabled">{{ waoTimeRangeLabel }}</small>
+            </button>
+            <button
+              v-if="manualPreview !== null"
+              type="button"
+              class="wao-time-exit-preview"
+              @click.stop="clearManualPreview"
+            >
+              退出预览
+            </button>
+          </div>
+        </div>
       </header>
       <div class="home-rest-copy">
-        <p class="home-brand-signature"><WaoLogo wordmark /><span>· 一呼一吸</span></p>
-        <h1>留一点空白，再开始。</h1>
-        <p>随时暂停手边的事，回到呼吸与静坐的空间。</p>
+        <p v-if="waoTimeActive" class="home-brand-signature wao-time-signature">
+          <span class="wao-time-badge-dot" aria-hidden="true" />
+          <WaoLogo wordmark />
+          <span>· 娃与娃TIME · {{ waoTimeRangeLabel }}</span>
+        </p>
+        <p v-else class="home-brand-signature"><WaoLogo wordmark /><span>· 一呼一吸</span></p>
+        <h1>{{ waoTimeActive ? '娃与娃Time' : '留一点空白，再开始。' }}</h1>
+        <p v-if="waoTimeActive" class="wao-time-clock wao-tabular" aria-live="off">{{ waoClockText }}</p>
+        <p>{{ waoTimeActive ? '夜幕已至，把节奏放慢，留给属于娃与娃的专注与陪伴。' : '随时暂停手边的事，回到呼吸与静坐的空间。' }}</p>
         <div class="home-actions">
           <div class="entry-action">
             <button class="rest-entrance" :disabled="entering || restJourneyRequested || !!writingJourneyRequested" @click.stop="rest()">休息一下 <span aria-hidden="true">↗</span></button>
@@ -97,6 +193,12 @@ function write(replay = false) { begin('writing', replay) }
     <HomeSurprises ref="surprises" />
     <HomeHiddenWorld ref="world" :anchors="anchors" :choices="choices" @story="companions?.story($event)" />
     <HomePointerPlay ref="pointerPlay" :anchors="anchors" :available="() => !!companions?.ready" @begin="beginRandom" @activity="companions?.perform($event)" @story="companions?.story($event)" />
+    <HomeWaoTimeSettings
+      :open="waoTimeDialogOpen"
+      :previewing="manualPreview === 'on'"
+      @close="waoTimeDialogOpen = false"
+      @toggle-preview="toggleWaoTimePreview"
+    />
 
   </main>
 </template>
@@ -110,11 +212,70 @@ function write(replay = false) { begin('writing', replay) }
 .home-rest-copy .entry-error { color:var(--wao-danger); }
 
 .home { height: 100%; min-width: 0; display: flex; }
-.home-day { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.home-rest-welcome { flex: 1; min-width: 0; padding: 24px 28px 0; border: 1px solid var(--wao-line); border-radius: 16px; background: var(--wao-bg-card); display: grid; grid-template-columns: minmax(300px, 320px) minmax(0, 1fr); grid-template-rows: auto minmax(350px, 1fr); gap: 24px; overflow: hidden; }
+.home-day { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.home-day-aside { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
+.wao-time-controls { display: inline-flex; align-items: center; gap: 6px; }
+.wao-time-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+}
+.wao-time-trigger:hover {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+}
+.wao-time-trigger small {
+  color: var(--wao-text-3);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+}
+.wao-time-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wao-text-weak);
+  flex-shrink: 0;
+}
+.wao-time-trigger.active {
+  border-color: var(--wao-time-border-strong);
+  background: var(--wao-time-surface);
+  color: var(--wao-time-accent-bright);
+  box-shadow: var(--wao-time-pill-glow);
+}
+.wao-time-trigger.active small {
+  color: var(--wao-time-text-2);
+}
+.wao-time-trigger.active .wao-time-dot {
+  background: var(--wao-time-mint);
+  box-shadow: var(--wao-time-glow);
+}
+.wao-time-exit-preview {
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  padding: 4px 10px;
+  min-height: 30px;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.wao-time-exit-preview:hover {
+  background: var(--wao-bg-hover);
+}
+.home-rest-welcome { position: relative; flex: 1; min-width: 0; padding: 24px 28px 0; border: 1px solid var(--wao-line); border-radius: 16px; background: var(--wao-bg-card); display: grid; grid-template-columns: minmax(300px, 320px) minmax(0, 1fr); grid-template-rows: auto minmax(350px, 1fr); gap: 24px; overflow: hidden; transition: background-color 0.35s ease, border-color 0.35s ease; }
 .home-day { grid-column: 1 / -1; }
-.home-rest-copy { align-self: center; min-width: 0; max-width: 380px; padding-bottom: 28px; }
-.home-companion-space { position: relative; min-width: 0; min-height: 350px; height: calc(100% + 32px); margin: 0 -28px -32px -48px; transform: translateY(-32px); }
+.home-rest-copy { position: relative; z-index: 1; align-self: center; min-width: 0; max-width: 380px; padding-bottom: 28px; }
+.home-companion-space { position: relative; z-index: 1; min-width: 0; min-height: 350px; height: calc(100% + 32px); margin: 0 -28px -32px -48px; transform: translateY(-32px); }
 .home-rest-copy p { color: var(--wao-text-weak); font-size: 13px; line-height: 1.8; }
 .home-rest-copy > p:not(.home-brand-signature) { color: var(--wao-text-2); }
 .home-rest-copy .home-brand-signature { display: flex; align-items: center; gap: 9px; }
@@ -133,4 +294,65 @@ function write(replay = false) { begin('writing', replay) }
 @media (max-width: 1100px) { .home-rest-welcome { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(280px, 1fr); } .home-rest-copy { padding-bottom: 0; } .home-companion-space { height: auto; min-height: 280px; margin: 0 -28px; transform: none; } }
 @media (max-width: 600px) { .home-rest-welcome { padding: 20px 20px 0; } .home-companion-space { margin-inline: -20px; } }
 @media (prefers-reduced-motion: reduce) { .rest-entrance, .rest-entrance span { transition: none; transform: none !important; } }
+
+.home-rest-welcome.is-wao-time {
+  background: var(--wao-time-bg);
+  border-color: var(--wao-time-border);
+  --wao-bg-card: var(--wao-time-surface);
+  --wao-bg-sub: var(--wao-time-surface-sub);
+  --wao-bg-hover: var(--wao-time-surface-hover);
+  --wao-text: var(--wao-time-text);
+  --wao-text-2: var(--wao-time-text-2);
+  --wao-text-3: var(--wao-time-text-3);
+  --wao-text-weak: var(--wao-time-text-3);
+  --wao-line: var(--wao-time-border);
+  --wao-line-control: var(--wao-time-border);
+  --wao-line-strong: var(--wao-time-border-strong);
+  --wao-primary-soft: var(--wao-time-accent-soft);
+  --wao-primary-text: var(--wao-time-accent-bright);
+  --wao-primary-line: var(--wao-time-border-strong);
+}
+.home-rest-welcome.is-wao-time .wao-time-signature > span {
+  color: var(--wao-time-accent-bright);
+  letter-spacing: 0.08em;
+}
+.wao-time-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wao-time-mint);
+  box-shadow: var(--wao-time-glow);
+  flex-shrink: 0;
+}
+.home-rest-welcome.is-wao-time .home-rest-copy h1 {
+  margin: 6px 0 4px;
+  font-size: var(--wao-time-hero-size);
+  font-weight: 600;
+  color: var(--wao-time-text);
+  letter-spacing: 0.02em;
+}
+.wao-time-clock {
+  margin: 0 0 8px;
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-time-clock-size);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+  color: var(--wao-time-accent-bright);
+}
+.home-rest-welcome.is-wao-time .rest-entrance {
+  background: var(--wao-time-btn-bg);
+  border-color: var(--wao-time-border-strong);
+  color: var(--wao-time-text);
+  box-shadow: var(--wao-time-btn-shadow);
+}
+.home-rest-welcome.is-wao-time .rest-entrance:hover {
+  background: var(--wao-time-surface-hover);
+  border-color: var(--wao-time-accent);
+  box-shadow: var(--wao-time-glow);
+}
+.home-rest-welcome.is-wao-time .rest-entrance span {
+  background: var(--wao-time-accent-soft);
+  color: var(--wao-time-accent-bright);
+}
 </style>

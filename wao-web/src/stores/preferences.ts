@@ -2,6 +2,12 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchPreference, savePreference } from '@/api/favorites'
 import { isPageLayoutStyle, normalizePageLayoutStyle, type PageLayoutStyle } from '@/utils/pageLayout'
+import {
+  DEFAULT_HOME_WAO_TIME,
+  normalizeHomeWaoTimeSettings,
+  parseHomeWaoTimeSettings,
+  type HomeWaoTimeSettings,
+} from '@/components/home/waoTime'
 
 export type WeekStart = '周一' | '周日'
 export type Celebration = '细腻纸屑' | '关闭'
@@ -12,6 +18,27 @@ const NOTE_FULLSCREEN_REMINDER_KEY = 'note-fullscreen-reminder-v1'
 const NOTE_AI_DEFAULTS_KEY = 'note-ai-defaults-v1'
 const CONTROL_STYLE_KEY = 'control-style-v1'
 const PAGE_LAYOUT_KEY = 'page-layout-style-v1'
+const HOME_WAO_TIME_KEY = 'home-wao-time-v1'
+const HOME_WAO_TIME_CACHE_PREFIX = 'wao-home-wao-time-v1:'
+
+function readLocalHomeWaoTime(ownerId: string): HomeWaoTimeSettings {
+  if (!ownerId || typeof localStorage === 'undefined') return { ...DEFAULT_HOME_WAO_TIME }
+  try {
+    const raw = localStorage.getItem(HOME_WAO_TIME_CACHE_PREFIX + ownerId)
+    return raw ? parseHomeWaoTimeSettings(raw) : { ...DEFAULT_HOME_WAO_TIME }
+  } catch {
+    return { ...DEFAULT_HOME_WAO_TIME }
+  }
+}
+
+function writeLocalHomeWaoTime(ownerId: string, settings: HomeWaoTimeSettings) {
+  if (!ownerId || typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(HOME_WAO_TIME_CACHE_PREFIX + ownerId, JSON.stringify(settings))
+  } catch {
+    /* 仅跳过本机缓存，服务端保存仍有效。 */
+  }
+}
 
 export interface NoteFullscreenReminderSettings {
   enabled: boolean
@@ -79,18 +106,21 @@ export const usePreferenceStore = defineStore('preferences', () => {
   const noteFullscreenReminder = ref<NoteFullscreenReminderSettings>({ ...DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS })
   const noteAiDefaults = ref<NoteAiDefaults>({ ...DEFAULT_NOTE_AI_DEFAULTS })
   const memberId = ref('')
+  const homeWaoTime = ref<HomeWaoTimeSettings>(readLocalHomeWaoTime(memberId.value))
   const loaded = ref(false)
   const loading = ref(false)
   const loadError = ref('')
   let loadVersion = 0
   let pageLayoutEditVersion = 0
   let defaultProjectEditVersion = 0
+  let homeWaoTimeEditVersion = 0
   const valid = <T extends string>(value: string, choices: readonly T[], fallback: T): T => choices.includes(value as T) ? value as T : fallback
   function prepareForMember(nextMemberId: string) {
     if (memberId.value === nextMemberId) return
     loadVersion++
     pageLayoutEditVersion++
     defaultProjectEditVersion++
+    homeWaoTimeEditVersion++
     memberId.value = nextMemberId
     weekStart.value = '周一'
     celebration.value = '细腻纸屑'
@@ -99,6 +129,7 @@ export const usePreferenceStore = defineStore('preferences', () => {
     pageLayoutStyle.value = 'unified'
     noteFullscreenReminder.value = { ...DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS }
     noteAiDefaults.value = { ...DEFAULT_NOTE_AI_DEFAULTS }
+    homeWaoTime.value = readLocalHomeWaoTime(nextMemberId)
     loaded.value = false
     loading.value = false
     loadError.value = ''
@@ -108,10 +139,11 @@ export const usePreferenceStore = defineStore('preferences', () => {
     const requestVersion = ++loadVersion
     const pageLayoutVersion = pageLayoutEditVersion
     const defaultProjectVersion = defaultProjectEditVersion
+    const homeWaoTimeVersion = homeWaoTimeEditVersion
     loading.value = true
     loadError.value = ''
     try {
-      const [savedWeekStart, savedCelebration, savedDefaultProject, savedControlStyle, savedNoteFullscreenReminder, savedNoteAiDefaults, savedPageLayout] = await Promise.all([
+      const [savedWeekStart, savedCelebration, savedDefaultProject, savedControlStyle, savedNoteFullscreenReminder, savedNoteAiDefaults, savedPageLayout, savedHomeWaoTime] = await Promise.all([
         fetchPreference(KEYS.weekStart),
         fetchPreference(KEYS.celebration),
         fetchPreference(DEFAULT_PROJECT_KEY),
@@ -119,6 +151,7 @@ export const usePreferenceStore = defineStore('preferences', () => {
         fetchPreference(NOTE_FULLSCREEN_REMINDER_KEY),
         fetchPreference(NOTE_AI_DEFAULTS_KEY),
         fetchPreference(PAGE_LAYOUT_KEY),
+        fetchPreference(HOME_WAO_TIME_KEY),
       ])
       if (requestVersion !== loadVersion) return
       weekStart.value = valid(savedWeekStart, ['周一', '周日'], '周一')
@@ -128,6 +161,11 @@ export const usePreferenceStore = defineStore('preferences', () => {
       if (pageLayoutVersion === pageLayoutEditVersion) pageLayoutStyle.value = normalizePageLayoutStyle(savedPageLayout)
       noteFullscreenReminder.value = parseNoteFullscreenReminderSettings(savedNoteFullscreenReminder)
       noteAiDefaults.value = parseNoteAiDefaults(savedNoteAiDefaults)
+      if (homeWaoTimeVersion === homeWaoTimeEditVersion) {
+        const resolved = parseHomeWaoTimeSettings(savedHomeWaoTime)
+        homeWaoTime.value = resolved
+        if (savedHomeWaoTime) writeLocalHomeWaoTime(memberId.value, resolved)
+      }
     } catch (error) {
       if (requestVersion !== loadVersion) return
       loadError.value = error instanceof Error ? error.message : '个人偏好读取失败'
@@ -188,10 +226,23 @@ export const usePreferenceStore = defineStore('preferences', () => {
     noteAiDefaults.value = normalized
     loadError.value = ''
   }
+  async function setHomeWaoTime(settings: HomeWaoTimeSettings) {
+    if (settings.startMinute === settings.endMinute) {
+      throw new Error('开始与结束时间不能相同')
+    }
+    const normalized = normalizeHomeWaoTimeSettings(settings)
+    const owner = memberId.value
+    const editVersion = ++homeWaoTimeEditVersion
+    await savePreference(HOME_WAO_TIME_KEY, JSON.stringify(normalized))
+    if (owner !== memberId.value || editVersion !== homeWaoTimeEditVersion) return
+    homeWaoTime.value = normalized
+    writeLocalHomeWaoTime(owner, normalized)
+    loadError.value = ''
+  }
   return {
     weekStart, celebration, defaultProject, controlStyle, effectiveControlStyle, compactControls, pageLayoutStyle,
-    noteFullscreenReminder, noteAiDefaults,
+    noteFullscreenReminder, noteAiDefaults, homeWaoTime,
     loaded, loading, loadError,
-    prepareForMember, load, setWeekStart, setCelebration, setDefaultProject, setControlStyle, setPageLayoutStyle, setNoteFullscreenReminder, setNoteAiDefaults,
+    prepareForMember, load, setWeekStart, setCelebration, setDefaultProject, setControlStyle, setPageLayoutStyle, setNoteFullscreenReminder, setNoteAiDefaults, setHomeWaoTime,
   }
 })
