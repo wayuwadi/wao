@@ -148,6 +148,7 @@ export const useConversations = defineStore('conversations', () => {
   const warmedRooms = new Set<string>()
   const warmingRooms = new Map<string, Promise<void>>()
   const prefetching = new Set<string>()
+  const latestPageRequests = new Map<string, Promise<Page>>()
   const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
   let lastSavedInboxSignature = ''
   let request = 0
@@ -162,6 +163,17 @@ export const useConversations = defineStore('conversations', () => {
   function recentPage(room: Room): RecentPageEntry | undefined {
     const entry = recent.get(room.id)
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
+  }
+
+  function fetchLatestPage(room: Room): Promise<Page> {
+    const key = JSON.stringify([room.id, room.joinedSeq, room.lastSeq])
+    const existing = latestPageRequests.get(key)
+    if (existing) return existing
+    const loading = fetchMessages(room.id).finally(() => {
+      if (latestPageRequests.get(key) === loading) latestPageRequests.delete(key)
+    })
+    latestPageRequests.set(key, loading)
+    return loading
   }
 
   const recallKey = (room: Room, seq: number) => JSON.stringify([room.id, room.joinedSeq, seq])
@@ -217,7 +229,8 @@ export const useConversations = defineStore('conversations', () => {
   function rememberPage(room: Room, page: Page) {
     if (!state.value.rooms.some(r => r.id === room.id && r.joinedSeq === room.joinedSeq)) return
     page = applyRecalls(room, page)
-    const lastSeq = Math.max(room.lastSeq ?? 0, page.messages[page.messages.length - 1]?.seq ?? 0)
+    const lastSeq = page.messages[page.messages.length - 1]?.seq ?? room.joinedSeq
+    if ((recentPage(room)?.lastSeq ?? 0) > lastSeq) return
     const fetchedAt = Date.now()
     recent.delete(room.id)
     recent.set(room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
@@ -530,6 +543,7 @@ export const useConversations = defineStore('conversations', () => {
 
   function clearRooms() {
     recent.clear()
+    latestPageRequests.clear()
     confirmedRecalls.clear()
     pendingReads.clear()
     readRequests.clear()
@@ -659,7 +673,7 @@ export const useConversations = defineStore('conversations', () => {
         if (!room || prefetching.has(room.id)) continue
         prefetching.add(room.id)
         try {
-          const page = await fetchMessages(room.id)
+          const page = await fetchLatestPage(room)
           if (scope !== currentScope()) return
           const currentRoom = state.value.rooms.find(
             (item) => item.id === room.id && item.joinedSeq === room.joinedSeq,
@@ -884,6 +898,7 @@ export const useConversations = defineStore('conversations', () => {
     markRoomRead,
     reportRoomReadFailure,
     recentPage,
+    fetchLatestPage,
     rememberPage,
     forgetPage,
     roomPreview,

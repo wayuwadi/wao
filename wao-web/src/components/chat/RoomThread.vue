@@ -1214,7 +1214,9 @@ async function reload() {
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
     const snapshotMark = outbox.nextSyncMark()
-    const incoming = await im.messages(id, before)
+    const incoming = before === undefined
+      ? await store.fetchLatestPage(props.room)
+      : await im.messages(id, before)
     if (!active() || request !== key) return
     const page = store.applyRecalls(props.room, incoming)
     void store.warmRoomImages(id, page)
@@ -1857,8 +1859,8 @@ const pageRefreshMs = 4500
 const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : pageRefreshMs))
 watch(
   () => props.room.lastSeq,
-  () => {
-    void poll.trigger()
+  (seq) => {
+    if (!document.hidden && seq > lastLoaded.value && pageEnd.value === undefined) void reload()
   },
 )
 watch(
@@ -1868,7 +1870,7 @@ watch(
       .filter(Boolean)
       .join(','),
   (value) => {
-    if (value) void poll.trigger()
+    if (value) void poll.trigger(true)
   },
 )
 watch(
@@ -2184,6 +2186,12 @@ onBeforeUnmount(() => {
                   <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
                 <MessageReadReceipt v-if="(!pending || (pending.status === 'confirmed' && m.seq > 0)) && mine(m)" :people="people" :sender="me" :seq="m.seq" />
+                <span v-else-if="pending && !pending.files?.length && (pending.status === 'queued' || pending.status === 'sending')"
+                  class="im-send-status" role="status"
+                  :aria-label="pending.status === 'queued' ? '等待发送' : '发送中'"
+                  :title="pending.status === 'queued' ? '等待发送' : '发送中'">
+                  <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
+                </span>
                 <div v-if="!isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"

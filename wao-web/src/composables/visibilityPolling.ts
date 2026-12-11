@@ -1,6 +1,6 @@
 export interface VisibilityPoller {
   start: (immediate?: boolean) => void
-  trigger: () => Promise<void>
+  trigger: (repeatIfBusy?: boolean) => Promise<void>
   reschedule: () => void
   stop: () => void
 }
@@ -17,6 +17,7 @@ export function createVisibilityPoller(
   let timer: ReturnType<typeof setTimeout> | null = null
   let inFlight: Promise<void> | null = null
   let started = false
+  let repeat = false
 
   function clearTimer() {
     if (timer === null) return
@@ -33,16 +34,22 @@ export function createVisibilityPoller(
     }, delay())
   }
 
-  async function trigger() {
+  async function trigger(repeatIfBusy = false) {
     clearTimer()
     if (!started || (target.hidden && !allowHidden())) return
-    if (inFlight) return inFlight
+    if (inFlight) {
+      repeat ||= repeatIfBusy
+      return inFlight
+    }
     inFlight = Promise.resolve(task()).then(() => undefined)
     try {
       await inFlight
     } finally {
       inFlight = null
-      schedule()
+      const followUp = repeat
+      repeat = false
+      if (followUp && started && (!target.hidden || allowHidden())) void trigger()
+      else schedule()
     }
   }
 
@@ -63,6 +70,7 @@ export function createVisibilityPoller(
   function stop() {
     if (!started) return
     started = false
+    repeat = false
     clearTimer()
     target.removeEventListener('visibilitychange', onVisibilityChange)
   }

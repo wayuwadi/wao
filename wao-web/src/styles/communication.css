@@ -1226,6 +1226,10 @@
 .im-bubble-line { position: relative; max-width: 100%; min-width: 0; }
 .im .im-receipt { position: absolute; right: 100%; bottom: -3px; padding: 3px; display: grid; place-items: center; color: var(--wao-text-3); line-height: 1; }
 .im .im-receipt:not([data-status="未读"]) { color: var(--wao-success); }
+.im-send-status { position: absolute; right: 100%; bottom: 0; padding: 0 3px; color: var(--wao-text-3); line-height: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .im:not(.im-no-fx) .im-send-status .ri-loader-4-line { display: inline-block; animation: im-spin 1s linear infinite; }
+}
 .im-receipt-members { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: min(280px,70vw); overflow-wrap: anywhere; }
 .im-receipt-members section { max-height: 220px; overflow: auto; padding: 4px 10px; }
 .im-receipt-members section + section { border-left: 1px solid var(--wao-line); }
@@ -1245,6 +1249,7 @@
 .im .im-hover-tools button:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .im .im-hover-tools button + button { border-inline-start: 1px solid var(--wao-line); }
 .own .im-hover-tools { top: 0; bottom: auto; left: auto; right: calc(100% + 6px); transform: none; }
+.own .im-bubble-line:has(.im-send-status) .im-hover-tools,
 .own .im-bubble-line:has(.im-receipt) .im-hover-tools { right: calc(100% + 26px); }
 .own .im-hover-tools::before { inset: -6px -30px -6px -6px; }
 .im-bubble-line:hover .im-hover-tools, .im-bubble-line:focus-within .im-hover-tools, .im-hover-tools:hover, .im-hover-tools:has([aria-expanded='true']) { opacity: 1; pointer-events: auto; }
@@ -1253,6 +1258,7 @@
   .im-hover-tools { top: auto; bottom: calc(100% + 4px); left: 0; right: auto; }
   .im-hover-tools::before { inset: -6px -6px -12px -6px; }
   .own .im-hover-tools,
+  .own .im-bubble-line:has(.im-send-status) .im-hover-tools,
   .own .im-bubble-line:has(.im-receipt) .im-hover-tools { left: auto; right: 0; }
   .own .im-hover-tools::before { inset: -6px -6px -12px -6px; }
 }
