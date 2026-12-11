@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { profileAvatar, type Room } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
+import ChatAvatarImage from './ChatAvatarImage.vue'
 defineProps<{ room: Room }>()
 const store = useConversations()
 </script>
@@ -17,8 +18,9 @@ const store = useConversations()
         : { background: room.avatarColor, color: 'var(--wao-on-primary)' }
     "
   >
-    <img v-if="room.avatarVersion" :src="store.resolveAvatar(profileAvatar(room.id, room.avatarVersion))" alt="" />
-    <span v-else-if="room.avatarText" class="im-group-monogram">{{ room.avatarText }}</span>
-    <i v-else class="ri-group-fill" />
+    <ChatAvatarImage :src="room.avatarVersion ? store.resolveAvatar(profileAvatar(room.id, room.avatarVersion)) : undefined">
+      <span v-if="room.avatarText" class="im-group-monogram">{{ room.avatarText }}</span>
+      <i v-else class="ri-group-fill" />
+    </ChatAvatarImage>
   </span>
 </template>

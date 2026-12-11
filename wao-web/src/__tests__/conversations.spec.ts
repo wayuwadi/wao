@@ -283,7 +283,7 @@ describe('沟通 · 私聊与群聊', () => {
     TestURL.createObjectURL = createObjectURL
     TestURL.revokeObjectURL = revokeObjectURL
     vi.stubGlobal('URL', TestURL)
-    const fetchMock = vi.fn().mockResolvedValue({
+    const fetchMock = vi.fn().mockResolvedValueOnce({
       ok: true,
       headers: { get: () => 'image/png' },
       blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
@@ -300,6 +300,23 @@ describe('沟通 · 私聊与群聊', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:avatar-1')
     expect(store.resolveAvatar(raw)).toBe(raw)
   })
+  it.each(['tauri:', 'waochat:'])('桌面协议 %s 使用 WKWebView 可显示的 PNG 地址', async (protocol) => {
+    vi.stubGlobal('location', { protocol, origin: 'null' })
+    const fetchAvatar = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      headers: { get: () => 'application/octet-stream' },
+      blob: async () => new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'application/octet-stream' }),
+    })
+    vi.stubGlobal('fetch', fetchAvatar)
+    const store = useConversations()
+    const raw = im.avatarUrl('m1', 3)
+    expect(store.resolveAvatar(raw)).toBe(raw)
+    await vi.waitFor(() => expect(store.resolveAvatar(raw)).toBe('data:image/png;base64,iVBORw0KGgo='))
+    expect(fetchAvatar).toHaveBeenCalledTimes(1)
+    login('b')
+    expect(store.resolveAvatar(raw)).toBe(raw)
+  })
+
   it('IndexedDB 持久化缓存支持冷启动秒开且按账号严格隔离，不恢复旧通话振铃', async () => {
     vi.stubGlobal('indexedDB', createFakeIndexedDb())
     vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })

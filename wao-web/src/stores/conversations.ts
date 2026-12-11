@@ -88,12 +88,16 @@ function inboxSignature(value: Inbox): string {
   return JSON.stringify([value.rooms, value.people, value.latestClientVersion ?? null])
 }
 
+function usesNativeChatScheme(): boolean {
+  const protocol = typeof window === 'undefined' ? '' : window.location.protocol
+  return protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
+}
+
 function canFetchAssets(): boolean {
   if (typeof fetch !== 'function' || typeof URL?.createObjectURL !== 'function') return false
   if (typeof window === 'undefined') return false
   const { protocol, origin } = window.location ?? {}
-  if (origin === 'null') return false
-  return protocol === 'http:' || protocol === 'https:' || protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
+  return origin !== 'null' && (protocol === 'http:' || protocol === 'https:' || usesNativeChatScheme())
 }
 
 export const useConversations = defineStore('conversations', () => {
@@ -218,7 +222,7 @@ export const useConversations = defineStore('conversations', () => {
     if (typeof URL?.revokeObjectURL === 'function') {
       for (const objectUrl of avatarUrls.values()) {
         try {
-          URL.revokeObjectURL(objectUrl)
+          if (objectUrl.startsWith('blob:')) URL.revokeObjectURL(objectUrl)
         } catch {
           /* 忽略清理异常 */
         }
@@ -487,6 +491,33 @@ export const useConversations = defineStore('conversations', () => {
     ready.value = false
   }
 
+  async function displayAvatar(scope: string, rawUrl: string, blob: Blob) {
+    if (!blob.size || blob.size > MAX_AVATAR_BYTES) return
+    let url: string
+    if (usesNativeChatScheme()) {
+      // Validate the raster bytes before displaying a cached or generic-type bridge response.
+      const signature = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result as ArrayBuffer)
+        reader.onerror = () => reject(reader.error)
+        reader.readAsArrayBuffer(blob.slice(0, 8))
+      })
+      if (detectImageMime(new Uint8Array(signature)) !== 'image/png') return
+      url = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(new Blob([blob], { type: 'image/png' }))
+      })
+    } else {
+      if (typeof URL?.createObjectURL !== 'function') return
+      url = URL.createObjectURL(blob)
+    }
+    if (scope === currentScope() && !avatarUrls.has(rawUrl)) {
+      avatarUrls.set(rawUrl, url)
+    } else if (url.startsWith('blob:')) revokeUrlSafe(url)
+  }
+
   async function ensureAvatar(rawUrl: string) {
     const scope = currentScope()
     if (
@@ -494,26 +525,24 @@ export const useConversations = defineStore('conversations', () => {
       !rawUrl.startsWith('/api/conversations/') ||
       avatarUrls.has(rawUrl) ||
       loadingAvatars.has(rawUrl) ||
-      !canFetchAssets()
+      !(canFetchAssets() || usesNativeChatScheme())
     ) return
     loadingAvatars.add(rawUrl)
     try {
       const response = await fetch(rawUrl, { credentials: 'same-origin' })
       if (!response.ok || scope !== currentScope()) return
       const contentType = response.headers?.get?.('content-type') || ''
-      if (contentType && !contentType.toLowerCase().startsWith('image/')) return
+      if (!usesNativeChatScheme() && contentType && !contentType.toLowerCase().startsWith('image/')) return
       const blob = await response.blob()
       if (
         scope !== currentScope() ||
         !blob ||
         blob.size <= 0 ||
         blob.size > MAX_AVATAR_BYTES ||
-        (blob.type && !blob.type.toLowerCase().startsWith('image/'))
+        (!usesNativeChatScheme() && blob.type && !blob.type.toLowerCase().startsWith('image/'))
       ) return
-      if (!avatarUrls.has(rawUrl)) {
-        avatarUrls.set(rawUrl, URL.createObjectURL(blob))
-      }
-      void saveAvatarCache(scope, rawUrl, blob)
+      if (!avatarUrls.has(rawUrl)) await displayAvatar(scope, rawUrl, blob)
+      if (scope === currentScope() && avatarUrls.has(rawUrl)) void saveAvatarCache(scope, rawUrl, blob)
     } catch {
       /* 头像预热失败时保持原始 URL 展示。 */
     } finally {
@@ -530,7 +559,7 @@ export const useConversations = defineStore('conversations', () => {
   }
 
   function warmAvatars(value: Inbox) {
-    if (!currentScope() || !canFetchAssets()) return
+    if (!currentScope() || !(canFetchAssets() || usesNativeChatScheme())) return
     const urls = new Set<string>()
     for (const person of value.people) {
       if (person.avatarVersion && person.avatarVersion > 0) {
@@ -624,17 +653,10 @@ export const useConversations = defineStore('conversations', () => {
       })
       if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
     }
-    if (typeof URL?.createObjectURL === 'function') {
-      for (const item of cached.avatars) {
-        if (!avatarUrls.has(item.url)) {
-          try {
-            avatarUrls.set(item.url, URL.createObjectURL(item.blob))
-          } catch {
-            /* 忽略异常头像缓存 */
-          }
-        }
-      }
-    }
+    await Promise.allSettled(
+      cached.avatars.filter(item => !avatarUrls.has(item.url))
+        .map(item => displayAvatar(scope, item.url, item.blob)),
+    )
     try {
       const lastRoomId = session.userId ? localStorage.getItem('wao.im.' + session.userId + '.last') : null
       if (lastRoomId && validJoined.has(lastRoomId)) {

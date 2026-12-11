@@ -26,6 +26,9 @@ npm test
 npm run tauri build -- --bundles app --config "$config"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO Mac.app"
+if [[ "$mode" == local-update ]]; then
+  bash scripts/sign-local-mac.sh "$app"
+fi
 codesign --verify --deep --strict "$app"
 cmp src-tauri/icons/icon-macos.icns "$app/Contents/Resources/icon-macos.icns"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
