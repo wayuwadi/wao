@@ -1062,6 +1062,8 @@ onMounted(() => {
     void updater.check(); void checkUi();
   };
   const onFocus = () => {
+    // Refresh the Dock even when the latest unread count remains zero.
+    if (!windows) communicationBadge.value = { ...communicationBadge.value };
     void sync("focus");
     void updater.check(); void checkUi();
   };

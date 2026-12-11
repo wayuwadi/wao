@@ -1,4 +1,6 @@
+#import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
+#import <stdatomic.h>
 #import <string.h>
 
 // macOS normally suppresses banners for the foreground application.
@@ -40,39 +42,54 @@ static const UNAuthorizationOptions chatOptions =
     UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
 
 API_AVAILABLE(macos(13.0))
-static void writeChatBadge(UNUserNotificationCenter *center, NSInteger count) {
+static BOOL writeChatBadge(UNUserNotificationCenter *center, NSInteger count) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL applied = NO;
     [center setBadgeCount:count withCompletionHandler:^(NSError *error) {
-        (void)error;
+        applied = error == nil;
         dispatch_semaphore_signal(done);
     }];
-    timedOut(done);
+    return !timedOut(done) && applied;
+}
+
+static void writeDockTile(NSInteger count) {
+    NSApp.dockTile.badgeLabel = count > 0 ? @(count).stringValue : nil;
 }
 
 void wao_chat_badge(long long unread) {
     if (@available(macOS 13.0, *)) {
         static dispatch_queue_t queue;
         static dispatch_once_t initQueue, requestPermission;
-        static NSInteger current = -1;
+        static atomic_ulong revision;
+        static NSInteger latestCount;
         dispatch_once(&initQueue, ^{
             queue = dispatch_queue_create("cn.wayuwa.wao.chat-badge", DISPATCH_QUEUE_SERIAL);
         });
+        unsigned long request = atomic_fetch_add(&revision, 1) + 1;
         dispatch_async(queue, ^{
-            if (current == unread) return;
-            current = unread;
+            if (request != atomic_load(&revision)) return;
+            latestCount = unread;
             UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
             if (unread > 0) {
                 dispatch_once(&requestPermission, ^{
                     [center requestAuthorizationWithOptions:chatOptions completionHandler:^(BOOL allowed, NSError *error) {
                         if (allowed && !error) {
-                            // The user may have read everything while the system prompt was open.
-                            dispatch_async(queue, ^{ writeChatBadge(center, current); });
+                            dispatch_async(queue, ^{ writeChatBadge(center, latestCount); });
                         }
                     }];
                 });
             }
-            writeChatBadge(center, current);
+            // Keep AppKit as a fallback when Notification Center does not apply the count.
+            if (writeChatBadge(center, unread) || request != atomic_load(&revision)) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (request == atomic_load(&revision)) writeDockTile(unread);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
+                if (request == atomic_load(&revision)) writeChatBadge(center, unread);
+            });
         });
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ writeDockTile(unread); });
     }
 }
 

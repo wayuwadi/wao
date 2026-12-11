@@ -1173,7 +1173,6 @@ async fn workspace(
             }
             #[cfg(target_os = "macos")]
             {
-                window.set_badge_label((unread > 0).then(|| unread.to_string()))?;
                 unsafe { wao_chat_badge(unread) };
                 chat_bridge::update_badge(unread);
             }

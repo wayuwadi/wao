@@ -280,6 +280,29 @@ it("最后一条读完时，清零必须在旧的未读图标更新完成之后�
   view.unmount();
 });
 
+it("Mac 窗口重新获得焦点时，即使未读数仍为零也重新同步角标", async () => {
+  native.mockReturnValue(true);
+  const tray: number[] = [];
+  remote.mockImplementation(async (cmd, { action, args }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "tray") tray.push(args.unread);
+  });
+  const view = mount(Workspace);
+  try {
+    const host = view.vm as unknown as Host;
+    await host.open({ profile: "local" });
+    await flushPromises();
+    expect(tray.at(-1)).toBe(0);
+    tray.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    await flushPromises();
+    expect(tray).toEqual([0]);
+  } finally {
+    view.unmount();
+  }
+});
+
 it("404 附件只请求一次即归入失效附件，不阻塞备份提示且支持重试与忽略", async () => {
   const note = {
     key: "k1",
