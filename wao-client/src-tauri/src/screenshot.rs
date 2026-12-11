@@ -74,12 +74,51 @@ pub(crate) struct PinRecord {
 #[derive(Default)]
 struct Inner {
     active: Option<ActiveSession>,
+    generation: u64,
     pins: HashMap<String, PinRecord>,
-    results: HashMap<String, Vec<u8>>,
+    results: HashMap<String, (String, Vec<u8>)>,
 }
 
 #[derive(Default)]
-pub struct ScreenshotState(Mutex<Inner>);
+pub struct ScreenshotState(Mutex<Inner>, Mutex<()>);
+
+impl Inner {
+    fn take_result(&mut self, caller: &str, id: &str) -> Option<Vec<u8>> {
+        if self.results.get(id).is_some_and(|(owner, _)| owner == caller) {
+            self.results.remove(id).map(|(_, image)| image)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) enum BridgeScreenshot {
+    Pending,
+    Cancelled,
+    Image(Vec<u8>),
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn start_bridge_capture(app: &tauri::AppHandle, label: &str) -> Result<String, String> {
+    start_capture_internal(app, format!("bridge-{label}"), "return".into(), 0)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn poll_bridge_capture(
+    app: &tauri::AppHandle, label: &str, id: &str,
+) -> Result<BridgeScreenshot, String> {
+    let owner = format!("bridge-{label}");
+    let state = app.state::<ScreenshotState>();
+    let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
+    if let Some(image) = guard.take_result(&owner, id) {
+        return Ok(BridgeScreenshot::Image(image));
+    }
+    if guard.active.as_ref().is_some_and(|s| s.id == id && s.caller_label == owner) {
+        return Ok(BridgeScreenshot::Pending);
+    }
+    Ok(BridgeScreenshot::Cancelled)
+}
 
 fn is_caller_label(label: &str) -> bool {
     label == "main" || label.starts_with("chat-")
@@ -411,20 +450,23 @@ fn configure_pin_native(w: &tauri::WebviewWindow, all_spaces: bool, always_on_to
     let _ = (w, all_spaces, always_on_top);
 }
 
-fn close_overlay_windows(app: &tauri::AppHandle) {
+fn close_overlay_windows(app: &tauri::AppHandle, session: Option<&str>) {
+    let prefix = session.map(|id| format!("screenshot-overlay-{id}-"));
     for (label, w) in app.webview_windows() {
-        if is_overlay_label(&label) {
+        if is_overlay_label(&label) && prefix.as_ref().is_none_or(|p| label.starts_with(p)) {
             let _ = w.destroy();
         }
     }
 }
 
 pub(crate) fn lock_cleanup(app: &tauri::AppHandle) {
-    close_overlay_windows(app);
-    if let Ok(mut guard) = app.state::<ScreenshotState>().0.lock() {
+    let state = app.state::<ScreenshotState>();
+    if let Ok(mut guard) = state.0.lock() {
+        guard.generation = guard.generation.wrapping_add(1);
         guard.active = None;
         guard.results.clear();
     }
+    close_overlay_windows(app, None);
 }
 
 pub(crate) fn serve_capture_png(state: &ScreenshotState, session_id: &str, index: usize) -> Option<Vec<u8>> {
@@ -442,9 +484,12 @@ pub(crate) fn serve_pin_png(state: &ScreenshotState, pin_id: &str) -> Option<Vec
 }
 
 fn focus_caller_window(app: &tauri::AppHandle, caller_label: &str) -> Option<tauri::WebviewWindow> {
-    let w = app
-        .get_webview_window(caller_label)
-        .or_else(|| app.get_webview_window("main"))?;
+    #[cfg(target_os = "macos")]
+    if let Some(label) = caller_label.strip_prefix("bridge-") {
+        super::chat_bridge::restore_focus(label);
+        return None;
+    }
+    let w = app.get_webview_window(caller_label)?;
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
@@ -456,10 +501,22 @@ pub(crate) fn start_capture_internal(
     caller_label: String,
     target_mode: String,
     delay_ms: u64,
-) -> std::result::Result<(), String> {
-    close_overlay_windows(app);
-    if let Ok(mut guard) = app.state::<ScreenshotState>().0.lock() {
-        guard.active = None;
+) -> std::result::Result<String, String> {
+    let state = app.state::<ScreenshotState>();
+    let _starting = state.1.lock().map_err(|_| "截图状态锁定".to_owned())?;
+    let (old, generation) = {
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        // A bridge only needs the latest result for its caller.
+        if caller_label.starts_with("bridge-") {
+            guard.results.retain(|_, (owner, _)| owner != &caller_label);
+        }
+        (guard.active.take(), guard.generation)
+    };
+    if let Some(old) = old {
+        close_overlay_windows(app, Some(&old.id));
+        if let Some(w) = app.get_webview_window(&old.caller_label) {
+            let _ = w.emit("screenshot-cancelled", json!({ "sessionId": old.id }));
+        }
     }
     if delay_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(delay_ms.min(5000)));
@@ -475,6 +532,9 @@ pub(crate) fn start_capture_internal(
     {
         let state = app.state::<ScreenshotState>();
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        if guard.generation != generation {
+            return Err("截图已取消，工作区已锁定".into());
+        }
         guard.active = Some(ActiveSession {
             id: session_id.clone(),
             target_mode,
@@ -485,7 +545,7 @@ pub(crate) fn start_capture_internal(
 
     let mut focus_target: Option<tauri::WebviewWindow> = None;
     for (idx, x, y, w, h, is_cursor) in metas {
-        let label = format!("screenshot-overlay-{idx}");
+        let label = format!("screenshot-overlay-{session_id}-{idx}");
         let url = format!("index.html?screenshotOverlay=1&session={session_id}&display={idx}");
         let win = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
             .title("WAO · 截图")
@@ -498,8 +558,17 @@ pub(crate) fn start_capture_internal(
             .visible(false)
             .position(x, y)
             .inner_size(w, h)
-            .build()
-            .map_err(|e| format!("创建截图窗口失败: {e}"))?;
+            .build();
+        let win = match win {
+            Ok(win) => win,
+            Err(err) => {
+                if let Ok(mut guard) = state.0.lock() {
+                    guard.active = None;
+                }
+                close_overlay_windows(app, Some(&session_id));
+                return Err(format!("创建截图窗口失败: {err}"));
+            }
+        };
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_size(LogicalSize::new(w, h));
         configure_overlay_native(&win);
@@ -511,7 +580,7 @@ pub(crate) fn start_capture_internal(
     if let Some(w) = focus_target {
         let _ = w.set_focus();
     }
-    Ok(())
+    Ok(session_id)
 }
 
 fn spawn_pin_window(
@@ -572,7 +641,7 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
     let act = action.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let res = match act.as_str() {
-            "screenshot" => start_capture_internal(&handle, "main".into(), "free".into(), 160),
+            "screenshot" => start_capture_internal(&handle, "main".into(), "free".into(), 160).map(|_| ()),
             "pin-clipboard" => create_pin_from_clipboard(&handle).map(|_| ()),
             _ => Ok(()),
         };
@@ -654,7 +723,7 @@ pub async fn screenshot_start(
         .to_owned();
     let delay_ms = opts.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
     tauri::async_runtime::spawn_blocking(move || {
-        start_capture_internal(&app, caller, target_mode, delay_ms)
+        start_capture_internal(&app, caller, target_mode, delay_ms).map(|_| ())
     })
     .await
     .map_err(|_| "截图任务被取消".to_owned())?
@@ -795,15 +864,18 @@ pub async fn screenshot_finish(
         .ok_or("缺少截图会话标识")?
         .to_owned();
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
-    let png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
+    let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
     let sx = args["screenX"].as_f64().unwrap_or(100.0);
     let sy = args["screenY"].as_f64().unwrap_or(100.0);
     let sw = args["width"].as_f64().unwrap_or(320.0);
     let sh = args["height"].as_f64().unwrap_or(200.0);
 
-    let (caller_label, display_origin) = {
+    if !matches!(action.as_str(), "copy" | "save" | "pin" | "return" | "reference" | "note") {
+        return Err("不支持的截图完成动作".into());
+    }
+    let (caller_label, target_mode, display_origin, bridge_return) = {
         let state = app.state::<ScreenshotState>();
-        let guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
         let session = guard.active.as_ref().ok_or("截图会话已过期")?;
         if session.id != session_id {
             return Err("截图会话不匹配".into());
@@ -814,12 +886,23 @@ pub async fn screenshot_finish(
             .get(idx)
             .map(|d| (d.x, d.y))
             .unwrap_or((0.0, 0.0));
-        (session.caller_label.clone(), origin)
+        let session = guard.active.take().expect("session was matched");
+        let bridge_return = action == "return" && session.caller_label.starts_with("bridge-");
+        if bridge_return {
+            guard.results.insert(session_id.clone(), (session.caller_label.clone(), std::mem::take(&mut png)));
+        }
+        (session.caller_label, session.target_mode, origin, bridge_return)
     };
 
-    close_overlay_windows(&app);
-    if let Ok(mut guard) = app.state::<ScreenshotState>().0.lock() {
-        guard.active = None;
+    close_overlay_windows(&app, Some(&session_id));
+    if bridge_return {
+        focus_caller_window(&app, &caller_label);
+        return Ok(json!({ "ok": true }));
+    }
+    if target_mode == "return" && action != "return" {
+        if let Some(w) = app.get_webview_window(&caller_label) {
+            let _ = w.emit("screenshot-cancelled", json!({ "sessionId": session_id }));
+        }
     }
 
     match action.as_str() {
@@ -861,17 +944,12 @@ pub async fn screenshot_finish(
         }
         "return" | "reference" | "note" => {
             let result_id = random().map_err(|e| e.to_string())?[..16].to_owned();
-            {
+            let target_label = if action == "return" { caller_label } else { "main".to_owned() };
+            if let Some(target_win) = focus_caller_window(&app, &target_label) {
                 let state = app.state::<ScreenshotState>();
                 let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
-                guard.results.insert(result_id.clone(), png);
-            }
-            let target_label = if action == "return" {
-                caller_label
-            } else {
-                "main".to_owned()
-            };
-            if let Some(target_win) = focus_caller_window(&app, &target_label) {
+                guard.results.insert(result_id.clone(), (target_win.label().to_owned(), png));
+                drop(guard);
                 let _ = target_win.emit(
                     "screenshot-result",
                     json!({
@@ -906,8 +984,11 @@ pub fn screenshot_cancel(
             None
         }
     };
-    close_overlay_windows(&app);
     if let Some(caller_label) = caller {
+        close_overlay_windows(&app, Some(&session_id));
+        if caller_label.starts_with("bridge-") {
+            focus_caller_window(&app, &caller_label);
+        }
         if let Some(w) = app.get_webview_window(&caller_label) {
             let _ = w.emit("screenshot-cancelled", json!({ "sessionId": session_id }));
         }
@@ -927,8 +1008,7 @@ pub fn screenshot_take_result(
     let state = app.state::<ScreenshotState>();
     let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
     let bytes = guard
-        .results
-        .remove(&result_id)
+        .take_result(window.label(), &result_id)
         .ok_or("截图结果不存在或已被消费")?;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -1056,7 +1136,7 @@ pub async fn screenshot_pin_action(
             {
                 let state = app.state::<ScreenshotState>();
                 let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
-                guard.results.insert(result_id.clone(), png);
+                guard.results.insert(result_id.clone(), ("main".into(), png));
             }
             let target = if action == "send-reference" { "reference" } else { "note" };
             if let Some(main_win) = focus_caller_window(&app, "main") {
@@ -1230,6 +1310,16 @@ mod tests {
         assert_eq!(serve_capture_png(&state, "sess1", 2), None);
         assert_eq!(serve_pin_png(&state, "pin1"), Some(vec![1, 2, 3, 4]));
         assert_eq!(serve_pin_png(&state, "missing"), None);
+    }
+
+    #[test]
+    fn screenshot_result_can_only_be_consumed_once_by_its_caller() {
+        let mut state = Inner::default();
+        state.results.insert("key".into(), ("bridge-chat-a".into(), vec![1, 2]));
+        assert_eq!(state.take_result("main", "key"), None);
+        assert_eq!(state.take_result("bridge-chat-b", "key"), None);
+        assert_eq!(state.take_result("bridge-chat-a", "key"), Some(vec![1, 2]));
+        assert_eq!(state.take_result("bridge-chat-a", "key"), None);
     }
 
     #[test]

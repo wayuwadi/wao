@@ -85,3 +85,23 @@ export async function openDesktopScreenshotPermissions(
 ): Promise<void> {
   await invoke("screenshot_open_permission_settings", { kind });
 }
+
+export async function startBridgeChatScreenshot(filename: string): Promise<File | null> {
+  const started = await fetch("/_wao_bridge/screenshot_start", { method: "POST" });
+  if (!started.ok) throw new Error(await started.text() || "无法开始截图");
+  const { sessionId } = await started.json() as { sessionId: string };
+  for (;;) {
+    const result = await fetch("/_wao_bridge/screenshot_result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId }),
+    });
+    if (result.status === 204) return null;
+    if (result.status === 202) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+      continue;
+    }
+    if (!result.ok) throw new Error(await result.text() || "无法读取截图结果");
+    return new File([await result.blob()], filename, { type: "image/png" });
+  }
+}

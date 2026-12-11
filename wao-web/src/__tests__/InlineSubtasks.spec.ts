@@ -41,7 +41,7 @@ describe('列表内子任务', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(task.subs.map((sub) => sub.text)).toEqual(['原子任务', '新增子任务'])
-    expect(wrapper.findAll('.number').map((item) => item.text())).toEqual(['0', '…'])
+    expect(wrapper.findAll('.number').map((item) => item.text())).toEqual(['…'])
     expect(wrapper.text()).toContain('保存失败')
     await wrapper.get('.error button').trigger('click')
     await flushPromises()
@@ -50,6 +50,26 @@ describe('列表内子任务', () => {
     await wrapper.findAll('.inline-sub').slice(-1)[0]!.get('button').trigger('click')
     expect(useUiStore().openTaskId).toBe(task.id)
     expect(useUiStore().openTaskSubId).toBe(task.subs[task.subs.length - 1]!.id)
+    wrapper.unmount()
+  })
+  it('详情默认隐藏已完成子任务并在重新打开后记住选择', async () => {
+    const task = useDataStore().tasks[0]!
+    task.subs = [{ id: 'done', text: '处理完毕', done: true }, { id: 'open', text: '继续处理', done: false }]
+    const open = () => mount(InlineSubtasks, { props: { taskId: task.id } })
+    let wrapper = open()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+    expect(wrapper.text()).not.toContain('处理完毕')
+    await wrapper.get('[role="switch"]').trigger('click')
+    wrapper.unmount()
+    useUiStore().subtaskDoneVisibility = {}
+    wrapper = open()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).toContain('处理完毕')
+    await wrapper.get('[role="switch"]').trigger('click')
+    wrapper.unmount()
+    wrapper = open()
+    expect(wrapper.text()).not.toContain('处理完毕')
+    expect(wrapper.text()).toContain('继续处理')
     wrapper.unmount()
   })
   it('表格使用固定编号，重排和完成不会改变身份', async () => {
@@ -94,7 +114,6 @@ describe('列表内子任务', () => {
     expect(restored.get('.sub-state').text()).toBe('待验证')
     data.setSubState(task.id, 'verify-sub', '已完成')
     await flushPromises()
-    if (!table) await restored.get('.done-switch').trigger('click')
     expect(restored.find('.sub-state').exists()).toBe(false)
     data.setSubState(task.id, 'verify-sub', '未开始')
     await flushPromises()

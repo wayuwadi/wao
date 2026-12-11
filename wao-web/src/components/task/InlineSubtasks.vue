@@ -50,8 +50,22 @@ const orderNotice = computed(() => {
 })
 watch(() => [orderScope.value, session.userId], () => { void order.load(orderScope.value) }, { immediate: true })
 const task = computed(() => data.taskById(props.taskId))
-const localHideDone = ref(false)
-const hidingDone = computed(() => (props.table ? props.hideDone === true : localHideDone.value))
+const donePreferenceKey = computed(() => `wao:subtask-detail:show-done:${session.account?.accountId ?? ''}:${session.userId}`)
+const showDone = computed(() => {
+  const key = donePreferenceKey.value
+  const current = ui.subtaskDoneVisibility[key]
+  if (current !== undefined) return current
+  try { return localStorage.getItem(key) === 'true' }
+  catch { return false }
+})
+function toggleDoneVisibility() {
+  const key = donePreferenceKey.value
+  const next = !showDone.value
+  ui.subtaskDoneVisibility[key] = next
+  try { localStorage.setItem(key, String(next)) }
+  catch { /* 当前窗口仍可切换。 */ }
+}
+const hidingDone = computed(() => (props.table ? props.hideDone === true : !showDone.value))
 const rows = computed(() => {
   const subs = task.value?.subs || []
   const all = subtaskRows(props.taskId, subs, order.state(orderScope.value).ids)
@@ -394,8 +408,8 @@ function add() {
         type="button"
         class="done-switch"
         role="switch"
-        :aria-checked="!localHideDone"
-        @click="localHideDone = !localHideDone"
+        :aria-checked="showDone"
+        @click="toggleDoneVisibility"
         title="是否显示已完成的子任务"
       ><span class="track"><span class="thumb"></span></span>显示已完成</button>
     </div>

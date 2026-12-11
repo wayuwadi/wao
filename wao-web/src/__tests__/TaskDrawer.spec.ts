@@ -889,7 +889,9 @@ describe('TaskDrawer', () => {
     pick('已完成').click()
     await flushPromises()
     expect(data.subById(taskId, subId)?.done).toBe(true)
-    expect(w.find('.inline-sub .sub-state').text()).toBe('已完成')
+    expect(w.find('.inline-sub .sub-state').exists()).toBe(false)
+    await w.get('.done-switch').trigger('click')
+    expect(w.get('.inline-sub .sub-state').text()).toBe('已完成')
     expect(w.find('.props').text()).toContain('自定义属性')
   })
 
@@ -930,7 +932,7 @@ describe('TaskDrawer', () => {
     expect(menu.text()).toContain('复制 Markdown 地址')
   })
 
-  it('已完成子任务原位划线显示，开关可一键隐藏', async () => {
+  it('已完成子任务默认隐藏，可切换为原位划线显示', async () => {
     data.addSub(taskId, '未完成的')
     const doneId = data.addSub(taskId, '已完成的')!
     data.updateSub(taskId, doneId, { done: true })
@@ -938,16 +940,16 @@ describe('TaskDrawer', () => {
     const w = mountDrawer()
     await w.vm.$nextTick()
 
-    expect(w.findAll('.inline-sub')).toHaveLength(2)
-    expect(w.find('.list-count').text()).toBe('1/2')
+    expect(w.findAll('.inline-sub')).toHaveLength(1)
+    expect(w.get('.inline-sub').text()).toContain('未完成的')
+    expect(w.get('.list-count').text()).toBe('1/2')
 
-    const toggle = w.find('.done-switch')
-    expect(toggle.attributes('aria-checked')).toBe('true')
+    const toggle = w.get('.done-switch')
+    expect(toggle.attributes('aria-checked')).toBe('false')
     await toggle.trigger('click')
 
-    expect(w.findAll('.inline-sub')).toHaveLength(1)
-    expect(w.find('.inline-sub').text()).toContain('未完成的')
-    expect(w.find('.done-switch').attributes('aria-checked')).toBe('false')
+    expect(w.findAll('.inline-sub')).toHaveLength(2)
+    expect(w.get('.done-switch').attributes('aria-checked')).toBe('true')
   })
 
 

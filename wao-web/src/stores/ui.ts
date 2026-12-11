@@ -76,6 +76,7 @@ function loadCreatorFilters(key = CREATOR_FILTER_KEY): Record<string, string> {
 
 /** 全局 UI 覆盖层：任务抽屉、新建弹窗、全局搜索、庆祝动画等跨屏状态。 */
 export const useUiStore = defineStore('ui', () => {
+  const subtaskDoneVisibility = ref<Record<string, boolean>>({})
   const openTaskId = ref<string | null>(null)
   const openTaskSubId = ref<string | null>(null)
 
@@ -266,7 +267,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   return {
-    openTaskId, openTaskSubId, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
+    subtaskDoneVisibility, openTaskId, openTaskSubId, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
     searchOpen, celebrating, helpOpen, assistantOpen, assistantDraft,
     chatOpen, chatDraft, chatDraftRequestVersion, chatUnreadCount, chatLatestUnread, chatRefreshVersion, shareToChat, consumeChatDraft, chatReviewId, chatReviewRequestVersion, taskViews,
     openTask, closeTask, openNewTask, openModal, closeModal, openSearch, closeSearch, celebrate, stopCelebrate,

@@ -275,7 +275,11 @@ static BOOL IsDigitsOnly(NSString *value) {
             if ([line isEqualToString:@"QUIT"]) {
                 break;
             }
-            if ([line hasPrefix:@"FOCUS:"]) {
+            if ([line isEqualToString:@"RESTORE-FOCUS"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                });
+            } else if ([line hasPrefix:@"FOCUS:"]) {
                 NSString *payload = [line substringFromIndex:6];
                 NSString *room = payload;
                 NSString *message = @"";

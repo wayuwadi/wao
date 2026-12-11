@@ -48,6 +48,7 @@ async function captureWebDisplayFrame(): Promise<{ imageSrc: string; width: numb
 
 export function useScreenshotCapture() {
   async function captureForFile(filename = '截图.png'): Promise<File | null> {
+    if (window.waoCaptureChat) return window.waoCaptureChat(filename)
     const host = desktopHost()
     if (host?.startScreenshot) {
       return await host.startScreenshot({ target: 'return', filename })
