@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
+import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
 import { toast } from '@/composables/toast'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
@@ -370,8 +371,7 @@ onBeforeUnmount(() => {
           <div class="nav-chat-room-head">
             <GroupAvatar v-if="!room.direct" :room="room" class="nav-chat-avatar" />
             <span v-else class="nav-chat-avatar" aria-hidden="true">
-              <img v-if="directAvatar(room)" :src="directAvatar(room)" alt="" />
-              <template v-else>{{ roomName(room).slice(0, 1) }}</template>
+              <ChatAvatarImage :src="directAvatar(room)">{{ roomName(room).slice(0, 1) }}</ChatAvatarImage>
             </span>
 
             <button

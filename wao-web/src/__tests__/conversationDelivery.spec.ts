@@ -458,6 +458,19 @@ describe('聊天发送与阅读', () => {
     expect(w.findAll('article.continued').map(el => el.attributes('data-seq'))).toEqual(['2', '4'])
     expect(w.findAll('article .im-avatar')).toHaveLength(4)
   })
+  it('消息头像地址失效时显示名字首字，更新头像后尝试显示新图', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
+    await start({ ...room, lastSeq: 1 })
+    const peer = { roomId: 'r', memberId: 'other', name: '另一人', joinedSeq: 0, readSeq: 0, avatarVersion: 1 }
+    await w.setProps({ people: [peer] })
+    const avatar = w.get('article .im-avatar')
+    expect(avatar.get('img').attributes('src')).toContain('?v=1')
+    await avatar.get('img').trigger('error')
+    expect(avatar.text()).toBe('另')
+    expect(avatar.find('img').exists()).toBe(false)
+    await w.setProps({ people: [{ ...peer, avatarVersion: 2 }] })
+    expect(avatar.get('img').attributes('src')).toContain('?v=2')
+  })
   it('快速重开直接显示缓存，序号前进后后台拉取最新消息', async () => {
     const r = { ...room, lastSeq: 61, unread: 3 }
     const store = useConversations()

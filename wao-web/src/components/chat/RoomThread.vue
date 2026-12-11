@@ -26,6 +26,7 @@ import GroupConversationTabs from './GroupConversationTabs.vue'
 import GroupMembers from './GroupMembers.vue'
 import GroupProfile from './GroupProfile.vue'
 import GroupAvatar from './GroupAvatar.vue'
+import ChatAvatarImage from './ChatAvatarImage.vue'
 import GroupBots from './GroupBots.vue'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
@@ -1830,7 +1831,7 @@ onBeforeUnmount(() => {
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
       </button>
-      <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><img v-if="headingAvatar" :src="headingAvatar" alt="" /><template v-else>{{ title.slice(0, 1) }}</template></span>
+      <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ title.slice(0, 1) }}</ChatAvatarImage></span>
       <div class="im-grow im-title-wrap">
         <template v-if="!room.direct && canManage">
           <input
@@ -1961,7 +1962,7 @@ onBeforeUnmount(() => {
                 class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
             </span>
           </div>
-          <span v-if="!m.recalled && !continued" class="im-avatar"><img v-if="avatarFor(m.senderId)" :src="avatarFor(m.senderId)" alt="" /><template v-else>{{ m.author.slice(0, 1) }}</template></span>
+          <span v-if="!m.recalled && !continued" class="im-avatar"><ChatAvatarImage :src="avatarFor(m.senderId)">{{ m.author.slice(0, 1) }}</ChatAvatarImage></span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
               >{{ m.author }}　{{ time(m.createdAt) }}
@@ -2230,8 +2231,7 @@ onBeforeUnmount(() => {
             <input v-model="urgentRecipients" class="im-urgent-check" type="checkbox"
               :value="person.memberId" :disabled="urgentBusy" />
             <span class="im-urgent-avatar" aria-hidden="true">
-              <img v-if="avatarFor(person.memberId)" :src="avatarFor(person.memberId)" alt="" />
-              <template v-else>{{ person.name.slice(0, 1) }}</template>
+              <ChatAvatarImage :src="avatarFor(person.memberId)">{{ person.name.slice(0, 1) }}</ChatAvatarImage>
             </span>
             <span class="im-urgent-name">{{ person.name }}</span>
           </label>
@@ -2320,7 +2320,7 @@ onBeforeUnmount(() => {
         <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
         <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
       </template>
-      <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><img v-if="avatarFor(p.memberId)" :src="avatarFor(p.memberId)" alt="" /><template v-else>{{p.name.slice(0,1)}}</template></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
+      <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{p.name.slice(0,1)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
       <div class="im-setting-options">
         <button role="switch" :aria-checked="room.pinned" :disabled="busy" @click="settings({ pinned: !room.pinned })">置顶会话<span /></button>
         <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>

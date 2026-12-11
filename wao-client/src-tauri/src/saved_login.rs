@@ -6,7 +6,12 @@ use security_framework::passwords::{
 };
 use std::{fs, io::ErrorKind, path::Path};
 
+#[cfg(windows)]
 const ITEM: &str = "remembered-login-v1";
+#[cfg(target_os = "macos")]
+const ITEM: &str = "remembered-login-v2";
+#[cfg(target_os = "macos")]
+const HINT: &str = "remembered-login-hint-v2";
 const ENABLED: &str = "automatic-login-v1";
 
 fn read(service: &str) -> Result<Option<Value>> {
@@ -37,11 +42,30 @@ pub fn pause(root: &Path) -> Result<()> {
 }
 
 pub fn forget(root: &Path, service: &str) -> Result<()> {
+    forget_current(root, service)?;
+    #[cfg(target_os = "macos")]
+    delete_item(service, "remembered-login-v1")?;
+    Ok(())
+}
+
+fn forget_current(root: &Path, service: &str) -> Result<()> {
     pause(root)?;
     #[cfg(windows)]
     return super::windows_vault::delete_login(service, ITEM);
     #[cfg(target_os = "macos")]
-    match delete_generic_password(service, ITEM) {
+    {
+        delete_item(service, ITEM)?;
+        match fs::remove_file(root.join(HINT)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn delete_item(service: &str, item: &str) -> Result<()> {
+    match delete_generic_password(service, item) {
         Ok(()) => Ok(()),
         Err(e) if e.code() == -25300 => Ok(()),
         Err(_) => Err("无法清除已保存的密码，请检查钥匙串权限".into()),
@@ -55,8 +79,21 @@ fn enabled(root: &Path, record: &Value) -> bool {
         })
 }
 
-pub fn hint(root: &Path, service: &str) -> Result<Value> {
-    Ok(match read(service)? {
+#[cfg(target_os = "macos")]
+fn read_hint(root: &Path) -> Option<Value> {
+    let bytes = fs::read(root.join(HINT)).ok()?;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    text(&record, "email").ok()?;
+    text(&record, "profile").ok()?;
+    Some(record)
+}
+
+pub fn hint(root: &Path, _service: &str) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    let record = read_hint(root);
+    #[cfg(windows)]
+    let record = read(_service)?;
+    Ok(match record {
         Some(record) => json!({"email": record["email"], "auto": enabled(root, &record)}),
         None => Value::Null,
     })
@@ -68,8 +105,16 @@ fn store(root: &Path, service: &str, record: &Value) -> Result<()> {
     #[cfg(windows)]
     super::windows_vault::write_login(service, ITEM, &bytes)?;
     #[cfg(target_os = "macos")]
-    set_generic_password(service, ITEM, &bytes)
-        .map_err(|_| "无法保存到钥匙串，请允许访问或取消勾选记住密码")?;
+    {
+        let mut hint = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(
+            &mut hint,
+            &json!({"email":record["email"],"profile":record["profile"],"auto":record["auto"]}),
+        )?;
+        set_generic_password(service, ITEM, &bytes)
+            .map_err(|_| "无法保存到钥匙串，请允许访问或取消勾选记住密码")?;
+        hint.persist(root.join(HINT))?;
+    }
     if record["auto"] == true {
         fs::write(root.join(ENABLED), text(record, "profile")?)
             .map_err(|_| "密码已保存，但无法启用自动登录")?;
@@ -96,10 +141,21 @@ pub fn login(
         return Err("自动登录需要已保存的账号".into());
     }
     let record = if saved {
+        #[cfg(target_os = "macos")]
+        {
+            let hint = read_hint(root).ok_or("请重新输入 WAO 账号密码以启用指纹登录")?;
+            if hint["email"] != email || (automatic && !enabled(root, &hint)) {
+                return Err("登录账号或自动登录设置已变化".into());
+            }
+            if !automatic {
+                unlock()?;
+            }
+        }
         let record = read(service)?.ok_or("已清除保存的密码，请重新输入")?;
         if record["email"] != email || (automatic && !enabled(root, &record)) {
             return Err("登录账号或自动登录设置已变化".into());
         }
+        #[cfg(windows)]
         if !automatic && !enabled(root, &record) {
             unlock()?;
         }
@@ -119,6 +175,12 @@ pub fn login(
     // Only change credentials after successful authentication and workspace unlock.
     if !automatic {
         if args["remember"] == true {
+            if saved
+                && record["auto"] == args["auto"]
+                && enabled(root, &record) == (args["auto"] == true)
+            {
+                return Ok(vault);
+            }
             store(
                 root,
                 service,
@@ -126,7 +188,7 @@ pub fn login(
                 "profile":vault.profile,"auto":args["auto"] == true}),
             )?;
         } else {
-            forget(root, service)?;
+            forget_current(root, service)?;
         }
     }
     Ok(vault)
@@ -153,6 +215,36 @@ mod tests {
         pause(&dir)?;
         assert!(!enabled(&dir, &record));
         fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_login_hint_needs_no_keychain_and_manual_login_unlocks_first() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = format!("cn.wayuwa.wao.test.{}", super::super::random()?);
+        let args = json!({"email":"test@example.invalid","saved":true});
+        assert_eq!(hint(dir.path(), &service)?, Value::Null);
+        fs::write(
+            dir.path().join(HINT),
+            r#"{"email":"test@example.invalid","profile":"sample","auto":false}"#,
+        )?;
+        assert_eq!(
+            hint(dir.path(), &service)?,
+            json!({"email":"test@example.invalid","auto":false})
+        );
+        let result = login(dir.path(), &service, &args, "", || {
+            Err("取消测试解锁".into())
+        });
+        assert_eq!(result.err().unwrap().to_string(), "取消测试解锁");
+        let auto = json!({"email":"test@example.invalid","saved":true,"automatic":true});
+        let result = login(dir.path(), &service, &auto, "", || {
+            panic!("自动登录不应弹出授权")
+        });
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "登录账号或自动登录设置已变化"
+        );
         Ok(())
     }
 

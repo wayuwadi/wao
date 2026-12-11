@@ -4,6 +4,7 @@ import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-route
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
+import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
 import { avatarUrl, filteredRooms, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -472,11 +473,9 @@ onBeforeUnmount(() => {
             @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
             @click="open(r.id)"
           >
-            <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar"
-              ><img v-if="directAvatar(r)" :src="directAvatar(r)" alt="" /><template v-else>{{
-                name(r).slice(0, 1)
-              }}</template></span
-            >
+            <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
+              <ChatAvatarImage :src="directAvatar(r)">{{ name(r).slice(0, 1) }}</ChatAvatarImage>
+            </span>
             <span class="im-grow"
               ><b class="im-clip">{{ name(r) }} <i v-if="r.flagged" class="ri-flag-line" /> <small v-if="r.label">{{ r.label }}</small></b
               ><small class="im-clip">{{
