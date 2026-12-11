@@ -1682,6 +1682,14 @@ pub fn run() {
             let _ = (app, event);
             #[cfg(target_os = "macos")]
             match event {
+                #[cfg(feature = "live-dev")]
+                tauri::RunEvent::Ready => {
+                    // Tauri has set a raw image. Let macOS render the app bundle icon in the Dock.
+                    if let Some(main_thread) = objc2::MainThreadMarker::new() {
+                        let application = objc2_app_kit::NSApplication::sharedApplication(main_thread);
+                        unsafe { application.setApplicationIconImage(None) };
+                    }
+                }
                 tauri::RunEvent::Reopen { .. } => {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.unminimize();
