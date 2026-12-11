@@ -1,6 +1,6 @@
 # WAO 桌面版
 
-Mac 和 Windows 的目标版本以 [Mac 配置](src-tauri/tauri.macos.conf.json) 和 [Windows 配置](src-tauri/tauri.windows.conf.json) 为准。两端内置可离线启动的界面。支持热更的基础包还会检查已授权的桌面界面频道；原生能力通过安装包更新。详见[桌面界面发布流程](../docs/ci-cd.md#桌面界面-dev-频道)。
+当前维护的桌面版为 Mac，复用网页业务界面并可离线启动。Windows 桌面版停止构建和发包，下面涉及 Windows 的功能描述供既有版本参考。两台 Mac 各自从最新 `main` 构建和签名，详见[工程约定](../docs/ci-cd.md)。
 
 Mac 菜单栏使用透明底的 WAO 标志，颜色跟随系统菜单栏自动切换。Dock 和访达继续使用白底彩色图标。
 
@@ -41,7 +41,7 @@ Mac 和 Windows 的新闹钟由系统通知调度。请允许本机通知，实�
 
 ## 后台升级
 
-本机 Mac 首次接入需要安装一次通过 `local-update` 构建的基础包，放在可写的 `/Applications/WAO Mac.app`。之后在可信代码上同步递增两个平台的配置版本，运行 `bash wao-client/scripts/build-mac.sh local-update "本次改动说明"`。通过测试、签名和磁盘映像检查后脚本自动准备更新。普通 `local` 测试构建不会推送。网页上线不会自动生成 Mac 包。
+日常同步最新 `main` 后运行 `bash wao-client/scripts/build-mac.sh main-update`。脚本自动确定更高版本，验证、构建并准备本机更新。首次接入时，从构建输出目录取得同一台 Mac 签名的应用包。保存编辑并正常退出旧应用，保留可回退的副本，再安装到可写的 `/Applications/WAO Mac.app`。保留原账号、钥匙串、数据和备份。已有本机更新能力的安装可直接点击左下角升级。
 
 Mac 在 WAO 前台按 ⌘, 打开设置。Windows 依次使用 Ctrl+,、Ctrl+Shift+J、Ctrl+Shift+U、Ctrl+Alt+Shift+D 打开设置、快速小记、添加任务和新建草图。解锁工作区后，即使切换到其他应用，也可以用 ⌘⇧J 快速小记、⌘⇧U 添加任务、⌘⌥⇧D 新建草图。点击页签栏云朵，在「同步与备份 → 快捷键」修改组合键或留空停用。系统快捷键冲突会单独提示。
 
@@ -51,9 +51,7 @@ Mac 在 WAO 前台按 ⌘, 打开设置。Windows 依次使用 Ctrl+,、Ctrl+Shi
 
 本机模式将独立 Ed25519 公钥编入此台 Mac 的试用包，签名私钥仅保存在用户私有目录 `~/Library/Application Support/WAO-Local-Updater`，不得提交、复制给其他用户或用于正式发布。本机更新校验签名、版本、归档摘要、应用签名和标识，替换前保留同目录的 `previous.zip`。私钥丢失需重新配对安装基础包。正式构建不启用本机密钥，继续通过原有服务器公钥和受限账号渠道验证。
 
-从 alpha.7 开始，联网登录后后台检查并下载已签名的更新。验签成功才出现侧栏升级按钮。点击按钮会先保存草稿、检查本机写入及同步备份状态，失败时保留页面。从 alpha.36 起约每分钟检查服务器，重新登录会重新检查。已有更新时继续检查更高版本，断网或新包验签失败时保留已验证的包。下载只保留在本次进程内。旧试用版需先退出一次，用相同应用标识的新版覆盖安装，无需卸载或删除数据。Mac 请从可写的应用目录启动，不要在只读 DMG 里升级。重启后仍需按现有策略解锁或登录。
-
-更新渠道仅供授权成员。维护者手动发起双端签名发布时，Mac arm64 和 Windows x64 从同一个 main 提交构建，Windows2 私有任务完成签名，发布后两端可在应用内升级。见[桌面更新手动发布](../docs/ci-cd.md#桌面更新手动发布)。
+本机更新失败时可继续使用当前 App。需要回退时先保存内容并正常退出，使用本机更新目录的 `previous.zip` 恢复旧应用包。请从可写的应用目录启动。
 
 ## 试用
 
@@ -77,44 +75,32 @@ npm ci --prefix wao-client
 npm --prefix wao-client run desktop:dev
 ```
 
-从待验证代码所在的工作区启动，保持「WAO 开发版」窗口和命令进程打开。保存共享页面、组件或样式后，Vite 会在原生窗口热更新。终端的 `hmr update` 表明更新已触发，确认实际窗口出现预期变化后记录验收结果。修改 Rust 或平台接口后，Tauri 增量编译并重启开发版。首次原生编译需要等待。Mac 和 Windows 运行各自工作区中的同一提交或同一份补丁。
+从待验证代码所在的工作区启动，保持「WAO 开发版」窗口和命令进程打开。保存共享页面、组件或样式后，Vite 会在原生窗口热更新。终端的 `hmr update` 表明更新已触发，确认实际窗口出现预期变化后记录验收结果。修改 Rust 或平台接口后，Tauri 增量编译并重启开发版。首次原生编译需要等待。
 
 开发版仅在本机 127.0.0.1:1430 提供开发资源。默认通过登录页「独立本地空间」验收小记、草稿和离线操作。需要联网时使用 `npm --prefix wao-client run desktop:dev -- --online`，登录专用测试账号。开发版使用独立应用标识、数据与系统凭据，关闭安装更新，默认不注册系统快捷键。要验收正式安装、签名或就地升级时，使用下方发布流程。
 
-交付时按实际结果报告开发窗口验收、代码合入、网页部署、签名更新就绪和实际安装。群里的「WAO · main 更新」卡片对应合入，网页部署结果见 GitHub Actions 的 `Production delivery`，已安装客户端通过侧栏箭头提示「保存并刷新」或「重启并升级」。见[发布与验收流程](../docs/ci-cd.md)。
+交付时记录开发窗口验收、已推送提交、Mac 签名更新就绪及实际运行版本。涉及网页版的改动另外记录相关验证及部署状态。
 
-### PC 同步开发
+### 从 main 准备本机更新
 
-共享页面和桌面工作区从同一提交构建。代码合入 main 后自动交付服务端和网站资源，并通过独立 Actions 构建 Windows x64 试用安装包。可在对应提交的 [Windows installer](https://github.com/wayuwadi/wao/actions/workflows/windows-installer.yml) 运行下载 EXE 制品。Mac 可在本机构建安装。GitHub 双端构建和 Windows 开发版热更新检查可手动运行。Windows 安装包与 Mac 本机更新分别分发，跨平台不共享密码、解锁状态、系统闹钟或本地更新密钥。
-
-在仓库根目录运行 `npm --prefix wao-client run pc:version -- 2.0.0-alpha.35`，将示例版本替换为高于两端现有版本的目标值。省略参数可检查一致性。构建及源代码检查会拦截版本不一致的提交。保持各端应用标识与更新地址不变。
-
-### 本机多端升级
-
-1. 核对网页发布版本和客户端构建来源。共享功能使用同一份业务代码，分别记录各端的版本号。检查本机已安装版本，同步递增 PC 版本并执行下方本地构建。
-2. 核对新包的应用标识、签名、版本及本次变动的资源。已接入的本机使用上方后台升级流程，等待用户点击。首次安装保留可回退的旧包，确认编辑已保存后正常退出并替换应用。保留原账号、钥匙串和本机数据。
-3. 启动后核对实际客户端版本与关键功能，并对照网页实际加载的资源与服务就绪状态。Windows 安装和升级可在本机验证，也可手动运行独立工作流验证。
-
-### 构建命令
-
-在有 Xcode Command Line Tools、Rust、Node.js 和 npm 的 Mac 上，从仓库根目录运行下列命令。复用网页版的主题、按钮、富文本和草图依赖。
+首次安装依赖，或同步后有锁文件变化时更新相应依赖。以下命令运行在仓库根目录。
 
 ```sh
 npm ci --prefix wao-game
 npm ci --prefix wao-web
 npm ci --prefix wao-client
-bash wao-client/scripts/build-mac.sh local
+git switch main
+git pull --ff-only origin main
+bash wao-client/scripts/build-mac.sh main-update
 ```
 
-输出目录为 `wao-client/src-tauri/target/release/bundle`。local 只做本机临时签名。release 模式只在维护者受信任的 Mac 上从审核后的 main 运行。需要 Developer ID Application、Apple 公证凭据和匹配更新公钥的私钥，脚本会检查签名、公证和 DMG 校验结果。Mac 更新清单为 `/api/desktop-updates/mac/latest.json`，仅在验证签名和回退后发布对应平台的更新清单。使用签名整包更新。不要运行历史 Windows 客户端发布流程。
-
-Windows x64 试用包使用独立标识 `cn.wayuwa.wao.desktop`，密钥保存在当前 Windows 用户的本机凭据管理器。安装 Node、Rust MSVC、Visual Studio C++ 工具链和 Perl 后，在根目录安装 wao-game、wao-web、wao-client 的 npm 依赖，进入 wao-client 执行 `npm run tauri build -- --bundles nsis`。公开工作流仅使用隔离的临时环境，验证安装、登录页加载和本地加密恢复。试用安装包未使用正式代码签名。Windows 云盘仅确认本地文件夹写入。
+已安装版在左下角提示升级。首次安装使用 `wao-client/src-tauri/target/release/bundle/macos/WAO Mac.app`。试验性打包可用 `bash wao-client/scripts/build-mac.sh local` 生成本机测试 DMG，日常更新使用 `main-update`。两台 Mac 的更新包分别签名和使用。其余交付约定见[本机开发与 Mac 构建](../docs/ci-cd.md)。
 
 ## 数据与服务
 
 - Mac 应用标识为 `cn.wayuwa.wao.mac`。每个账号与成员组合使用独立 SQLCipher 数据库及钥匙串密钥。正文、FTS5 索引、按 SHA-256 去重的附件、草稿和在途请求一起加密。当前附件存储在库内，未拆为外部文件目录。
 - 同一事务写入本机内容和待提交状态。服务器回执丢失后重放冻结的操作，保留随后编辑。任务按字段比对，文档冲突需选择远端或保留本机副本。每 30 秒及联网、聚焦时对比可见目录，按版本映射分批拉取。每次读取有独立事务，尚无跨页一致性快照或全局事件游标。
-- [会话接口](../docs/api.md#mac-内部试用协议-v1)使用网关现有路由。生产仍由 Windows Jenkins 发布服务端。V220、V221 新增回执、密文备份和分片表，默认不开通成员。分别在私有配置指定 `wao.mac.sync-members` 和 `wao.mac.backup-members`，值为逗号分隔的成员 ID。部署前备份数据库和密钥，检查迁移校验和与包大小限制。回退时先关闭成员范围，切回旧制品，保留新增表及本机库。
+- [会话接口](../docs/api.md#mac-内部试用协议-v1)使用网关现有路由。服务端按独立生产任务发布。V220、V221 新增回执、密文备份和分片表，默认不开通成员。分别在私有配置指定 `wao.mac.sync-members` 和 `wao.mac.backup-members`，值为逗号分隔的成员 ID。部署前备份数据库和密钥，检查迁移校验和与包大小限制。回退时先关闭成员范围，切回旧制品，保留新增表及本机库。
 - 小记同步只包含本人创作。知识库支持新建与在现有目录读写文档，新建默认在首个目录。暂不同步表格、归档和完整目录编辑。复杂富文本无法安全解析时保护原文。小记及文档附件上传后追加链接，支持识别站内原图和文件下载路径。项目内尚未覆盖独立资源列表，离线新增文件需待联网后上传。AI 和外部服务的请求需要联网。
 - 应用运行期间检查每日备份，使用 SQLCipher 一致性导出并换用独立密钥。每设备保留最近 30 日、12 周、12 月的代表副本。当前为完整快照，包含本地存有的附件。服务器分片上传和下载，单份上限 16 GiB。服务器和文件夹分别记录成功时间，未完成目标每五分钟检查重试。恢复只导入选中的个人正文与已下载附件，不复播旧操作，不覆盖现有记录。服务器不可用时可凭恢复密钥在独立空间读取个人备份。
 

@@ -4,6 +4,7 @@
 
 - [架构与模块](architecture.md)
 - [本地开发与独立安装](development.md)
+- [工程约定 · 本机开发与 Mac 构建](ci-cd.md)
 - [部署、兼容迁移和数据保护](deployment.md)
 - [API、工作区 MCP 和 CLI](api.md)
 - [WAO 界面设计系统](design/wao-ui-system.md)

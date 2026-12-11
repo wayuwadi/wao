@@ -1,6 +1,6 @@
-# Mac 和 Windows 试用版一起更新
+# 历史流程 · Mac 和 Windows 试用版一起更新
 
-两端采用同一版本、同一个 main 提交和同一次成功的 PC desktop 构建。维护者用原 Tauri 私钥签名，交付任务验签后发布。切换至 Actions 后，签名完成可直接运行 Production delivery 的 desktop 操作。详见[交付流程](../../../docs/ci-cd.md)。
+此流程已停用。当前由两台 Mac 各自执行[本机构建与升级](../../../docs/ci-cd.md)。
 
 ## 原 Jenkins 安装与签名机
 

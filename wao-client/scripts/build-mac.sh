@@ -5,12 +5,54 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo '需要 macOS' >&2; exit 1; }
 mode=${1:-local}
 unset WAO_LOCAL_UPDATE_PIN
+verify_main() {
+  case "$(git remote get-url origin)" in
+    https://github.com/wayuwadi/wao.git|https://github.com/wayuwadi/wao|git@github.com:wayuwadi/wao.git|ssh://git@github.com/wayuwadi/wao.git) ;;
+    *) echo '请使用 WAO 官方仓库作为 origin' >&2; exit 1 ;;
+  esac
+  if [[ "$(git symbolic-ref --quiet --short HEAD)" != main ||
+        "$(git rev-parse --is-shallow-repository)" != false ||
+        -n "$(git status --porcelain)" ]]; then
+    echo '请使用完整历史、工作区干净的 main 构建' >&2
+    exit 1
+  fi
+  remote_main=$(git ls-remote --exit-code origin refs/heads/main)
+  if [[ "${remote_main%%$'\t'*}" != "$commit" || "$(git rev-parse HEAD)" != "$commit" ]]; then
+    echo 'main 已有新提交，请同步后重新构建' >&2
+    exit 1
+  fi
+}
+
 case "$mode" in
   local) config='{}' ;;
-  local-update)
-    config='{}'
+  local-update|main-update)
+    if [[ "$mode" == main-update ]]; then
+      [[ "$(uname -m)" == arm64 ]] || { echo 'main-update 需要 Apple 芯片原生终端' >&2; exit 1; }
+      unset WAO_FROZEN_UI
+      commit=$(git rev-parse HEAD)
+      verify_main
+      sequence=$(git rev-list --first-parent --count "$commit")
+      requested_version=$(node scripts/mac-main-version.mjs "$sequence")
+      echo "从 main ${commit} 构建 Mac ${requested_version}"
+    fi
     WAO_LOCAL_UPDATE_PIN=$(node scripts/local-mac-update.mjs public)
-    export WAO_LOCAL_UPDATE_PIN ;;
+    export WAO_LOCAL_UPDATE_PIN
+    update_lock="$HOME/Library/Application Support/WAO-Local-Updater/build.lock"
+    /usr/bin/shlock -f "$update_lock" -p "$$" || { echo '本机已有 WAO 更新正在构建' >&2; exit 1; }
+    trap 'rm -f "$update_lock"' EXIT
+    config='{}'
+    if [[ "$mode" == main-update ]]; then
+      installed='/Applications/WAO Mac.app/Contents/Info.plist'
+      if [[ -f "$installed" ]]; then
+        current_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed")
+        if [[ "$current_version" == "$requested_version" ]]; then
+          echo "本机已安装 Mac ${requested_version}"
+          exit 0
+        fi
+        node scripts/mac-main-version.mjs "$sequence" "$current_version" >/dev/null
+      fi
+      config=$(node -p 'JSON.stringify({version:process.argv[1]})' "$requested_version")
+    fi ;;
   release)
     : "${APPLE_SIGNING_IDENTITY:?缺少 Developer ID Application}"
     : "${TAURI_SIGNING_PRIVATE_KEY:?缺少更新签名密钥}"
@@ -19,23 +61,30 @@ case "$mode" in
       [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" && -n "${APPLE_API_KEY_PATH:-}" ]] ||
       { echo '缺少公证凭据' >&2; exit 2; }
     config=$(node -p 'JSON.stringify({bundle:{createUpdaterArtifacts:true,macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}})') ;;
-  *) echo '使用 local、local-update 或 release' >&2; exit 2 ;;
+  *) echo '使用 main-update、local、local-update 或 release' >&2; exit 2 ;;
 esac
 npm test
 (cd src-tauri && cargo test --locked --lib)
 npm run tauri build -- --bundles app --config "$config"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO Mac.app"
-if [[ "$mode" == local-update ]]; then
+if [[ "$mode" == local-update || "$mode" == main-update ]]; then
   bash scripts/sign-local-mac.sh "$app"
 fi
 codesign --verify --deep --strict "$app"
 cmp src-tauri/icons/icon-macos.icns "$app/Contents/Resources/icon-macos.icns"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+if [[ "$mode" == main-update ]]; then
+  [[ "$version" == "$requested_version" ]] || { echo 'Mac 应用包版本与 main 构建版本不符' >&2; exit 1; }
+  verify_main
+  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}"
+  echo "Mac 应用包：$PWD/$app"
+  exit 0
+fi
 arch=$(uname -m)
 mkdir -p "$out/dmg"
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage"; if [[ -n "${update_lock:-}" ]]; then rm -f "$update_lock"; fi' EXIT
 ditto "$app" "$stage/WAO Mac.app"
 ln -s /Applications "$stage/Applications"
 dmg="$out/dmg/WAO-Mac-$version-$arch-$mode.dmg"

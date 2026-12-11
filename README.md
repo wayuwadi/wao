@@ -1,6 +1,6 @@
 # WAO
 
-WAO 是一个用于工作和生活的浏览器系统，把任务、项目、小记、知识库、文件、日历和 AI 协作放在同一处。浏览器版继续维护，[Mac 和 Windows 离线版](wao-client/README.md)处于内部试用阶段。
+WAO 是一个用于工作和生活的浏览器系统，把任务、项目、小记、知识库、文件、日历和 AI 协作放在同一处。浏览器版继续维护，[Mac 离线版](wao-client/README.md)面向内部使用。
 
 唯一主仓库：[wayuwadi/wao](https://github.com/wayuwadi/wao)。维护者与社区贡献者在这里修改同一份源码，生产部署使用独立私有配置。
 
@@ -54,11 +54,11 @@ python scripts/local-dev.py web
 | `deploy` | 部署工具和兼容资源接口 |
 | `docs` | 当前有效的说明与规范 |
 
-Mac 和 Windows 试用版复用网页业务界面，在 `wao-client` 独立构建。历史 iOS、Android 客户端与旧远程页面外壳保留用于追溯。网页版仍可独立使用。
+Mac 版复用网页业务界面，在 `wao-client` 独立构建。Windows 桌面版停止构建。历史 iOS、Android 客户端与旧远程页面外壳保留用于追溯。网页版可独立使用。
 
 ## 开发与部署
 
-从最新 `main` 创建分支，提交 PR，通过必需检查后由有写权限的维护者合并。GitHub Actions 运行源码检查和双端构建。生产切换方式见[可分享的 CI/CD 流程图](docs/ci-cd.md)。
+维护者从最新 `main` 开发，在本机验证后推送 `main`。两台 Mac 各自同步并在本机构建，通过 WAO 左下角升级。GitHub Actions 已停用。见[本机开发与 Mac 构建约定](docs/ci-cd.md)。
 
 ```bash
 mvn test

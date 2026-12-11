@@ -1,54 +1,46 @@
-# WAO 从 PR 到生产
+# WAO 工程约定 · 本机开发与 Mac 构建
 
-这张图描述服务端和网站资源的自动交付流程。开发者提交 PR。工作分支同步最新 main。维护者核对相称验证和审阅讨论后，对自己创建或已获批准的 PR 启用 GitHub 自动 squash 合并，由分支保护等待必需检查。外部 PR 由维护者审阅。
+自 2026 年 12 月 11 日起，WAO 两位维护者都使用 Apple 芯片 MacBook Pro。仓库根目录的 [AGENTS.md](../AGENTS.md) 要求每个 WAO Agent 遵守本约定。GitHub 用于源码同步和按需审阅。源码检查、桌面构建和 Mac 签名在各自的 Mac 上执行。Windows 桌面安装包停止构建、分发和例行验收。
 
 ```mermaid
-flowchart TD
-    PR["开发者提交 PR"] --> CI["GitHub Actions · Source checks<br/>密钥扫描、部署测试、Web 回归"]
-    CI --> Review["维护者核对检查并合入 main"]
-    Review --> Check["main 上的 Source checks 通过"]
-    Check --> Build["Production delivery · GitHub 托管机器<br/>验证后端，构建 Web 和游戏，打包并计算摘要"]
-    Build --> Stage["Windows2 接收并校验不可变制品<br/>静态更新复用已验证的后端"]
-    Stage --> Serve["运行协调器切换版本"]
-    Serve --> Verify["Actions 核对协调器回执、活动 SHA、首页与网关就绪"]
+flowchart LR
+    Dev["本机开发与验证"] --> Main["推送 GitHub main"]
+    Main --> First["本台 Mac 同步并签名构建"]
+    Main --> Second["另一台 Mac 同步并签名构建"]
+    First --> Upgrade1["本机 WAO 左下角点击升级"]
+    Second --> Upgrade2["本机 WAO 左下角点击升级"]
 ```
 
-在 GitHub 的 **Actions → Source checks** 看测试，在 **Production delivery** 看构建和上线结果。手动运行的 `stage` 只验证并暂存。正式网站发布以协调器回执、线上版本和网关就绪三项核对成功为准。服务端发布独立于桌面构建。
+## 本机开发与提交
 
-## Windows 试用安装包
+1. 每项工作基于最新 `main`。桌面交互优先在「WAO 开发版」验证。根据改动运行相关测试、类型检查、UI 规范检查或后端验证，检查暂存内容和凭据，再提交中文 Conventional Commit。
+2. 两位维护者可将已验证的提交正常推送到 `main`。推送遇到更新时，先同步、处理冲突并复测，再推送，禁止强推。需要审阅时可使用 PR，解决讨论并根据本机结果合并。
+3. GitHub Actions 保持关闭。交付不依赖 GitHub 检查、安装包、通知卡片或部署结果，也无需启动 Jenkins 完成日常桌面交付。
 
-每次 main 更新，**Windows installer** 构建 Windows x64 安装包并在独立 Windows 环境验证安装、就地升级和登录页。成功后从对应提交的 Actions 运行下载 `WAO-Windows-x64-internal`，解压取得 `-setup.exe`。制品保留七天，没有代码签名。更新的 main 提交会取代仍在运行的旧构建。可通过 **PC desktop** 的 `windows` 选项单独手动构建 Windows 试用包。
+## 两台 Mac 各自构建和升级
 
-## 维护者切换步骤
+首次装好 Xcode Command Line Tools、Rust、Node.js、npm 和 Python 3。在仓库根目录安装三处依赖，相关锁文件变化时重新安装对应依赖。
 
-1. 在 Windows2 使用受限的 OpenSSH 部署账号。将 `deploy/actions/receive.py` 与 `deploy/jenkins/client/{prepare-private-updates.py,verify-signatures.py,verify-tauri-signature.mjs}` 安装到管理员控制的目录。使用 Python 3.11+。双端验签可使用 minisign，或在私有配置中将 verificationNode 指向已受信任的 Node.js 24 可执行文件。两种路径均验证原公钥、更新包和签名收据。用独立部署公钥限定 forced command 为该 Python 和接收脚本的绝对路径，禁用口令、交互 shell、PTY 和所有转发。用普通 SSH 命令验证未知操作会被拒绝。生产接收脚本和配置只能由管理员写入。
-2. 在同一管理员目录创建 `delivery.private.json`，设置 `runtimeRoot`、`desktopInbox`、`desktopReleaseDirectory` 为 Windows2 上已有的绝对路径。部署账号需要读取当前版本、兼容迁移和签名收件目录，写入发布目录、暂存清单、锁和协调器请求。若原协调器在替换 active.json 时重置文件 ACL，在 Windows2 配置固定任务 `WAO-Actions-ReadActive`，其唯一操作为授予部署账号该文件的读取权限；部署账号仅可启动任务。使用现有协调器服务和回退入口。数据库、上传目录和密码库密钥沿用服务原权限。
-3. 在 GitHub 创建仅允许 `main` 的 `production` 环境。环境变量为 `WAO_DEPLOY_HOST`、`WAO_DEPLOY_PORT`、`WAO_DEPLOY_USER`，环境 secrets 为部署专用 SSH 私钥 `WAO_DEPLOY_KEY` 和从受信任管理通道核实的主机公钥行 `WAO_DEPLOY_KNOWN_HOSTS`。非标准端口的主机名使用 `[host]:port`。GitHub 托管 runner 需要能连到该受限入口。生产 Maven 构建临时读取原 V33，Windows2 复核最终 JAR 中的字节。私有 JAR 仅通过加密连接送往 Windows2。
-4. 保持仓库变量 `WAO_CD_ENABLED` 未启用，在 `main` 的 Source checks 通过后手动运行 `stage`。核对 SHA、制品清单、Flyway 兼容资源 SHA-256、备份和上一个可回退版本。确认旧 Jenkins 两个发布任务空闲，停用其触发器，再把仓库变量设为 `true` 并手动运行 `deploy`。后续 main 的成功 Source checks 将自动触发网站发布。每次运行检查 main 最新提交，过期运行停止。stage 完成后继续运行当前版本。deploy 会核对提交、当前活动版本和不可变清单，条件匹配时直接发布已暂存的同一制品。GitHub 对比活动清单中的 SHA-256，仅传输新增和改动的静态文件。Windows2 将其余文件复制到新版本并逐个复核摘要。上传期间发布锁可用，接收完整制品后才加锁并复核活动版本。生产作业为低带宽 SSH 传输预留最多 330 分钟。
-5. 桌面签名继续使用原有受信任签名机。签名包进入收件目录后在同一 main 提交运行 `desktop`。接收器只处理活动网站 SHA，与现有双端验签和原子清单切换共用实现。使用授权桌面账号验证下载和安装。
-6. 首次正式发布核对网页、网关与相关功能。需要回退时先关闭 `WAO_CD_ENABLED`，等待在途交付完成，沿原协调器切换兼容旧制品并复核活动 SHA、就绪和数据。桌面回退沿原签名历史清单进行。只有恢复演练和生产验收完成后再移除旧 Jenkins 作业。切换时一次只保留一个生产发布者。
+```bash
+npm ci --prefix wao-game
+npm ci --prefix wao-web
+npm ci --prefix wao-client
+```
 
-## 桌面更新手动发布
+有新提交时，每台 Mac 的 Agent 从干净的 `main` 运行以下命令。若开发工作区有未提交改动，使用独立的干净检出。
 
-日常使用在本机按[桌面构建指南](../wao-client/README.md#构建命令)构建并安装。需要维护者签名分发时，在当前 main 上手动运行 **PC desktop**，选择 `full` 一次构建 Mac arm64 和 Windows x64。正式版本沿用主版本号，以主分支提交的第一父链计数作为 alpha 序号，同一提交重跑沿用原版本。**Windows desktop dev smoke** 也可按需手动运行。
+```bash
+git switch main
+git pull --ff-only origin main
+bash wao-client/scripts/build-mac.sh main-update
+```
 
-需要分发时，在主分支手动运行 **Desktop update delivery**。仓库变量 `WAO_DESKTOP_AUTO_ENABLED=true` 保留为该手动操作的启用开关。发布选择当前 main 对应的成功桌面制品，等待网站切换到同一提交，由 Windows2 取回并核对来源和摘要，再签名、验签及原子切换更新清单。迟到的构建让位于更新的 main。可以在 Actions 手动重跑以恢复中断的交付。
+构建入口核对官方仓库及远端 `main` 的提交，在构建前后检查源码一致性。Mac 版本按平台配置和 `main` 第一父链的提交计数自动生成。同一提交在两台 Mac 上得到同一版本号。构建使用临时配置覆盖，源码中的平台版本无需随日常提交修改。构建期间若有新提交，更新应基于重新同步后的版本准备。
 
-私有主机配置如下。
+每台 Mac 使用自己的本机签名和更新目录，构建完成后把验签所需的清单和更新包放到本机。已接入更新的 WAO 解锁后约每分钟检查一次，左下角显示升级箭头，也可在「同步与备份」手动检查。由用户点击升级，App 负责保存编辑、等待同步、备份旧包和重启。首次接入、回退和环境说明见[桌面指南](../wao-client/README.md#后台升级)。
 
-- 在接收器 `delivery.private.json` 增加 `desktopQueue`，部署账号对该传输目录有修改权限、对 `desktopInbox` 有读取权限。更新管理员维护的 `receive.py` 和 `prepare-private-updates.py`。
-- 签名任务使用独立的非管理员账号。管理员安装本仓库的 `sign_desktop.py`、`receive.py`、Node 和与 `wao-client/package-lock.json` 匹配的 Tauri CLI。签名目录放置 `updater.key` 和 `updater.key.pub`。同目录私有配置包含 `desktopQueue`、`desktopInbox` 和指向受信任 Node 程序的 `verificationNode`。任务账号可读取程序和密钥、读取传输目录、写入签名收件目录。接收器的 `verificationNode` 指向部署账号可执行、由管理员维护的 Node 程序。签名收件目录向部署账号授予继承的只读权限。部署账号不能读取签名密钥。私钥备份须按主机私有凭据流程保存。
-- 在任务计划程序按分钟执行 `python sign_desktop.py`，设置同一时刻仅允许运行一个实例。程序只处理当前 main 的完整制品对，失败可重试。网页活动版本、签名收据和两端验签均满足后，Actions 才报告发布成功。
-- 首次换钥由成员从 WAO 授权下载入口安装一次带新公钥的正式基础包，保留现有应用标识与账号数据。之后联网登录，应用准备好更新后点击「升级」。分别核对发布状态和实际安装版本。关闭 `WAO_DESKTOP_AUTO_ENABLED` 可暂停手动签名分发，回退清单沿用现有签名历史。
+交付时记录提交 SHA、Mac 构建版本和更新就绪情况。用户点击后核对实际运行版本及关键功能。两台机器分别核对。
 
+## 网页与服务端
 
-## 桌面界面 dev 频道
-
-基础包内置界面和接口指纹。已获桌面更新权限的成员联网登录后，每分钟查询一次兼容更新。设置中的「版本更新」分别显示安装包和界面版本。待生效版本可在保存后刷新，也可在下次启动时使用。离线使用本机已验证的资源。
-
-1. Windows2 管理员将当前版本的 `receive.py`、`ui_channel.py`、`sign_desktop.py` 以及更新的 `prepare-private-updates.py` 安装到已有受限接收器和私有签名任务的程序目录。接收端保留已有 Node 验签工具。沿用原密钥和账号隔离，签名账号另需读取已发布的 UI 资源，以便签署回退。资源保存在私有配置的 `desktopReleaseDirectory/ui/dev`。先备份现行程序和清单；保持 `WAO_DESKTOP_UI_ENABLED` 关闭。
-2. 部署 API 和基础整包，旧客户端沿原有安装包渠道升级。授权会话读取 `/api/desktop-updates/ui/dev/latest.json`，空频道返回 204；带 `?abi=<指纹>` 返回该基础包最新兼容的签名清单。资源地址为同目录的 `<sha256>.zip`。启动失败自动恢复上一可用界面，内置界面可离线启动。
-3. 测试一个比基础包更新、原生接口兼容的 main 提交。在 **PC desktop** 手动选择 `trial-ui`，再手动运行 **Desktop update delivery**。签名机核对成功构建、同提交 Source checks、GitHub 制品摘要与签名公钥。接收器核对签名及已上线的后端版本后再切换频道。用 Windows 验证在线刷新和保存失败，用 Mac 构建与自动测试验证同一资源。需要按改动自动判定候选类型时启用 `WAO_DESKTOP_UI_ENABLED` 并手动选择 `release-plan`。
-4. `release-plan` 根据当前提交与上一提交之间的变化选择构建类型。常规界面变更走一次桌面界面构建，原生、依赖或无法分类的变更走双端整包。服务端和网站资源继续沿 production 环境独立交付。桌面文件的上传和签名由维护者手动启动。
-5. 定版时先运行 `npm --prefix wao-client run pc:version -- 2.3.0`（用本次正式版本号替换示例），在同一个 PR 中提交 `wao-client/ui-release.json`，填入 `{"operation":"freeze","commit":"已验收界面的40位提交","sha256":"已验收归档的64位摘要"}`。合入 main 后手动选择 `release-plan`，从已签名历史导出并固定该份字节。Mac 和 Windows 构建时复核摘要、来源和兼容性。两个包通过手动发布流程分发。已授权成员可在网页「设置 → 账号与登录 → 检查桌面同步」下载双端安装包。
-6. 回退时单独提交同一文件，把 operation 改为 `rollback`，填入上一可用资源的提交和摘要。合入后手动运行 `release-plan` 并发起分发。新清单使用本次 main 的递增序号，已下载问题版的客户端也能恢复。发布目录保留最近 20 个发布序号、每个原生接口最新兼容资源和定版引用。
+推送 `main` 只同步代码，Mac 本机升级只更换本机 App。网页资源和服务端有单独的生产发布任务时，从受信任的 `main` 构建，沿授权的运行协调器交付。按[部署和数据保护](deployment.md)核对备份、兼容迁移、制品、回退路径以及实际线上版本。

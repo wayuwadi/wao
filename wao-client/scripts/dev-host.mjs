@@ -10,7 +10,7 @@ const source = resolve(
 );
 if (process.platform !== "win32" || !existsSync(source)) {
   console.error(
-    "请从 GitHub Actions 下载 WAO-client-dev-host-windows，将 wao-client.exe 放入 wao-client/dev-host/，然后重试。macOS 请使用 desktop:dev。",
+    "Windows 开发宿主已停止构建。已有宿主可放在 wao-client/dev-host/；macOS 请使用 desktop:dev。",
   );
   process.exit(1);
 }

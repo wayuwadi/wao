@@ -1,14 +1,14 @@
 # 部署和数据保护
 
-公开 `main` 是唯一源码来源。CI 验证改动，生产发布者交付不可变制品给 Windows2 的运行协调器。数据库、上传文件、私有配置和密码库密钥独立于源码。
+公开 `main` 是唯一源码来源。维护者在本机验证改动，获授权的生产发布者交付不可变制品给 Windows2 的运行协调器。数据库、上传文件、私有配置和密码库密钥独立于源码。
 
 ## 日常发布策略
 
-PR 需要同步 main、通过必需检查并解决审阅讨论，之后由有写权限的维护者合并。GitHub Actions 交付、暂存验收和生产开关见[交付流程](ci-cd.md)。
+Mac 本机更新按[工程约定](ci-cd.md)执行。网页与服务端通过单独的生产发布任务交付。发布前确认目标环境、备份、兼容迁移和可回退版本，发布后核对活动提交、网关就绪及受影响页面。
 
 ## 现有 Windows 生产安装
 
-迁移前的 Jenkins 使用 `deploy/jenkins/windows-build-deploy.ps1`。迁移后 GitHub 的临时机器构建，Windows2 接收器共用已有运行根目录、制品和发布队列。
+Windows2 使用现有运行根目录、制品和发布队列。旧自动发布流程在 Git 历史中追溯。
 
 服务器私有 `deploy/data/windows-server/production-build.private.json` 配置：
 
@@ -47,7 +47,7 @@ AI SSE 等待连接默认上限 16，可通过 `wao.ai.stream.max-concurrency` �
 
 普通文件正文请求默认最多同时处理 2 个，可通过 `wao.files.max-concurrent-transfers` 设置为 1–16。上传、替换、下载、媒体读取及预览共用限额，覆盖 GET/HEAD 和响应写出；满载返回 503 与 `Retry-After: 2`。元数据和其他业务接口不占此限额。现有 MySQL/对象存储仍使用字节数组，此措施限制并发内存峰值，不代表已改为流式存储。Markdown 预览在读取正文前检查 2MiB 上限。
 
-公开 CI 执行类型检查、稳定性、资源和任务体验回归。用例清单以 [wao-web/package.json](../wao-web/package.json) 为准。
+在本机按改动范围运行类型检查、稳定性、资源和任务体验回归。用例清单以 [wao-web/package.json](../wao-web/package.json) 为准。
 
 考勤后台先刷新所有成员当天事实，再逐一补齐历史。历史失败单独记录，同一实例不会重叠执行两个同步周期。
 
