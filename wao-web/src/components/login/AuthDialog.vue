@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { desktopHost } from '@/utils/desktopHost'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { startFeishuLogin } from '@/api/feishu'
 import { useSessionStore } from '@/stores/session'
@@ -14,16 +14,22 @@ import {
 } from '@/utils/loginPreference'
 import { reauthenticateWithFeishu } from '@/utils/reauthPopup'
 import CompanionAvatar from '@/components/companions/CompanionAvatar.vue'
+import WaoLogo from '@/components/WaoLogo.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoField from '@/components/ui/WaoField.vue'
 import { COMPANION_IDS, selectCompanion } from '@/utils/companionIdentity'
 
 const props = defineProps<{
   target: string
   beforeNavigate: (url: string) => void
   recovery?: boolean
+  theme?: 'light' | 'dark'
 }>()
 const emit = defineEmits<{ opened: []; authenticated: []; closed: []; claim: [] }>()
 const router = useRouter(),
   session = useSessionStore()
+const titleId = useId()
+const formId = useId()
 const desktop = desktopHost()
 const localDevelopment = !!desktop && import.meta.env.DEV && import.meta.env.VITE_WAO_DESKTOP_DEV_ONLINE === '0'
 const method = ref<'feishu' | 'email'>('feishu')
@@ -149,7 +155,7 @@ async function openAuth() {
   qrError.value = ''
   inAppError.value = ''
   welcome.value = false
-  if (!props.recovery && !welcomed) {
+  if (!desktop && !props.recovery && !welcomed) {
     try {
       welcome.value = !sessionStorage.getItem('wao-companion-welcome:v1')
       sessionStorage.setItem('wao-companion-welcome:v1', 'seen')
@@ -232,7 +238,7 @@ async function unlockDesktop(profile: string) {
   } finally { busy.value = false }
 }
 async function submitEmail() {
-  if (busy.value) return
+  if (working.value) return
   error.value = ''
   busy.value = true
   try {
@@ -323,494 +329,425 @@ onBeforeUnmount(() => {
   <dialog
     ref="dialog"
     class="auth-dialog"
+    :class="{ compact: viewportHeight < 460 }"
     :style="{
       '--login-viewport-height': `${viewportHeight}px`,
       '--login-viewport-top': `${viewportTop}px`,
     }"
-    aria-labelledby="auth-title"
+    :data-wao-theme="theme"
+    :aria-labelledby="titleId"
     @close="onClose"
     @cancel="(working || recovery) && $event.preventDefault()"
   >
-    <section class="card">
-      <button
-        v-if="!recovery"
-        class="close"
-        aria-label="关闭登录弹窗"
-        :disabled="working"
-        @click="closeAuth"
-      >
-        ×
-      </button>
-      <header class="auth-welcome" :class="{ recovery }">
-        <CompanionAvatar v-if="recovery" :identity="recoveryCompanion" :size="44" />
-        <div>
-          <span class="tiny">WAO · 准备好，再出发</span>
-          <h2 id="auth-title"><template v-if="recovery">重新登录，<span class="recovery-tail">继续刚才的内容</span></template><template v-else>欢迎回到 WAO</template></h2>
-          <p class="product-summary">
-            {{
-              recovery
-                ? `登录已过期，请使用 ${session.currentUser.name} 的原账号登录。当前页面和草稿已保留。`
-                : '安排待办、整理资料，与 AI 一起完成任务。'
-            }}
+    <section class="card" :class="{ 'local-only': localDevelopment }">
+      <header class="auth-welcome">
+        <CompanionAvatar v-if="recovery" :identity="recoveryCompanion" :size="36" />
+        <WaoLogo v-else tone="current" class="auth-logo" aria-hidden="true" />
+        <div class="welcome-copy">
+          <h2 :id="titleId">{{ recovery ? '重新登录' : '登录 WAO' }}</h2>
+          <p v-if="recovery">
+            请使用 {{ session.currentUser.name }} 的原账号登录。当前页面和草稿已保留。
           </p>
+          <p v-else-if="desktop && !localDevelopment">登录后同步你的工作空间。</p>
+          <p v-else-if="localDevelopment">开发版数据仅保存在此设备。</p>
+          <div v-if="welcome" class="welcome-companions" aria-hidden="true">
+            <CompanionAvatar
+              v-for="identity in COMPANION_IDS"
+              :key="identity"
+              :identity="identity"
+              :size="24"
+            />
+          </div>
         </div>
+        <button
+          v-if="!recovery"
+          type="button"
+          class="close"
+          aria-label="关闭登录弹窗"
+          :disabled="working"
+          @click="closeAuth"
+        >
+          <i class="ri-close-line" aria-hidden="true"></i>
+        </button>
       </header>
-      <div v-if="welcome && !recovery" class="welcome-companions" aria-hidden="true">
-        <CompanionAvatar
-          v-for="identity in COMPANION_IDS"
-          :key="identity"
-          :identity="identity"
-          :size="36"
-        />
-      </div>
-      <div class="auth-method-content">
-      <template v-if="method === 'feishu'">
-        <template v-if="inAppTrying">
-          <p class="subtitle">检测到飞书环境，正在免登…</p>
-          <div class="in-app-loading"><i class="ri-loader-4-line"></i>正在通过飞书身份自动登录</div>
+      <div v-if="!localDevelopment" class="auth-method-content">
+        <template v-if="method === 'feishu'">
+          <template v-if="inAppTrying">
+            <p class="subtitle">检测到飞书环境，正在免登…</p>
+            <div class="in-app-loading"><i class="ri-loader-4-line"></i>正在通过飞书身份自动登录</div>
+          </template>
+          <template v-else>
+            <p class="subtitle">
+              {{
+                authorizationFirst
+                  ? '使用飞书授权，快速进入你的 WAO'
+                  : '使用飞书扫码，快速进入你的 WAO'
+              }}
+            </p>
+            <div v-if="!authorizationFirst && !qrError" id="feishu-qr" class="qr" data-wao-theme="light">
+              <div class="qr-loading"><i class="ri-loader-4-line"></i>正在加载飞书二维码…</div>
+            </div>
+            <div v-else-if="!authorizationFirst" class="qr-fallback">
+              <i class="ri-qr-code-line"></i><span>二维码暂不可用</span>
+            </div>
+            <div v-if="qrError" class="qr-error" role="alert">
+              {{ qrError
+              }}<button class="switch" type="button" @click="loadQr">重新加载二维码</button>
+            </div>
+            <div v-if="inAppError" class="qr-error" role="alert">{{ inAppError }}</div>
+            <WaoButton
+              class="authorization-cta"
+              variant="primary"
+              type="button"
+              @click="authorizeFeishu"
+              :disabled="authorizationBusy"
+            >
+              <i class="ri-feishu-line"></i
+              ><span>{{
+                authorizationBusy
+                  ? '正在等待飞书登录…'
+                  : authorizationFirst
+                    ? '使用飞书授权登录'
+                    : qrError
+                      ? '改用飞书授权登录'
+                      : '二维码不方便？使用飞书授权登录'
+              }}</span
+              ><i class="ri-arrow-right-s-line"></i>
+            </WaoButton>
+            <button
+              v-if="authorizationFirst && !recovery"
+              type="button"
+              class="switch"
+              @click="showQr"
+            >
+              改用二维码扫码
+            </button>
+            <button
+              v-if="recovery"
+              type="button"
+              class="switch"
+              :disabled="busy"
+              @click="checkRecovery"
+            >
+              已在其他窗口登录？检查登录状态
+            </button>
+          </template>
         </template>
-        <template v-else>
-          <p class="subtitle">
-            {{
-              authorizationFirst
-                ? '使用飞书授权，快速进入你的 WAO'
-                : '使用飞书扫码，快速进入你的 WAO'
-            }}
-          </p>
-          <div v-if="!authorizationFirst && !qrError" id="feishu-qr" class="qr">
-            <div class="qr-loading"><i class="ri-loader-4-line"></i>正在加载飞书二维码…</div>
-          </div>
-          <div v-else-if="!authorizationFirst" class="qr-fallback">
-            <i class="ri-qr-code-line"></i><span>二维码暂不可用</span>
-          </div>
-          <div v-if="qrError" class="qr-error" role="alert">
-            {{ qrError
-            }}<button class="switch" type="button" @click="loadQr">重新加载二维码</button>
-          </div>
-          <div v-if="inAppError" class="qr-error" role="alert">{{ inAppError }}</div>
-          <button
-            class="authorization-cta"
-            type="button"
-            @click="authorizeFeishu"
-            :disabled="authorizationBusy"
-          >
-            <i class="ri-feishu-line"></i
-            ><span>{{
-              authorizationBusy
-                ? '正在等待飞书登录…'
-                : authorizationFirst
-                  ? '使用飞书授权登录'
-                  : qrError
-                    ? '改用飞书授权登录'
-                    : '二维码不方便？使用飞书授权登录'
-            }}</span
-            ><i class="ri-arrow-right-s-line"></i>
-          </button>
-          <button
-            v-if="authorizationFirst && !recovery"
-            type="button"
-            class="switch"
-            @click="showQr"
-          >
-            改用二维码扫码
-          </button>
-          <button
-            v-if="recovery"
-            type="button"
-            class="switch"
-            :disabled="busy"
-            @click="checkRecovery"
-          >
-            已在其他窗口登录？检查登录状态
-          </button>
-        </template>
-      </template>
 
-      <template v-else-if="!localDevelopment">
-        <p class="subtitle">使用邮箱密码登录</p>
-        <form :aria-busy="busy" class="email-form" @submit.prevent="submitEmail">
-          <label
-            >邮箱<input
-              :disabled="working"
+        <form v-else :id="formId" :aria-busy="busy" class="email-form" @submit.prevent="submitEmail">
+          <WaoField v-slot="{ id }" label="邮箱">
+            <input
+              :id="id"
               v-model.trim="email"
-              @input="desktop?.savedLogin && changeEmail()"
               type="email"
-              autocomplete="email"
+              autocomplete="username"
+              :disabled="working"
               required
               placeholder="你的邮箱地址"
-          /></label>
-          <label
-            >密码<input
-              :disabled="working"
-              v-model="password"
-              :type="showPassword ? 'text' : 'password'"
-              autocomplete="current-password"
-              minlength="8"
-              :required="!canReuse"
-              :placeholder="canReuse ? '已存入系统凭据库，可直接登录' : '输入账号密码'"
-          /></label>
-          <button
-            class="switch"
-            :class="{ 'reserved-control': canReuse }"
-            type="button"
-            :disabled="working || canReuse"
-            :aria-pressed="showPassword"
-            @click="showPassword = !showPassword"
-          >
-            {{ showPassword ? '隐藏密码' : '显示密码' }}
-          </button>
+              @input="desktop?.savedLogin && changeEmail()"
+            />
+          </WaoField>
+          <WaoField v-slot="{ id }" label="密码">
+            <div class="password-control">
+              <input
+                :id="id"
+                v-model="password"
+                :type="showPassword ? 'text' : 'password'"
+                autocomplete="current-password"
+                minlength="8"
+                :disabled="working"
+                :required="!canReuse"
+                :placeholder="canReuse ? '已保存密码，可直接登录' : '输入账号密码'"
+              />
+              <button
+                v-if="!canReuse"
+                class="password-toggle"
+                type="button"
+                aria-label="显示密码"
+                :title="showPassword ? '隐藏密码' : '显示密码'"
+                :aria-pressed="showPassword"
+                :disabled="working"
+                @click="showPassword = !showPassword"
+              >
+                <i :class="showPassword ? 'ri-eye-off-line' : 'ri-eye-line'" aria-hidden="true"></i>
+              </button>
+            </div>
+          </WaoField>
           <div v-if="desktop?.savedLogin" class="login-options">
             <label><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
             <label><input v-model="automatic" type="checkbox" :disabled="working" @change="automatic && (remember = true)" />下次自动登录</label>
-            <button :class="{ 'reserved-control': !savedEmail }" type="button" :disabled="working || !savedEmail" @click="forgetLogin">清除已存密码</button>
-            <small :class="{ 'reserved-control': !remember }">仅将最近登录的账号和密码保存在本机系统凭据库。</small>
+            <button v-if="savedEmail" class="switch forget-login" type="button" :disabled="working" @click="forgetLogin">清除已存密码</button>
           </div>
-          <button class="primary" :disabled="working">{{ busy ? '正在登录…' : '登录' }}</button>
-          <div v-if="error" class="error" role="alert">{{ error }}</div>
         </form>
-      </template>
-      <div v-else-if="error" class="error" role="alert">{{ error }}</div>
-
       </div>
-      <div v-if="desktop && !recovery" class="other-methods">
-        <button v-if="!localDevelopment && desktop.last" type="button" :disabled="working" @click="unlockDesktop(desktop.last)">离线解锁</button>
-        <button type="button" :disabled="working" @click="unlockDesktop('local')">独立本地空间</button>
-      </div>
-      <div v-else-if="!desktop" class="other-methods">
-        <span>其他登录方式</span>
-        <button
+      <footer class="auth-actions">
+        <div v-if="error" class="error" role="alert">{{ error }}</div>
+        <WaoButton
+          v-if="method === 'email' && !localDevelopment"
+          :form="formId"
+          class="email-submit"
+          type="submit"
+          variant="primary"
           :disabled="working"
-          v-if="method !== 'feishu'"
-          type="button"
-          @click="switchMethod('feishu')"
-        >
-          <i class="ri-feishu-line"></i>飞书
-        </button>
-        <button
-          :disabled="working"
-          v-if="method !== 'email'"
-          type="button"
-          @click="switchMethod('email')"
-        >
-          <i class="ri-mail-line"></i>邮箱
-        </button>
-      </div>
-      <p v-if="localDevelopment" class="foot">开发版的数据保存在此设备的独立本地空间。</p>
-      <p v-else-if="desktop" class="foot">使用已有账号登录后自动同步。独立本地空间仅保存在此设备。</p>
-      <p v-else class="foot">
-        已有 WAO
-        账号？请选择已绑定的登录方式。首次使用第三方登录时，按提示确认成员身份；登录后可在账号设置中绑定其他方式。
-      </p>
+          :loading="busy"
+        >{{ busy ? '正在处理…' : '登录' }}</WaoButton>
+        <div v-if="desktop && !recovery" class="other-methods">
+          <WaoButton v-if="!localDevelopment && desktop.last" :disabled="working" @click="unlockDesktop(desktop.last)">离线解锁</WaoButton>
+          <WaoButton :variant="localDevelopment ? 'primary' : 'ghost'" :disabled="working" @click="unlockDesktop('local')">独立本地空间</WaoButton>
+        </div>
+        <div v-else-if="!desktop" class="other-methods">
+          <span>其他登录方式</span>
+          <button
+            :disabled="working"
+            v-if="method !== 'feishu'"
+            type="button"
+            @click="switchMethod('feishu')"
+          >
+            <i class="ri-feishu-line"></i>飞书
+          </button>
+          <button
+            :disabled="working"
+            v-if="method !== 'email'"
+            type="button"
+            @click="switchMethod('email')"
+          >
+            <i class="ri-mail-line"></i>邮箱
+          </button>
+        </div>
+        <p v-if="desktop && !recovery && !localDevelopment" class="foot">独立本地空间的数据仅保存在此设备。</p>
+        <p v-else-if="!desktop && !recovery" class="foot">请选择已绑定的登录方式。首次使用飞书时，按提示确认成员身份。</p>
+      </footer>
     </section>
   </dialog>
 </template>
 <style scoped>
-.auth-welcome.recovery {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-.auth-welcome.recovery > div {
-  min-width: 0;
-}
-.recovery-tail { display:inline-block; }
-.welcome-companions {
-  display: flex;
-  gap: 8px;
-  margin: 10px 0 0;
-}
-.primary {
-  border: 1px solid var(--wao-primary-text);
-  border-radius: 30px;
-  padding: 13px 25px;
-  background: var(--wao-primary-text);
-  color: white;
-  font-size: 14px;
-  font-weight: 700;
-}
-.auth-dialog {
-  color-scheme: inherit;
-  padding: 0;
-  border: 1px solid #49404f;
-  border-radius: 24px;
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  width: 420px;
-  max-width: calc(100vw - 28px);
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
-  box-shadow: 0 30px 120px #000a;
-}
-.auth-dialog::backdrop {
-  background: #070709b8;
-  backdrop-filter: blur(12px);
-}
-.card {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  padding: 30px;
-  position: relative;
-}
-.card > :not(.auth-method-content) { flex-shrink: 0; }
-.auth-method-content { flex: 1; min-height: 120px; overflow-y: auto; scrollbar-gutter: stable; }
-.close {
-  position: absolute;
-  right: 14px;
-  top: 12px;
-  width: 32px;
-  height: 32px;
-  background: none;
-  color: #d2cbd7;
-  border: 0;
-  font-size: 25px;
-}
-.tiny {
-  font-size: 10px;
-  color: #fc8dcc;
-  letter-spacing: 1px;
-}
-.card h2 {
-  font-size: 27px;
-  margin: 18px 0 8px;
-}
-.product-summary,
-.subtitle {
-  font-size: 12px;
-  line-height: 1.8;
-  color: #b8b1bf;
-}
-.subtitle {
-  text-align: center;
-  margin: 16px 0;
-}
-.qr {
-  background: white;
-  width: 100%;
-  max-width: 300px;
-  aspect-ratio: 1;
-  margin: auto;
-  overflow: hidden;
-  border-radius: 14px;
-}
-.qr-loading,
-.qr-fallback,
-.in-app-loading {
-  min-height: 180px;
-  display: grid;
-  place-content: center;
-  gap: 12px;
-  text-align: center;
-  font-size: 13px;
-  color: #aaa0b4;
-}
-.qr-loading {
-  color: #55465d;
-  height: 100%;
-}
-.qr-error,
-.error {
-  color: #ffb0cd;
-  font-size: 12px;
-  line-height: 1.7;
-  margin-top: 12px;
-}
-.qr-error .switch {
-  display: block;
-  margin-top: 6px;
-}
-.authorization-cta {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  padding: 12px 8px;
-  margin-top: 15px;
-  border-radius: 12px;
-  border: 1px solid #674457;
-  background: #2c1c29;
-  color: #ffb8df;
-  font-size: 12px;
-}
-.email-form label {
-  display: block;
-  font-size: 12px;
-  margin: 15px 0 7px;
-  color: #ded5e4;
-}
-.email-form input {
-  display: block;
-  margin-top: 7px;
-  width: 100%;
-  border: 1px solid #64556e;
-  background: var(--wao-bg-page);
-  padding: 12px;
-  color: var(--wao-text);
-  border-radius: 10px;
-}
-.login-options {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-top: 12px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-}
-.login-options label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin: 0;
-  color: var(--wao-text);
-  cursor: pointer;
-}
-.login-options input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--wao-primary);
-}
-.login-options button {
-  color: var(--wao-text-weak);
-  border: 0;
-  background: transparent;
-  padding: 0;
-  margin-left: auto;
-  cursor: pointer;
-}
-.login-options small {
-  flex-basis: 100%;
-  font-size: var(--wao-font-caption);
-}
-.email-form .reserved-control {
-  visibility: hidden;
-}
-.email-form .primary {
-  width: 100%;
-  margin-top: 18px;
-}
-.switch {
-  color: var(--wao-primary-text);
-  background: none;
-  border: 0;
-  padding: 12px 0;
-  font-size: 12px;
-}
-.other-methods {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  border-top: 1px solid #49404f;
-  padding-top: 16px;
-  margin-top: 16px;
-  color: #b9afc2;
-  font-size: 12px;
-}
-.other-methods button {
-  color: #f4e7fc;
-  background: #332b39;
-  border: 1px solid #62536c;
-  border-radius: 9px;
-  padding: 8px 16px;
-}
-.other-methods i {
-  margin-right: 6px;
-}
-.foot {
-  color: #b2a8bc;
-  font-size: 11px;
-  line-height: 1.7;
-  margin: 16px 0 0;
-}
-.card .primary {
-  min-width: 0;
-}
-.auth-dialog:focus {
-  outline: none;
-}
-
 .auth-dialog {
   position: fixed;
   inset: auto;
   left: 50%;
   top: calc(var(--login-viewport-top, 0px) + var(--login-viewport-height, 100dvh) / 2);
   transform: translate(-50%, -50%);
-  margin: 0;
   box-sizing: border-box;
-  height: min(720px, calc(var(--login-viewport-height, 100dvh) - 24px));
-  max-height: calc(var(--login-viewport-height, 100dvh) - 24px);
-  overscroll-behavior: contain;
-}
-
-.auth-dialog {
-  --wao-primary-text: #666273;
+  width: min(440px, calc(100vw - var(--wao-space-3)));
+  max-height: calc(var(--login-viewport-height, 100dvh) - var(--wao-space-3));
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-modal);
+  background: var(--wao-bg-card);
   color: var(--wao-text);
+  box-shadow: var(--wao-shadow-modal);
 }
-.card :is(p, label, .tiny, .close, .other-methods) {
-  color: var(--wao-text-weak);
+.auth-dialog::backdrop {
+  background: var(--wao-mask-bg);
+  backdrop-filter: blur(8px);
 }
-button,
-input {
-  font: inherit;
+.card {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(var(--login-viewport-height, 100dvh) - var(--wao-space-3) - 2px);
 }
-button {
+.card.local-only {
+  grid-template-rows: auto auto;
+}
+.auth-welcome {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-3) var(--wao-space-3) var(--wao-space-2);
+}
+.auth-logo {
+  color: var(--wao-primary-text);
+}
+.welcome-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.welcome-companions {
+  display: flex;
+  gap: var(--wao-space-1);
+  margin-top: var(--wao-space-1);
+}
+.welcome-copy h2 {
+  margin: 0;
+  font-size: var(--wao-font-title);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.welcome-copy p,
+.subtitle,
+.foot {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  line-height: var(--wao-line-body);
+}
+.welcome-copy p {
+  margin-top: var(--wao-space-1);
+}
+.close,
+.password-toggle {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--wao-control-height);
+  height: var(--wao-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
   cursor: pointer;
 }
-button:focus-visible,
-input:focus-visible {
-  outline: 2px solid #a7a2b4;
-  outline-offset: 3px;
+.close:hover:not(:disabled),
+.password-toggle:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.auth-method-content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--wao-space-1) var(--wao-space-3);
+}
+.subtitle {
+  margin-bottom: var(--wao-space-2);
+  text-align: center;
+}
+.qr {
+  width: 100%;
+  max-width: 300px;
+  aspect-ratio: 1;
+  margin: auto;
+  overflow: hidden;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-page);
+}
+.qr-loading,
+.qr-fallback,
+.in-app-loading {
+  min-height: 120px;
+  display: grid;
+  place-content: center;
+  gap: var(--wao-space-1);
+  text-align: center;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.qr-loading {
+  height: 100%;
+  color: var(--wao-text-3);
+}
+.qr-error,
+.error {
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+  line-height: var(--wao-line-body);
+  overflow-wrap: anywhere;
+}
+.qr-error {
+  margin-top: var(--wao-space-1);
+}
+.qr-error .switch {
+  display: block;
 }
 .authorization-cta {
-  background: var(--wao-bg-page);
-  color: var(--wao-text);
-  border-color: var(--wao-line);
+  width: 100%;
+  margin-top: var(--wao-space-1);
 }
-.error,
-.qr-error {
-  color: var(--wao-danger-strong);
+.email-form {
+  display: grid;
+  gap: var(--wao-space-2);
 }
-.card,
-.email-form input {
-  box-sizing: border-box;
+.password-control {
+  position: relative;
+}
+.password-control:has(.password-toggle) input {
+  padding-inline-end: var(--wao-control-height);
+}
+.password-toggle {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.password-toggle:focus-visible {
+  outline-offset: -3px;
+}
+.login-options,
+.other-methods {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1) var(--wao-space-2);
+  font-size: var(--wao-font-help);
+}
+.login-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-height: 28px;
+  cursor: pointer;
+}
+.login-options input {
+  margin: 0;
+  accent-color: var(--wao-primary);
+}
+.switch {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+}
+.switch:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.auth-actions {
+  display: grid;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-1) var(--wao-space-3) var(--wao-space-3);
+}
+.email-submit {
+  width: 100%;
+}
+.other-methods {
+  justify-content: center;
+  color: var(--wao-text-3);
+}
+.foot {
+  text-align: center;
 }
 @media (max-width: 480px) {
-  .card {
-    padding: 26px 20px;
+  .auth-welcome,
+  .auth-method-content,
+  .auth-actions {
+    padding-inline: var(--wao-space-2);
   }
 }
-</style>
-<style scoped>
-.auth-dialog {
-  color-scheme: light;
-  background: #f7f7f9;
-  color: #34343b;
-  border-color: #d1d1d8;
-  --wao-text: #34343b;
-  --wao-text-weak: #666670;
-  --wao-bg-page: #ededf0;
-  --wao-line: #d1d1d8;
+@media (pointer: coarse) {
+  .close,
+  .password-toggle {
+    height: 44px;
+  }
+  .login-options label,
+  .switch {
+    min-height: 44px;
+  }
 }
-:global(.login-stage[data-entry-theme='dark'] .auth-dialog) {
-  color-scheme: dark;
-  background: #17171b;
-  color: #e5e5e8;
-  border-color: #38383f;
-  --wao-text: #e5e5e8;
-  --wao-text-weak: #a1a1aa;
-  --wao-bg-page: #090a0c;
-  --wao-line: #38383f;
+.auth-dialog.compact {
+  overflow: auto;
+  overscroll-behavior: contain;
 }
-.other-methods button {
-  background: var(--wao-bg-page);
-  color: var(--wao-text);
-  border-color: var(--wao-line);
+.compact .card {
+  display: block;
+  max-height: none;
 }
-.email-form input {
-  border-color: var(--wao-line);
+.compact .auth-method-content {
+  overflow: visible;
 }
 </style>

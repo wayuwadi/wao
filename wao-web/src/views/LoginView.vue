@@ -234,6 +234,7 @@ onMounted(async () => {
     </section>
     <AuthDialog
       ref="auth"
+      :theme="theme.effective.value"
       :target="target"
       :before-navigate="beforeNavigate"
       @opened="openedAuth"
