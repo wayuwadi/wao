@@ -212,10 +212,12 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 @click="locateParent($event, task.id)">↳</button>
               <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                 :count="task.descendantCount" @toggle="toggleFold(task.id)" />
-              <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
+              <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments"
+                :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId">
                 <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               </TaskCommentPreview>
-              <TaskFollowUpLabel :task="task" :today="today" />
+              <TaskFollowUpLabel :task="task" :today="today"
+                :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
               <span v-if="task.contextOnly" class="save-hint" title="仅展示父子关系，不计入本象限数量">父任务</span>
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>
