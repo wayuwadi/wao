@@ -210,6 +210,49 @@
     radial-gradient(circle at 88% 12%, rgba(217, 161, 59, 0.09), transparent 40%);
   --wao-urgent-ripple-border: rgba(214, 84, 84, 0.24);
   --wao-urgent-ripple-shadow: 0 0 30px rgba(214, 84, 84, 0.14);
+
+  /* 娃与娃Time 深空光学仪器仪式感 Token */
+  --wao-time-bg: #04060d;
+  --wao-time-bg-radial: radial-gradient(
+    ellipse 78% 66% at 64% 38%,
+    rgba(44, 86, 178, 0.24),
+    rgba(10, 18, 40, 0.52) 48%,
+    #04060d 84%
+  );
+  --wao-time-zenith-glow: radial-gradient(
+    circle at 65% 42%,
+    rgba(111, 163, 224, 0.16),
+    rgba(192, 132, 252, 0.08) 38%,
+    transparent 68%
+  );
+  --wao-time-grid-line: rgba(238, 243, 250, 0.036);
+  --wao-time-surface: rgba(12, 19, 38, 0.68);
+  --wao-time-surface-sub: rgba(16, 24, 48, 0.64);
+  --wao-time-surface-hover: rgba(22, 34, 66, 0.84);
+  --wao-time-border: rgba(238, 243, 250, 0.12);
+  --wao-time-border-strong: rgba(184, 216, 255, 0.28);
+  --wao-time-text: #f2f7fb;
+  --wao-time-text-2: #b8c9e0;
+  --wao-time-text-3: #7f95b5;
+  --wao-time-accent: #6fa3e0;
+  --wao-time-accent-soft: rgba(111, 163, 224, 0.16);
+  --wao-time-accent-bright: #b8d8ff;
+  --wao-time-mint: #7ee2b8;
+  --wao-time-amber: #f4c06f;
+  --wao-time-coral: #e88b84;
+  --wao-time-violet: #c084fc;
+  --wao-time-dial-ring: rgba(238, 243, 250, 0.16);
+  --wao-time-dial-ring-soft: rgba(111, 163, 224, 0.22);
+  --wao-time-dial-core: rgba(111, 163, 224, 0.18);
+  --wao-time-halo-border: rgba(111, 163, 224, 0.45);
+  --wao-time-halo-bg: rgba(111, 163, 224, 0.08);
+  --wao-time-halo-shadow: 0 0 18px rgba(111, 163, 224, 0.25);
+  --wao-time-btn-bg: linear-gradient(135deg, rgba(111, 163, 224, 0.22), rgba(16, 24, 48, 0.78));
+  --wao-time-btn-shadow: 0 8px 26px rgba(111, 163, 224, 0.2);
+  --wao-time-glow: 0 0 28px rgba(111, 163, 224, 0.26);
+  --wao-time-pill-glow: 0 0 18px rgba(111, 163, 224, 0.22);
+  --wao-time-hero-size: clamp(28px, 3.6vw, 42px);
+  --wao-time-clock-size: clamp(22px, 2.8vw, 32px);
 }
 
 @media (max-width: 760px) {
