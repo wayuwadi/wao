@@ -1,6 +1,18 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
-import { fileUrl, send, type Draft, type Message, type Room } from '@/api/conversations'
+import {
+  change,
+  fileUrl,
+  makeUrgent,
+  pinMessage,
+  react,
+  send,
+  type Draft,
+  type Message,
+  type Reaction,
+  type Room,
+} from '@/api/conversations'
+import { toast } from '@/composables/toast'
 import { chatImageType } from '@/utils/chatImage'
 import { useSessionStore } from './session'
 import { useConversations } from './conversations'
@@ -8,6 +20,22 @@ import { useConversations } from './conversations'
 export interface OutgoingAttachment {
   fileName: string
   mediaType: string
+}
+
+export interface PendingReaction {
+  memberId: string
+  emoji: string
+}
+
+export interface ReactionOverride {
+  roomId: string
+  seq: number
+  memberId: string
+  emoji: string
+  active: boolean
+  inFlight: boolean
+  desiredActive: boolean
+  settledAt?: number
 }
 
 export interface Outgoing {
@@ -23,6 +51,11 @@ export interface Outgoing {
   progress?: number
   seq?: number
   error?: string
+  pendingReactions?: PendingReaction[]
+  pendingRecall?: boolean
+  recallInFlight?: boolean
+  pendingPin?: boolean
+  pendingUrgent?: string[]
 }
 
 export const useConversationOutbox = defineStore('conversation-outbox', () => {
@@ -46,12 +79,136 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       /* 当前标签页仍保留完整的待发送气泡。 */
     }
   }
+  let syncClock = 0
+  const reactionOverrides = ref<ReactionOverride[]>([])
+  const reactionRunning = new Set<string>()
+
+  function nextSyncMark() {
+    return ++syncClock
+  }
+
+  const overrideKey = (roomId: string, seq: number, memberId: string, emoji: string) =>
+    `${roomId}\0${seq}\0${memberId}\0${emoji}`
+
+  function findOverride(roomId: string, seq: number, memberId: string, emoji: string) {
+    return reactionOverrides.value.find(
+      (o) => o.roomId === roomId && o.seq === seq && o.memberId === memberId && o.emoji === emoji,
+    )
+  }
+
+  async function flushReactionOverride(
+    roomId: string,
+    seq: number,
+    memberId: string,
+    emoji: string,
+    onError?: (message: string) => void,
+  ) {
+    const key = overrideKey(roomId, seq, memberId, emoji)
+    if (reactionRunning.has(key)) return
+    reactionRunning.add(key)
+    const account = generation
+    try {
+      while (account === generation) {
+        const current = findOverride(roomId, seq, memberId, emoji)
+        if (!current) break
+        const target = current.desiredActive
+        current.inFlight = true
+        current.settledAt = undefined
+        try {
+          await react(roomId, seq, emoji, target)
+          if (account !== generation) return
+          const after = findOverride(roomId, seq, memberId, emoji)
+          if (!after) break
+          if (after.desiredActive !== target) continue
+          after.inFlight = false
+          after.active = target
+          after.settledAt = nextSyncMark()
+          break
+        } catch (e) {
+          if (account !== generation) return
+          const after = findOverride(roomId, seq, memberId, emoji)
+          if (!after) break
+          if (after.desiredActive !== target) continue
+          after.inFlight = false
+          after.active = !target
+          after.desiredActive = !target
+          after.settledAt = nextSyncMark()
+          onError?.(e instanceof Error ? e.message : '操作失败')
+          break
+        }
+      }
+    } finally {
+      if (account === generation) {
+        reactionRunning.delete(key)
+      }
+    }
+  }
+
+  function toggleReaction(
+    roomId: string,
+    seq: number,
+    memberId: string,
+    emoji: string,
+    nextActive: boolean,
+    onError?: (message: string) => void,
+  ) {
+    const existing = findOverride(roomId, seq, memberId, emoji)
+    if (existing) {
+      existing.active = nextActive
+      existing.desiredActive = nextActive
+      existing.settledAt = undefined
+    } else {
+      reactionOverrides.value.push({
+        roomId,
+        seq,
+        memberId,
+        emoji,
+        active: nextActive,
+        inFlight: false,
+        desiredActive: nextActive,
+      })
+    }
+    return flushReactionOverride(roomId, seq, memberId, emoji, onError)
+  }
+
+  function applyReactions(roomId: string, base: Reaction[]): Reaction[] {
+    const scoped = reactionOverrides.value.filter((o) => o.roomId === roomId)
+    if (!scoped.length) return base
+    const covered = new Set(scoped.map((o) => overrideKey(o.roomId, o.seq, o.memberId, o.emoji)))
+    const next = base.filter((r) => !covered.has(overrideKey(roomId, r.seq, r.memberId, r.emoji)))
+    for (const o of scoped) {
+      if (o.active) {
+        next.push({ seq: o.seq, memberId: o.memberId, emoji: o.emoji })
+      }
+    }
+    return next
+  }
+
+  function reconcileReactions(
+    roomId: string,
+    snapshotMark: number,
+    serverReactions: Reaction[],
+    coveredRange?: { minSeq?: number; maxSeq?: number; isLatest?: boolean },
+  ): Reaction[] {
+    const minSeq = coveredRange?.minSeq ?? 0
+    const maxSeq = coveredRange?.isLatest ? Number.POSITIVE_INFINITY : coveredRange?.maxSeq
+    reactionOverrides.value = reactionOverrides.value.filter((o) => {
+      if (o.roomId !== roomId) return true
+      if (o.inFlight || o.settledAt === undefined || snapshotMark < o.settledAt) return true
+      if (o.seq < minSeq || (maxSeq !== undefined && o.seq > maxSeq)) return true
+      return false
+    })
+    return applyReactions(roomId, serverReactions)
+  }
+
   watch(
     () => session.account?.accountId,
     (account) => {
       generation++
       entries.value = []
       running.clear()
+      reactionOverrides.value = []
+      reactionRunning.clear()
       if (!account) return
       try {
         const saved: Outgoing[] = JSON.parse(sessionStorage.getItem(storageKey(account)) || '[]')
@@ -77,6 +234,75 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       if (entries.value.length !== count) saveText()
     },
   )
+  async function runQueuedActions(
+    account: number,
+    roomId: string,
+    entry: Outgoing,
+    seq: number,
+    shouldRecall: boolean,
+    pendingPin: boolean | undefined,
+    pendingUrgent: string[] | undefined,
+  ) {
+    if (shouldRecall) {
+      entry.recallInFlight = true
+      const snapshot: Message = {
+        seq,
+        senderId: session.userId,
+        author: session.account?.member.name || '我',
+        body: entry.draft.body,
+        richBody: entry.draft.richBody ?? null,
+        urgent: false,
+        recalled: false,
+        revision: 0,
+        replySeq: entry.draft.reply ?? null,
+        quote: null,
+        quoteAuthor: null,
+        quoteFileName: null,
+        quoteMediaType: null,
+        fileName: entry.fileName ?? null,
+        mediaType: entry.mediaType ?? null,
+        createdAt: new Date(entry.queuedAt ?? Date.now()).toISOString(),
+        nonce: entry.draft.nonce,
+      }
+      try {
+        await change(roomId, snapshot, '', true)
+        if (account !== generation) return
+        const room = inbox.state.rooms.find((r) => r.id === roomId && r.joinedSeq === entry.joinedSeq)
+        if (room) inbox.confirmRecall(room, snapshot)
+      } catch (e) {
+        if (account !== generation) return
+        entry.pendingRecall = false
+        toast(e instanceof Error ? e.message : '撤回失败')
+      } finally {
+        if (account === generation) {
+          entry.recallInFlight = false
+          void inbox.refresh()
+        }
+      }
+      return
+    }
+    let changed = false
+    if (pendingPin !== undefined) {
+      try {
+        await pinMessage(roomId, seq, pendingPin)
+        changed = true
+      } catch (e) {
+        if (account === generation) toast(e instanceof Error ? e.message : '置顶操作失败')
+      }
+    }
+    if (pendingUrgent?.length) {
+      try {
+        await makeUrgent(roomId, seq, pendingUrgent)
+        changed = true
+      } catch (e) {
+        if (account === generation) toast(e instanceof Error ? e.message : '加急通知失败')
+      }
+    }
+    if (changed && account === generation) {
+      void inbox.refresh()
+    }
+  }
+
   async function drain(roomId: string) {
     if (running.has(roomId)) return
     const account = generation
@@ -85,6 +311,11 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       while (account === generation) {
         const entry = entries.value.find((e) => e.roomId === roomId && e.status === 'queued')
         if (!entry) break
+        if (entry.pendingRecall) {
+          entries.value = entries.value.filter((e) => e.draft.nonce !== entry.draft.nonce)
+          saveText()
+          continue
+        }
         entry.status = 'sending'
         try {
           const seq = entry.files?.length
@@ -102,7 +333,22 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
               inbox.seedChatImage(fileUrl(roomId, seq, idx), file)
             }
           })
+          const queuedReactions = entry.pendingReactions?.slice() ?? []
+          for (const r of queuedReactions) {
+            void toggleReaction(roomId, seq, r.memberId, r.emoji, true, (msg) => toast(msg))
+          }
+          if (queuedReactions.length) {
+            entry.pendingReactions = undefined
+          }
+          const shouldRecall = !!entry.pendingRecall
+          const pendingPin = entry.pendingPin
+          const pendingUrgent = entry.pendingUrgent?.slice()
+          entry.pendingPin = undefined
+          entry.pendingUrgent = undefined
           saveText()
+          if (shouldRecall || pendingPin !== undefined || pendingUrgent?.length) {
+            void runQueuedActions(account, roomId, entry, seq, shouldRecall, pendingPin, pendingUrgent)
+          }
         } catch (e) {
           if (account !== generation) return
           entry.status = 'failed'
@@ -141,6 +387,52 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     entry.status = 'queued'
     void drain(entry.roomId)
   }
+  function togglePendingReaction(nonce: string, memberId: string, emoji: string) {
+    const entry = entries.value.find((e) => e.draft.nonce === nonce)
+    if (!entry || entry.status === 'failed') return
+    if (entry.seq) {
+      const existing = findOverride(entry.roomId, entry.seq, memberId, emoji)
+      void toggleReaction(
+        entry.roomId,
+        entry.seq,
+        memberId,
+        emoji,
+        !(existing?.active ?? false),
+        (msg) => toast(msg),
+      )
+      return
+    }
+    const list = entry.pendingReactions ?? []
+    const exists = list.some((r) => r.memberId === memberId && r.emoji === emoji)
+    entry.pendingReactions = exists
+      ? list.filter((r) => !(r.memberId === memberId && r.emoji === emoji))
+      : [...list, { memberId, emoji }]
+  }
+  function queuePendingRecall(nonce: string): 'cancelled' | 'queued' | 'missing' {
+    const entry = entries.value.find((e) => e.draft.nonce === nonce)
+    if (!entry || entry.status === 'failed') return 'missing'
+    if (entry.status === 'queued') {
+      entries.value = entries.value.filter((e) => e.draft.nonce !== nonce)
+      saveText()
+      return 'cancelled'
+    }
+    entry.pendingRecall = true
+    return 'queued'
+  }
+  function clearPendingRecall(nonce: string) {
+    const entry = entries.value.find((e) => e.draft.nonce === nonce)
+    if (entry) entry.pendingRecall = false
+  }
+  function queuePendingPin(nonce: string, pinned: boolean) {
+    const entry = entries.value.find((e) => e.draft.nonce === nonce)
+    if (!entry || entry.status === 'failed') return
+    entry.pendingPin = pinned
+  }
+  function queuePendingUrgent(nonce: string, recipients: string[]) {
+    const entry = entries.value.find((e) => e.draft.nonce === nonce)
+    if (!entry || entry.status === 'failed') return
+    entry.pendingUrgent = recipients.slice()
+  }
   function reconcile(roomId: string, messages: Message[]) {
     if (!entries.value.some((e) => e.roomId === roomId)) return
     const count = entries.value.length
@@ -149,6 +441,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     entries.value = entries.value.filter(
       (e) =>
         e.roomId !== roomId ||
+        !!e.recallInFlight ||
         (!delivered.has(e.draft.nonce) &&
           !(e.seq && (sequences.has(e.seq) || e.seq < (messages[0]?.seq ?? 0)))),
     )
@@ -159,5 +452,20 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     entries.value = entries.value.filter((e) => e.draft.nonce !== entry.draft.nonce)
     saveText()
   }
-  return { entries, enqueue, retry, reconcile, discard }
+  return {
+    entries,
+    enqueue,
+    retry,
+    reconcile,
+    discard,
+    nextSyncMark,
+    toggleReaction,
+    applyReactions,
+    reconcileReactions,
+    togglePendingReaction,
+    queuePendingRecall,
+    clearPendingRecall,
+    queuePendingPin,
+    queuePendingUrgent,
+  }
 })

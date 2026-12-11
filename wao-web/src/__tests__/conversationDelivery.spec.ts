@@ -1098,4 +1098,113 @@ describe('聊天发送与阅读', () => {
     await resizer.trigger('dblclick')
     expect(compose.attributes('style') ?? '').not.toContain('height:')
   })
+
+  it('刚发出的消息未拿到未读回执前即可右键与点表情，并在确认后平滑排队同步', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const ack = defer<number>()
+    vi.spyOn(api, 'send').mockReturnValueOnce(ack.promise)
+    const reactSpy = vi.spyOn(api, 'react').mockResolvedValue()
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: {
+        room,
+        title: room.title,
+        people: [{ roomId: 'r', memberId: 'other', name: '对方', joinedSeq: 0, readSeq: 0 }],
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    await w.get('[aria-label="发送消息"]').setValue('丝滑发送消息')
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+
+    const sending = w.get('[data-outgoing="sending"]')
+    expect(sending.find('.im-hover-tools').exists()).toBe(true)
+    expect(sending.find('.im-receipt').exists()).toBe(false)
+
+    sending
+      .get('.im-hover-tools button[aria-label="点赞"]')
+      .element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flushPromises()
+    expect(reactSpy).not.toHaveBeenCalled()
+    expect(sending.get('.im-reaction-chips').text()).toContain('我')
+
+    await sending.trigger('contextmenu', { clientX: 80, clientY: 80 })
+    await flushPromises()
+    expect(document.body.textContent).toContain('引用回复')
+    expect(document.body.textContent).toContain('撤回消息')
+
+    await sending.get('.im-hover-tools .im-quick-reply').trigger('click')
+    await flushPromises()
+    expect(w.find('.im-quote-compose').exists()).toBe(true)
+    expect(w.get('.im-quote-compose').text()).toContain('丝滑发送消息')
+    await w.get('.im-quote-dismiss').trigger('click')
+
+    ack.resolve(1)
+    await flushPromises()
+
+    const confirmed = w.get('[data-outgoing="confirmed"]')
+    expect(reactSpy).toHaveBeenCalledTimes(1)
+    expect(reactSpy).toHaveBeenCalledWith('r', 1, '👍', true)
+    expect(confirmed.find('.im-reaction-chips').exists()).toBe(true)
+    expect(confirmed.find('.im-receipt[data-status="未读"]').exists()).toBe(true)
+  })
+
+  it('并发过时快照返回时已添加的表情不会短暂消失，新快照到齐后平滑去重接管', async () => {
+    const initial = page(1, 1)
+    initial.messages[0]!.senderId = 'b'
+    const staleRefresh = defer<api.Page>()
+    const settledRefresh: api.Page = {
+      ...initial,
+      messages: initial.messages.map((m) => ({ ...m })),
+      reactions: [{ seq: 1, memberId: 'b', emoji: '👍' }],
+    }
+    vi.spyOn(api, 'messages')
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(staleRefresh.promise)
+      .mockResolvedValueOnce(settledRefresh)
+    const reactDeferred = defer<void>()
+    vi.spyOn(api, 'react').mockReturnValueOnce(reactDeferred.promise)
+
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: {
+        room: { ...room, lastSeq: 1 },
+        title: room.title,
+        people: [{ roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 1 }],
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    await w.setProps({ visible: false })
+    await w.setProps({ visible: true })
+    await flushPromises()
+
+    w.get('[data-seq="1"] .im-hover-tools button[aria-label="点赞"]')
+      .element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flushPromises()
+    expect(w.findAll('[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+
+    reactDeferred.resolve()
+    await flushPromises()
+
+    staleRefresh.resolve({
+      ...initial,
+      messages: initial.messages.map((m) => ({ ...m })),
+      reactions: [],
+    })
+    await flushPromises()
+
+    expect(w.findAll('[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+
+    await w.setProps({ visible: false })
+    await w.setProps({ visible: true })
+    await flushPromises()
+
+    expect(w.findAll('[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
+  })
 })

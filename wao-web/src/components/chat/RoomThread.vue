@@ -254,22 +254,35 @@ const emojiHistoryScope = JSON.stringify([account, me])
 const subject = ref('')
 const expanded = ref(false), formatted = ref(false), showFormat = ref(false), richBody = ref('')
 const rich = ref<InstanceType<typeof ChatRichEditor>>()
-const reactionAnchor = ref<HTMLElement>(), reactionMessage = ref<im.Message>()
+const reactionAnchor = ref<HTMLElement>(),
+  reactionMessage = ref<im.Message>(),
+  reactionPending = ref<Outgoing>()
+const isReactionOpen = (m: im.Message, pending?: Outgoing) =>
+  pending?.draft.nonce
+    ? reactionPending.value?.draft.nonce === pending.draft.nonce
+    : !reactionPending.value && reactionMessage.value?.seq === m.seq
 let closeReactionTimer: ReturnType<typeof setTimeout>
 function matchTouch() { return matchMedia('(pointer:coarse)').matches }
 function documentFocusReaction() { document.querySelector<HTMLButtonElement>('.im-reaction-palette button')?.focus() }
 function keepReactions() { clearTimeout(closeReactionTimer) }
-function closeReactions() { keepReactions(); reactionMessage.value = undefined; reactionAnchor.value = undefined }
+function closeReactions() {
+  keepReactions()
+  reactionMessage.value = undefined
+  reactionPending.value = undefined
+  reactionAnchor.value = undefined
+}
 function leaveReactions() { keepReactions(); closeReactionTimer = setTimeout(closeReactions,240) }
-function openReactions(event: Event, message: im.Message) {
+function openReactions(event: Event, message: im.Message, pending?: Outgoing) {
   keepReactions()
   reactionMessage.value = message
+  reactionPending.value = pending
   reactionAnchor.value = event.currentTarget as HTMLElement
 }
 function chooseReaction(value: string) {
   const message = reactionMessage.value
+  const pending = reactionPending.value
   closeReactions()
-  if (message) void reactTo(message,value)
+  if (message) void reactTo(message, value, pending)
 }
 const toolsMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const shortcutKey = 'wao.im.sendShortcut.' + me
@@ -374,6 +387,7 @@ function selectMention(event: KeyboardEvent) {
 }
 const urgentOpen = ref(false)
 const urgentMessage = ref<im.Message>()
+const urgentPending = ref<Outgoing>()
 const urgentBusy = ref(false)
 const urgentError = ref('')
 const urgentRecipients = ref<string[]>([])
@@ -386,24 +400,35 @@ function toggleAllUrgent() {
   urgentRecipients.value = allUrgentSelected.value ? [] : recipients.value.map(person => person.memberId)
 }
 const hasDraft = computed(() => Boolean(subject.value.trim() || draft.value.trim() || attachments.value.length))
-function openUrgent(message?: im.Message) {
+function openUrgent(message?: im.Message, pending?: Outgoing) {
   urgentMessage.value = message
+  urgentPending.value = pending
   urgentError.value = ''
   urgentRecipients.value = props.room.direct ? recipients.value.map(person => person.memberId) : []
   urgentOpen.value = true
 }
 async function confirmUrgent() {
   if (!selectedUrgent.value.length || urgentBusy.value) return
-  if (!urgentMessage.value) {
+  if (!urgentMessage.value && !urgentPending.value) {
     if (send(selectedUrgent.value)) urgentOpen.value = false
+    return
+  }
+  const pending = urgentPending.value
+  const seq = pending?.seq || urgentMessage.value?.seq || 0
+  if (pending && !seq) {
+    outbox.queuePendingUrgent(pending.draft.nonce, selectedUrgent.value)
+    urgentOpen.value = false
+    urgentPending.value = undefined
+    toast('已排队，消息发出后将发送加急通知')
     return
   }
   urgentBusy.value = true
   urgentError.value = ''
   try {
-    await im.makeUrgent(id, urgentMessage.value.seq, selectedUrgent.value)
+    await im.makeUrgent(id, seq, selectedUrgent.value)
     if (!active()) return
     urgentOpen.value = false
+    urgentPending.value = undefined
     void reload()
   } catch (error) {
     if (active()) urgentError.value = reporting(error)
@@ -514,10 +539,12 @@ const canSend = computed(() => !recording.value && !waiting.value && hasDraft.va
 const multilineWrapped = ref(false)
 const customComposeHeight = ref<number | null>(null)
 const resizingCompose = ref(false)
+const pendingReplyNonce = ref<string>()
 const composeMultiline = computed(() =>
   Boolean(
     expanded.value ||
       reply.value ||
+      pendingReplyNonce.value ||
       attachments.value.length ||
       showFormat.value ||
       subject.value ||
@@ -528,7 +555,7 @@ const composeMultiline = computed(() =>
 )
 const composeHintText = computed(() => (shiftSend.value ? 'Enter 换行' : 'Shift + Enter 换行'))
 function syncEditorSize() {
-  if (!draft.value && !reply.value && !attachments.value.length && !showFormat.value && !subject.value) {
+  if (!draft.value && !reply.value && !pendingReplyNonce.value && !attachments.value.length && !showFormat.value && !subject.value) {
     multilineWrapped.value = false
   }
   const el = editor.value
@@ -663,7 +690,30 @@ const body = (m: im.Message) =>
   m.recalled
     ? '消息已撤回'
     : m.body || (m.fileName && chatImageType(m.fileName, m.mediaType) ? '[图片]' : m.fileName || '')
-const quoteTarget = computed(() => (reply.value ? rows.value.find((m) => m.seq === reply.value) : undefined))
+const quoteTarget = computed(() =>
+  reply.value
+    ? rows.value.find((m) => m.seq === reply.value) ??
+      timeline.value.find((item) => item.message.seq === reply.value)?.message
+    : pendingReplyNonce.value
+      ? timeline.value.find((item) => item.pending?.draft.nonce === pendingReplyNonce.value)?.message
+      : undefined,
+)
+watch(
+  outgoing,
+  (entries) => {
+    if (!pendingReplyNonce.value) return
+    const target = entries.find((e) => e.draft.nonce === pendingReplyNonce.value)
+    if (!target || target.status === 'failed' || target.pendingRecall) {
+      pendingReplyNonce.value = undefined
+      return
+    }
+    if (target.seq) {
+      reply.value = target.seq
+      pendingReplyNonce.value = undefined
+    }
+  },
+  { deep: true },
+)
 const quoteIsImage = (m: im.Message) =>
   !!m.replySeq && (!!m.quoteMediaType?.startsWith('image/') || !!chatImageType(m.quoteFileName || '', m.quoteMediaType))
 const time = (s: string) =>
@@ -671,10 +721,12 @@ const time = (s: string) =>
     ? s.slice(11, 16)
     : s.slice(5, 16).replace('T', ' ')
 const messageMenu = ref<InstanceType<typeof ContextActionMenu>>()
+const isFailedPending = (pending?: Outgoing) => pending?.status === 'failed'
+const effectiveReactions = computed(() => outbox.applyReactions(id, reactions.value))
 const reactionGroups = computed(() => {
   const result = new Map<number, Map<string, string[]>>()
   const names = new Map(props.people.map(p => [p.memberId, p.name]))
-  for (const r of reactions.value) {
+  for (const r of effectiveReactions.value) {
     const group = result.get(r.seq) ?? new Map<string, string[]>()
     const members = group.get(r.emoji) ?? []
     members.push(names.get(r.memberId) || '已离群成员')
@@ -684,7 +736,36 @@ const reactionGroups = computed(() => {
   return result
 })
 const ownReaction = (seq: number, emoji: string) =>
-  reactions.value.some((r) => r.seq === seq && r.memberId === me && r.emoji === emoji)
+  effectiveReactions.value.some((r) => r.seq === seq && r.memberId === me && r.emoji === emoji)
+
+function itemReactionMap(m: im.Message, pending?: Outgoing) {
+  if (!pending || m.seq > 0) return reactionGroups.value.get(m.seq)
+  if (!pending.pendingReactions?.length) return undefined
+  const names = new Map(props.people.map((p) => [p.memberId, p.name]))
+  const group = new Map<string, string[]>()
+  for (const r of pending.pendingReactions) {
+    const members = group.get(r.emoji) ?? []
+    members.push(names.get(r.memberId) || session.account?.member.name || '我')
+    group.set(r.emoji, members)
+  }
+  return group
+}
+
+function ownItemReaction(m: im.Message, emoji: string, pending?: Outgoing) {
+  if (!pending || m.seq > 0) return ownReaction(m.seq, emoji)
+  return !!pending.pendingReactions?.some((r) => r.memberId === me && r.emoji === emoji)
+}
+
+const paletteSelected = computed(() => {
+  if (!reactionMessage.value) return []
+  if (reactionPending.value && !reactionPending.value.seq) {
+    return (reactionPending.value.pendingReactions ?? [])
+      .filter((r) => r.memberId === me)
+      .map((r) => r.emoji)
+  }
+  const seq = reactionPending.value?.seq || reactionMessage.value.seq
+  return effectiveReactions.value.filter((r) => r.seq === seq && r.memberId === me).map((r) => r.emoji)
+})
 
 function syncCachedReactions() {
   if (pageEnd.value !== undefined) return
@@ -692,58 +773,65 @@ function syncCachedReactions() {
   if (!entry) return
   store.rememberPage(props.room, {
     ...entry.page,
-    reactions: [...reactions.value],
+    reactions: [...effectiveReactions.value],
   })
 }
 
-async function reactTo(m: im.Message, emoji: string) {
-  if (busy.value) return
+async function reactTo(m: im.Message, emoji: string, pending?: Outgoing) {
+  if (isFailedPending(pending)) return
   readVisible(true)
-  const target = (r: im.Reaction) => r.seq === m.seq && r.memberId === me && r.emoji === emoji
-  const active = !reactions.value.some(target)
-  const previous = reactions.value.find(target)
-  if (active) reactions.value.push({ seq: m.seq, memberId: me, emoji })
-  else reactions.value = reactions.value.filter((r) => !target(r))
-  busy.value = true
-  try {
-    await im.react(id, m.seq, emoji, active)
-    syncCachedReactions()
-  } catch (e) {
-    reactions.value = reactions.value.filter((r) => !target(r))
-    if (previous) reactions.value.push(previous)
-    failure.value = reporting(e)
-  } finally {
-    busy.value = false
+  const seq = pending?.seq || m.seq
+  if (pending && !seq) {
+    outbox.togglePendingReaction(pending.draft.nonce, me, emoji)
+    return
   }
+  if (!seq) return
+  const nextActive = !ownReaction(seq, emoji)
+  await outbox.toggleReaction(id, seq, me, emoji, nextActive, (msg) => {
+    if (active()) failure.value = msg
+  })
+  syncCachedReactions()
 }
-function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message) {
-  if (m.recalled || editing.value?.seq === m.seq) return
+function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pending?: Outgoing) {
+  if (isFailedPending(pending) || m.recalled || (m.seq > 0 && editing.value?.seq === m.seq)) return
   if (showMessageLinkMenu(event)) return
   event.preventDefault()
+  const seq = pending?.seq || m.seq
   const items: ContextAction[] = [
     { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
     ...emojis.map(e => ({
       id: e,
       label: e,
       quickGroup: '表情回复',
-      checked: reactions.value.some(r => r.seq === m.seq && r.memberId === me && r.emoji === e),
-      run: () => reactTo(m, e),
+      checked: ownItemReaction(m, e, pending),
+      run: () => reactTo(m, e, pending),
     })),
-    { id: 'reply', label: '引用回复', icon: 'ri-reply-line', run: () => quote(m) },
+    { id: 'reply', label: '引用回复', icon: 'ri-reply-line', run: () => quote(m, pending) },
     { id: 'forward', label: '转发文字', icon: 'ri-share-forward-line', disabled: !m.body, run: () => startForward(m) },
-    { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', run: () => { thread.value = m.replySeq || m.seq; panel('thread') } },
-    { id: 'select', label: '多选', icon: 'ri-checkbox-multiple-line', separatorBefore: true,
-      run: () => { choosing.value = true; selected.value = [m.seq] } },
-    { id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !m.body, run: () => prepare(m.seq) },
+    { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', disabled: !seq, run: () => { thread.value = m.replySeq || seq; panel('thread') } },
+    { id: 'select', label: '多选', icon: 'ri-checkbox-multiple-line', separatorBefore: true, disabled: !seq,
+      run: () => { choosing.value = true; selected.value = [seq] } },
+    { id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !m.body || !seq, run: () => prepare(seq) },
   ]
-  if (!props.room.direct) items.push({ id:'pin-message', label:'Pin 消息', icon:'ri-pushpin-line', run:() => action(() => im.pinMessage(id,m.seq,true)) })
+  if (!props.room.direct) {
+    items.push({
+      id: 'pin-message',
+      label: 'Pin 消息',
+      icon: 'ri-pushpin-line',
+      run: () => {
+        if (seq) return action(() => im.pinMessage(id, seq, true))
+        outbox.queuePendingPin(pending!.draft.nonce, true)
+        toast('已排队，消息发出后将自动 Pin')
+      },
+    })
+  }
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
-      disabled: !recipients.value.length, run: () => openUrgent(m) })
+      disabled: !recipients.value.length, run: () => openUrgent(m, pending) })
     if (m.body && !m.taskCommentMention) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
-      disabled: !!editing.value, run: () => beginMessageEdit(m) })
+      disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
-      disabled: busy.value, run: () => recallMessage(m) })
+      disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void messageMenu.value?.openAt(event, '消息', items, anchor)
@@ -956,8 +1044,8 @@ const timeline = computed<TimelineItem[]>(() => {
           ? new Date(sentAt.getTime() - sentAt.getTimezoneOffset() * 60_000).toISOString().slice(0, -1)
           : '',
         revision: 0,
-        recalled: false,
-        urgent: !!entry.draft.urgentRecipients?.length,
+        recalled: !!entry.pendingRecall,
+        urgent: !!entry.draft.urgentRecipients?.length || !!entry.pendingUrgent?.length,
       }
       return {
         key: 'send:' + entry.draft.nonce,
@@ -1112,16 +1200,22 @@ async function reload() {
     if (away.value && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
+    const snapshotMark = outbox.nextSyncMark()
     const incoming = await im.messages(id, before)
     if (!active() || request !== key) return
     const page = store.applyRecalls(props.room, incoming)
-    if (before === undefined) store.rememberPage(props.room, page)
     void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
     const keep = gap ? [] : rows.value.filter((m) => m.seq < first)
     if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
+    const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
+      minSeq: keep.length ? first : 0,
+      maxSeq: page.messages[page.messages.length - 1]?.seq,
+      isLatest: before === undefined,
+    })
+    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions })
     rows.value = [...keep, ...page.messages]
     reactions.value = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
     pageAttachments.value = [
@@ -1263,6 +1357,18 @@ function removeNonInlineAttachment(key: string) {
 
 function send(urgent?: string[]) {
   if (recording.value || waiting.value || (!subject.value.trim() && !draft.value.trim() && !attachments.value.length)) return
+  if (pendingReplyNonce.value) {
+    const target = outgoing.value.find((e) => e.draft.nonce === pendingReplyNonce.value)
+    if (target?.seq) {
+      reply.value = target.seq
+      pendingReplyNonce.value = undefined
+    } else if (target && target.status !== 'failed' && !target.pendingRecall) {
+      failure.value = '被引用的消息正在发送确认，请稍后再试'
+      return
+    } else {
+      pendingReplyNonce.value = undefined
+    }
+  }
   const text = [subject.value.trim(), draft.value].filter(Boolean).join('\n')
   const escaped = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const inlineMap = new Map(attachments.value.filter((a) => a.inline).map((a) => [a.key, a.file]))
@@ -1307,6 +1413,7 @@ function send(urgent?: string[]) {
   pendingInlineKeys.clear()
   draft.value = ''
   reply.value = undefined
+  pendingReplyNonce.value = undefined
   attachments.value = []
   attachmentImageVersion.value++
   subject.value = ''
@@ -1446,8 +1553,15 @@ function choose(e: Event) {
   attachFiles(Array.from(input.files ?? []))
   input.value = ''
 }
-function quote(m: im.Message) {
-  reply.value = m.seq
+function quote(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  if (seq > 0) {
+    reply.value = seq
+    pendingReplyNonce.value = undefined
+  } else if (pending) {
+    reply.value = undefined
+    pendingReplyNonce.value = pending.draft.nonce
+  }
   messageMenu.value?.close()
   readVisible(true)
   if (formatted.value) rich.value?.focus()
@@ -1510,14 +1624,24 @@ function toggle(seq: number) {
     ? selected.value.filter((k) => k !== seq)
     : [...selected.value, seq]
 }
-async function recallMessage(message: im.Message) {
+async function recallMessage(message: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || message.seq
+  if (pending && !seq) {
+    const result = outbox.queuePendingRecall(pending.draft.nonce)
+    if (pendingReplyNonce.value === pending.draft.nonce) pendingReplyNonce.value = undefined
+    messageMenu.value?.close()
+    if (result === 'cancelled') toast('已取消发送')
+    return
+  }
   if (busy.value || !active()) return
   busy.value = true
   failure.value = ''
+  if (pending) outbox.queuePendingRecall(pending.draft.nonce)
   try {
-    await im.change(id, message, '', true)
+    const target = { ...message, seq }
+    await im.change(id, target, '', true)
     if (!sameLogin()) return
-    store.confirmRecall(props.room, message)
+    store.confirmRecall(props.room, target)
     if (!active()) return
     messageMenu.value?.close()
     const updated = store.applyRecalls(props.room, {
@@ -1526,9 +1650,10 @@ async function recallMessage(message: im.Message) {
     rows.value = updated.messages
     reactions.value = updated.reactions
     pageAttachments.value = updated.attachments ?? []
-    selected.value = selected.value.filter(seq => seq !== message.seq)
-    results.value = results.value.filter(result => result.seq !== message.seq)
+    selected.value = selected.value.filter(s => s !== seq)
+    results.value = results.value.filter(result => result.seq !== seq)
   } catch (e) {
+    if (pending) outbox.clearPendingRecall(pending.draft.nonce)
     if (active()) failure.value = reporting(e)
   } finally {
     busy.value = false
@@ -1956,7 +2081,7 @@ onBeforeUnmount(() => {
           :data-seq="pending ? undefined : m.seq"
           :data-outgoing="pending?.status"
           :aria-label="m.author + ' · ' + time(m.createdAt)"
-          @contextmenu="!pending && showMessageMenu($event, m)"
+          @contextmenu="!isFailedPending(pending) && showMessageMenu($event, m, pending)"
           class="im-message"
           :class="{
             own: mine(m),
@@ -2034,19 +2159,19 @@ onBeforeUnmount(() => {
                       :media-type="seg.item.mediaType"
                     />
                   </template>
-                  <div v-if="!pending && reactionGroups.has(m.seq)" class="im-reaction-chips"><button v-for="[value,names] in reactionGroups.get(m.seq)" :key="value" :aria-pressed="ownReaction(m.seq, value)" :title="names.join('、')" @click="reactTo(m,value)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                 </div>
-                <MessageReadReceipt v-if="!pending && mine(m)" :people="people" :sender="me" :seq="m.seq" />
-                <div v-if="!pending && editing?.seq !== m.seq" class="im-hover-tools" role="group" aria-label="消息快捷操作">
-                  <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="reactionMessage?.seq === m.seq" :disabled="busy"
-                    @pointerenter="openReactions($event,m)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event,m); nextTick(() => documentFocusReaction())"
-                    @click="($event.detail === 0 || matchTouch()) ? openReactions($event,m) : (closeReactions(), reactTo(m,'👍'))"><i class="ri-thumb-up-fill" /></button>
-                  <button type="button" class="im-quick-reply" @click="quote(m)">
+                <MessageReadReceipt v-if="(!pending || (pending.status === 'confirmed' && m.seq > 0)) && mine(m)" :people="people" :sender="me" :seq="m.seq" />
+                <div v-if="!isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                  <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
+                    @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
+                    @click="($event.detail === 0 || matchTouch()) ? openReactions($event, m, pending) : (closeReactions(), reactTo(m, '👍', pending))"><i class="ri-thumb-up-fill" /></button>
+                  <button type="button" class="im-quick-reply" @click="quote(m, pending)">
                     <i class="ri-reply-line" aria-hidden="true" /> 引用回复
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
-                  <button v-if="m.body" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
-                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m)"><i class="ri-more-line" /></button>
+                  <button v-if="m.body && m.seq > 0" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
+                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
                 </div>
               </div>
             </template>
@@ -2127,12 +2252,12 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
-      <div v-if="reply" class="im-quote-compose">
+      <div v-if="reply || pendingReplyNonce" class="im-quote-compose">
         <div class="im-quote">
           <img
-            v-if="quoteTarget && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(reply)"
+            v-if="quoteTarget && quoteTarget.seq > 0 && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(quoteTarget.seq)"
             class="im-quote-thumb"
-            :src="quoteThumbSrc(reply)"
+            :src="quoteThumbSrc(quoteTarget.seq)"
             alt=""
           />
           <span class="im-quote-content">
@@ -2140,7 +2265,7 @@ onBeforeUnmount(() => {
             <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
           </span>
         </div>
-        <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined">
+        <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined; pendingReplyNonce = undefined">
           <i class="ri-close-line" aria-hidden="true" />
         </button>
       </div>
@@ -2371,7 +2496,7 @@ onBeforeUnmount(() => {
     </template>
   </aside>
   <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me"
-    :selected="reactions.filter((r) => r.seq === reactionMessage?.seq && r.memberId === me).map((r) => r.emoji)"
+    :selected="paletteSelected"
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
