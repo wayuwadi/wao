@@ -451,6 +451,20 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(w.get('[data-seq="2"] .im-body').text()).toBe('消息2')
   })
+  it('列表先看到新序号、正文仍是旧页时，半秒后补读消息', async () => {
+    const fetchMessages = vi.spyOn(api, 'messages')
+      .mockResolvedValueOnce(page(1, 1))
+      .mockResolvedValueOnce(page(1, 1))
+      .mockResolvedValue(page(1, 2))
+    await start({ ...room, lastSeq: 1 })
+    await w.setProps({ room: { ...room, lastSeq: 2, unread: 1 } })
+    await flushPromises()
+    expect(fetchMessages).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(w.get('[data-seq="2"] .im-body').text()).toBe('消息2'), {
+      timeout: 1500,
+    })
+    expect(fetchMessages).toHaveBeenCalledTimes(3)
+  })
   it('发送确认与正文拉取之间不显示继续阅读按钮，原气泡保留', async () => {
     const updated = defer<api.Page>()
     vi.spyOn(api, 'messages').mockResolvedValueOnce(page(1, 1)).mockReturnValue(updated.promise)

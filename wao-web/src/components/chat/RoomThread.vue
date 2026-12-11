@@ -1856,11 +1856,17 @@ async function save() {
   }
 }
 const pageRefreshMs = 4500
-const poll = createVisibilityPoller(reload, () => (issue.value ? 5000 : pageRefreshMs))
+const poll = createVisibilityPoller(reload, () => {
+  if (issue.value) return 5000
+  return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
+})
 watch(
   () => props.room.lastSeq,
-  (seq) => {
-    if (!document.hidden && seq > lastLoaded.value && pageEnd.value === undefined) void reload()
+  async (seq) => {
+    if (document.hidden || seq <= lastLoaded.value || pageEnd.value !== undefined) return
+    await reload()
+    // The inbox can observe a commit before the latest-page response contains it.
+    if (hasNewer.value) poll.reschedule()
   },
 )
 watch(
