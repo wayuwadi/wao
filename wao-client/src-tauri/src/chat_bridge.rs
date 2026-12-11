@@ -1,4 +1,4 @@
-use super::{active_communication_session, external_link, hash, random, web_protocol, Result};
+use super::{active_communication_session, external_link, hash, random, screenshot, web_protocol, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -267,6 +267,31 @@ fn handle_bridge_action(
     if method != "POST" {
         return text_reply(405, "Method Not Allowed");
     }
+    if path == "/_wao_bridge/screenshot_start" {
+        return match screenshot::start_bridge_capture(app, label) {
+            Ok(id) => json_reply(200, json!({ "sessionId": id })),
+            Err(error) => text_reply(400, &error),
+        };
+    }
+    if path == "/_wao_bridge/screenshot_result" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "截图会话无效");
+        };
+        let Some(id) = args["sessionId"].as_str().filter(|id| super::valid(id)) else {
+            return text_reply(400, "截图会话无效");
+        };
+        return match screenshot::poll_bridge_capture(app, label, id) {
+            Ok(screenshot::BridgeScreenshot::Pending) => text_reply(202, ""),
+            Ok(screenshot::BridgeScreenshot::Cancelled) => text_reply(204, ""),
+            Ok(screenshot::BridgeScreenshot::Image(bytes)) => tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes).unwrap(),
+            Err(error) => text_reply(400, &error),
+        };
+    }
     if path == "/_wao_bridge/save_file" {
         let Ok(args) = serde_json::from_slice::<Value>(body) else {
             return text_reply(400, "参数无效");
@@ -469,6 +494,15 @@ fn refresh_session_alive(mgr: &mut BridgeManager) -> bool {
         mgr.session = None;
     }
     alive
+}
+
+pub(super) fn restore_focus(label: &str) {
+    if let Ok(mut mgr) = manager().lock() {
+        if let Some(session) = mgr.session.as_mut().filter(|session| session.label == label) {
+            let _ = writeln!(session.stdin, "RESTORE-FOCUS");
+            let _ = session.stdin.flush();
+        }
+    }
 }
 
 pub(super) fn is_open(label: &str) -> bool {

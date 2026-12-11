@@ -33,6 +33,8 @@ flowchart LR
 | 本地离线 OCR | Apple `Vision` (`VNRecognizeTextRequest`，支持中文简繁与英文) | WinRT `Windows.Media.Ocr.OcrEngine` | 明确提示桌面端提供系统离线 OCR |
 | 全局快捷键 | 截图 `CommandOrControl+Shift+X`、贴图剪贴板 `CommandOrControl+Shift+T` | 同左 | 页内动态菜单 / 聊天 / 参考图入口 |
 
+桌面聊天点击剪刀直接打开原生选区。完成插入将截图放回发起会话的编辑区，保留发送确认。独立 Mac 消息窗通过现有本机鉴权桥领取一次性截图结果。浏览器仍经系统的画面选择，然后进入同一套标注界面。
+
 ## 四、安全与性能约束
 
 1. **零 Base64 截屏传输**：抓屏结果与贴图保留在 Rust 内存会话表内，通过 `web_protocol.rs` 的 `/_wao/screenshot/...` 与 `/_wao/screenshot-pin/...` 按 `Content-Type: image/png` 只读返回。

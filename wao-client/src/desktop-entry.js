@@ -17,6 +17,7 @@ import {
   openDesktopScreenshotPermissions,
   pinDesktopClipboard,
   startDesktopScreenshot,
+  startBridgeChatScreenshot,
 } from './mac/screenshotBridge'
 
 applyPersonalActionIcons(document.documentElement.style)
@@ -113,7 +114,8 @@ if (params.has('screenshotOverlay')) {
     await prepareDesktopUpload(config)
     return network(config)
   }
-  if (!isBridgeChat) window.waoDesktop = {
+  if (isBridgeChat) window.waoCaptureChat = startBridgeChatScreenshot
+  else window.waoDesktop = {
     startScreenshot: startDesktopScreenshot,
     pinClipboard: pinDesktopClipboard,
     screenshotPermissions: getDesktopScreenshotPermissions,

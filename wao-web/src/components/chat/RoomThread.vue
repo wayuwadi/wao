@@ -424,12 +424,24 @@ function sendOptions(event: MouseEvent) {
 }
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 const { captureForFile } = useScreenshotCapture()
+const capturing = ref(false)
 async function capture() {
+  if (capturing.value) return
+  capturing.value = true
   try {
     const file = await captureForFile(`聊天截图-${Date.now()}.png`)
-    if (file && active()) attachFiles([file])
+    if (file && active() && props.room.id === id) {
+      attachFiles([file])
+      await nextTick()
+      if (active() && props.room.id === id) editor.value?.focus()
+    }
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'NotAllowedError')) failure.value = reporting(error)
+    if (active() && !(error instanceof DOMException && error.name === 'NotAllowedError')) {
+      const message = typeof error === 'string' ? error : reporting(error)
+      failure.value = message.replace(/^SCREEN_PERMISSION_REQUIRED:/, '')
+    }
+  } finally {
+    capturing.value = false
   }
 }
 function extras(event: MouseEvent) {
@@ -2198,7 +2210,7 @@ onBeforeUnmount(() => {
         <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" :aria-controls="emojiId" @mousedown.prevent @click="toggleEmoji"><WaoActionIcon icon="ri-emotion-happy-line" tone="warning" /></button>
         <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><WaoActionIcon icon="ri-at-line" /></button>
-        <button class="im-icon" title="截图" aria-label="截图" @click="capture"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
+        <button class="im-icon" title="截图" aria-label="截图" :disabled="capturing" @click="capture"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
         <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><WaoActionIcon icon="ri-attachment-2" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><WaoActionIcon icon="ri-add-circle-line" tone="accent" /></button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
