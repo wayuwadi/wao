@@ -460,10 +460,12 @@ describe('聊天发送与阅读', () => {
     await w.setProps({ room: { ...room, lastSeq: 2, unread: 1 } })
     await flushPromises()
     expect(fetchMessages).toHaveBeenCalledTimes(2)
+    expect(w.text()).toContain('同步 1 条未读消息')
     await vi.waitFor(() => expect(w.get('[data-seq="2"] .im-body').text()).toBe('消息2'), {
       timeout: 1500,
     })
     expect(fetchMessages).toHaveBeenCalledTimes(3)
+    expect(w.text()).not.toContain('同步 1 条未读消息')
   })
   it('发送确认与正文拉取之间不显示继续阅读按钮，原气泡保留', async () => {
     const updated = defer<api.Page>()

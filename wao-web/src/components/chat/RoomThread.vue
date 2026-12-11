@@ -1219,6 +1219,9 @@ async function reload() {
       : await im.messages(id, before)
     if (!active() || request !== key) return
     const page = store.applyRecalls(props.room, incoming)
+    // An older snapshot must not replace messages already displayed at the live edge.
+    const last = page.messages[page.messages.length - 1]?.seq ?? 0
+    if (before === undefined && last < lastLoaded.value) return
     void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
@@ -1919,7 +1922,7 @@ function openLatest() {
   pageEnd.value = undefined
   bottom()
   autoReadVisible()
-  if (leavingHistoryPage) void reload()
+  if (leavingHistoryPage || hasNewer.value) void reload()
   else void poll.trigger()
 }
 defineExpose({ openLatest, focusComposer, reopenMessage })
@@ -2233,7 +2236,10 @@ onBeforeUnmount(() => {
       </template>
       <button v-if="canContinueHistory" class="im-more" @click="nextPage">继续阅读后续消息</button>
     </div>
-    <button v-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
+    <button v-if="hasNewer && room.unread && !canContinueHistory" class="im-more" @click="openLatest">
+      同步 {{ room.unread }} 条未读消息 ↓
+    </button>
+    <button v-else-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
       {{ (newCount || room.unread) ? (newCount || room.unread) + ' 条新消息' : '回到最新' }} ↓
     </button>
     <div v-if="failure && !expanded" role="alert" class="im-failure">
