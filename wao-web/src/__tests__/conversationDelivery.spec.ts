@@ -1207,4 +1207,52 @@ describe('聊天发送与阅读', () => {
 
     expect(w.findAll('[data-seq="1"] .im-reaction-chips button')).toHaveLength(1)
   })
+
+  it('点击消息输入区空白或内边距即可聚焦编辑区并伸展完整宽度，且不干扰工具栏操作', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start({ ...room, lastSeq: 0 }, document.body)
+
+    const compose = w.get('.im-compose')
+    const scroll = w.get('.im-compose-scroll')
+    const textarea = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await textarea.setValue('你好')
+    textarea.element.setSelectionRange(0, 0)
+    textarea.element.blur()
+
+    await scroll.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(textarea.element)
+    expect(textarea.element.selectionStart).toBe(2)
+
+    textarea.element.blur()
+    await compose.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(textarea.element)
+
+    const focusSpy = vi.spyOn(textarea.element, 'focus')
+    await w.get('button[aria-label="表情"]').trigger('click')
+    await flushPromises()
+    expect(focusSpy).not.toHaveBeenCalled()
+
+    await w.get('button[aria-label="文本格式"]').trigger('click')
+    await flushPromises()
+    const tiptap = w.get('.im-rich .tiptap').element as HTMLElement
+    await vi.waitFor(() => expect(document.activeElement).toBe(tiptap))
+    tiptap.blur()
+    await scroll.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(document.activeElement).toBe(tiptap))
+
+    tiptap.blur()
+    await compose.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(document.activeElement).toBe(tiptap))
+
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/communication.css'), 'utf8')
+    expect(css).toContain('flex-direction: column;')
+    expect(css).toContain('flex: 1 1 0%;')
+    expect(css).toContain('.im-compose .im-rich {\n  display: block;\n  width: 100%;\n  min-width: 0;\n}')
+  })
 })

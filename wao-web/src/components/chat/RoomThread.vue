@@ -1168,6 +1168,20 @@ function focusCompose() {
   messageMenu.value?.close()
   if (!away.value && !hasNewer.value) readVisible(true)
 }
+function focusComposeSurface(event: MouseEvent) {
+  if (event.target !== event.currentTarget) return
+  if (window.getSelection()?.toString()) return
+  if (formatted.value) {
+    rich.value?.focus('end')
+    return
+  }
+  const el = editor.value
+  if (!el) return
+  if (document.activeElement === el && el.selectionStart !== el.selectionEnd) return
+  el.focus({ preventScroll: true })
+  const end = draft.value.length
+  el.setSelectionRange(end, end)
+}
 async function focusComposer({ showMessages = false, atEnd = false, revealMessage = false } = {}) {
   await nextTick()
   if (!active() || !props.visible || !['communication', 'communication-window'].includes(String(router.currentRoute.value.name))) return
@@ -2232,6 +2246,7 @@ onBeforeUnmount(() => {
         'im-dragging': dragging,
       }"
       :style="!expanded && customComposeHeight !== null ? { height: `${customComposeHeight}px` } : undefined"
+      @click="focusComposeSurface"
       @dragenter.prevent="dragEnterCompose"
       @dragover.prevent="hasDragFiles($event) && (dragging = true)"
       @dragleave="dragLeaveCompose"
@@ -2270,7 +2285,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><WaoActionIcon icon="ri-collapse-diagonal-line" /></button>
-      <div class="im-compose-scroll" @paste.capture="pasteAttachment" @keydown.capture="keydown">
+      <div class="im-compose-scroll" @click="focusComposeSurface" @paste.capture="pasteAttachment" @keydown.capture="keydown">
         <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
           <div
             v-for="entry in nonInlineAttachments"
