@@ -1,11 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import { useSessionStore } from './session'
+import { toast } from '@/composables/toast'
 import {
   acknowledgeUrgent,
   avatarUrl,
   fileUrl,
   inbox,
+  organizeRoom,
+  read,
   messages as fetchMessages,
   profileAvatar,
   type Inbox,
@@ -75,6 +78,36 @@ export function communicationQuickTarget(action: string, rooms: Room[]) {
   if (action === 'tray-click' && !target) return
   const query: { room?: string; message?: number } = target ?? {}
   return { path: '/communication', query }
+}
+
+export interface RoomReadTarget {
+  id: string
+  joinedSeq: number
+  through: number
+  manual: boolean
+}
+
+export function roomReadTarget(room: Room, through = room.lastSeq): RoomReadTarget {
+  return {
+    id: room.id,
+    joinedSeq: room.joinedSeq,
+    through,
+    manual: !!room.manualUnread,
+  }
+}
+
+function applyRoomRead(room: Room, target: RoomReadTarget): Room {
+  if (room.id !== target.id || room.joinedSeq !== target.joinedSeq) return room
+  const readSeq = Math.max(room.readSeq, target.through)
+  const covered = (room.latestUnreadSeq ?? room.lastSeq) <= readSeq
+  return {
+    ...room,
+    readSeq,
+    manualUnread: target.manual ? false : room.manualUnread,
+    unread: covered ? 0 : room.unread,
+    firstUnreadSeq: covered ? null : room.firstUnreadSeq,
+    latestUnreadSeq: covered ? null : room.latestUnreadSeq,
+  }
 }
 
 interface RecentPageEntry {
@@ -215,8 +248,19 @@ export const useConversations = defineStore('conversations', () => {
     return room.preview
   }
 
-  const unread = computed(() => state.value.rooms.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
-  const unreadTarget = computed(() => unreadRoomTarget(latestUnreadRoom(state.value.rooms)))
+  const pendingReads = shallowReactive(new Set<RoomReadTarget>())
+  const readRequests = new Map<RoomReadTarget, Promise<void>>()
+  const visibleRooms = computed(() =>
+    pendingReads.size
+      ? state.value.rooms.map((room) => {
+          // Keep the server cursor intact for the thread's own read and unread-history logic.
+          const visible = [...pendingReads].reduce(applyRoomRead, room)
+          return visible === room ? room : { ...visible, readSeq: room.readSeq }
+        })
+      : state.value.rooms,
+  )
+  const unread = computed(() => visibleRooms.value.reduce((n, r) => n + (r.muted ? 0 : r.unread || Number(!!r.manualUnread)), 0))
+  const unreadTarget = computed(() => unreadRoomTarget(latestUnreadRoom(visibleRooms.value)))
 
   function clearAvatars() {
     if (typeof URL?.revokeObjectURL === 'function') {
@@ -487,6 +531,8 @@ export const useConversations = defineStore('conversations', () => {
   function clearRooms() {
     recent.clear()
     confirmedRecalls.clear()
+    pendingReads.clear()
+    readRequests.clear()
     state.value = { rooms: [], people: [], calls: [], urgent: [] }
     ready.value = false
   }
@@ -748,6 +794,71 @@ export const useConversations = defineStore('conversations', () => {
     }
     void refresh()
   }
+  function stageRoomRead(target: RoomReadTarget) {
+    const scope = currentScope()
+    const staged = { ...target }
+    pendingReads.add(staged)
+    const cancel = () => { pendingReads.delete(staged) }
+    async function writeReceipt() {
+      const room = state.value.rooms.find(
+        (item) => item.id === target.id && item.joinedSeq === target.joinedSeq,
+      )
+      if (target.manual && room?.manualUnread) {
+        await organizeRoom(target.id, { unread: false })
+      } else if (target.through > (room?.readSeq ?? 0)) {
+        await read(target.id, target.through)
+      } else {
+        return
+      }
+      if (!pendingReads.has(staged) || scope !== currentScope()) return
+      state.value = {
+        ...state.value,
+        rooms: state.value.rooms.map((item) => applyRoomRead(item, target)),
+      }
+      receiptConfirmed()
+    }
+    function commit() {
+      if (!pendingReads.has(staged) || scope !== currentScope()) return Promise.resolve()
+      const existing = readRequests.get(staged)
+      if (existing) return existing
+      const request = writeReceipt().finally(() => {
+        cancel()
+        readRequests.delete(staged)
+      })
+      readRequests.set(staged, request)
+      return request
+    }
+    return { commit, cancel }
+  }
+
+  function confirmRoomRead(target: RoomReadTarget) {
+    for (const [current, request] of readRequests) {
+      if (current.id === target.id && current.joinedSeq === target.joinedSeq &&
+          current.through >= target.through && (!target.manual || current.manual)) {
+        return request
+      }
+    }
+    return stageRoomRead(target).commit()
+  }
+
+  function reportRoomReadFailure(target: RoomReadTarget) {
+    const scope = currentScope()
+    toast('已读状态同步失败', 'ri-error-warning-line', {
+      action: {
+        label: '重试',
+        run: () => scope === currentScope() ? confirmRoomRead(target) : undefined,
+      },
+    })
+  }
+
+  function markRoomRead(room: Room) {
+    const target = roomReadTarget(room)
+    const scope = currentScope()
+    void confirmRoomRead(target).catch(() => {
+      if (scope === currentScope()) reportRoomReadFailure(target)
+    })
+  }
+
   async function confirmUrgent(room: string, seq: number) {
     const scope = receiptKey()
     await acknowledgeUrgent(room, seq)
@@ -767,6 +878,11 @@ export const useConversations = defineStore('conversations', () => {
     recalledText,
     unread,
     unreadTarget,
+    visibleRooms,
+    stageRoomRead,
+    confirmRoomRead,
+    markRoomRead,
+    reportRoomReadFailure,
     recentPage,
     rememberPage,
     forgetPage,

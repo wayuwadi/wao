@@ -5,7 +5,7 @@ import * as im from '@/api/conversations'
 import type { Member } from '@/types'
 import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
-import { useConversations } from '@/stores/conversations'
+import { roomReadTarget, useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
@@ -1111,9 +1111,8 @@ async function flushRead() {
   try {
     while (active() && readPending > Math.max(readTo, props.room.readSeq)) {
       const seq = readPending
-      await im.read(id, seq)
+      await store.confirmRoomRead({ ...roomReadTarget(props.room, seq), manual: false })
       readTo = Math.max(readTo, seq)
-      if (active()) store.receiptConfirmed()
     }
   } catch (e) {
     if (active()) issue.value = reporting(e)
@@ -1299,15 +1298,22 @@ async function history() {
     older.value = false
   }
 }
+let jumpRequest = 0
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
 async function jump(seq: number) {
+  const key = ++jumpRequest
+  clearTimeout(highlightTimer)
+  highlight.value = 0
   drawer.value = ''
   messageMenu.value?.close()
-  while (active() && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq)
+  while (active() && key === jumpRequest && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq)
     await history()
   await nextTick()
+  if (!active() || key !== jumpRequest) return
   const el = stream.value?.querySelector('[data-seq="' + seq + '"]')
   if (el) {
     highlight.value = seq
+    highlightTimer = setTimeout(() => { highlight.value = 0 }, 1800)
     el.scrollIntoView({ block: 'center' })
   } else failure.value = '暂时无法定位原消息'
 }
@@ -1387,7 +1393,7 @@ function send(urgent?: string[]) {
   const escaped = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const inlineMap = new Map(attachments.value.filter((a) => a.inline).map((a) => [a.key, a.file]))
   const extraFiles = attachments.value.filter((a) => !a.inline).map((a) => a.file)
-  let bodyHtml = richBody.value
+  let bodyHtml = richBody.value.replace(/(?:<p><\/p>)+$/, '')
   let files: File[] = []
   if (flushingInline || [...draftAttachmentKeys(bodyHtml)].some(key => !inlineMap.has(key))) {
     failure.value = '图片草稿尚未就绪，请稍后发送或重新添加图片'
@@ -1963,6 +1969,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   closeReactions()
+  clearTimeout(highlightTimer)
   alive = false
   resetIntent()
   releaseReading?.()
@@ -2102,7 +2109,8 @@ onBeforeUnmount(() => {
             continued,
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
-            lit: !pending && (highlight === m.seq || (selected.includes(m.seq) && choosing)),
+            'im-message-located': !pending && highlight === m.seq,
+            'im-message-selected': !pending && choosing && selected.includes(m.seq),
           }"
         >
           <div v-if="m.recalled" class="im-recall-note">

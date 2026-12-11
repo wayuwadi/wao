@@ -109,7 +109,7 @@ const directAvatar = (r: Room) => {
 const name = (r: Room) =>
   r.direct ? people(r.id).find((p) => p.memberId !== me.value)?.name || '私聊' : r.title
 const shown = computed(() =>
-  store.state.rooms.filter(
+  store.visibleRooms.filter(
     (r) =>
       (filter.value === '已完成' ? r.completed : !r.completed) &&
       (remoteGroups.has(filter.value) ? matchingIds.value.has(r.id) : filter.value.startsWith('tag:') ? r.label === filter.value.slice(4) : filter.value === '未读' ? (r.unread || r.manualUnread) : filter.value === '标记' ? r.flagged : filter.value === '单聊' ? r.direct : filter.value === '群聊' ? !r.direct : true) &&
@@ -156,7 +156,7 @@ function roomMenu(event: MouseEvent | KeyboardEvent, r: Room) {
   const unread = !!(r.unread || r.manualUnread)
   const items: ContextAction[] = [
     {id:'pin',label:r.pinned?'取消置顶':'置顶',icon:'ri-skip-up-line',run:() => updateRoom(() => configure(r.id,{pinned:!r.pinned}))},
-    {id:'unread',label:unread?'标为已读':'标为未读',icon:'ri-chat-unread-line',run:() => updateRoom(() => organizeRoom(r.id,{unread:!unread}))},
+    {id:'unread',label:unread?'标为已读':'标为未读',icon:'ri-chat-unread-line',run:() => unread ? store.markRoomRead(r) : updateRoom(() => organizeRoom(r.id,{unread:true}))},
     {id:'flag',label:r.flagged?'取消标记':'标记',icon:'ri-flag-line',run:() => updateRoom(() => organizeRoom(r.id,{flagged:!r.flagged}))},
     {id:'tag',label:r.label?'编辑标签':'新建标签',icon:'ri-price-tag-3-line',run:() => { tagRoom.value=r; tag.value=r.label || '' }},
     {id:'mute',label:r.muted?'关闭免打扰':'消息免打扰',icon:'ri-notification-off-line',run:() => updateRoom(() => configure(r.id,{muted:!r.muted}))},
@@ -187,7 +187,10 @@ function open(id: string, locateMessage = false) {
   active.value = id
   target.value = ''
   const room = store.state.rooms.find(r => r.id === id)
-  if (room?.manualUnread) void updateRoom(() => organizeRoom(id,{unread:false}))
+  if (room && !document.hidden && (room.unread || room.manualUnread) &&
+      (!locateMessage || targetMessage(id) === (room.latestUnreadSeq ?? room.lastSeq))) {
+    store.markRoomRead(room)
+  }
   list.value = false
   creating.value = false
   appearance.value = false

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
-import { toast } from '@/composables/toast'
+import { useConversationOutbox } from '@/stores/conversationOutbox'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { chatImageType } from '@/utils/chatImage'
@@ -28,25 +28,21 @@ const emit = defineEmits<{
 }>()
 
 const conversations = useConversations()
+const outbox = useConversationOutbox()
 const session = useSessionStore()
 const popoverRef = ref<HTMLElement | null>(null)
 const position = ref({ top: 16, left: 76 })
 
 const drafts = ref<Record<string, string>>({})
-const nonces = ref<Record<string, string>>({})
-const errors = ref<Record<string, string>>({})
-const busyRooms = ref<Record<string, boolean>>({})
 const expandedRoomId = ref('')
 const inputFocused = ref(false)
 const composing = ref(false)
 const fetchingRooms = new Set<string>()
 
 const currentScope = () => `${session.account?.accountId ?? ''}:${session.userId ?? ''}`
-const reporting = (e: unknown) =>
-  e instanceof Error && e.message.trim() ? e.message : '发送失败，请稍后重试'
 
 const unreadRooms = computed(() =>
-  (conversations.state.rooms ?? [])
+  conversations.visibleRooms
     .filter((room) => !room.muted && ((room.unread ?? 0) > 0 || room.manualUnread))
     .slice()
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
@@ -55,9 +51,8 @@ const unreadRooms = computed(() =>
 const hasActiveDraft = computed(() =>
   Object.values(drafts.value).some((value) => Boolean(value.trim())),
 )
-const hasBusyRoom = computed(() => Object.values(busyRooms.value).some(Boolean))
 const held = computed(
-  () => inputFocused.value || composing.value || hasActiveDraft.value || hasBusyRoom.value,
+  () => inputFocused.value || composing.value || hasActiveDraft.value,
 )
 
 watch(held, (value) => emit('hold-change', value), { immediate: true })
@@ -177,76 +172,26 @@ function toggleExpand(roomId: string) {
   })
 }
 
-async function markRoomRead(room: im.Room, fromSeq = 0) {
-  const targetSeq = Math.max(fromSeq, room.lastSeq || 0)
-  if (targetSeq > (room.readSeq ?? 0)) {
-    await im.read(room.id, targetSeq).catch(() => {})
-  }
-  if (room.manualUnread) {
-    await im.organizeRoom(room.id, { unread: false }).catch(() => {})
+function afterRoomAction(room: im.Room) {
+  const remaining = unreadRooms.value.filter((item) => item.id !== room.id)
+  if (!remaining.length && !hasActiveDraft.value) emit('close')
+  else if (expandedRoomId.value === room.id && !drafts.value[room.id]?.trim()) {
+    expandedRoomId.value = remaining[0]?.id ?? ''
   }
 }
 
-async function sendReply(room: im.Room) {
-  const body = (drafts.value[room.id] ?? '').trim()
-  if (!body || busyRooms.value[room.id]) return
-  const scope = currentScope()
-  const nonce = nonces.value[room.id] || (nonces.value[room.id] = crypto.randomUUID())
-  busyRooms.value = { ...busyRooms.value, [room.id]: true }
-  errors.value = { ...errors.value, [room.id]: '' }
-  try {
-    const seq = await im.send(room.id, { nonce, body })
-    if (scope !== currentScope()) return
-    const nextDrafts = { ...drafts.value }
-    delete nextDrafts[room.id]
-    drafts.value = nextDrafts
-    const nextNonces = { ...nonces.value }
-    delete nextNonces[room.id]
-    nonces.value = nextNonces
-    await markRoomRead(room, typeof seq === 'number' ? seq : 0)
-    if (scope !== currentScope()) return
-    conversations.receiptConfirmed()
-    toast(`已回复 ${roomName(room)}`, 'ri-check-line')
-    inputFocused.value = false
-    const remaining = unreadRooms.value.filter((item) => item.id !== room.id)
-    if (!remaining.length) emit('close')
-    else if (expandedRoomId.value === room.id) expandedRoomId.value = remaining[0]!.id
-  } catch (error) {
-    if (scope === currentScope()) {
-      errors.value = { ...errors.value, [room.id]: reporting(error) }
-    }
-  } finally {
-    if (scope === currentScope()) {
-      busyRooms.value = { ...busyRooms.value, [room.id]: false }
-    }
-  }
+function sendReply(room: im.Room) {
+  const body = drafts.value[room.id]?.trim()
+  if (!body) return
+  delete drafts.value[room.id]
+  outbox.enqueueQuickReply(room, body)
+  inputFocused.value = false
+  afterRoomAction(room)
 }
 
-async function markRead(room: im.Room) {
-  if (busyRooms.value[room.id]) return
-  const scope = currentScope()
-  busyRooms.value = { ...busyRooms.value, [room.id]: true }
-  errors.value = { ...errors.value, [room.id]: '' }
-  try {
-    if ((room.lastSeq || 0) > (room.readSeq ?? 0)) {
-      await im.read(room.id, room.lastSeq)
-    }
-    if (room.manualUnread) {
-      await im.organizeRoom(room.id, { unread: false })
-    }
-    if (scope !== currentScope()) return
-    conversations.receiptConfirmed()
-    const remaining = unreadRooms.value.filter((item) => item.id !== room.id)
-    if (!remaining.length && !hasActiveDraft.value) emit('close')
-  } catch (error) {
-    if (scope === currentScope()) {
-      errors.value = { ...errors.value, [room.id]: reporting(error) }
-    }
-  } finally {
-    if (scope === currentScope()) {
-      busyRooms.value = { ...busyRooms.value, [room.id]: false }
-    }
-  }
+function markRead(room: im.Room) {
+  conversations.markRoomRead(room)
+  afterRoomAction(room)
 }
 
 function onTextareaKeydown(room: im.Room, event: KeyboardEvent) {
@@ -305,9 +250,6 @@ watch(
   () => [session.account?.accountId ?? '', session.userId ?? ''],
   () => {
     drafts.value = {}
-    nonces.value = {}
-    errors.value = {}
-    busyRooms.value = {}
     expandedRoomId.value = ''
     inputFocused.value = false
     composing.value = false
@@ -398,7 +340,6 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="nav-chat-tool"
-                :disabled="busyRooms[room.id]"
                 @click="markRead(room)"
               >
                 标为已读
@@ -421,7 +362,6 @@ onBeforeUnmount(() => {
               rows="2"
               :aria-label="`快捷回复 ${roomName(room)}`"
               :placeholder="`回复 ${roomName(room)}（Enter 发送，Shift+Enter 换行）`"
-              :disabled="busyRooms[room.id]"
               @focus="inputFocused = true"
               @blur="onFocusOut"
               @compositionstart="composing = true"
@@ -439,15 +379,14 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="nav-chat-send"
-                :disabled="busyRooms[room.id] || !(drafts[room.id] ?? '').trim()"
+                :disabled="!drafts[room.id]?.trim()"
                 @click="sendReply(room)"
               >
-                {{ busyRooms[room.id] ? '发送中…' : '发送并标已读' }}
+                发送并标已读
               </button>
             </div>
           </div>
 
-          <p v-if="errors[room.id]" class="nav-chat-error" role="alert">{{ errors[room.id] }}</p>
         </article>
       </div>
     </section>
@@ -714,15 +653,6 @@ onBeforeUnmount(() => {
 .nav-chat-send:disabled {
   opacity: 0.5;
   cursor: default;
-}
-.nav-chat-error {
-  margin: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--wao-danger-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-danger-bg);
-  color: var(--wao-danger-strong);
-  font-size: var(--wao-font-caption);
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-chat-popover {

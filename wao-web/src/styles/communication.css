@@ -518,8 +518,11 @@
 .own .im-bubble {
   background: var(--wao-im-outgoing);
 }
-.lit .im-bubble {
-  outline: 2px solid var(--tone);
+.im-message-located .im-bubble {
+  background: var(--wao-primary-soft);
+}
+.im-message-selected .im-bubble {
+  outline: 1px solid var(--wao-primary);
 }
 .im-body {
   white-space: pre-wrap;
@@ -650,7 +653,7 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  vertical-align: middle;
+  vertical-align: bottom;
   margin: 3px 6px 3px 0;
   padding: 2px;
   border: 1px solid var(--wao-line);

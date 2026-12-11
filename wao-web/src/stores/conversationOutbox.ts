@@ -15,7 +15,7 @@ import {
 import { toast } from '@/composables/toast'
 import { chatImageType } from '@/utils/chatImage'
 import { useSessionStore } from './session'
-import { useConversations } from './conversations'
+import { roomReadTarget, useConversations, type RoomReadTarget } from './conversations'
 
 export interface OutgoingAttachment {
   fileName: string
@@ -56,6 +56,7 @@ export interface Outgoing {
   recallInFlight?: boolean
   pendingPin?: boolean
   pendingUrgent?: string[]
+  readAfterSend?: RoomReadTarget
 }
 
 export const useConversationOutbox = defineStore('conversation-outbox', () => {
@@ -63,6 +64,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   const inbox = useConversations()
   const entries = ref<Outgoing[]>([])
   const running = new Set<string>()
+  const stagedReads = new Map<string, ReturnType<typeof inbox.stageRoomRead>>()
   let generation = 0
   const storageKey = (account: string) => 'wao.im.pending.' + account
   function saveText() {
@@ -202,14 +204,16 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   }
 
   watch(
-    () => session.account?.accountId,
-    (account) => {
+    [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
+    ([account, member, recovery]) => {
       generation++
       entries.value = []
       running.clear()
+      for (const staged of stagedReads.values()) staged.cancel()
+      stagedReads.clear()
       reactionOverrides.value = []
       reactionRunning.clear()
-      if (!account) return
+      if (!account || !member || recovery) return
       try {
         const saved: Outgoing[] = JSON.parse(sessionStorage.getItem(storageKey(account)) || '[]')
         entries.value = saved
@@ -303,6 +307,18 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     }
   }
 
+  function startStagedRead(entry: Outgoing) {
+    if (entry.readAfterSend) {
+      stagedReads.set(entry.draft.nonce, inbox.stageRoomRead(entry.readAfterSend))
+    }
+  }
+
+  function takeStagedRead(nonce: string) {
+    const staged = stagedReads.get(nonce)
+    stagedReads.delete(nonce)
+    return staged
+  }
+
   async function drain(roomId: string) {
     if (running.has(roomId)) return
     const account = generation
@@ -312,6 +328,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
         const entry = entries.value.find((e) => e.roomId === roomId && e.status === 'queued')
         if (!entry) break
         if (entry.pendingRecall) {
+          takeStagedRead(entry.draft.nonce)?.cancel()
           entries.value = entries.value.filter((e) => e.draft.nonce !== entry.draft.nonce)
           saveText()
           continue
@@ -328,6 +345,13 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
           if (account !== generation) return
           entry.seq = seq
           entry.status = 'confirmed'
+          const staged = takeStagedRead(entry.draft.nonce)
+          const target = entry.readAfterSend
+          if (staged && target) {
+            void staged.commit().catch(() => {
+              if (account === generation) inbox.reportRoomReadFailure(target)
+            })
+          }
           entry.files?.forEach((file, idx) => {
             if (chatImageType(file.name, file.type)) {
               inbox.seedChatImage(fileUrl(roomId, seq, idx), file)
@@ -351,8 +375,18 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
           }
         } catch (e) {
           if (account !== generation) return
+          takeStagedRead(entry.draft.nonce)?.cancel()
           entry.status = 'failed'
           entry.error = e instanceof Error ? e.message : '连接失败'
+          saveText()
+          if (entry.readAfterSend && entries.value.includes(entry)) {
+            toast('快捷回复发送失败：' + entry.error, 'ri-error-warning-line', {
+              action: {
+                label: '重试发送',
+                run: () => { if (account === generation && entries.value.includes(entry)) retry(entry) },
+              },
+            })
+          }
         }
       }
     } finally {
@@ -362,7 +396,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       }
     }
   }
-  function enqueue(room: Room, draft: Draft, files?: File | File[]) {
+  function enqueue(room: Room, draft: Draft, files?: File | File[], readAfterSend?: RoomReadTarget) {
     const list = Array.isArray(files) ? files : files ? [files] : []
     entries.value.push({
       queuedAt: Date.now(),
@@ -376,15 +410,22 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       fileName: list[0]?.name,
       mediaType: list[0]?.type,
       status: 'queued',
+      readAfterSend,
     })
+    if (readAfterSend) startStagedRead(entries.value[entries.value.length - 1]!)
     saveText()
     void drain(room.id)
+  }
+  function enqueueQuickReply(room: Room, body: string) {
+    enqueue(room, { nonce: crypto.randomUUID(), body }, undefined, roomReadTarget(room))
   }
   function retry(entry: Outgoing) {
     if (entry.status !== 'failed') return
     entry.progress = undefined
     entry.error = undefined
     entry.status = 'queued'
+    startStagedRead(entry)
+    saveText()
     void drain(entry.roomId)
   }
   function togglePendingReaction(nonce: string, memberId: string, emoji: string) {
@@ -412,6 +453,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
     const entry = entries.value.find((e) => e.draft.nonce === nonce)
     if (!entry || entry.status === 'failed') return 'missing'
     if (entry.status === 'queued') {
+      takeStagedRead(nonce)?.cancel()
       entries.value = entries.value.filter((e) => e.draft.nonce !== nonce)
       saveText()
       return 'cancelled'
@@ -455,6 +497,7 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   return {
     entries,
     enqueue,
+    enqueueQuickReply,
     retry,
     reconcile,
     discard,

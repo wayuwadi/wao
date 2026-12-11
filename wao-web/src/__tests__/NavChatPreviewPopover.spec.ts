@@ -5,7 +5,10 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import type { AuthSession } from '@/api/auth'
 import SideNav from '@/components/nav/SideNav.vue'
+import CommunicationView from '@/views/CommunicationView.vue'
 import { useConversations } from '@/stores/conversations'
+import { useConversationOutbox } from '@/stores/conversationOutbox'
+import { clearToasts, runToastAction, useToastHost } from '@/composables/toast'
 import { useSessionStore } from '@/stores/session'
 
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
@@ -19,7 +22,7 @@ function createTestRouter() {
     routes: [
       { path: '/', component: { template: '<div />' }, meta: { module: 'home' } },
       { path: '/todo', component: { template: '<div />' }, meta: { module: 'todo' } },
-      { path: '/communication', component: { template: '<div />' }, meta: { module: 'communication' } },
+      { path: '/communication', name: 'communication', component: { template: '<div />' }, meta: { module: 'communication' } },
     ],
   })
 }
@@ -75,6 +78,8 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     localStorage.clear()
+    sessionStorage.clear()
+    clearToasts()
     setActivePinia(createPinia())
     window.matchMedia = vi.fn().mockReturnValue({
       matches: false,
@@ -165,14 +170,15 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     wrapper.unmount()
   })
 
-  it('输入快捷回复按 Enter 发送并标已读且不切走当前页面，输入法组合态不误发送', async () => {
+  it('快捷回复在慢响应下马上让出输入区，确认后再同步已读，输入法组合态不误发送', async () => {
     vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
-    const sendSpy = vi.spyOn(im, 'send').mockResolvedValue(6)
+    let confirm!: (seq: number) => void
+    const sendSpy = vi.spyOn(im, 'send').mockReturnValue(new Promise(resolve => { confirm = resolve }))
     const readSpy = vi.spyOn(im, 'read').mockResolvedValue()
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    const receiptSpy = vi.spyOn(store, 'receiptConfirmed').mockImplementation(() => {})
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
 
     await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
@@ -200,13 +206,24 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(sendSpy).toHaveBeenCalledTimes(1)
     expect(sendSpy.mock.calls[0]![0]).toBe('room-latest')
     expect(sendSpy.mock.calls[0]![1]).toMatchObject({ body: '马上处理' })
-    expect(readSpy).toHaveBeenCalledWith('room-latest', 6)
-    expect(receiptSpy).toHaveBeenCalledTimes(1)
+    expect(readSpy).not.toHaveBeenCalled()
+    expect(wrapper.find('[aria-label="消息，1 条未读"]').exists()).toBe(true)
+    expect(document.body.querySelector('[data-reply-input="room-latest"]')).toBeNull()
+    expect(document.body.querySelector('[data-reply-input="room-older"]')).not.toBeNull()
+    expect(useConversationOutbox().entries[0]).toMatchObject({ status: 'sending' })
     expect(router.currentRoute.value.path).toBe('/todo')
+
+    // 新到的一条消息不在快捷回复所确认的序号范围内。
+    store.state.rooms[1] = { ...store.state.rooms[1]!, lastSeq: 7, latestUnreadSeq: 7, unread: 3 }
+    confirm(6)
+    await flushPromises()
+    expect(readSpy).toHaveBeenCalledWith('room-latest', 5)
+    expect(store.visibleRooms[1]!.latestUnreadSeq).toBe(7)
+    expect(store.visibleRooms[1]!.unread).toBeGreaterThan(0)
     wrapper.unmount()
   })
 
-  it('发送失败保留草稿并显示错误提示，重试复用同一 nonce；切换账号关闭浮层并清草稿', async () => {
+  it('后台发送失败恢复红点并保留原消息，失败提示可以用同一 nonce 重试', async () => {
     vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
     const sendSpy = vi
       .spyOn(im, 'send')
@@ -216,7 +233,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { session, store } = seedUnreadConversations()
-    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
 
     await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
@@ -229,32 +246,50 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     textarea.value = '重试内容'
     textarea.dispatchEvent(new Event('input'))
     await flushPromises()
-
-    const sendBtn = document.body.querySelector<HTMLButtonElement>('.nav-chat-send')!
-    sendBtn.click()
+    document.body.querySelector<HTMLButtonElement>('.nav-chat-send')!.click()
     await flushPromises()
 
-    const popover = document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')!
-    expect(popover.querySelector('[role="alert"]')?.textContent).toContain('网络超时')
-    expect(textarea.value).toBe('重试内容')
-    const firstNonce = sendSpy.mock.calls[0]![1].nonce
-
-    // 鼠标移开时不因离开而丢草稿关框
-    await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseleave')
-    await vi.advanceTimersByTimeAsync(300)
-    await flushPromises()
-    expect(document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')).not.toBeNull()
-
-    // 点击重试复用相同 nonce
-    sendBtn.click()
+    expect(wrapper.find('[aria-label="消息，3 条未读"]').exists()).toBe(true)
+    const failed = useConversationOutbox().entries[0]!
+    expect(failed).toMatchObject({ status: 'failed', draft: { body: '重试内容' } })
+    const alert = useToastHost().items.find(item => item.text.includes('网络超时'))!
+    expect(alert.action?.label).toBe('重试发送')
+    await runToastAction(alert.id)
     await flushPromises()
     expect(sendSpy).toHaveBeenCalledTimes(2)
-    expect(sendSpy.mock.calls[1]![1].nonce).toBe(firstNonce)
+    expect(sendSpy.mock.calls[1]![1].nonce).toBe(failed.draft.nonce)
 
-    // 切换账号后立即关闭并清除草稿
     session.account = { accountId: 'acc-2', member: { id: 'other', name: '乙' } } as AuthSession
     await flushPromises()
     expect(document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')).toBeNull()
+    expect(useConversationOutbox().entries).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('点开另一个会话时两个入口的未读数立即更新，回执失败后恢复其未读', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const { store } = seedUnreadConversations()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    let fail!: (error: Error) => void
+    const read = vi.spyOn(im, 'read').mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    const router = createTestRouter()
+    await router.push('/communication')
+    const wrapper = mount(CommunicationView, {
+      global: { plugins: [router], stubs: { RoomThread: true, ConversationSky: true } },
+    })
+    await flushPromises()
+
+    const older = wrapper.findAll('.im-contact').find(item => item.text().includes('产品群'))!
+    expect(older.find('.im-badge').text()).toBe('1')
+    await older.trigger('click')
+    expect(read).toHaveBeenCalledWith('room-older', 8)
+    expect(older.find('.im-badge').exists()).toBe(false)
+    expect(store.unread).toBe(2)
+
+    fail(new Error('暂时断网'))
+    await flushPromises()
+    expect(older.find('.im-badge').text()).toBe('1')
+    expect(store.unread).toBe(3)
     wrapper.unmount()
   })
 
@@ -264,7 +299,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
 
     await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
@@ -280,7 +315,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const enterBtn = document.body.querySelector<HTMLButtonElement>('.nav-chat-link')!
     enterBtn.click()
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/communication?room=room-latest')
+    expect(router.currentRoute.value.fullPath).toBe('/communication?room=room-older')
     wrapper.unmount()
   })
 })

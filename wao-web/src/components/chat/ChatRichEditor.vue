@@ -302,11 +302,10 @@ defineExpose({
       .run()
   },
   insertImage(attachmentKey: string, name: string) {
-    editor.value
-      ?.chain()
-      .focus()
-      .insertContent({ type: 'chatImage', attrs: { attachmentKey, name } })
-      .run()
+    const ed = editor.value
+    if (ed?.chain().focus().insertContent({ type: 'chatImage', attrs: { attachmentKey, name } }).run()) {
+      ed.commands.splitBlock()
+    }
   },
   removeImage(attachmentKey: string) {
     const ed = editor.value

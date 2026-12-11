@@ -451,9 +451,9 @@ onBeforeUnmount(() => {
           /></label>
           <button
             class="switch"
+            :class="{ 'reserved-control': canReuse }"
             type="button"
-            :disabled="working"
-            v-if="!canReuse"
+            :disabled="working || canReuse"
             :aria-pressed="showPassword"
             @click="showPassword = !showPassword"
           >
@@ -462,11 +462,11 @@ onBeforeUnmount(() => {
           <div v-if="desktop?.savedLogin" class="login-options">
             <label><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
             <label><input v-model="automatic" type="checkbox" :disabled="working" @change="automatic && (remember = true)" />下次自动登录</label>
-            <button v-if="savedEmail" type="button" :disabled="working" @click="forgetLogin">清除已存密码</button>
-            <small v-if="remember">仅将最近登录的账号和密码保存在本机系统凭据库。</small>
+            <button :class="{ 'reserved-control': !savedEmail }" type="button" :disabled="working || !savedEmail" @click="forgetLogin">清除已存密码</button>
+            <small :class="{ 'reserved-control': !remember }">仅将最近登录的账号和密码保存在本机系统凭据库。</small>
           </div>
-          <div v-if="error" class="error" role="alert">{{ error }}</div>
           <button class="primary" :disabled="working">{{ busy ? '正在登录…' : '登录' }}</button>
+          <div v-if="error" class="error" role="alert">{{ error }}</div>
         </form>
       </template>
       <div v-else-if="error" class="error" role="alert">{{ error }}</div>
@@ -684,6 +684,9 @@ onBeforeUnmount(() => {
 .login-options small {
   flex-basis: 100%;
   font-size: var(--wao-font-caption);
+}
+.email-form .reserved-control {
+  visibility: hidden;
 }
 .email-form .primary {
   width: 100%;

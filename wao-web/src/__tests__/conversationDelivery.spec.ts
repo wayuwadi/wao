@@ -525,7 +525,8 @@ describe('聊天发送与阅读', () => {
     expect(w.find('[data-seq="200"]').exists()).toBe(true)
     expect(w.find('[data-seq="61"]').exists()).toBe(false)
   })
-  it('先显示缓存时，仍在最新一页到达后定位未读消息', async () => {
+  it('定位未读消息后只短暂提示，焦点留在输入框', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const store = useConversations()
     const current = { ...room, lastSeq: 5, unread: 1, latestUnreadSeq: 4 }
     store.state.rooms = [current]
@@ -541,8 +542,11 @@ describe('聊天发送与阅读', () => {
     expect(w.text()).not.toContain('暂时无法定位原消息')
     live.resolve(page(1, 5))
     await flushPromises()
-    expect(w.get('[data-seq="4"]').classes()).toContain('lit')
+    expect(w.get('[data-seq="4"]').classes()).toContain('im-message-located')
     expect(document.activeElement).toBe(w.get('.im-compose textarea').element)
+    await vi.advanceTimersByTimeAsync(1800)
+    expect(w.get('[data-seq="4"]').classes()).not.toContain('im-message-located')
+    vi.useRealTimers()
   })
   it('100 条积压直接显示最新页，后台不误清，切回前台自动回执到屏内末条并支持重试', async () => {
     const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(41, 100))
@@ -625,6 +629,8 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
     }
     expect(w.findAll('.im-compose .im-inline-image img')).toHaveLength(2)
+    const paragraphs = w.findAll('.im-compose .tiptap p')
+    expect(paragraphs.map(paragraph => paragraph.find('.im-inline-image').exists())).toEqual([true, true, false])
     await w.get('[aria-label="发送"]').trigger('click')
     await flushPromises()
     expect(send).toHaveBeenCalledTimes(1)
@@ -956,7 +962,7 @@ describe('聊天发送与阅读', () => {
     expect(quoteBtn.text()).not.toContain('image.png')
     await quoteBtn.trigger('click')
     await flushPromises()
-    expect(w.get('[data-seq="1"]').classes()).toContain('lit')
+    expect(w.get('[data-seq="1"]').classes()).toContain('im-message-located')
   })
 
   it('冷启动挂起网络请求期间，本机缓存到达后立即渲染消息不再提示加载中', async () => {
