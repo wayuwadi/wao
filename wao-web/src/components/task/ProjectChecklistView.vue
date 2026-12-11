@@ -760,7 +760,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
         <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
         <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(task) }" :checked="isComplete(task)" :disabled="!pendingCompletion.has(task.id) && actions.busy(task.id)" :aria-label="`完成 ${task.title}`" @change="toggleCompletion(task.id)" />
-        <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments">
+        <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments"
+          :task-id="task.workItemType !== 'note' ? actions.source(task.id).taskId : undefined"
+          :sub-id="task.workItemType !== 'note' ? actions.source(task.id).subId : undefined">
           <button v-bind="triggerAttrs" class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
             <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
             <span v-if="hideGroups && !hideListName" class="task-meta task-list-name" :title="listName(task)">{{ listName(task) }}</span><i v-if="task.desc && !todoView?.showDetails" class="ri-file-text-line task-meta" aria-label="含描述" />
@@ -769,7 +771,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <span v-if="todoView?.showDetails && task.desc" class="row-preview">{{ task.desc.trim().slice(0, 200) }}</span>
           </button>
         </TaskCommentPreview>
-        <TaskFollowUpLabel v-if="!timeline && !pendingCompletion.has(task.id)" :task="task" :today="today" />
+        <TaskFollowUpLabel v-if="!timeline && !pendingCompletion.has(task.id)" :task="task" :today="today"
+          :task-id="task.workItemType !== 'note' ? actions.source(task.id).taskId : undefined"
+          :sub-id="task.workItemType !== 'note' ? actions.source(task.id).subId : undefined" />
         <TaskDueDate v-if="!timeline && task.due && task.workItemType!=='note'" compact :due="task.due" :today="today" :label="relativeDate(task)" :completed="isComplete(task)" :accessible-label="`修改 ${task.title} 的截止日期`" :disabled="actions.busy(task.id)" @change="changeDue($event,task.id)" />
         <TaskSchedulePopover v-else-if="!timeline && displayDate(task) && task.workItemType!=='note' && !actions.isSub(task.id)" :task="task" :day="today" :compact-label="relativeDate(task)" />
         <div class="row-actions">

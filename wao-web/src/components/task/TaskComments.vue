@@ -1,15 +1,3 @@
-<script lang="ts">
-import { reactive } from 'vue'
-
-// The same task can be reopened while its request is still in flight.
-const drafts = reactive(new Map<string, string>())
-const requests = reactive(new Set<string>())
-const errors = reactive(new Map<string, string>())
-const taskSaveErrors = reactive(new Set<string>())
-const submittedDrafts = reactive(new Map<string, string>())
-const cleanupWarnings = reactive(new Map<string, string>())
-</script>
-
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
@@ -17,159 +5,53 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
-import { hasPendingCommentDraft, uploadingCommentImages, writeCommentDraft } from '@/utils/taskCommentDraftWrites'
 import { commentParts } from '@/utils/taskCommentContent'
-import { useCommentMentions } from '@/composables/commentMentions'
+import {
+  commentErrors as errors,
+  commentRequests as requests,
+  commentTaskSaveErrors as taskSaveErrors,
+  useTaskCommentComposer,
+} from '@/composables/taskCommentComposer'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { useNow } from '@/composables/now'
-import { absoluteTime, nowIso, relativeTime } from '@/utils/time'
+import { absoluteTime, relativeTime } from '@/utils/time'
 import type { Comment } from '@/types'
 import type { ConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import { apiUploadTaskCommentImage } from '@/api/board'
 
 const props = defineProps<{ taskId: string; subId?: string }>()
 const data = useDataStore()
 const session = useSessionStore()
 const ui = useUiStore()
 const now = useNow()
-const account = session.account?.accountId ?? ''
-const key = `wao-task-comment:${account}:${session.userId}:${props.taskId}:${props.subId ?? ''}`
-const member = session.userId
-const storageWarning = ref(hasPendingCommentDraft(key) ? '评论草稿无法保存到本机，请保持页面打开。' : '')
-if (!drafts.has(key)) {
-  try { drafts.set(key, localStorage.getItem(key) ?? '') }
-  catch { drafts.set(key, ''); storageWarning.value = '无法读取本机评论草稿，请保持页面打开。' }
-}
-const draft = computed({
-  get: () => drafts.get(key) ?? '',
-  set: (value: string) => {
-    drafts.set(key, value)
-    errors.delete(key)
-    if (writeCommentDraft(key, value)) {
-      storageWarning.value = ''
-      cleanupWarnings.delete(key)
-    } else storageWarning.value = '评论草稿无法保存到本机，请保持页面打开。'
-  },
-})
-const comments = computed<Comment[]>(() => props.subId
-  ? data.subById(props.taskId, props.subId)?.comments ?? []
-  : data.taskById(props.taskId)?.comments ?? [])
+const {
+  member,
+  key,
+  draft,
+  comments,
+  busy,
+  imageUploading,
+  awaitingTaskSave,
+  hasTaskSaveError,
+  errorMessage,
+  compose,
+  mentionPeople,
+  chooseMention,
+  findMention,
+  dismissMention,
+  chooseImage,
+  pasteImage,
+  send,
+  onKey,
+  retryTask,
+  sourceAvailable,
+  setComments,
+} = useTaskCommentComposer(props.taskId, props.subId)
 const newestFirst = computed(() => [...comments.value].reverse())
-const busy = computed(() => requests.has(key))
-const imageUploading = computed(() => uploadingCommentImages.has(key))
-const awaitingTaskSave = computed(() => submittedDrafts.has(key))
 const previewImage = ref('')
 watch(() => [session.account?.accountId, session.userId, props.taskId, props.subId], () => { previewImage.value = '' })
-const { compose, mentionPeople, chooseMention, findMention, dismissMention } = useCommentMentions(draft, () => props.taskId)
 const imageInput = ref<HTMLInputElement | null>(null)
-async function uploadImage(file: File) {
-  if (imageUploading.value || busy.value || awaitingTaskSave.value || !sourceAvailable()) return
-  if (!file.type.startsWith('image/') || !file.size || file.size > 10 * 1024 * 1024) {
-    errors.set(key, '请选择不超过 10MB 的图片')
-    return
-  }
-  uploadingCommentImages.add(key)
-  errors.delete(key)
-  try {
-    const uploaded = await apiUploadTaskCommentImage(props.taskId, file)
-    if (!sourceAvailable()) return
-    if (!/^\/api\/images\/[A-Za-z0-9_-]+\/raw$/.test(uploaded.url)) throw new Error('图片地址无效，请重试上传')
-    draft.value += `${draft.value ? '\n' : ''}![图片](${uploaded.url})`
-  } catch (cause) {
-    if (sourceAvailable()) errors.set(key, cause instanceof Error ? cause.message : '图片上传失败，请重试')
-  } finally { uploadingCommentImages.delete(key) }
-}
-function chooseImage(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (file) void uploadImage(file)
-}
-function pasteImage(event: ClipboardEvent) {
-  const file = Array.from(event.clipboardData?.files ?? []).find(item => item.type.startsWith('image/'))
-  if (file) { event.preventDefault(); void uploadImage(file) }
-}
-function clearSentDraft(value: string) {
-  // A reopened composer may already contain newer input.
-  if (drafts.get(key) !== value) return
-  drafts.set(key, '')
-  if (writeCommentDraft(key, '', value)) cleanupWarnings.delete(key)
-  else cleanupWarnings.set(key, '评论已提交，但无法清理本机草稿；刷新前请确认，避免重复发送。')
-}
-function sourceAvailable() {
-  return account === (session.account?.accountId ?? '') && member === session.userId && !!data.taskById(props.taskId)
-    && (!props.subId || !!data.subById(props.taskId, props.subId))
-}
-function setComments(next: Comment[], activity: string) {
-  if (props.subId) data.updateSub(props.taskId, props.subId, { comments: next })
-  else data.patchTask(props.taskId, { comments: next }, activity)
-}
-async function send() {
-  const original = draft.value
-  const text = original.trim()
-  if (!text || busy.value || imageUploading.value || awaitingTaskSave.value || !sourceAvailable()) return
-  if (data.movingTask || data.movingSubtasks) {
-    errors.set(key, '任务正在移动，请稍后重试。')
-    return
-  }
-  requests.add(key)
-  errors.delete(key)
-  try {
-    const id = `c${crypto.randomUUID().replace(/-/g, '')}`
-    setComments([...comments.value, { id, who: member, time: nowIso(), text }], '添加了评论')
-    if (!comments.value.some(comment => comment.id === id)) {
-      throw new Error('评论未能添加，请稍后重试。')
-    }
-    // The accepted comment is already in the protected task draft: retry its save,
-    // rather than submitting the same comment a second time.
-    if (data.taskDraftErrors[props.taskId]) {
-      submittedDrafts.set(key, original)
-      taskSaveErrors.add(key)
-      errors.set(key, '评论暂存在当前页面中，请保持页面打开并重试保存。')
-    } else clearSentDraft(original)
-    await data.flushTask(props.taskId)
-    if (sourceAvailable() && data.taskSaveState(props.taskId) === 'error') {
-      taskSaveErrors.add(key)
-      if (!awaitingTaskSave.value) errors.set(key, '评论已保存在任务草稿中，同步失败，请重试保存任务。')
-    } else if (sourceAvailable() && data.taskSaveState(props.taskId) === 'saved') {
-      if (submittedDrafts.has(key)) clearSentDraft(submittedDrafts.get(key)!)
-      submittedDrafts.delete(key); taskSaveErrors.delete(key); errors.delete(key)
-    }
-  } catch (error) {
-    if (awaitingTaskSave.value || !draft.value) {
-      taskSaveErrors.add(key)
-      errors.set(key, '评论已加入任务草稿，同步失败，请重试保存任务。')
-    } else errors.set(key, error instanceof Error ? error.message : '评论发送失败，请重试。')
-  } finally { requests.delete(key) }
-}
-function onKey(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault()
-    if (mentionPeople.value[0]) void chooseMention(mentionPeople.value[0].name)
-    else void send()
-  }
-}
-async function retryTask() {
-  if (busy.value || !sourceAvailable()) return
-  requests.add(key)
-  try {
-    await data.flushTask(props.taskId)
-    if (!sourceAvailable()) return
-    if (data.taskSaveState(props.taskId) === 'error') errors.set(key, '任务仍未保存，请查看保存问题。')
-    else if (data.taskSaveState(props.taskId) === 'saved') {
-      if (submittedDrafts.has(key)) clearSentDraft(submittedDrafts.get(key)!)
-      submittedDrafts.delete(key); taskSaveErrors.delete(key); errors.delete(key)
-    }
-  } catch { errors.set(key, '任务仍未保存，请查看保存问题。') }
-  finally { requests.delete(key) }
-}
-watch(() => data.taskSaveState(props.taskId), state => {
-  if (state !== 'saved' || !taskSaveErrors.has(key) || !sourceAvailable()) return
-  if (submittedDrafts.has(key)) clearSentDraft(submittedDrafts.get(key)!)
-  submittedDrafts.delete(key); taskSaveErrors.delete(key); errors.delete(key)
-}, { immediate: true })
 
 const editing = ref<Comment | null>(null)
 const editingText = ref('')
@@ -277,8 +159,8 @@ function requestDelete(comment: Comment) {
     </div>
     <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><template v-for="(part, index) in commentParts(draft)" :key="index"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /></template></div>
     <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行 · @成员名 发送私聊提醒</p>
-    <p v-if="errors.get(key) || storageWarning || cleanupWarnings.get(key)" class="comment-error" role="alert">{{ data.taskConflicts[taskId] ? (data.taskDraftErrors[taskId] ? '任务已在别处更新，修改仅保存在当前页面，请保持页面打开并查看保存问题。' : '任务已在别处更新，请查看保存问题；本机修改仍保留。') : errors.get(key) || storageWarning || cleanupWarnings.get(key) }}</p>
-    <WaoButton v-if="taskSaveErrors.has(key)" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
+    <p v-if="errorMessage" class="comment-error" role="alert">{{ errorMessage }}</p>
+    <WaoButton v-if="hasTaskSaveError" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
     <div v-if="comments.length" class="comment-list">
       <article v-for="(comment, index) in newestFirst" :key="comment.id ?? comments.length - 1 - index" class="comment">
         <div class="comment-heading"><strong>{{ session.memberById(comment.who).name }}</strong><time :title="absoluteTime(comment.time)">{{ relativeTime(comment.time, now) }}</time>
