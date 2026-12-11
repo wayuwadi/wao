@@ -13,21 +13,21 @@ flowchart LR
 
 ## 本机开发与提交
 
-1. 每项工作基于最新 `main`。桌面交互优先在「WAO 开发版」验证。根据改动运行相关测试、类型检查、UI 规范检查或后端验证，检查暂存内容和凭据，再提交中文 Conventional Commit。
+1. 每项工作基于最新 `main`。桌面交互使用常驻的「WAO 开发版」热更新验收，默认连接线上 WAO，使用真实登录和同步路径。根据改动运行相关测试、类型检查、UI 规范检查或后端验证，检查暂存内容和凭据，再提交中文 Conventional Commit。
 2. 两位维护者可将已验证的提交正常推送到 `main`。推送遇到更新时，先同步、处理冲突并复测，再推送，禁止强推。需要审阅时可使用 PR，解决讨论并根据本机结果合并。
 3. GitHub Actions 保持关闭。交付不依赖 GitHub 检查、安装包、通知卡片或部署结果，也无需启动 Jenkins 完成日常桌面交付。
 
 ## 两台 Mac 各自构建和升级
 
-首次装好 Xcode Command Line Tools、Rust、Node.js、npm 和 Python 3。在仓库根目录安装三处依赖，相关锁文件变化时重新安装对应依赖。
+首次装好 Xcode Command Line Tools、Rust、Node.js、npm 和 Python 3。在每台 Mac 的最新仓库根目录启用本机跟进。
 
 ```bash
-npm ci --prefix wao-game
-npm ci --prefix wao-web
-npm ci --prefix wao-client
+bash wao-client/scripts/mac-main-watch.sh install
 ```
 
-有新提交时，每台 Mac 的 Agent 从干净的 `main` 运行以下命令。若开发工作区有未提交改动，使用独立的干净检出。
+Mac 登录期间约每分钟检查一次官方 `main`。独立构建目录保留在 `~/Library/Application Support/WAO-Main-Build`。只有桌面、共享界面、游戏或桌面构建输入变化时才准备更新。未合入的工作区可继续开发。依赖锁或 Node.js 版本发生变化时更新相应依赖，后续复用 npm 依赖和 Cargo 构建缓存。命令用 `status` 查看处理进度，用 `uninstall` 停止跟进。构建暂时失败会在下一个周期重试，详见同目录的 `build.log`。
+
+需要手动准备更新时，在已安装依赖的干净 `main` 运行以下命令。若开发工作区有未提交改动，可使用单独检出或由本机跟进完成。
 
 ```bash
 git switch main
@@ -35,7 +35,7 @@ git pull --ff-only origin main
 bash wao-client/scripts/build-mac.sh main-update
 ```
 
-构建入口核对官方仓库及远端 `main` 的提交，在构建前后检查源码一致性。Mac 版本按平台配置和 `main` 第一父链的提交计数自动生成。同一提交在两台 Mac 上得到同一版本号。构建使用临时配置覆盖，源码中的平台版本无需随日常提交修改。构建期间若有新提交，更新应基于重新同步后的版本准备。
+构建入口核对官方仓库及远端 `main` 的提交，在构建前后检查源码一致性。同一提交的本机更新包已通过签名和摘要核验时直接复用。Mac 版本按平台配置和 `main` 第一父链的提交计数自动生成，同一提交在两台 Mac 上得到同一版本号。构建期间若有新提交，跟进程序在下一周期重新同步。
 
 每台 Mac 使用自己的本机签名和更新目录，构建完成后把验签所需的清单和更新包放到本机。已接入更新的 WAO 解锁后约每分钟检查一次，左下角显示升级箭头，也可在「同步与备份」手动检查。由用户点击升级，App 负责保存编辑、等待同步、备份旧包和重启。首次接入、回退和环境说明见[桌面指南](../wao-client/README.md#后台升级)。
 

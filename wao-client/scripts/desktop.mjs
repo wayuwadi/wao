@@ -11,17 +11,21 @@ const args = process.argv.slice(2);
 let vite;
 if (args[0] === "dev") {
   const { startWorkspaceDevServer } = await import("./workspace-dev.mjs");
-  const onlineFlag = args.indexOf("--online");
   const cargoSeparator = args.indexOf("--");
-  const online = onlineFlag > 0 && (cargoSeparator < 0 || onlineFlag < cargoSeparator);
-  if (online) args.splice(onlineFlag, 1);
-  env.WAO_DESKTOP_DEV_ONLINE = online ? "1" : "0";
+  const flags = args.slice(1, cargoSeparator < 0 ? undefined : cargoSeparator);
+  const offline = flags.includes("--offline");
+  if (offline && flags.includes("--online")) throw Error("--offline 和 --online 不能同时使用");
+  for (const flag of ["--offline", "--online"]) {
+    if (flags.includes(flag)) args.splice(args.indexOf(flag), 1);
+  }
+  env.WAO_DESKTOP_DEV_ONLINE = offline ? "0" : "1";
+  console.log(offline ? "WAO 开发版 · 独立本地空间" : "WAO 开发版 · 联网 https://wao.wayuwa.cn");
   if (process.platform === "darwin") {
     const runner = "bash ../scripts/mac-dev-runner.sh";
     env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER = runner;
     env.CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER = runner;
   }
-  vite = await startWorkspaceDevServer(online);
+  vite = await startWorkspaceDevServer();
   args.splice(1, 0, "--no-dev-server", "--config", "src-tauri/tauri.dev.conf.json");
 }
 if (args[0] === "build" && !env.TAURI_SIGNING_PRIVATE_KEY) {

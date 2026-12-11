@@ -1024,14 +1024,14 @@ async fn workspace(
         return Err("此窗口仅供阅读".into());
     }
     #[cfg(feature = "live-dev")]
-    let local_only = std::env::var("WAO_DESKTOP_DEV_ONLINE").as_deref() != Ok("1");
+    let local_only = std::env::var("WAO_DESKTOP_DEV_ONLINE").as_deref() == Ok("0");
     #[cfg(feature = "live-dev")]
     match action.as_str() {
         "prepare_update" | "prepare_local_update" | "install_update" => return Err("开发版通过源码更新".into()),
         action if action.starts_with("ui_") => return Err("开发版通过源码更新".into()),
         "login_hint" if local_only => return Ok(Value::Null),
         "open" if local_only && (args["email"].is_string() || args["profile"] != "local") => {
-            return Err("开发版默认使用独立本地空间".into());
+            return Err("开发版当前以离线模式运行，请使用独立本地空间".into());
         }
         _ => {}
     }

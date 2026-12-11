@@ -51,6 +51,10 @@ case "$mode" in
         fi
         node scripts/mac-main-version.mjs "$sequence" "$current_version" >/dev/null
       fi
+      if node scripts/local-mac-update.mjs ready "$requested_version" "$commit"; then
+        echo "本机更新已就绪：Mac ${requested_version}（${commit}）"
+        exit 0
+      fi
       config=$(node -p 'JSON.stringify({version:process.argv[1]})' "$requested_version")
     fi ;;
   release)
@@ -63,9 +67,24 @@ case "$mode" in
     config=$(node -p 'JSON.stringify({bundle:{createUpdaterArtifacts:true,macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}})') ;;
   *) echo '使用 main-update、local、local-update 或 release' >&2; exit 2 ;;
 esac
+if [[ "$mode" == main-update && "${WAO_MAC_SYNC_DEPS:-}" == 1 ]]; then
+  node_version=$(node --version)
+  for project in ../wao-game ../wao-web .; do
+    stamp="$project/node_modules/.wao-build-lock"
+    lock="$(git hash-object "$project/package-lock.json") $node_version"
+    if [[ ! -f "$stamp" || "$(cat "$stamp")" != "$lock" ]]; then
+      npm ci --prefix "$project" --no-audit --no-fund
+      printf '%s\n' "$lock" > "$stamp"
+    fi
+  done
+fi
+phase=$SECONDS
 npm test
 (cd src-tauri && cargo test --locked --lib)
+echo "客户端验证耗时 $((SECONDS - phase)) 秒"
+phase=$SECONDS
 npm run tauri build -- --bundles app --config "$config"
+echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO Mac.app"
 if [[ "$mode" == local-update || "$mode" == main-update ]]; then
@@ -77,7 +96,7 @@ version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/C
 if [[ "$mode" == main-update ]]; then
   [[ "$version" == "$requested_version" ]] || { echo 'Mac 应用包版本与 main 构建版本不符' >&2; exit 1; }
   verify_main
-  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}"
+  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}" "$commit"
   echo "Mac 应用包：$PWD/$app"
   exit 0
 fi

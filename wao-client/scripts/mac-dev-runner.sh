@@ -5,9 +5,10 @@ set -euo pipefail
 # the dev binary and Tauri still controls its restart after native changes.
 binary=$1
 shift
-bundle="$(dirname "$binary")/WAO Development.app"
+bundle="$(dirname "$binary")/WAO 开发版.app"
 contents="$bundle/Contents"
-mkdir -p "$contents/MacOS"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp -p icons/icon-macos.icns "$contents/Resources/icon-macos.icns"
 identifier=$(node -p "require('./tauri.dev.conf.json').identifier")
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -16,7 +17,9 @@ cat > "$contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleIdentifier</key><string>$identifier</string>
   <key>CFBundleName</key><string>WAO 开发版</string>
+  <key>CFBundleDisplayName</key><string>WAO 开发版</string>
   <key>CFBundleExecutable</key><string>wao-client</string>
+  <key>CFBundleIconFile</key><string>icon-macos.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>

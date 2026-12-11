@@ -15,8 +15,8 @@
 - HTTP API、工作区 MCP 和 CLI 能力说明随功能同步，不把新能力自动授予旧令牌。
 - 界面沿用 `docs/design/wao-ui-system.md`、现有主题 token 和公共组件；设置布局遵循 `docs/design/settings-ui-pattern.md`。
 - 编辑功能覆盖草稿、保存失败和并发修改；按需求完成真实链路验收，不把“合并”报告为“已上线”。
-- Mac 日常从当前任务工作区运行 `npm --prefix wao-client run desktop:dev`，在「WAO 开发版」验收。共享页面仍按改动范围检查网页。见[桌面开发指南](wao-client/README.md#日常开发)。
-- 两台 Mac 各自同步最新 `main`，运行 `bash wao-client/scripts/build-mac.sh main-update` 构建、签名并准备本机更新。日常构建无需修改版本配置或同步 Windows 版本。
+- Mac 日常从当前任务工作区运行 `npm --prefix wao-client run desktop:dev`，保持「WAO 开发版」开启并热更新。开发版默认连线上服务，按真实登录、权限、同步和业务操作验收。仅在检验离线场景时显式传 `--offline`。共享页面仍按改动范围检查网页。见[桌面开发指南](wao-client/README.md#日常开发)。
+- 两台 Mac 各自启用[本机跟进 main](docs/ci-cd.md#两台-mac-各自构建和升级)，在独立检出中自动拉取、构建和签名。也可运行 `bash wao-client/scripts/build-mac.sh main-update` 手动准备更新。同一提交已签名就绪时复用本机包。
 - 构建成功后以 App 左下角的升级箭头提示当前用户。由用户点击「重启并升级」，保护未保存的编辑，保留旧包，禁止强退或覆盖运行中的应用。分别记录已推送提交、更新就绪和实际安装版本。
 
 提交前运行相称测试并检查暂存内容。页面修改运行类型检查、相关 Vitest 和 UI 规范检查。
