@@ -80,9 +80,12 @@ if [[ "$mode" == main-update && "${WAO_MAC_SYNC_DEPS:-}" == 1 ]]; then
 fi
 phase=$SECONDS
 npm test
+# Tauri's Rust tests expand generate_context! and require the bundled frontend.
+npm run build
 (cd src-tauri && cargo test --locked --lib)
 echo "客户端验证耗时 $((SECONDS - phase)) 秒"
 phase=$SECONDS
+config=$(node -p 'JSON.stringify({...JSON.parse(process.argv[1]), build:{beforeBuildCommand:null}})' "$config")
 npm run tauri build -- --bundles app --config "$config"
 echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
