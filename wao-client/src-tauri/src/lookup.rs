@@ -64,6 +64,15 @@ fn selection() -> Value {
 
 #[cfg(target_os = "macos")]
 pub(super) fn open(app: &tauri::AppHandle, profile: &str) -> Result<()> {
+    open_with(app, profile, selection)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_with(
+    app: &tauri::AppHandle,
+    profile: &str,
+    input: impl FnOnce() -> Value,
+) -> Result<()> {
     let valid = || {
         app.state::<State>().lock().ok().is_some_and(|guard| {
             guard
@@ -74,7 +83,7 @@ pub(super) fn open(app: &tauri::AppHandle, profile: &str) -> Result<()> {
     if !valid() {
         return Err("请先解锁并联网登录".into());
     }
-    let payload = selection();
+    let payload = input();
     if !valid() {
         return Err("账号已切换".into());
     }
@@ -148,10 +157,12 @@ pub(super) fn lookup_input(
             .as_ref()
             .filter(|v| owns(window.label(), &v.profile))
             .ok_or("查词窗口已过期")?;
-        if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {
-            if !draft.is_empty() {
-                input["draft"] = json!(draft);
-                set(&vault.db, UPGRADE_DRAFT, "").map_err(|_| "无法恢复查词输入")?;
+        if input["screenshot"] != true {
+            if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {
+                if !draft.is_empty() {
+                    input["draft"] = json!(draft);
+                    set(&vault.db, UPGRADE_DRAFT, "").map_err(|_| "无法恢复查词输入")?;
+                }
             }
         }
         return Ok(input);

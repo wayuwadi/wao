@@ -17,7 +17,7 @@ int main(void) {
     NSData *sample = wao_encode_cgimage_png(qrImage);
     CGImageRelease(qrImage);
     char *result = wao_screenshot_ocr_png(sample.bytes,sample.length);
-    assert(result && strstr(result,"WAO-QA-42") && strstr(result,"barcode"));
+    assert(result && strstr(result,"WAO-QA-42") && strstr(result,"barcode") && strstr(result,"faces"));
     free(result);
     puts("QR detection OK");
     WaoDisplay left = { 7, -1920, -120, 1920, 1080, 1 };

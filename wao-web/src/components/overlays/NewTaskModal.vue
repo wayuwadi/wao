@@ -138,8 +138,21 @@ const titleInput = ref<HTMLInputElement | null>(null)
 const descriptionEditor = ref<{ insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
 const pendingShot = ref<File>()
 function acceptScreenshot(event: Event) {
-  const file = (event as CustomEvent<File>).detail
-  if (!file || pendingShot.value || taskSaved.value || createState.value === 'submitting' || identity() !== composerIdentity) return
+  const detail = (event as CustomEvent<File | { file: File; brief: string }>).detail
+  const file = detail instanceof File ? detail : detail?.file
+  if (event.defaultPrevented || !(file instanceof File) || pendingShot.value || taskSaved.value || createState.value === 'submitting' || identity() !== composerIdentity) return
+  if (!(detail instanceof File)) {
+    const brief = detail.brief?.trim().replace(/\s+/g, ' ').slice(0, 500)
+    if (!brief || title.value || desc.value || pendingTaskId.value || descriptionEditor.value?.hasPendingUploads?.()) return
+    title.value = brief.slice(0, 80)
+    // The brief is plain user input. Never interpret pasted Markdown links as remote images.
+    const plain = brief.replace(/[\\`*_{}[\]()<>#!|~]/g, '\\$&')
+    desc.value = [
+      '## 需求与现状', plain,
+      '## 复现步骤', '1. 打开截图中的页面，恢复图示状态。\n2. 按标注操作，记录实际结果。',
+      '## 验收条件', '- [ ] ' + plain + '\n- [ ] 按复现步骤回归，确认相邻功能仍可使用。',
+    ].join('\n\n')
+  }
   event.preventDefault()
   pendingShot.value = file
 }

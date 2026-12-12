@@ -53,7 +53,21 @@ function clearShot() {
 let shotVersion = 0
 function invalidateShot() { shotVersion++; clearShot() }
 onBeforeUnmount(invalidateShot)
-watch(() => session.userId, invalidateShot)
+watch(() => [session.userId, session.account?.accountId], invalidateShot)
+function reviewScreenshot(event: Event) {
+  if (props.embedded || event.defaultPrevented || takingShot.value || sending.value || shot.value ||
+    conversationLoading.value || ui.assistantDraft) return
+  const file = (event as CustomEvent<File>).detail
+  if (!(file instanceof File) || file.type !== 'image/png') return
+  shot.value = { file, preview: URL.createObjectURL(file) }
+  event.preventDefault()
+  input.value ||= '请分析这张截图，说明画面中的关键信息、可能的问题和改进建议。'
+  ui.openAssistant()
+  focusInput()
+}
+onMounted(() => window.addEventListener('wao-assistant-screenshot', reviewScreenshot))
+onBeforeUnmount(() => window.removeEventListener('wao-assistant-screenshot', reviewScreenshot))
+
 async function attachScreenshot() {
   if (takingShot.value || sending.value || shot.value) return
   const version = ++shotVersion
@@ -129,6 +143,9 @@ function initialCapability() {
   try { return localStorage.getItem('wao-assistant-capability-v1') || '' } catch { return '' }
 }
 const capabilityId = ref(initialCapability())
+// The assistant API accepts reference images only on Local Codex.
+// Keep the user's preferred capability unchanged for text-only questions.
+const effectiveCapability = computed(() => shot.value ? 'local-codex' : capabilityId.value)
 const listRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 let statusRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -208,7 +225,7 @@ async function loadStatus() {
   const version = ++statusVersion
   statusLoading.value = true
   try {
-    const status = await fetchAssistantStatus(capabilityId.value)
+    const status = await fetchAssistantStatus(effectiveCapability.value)
     if (version === statusVersion) assistantStatus.value = status
   } catch {
     if (version === statusVersion) assistantStatus.value = { configured: false, message: '无法读取 AI 状态，请稍后重试' }
@@ -410,7 +427,7 @@ async function send(text?: string, context?: string) {
     scrollToBottom()
     try {
       for await (const token of streamChat(msg, history, context, conversationId,
-        currentSourceFilter(), capabilityId.value, attachment?.reference ? [attachment.reference] : undefined, controller.signal)) {
+        currentSourceFilter(), attachment ? 'local-codex' : capabilityId.value, attachment?.reference ? [attachment.reference] : undefined, controller.signal)) {
         assistantMsg.content += token
         scrollToBottom()
       }
@@ -516,6 +533,8 @@ watch(open, value => {
 })
 watch(capabilityId, (value) => {
   try { localStorage.setItem('wao-assistant-capability-v1', value) } catch { /* 当前会话仍可使用 */ }
+})
+watch(effectiveCapability, () => {
   assistantStatus.value = { configured: false, message: '正在检查所选 AI 能力…' }
   void loadStatus()
 })
@@ -719,7 +738,8 @@ onBeforeUnmount(stopStatusRefresh)
               <div class="assistant-input" :class="{ disabled: !assistantStatus.configured }">
                 <label class="capability-picker">
                   <i class="ri-sparkling-2-line"></i>
-                  <select v-model="capabilityId" :disabled="sending" aria-label="本次 AI 能力">
+                  <span v-if="shot">本地 Codex · 识图</span>
+                  <select v-else v-model="capabilityId" :disabled="sending" aria-label="本次 AI 能力">
                     <option value="">统一默认 AI</option>
                     <option v-for="capability in capabilities" :key="capability.id" :value="capability.id">
                       {{ capability.label }}{{ capability.model ? ` · ${capability.model}` : '' }}{{ capability.available ? '' : ' · 当前不可用' }}
@@ -733,7 +753,7 @@ onBeforeUnmount(stopStatusRefresh)
                 </button>
                 <div v-if="shot" class="user-reference-images">
                   <img :src="shot.preview" alt="待发送截图" />
-                  <span>发送时会上传到参考图库并交给所选 AI。切换会话将移除预览。</span>
+                  <span>发送时会上传到参考图库并交给本地 Codex。切换会话将移除预览。</span>
                   <button type="button" :disabled="sending" @click="clearShot">移除截图</button>
                 </div>
                 <button v-else type="button" class="source-summary" :disabled="takingShot || sending || historyLoading || !assistantStatus.configured" @click="attachScreenshot">

@@ -107,6 +107,7 @@ export type AnnotationItem =
   | StepAnnotation
 
 export interface OcrLine {
+  barcode?: boolean
   text: string
   confidence: number
   x: number
@@ -118,6 +119,7 @@ export interface OcrLine {
 export interface OcrResult {
   text: string
   lines: OcrLine[]
+  faces?: Rect[]
 }
 
 export interface ScreenshotPermissions {
@@ -152,7 +154,7 @@ export interface ScreenshotSessionInfo {
   permissions: ScreenshotPermissions
 }
 
-export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note' | 'task'
+export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note' | 'task' | 'devtask' | 'ai'
 
 export interface PinInfo {
   border?: boolean
@@ -190,12 +192,14 @@ export interface DesktopOverlayBridge {
   getSession(sessionId: string, displayIndex: number): Promise<ScreenshotSessionInfo>
   refresh?(sessionId: string, displayIndex: number, delay: number): Promise<SnapWindowRect[]>
   hitElement(sessionId: string, displayIndex: number, x: number, y: number): Promise<SnapElementRect | null>
+  lookup?(text: string): Promise<void>
   ocr(pngBase64: string): Promise<OcrResult>
   copyText(text: string): Promise<void>
   finish(args: {
     sessionId: string
     displayIndex: number
     action: ScreenshotFinishAction
+    brief?: string
     download?: boolean
     checkpoint?: boolean
     artwork?: Artwork

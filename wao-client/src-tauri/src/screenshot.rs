@@ -1792,6 +1792,44 @@ pub async fn screenshot_hit_element(
     }))
 }
 
+fn workspace_profile(app: &tauri::AppHandle) -> Result<String, String> {
+    Ok(app.state::<super::State>()
+        .lock()
+        .map_err(|_| "工作区已锁定")?
+        .as_ref()
+        .ok_or("请先解锁工作区")?
+        .profile
+        .clone())
+}
+
+#[tauri::command]
+pub async fn screenshot_lookup(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    text: String,
+) -> std::result::Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if text.trim().is_empty() || text.encode_utf16().count() > 4000 {
+            return Err("请选择 1 至 4000 字查询".into());
+        }
+        let profile = workspace_profile(&app)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            if !screenshot_ready(app.clone(), window) {
+                return Err("截图会话已结束".to_owned());
+            }
+            if app.webview_windows().keys().any(|key| super::lookup::owns(key, &profile)) {
+                return Err("请先完成已打开的查词窗口".to_owned());
+            }
+            super::lookup::open_with(&app, &profile, || {
+                json!({"permission":true, "text":text, "screenshot":true})
+            }).map_err(|e| e.to_string())
+        }).await.map_err(|_| "查词窗口无法打开".to_owned())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("仅支持 Mac".into())
+}
+
 #[tauri::command]
 pub async fn screenshot_ocr(
     window: tauri::WebviewWindow,
@@ -1833,6 +1871,9 @@ pub async fn screenshot_finish(
         .ok_or("缺少截图会话标识")?
         .to_owned();
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
+    if matches!(action.as_str(), "ai" | "task" | "devtask" | "reference" | "note") {
+        workspace_profile(&app)?;
+    }
     let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
     let gif = region::is_gif(&png);
     let movie = png.get(4..8) == Some(b"ftyp");
@@ -1849,7 +1890,7 @@ pub async fn screenshot_finish(
 
     if !matches!(
         action.as_str(),
-        "copy" | "save" | "pin" | "return" | "reference" | "note" | "task"
+        "copy" | "save" | "pin" | "return" | "reference" | "note" | "task" | "ai" | "devtask"
     ) {
         return Err("不支持的截图完成动作".into());
     }
@@ -2045,7 +2086,7 @@ pub async fn screenshot_finish(
 
     match action.as_str() {
         "copy" | "save" | "pin" => Ok(json!({"ok":true})),
-        "return" | "reference" | "note" | "task" => {
+        "return" | "reference" | "note" | "task" | "ai" | "devtask" => {
             let result_id = random().map_err(|e| e.to_string())?[..16].to_owned();
             let target_label = if action == "return" {
                 caller_label
@@ -2066,6 +2107,7 @@ pub async fn screenshot_finish(
                         "resultId": result_id,
                         "sessionId": session_id,
                         "action": action,
+                        "brief": if action == "devtask" { args["brief"].as_str().unwrap_or("").chars().take(500).collect::<String>() } else { String::new() },
                         "width": sw,
                         "height": sh,
                     }),
@@ -2308,7 +2350,8 @@ pub async fn screenshot_pin_action(
                 .await
                 .map_err(|_| "OCR 中断".to_owned())?
         }
-        "send-reference" | "send-note" | "send-task" => {
+        "send-reference" | "send-note" | "send-task" | "send-ai" => {
+            workspace_profile(&app)?;
             let (png, width, height) = {
                 let state = app.state::<ScreenshotState>();
                 let guard = state.0.lock().map_err(|_| "贴图状态锁定".to_owned())?;

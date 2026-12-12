@@ -487,7 +487,14 @@ char *wao_screenshot_ocr_png(const uint8_t *bytes, size_t len) {
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     NSError *performError = nil;
     VNDetectBarcodesRequest *codes = [VNDetectBarcodesRequest new];
-    [handler performRequests:@[ req, codes ] error:&performError];
+    VNDetectFaceRectanglesRequest *detectFaces = [VNDetectFaceRectanglesRequest new];
+    [handler performRequests:@[ req, codes, detectFaces ] error:&performError];
+    NSMutableArray *faces = [NSMutableArray array];
+    for (VNFaceObservation *face in detectFaces.results) {
+      CGRect r = face.boundingBox;
+      [faces addObject:@{@"x":@(r.origin.x),@"y":@(1-CGRectGetMaxY(r)),
+                         @"width":@(r.size.width),@"height":@(r.size.height)}];
+    }
     for (VNBarcodeObservation *code in codes.results) {
       if (!code.payloadStringValue.length) continue;
       CGRect r = code.boundingBox;
@@ -502,7 +509,7 @@ char *wao_screenshot_ocr_png(const uint8_t *bytes, size_t len) {
     }
     return wao_json_strdup(@{
       @"text" : [texts componentsJoinedByString:@"\n"],
-      @"lines" : lines
+      @"faces": faces, @"lines" : lines
     });
   }
 }

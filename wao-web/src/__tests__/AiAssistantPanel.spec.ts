@@ -214,6 +214,27 @@ describe('AiAssistantPanel', () => {
     expect(document.body.textContent).toContain('找到了')
     wrapper.unmount()
   })
+  it('外部截图只接收一次，保留当前问题且不自动上传或发送', async () => {
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:review' }
+      static revokeObjectURL() {}
+    })
+    const wrapper = await openPanel()
+    try {
+      const input = typeDraft('检查这个控件')
+      const offer = () => window.dispatchEvent(new CustomEvent('wao-assistant-screenshot', {
+        cancelable: true, detail: new File(['sample'], 'shot.png', { type: 'image/png' }),
+      }))
+      expect(offer()).toBe(false)
+      expect(offer()).toBe(true)
+      await flushPromises()
+      expect(input.value).toBe('检查这个控件')
+      expect(document.querySelector('img[alt="待发送截图"]')).toBeTruthy()
+      expect(uploadReferenceImage).not.toHaveBeenCalled()
+      expect(streamChat).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); vi.unstubAllGlobals() }
+  })
+
   it('截图只在本地预览，明确发送后才上传并传递参考图 ID', async () => {
     const file = new File(['demo'], 'demo.png', { type: 'image/png' })
     vi.stubGlobal('waoCaptureChat', vi.fn(async () => file))
@@ -235,6 +256,7 @@ describe('AiAssistantPanel', () => {
       document.querySelector<HTMLButtonElement>('.send-btn')!.click()
       await flushPromises()
       expect(uploadReferenceImage).toHaveBeenCalledWith(file, expect.any(AbortSignal))
+      expect(vi.mocked(streamChat).mock.calls[0]?.[5]).toBe('local-codex')
       expect(vi.mocked(streamChat).mock.calls[0]?.[6]).toEqual(['demo-image'])
       expect(document.querySelector('img[alt="待发送截图"]')).toBeNull()
     } finally {

@@ -1156,15 +1156,15 @@ onMounted(() => {
   if (!isTauri()) return;
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
   void listen<string>("quick", (e) => void quick(e.payload));
-  void listen<{ resultId: string; action: string }>("screenshot-result", async (e) => {
+  void listen<{ resultId: string; action: string; brief?: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
-    if (action !== "reference" && action !== "note" && action !== "task") return;
+    if (action !== "reference" && action !== "note" && action !== "task" && action !== "ai" && action !== "devtask") return;
     try {
       const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
         resultId: e.payload.resultId,
       });
       const file = new File([buf], `WAO截图-${Date.now()}.png`, { type: "image/png" });
-      window.dispatchEvent(new CustomEvent("wao-screenshot-dispatch", { detail: { action, file } }));
+      window.dispatchEvent(new CustomEvent("wao-screenshot-dispatch", { detail: { action, file, brief: e.payload.brief } }));
     } catch (err) {
       fail(err);
     }

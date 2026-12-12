@@ -508,6 +508,7 @@ onBeforeUnmount(() => {
       <button type="button" @click="runAction('hide')">隐藏（双击）</button>
       <button type="button" @click="runAction('passthrough')">鼠标穿透（P）</button>
       <input v-model="groupName" aria-label="贴图分组" placeholder="分组名，回车应用" maxlength="40" @keydown.enter="runAction('group', { name: groupName })" />
+      <button v-if="pin?.kind === 'image' && !pin.animated" type="button" @click="runAction('send-ai')">AI 识图分析</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-task')">添加到任务草稿</button>
       <button type="button" @click="applyZoom(1)">恢复 100% 大小</button>
       <button type="button" @click="runAction('set-always-on-top', { enabled: !pin?.alwaysOnTop })">

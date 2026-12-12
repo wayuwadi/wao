@@ -142,6 +142,25 @@ describe('新建任务的落库反馈', () => {
     expect(task.subs[task.subs.length - 1]).toMatchObject({ text: '新子任务', number: 2 })
   })
 
+  it('截图开发需求生成待确认草稿，拒绝覆盖现有编辑', async () => {
+    useUiStore().openNewTask()
+    const w = mount(NewTaskModal, { global: { stubs: { MarkdownEditor: true } } })
+    const offer = () => window.dispatchEvent(new CustomEvent('wao-task-screenshot', { cancelable: true,
+      detail: { file: new File(['sample'], 'sample.png'), brief: '滚轮调整线宽' } }))
+    try {
+      await w.get('.title-input').setValue('原有任务')
+      expect(offer()).toBe(true)
+      await w.get('.title-input').setValue('')
+      expect(offer()).toBe(false)
+      await flushPromises()
+      expect(w.get('.title-input').element).toHaveProperty('value', '滚轮调整线宽')
+      expect(w.text()).toContain('待插入截图')
+      expect((w.vm as unknown as { desc: string }).desc).toContain('验收条件')
+      expect(offer()).toBe(true)
+      expect(putTask).not.toHaveBeenCalled()
+    } finally { w.unmount() }
+  })
+
   it('非模态浮层收起与Esc只保留草稿，重开不丢标题且不创建任务', async () => {
     const ui = useUiStore(); ui.openNewTask()
     let w = mount(NewTaskModal, { global: { stubs: { MarkdownEditor: true } } })

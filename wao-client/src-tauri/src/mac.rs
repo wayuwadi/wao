@@ -1710,6 +1710,7 @@ pub fn run() {
             screenshot::screenshot_refresh,
             screenshot::screenshot_hit_element,
             screenshot::screenshot_ocr,
+            screenshot::screenshot_lookup,
             screenshot::screenshot_copy_text,
             screenshot::screenshot_finish,
             screenshot::screenshot_cancel,

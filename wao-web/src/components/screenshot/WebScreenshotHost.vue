@@ -17,7 +17,13 @@ const {
   cancelWebCapture,
 } = useScreenshotCapture()
 
-async function dispatchFileTarget(action: 'reference' | 'note' | 'task', file: File) {
+type FileTarget = 'reference' | 'note' | 'task' | 'devtask' | 'ai'
+async function dispatchFileTarget(action: FileTarget, file: File, brief?: string) {
+  if (action === 'ai') {
+    const request = new CustomEvent('wao-assistant-screenshot', { detail: file, cancelable: true })
+    if (window.dispatchEvent(request)) toast('AI 助手暂时无法接收，请完成当前操作后从贴图或截图历史重试。', 'ri-information-line')
+    return
+  }
   if (action === 'reference') {
     try {
       await uploadReferenceImage(file)
@@ -27,14 +33,15 @@ async function dispatchFileTarget(action: 'reference' | 'note' | 'task', file: F
     }
     return
   }
-  if (action === 'task') {
+  if (action === 'task' || action === 'devtask') {
     if (ui.taskComposerLocked || (ui.modal && ui.modal !== 'task')) {
       toast('请先完成当前编辑，再从贴图或截图历史添加。', 'ri-information-line')
       return
     }
     ui.openNewTask()
     await nextTick()
-    const request = new CustomEvent('wao-task-screenshot', { detail: file, cancelable: true })
+    const detail = action === 'devtask' ? { file, brief } : file
+    const request = new CustomEvent('wao-task-screenshot', { detail, cancelable: true })
     if (window.dispatchEvent(request)) toast('草稿暂时无法接收，请从截图历史重试。', 'ri-information-line')
     return
   }
@@ -46,6 +53,7 @@ async function dispatchFileTarget(action: 'reference' | 'note' | 'task', file: F
 
 async function onWebFinish(payload: {
   action: ScreenshotFinishAction
+  brief?: string
   blob: Blob
   base64: string
   pixelWidth: number
@@ -84,15 +92,15 @@ async function onWebFinish(payload: {
     return
   }
 
-  if (payload.action === 'reference' || payload.action === 'note' || payload.action === 'task') {
-    await dispatchFileTarget(payload.action, file)
+  if (payload.action === 'reference' || payload.action === 'note' || payload.action === 'task' || payload.action === 'devtask' || payload.action === 'ai') {
+    await dispatchFileTarget(payload.action, file, payload.brief)
   }
 }
 
 function onDesktopDispatch(event: Event) {
-  const detail = (event as CustomEvent<{ action: 'reference' | 'note' | 'task'; file: File }>).detail
+  const detail = (event as CustomEvent<{ action: FileTarget; file: File; brief?: string }>).detail
   if (!detail?.file) return
-  void dispatchFileTarget(detail.action, detail.file)
+  void dispatchFileTarget(detail.action, detail.file, detail.brief)
 }
 
 function startPinDrag(pinId: string, event: MouseEvent) {

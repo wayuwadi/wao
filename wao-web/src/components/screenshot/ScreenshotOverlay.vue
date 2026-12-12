@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { adjustInk, inkSummary, bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
+import { privacyAreas, privacyMarks, type PrivacyArea } from '@/utils/screenshot/privacy'
 import CaptureHistory from './CaptureHistory.vue'
 import CaptureCompare from './CaptureCompare.vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
@@ -63,6 +64,7 @@ const emit = defineEmits<{
     payload: {
       artwork?: Artwork
       action: ScreenshotFinishAction
+      brief?: string
       blob: Blob
       base64: string
       pixelWidth: number
@@ -191,7 +193,7 @@ const hasPointer = ref(false)
 const colorMode = ref<ColorFormatMode>('hex')
 const currentColorText = ref('#000000')
 
-const panel = ref<'size' | 'keys' | 'history' | 'style' | 'compare' | null>(null)
+const panel = ref<'size' | 'keys' | 'history' | 'style' | 'compare' | 'privacy' | 'devtask' | null>(null)
 const frame = reactive({ radius: 0, border: 0, shadow: false })
 const ratio = ref(0)
 const board = ref<'white' | 'transparent' | null>(null)
@@ -274,11 +276,12 @@ function adjustWheel(event: WheelEvent) {
   const ids = selected.value.length ? selected.value : hit ? [hit.id] : []
   const group = ids.join(',') + ':' + event.shiftKey + activeTool.value
   const continuing = event.timeStamp - wheelAt < 420 && group === wheelGroup && annotations.value === wheelItems
-  if (event.timeStamp - wheelAt >= 420 || group !== wheelGroup) wheelDelta = 0
+  const first = event.timeStamp - wheelAt >= 420 || group !== wheelGroup
+  if (first) wheelDelta = 0
   wheelDelta += event.deltaMode ? Math.sign(event.deltaY) * 20 : event.deltaY
   wheelAt = event.timeStamp
   wheelGroup = group
-  const next = Math.abs(wheelDelta) >= 8 ? -Math.sign(wheelDelta) : 0
+  const next = first || Math.abs(wheelDelta) >= 8 ? -Math.sign(wheelDelta) : 0
   if (!next) { if (!continuing) wheelItems = undefined; return }
   wheelDelta = 0
   if (ids.length) {
@@ -639,6 +642,18 @@ function drawScene() {
     draftAnnotation.value,
     theme,
   )
+  if (panel.value === 'privacy') {
+    ctx.save()
+    ctx.font = 'bold 13px sans-serif'
+    suggestions.value.forEach(({ checked, rect }, i) => {
+      if (!checked) return
+      ctx.fillStyle = '#000'
+      ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+      ctx.fillStyle = '#fff'
+      ctx.fillText(String(i + 1), rect.x + 3, rect.y + 14)
+    })
+    ctx.restore()
+  }
   if (selected.value.length || drag.value.kind === 'marquee') {
     ctx.strokeStyle = theme.selectionRing
     ctx.setLineDash([4,3])
@@ -737,6 +752,7 @@ function localPoint(event: PointerEvent | MouseEvent): Point {
 }
 
 function onPointerDown(event: PointerEvent) {
+  if (busy.value || panel.value === 'privacy' || panel.value === 'devtask') return
   moreOpen.value = false
   manualPosition.value = undefined
   if (event.button === 2) return
@@ -968,6 +984,8 @@ function onPointerUp(event: PointerEvent) {
 
 function onContextMenu(event: MouseEvent) {
   event.preventDefault()
+  if (busy.value) return
+  if (panel.value) { panel.value = null; return }
   if (textDraft.value.open) {
     textDraft.value.open = false
     return
@@ -988,6 +1006,7 @@ function onContextMenu(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
+  if (busy.value || panel.value) return
   if (activeTool.value === 'polyline') return endLine()
   if (selectedId.value) { panel.value = 'style'; return }
   if (!selection.value) return
@@ -1081,7 +1100,7 @@ async function copyColorValue() {
   }
 }
 
-async function buildSelectionPng() {
+async function buildSelectionPng(decorate = true) {
   endLine()
   if (!sourceImage) throw new Error('画面尚未加载完成')
   const rect = selection.value ?? {
@@ -1095,13 +1114,13 @@ async function buildSelectionPng() {
     sourcePixels,
     viewport,
     rect,
-    annotations.value, frame,
+    annotations.value, decorate ? frame : undefined,
   )
   return { ...exported, rect }
 }
 
 async function exportForUpgrade() {
-  if (busy.value) throw new Error('截图正在保存')
+  if (busy.value || panel.value === 'privacy') throw new Error('请先完成截图编辑')
   if (textDraft.value.open) commitTextAnnotation()
   const image = await buildSelectionPng()
   return { ...image, artwork: props.editingPin ? await editable(image.rect) : undefined }
@@ -1126,18 +1145,20 @@ defineExpose({
 
 async function commitAction(action: ScreenshotFinishAction, option?: 'quick' | 'file') {
   if (busy.value) return
-  if (panel.value) panel.value = null
+  moreOpen.value = false
+  if (panel.value && panel.value !== 'devtask') panel.value = null
   if (props.editingPin && action !== 'return') return showNotice('先应用标注，再从贴图菜单操作')
   if (textDraft.value.open) commitTextAnnotation()
   busy.value = true
   try {
     const { blob, base64, pixelWidth, pixelHeight, rect } = await buildSelectionPng()
+    const brief = action === 'devtask' ? taskBrief.value.trim() : undefined
     const artwork = props.editingPin || action === 'pin' ? await editable(rect) : undefined
     if (props.mode === 'desktop' && session.value && props.desktopBridge) {
       await props.desktopBridge.finish({
         sessionId: session.value.sessionId,
         displayIndex: session.value.displayIndex,
-        action, artwork, quick: option === 'quick', asFile: option === 'file',
+        action, artwork, brief, quick: option === 'quick', asFile: option === 'file',
         live: historyIndex.value < 0 && !board.value,
         pngBase64: base64,
         screenX: rect.x,
@@ -1146,13 +1167,65 @@ async function commitAction(action: ScreenshotFinishAction, option?: 'quick' | '
         height: rect.height,
       })
     } else {
-      emit('finish', { action, artwork, blob, base64, pixelWidth, pixelHeight, rect })
+      emit('finish', { action, artwork, brief, blob, base64, pixelWidth, pixelHeight, rect })
     }
+    if (action === 'devtask') panel.value = null
   } catch (err) {
     showNotice(err instanceof Error ? err.message : String(err))
   } finally {
     busy.value = false
   }
+}
+
+const taskBrief = ref('')
+function prepareTask() {
+  moreOpen.value = false
+  // Never infer a draft from hidden text, OCR or an underlying screenshot.
+  taskBrief.value = annotations.value.some(item => item.tool === 'cover') ? '' :
+    annotations.value.flatMap(item => item.tool === 'text' ? [item.text] : []).join(' ').slice(0, 500)
+  panel.value = 'devtask'
+}
+const suggestions = ref<PrivacyArea[]>([])
+watch(suggestions, () => scheduleDraw(), { deep: true })
+watch(panel, (next, prev) => {
+  if (prev === 'privacy' && next !== prev) suggestions.value = []
+})
+async function scanPrivacy() {
+  if (!props.desktopBridge || !selection.value || busy.value) return
+  moreOpen.value = false
+  ocrState.value.open = false
+  panel.value = 'privacy'
+  busy.value = true
+  try {
+    const { base64, rect } = await buildSelectionPng(false)
+    const result = await props.desktopBridge.ocr(base64)
+    if (panel.value === 'privacy') suggestions.value = privacyAreas(result, rect)
+  } catch (error) {
+    panel.value = null
+    showNotice(String(error))
+  } finally { busy.value = false }
+}
+function applyCovers() {
+  const marks = privacyMarks(suggestions.value)
+  if (!marks.length) return
+  checkpoint()
+  annotations.value = [...annotations.value, ...marks]
+  selectedId.value = ''
+  panel.value = null
+  scheduleDraw()
+}
+const ocrText = ref<HTMLTextAreaElement>()
+async function translateText() {
+  const el = ocrText.value
+  if (!el || !props.desktopBridge?.lookup || busy.value) return
+  const text = (el.value.slice(el.selectionStart, el.selectionEnd) || el.value).trim()
+  if (!text || text.length > 4000) return showNotice('请选择 1 至 4000 字查询')
+  busy.value = true
+  try {
+    await props.desktopBridge.lookup(text)
+    await cancelScreenshot()
+  } catch (e) { showNotice(String(e)) }
+  finally { busy.value = false }
 }
 
 async function runOcr() {
@@ -1509,7 +1582,7 @@ onBeforeUnmount(() => {
       class="wao-shot-size-badge"
       :style="sizeBadgeStyle"
     >
-      <button class="shot-dimensions" :disabled="!selection" @click="sizePanel">{{ sizeBadgeText }}</button>
+      <button class="shot-dimensions" :disabled="!selection || !!panel" @click="sizePanel">{{ sizeBadgeText }}</button>
       <button
         v-if="mode === 'desktop' && session && !session.permissions.accessibility"
         type="button"
@@ -1548,7 +1621,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="toolbarPos && !loadError && !regionMode"
+      v-if="toolbarPos && !loadError && !regionMode && panel !== 'privacy' && panel !== 'devtask'"
       ref="toolbar"
       class="wao-shot-toolbar"
       :style="{ left: `${toolbarPos.x}px`, top: `${toolbarPos.y}px` }"
@@ -1606,6 +1679,8 @@ onBeforeUnmount(() => {
           <button @click="commitAction('save', 'quick')">快速保存</button>
           <button @click="commitAction('copy', 'file')">复制图片和文件</button>
           <button @click="moreOpen = false; runOcr()">识别二维码与条码</button>
+          <button v-if="desktopBridge?.lookup" @click="moreOpen = false; runOcr()">截图翻译与单词本</button>
+          <button :disabled="busy" @click="scanPrivacy">智能遮挡</button>
         </template>
         <button v-for="tool in foldedTools" :key="tool.id" :aria-pressed="activeTool === tool.id"
           @click="chooseTool(tool.id)"><CaptureIcon :name="tool.id" />{{ tool.label }}</button>
@@ -1618,6 +1693,8 @@ onBeforeUnmount(() => {
         </template>
         <template v-if="!editingPin">
           <button :disabled="busy" @click="commitAction('reference')">存入参考图库</button>
+          <button :disabled="busy" @click="prepareTask">生成开发任务</button>
+          <button :disabled="busy" @click="commitAction('ai')">AI 识图分析</button>
           <button :disabled="busy" @click="commitAction('task')">添加到任务草稿</button>
           <button :disabled="busy" @click="commitAction('note')">插入小记</button>
         </template>
@@ -1668,9 +1745,25 @@ onBeforeUnmount(() => {
     </div>
 
     <section v-if="panel" class="studio-panel" :class="{wide: panel==='history'||panel==='compare'}" @contextmenu.stop aria-label="截图选项">
-      <header><strong>{{ ({ size:'选区与导出', keys:'截图内快捷键', style:'标注样式', history:'截图历史', compare:'对比图片' })[panel] }}</strong>
+      <header><strong>{{ ({ size:'选区与导出', keys:'截图内快捷键', style:'标注样式', history:'截图历史', compare:'对比图片', privacy:'智能遮挡', devtask:'开发任务草稿' })[panel] }}</strong>
         <button class="wao-shot-icon-btn" aria-label="关闭面板" @click="panel = null"><CaptureIcon name="close" /></button>
       </header>
+      <template v-if="panel === 'devtask'">
+        <p>描述要解决的问题。可以先修改从文字标注带入的内容。</p>
+        <textarea v-model="taskBrief" aria-label="开发需求" maxlength="500" rows="4" placeholder="例如，选中矩形时滚轮应调整线宽" />
+        <p>生成可编辑的标题、复现步骤和验收条件。截图需在任务中确认上传。</p>
+        <button :disabled="!taskBrief.trim()" @click="commitAction('devtask')">生成草稿</button>
+      </template>
+      <template v-if="panel === 'privacy'">
+        <p v-if="busy">正在本机检查选区…</p>
+        <template v-else>
+          <p>{{ suggestions.length ? '黑块为遮挡预览，取消勾选可查看原文。' : '未检测到可自动遮挡的内容。' }}可能存在漏检，请在分享前复查。</p>
+          <div v-for="(area, i) in suggestions" :key="i">
+            <label><input v-model="area.checked" type="checkbox"> {{ i+1 }} · {{ area.kind }}</label>
+          </div>
+          <button v-if="suggestions.length" :disabled="!suggestions.some(a=>a.checked)" @click="applyCovers">应用实色遮挡</button>
+        </template>
+      </template>
       <CaptureHistory v-if="panel==='history' && desktopBridge && session" :bridge="desktopBridge" :session-id="session.sessionId"
         @change="session.historyCount = $event" @choose="panel=null; browseHistory($event-historyIndex)" @compare="compareHistory" />
       <CaptureCompare v-if="panel==='compare'" :images="compareImages" />
@@ -1769,8 +1862,10 @@ onBeforeUnmount(() => {
       <p v-if="ocrState.loading" class="wao-shot-ocr-tip">正在调用系统离线识别…</p>
       <p v-else-if="ocrState.error" class="wao-shot-ocr-tip">{{ ocrState.error }}</p>
       <template v-else-if="ocrState.result">
-        <textarea :value="ocrState.result.text" readonly rows="8" />
+        <textarea ref="ocrText" :value="ocrState.result.text" readonly rows="8" />
+        <p v-if="desktopBridge?.lookup" class="wao-shot-ocr-tip">可选中部分文字。打开查词会退出截图，确认查询后才联网。</p>
         <div class="wao-shot-ocr-actions">
+          <button v-if="desktopBridge?.lookup" type="button" class="wao-shot-btn" @click="translateText">翻译与单词本</button>
           <button type="button" class="wao-shot-btn primary" @click="copyOcrText">复制全部文字</button>
         </div>
       </template>
