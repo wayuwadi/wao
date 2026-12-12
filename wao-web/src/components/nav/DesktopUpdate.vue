@@ -1,21 +1,45 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Popover } from 'ant-design-vue'
+import { buildStages } from '@/utils/updateProgress'
 
 const props = defineProps<{ host: NonNullable<Window['waoDesktop']>; compact: boolean }>()
 const update = computed(() => props.host.update)
 const building = computed(() => update.value.phase === 'building')
 const available = computed(() => update.value.phase === 'available')
+const stages = [
+  { id: 'sync', label: '同步' }, { id: 'check', label: '检查' },
+  { id: 'package', label: '打包' }, { id: 'verify', label: '验签' },
+]
+const stage = computed(() => buildStages[update.value.buildStage ?? 'prepare'] ?? buildStages.prepare)
+const activeStep = computed(() => stages.findIndex(item => item.id === update.value.buildStage))
+const elapsed = ref('00:00')
+watch(building, (active, _, onCleanup) => {
+  if (!active) return
+  const started = update.value.buildStartedAt || Date.now()
+  function tick() {
+    const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000))
+    elapsed.value = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+  }
+  tick()
+  const clock = setInterval(tick, 1000)
+  onCleanup(() => clearInterval(clock))
+}, { immediate: true })
 const action = computed(() => {
-  if (building.value) return '正在构建'
   if (available.value) return update.value.problem ? '重试升级' : '立即升级'
   return update.value.kind === 'ui' ? '保存并刷新' : '重启并升级'
 })
-const label = computed(() => update.value.behind
+const label = computed(() => building.value
+  ? `${stage.value.title}，查看升级进度`
+  : update.value.behind
   ? `${action.value}到 ${update.value.version}，落后 ${update.value.behind} 个版本，构建完成后自动保存并重启`
   : `${action.value}到 ${update.value.version}`)
 function start() {
-  if (building.value) return
+  if (building.value) {
+    show(true)
+    timer = setTimeout(() => show(false), 5000)
+    return
+  }
   show(false)
   void props.host.restartUpdate()
 }
@@ -25,9 +49,9 @@ function show(visible: boolean) {
   clearTimeout(timer)
   open.value = visible
 }
-watch(() => [update.value.phase, update.value.version, update.value.problem], ([phase]) => {
-  show(!!update.value.problem || (phase === 'ready' && !update.value.behind))
-  if (open.value) timer = setTimeout(() => show(false), 8000)
+watch([() => update.value.phase, () => update.value.version, () => update.value.problem], ([phase]) => {
+  show(phase === 'building' || !!update.value.problem || (phase === 'ready' && !update.value.behind))
+  if (open.value) timer = setTimeout(() => show(false), phase === 'building' ? 5000 : 8000)
 }, { immediate: true })
 onBeforeUnmount(() => clearTimeout(timer))
 </script>
@@ -36,28 +60,46 @@ onBeforeUnmount(() => clearTimeout(timer))
   <Popover v-if="available || building || update.phase === 'ready'" :open="open" placement="rightBottom" :trigger="['hover', 'focus']"
     :arrow="false" @open-change="show">
     <button type="button" class="update-trigger" :class="{ compact }"
-      :aria-label="label" :aria-disabled="building" :aria-busy="building" @keydown.esc.stop="show(false)" @click="start">
+      :aria-label="label" :aria-expanded="open" :aria-busy="building" @keydown.esc.stop="show(false)" @click="start">
 
-      <span :key="update.version" class="update-icon" aria-hidden="true">
-        <i v-if="building" class="ri-loader-4-line" />
-        <svg v-else viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"
+      <span v-if="building" class="build-status" aria-hidden="true">
+        <span>{{ stage.label }}</span>
+        <span class="elapsed">{{ elapsed }}</span>
+      </span>
+      <span v-else :key="update.version" class="update-icon" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 16V4m-5 5 5-5 5 5" />
         </svg>
       </span>
-      <span v-if="!compact">{{ action }}<template v-if="update.behind && !building"> · {{ update.behind }} 个版本</template></span>
+      <span v-if="!compact && !building">{{ action }}<template v-if="update.behind"> · {{ update.behind }} 个版本</template></span>
     </button>
     <template #content>
-      <div class="update-tip" role="status">
+      <div v-if="building" class="update-tip build-tip" @pointerenter="show(true)" @focusin="show(true)">
+        <div class="build-heading">
+          <strong role="status">{{ stage.title }}</strong>
+          <span class="elapsed">已用 {{ elapsed }}</span>
+        </div>
+        <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
+        <ol v-if="update.buildStage !== 'waiting'" aria-label="构建步骤">
+          <li v-for="(item, index) in stages" :key="item.id" :class="{ done: index < activeStep }"
+            :aria-current="index === activeStep ? 'step' : undefined">
+            <span class="segment" />
+            <i v-if="index < activeStep" class="ri-check-line" aria-hidden="true" />{{ item.label }}
+          </li>
+        </ol>
+        <p v-if="update.buildStage === 'waiting'">同一版本打包完成后会直接复用，无需再次点击。</p>
+        <p>可继续使用 WAO，就绪后会自动保存并重启。</p>
+      </div>
+      <div v-else class="update-tip" role="status">
         <template v-if="update.behind">
-          <strong>{{ building ? '正在本机构建' : '发现更新' }} · 落后 {{ update.behind }} 个版本</strong>
+          <strong>发现更新 · 落后 {{ update.behind }} 个版本</strong>
           <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
           <ul v-if="update.changes?.length" aria-label="最近更新" tabindex="0">
             <li v-for="(change, index) in update.changes" :key="index">{{ change }}</li>
           </ul>
           <div v-if="update.behind > (update.changes?.length || 0)" class="update-versions">仅列出最近 {{ update.changes?.length }} 项</div>
-          <p v-if="building">{{ update.message }}</p>
-          <p v-else-if="available">点击后在后台构建，完成后自动保存并重启。</p>
+          <p v-if="available">点击后在后台构建，完成后自动保存并重启。</p>
           <p v-else>更新包已就绪，点击后保存并重启。</p>
         </template>
         <template v-else>
@@ -87,10 +129,57 @@ onBeforeUnmount(() => clearTimeout(timer))
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
-.update-trigger[aria-busy="true"] { cursor: progress; }
+.update-trigger[aria-busy="true"] {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+}
+.build-status, .build-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+.build-status { width: 100%; font-weight: var(--wao-weight-heading); line-height: 1.4; }
+.compact .build-status { flex-direction: column; gap: 0; white-space: nowrap; }
+.elapsed { font-size: var(--wao-font-caption); font-variant-numeric: tabular-nums; font-weight: 400; white-space: nowrap; }
+.build-heading { flex-wrap: wrap; }
+.build-heading .elapsed { color: var(--wao-text-3); }
+.build-tip { width: min(308px, 65vw); }
+.build-tip ol {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  margin: var(--wao-space-2) 0;
+  padding: 0;
+  gap: 6px;
+  text-align: center;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.segment {
+  display: block;
+  height: 4px;
+  margin-bottom: 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-line);
+  overflow: hidden;
+}
+.done, [aria-current="step"] { color: var(--wao-primary-text); }
+.done .segment { background: var(--wao-primary); }
+[aria-current="step"] { font-weight: var(--wao-weight-heading); }
+[aria-current="step"] .segment { background: var(--wao-primary-line); }
+[aria-current="step"] .segment::before {
+  content: "";
+  display: block;
+  width: 55%;
+  height: 100%;
+  background: var(--wao-primary);
+  border-radius: inherit;
+  transform: translateX(40%);
+}
 @media (prefers-reduced-motion: no-preference) {
-  .update-icon i { animation: update-spin 1s linear infinite; }
-  @keyframes update-spin { to { transform: rotate(1turn); } }
+  [aria-current="step"] .segment::before { animation: update-scan 1.3s ease-in-out infinite alternate; }
+  @keyframes update-scan { from { transform: translateX(0); } to { transform: translateX(82%); } }
 }
 .update-trigger.compact { justify-content: center; }
 .update-icon {
@@ -126,7 +215,7 @@ onBeforeUnmount(() => clearTimeout(timer))
   padding: var(--wao-space-1) 0 var(--wao-space-1) var(--wao-space-2);
   border-block: 1px solid var(--wao-line); font-size: var(--wao-font-help); line-height: 1.6;
 }
-.update-tip li + li { margin-top: var(--wao-space-1); }
+.update-tip ul li + li { margin-top: var(--wao-space-1); }
 .update-versions, .update-tip p { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .update-tip .update-error { color: var(--wao-danger-strong); }
 </style>

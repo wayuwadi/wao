@@ -280,3 +280,35 @@ it("确认关闭期间锁定或换账号会撤销原升级请求", async () => {
   expect(opts.save).not.toHaveBeenCalled();
   expect(opts.install).not.toHaveBeenCalled();
 });
+
+it("构建阶段来自本次请求，重试重新计时，退出后忽略迟到进度", async () => {
+  const opts = setup();
+  let notify!: (stage: "waiting" | "package" | "verify") => void;
+  let fail!: () => void;
+  const u = autoUpdate({
+    ...opts, prepareLocal: async () => mainTip,
+    buildMain: (report) => {
+      notify = report;
+      return new Promise((_, reject) => { fail = () => reject(Error("failed")); });
+    },
+  });
+  await u.check();
+  const first = u.restart();
+  expect(u.state.buildStage).toBe("prepare");
+  expect(u.state.buildStartedAt).toBeGreaterThan(0);
+  notify("waiting");
+  expect(u.state.message).toContain("等待已有构建");
+  notify("package");
+  expect(u.state.buildStage).toBe("package");
+  fail();
+  await first;
+  expect(u.state.phase).toBe("available");
+  const retry = u.restart();
+  expect(u.state.buildStage).toBe("prepare");
+  u.reset();
+  notify("verify");
+  fail();
+  await retry;
+  expect(u.state).toMatchObject({ phase: "idle", buildStartedAt: 0, buildStage: "prepare" });
+  expect(opts.install).not.toHaveBeenCalled();
+});

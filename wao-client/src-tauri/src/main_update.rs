@@ -64,7 +64,24 @@ struct Outcome {
     error: Option<String>,
 }
 
-pub(super) fn build(home: &Path, current: &Version) -> Result<String> {
+#[derive(Deserialize)]
+struct Progress {
+    id: String,
+    stage: String,
+}
+
+fn stage(root: &Path, id: &str) -> Option<String> {
+    let update: Progress = read(&root.join("progress.json"))?;
+    if update.id != id {
+        return None;
+    }
+    match update.stage.as_str() {
+        "sync" | "waiting" | "check" | "package" | "verify" => Some(update.stage),
+        _ => None,
+    }
+}
+
+pub(super) fn build(home: &Path, current: &Version, report: impl FnMut(&str)) -> Result<String> {
     if available(home, current, None).is_none() {
         return Err("请重新检查 main 更新".into());
     }
@@ -82,7 +99,7 @@ pub(super) fn build(home: &Path, current: &Version) -> Result<String> {
         let _ = fs::remove_file(request);
         return Err("请先启用本机跟进 main".into());
     }
-    wait_for_build(&root, &id)
+    wait_for_build(&root, &id, report)
 }
 
 fn queue(root: &Path) -> Result<(String, bool)> {
@@ -104,17 +121,25 @@ fn queue(root: &Path) -> Result<(String, bool)> {
     Ok((id, created))
 }
 
-fn wait_for_build(root: &Path, id: &str) -> Result<String> {
+fn wait_for_build(root: &Path, id: &str, mut report: impl FnMut(&str)) -> Result<String> {
+    let mut last = String::new();
     let result = root.join("result.json");
     for _ in 0..1800 {
         if let Some(out) = read::<Outcome>(&result).filter(|out| out.id == id) {
             if let Some(commit) = out.commit.filter(|sha| valid_sha(sha)) {
+                if last != "verify" {
+                    report("verify");
+                }
                 return Ok(commit);
             }
             return Err(out
                 .error
                 .unwrap_or_else(|| "本机构建失败，请重试".into())
                 .into());
+        }
+        if let Some(next) = stage(root, id).filter(|value| value != &last) {
+            report(&next);
+            last = next;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -136,9 +161,30 @@ mod tests {
             root.path().join("result.json"),
             json!({"id":id,"commit":sha}).to_string(),
         )?;
-        assert_eq!(wait_for_build(root.path(), &id)?, sha);
+        let mut updates = Vec::new();
+        assert_eq!(
+            wait_for_build(root.path(), &id, |step| updates.push(step.to_owned()))?,
+            sha
+        );
+        assert_eq!(updates, ["verify"]);
         fs::write(root.path().join("request"), "invalid")?;
         assert!(queue(root.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn progress_only_reports_known_stages_for_the_active_request() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("progress.json");
+        assert_eq!(stage(root.path(), "active"), None);
+        for name in ["sync", "waiting", "check", "package", "verify", "unknown"] {
+            fs::write(&path, json!({"id":"active", "stage": name}).to_string())?;
+            assert_eq!(stage(root.path(), "previous"), None);
+            assert_eq!(
+                stage(root.path(), "active").as_deref(),
+                (name != "unknown").then_some(name)
+            );
+        }
         Ok(())
     }
 

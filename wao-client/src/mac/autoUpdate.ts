@@ -1,3 +1,4 @@
+import { buildStages, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import { reactive, watch } from "vue";
 import { relaunch } from "@tauri-apps/plugin-process";
 
@@ -26,10 +27,10 @@ type Release = {
   version: string; notes?: string; current?: string; behind?: number;
   changes?: string[]; needsBuild?: boolean;
 };
-const emptyDetails = { current: "", behind: 0, changes: [] as string[], problem: "" };
+const emptyDetails = { buildStartedAt: 0, buildStage: "prepare" as BuildStage, current: "", behind: 0, changes: [] as string[], problem: "" };
 export function autoUpdate(options: {
   online: () => boolean;
-  buildMain?: () => Promise<Release>;
+  buildMain?: (report: (stage: BuildStage) => void) => Promise<Release>;
   prepareLocal?: () => Promise<Release | null>;
   prepare: () => Promise<Release | null>;
   beforeSave?: () => Promise<boolean>;
@@ -149,11 +150,17 @@ export function autoUpdate(options: {
     if (state.phase === "available") {
       state.phase = "building";
       state.problem = "";
-      state.message = "正在后台同步、构建和验签，可以继续使用 WAO。完成后将自动保存并重启。";
+      state.buildStartedAt = Date.now();
+      const report = (stage: BuildStage) => {
+        if (run !== epoch || state.phase !== "building" || !Object.hasOwn(buildStages, stage)) return;
+        state.buildStage = stage;
+        state.message = buildStages[stage].title + "，可继续使用 WAO。完成后将自动保存并重启。";
+      };
+      report("prepare");
       try {
         if (checking) await pending;
         if (run !== epoch) return;
-        const built = await options.buildMain?.();
+        const built = await options.buildMain?.(report);
         if (run !== epoch) return;
         if (!built?.version || built.needsBuild) throw Error();
         if (built.version !== state.version) Object.assign(state, emptyDetails);

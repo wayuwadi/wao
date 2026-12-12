@@ -1089,7 +1089,9 @@ async fn workspace(
             let current = &app.package_info().version;
             // No vault lock during the build. Recheck the session before caching any bytes.
             let built = if action == "build_main_update" {
-                Some(main_update::build(&home, current)?)
+                Some(main_update::build(&home, current, |stage| {
+                    let _ = window.emit("main-update-stage", stage);
+                })?)
             } else { None };
             let package = match local_update::prepare(&home, &minimum) {
                 Ok(package) => package,

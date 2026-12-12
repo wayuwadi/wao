@@ -5,6 +5,16 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo '需要 macOS' >&2; exit 1; }
 mode=${1:-local}
 unset WAO_LOCAL_UPDATE_PIN WAO_MAIN_COMMIT
+# Report only stages for the active LaunchAgent request, never manual packages.
+report_stage() {
+  [[ "$mode" == main-update && "${WAO_MAIN_REQUEST_ID:-}" =~ ^[a-f0-9]{64}$ ]] || return 0
+  local root="$HOME/Library/Application Support/WAO-Main-Build" tmp
+  tmp=$(mktemp "$root/progress.XXXXXX") || return 0
+  if ! printf '{"id":"%s","stage":"%s"}\n' "$WAO_MAIN_REQUEST_ID" "$1" > "$tmp" ||
+     ! mv -f "$tmp" "$root/progress.json"; then
+    rm -f "$tmp" || true
+  fi
+}
 verify_main() {
   case "$(git remote get-url origin)" in
     https://github.com/wayuwadi/wao.git|https://github.com/wayuwadi/wao|git@github.com:wayuwadi/wao.git|ssh://git@github.com/wayuwadi/wao.git) ;;
@@ -46,7 +56,7 @@ case "$mode" in
     until /usr/bin/shlock -f "$update_lock" -p "$$"; do
       [[ -w "$(dirname "$update_lock")" ]] || { echo '无法创建本机构建锁，请检查更新目录权限' >&2; exit 1; }
       (( SECONDS < deadline )) || { echo '等待本机构建超时' >&2; exit 1; }
-      if [[ -z "${waiting:-}" ]]; then echo '正在等待已有任务完成，随后复用已验签的更新包'; waiting=1; fi
+      if [[ -z "${waiting:-}" ]]; then report_stage waiting; echo '正在等待已有任务完成，随后复用已验签的更新包'; waiting=1; fi
       sleep 2
     done
     trap 'rm -f "$update_lock"' EXIT
@@ -78,6 +88,7 @@ case "$mode" in
     config=$(node -p 'JSON.stringify({bundle:{createUpdaterArtifacts:true,macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}})') ;;
   *) echo '使用 main-update、local、local-update 或 release' >&2; exit 2 ;;
 esac
+report_stage check
 if [[ "$mode" == main-update && "${WAO_MAC_SYNC_DEPS:-}" == 1 ]]; then
   node_version=$(node --version)
   for project in ../wao-game ../wao-web .; do
@@ -97,6 +108,7 @@ npm run build
 echo "客户端验证耗时 $((SECONDS - phase)) 秒"
 phase=$SECONDS
 config=$(node -p 'JSON.stringify({...JSON.parse(process.argv[1]), build:{beforeBuildCommand:null}})' "$config")
+report_stage package
 npm run tauri build -- --bundles app --config "$config"
 echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
@@ -105,6 +117,7 @@ if [[ "$mode" == local-update || "$mode" == main-update ]]; then
   if [[ "$mode" == main-update ]]; then
     /usr/libexec/PlistBuddy -c "Add :WAOMainCommit string $commit" "$app/Contents/Info.plist"
   fi
+  report_stage verify
   bash scripts/sign-local-mac.sh "$app"
 fi
 codesign --verify --deep --strict "$app"

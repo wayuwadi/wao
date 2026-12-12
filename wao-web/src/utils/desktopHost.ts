@@ -1,3 +1,4 @@
+import type { BuildStage } from './updateProgress'
 import type { DrawingFile, DrawingFileSummary, DrawingGroupIndex } from '@/api/drawings'
 import type { Doc, KnowledgeBase, Task, Project } from '@/types'
 import type { AuthSession } from '@/api/auth'
@@ -65,6 +66,7 @@ declare global {
       details(): void
       update: {
         kind?: 'ui'; phase: string; version: string; notes: string; message: string
+        buildStage?: BuildStage; buildStartedAt?: number
         current?: string; behind?: number; changes?: string[]; problem?: string
       }
       restartUpdate(): Promise<void>

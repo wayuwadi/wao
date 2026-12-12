@@ -3,6 +3,7 @@ import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch 
 import { upgradePrompt, withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
+import type { BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import UpgradeProgress from "./UpgradeProgress.vue";
 import { autoUpdate, waitForIdle, UpdateBlocked, updateInterval } from "./autoUpdate";
@@ -203,12 +204,17 @@ async function applyUi() {
 let approvedWindows: string[] = []
 const updater = autoUpdate({
   buildMain: !windows && import.meta.env.PROD
-    ? async () => {
-        try { return await call<{ version: string; notes?: string }>("build_main_update") }
+    ? async (report) => {
+        const owner = session.value?.profile
+        const stop = await listen<BuildStage>("main-update-stage", event => report(event.payload)).catch(() => null)
+        try {
+          if (!owner || owner !== session.value?.profile) throw Error("账号已切换")
+          return await call<{ version: string; notes?: string }>("build_main_update")
+        }
         catch (error) {
           if (typeof error === "string" && /^(本机|同步|更新包|请|已有)/.test(error)) throw new UpdateBlocked(error)
           throw error
-        }
+        } finally { stop?.() }
       }
     : undefined,
   prepareLocal: !windows && import.meta.env.PROD

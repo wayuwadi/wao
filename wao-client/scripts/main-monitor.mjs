@@ -23,6 +23,10 @@ export function monitor(root, git, build) {
   const id = existsSync(request) ? readFileSync(request, 'utf8').trim() : ''
   const requested = /^[a-f0-9]{64}$/.test(id) && read(result)?.id !== id
   function check() {
+    if (requested) {
+      // Progress is advisory. Failure to report it must not block a build.
+      try { publish(join(root, 'progress.json'), { id, stage: 'sync' }) } catch {}
+    }
     const remote = git('ls-remote', '--exit-code', 'origin', 'refs/heads/main').split(/\s/)[0]
     if (!/^[a-f0-9]{40}$/.test(remote)) throw Error('远端版本异常')
     const previous = read(available)
@@ -60,7 +64,7 @@ export function monitor(root, git, build) {
       status('正在构建 · ' + target.version)
       failure = '本机构建失败，请重试或查看 WAO-Main-Build/build.log'
       try {
-        build(target)
+        build(target, id)
         publish(result, { id, commit: target.commit })
         status('本机更新已就绪 · ' + target.version)
         return
@@ -86,11 +90,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const git = (...args) => execFileSync('/usr/bin/git', args, { encoding: 'utf8', timeout: 90_000 }).trim()
   const dir = join(root, '../WAO-Local-Updater')
   cleanUpdateFiles(dir, '/Applications/WAO Mac.app/Contents/Info.plist')
-  monitor(root, git, () => {
+  monitor(root, git, (_, id) => {
     const log = openSync(join(root, 'build.log'), 'w')
     try {
       execFileSync('/bin/bash', ['wao-client/scripts/build-mac.sh', 'main-update'], {
-        env: { ...process.env, WAO_MAC_SYNC_DEPS: '1' }, stdio: ['ignore', log, log],
+        env: { ...process.env, WAO_MAC_SYNC_DEPS: '1', WAO_MAIN_REQUEST_ID: id }, stdio: ['ignore', log, log],
       })
     } finally { closeSync(log) }
   })

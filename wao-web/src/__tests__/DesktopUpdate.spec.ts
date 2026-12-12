@@ -87,3 +87,46 @@ it('可在按下升级前查看版本差距和更新列表，构建中不重复�
   expect(restartUpdate).toHaveBeenCalledOnce()
   view.unmount()
 })
+
+it('构建时显示实际阶段和累计时间，提示收起后重开不会重复请求，结束后停止计时', async () => {
+  vi.useFakeTimers()
+  const restartUpdate = vi.fn()
+  const host = { update: {
+    phase: 'building', buildStartedAt: Date.now() - 61_000, buildStage: 'sync',
+    current: '2.0.1', version: '2.0.2', behind: 1, notes: '', message: '',
+  }, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
+  const trigger = view.get('button')
+  expect(trigger.text()).toContain('同步中')
+  expect(trigger.text()).toContain('01:01')
+  expect(view.get('[aria-current="step"]').text()).toBe('同步')
+  expect(view.find('.ri-loader-4-line').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(view.find('[role="status"]').exists()).toBe(false)
+  expect(trigger.text()).toContain('01:06')
+  await view.setProps({ host: { ...host, update: { ...host.update, buildStage: 'check' } } })
+  expect(trigger.text()).toContain('检查中')
+  expect(view.find('[role="status"]').exists()).toBe(false)
+  await trigger.trigger('click')
+  for (const buildStage of ['waiting', 'check', 'package', 'verify'] as const) {
+    await view.setProps({ host: { ...host, update: { ...host.update, buildStage } } })
+    if (buildStage === 'waiting') {
+      expect(view.get('[role="status"]').text()).toContain('等待已有构建')
+      expect(view.find('ol').exists()).toBe(false)
+    } else {
+      expect(view.findAll('[aria-current="step"]')).toHaveLength(1)
+      expect(view.findAll('.done')).toHaveLength({ check: 1, package: 2, verify: 3 }[buildStage])
+    }
+    expect(view.text()).not.toContain('%')
+  }
+  expect(restartUpdate).not.toHaveBeenCalled()
+  await trigger.trigger('keydown.esc')
+  expect(view.find('[role="status"]').exists()).toBe(false)
+  await view.setProps({ host: { ...host, update: { ...host.update, phase: 'available', problem: '构建失败' } } })
+  expect(view.get('[role="alert"]').text()).toBe('构建失败')
+  expect(view.find('.elapsed').exists()).toBe(false)
+  await trigger.trigger('click')
+  expect(restartUpdate).toHaveBeenCalledOnce()
+  view.unmount()
+  expect(vi.getTimerCount()).toBe(0)
+})
