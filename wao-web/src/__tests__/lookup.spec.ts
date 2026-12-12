@@ -5,7 +5,7 @@ import LookupHost from '@/components/lookup/LookupHost.vue'
 import LookupCard from '@/components/lookup/LookupCard.vue'
 import LookupView from '@/views/LookupView.vue'
 import LookupWindow from '@/components/lookup/LookupWindow.vue'
-import { lookup, searchWords, retryWord, type Word } from '@/api/lookup'
+import { lookup, searchWords, retryWord, bookmarkWord, type Word } from '@/api/lookup'
 import {
   defaultTarget,
   lookupSentence,
@@ -18,6 +18,7 @@ vi.mock('@/stores/session', () => ({ useSessionStore: () => session }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/notes', fullPath: '/notes' }) }))
 vi.mock('@/api/lookup', () => ({
   lookup: vi.fn(),
+  bookmarkWord: vi.fn(),
   searchWords: vi.fn(),
   updateWord: vi.fn(),
   retryWord: vi.fn(),
@@ -148,7 +149,11 @@ it('主动连续查询忽略先发后到的结果', async () => {
 
 it('升级恢复查词草稿不自动提交，不将未修改的划词当作草稿', async () => {
   const win = mount(LookupWindow, {
-    props: { read: async () => ({ text: 'selection', permission: true, draft: 'unfinished' }), pin: vi.fn(), close: vi.fn() },
+    props: {
+      read: async () => ({ text: 'selection', permission: true, draft: 'unfinished' }),
+      pin: vi.fn(),
+      close: vi.fn(),
+    },
   })
   await flushPromises()
   expect(win.get<HTMLTextAreaElement>('textarea').element.value).toBe('unfinished')
@@ -157,4 +162,84 @@ it('升级恢复查词草稿不自动提交，不将未修改的划词当作草�
   expect(win.vm.upgradeDraft()).toBe('')
   expect(lookup).not.toHaveBeenCalled()
   win.unmount()
+})
+
+it('未自动收录的普通短语可以手动保存，失败重试复用同一请求且无需再翻译', async () => {
+  const text = 'Pursuing goal'
+  vi.mocked(lookup).mockResolvedValue({ word: null, pending: false, answer: '追求目标' })
+  vi.mocked(bookmarkWord)
+    .mockRejectedValueOnce(new Error('保存失败'))
+    .mockResolvedValue({ ...word, term: text })
+  const card = mount(LookupCard, { props: { input: { text }, pinned: false } })
+  await flushPromises()
+  const save = card.get('.actions button')
+  expect(save.text()).toContain('加入单词本')
+  await save.trigger('click')
+  await flushPromises()
+  expect(card.text()).toContain('保存失败')
+  await save.trigger('click')
+  await flushPromises()
+  expect(lookup).toHaveBeenCalledTimes(1)
+  expect(bookmarkWord).toHaveBeenCalledTimes(2)
+  expect(bookmarkWord).toHaveBeenLastCalledWith(
+    vi.mocked(lookup).mock.calls[0]![0].requestId,
+    text,
+    '追求目标',
+  )
+  expect(card.text()).toContain('已收录')
+  card.unmount()
+})
+
+it('Mac 浮条点击解释只解释选区，点击保存会补收整句', async () => {
+  const text = 'We ship tomorrow.'
+  vi.mocked(lookup).mockResolvedValue({ word: null, pending: false, answer: '明天发货' })
+  vi.mocked(bookmarkWord).mockResolvedValue({ ...word, term: text })
+  for (const action of ['explain', 'save'] as const) {
+    const win = mount(LookupWindow, {
+      props: {
+        read: async () => ({ text, permission: true, action, owner: 'a' }),
+        pin: vi.fn(),
+        close: vi.fn(),
+      },
+    })
+    await flushPromises()
+    if (action === 'explain') {
+      expect(lookup).toHaveBeenCalledWith(
+        expect.objectContaining({ text, question: expect.stringContaining('解释') }),
+      )
+      expect(bookmarkWord).not.toHaveBeenCalled()
+    } else {
+      expect(bookmarkWord).toHaveBeenCalledExactlyOnceWith(expect.any(String), text, '明天发货')
+      expect(win.text()).toContain('已收录')
+    }
+    win.unmount()
+  }
+})
+
+it('缓存命中时也刷新，不把上个登录账号的内容带入下一次挂载', async () => {
+  const previous = mount(LookupView)
+  await flushPromises()
+  expect(previous.text()).toContain('ship')
+  previous.unmount()
+  session.readOwner = 'other'
+  vi.mocked(searchWords).mockResolvedValueOnce([])
+  const next = mount(LookupView)
+  await next.vm.$nextTick()
+  expect(next.text()).not.toContain('ship')
+  await flushPromises()
+  expect(next.text()).toContain('还没有收录单词')
+  next.unmount()
+})
+
+it('关闭短语自动收录后保留翻译和手动收录入口', async () => {
+  localStorage.setItem('wao-lookup-options:a', JSON.stringify({ phrases: false }))
+  vi.mocked(lookup).mockResolvedValue({ word: null, pending: false, answer: '追求目标' })
+  const card = mount(LookupCard, {
+    props: { input: { text: 'Pursuing goal', owner: 'a' }, pinned: false },
+  })
+  await flushPromises()
+  expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ translateOnly: true }))
+  expect(card.text()).toContain('加入单词本')
+  expect(bookmarkWord).not.toHaveBeenCalled()
+  card.unmount()
 })

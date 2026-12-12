@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
-import { defaultTarget, type LookupInput } from '@/composables/lookup'
+import { autoCollect } from '@/composables/lookupPreferences'
+import { invalidateWordbook } from '@/composables/wordbookCache'
+import { bookmarkWord, lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
+import { defaultTarget, shortEnglish, type LookupInput } from '@/composables/lookup'
 import LookupIpa from './LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -16,17 +18,52 @@ const busy = ref(false),
   reply = ref(''),
   copied = ref('')
 const confirm = ref(props.confirm && !props.input.word)
+const action = ref(props.input.action)
+const owner = props.input.owner || ''
+const manual = !autoCollect(props.input.text.trim(), owner)
+const collecting = ref(false)
+function announce() {
+  if (owner) invalidateWordbook(owner)
+  window.dispatchEvent(new Event('wao-wordbook-change'))
+}
+async function bookmark() {
+  const current = result.value
+  if (!current || current.word || current.pending || collecting.value) return
+  collecting.value = busy.value = true
+  error.value = ''
+  try {
+    const word = await bookmarkWord(requestId, props.input.text.trim(), current.answer)
+    current.word = word
+    announce()
+  } catch (e) {
+    if (alive) {
+      const failure = e as { status?: number; response?: { status?: number } }
+      const code = failure?.status ?? failure?.response?.status
+      error.value =
+        code === 404 || code === 405
+          ? '当前服务端还不支持手动收录，译文已保留。'
+          : e instanceof Error
+            ? e.message
+            : '收录失败，请重试'
+    }
+  } finally {
+    collecting.value = busy.value = false
+  }
+}
 let requestId = crypto.randomUUID()
 let alive = true
 let switched = false
 const { voice, pronounce } = useLookupVoice()
-onBeforeUnmount(() => { alive = false })
+onBeforeUnmount(() => {
+  alive = false
+})
 onMounted(() => {
   const word = props.input.word
   if (word) result.value = { word, answer: word.meaning, pending: false }
   else if (!confirm.value) void run()
 })
 function changeTarget() {
+  action.value = undefined
   switched = true
   requestId = crypto.randomUUID()
   result.value = undefined
@@ -57,16 +94,23 @@ async function run(
           requestId: ask ? crypto.randomUUID() : requestId,
           text: props.input.text.trim(),
           target: target.value,
-          translateOnly: switched || translateOnly || !!props.input.word,
-          question: ask || undefined,
+          translateOnly: switched || translateOnly || !!props.input.word || manual,
+          question:
+            ask ||
+            (action.value === 'explain'
+              ? '请用中文解释所选内容的含义、用法和语气，附一个简短例子。'
+              : undefined),
           context,
         })
-    if (data.word && !ask) window.dispatchEvent(new Event('wao-wordbook-change'))
+    if (data.word && !ask) announce()
     if (!alive) return
     if (ask) {
       reply.value = data.answer
       question.value = ''
-    } else result.value = data
+    } else {
+      result.value = data
+      if (action.value === 'save' && !data.word && !data.pending) await bookmark()
+    }
   } catch (e) {
     if (alive) error.value = e instanceof Error ? e.message : '请求失败，请重试'
   } finally {
@@ -93,9 +137,12 @@ async function copy() {
     <header>
       <strong
         ><i class="ri-translate-2" aria-hidden="true" />
-        {{ result?.word || result?.pending ? '查词' : '翻译' }}</strong
+        {{
+          action === 'explain' ? '解释' : result?.word || result?.pending ? '查词' : '翻译'
+        }}</strong
       >
       <select
+        v-if="action !== 'explain'"
         v-model="target"
         :disabled="busy || result?.pending"
         aria-label="翻译成"
@@ -116,12 +163,25 @@ async function copy() {
     <div class="body" aria-live="polite">
       <div class="source" :class="{ term: result?.word }">{{ input.text }}</div>
       <template v-if="confirm">
-        <p>所选文字将发送至 WAO 已配置的 AI 服务。查到的英文单词和短语会自动收进你的个人单词本。</p>
+        <p>
+          所选文字将发送至 WAO 已配置的 AI 服务。{{
+            action === 'save'
+              ? '查询结果将保存到个人单词本。'
+              : !manual && action !== 'explain'
+                ? '识别为单词或短语后会自动收录。'
+                : '可在结果中手动加入单词本。'
+          }}
+        </p>
         <WaoButton variant="primary" @click="run()">开始查询</WaoButton>
       </template>
       <template v-if="result">
-        <div v-if="result.word || result.pending" class="pronunciation">
-          <button v-if="voice" aria-label="朗读英文" title="使用本机语音朗读" @click="pronounce(input.text)">
+        <div v-if="shortEnglish(input.text)" class="pronunciation">
+          <button
+            v-if="voice"
+            aria-label="朗读英文"
+            title="使用本机语音朗读"
+            @click="pronounce(input.text)"
+          >
             <i class="ri-volume-up-line" /> 朗读
           </button>
           <LookupIpa :term="result.word?.term ?? input.text" />
@@ -134,6 +194,9 @@ async function copy() {
           未收录 <button :disabled="busy" @click="run(false, '', undefined, true)">重试收录</button>
         </div>
         <div class="actions">
+          <button v-if="!result.word && !result.pending" :disabled="busy" @click="bookmark">
+            <i class="ri-bookmark-line" /> 加入单词本
+          </button>
           <button
             v-if="input.context"
             :disabled="busy"
@@ -147,7 +210,9 @@ async function copy() {
         </div>
         <p v-if="reply" class="reply">{{ reply }}</p>
       </template>
-      <p v-if="busy">正在{{ result?.pending ? '收录' : result ? '回答' : '查询' }}…</p>
+      <p v-if="busy">
+        正在{{ collecting || result?.pending ? '收录' : result ? '回答' : '查询' }}…
+      </p>
       <p v-if="error" role="alert">
         {{ error }} <button v-if="!result && input.text.length <= 4000" @click="run()">重试</button>
       </p>

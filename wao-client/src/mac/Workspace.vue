@@ -449,6 +449,8 @@ async function open(args: object) {
     updater.reset();
     communicationBadge.value = { count: 0 };
     session.value = s;
+    if (!windows && s.online && localStorage.getItem("lookup-bar:" + s.profile) === "1")
+      void call("lookup_toolbar", { enabled: true }).catch(fail);
     void refreshScreenshotPermissions();
     offline.value = !s.online;
     rows.value = [];
@@ -1069,6 +1071,43 @@ async function quick(kind: string) {
   if (kind === "settings" && settings.value && !busy.value) popup.value?.close();
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
+const lookupIndex = commands.findIndex(item => item.id === "lookup");
+const lookupSettings = windows ? undefined : {
+  read() {
+    return {
+      enabled: localStorage.getItem("lookup-bar:" + session.value?.profile) === "1",
+      shortcut: readShortcuts()[lookupIndex] || "",
+    };
+  },
+  async toggle(enabled: boolean) {
+    const profile = session.value?.profile;
+    if (!profile) throw Error("请先登录");
+    const key = "lookup-bar:" + profile;
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, enabled ? "1" : "0");
+    try {
+      await call("lookup_toolbar", { enabled });
+    } catch (e) {
+      localStorage.setItem(key, previous || "0");
+      throw e;
+    }
+  },
+  async bind(key: string) {
+    if (bindingKeys.value) throw Error("正在应用快捷键，请稍后重试");
+    const next = readShortcuts();
+    next[lookupIndex] = key;
+    bindingKeys.value = true;
+    try {
+      const errors = await applyShortcuts(next, (id) => void quick(id));
+      shortcutKeys.value[lookupIndex] = readShortcuts()[lookupIndex] || "";
+      shortcutStatus.value = errors || "快捷键已生效";
+      const problem = errors.split("。").find(item => item.startsWith("划词翻译"));
+      if (problem) throw Error(problem);
+    } finally {
+      bindingKeys.value = false;
+    }
+  },
+};
 async function shortcuts() {
   if (bindingKeys.value) return;
   bindingKeys.value = true;
@@ -1155,6 +1194,7 @@ onMounted(() => {
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
+  void listen<string>("lookup-error", (e) => fail(e.payload));
   void listen<string>("quick", (e) => void quick(e.payload));
   void listen<{ resultId: string; action: string; brief?: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
@@ -1386,6 +1426,7 @@ defineExpose({
   bindUpdateGuard,
   startScreenshot: startDesktopScreenshot,
   pinClipboard: pinDesktopClipboard,
+  lookupSettings,
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)

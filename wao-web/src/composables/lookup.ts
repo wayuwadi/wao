@@ -2,6 +2,8 @@ import type { Word, Language } from '@/api/lookup'
 
 export interface LookupInput {
   text: string
+  action?: 'translate' | 'explain' | 'save'
+  owner?: string
   anchor?: DOMRect
   context?: string
   word?: Word

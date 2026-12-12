@@ -21,7 +21,8 @@ class LookupControllerTest {
     @Test void sessionOwnsEveryQueryAndWord() throws Exception {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V232__personal_lookup.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V232__personal_lookup.sql"),
+                new ClassPathResource("db/migration/V234__manual_lookup_entries.sql")).execute(ds);
         var book = new WordbookService(new JdbcTemplate(ds));
         var session = mock(CurrentMember.class);
         var accounts = mock(AiAccountService.class);
@@ -37,6 +38,10 @@ class LookupControllerTest {
                 {"requestId":"%s","text":"ship","target":"ZH","translateOnly":false,"accountId":"b"}
                 """.formatted(UUID.randomUUID()));
         mvc.perform(request).andExpect(status().isUnauthorized());
+        var bookmark = post("/api/lookup/bookmark").contentType("application/json").content("""
+                {"requestId":"%s","text":"%s","answer":"goal","accountId":"b"}
+                """.formatted(UUID.randomUUID(), "追求目标".repeat(1000)));
+        mvc.perform(bookmark).andExpect(status().isUnauthorized());
         verifyNoInteractions(client);
         when(session.accountId(any())).thenReturn("a");
         when(session.id(any())).thenReturn("member-a");
@@ -55,6 +60,10 @@ class LookupControllerTest {
                 .andExpect(status().isOk());
         mvc.perform(search).andExpect(jsonPath("$.data[0].mastered").value(true));
         mvc.perform(delete(path).param("revision","2")).andExpect(status().isOk());
+        mvc.perform(search).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(bookmark).andExpect(status().isOk()).andExpect(jsonPath("$.data.hits").value(1));
+        mvc.perform(bookmark).andExpect(status().isOk()).andExpect(jsonPath("$.data.hits").value(1));
+        when(session.accountId(any())).thenReturn("b");
         mvc.perform(search).andExpect(jsonPath("$.data").isEmpty());
     }
 }

@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
+import type { LookupInput } from '@/composables/lookup'
 import LookupCard from './LookupCard.vue'
 const props = defineProps<{
-  read: () => Promise<{ permission: boolean; text: string; draft?: string }>
+  read: () => Promise<{
+    permission: boolean
+    text: string
+    draft?: string
+    owner?: string
+    action?: LookupInput['action']
+  }>
   close: () => Promise<void>
   pin: (value: boolean) => Promise<void>
 }>()
@@ -12,9 +19,11 @@ const text = ref(''),
   pinned = ref(false),
   ready = ref(false),
   query = ref('')
+const action = ref<LookupInput['action']>()
+const owner = ref('')
 let original = ''
 defineExpose({
-  upgradeDraft: () => !query.value && text.value !== original ? text.value : '',
+  upgradeDraft: () => (!query.value && text.value !== original ? text.value : ''),
 })
 async function pin() {
   try {
@@ -23,6 +32,11 @@ async function pin() {
   } catch {
     error.value = '无法更改置顶状态'
   }
+}
+function back() {
+  query.value = ''
+  action.value = undefined
+  void nextTick(() => editor.value?.focus())
 }
 function submit() {
   if (text.value.length <= 4000) query.value = text.value.trim()
@@ -34,10 +48,14 @@ onMounted(async () => {
   window.addEventListener('keydown', key)
   try {
     const result = await props.read()
+    owner.value = result.owner || ''
     original = result.text.trim()
     text.value = result.draft || original
     if (result.draft) error.value = '已恢复升级前的输入。'
-    else if (!result.permission)
+    else if (result.action && original) {
+      action.value = result.action
+      submit()
+    } else if (!result.permission)
       error.value =
         '如需读取选区，请在「系统设置 → 隐私与安全性 → 辅助功能」允许 WAO。也可直接粘贴。'
     else if (!text.value) error.value = '未取得可用选区，请粘贴要查的文字。'
@@ -62,14 +80,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
         aria-label="待查文字"
         @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())"
       />
-      <p>查询时将以上文字发送至 WAO 配置的 AI 服务。英文单词和短语自动收录到个人单词本。</p>
+      <p>查询时将以上文字发送至 WAO 配置的 AI 服务。英文单词与短语按你的查词设置收录。</p>
       <button :disabled="!text.trim() || text.length > 4000">
         {{ text.length > 4000 ? '一次最多 4000 字' : '查询 ↵' }}
       </button>
     </form>
     <template v-else>
-      <button class="back" @click="query = ''">← 继续查词</button>
-      <LookupCard :input="{ text: query }" :pinned="pinned" @pin="pin" @close="close" />
+      <button class="back" @click="back">← 继续查词</button>
+      <LookupCard
+        :input="{ text: query, action, owner }"
+        :pinned="pinned"
+        @pin="pin"
+        @close="close"
+      />
     </template>
   </main>
 </template>

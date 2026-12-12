@@ -9,6 +9,7 @@ export const SETTINGS_CATEGORIES = [
 ] as const
 
 export const SETTINGS_ENTRIES = {
+  common: [['lookup', '查词与翻译', '划词工具条、全局快捷键与单词本收录', 'ri-translate-2']],
   appearance: [['pet', '伙伴设置', '外观与互动', 'ri-bear-smile-line']],
   reminders: [
     ['notification-policy', '站内与共享通知', '我的站内偏好 · 组织共享策略', 'ri-chat-3-line'],

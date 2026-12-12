@@ -3,20 +3,22 @@ import { onBeforeUnmount, onMounted, ref, shallowRef, watch, nextTick } from 'vu
 import { useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { readLookupSelection, shortEnglish, type LookupInput } from '@/composables/lookup'
+import { readLookupOptions } from '@/composables/lookupPreferences'
 import LookupCard from './LookupCard.vue'
 
 const route = useRoute()
-const key = 'wao-lookup-disclosure:' + useSessionStore().readOwner
+const session = useSessionStore()
+const key = () => 'wao-lookup-disclosure:' + session.readOwner
 const accepted = ref(false)
 try {
-  accepted.value = localStorage.getItem(key) === '1'
+  accepted.value = localStorage.getItem(key()) === '1'
 } catch {
   /* ask again */
 }
 function accept() {
   accepted.value = true
   try {
-    localStorage.setItem(key, '1')
+    localStorage.setItem(key(), '1')
   } catch {
     /* this session only */
   }
@@ -58,7 +60,7 @@ function open(value: LookupInput, query: boolean) {
   if (route.path.startsWith('/vault') || !value?.text.trim()) return
   generation.value++
   active.value = query
-  input.value = value
+  input.value = { ...value, owner: session.readOwner }
   void nextTick(place)
 }
 function explicit(e: Event) {
@@ -75,9 +77,32 @@ function selected(e: Event) {
     (e instanceof MouseEvent && e.button !== 0)
   )
     return
+  if (!readLookupOptions(session.readOwner).toolbar) return
   const value = readLookupSelection()
   if (value) open(value, false)
 }
+const copyError = ref(false)
+async function copySelection() {
+  const source = input.value
+  if (!source) return
+  try {
+    await navigator.clipboard.writeText(source.text)
+    if (source === input.value) close()
+  } catch {
+    if (source === input.value) copyError.value = true
+  }
+}
+watch(input, () => {
+  copyError.value = false
+})
+watch(
+  () => session.readOwner,
+  () => {
+    close()
+    accepted.value = false
+  },
+  { flush: 'sync' },
+)
 function escape(e: KeyboardEvent) {
   if (e.key === 'Escape' && input.value && !e.isComposing) {
     e.stopPropagation()
@@ -121,9 +146,21 @@ onBeforeUnmount(() => {
         @accept="accept"
         @close="close"
       />
-      <button v-else class="lookup-trigger" @mousedown.prevent @click="open(input, true)">
-        <i class="ri-translate-2" /> {{ shortEnglish(input.text) ? '查词' : '翻译' }}
-      </button>
+      <div v-else class="selection-bar" role="group" aria-label="划词工具" @mousedown.prevent>
+        <i class="ri-book-open-line brand" aria-hidden="true" />
+        <button class="lookup-trigger" @click="open(input, true)">
+          <i class="ri-translate" />{{ shortEnglish(input.text) ? '查词' : '翻译' }}
+        </button>
+        <button @click="open({ ...input, action: 'explain' }, true)">
+          <i class="ri-lightbulb-line" />解释
+        </button>
+        <button title="翻译并保存到我的单词本" @click="open({ ...input, action: 'save' }, true)">
+          <i class="ri-bookmark-line" />保存
+        </button>
+        <button @click="copySelection">
+          <i class="ri-file-copy-line" />{{ copyError ? '请手动复制' : '复制' }}
+        </button>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -140,12 +177,31 @@ onBeforeUnmount(() => {
   width: min(410px, calc(100vw - 24px));
   max-height: min(620px, calc(100dvh - 28px));
 }
-.lookup-trigger {
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 4px;
+  max-width: calc(100vw - 36px);
+}
+.brand {
+  padding: 0 10px 0 6px;
+  color: var(--wao-primary-text);
+  border-right: 1px solid var(--wao-line);
+  margin-right: 4px;
+}
+.selection-bar button:hover,
+.selection-bar button:focus-visible {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+}
+.selection-bar button {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--wao-primary-text);
-  padding: 7px 12px;
+  color: var(--wao-text);
+  padding: 5px 8px;
+  border-radius: var(--wao-radius-control);
   cursor: pointer;
   border: 0;
   background: transparent;

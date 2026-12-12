@@ -2,7 +2,9 @@
 import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
-import { openLookup } from '@/composables/lookup'
+import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
+import { readLookupOptions } from '@/composables/lookupPreferences'
+import { openLookup, shortEnglish } from '@/composables/lookup'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -24,6 +26,31 @@ const rows = ref<Word[]>([]),
 const removing = ref<Word>()
 const loaded = ref(false)
 const owner = computed(() => session.readOwner)
+const options = ref(readLookupOptions(owner.value))
+const collectHint = computed(() => {
+  const { words, phrases } = options.value
+  return words && phrases
+    ? '自动收录英文单词和短语'
+    : words
+      ? '自动收录英文单词'
+      : phrases
+        ? '自动收录英文短语'
+        : '手动收录'
+})
+const pageKey = computed(() =>
+  JSON.stringify([search.value.trim(), state.value, sort.value, page.value]),
+)
+function preview() {
+  const cached = wordbookCache(owner.value).read(pageKey.value)
+  rows.value = cached ?? []
+  loaded.value = !!cached
+  loading.value = !!owner.value
+  error.value = ''
+}
+function changed() {
+  wordbookCache(owner.value).clear()
+  void refresh()
+}
 const editor = ref<HTMLTextAreaElement>()
 const { voice, pronounce } = useLookupVoice()
 const states = [
@@ -62,8 +89,13 @@ function query() {
 }
 async function refresh() {
   clearTimeout(timer)
-  if (!owner.value) return
+  options.value = readLookupOptions(owner.value)
+  if (!owner.value) {
+    loading.value = false
+    return
+  }
   const current = ++generation
+  const key = pageKey.value
   loading.value = true
   error.value = ''
   try {
@@ -73,7 +105,7 @@ async function refresh() {
       mastered: state.value === 'all' ? undefined : state.value === 'done',
       page: page.value,
     })
-    if (generation !== current) return
+    if (generation !== current || key !== pageKey.value) return
     if (!words.length && page.value > 0) {
       page.value--
       return
@@ -83,6 +115,7 @@ async function refresh() {
       !words.some((w) => w.id === removing.value?.id && w.revision === removing.value.revision)
     )
       removing.value = undefined
+    wordbookCache(owner.value).write(key, words)
     rows.value = words
     loaded.value = true
   } catch (e) {
@@ -98,6 +131,14 @@ async function change(word: Word, remove = false) {
   saveError.value = ''
   try {
     await updateWord(word, remove ? undefined : !word.mastered)
+    invalidateWordbook(account)
+    if (owner.value === account) {
+      rows.value = rows.value.flatMap((w) => {
+        if (w.id !== word.id || w.revision !== word.revision) return [w]
+        if (remove || state.value !== 'all') return []
+        return [{ ...w, mastered: !w.mastered, revision: w.revision + 1 }]
+      })
+    }
   } catch (e) {
     if (owner.value === account)
       saveError.value = e instanceof Error ? e.message : '保存失败，请重试'
@@ -116,6 +157,9 @@ watch(
     clearTimeout(timer)
     draft.value = target.value = search.value = saving.value = error.value = saveError.value = ''
     removing.value = undefined
+    wordbookCache(owner.value).clear()
+    state.value = 'all'
+    sort.value = 'recent'
     rows.value = []
     page.value = 0
     loaded.value = loading.value = false
@@ -128,25 +172,30 @@ watch([search, state, sort], () => {
   generation++
   page.value = 0
   clearTimeout(timer)
+  preview()
   timer = setTimeout(refresh, 220)
 })
 watch(page, () => {
+  preview()
   removing.value = undefined
   void refresh()
 })
+let firstActivation = true
 onMounted(() => {
+  preview()
   void refresh()
   window.addEventListener('focus', refresh)
-  window.addEventListener('wao-wordbook-change', refresh)
+  window.addEventListener('wao-wordbook-change', changed)
 })
 onActivated(() => {
-  if (loaded.value) void refresh()
+  if (!firstActivation) void refresh()
+  firstActivation = false
 })
 onBeforeUnmount(() => {
   generation++
   clearTimeout(timer)
   window.removeEventListener('focus', refresh)
-  window.removeEventListener('wao-wordbook-change', refresh)
+  window.removeEventListener('wao-wordbook-change', changed)
 })
 </script>
 <template>
@@ -155,8 +204,15 @@ onBeforeUnmount(() => {
       <header class="page-head">
         <h1>查词</h1>
         <span class="hint"
-          ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · 自动收录英文单词和短语</span
+          ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · {{ collectHint }}</span
         >
+        <WaoButton
+          variant="ghost"
+          aria-label="查词与翻译设置"
+          @click="$router.push('/settings?tab=lookup')"
+        >
+          <i class="ri-settings-3-line" aria-hidden="true" />设置
+        </WaoButton>
       </header>
       <form class="query" @submit.prevent="query">
         <div class="input-row">
@@ -260,7 +316,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!loaded && loading" role="status" class="initial">正在读取单词本…</p>
           <WaoEmptyState
-            v-if="loaded && !loading && !error && !rows.length"
+            v-if="loaded && !error && !rows.length"
             class="empty"
             :icon="filtered ? 'ri-search-line' : 'ri-book-open-line'"
             :title="filtered ? '没有匹配的词条' : '还没有收录单词'"
@@ -285,13 +341,13 @@ onBeforeUnmount(() => {
                 <button
                   class="term"
                   type="button"
-                  lang="en"
+                  :lang="shortEnglish(word.term) ? 'en' : undefined"
                   @click="openLookup({ text: word.term, word })"
                 >
                   {{ word.term }}
                 </button>
                 <button
-                  v-if="voice"
+                  v-if="voice && shortEnglish(word.term)"
                   type="button"
                   class="icon-action audio"
                   :aria-label="'朗读 ' + word.term"
@@ -301,7 +357,7 @@ onBeforeUnmount(() => {
                   <i class="ri-volume-up-line" aria-hidden="true" />
                 </button>
               </div>
-              <LookupIpa :term="word.term" compact />
+              <LookupIpa v-if="shortEnglish(word.term)" :term="word.term" compact />
             </div>
             <button class="definition" type="button" @click="openLookup({ text: word.term, word })">
               <span v-if="part" class="part">{{ part }}</span
@@ -426,6 +482,9 @@ h2,
   gap: 6px 16px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+}
+.hint {
+  margin-left: auto;
 }
 .hint,
 .privacy,
@@ -656,6 +715,13 @@ input::placeholder {
   line-height: 1.45;
   overflow-wrap: anywhere;
   text-align: left;
+}
+.term,
+.definition {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .term:hover,
 .definition:hover {

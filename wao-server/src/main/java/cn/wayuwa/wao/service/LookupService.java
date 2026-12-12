@@ -59,9 +59,10 @@ public class LookupService {
         if (account == null) throw new BadRequestException("查词需要在 AI 设置中启用文本模型 API 账号");
         String instruction = follow ? "用中文简洁回答与此文本有关的语言学习问题。"
                 : "将文本自然翻译成" + (q.target() == Language.EN ? "英语" : "简体中文") + "，保留换行，只给译文。";
-        if (candidate) instruction += """
-                若输入是英文单词或固定短语，改为给出词性、常用中文释义和一个英中搭配。
-                完整句子、指令、无意义拼写和不确定的词都标记为非词条。
+        if (candidate) instruction = """
+                英文单词和普通短语都标记为词条，不要求固定搭配。包括动名词短语、动宾组合、名词组合，
+                即使缺少冠词也应收录，例如 Pursuing goal。给出词性、常用中文释义和一个自然的英中搭配。
+                完整句子、指令、无意义拼写和不确定的词都标记为非词条，仅返回自然的中文译文。
                 只输出 JSON 对象 {"entry":true或false,"answer":"释义或译文"}，不要代码围栏。
                 """;
         try {

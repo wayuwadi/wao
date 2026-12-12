@@ -8,6 +8,8 @@ import cn.wayuwa.wao.service.WordbookService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.*;
@@ -41,6 +43,15 @@ public class LookupController {
     @PostMapping("/lookup/{requestId}/retry")
     public ApiResponse<LookupService.Result> retry(HttpServletRequest request, @PathVariable UUID requestId) {
         return ApiResponse.ok(lookup.retry(owner(request), requestId));
+    }
+
+    public record Bookmark(@NotNull UUID requestId, @NotBlank @Size(max=4000) String text,
+            @NotBlank @Size(max=16000) String answer) {}
+
+    @PostMapping("/lookup/bookmark")
+    public ApiResponse<WordbookService.Word> bookmark(HttpServletRequest request,
+            @Valid @RequestBody Bookmark body) {
+        return ApiResponse.ok(book.record(owner(request), body.requestId(), body.text().strip(), body.answer().strip()));
     }
 
     public record Filter(String search, boolean frequent, Boolean mastered, int page) {}

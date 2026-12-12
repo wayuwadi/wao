@@ -1066,6 +1066,17 @@ async fn workspace(
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         #[cfg(target_os = "macos")]
+        if action == "lookup_toolbar" {
+            let guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("账号已切换")?;
+            let enabled = args["enabled"] == true;
+            if enabled && v.client.is_none() {
+                return Err("请先联网登录再启用跨应用划词".into());
+            }
+            lookup::toolbar::configure(enabled.then(|| (app.clone(), profile.clone())));
+            return Ok(Value::Null);
+        }
+        #[cfg(target_os = "macos")]
         if action == "lookup" {
             lookup::open(&app, &profile)?;
             return Ok(Value::Null);

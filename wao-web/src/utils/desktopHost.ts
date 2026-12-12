@@ -29,6 +29,11 @@ declare global {
         delayMs?: number
       }): Promise<File | null>
       pinClipboard?(): Promise<void>
+      lookupSettings?: {
+        read(): { enabled: boolean; shortcut: string }
+        toggle(enabled: boolean): Promise<void>
+        bind(key: string): Promise<void>
+      }
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
       openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
       openCommunication?(room?: string, message?: number): Promise<void>

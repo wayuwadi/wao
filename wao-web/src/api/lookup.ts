@@ -32,6 +32,16 @@ export async function lookup(query: LookupQuery) {
   if (!result?.answer) throw new Error('查词服务暂不可用，请稍后重试')
   return result
 }
+export async function bookmarkWord(requestId: string, text: string, answer: string) {
+  const response = await http.post<ApiResponse<Word>>('/api/lookup/bookmark', {
+    requestId,
+    text,
+    answer,
+  })
+  const word = response.data?.data
+  if (!word?.id) throw new Error('收录失败，请稍后重试')
+  return word
+}
 export async function retryWord(requestId: string) {
   return (await http.post<ApiResponse<LookupResult>>('/api/lookup/' + requestId + '/retry')).data
     .data

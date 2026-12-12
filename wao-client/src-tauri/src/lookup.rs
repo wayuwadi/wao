@@ -15,7 +15,7 @@ pub(super) fn allowed(method: &str, path: &str) -> bool {
     if method != "POST" {
         return false;
     }
-    if path == "/api/lookup" {
+    if matches!(path, "/api/lookup" | "/api/lookup/bookmark") {
         return true;
     }
     let Some(id) = path
@@ -35,6 +35,12 @@ pub(super) fn allowed(method: &str, path: &str) -> bool {
 }
 
 pub(super) fn clear(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    toolbar::configure(None);
+    close_window(app);
+}
+
+fn close_window(app: &tauri::AppHandle) {
     if let Ok(mut pending) = app.state::<LookupState>().0.lock() {
         *pending = None;
     }
@@ -87,7 +93,7 @@ pub(super) fn open_with(
     if !valid() {
         return Err("账号已切换".into());
     }
-    clear(app);
+    close_window(app);
     let label = format!("{}{}", label_prefix(profile), &random()?[..12]);
     *app.state::<LookupState>()
         .0
@@ -119,7 +125,7 @@ pub(super) fn open_with(
             Ok(())
         }
         _ => {
-            clear(app);
+            close_window(app);
             Err("无法打开查词窗口，请重试".into())
         }
     }
@@ -157,7 +163,9 @@ pub(super) fn lookup_input(
             .as_ref()
             .filter(|v| owns(window.label(), &v.profile))
             .ok_or("查词窗口已过期")?;
-        if input["screenshot"] != true {
+        let identity = info(vault).map_err(|_| "无法读取查词偏好")?;
+        input["owner"] = json!(json!([identity["account"], identity["member"]]).to_string());
+        if input["screenshot"] != true && input["action"].is_null() {
             if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {
                 if !draft.is_empty() {
                     input["draft"] = json!(draft);
@@ -170,6 +178,65 @@ pub(super) fn lookup_input(
     Err("选区已过期，请重新选择或粘贴".into())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) mod toolbar {
+    use super::*;
+    use std::ffi::{c_char, CStr};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    type Callback = extern "C" fn(u64, *const c_char, *const c_char);
+    extern "C" {
+        fn wao_lookup_monitor(token: u64, callback: Callback);
+    }
+
+    // An old panel must never submit to another login, even when re-opening the same profile.
+    static ACTIVE: Mutex<Option<(u64, tauri::AppHandle, String)>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    pub(crate) fn configure(session: Option<(tauri::AppHandle, String)>) {
+        let Ok(mut active) = ACTIVE.lock() else {
+            return;
+        };
+        *active =
+            session.map(|(app, profile)| (NEXT.fetch_add(1, Ordering::Relaxed), app, profile));
+        let token = active.as_ref().map_or(0, |entry| entry.0);
+        unsafe { wao_lookup_monitor(token, clicked) };
+    }
+    extern "C" fn clicked(token: u64, action: *const c_char, text: *const c_char) {
+        if action.is_null() || text.is_null() {
+            return;
+        }
+        // AppKit owns these two buffers only for the duration of this callback.
+        let action = unsafe { CStr::from_ptr(action) }
+            .to_string_lossy()
+            .into_owned();
+        let text = unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned();
+        if !matches!(action.as_str(), "translate" | "explain" | "save")
+            || text.trim().is_empty()
+            || text.encode_utf16().count() > 4000
+        {
+            return;
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some((_, app, profile)) = ACTIVE
+                .lock()
+                .ok()
+                .and_then(|s| s.as_ref().filter(|v| v.0 == token).cloned())
+            else {
+                return;
+            };
+            if let Err(e) = open_with(&app, &profile, || {
+                json!({
+                    "permission": true, "text": text, "action": action
+                })
+            }) {
+                let _ = app.emit_to("main", "lookup-error", e.to_string());
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +246,8 @@ mod tests {
         assert!(owns(&label, "a"));
         assert!(!owns(&label, "b"));
         assert!(allowed("POST", "/api/lookup"));
+        assert!(allowed("POST", "/api/lookup/bookmark"));
+        assert!(!allowed("GET", "/api/lookup/bookmark"));
         assert!(allowed(
             "POST",
             "/api/lookup/abcd1234-1234-1234-1234-123456789abc/retry"

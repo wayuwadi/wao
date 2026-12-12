@@ -3,6 +3,8 @@ package cn.wayuwa.wao.service;
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -29,7 +31,18 @@ public class WordbookService {
         String text = Normalizer.normalize(term, Normalizer.Form.NFKC).strip()
                 .replaceAll("(?U)\\s+", " ").replace('’', '\'');
         if (!text.matches("[A-Z]{2,}")) text = text.toLowerCase(Locale.ROOT);
-        return text.getBytes(StandardCharsets.UTF_8);
+        byte[] raw = text.getBytes(StandardCharsets.UTF_8);
+        if (raw.length <= 640) return raw;
+        // 0xff cannot prefix an existing UTF-8 key. Short keys keep V232 semantics.
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw);
+            byte[] compact = new byte[1 + digest.length];
+            compact[0] = (byte) 0xff;
+            System.arraycopy(digest, 0, compact, 1, digest.length);
+            return compact;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public String savedMeaning(String owner, String term) {

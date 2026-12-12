@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
+import LookupSettingsPanel from '@/components/settings/LookupSettingsPanel.vue'
 import MacAccountPanel from "@/components/settings/MacAccountPanel.vue"
 import AgentMemoryPanel from '@/components/settings/AgentMemoryPanel.vue'
 import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
@@ -390,7 +391,7 @@ async function bindFeishu() {
     <div class="spane">
       <div class="scontent" :class="{ 'navigation-wide': tab === 'navigation', 'content-wide': ['members', 'navigation', 'ai-accounts'].includes(tab) }">
         <button v-if="isDetail" class="settings-back" @click="selectTab(category)"><i class="ri-arrow-left-line"></i>返回{{ categoryInfo.label }}</button>
-        <template v-if="categoryEntries.length && tab !== 'appearance'">
+        <template v-if="categoryEntries.length && tab !== 'appearance' && tab !== 'common'">
           <h1 class="s-h1">{{ categoryInfo.label }}</h1><p class="s-intro">{{ categoryInfo.description }}</p>
           <p v-if="tab === 'management'" class="settings-scope">编辑权限与影响范围在各项设置中展示。</p>
           <div class="card settings-entry-list">
@@ -467,6 +468,7 @@ async function bindFeishu() {
         </template>
 
         <!-- 通知按来源分开，继续复用原面板与保存边界。 -->
+        <LookupSettingsPanel v-else-if="tab === 'lookup'" :key="session.readOwner" :owner="session.readOwner" />
         <NotificationSettingsPanel v-else-if="tab === 'notification-policy'" ref="notificationSettingsPanel" />
         <ProjectNotificationSettingsPanel v-else-if="tab === 'project-notifications'" />
         <TianrenNotificationSettingsPanel v-else-if="tab === 'tianren-notifications'" ref="tianrenNotificationPanel" />
@@ -598,6 +600,7 @@ async function bindFeishu() {
           </div>
           <HomeDateReminderSettings :key="session.userId" ref="homeDateSettings" />
           <div v-if="tab === 'common'" class="settings-shortcuts">
+            <button class="settings-shortcut" @click="selectTab('lookup')"><i class="ri-translate-2"></i><span>查词与翻译<small>划词、快捷键与自动收录 →</small></span></button>
             <button class="settings-shortcut" @click="selectTab('notes')"><i class="ri-quill-pen-line"></i><span>小记怎么帮我？<small>提醒与 AI 整理 →</small></span></button>
             <button class="settings-shortcut" @click="selectTab('reminders')"><i class="ri-notification-3-line"></i><span>调整通知<small>按提醒来源设置 →</small></span></button>
           </div>

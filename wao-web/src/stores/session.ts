@@ -1,3 +1,4 @@
+import { invalidateWordbook } from '@/composables/wordbookCache'
 import { clearHomeSummaries } from '@/utils/homeReadSummary'
 import { setOfflineDrawingOwner } from '@/utils/drawingWorkspace'
 import { isTransientReadFailure } from '@/utils/readRecovery'
@@ -69,8 +70,10 @@ export const useSessionStore = defineStore('session', () => {
     ) {
       throw new Error('请使用原账号重新登录，当前页面和草稿已保留。')
     }
-    if (account.value && (session.accountId !== account.value.accountId || session.member.id !== account.value.member.id))
+    if (account.value && (session.accountId !== account.value.accountId || session.member.id !== account.value.member.id)) {
+      invalidateWordbook(readOwner.value)
       clearHomeSummaries()
+    }
     setOfflineDrawingOwner(session.accountId, session.member.id)
     setDesktopCacheMember(session.member.id)
     account.value = session
@@ -164,6 +167,7 @@ export const useSessionStore = defineStore('session', () => {
       setOfflineDrawingOwner()
       setDesktopCacheMember('')
       clearHomeSummaries()
+      invalidateWordbook(readOwner.value)
       account.value = null
       pendingClaim.value = null
       initialized.value = true

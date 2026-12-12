@@ -41,6 +41,16 @@ class LookupServiceTest {
         verifyNoInteractions(accounts, api);
     }
 
+    @Test void ordinaryPhrasesAreCandidatesAndKeepTheirOriginalForm() {
+        when(api.complete(anyString(),anyString(),anyString(),anyString(),contains("普通短语"),
+                contains("Pursuing goal"),eq(DeepSeekPurpose.LOOKUP)))
+                .thenReturn("{\"entry\":true,\"answer\":\"追求目标\"}");
+        when(book.record("a",id,"Pursuing goal","追求目标")).thenReturn(
+                new WordbookService.Word("id","Pursuing goal","追求目标",1,false,1,null,null));
+        assertEquals("Pursuing goal", ask("Pursuing goal",null).word().term());
+        verify(book).record("a",id,"Pursuing goal","追求目标");
+    }
+
     @Test void noSentenceOrQuestionIsStored() {
         when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
                 eq(DeepSeekPurpose.LOOKUP))).thenReturn("明天发货。","例如","{\"entry\":false,\"answer\":\"明天发货\"}","invalid");
