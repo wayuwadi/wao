@@ -628,7 +628,12 @@ fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     }
     Ok(v["data"].clone())
 }
-fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
+fn open(
+    root: PathBuf,
+    args: &Value,
+    keychain: &mut Keychain,
+    remembered: Option<(&str, &str)>,
+) -> Result<(Vault, String)> {
     let cookies = Arc::new(reqwest::cookie::Jar::default());
     let (profile, client, identity) = if args["email"].is_string() {
         let c = Client::builder()
@@ -662,7 +667,11 @@ fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
     if profile != "local" && client.is_none() && !file.exists() {
         return Err("请先联网登录".into());
     }
-    let secret = keychain.secret(&profile, !file.exists())?;
+    // Only native Keychain data can supply this key. Authenticate the account
+    // and validate its profile before opening or creating any database.
+    let secret = saved_login::workspace_key(&profile, remembered, || {
+        keychain.secret(&profile, !file.exists())
+    })?;
     let db = connect(&file, &secret, false)?;
     let screenshot_key = hash(format!("wao-screenshot-v1/{profile}/{secret}").as_bytes());
     if let Some(identity) = identity {
@@ -672,7 +681,7 @@ fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
         set(&db, "device", &random()?[..32])?
     }
     set(&db, "profile", &profile)?;
-    Ok(Vault {
+    let vault = Vault {
         cookies,
         prepared: None,
         profile,
@@ -682,7 +691,8 @@ fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
         root,
         preview: None,
         avatar_cache: std::collections::HashMap::new(),
-    })
+    };
+    Ok((vault, secret))
 }
 fn info(v: &Vault) -> Result<Value> {
     let mut identity: Value =
@@ -1158,7 +1168,7 @@ async fn workspace(
             let v = authenticate()?;
             #[cfg(feature = "live-dev")]
             let v = if local_only {
-                open(root, &args, &mut Keychain::Once)?
+                open(root, &args, &mut Keychain::Once, None)?.0
             } else {
                 authenticate()?
             };

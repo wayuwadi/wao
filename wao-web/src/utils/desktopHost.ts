@@ -51,6 +51,7 @@ declare global {
         hint(): Promise<{ email: string; auto: boolean } | null>
         forget(): Promise<void>
         notice: string
+        passwordRequired?: boolean
       }
       taskAlarm?(account: string, member: string, change?: {
         key: string; expected: number; at: number; title: string; child: boolean

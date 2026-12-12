@@ -182,6 +182,26 @@ it('Mac 选择自动登录会启用钥匙串，账号和密码不落入网页存
   expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('sample-password')
   expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('demo@example.invalid')
 })
+it('Mac 旧凭据不可用时保留账号和偏好，明确要求输入且不再次提交已存凭据', async () => {
+  const open = vi.fn().mockResolvedValue(account)
+  const email = 'demo@example.invalid'
+  vi.stubGlobal('waoDesktop', { open, savedLogin: {
+    hint: async () => ({ email, auto: true }), passwordRequired: true, notice: '请输入一次 WAO 账号密码',
+  } })
+  await setup()
+  const input = wrapper!.get<HTMLInputElement>('input[type=password]')
+  expect(input.element.required).toBe(true)
+  expect(input.element.placeholder).toBe('输入账号密码')
+  expect(wrapper!.text()).toContain('请输入一次')
+  expect(wrapper!.get<HTMLInputElement>('input[type=email]').element.value).toBe(email)
+  wrapper!.get<HTMLButtonElement>('.email-submit').element.click()
+  expect(open).not.toHaveBeenCalled()
+  await input.setValue('temporary-sample')
+  await wrapper!.get('form').trigger('submit')
+  await flushPromises()
+  expect(open).toHaveBeenCalledExactlyOnceWith({ email, password: 'temporary-sample', remember: true, auto: true })
+})
+
 it('Mac 复用已存账号不回填密码，切换邮箱立即停止复用，支持清除', async () => {
   const open = vi.fn().mockRejectedValue('登录失败')
   const forget = vi.fn().mockResolvedValue(undefined)

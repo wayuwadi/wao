@@ -29,6 +29,7 @@ import {
   type AssetFailureMap,
 } from "./attachments";
 import type { Account } from "./transport";
+import { requiresLoginPassword } from "../../../wao-web/src/utils/desktopLogin";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
@@ -385,6 +386,7 @@ const savedLogin = {
   hint: () => call<LoginHint | null>("login_hint"),
   forget: () => call("forget_login"),
   notice: "",
+  passwordRequired: false,
 };
 const waitingForLogin = ref(false);
 let checkedLogin = false;
@@ -397,9 +399,12 @@ async function resumeLogin() {
     if (!hint?.auto || !navigator.onLine || session.value) return;
     return await open({ email: hint.email, automatic: true, saved: true });
   } catch (error) {
-    savedLogin.notice = String(error).includes("钥匙串")
-      ? "钥匙串未能自动解锁，请输入 WAO 账号密码登录。"
-      : "自动登录未成功，请检查网络或重新输入密码。";
+    const reason = String(error);
+    savedLogin.passwordRequired = requiresLoginPassword(reason);
+    if (reason.startsWith("旧版钥匙串")) savedLogin.notice = reason;
+    else savedLogin.notice = savedLogin.passwordRequired
+      ? "无法使用已存凭据，请输入 WAO 账号密码登录。"
+      : "自动登录未成功，请检查网络后重试。";
   } finally {
     clearTimeout(slowLogin);
     waitingForLogin.value = false;
@@ -414,6 +419,7 @@ async function open(args: object) {
     checkedLogin = true;
     const s = await call<Session>("open", args);
     savedLogin.notice = "";
+    savedLogin.passwordRequired = false;
 
     updater.reset();
     communicationBadge.value = { count: 0 };

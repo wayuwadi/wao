@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { desktopHost } from '@/utils/desktopHost'
+import { requiresLoginPassword } from '@/utils/desktopLogin'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { startFeishuLogin } from '@/api/feishu'
@@ -40,7 +41,8 @@ const email = ref(''),
 const savedEmail = ref('')
 const remember = ref(false)
 const automatic = ref(false)
-const canReuse = computed(() => !!savedEmail.value && email.value === savedEmail.value && !password.value)
+const passwordRequired = ref(false)
+const canReuse = computed(() => !passwordRequired.value && !!savedEmail.value && email.value === savedEmail.value && !password.value)
 async function loadSavedLogin() {
   if (!desktop?.savedLogin) return
   busy.value = true
@@ -51,6 +53,7 @@ async function loadSavedLogin() {
     email.value = savedEmail.value
     remember.value = !!hint
     automatic.value = !!hint?.auto
+    passwordRequired.value = !!desktop.savedLogin.passwordRequired
     error.value = desktop.savedLogin.notice
   } catch {
     error.value = '无法访问系统凭据库，仍可手动登录。'
@@ -67,6 +70,7 @@ async function forgetLogin() {
   try {
     await desktop.savedLogin.forget()
     desktop.savedLogin.notice = ''
+    desktop.savedLogin.passwordRequired = passwordRequired.value = false
     savedEmail.value = ''
     email.value = ''
     changeEmail()
@@ -257,6 +261,7 @@ async function submitEmail() {
       await router.replace(safeAuthTarget(props.target))
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : desktop && typeof reason === 'string' ? reason : '登录失败，请稍后重试。'
+    if (canReuse.value && requiresLoginPassword(error.value)) passwordRequired.value = true
   } finally {
     busy.value = false
   }
