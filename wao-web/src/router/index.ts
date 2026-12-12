@@ -254,6 +254,12 @@ const router = createRouter({
           meta: { module: 'request-monitoring', tabKind: 'module' },
         },
         {
+          path: 'lookup',
+          name: 'lookup',
+          component: () => import('@/views/LookupView.vue'),
+          meta: { module: 'lookup', tabKind: 'module' },
+        },
+        {
           path: 'text-polish',
           name: 'text-polish',
           component: () => import('@/views/TextPolishView.vue'),

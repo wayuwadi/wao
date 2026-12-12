@@ -21,6 +21,9 @@ mod saved_login;
 #[path = "ui_update.rs"]
 mod ui_update;
 
+#[path = "lookup.rs"]
+mod lookup;
+
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
@@ -1037,6 +1040,11 @@ async fn workspace(
     }
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
+        #[cfg(target_os = "macos")]
+        if action == "lookup" {
+            lookup::open(&app, &profile)?;
+            return Ok(Value::Null);
+        }
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
         }
@@ -1129,6 +1137,7 @@ async fn workspace(
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
+            lookup::clear(&app);
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
             }
@@ -1287,6 +1296,7 @@ async fn workspace(
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
+            lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {
                 if label.starts_with("reader-") || label.starts_with("chat-") {
@@ -1548,6 +1558,7 @@ pub fn run() {
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     tauri::Builder::default()
         .manage(State::default())
+        .manage(lookup::LookupState::default())
         .manage(screenshot::ScreenshotState::default())
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
         .plugin(
@@ -1578,6 +1589,7 @@ pub fn run() {
             workspace,
             workspace_snapshot,
             screenshot::screenshot_preferences,
+            lookup::lookup_input,
             screenshot::screenshot_start,
             screenshot::screenshot_history,
             screenshot::screenshot_manage,

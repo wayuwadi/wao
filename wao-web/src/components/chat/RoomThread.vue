@@ -17,6 +17,7 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import RoomCall from './RoomCall.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
+import { openLookup } from '@/composables/lookup'
 import ChatRichEditor from './ChatRichEditor.vue'
 import InlineMessageEditor from './InlineMessageEditor.vue'
 import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
@@ -815,6 +816,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   event.preventDefault()
   const seq = pending?.seq || m.seq
   const items: ContextAction[] = [
+    { id: 'translate', label: '翻译消息', icon: 'ri-translate-2', disabled: !m.body, run: () => openLookup({ text: body(m), translateOnly: true }) },
     { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
     ...emojis.map(e => ({
       id: e,

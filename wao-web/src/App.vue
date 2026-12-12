@@ -9,6 +9,7 @@ import { clearToasts } from '@/composables/toast'
 import { RouterView, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
+import LookupHost from '@/components/lookup/LookupHost.vue'
 import WebScreenshotHost from '@/components/screenshot/WebScreenshotHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
 import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
@@ -76,6 +77,7 @@ onBeforeUnmount(() => {
     <SessionRecovery v-if="useSessionStore().recoveryRequired" />
     <ToastHost />
     <WebScreenshotHost />
+    <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />
     <ConversationUrgentAlert />
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />

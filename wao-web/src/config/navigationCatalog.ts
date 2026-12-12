@@ -80,6 +80,7 @@ const CATALOG_DETAILS: NavigationCatalogSection['items'] = [
     description: '配置自动任务并查看运行结果。',
     keywords: ['流程', '定时任务', '自动任务', '自动化任务'],
   },
+  { id: 'lookup', description: '中英互译，复习自己的单词。', keywords: ['翻译', '英语', '词典', '单词本'] },
   {
     id: 'text-polish',
     description: '用可编辑的方法提示词润色长文，并回看每次前后对照。',
@@ -147,6 +148,7 @@ const DOMAINS: Array<{
     icon: 'ri-sparkling-line',
     description: '对话、执行与自动化工作。',
     ids: [
+      'lookup',
       'text-polish',
       'automation',
       'capabilities',

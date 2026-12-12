@@ -64,3 +64,19 @@ it("不接受裸字母或重复功能键，不影响已生效的绑定", async (
   expect(errors).toContain("隐藏或恢复贴图");
   expect(readShortcuts()[5]).toBe("F4");
 });
+
+it("划词仅显式设置后注册一次，清空停用", async () => {
+  const keys = readShortcuts()
+  expect(keys.at(-1)).toBe("")
+  keys[keys.length - 1] = "CommandOrControl+Alt+L"
+  const quick = vi.fn()
+  await applyShortcuts(keys, quick)
+  const handler = vi.mocked(register).mock.calls.at(-1)![1]
+  handler({state:"Pressed", id:1, shortcut:"L"})
+  handler({state:"Released", id:1, shortcut:"L"})
+  expect(quick).toHaveBeenCalledExactlyOnceWith("lookup")
+  keys[keys.length - 1] = ""
+  vi.clearAllMocks()
+  await applyShortcuts(keys, quick)
+  expect(register).not.toHaveBeenCalledWith("CommandOrControl+Alt+L", expect.any(Function))
+})

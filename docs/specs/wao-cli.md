@@ -1,5 +1,7 @@
 # WAO CLI 规格与能力台账
 
+[查词与个人单词本](../api.md#查词与个人单词本)仅供登录账号交互使用。CLI 未新增查词、翻译和词本命令，已有令牌不获得读取或修改个人单词本、消耗查词额度的权限。
+
 小记「分享到聊天」复用交互式成员会话和[成员消息附件](../api.md#成员消息)，需用户选择会话并确认发送。CLI 的 `notes create` 仍只创建小记，工作区 MCP 令牌不获得收件人查询、聊天发送或附件读取权限。未来支持自动化分享前需单独设计收件人确认与会话授权。
 
 星狮 DevOps 设备授权使用 `wao connections devops status|environments|sync|restore`，以及本机 stdio 工具 `devops_environments`。需要新 `vault_devops` CLI 操作授权，管理范围为当前成员和设备的密文条目。CLI 固定使用星狮官方服务地址，优先验证 WAO 授权，再检查团队 CLI 的既有本机授权。授权密钥留在同一设备的 macOS 钥匙串。见 [密码本 CLI API](../api.md#密码本-cli) 和 [CLI 使用说明](../../wao-cli/README.md#星狮-devops)。

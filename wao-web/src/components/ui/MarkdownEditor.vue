@@ -71,6 +71,7 @@ import { countCharacters } from '@/utils/characterCount'
 import { editorBlockImages } from '@/utils/richDoc'
 import { notePreviewSource } from '@/utils/notePreviewImages'
 import ArticleImageAction from './ArticleImageAction.vue'
+import { openLookup, lookupSentence } from '@/composables/lookup'
 import SelectionImageAction from './SelectionImageAction.vue'
 import ImageCopyMenu from './ImageCopyMenu.vue'
 import SettingsDialogShell from './SettingsDialogShell.vue'
@@ -1207,6 +1208,16 @@ function shouldShowSelection({ editor: e, from, to, state }: MenuContext) {
 
 const component = getCurrentInstance()
 const selectionActionsEnabled = computed(() => props.polishable || props.taskable)
+function lookupSelection() {
+  const e = editor.value
+  if (!e || !selectedText.value) return
+  const { $from, $to } = e.state.selection
+  const context = $from.sameParent($to)
+    ? lookupSentence($from.parent.textContent, $from.parentOffset, $to.parentOffset) : ''
+  openLookup({ text: selectedText.value, context, anchor: selectionMenuEl.value?.getBoundingClientRect() })
+  hideSelectionMenu()
+}
+
 function startSelectionImage() {
   const e = editor.value
   if (!e || props.readonly || !props.selectionImage) return
@@ -3015,6 +3026,7 @@ onBeforeUnmount(() => {
           :options="{ strategy: 'fixed', placement: 'top', offset: 8, flip: true, shift: { padding: 8 } }"
         >
           <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="hideSelectionMenu(); editor.commands.focus()">
+            <button v-if="selectedText && !linkSelectionActive && !composing" type="button" title="查词或翻译" aria-label="查词或翻译" @mousedown.prevent @click="lookupSelection"><i class="ri-translate-2" aria-hidden="true"></i></button>
             <button type="button" title="添加到待办" aria-label="添加到待办" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" class="selection-task" @mousedown.prevent @click="addSelectionTask"><i class="ri-checkbox-circle-line" aria-hidden="true"></i></button>
             <button type="button" title="润色选中文字" aria-label="润色选中文字" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" @mousedown.prevent @click="startPolish"><i class="ri-magic-line" aria-hidden="true"></i></button>
             <button type="button" class="selection-generate" title="根据选中文字生图" aria-label="生图" v-if="selectionImage && selectedText && !linkSelectionActive" @mousedown.prevent @click="startSelectionImage"><i class="ri-image-add-line" aria-hidden="true"></i><span>生图</span></button>
@@ -3099,6 +3111,7 @@ onBeforeUnmount(() => {
       <EditorContent
         :editor="editor"
         class="md-body"
+        :data-lookup-reader="(readonly || !(advanced || linkControls || polishable || taskable || selectionImage)) && !findOpen && !composing ? '' : undefined"
         @contextmenu="openTableMenu"
         @mousedown.capture="preserveTableSelection"
         :style="{ minHeight: minHeight + 'px' }"

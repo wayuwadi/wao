@@ -177,7 +177,9 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         return Ok(error(400, "路径无效"));
     }
     let chat = label.starts_with("chat-");
-    if label != "main" && !(chat && !dest.path().contains('%') && (
+    let dictionary = label.starts_with("lookup-");
+    let lookup_request = (chat || dictionary) && lookup::allowed(req.method().as_str(), dest.path());
+    if label != "main" && !lookup_request && !(chat && !dest.path().contains('%') && (
         (req.method() == "GET" && dest.path() == "/api/auth/session")
         || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
     )) {
@@ -207,7 +209,7 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
             error(503, "离线工作中，此功能需要联网登录")
         });
     };
-    if chat && label != communication_label(&profile) {
+    if (dictionary && !lookup::owns(label, &profile)) || (chat && label != communication_label(&profile)) {
         return Ok(error(403, "工作区已切换"));
     }
     // A session-changing request must go through open(), which switches the encrypted vault, too.
@@ -364,7 +366,7 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
 
 pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     #[cfg(feature = "live-dev")]
-    if label == "main" || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
+    if label == "main" || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
     }
     #[cfg(not(feature = "live-dev"))]
@@ -476,7 +478,7 @@ pub(super) fn serve(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let response = if path.starts_with("/api/") {
-            if main || label.starts_with("chat-") {
+            if main || label.starts_with("lookup-") || label.starts_with("chat-") {
                 forward(&app, &label, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
             } else {
                 error(403, "无权访问此资源")

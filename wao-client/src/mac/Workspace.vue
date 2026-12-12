@@ -976,6 +976,15 @@ async function quick(kind: string) {
     catch (e) { error.value = String(e); }
     return;
   }
+  if (kind === "lookup") {
+    if (windows || !session.value || updating.value) return;
+    try {
+      await call("lookup");
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+    }
+    return;
+  }
   if (kind === "screenshot") {
     try {
       await startDesktopScreenshot({ target: "free" });
@@ -1497,6 +1506,7 @@ defineExpose({
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
       </label>
       <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
+      <p v-if="!windows">划词翻译默认关闭。可填 CommandOrControl+Alt+L，应用后在其他应用选中文字按 ⌘⌥L，核对选区后按回车查询。首次读取需要辅助功能权限，无法读取时可粘贴。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
       <h3>截图与贴图</h3>

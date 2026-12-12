@@ -1,0 +1,53 @@
+package cn.wayuwa.wao.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.dto.AiRunAccountDto;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.TransientDataAccessResourceException;
+
+class LookupServiceTest {
+    private final AiAccountService accounts = mock(AiAccountService.class);
+    private final DeepSeekApiClient api = mock(DeepSeekApiClient.class);
+    private final WordbookService book = mock(WordbookService.class);
+    private final LookupService service = new LookupService(accounts, api, new ObjectMapper(), book);
+    private final UUID id = UUID.randomUUID();
+
+    LookupServiceTest() {
+        when(accounts.defaultDocumentPolishAccount()).thenReturn(
+                new AiRunAccountDto("1","deepseek","test","api_key","","fake","base","model",""));
+    }
+    private LookupService.Result ask(String text, String question) {
+        return service.lookup("a", new LookupService.Query(id,text,LookupService.Language.ZH,question,null,false));
+    }
+    @Test void retryIsPrivateAndDoesNotPayTwice() {
+        when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
+                eq(DeepSeekPurpose.ASSISTANT))).thenReturn("{\"entry\":true,\"answer\":\"跟进\"}");
+        when(book.record("a",id,"follow up","跟进")).thenThrow(new TransientDataAccessResourceException("busy"))
+                .thenReturn(new WordbookService.Word("id","follow up","跟进",1,false,1,null,null));
+        assertTrue(ask("follow up",null).pending());
+        assertThrows(BadRequestException.class, () -> service.retry("b",id));
+        assertEquals(1, service.retry("a",id).word().hits());
+        verify(accounts).defaultDocumentPolishAccount();
+    }
+    @Test void repeatedWordUsesOnlyCurrentAccountsMeaning() {
+        when(book.savedMeaning("a", "ship")).thenReturn("发布");
+        when(book.record("a",id,"ship","发布")).thenReturn(
+                new WordbookService.Word("id","ship","发布",2,false,2,null,null));
+        assertEquals(2, ask("ship", null).word().hits());
+        verifyNoInteractions(accounts, api);
+    }
+
+    @Test void noSentenceOrQuestionIsStored() {
+        when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
+                eq(DeepSeekPurpose.ASSISTANT))).thenReturn("明天发货。","例如","{\"entry\":false,\"answer\":\"明天发货\"}","invalid");
+        ask("We ship tomorrow.",null);
+        ask("ship","例子");
+        ask("We ship tomorrow",null);
+        assertThrows(BadRequestException.class, () -> ask("flag",null));
+        verify(book,never()).record(any(), any(), any(), any());
+    }
+}

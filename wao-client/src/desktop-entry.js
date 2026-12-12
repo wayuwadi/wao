@@ -4,7 +4,22 @@ import { getCurrentWindow, LogicalSize, LogicalPosition } from '@tauri-apps/api/
 import { invoke } from '@tauri-apps/api/core'
 
 const params = new URLSearchParams(location.search)
-if (params.has('screenshotOverlay')) {
+
+if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('lookup-')) {
+  void (async () => {
+    const [, , { default: LookupWindow }] = await Promise.all([
+      import('../../wao-web/src/styles/tokens.css'),
+      import('../../wao-web/node_modules/remixicon/fonts/remixicon.css'),
+      import('../../wao-web/src/components/lookup/LookupWindow.vue'),
+    ])
+    const win = getCurrentWindow()
+    createApp(LookupWindow, {
+      read: () => invoke('lookup_input'),
+      close: () => win.close(),
+      pin: value => win.setAlwaysOnTop(value),
+    }).mount(document.getElementById('app'))
+  })()
+} else if (params.has('screenshotOverlay')) {
   void (async () => {
     const [, , compMod] = await Promise.all([
       import('../../wao-web/src/styles/tokens.css'),

@@ -8,6 +8,7 @@ export const commands = [
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
   { id: "recoverPins", label: "恢复鼠标操作", key: "wao-recover-pins", fallback: "Alt+F4" },
+  { id: "lookup", label: "划词翻译", key: "wao-lookup", fallback: "" },
 ] as const;
 
 export function readShortcuts() {

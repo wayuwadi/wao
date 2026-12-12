@@ -1430,7 +1430,7 @@ onMounted(() => void loadPins())
           <div class="note-content" :class="{ 'has-images': notePreviews.get(note.id)?.length }" @click="openInlineImage">
             <div class="note-body" :ref="value => setNotePreviewBody(note.id, value)"><div v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id)" class="focus-note-preview">
               <div class="focus-note-summary"><span class="focus-note-duration">专注 {{ focusSummaries.get(note.id)!.duration }}</span><span class="focus-note-time">{{ focusSummaries.get(note.id)!.time }}</span></div>
-              <div class="focus-note-excerpt" v-html="compactFocusBodies.get(note.id)"></div>
+              <div class="focus-note-excerpt" data-lookup-reader v-html="compactFocusBodies.get(note.id)"></div>
 
             </div><MarkdownEditor v-else :search-request="String(searchRequest)" :search-term="searchFocus.id === note.id ? searchFocus.term : ''" :ref="value => setNoteEditor(note.id, value)" :model-value="displayedMarkdown(note) || note.title" :document="displayedContent(note).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="cardActiveImages[note.id] ?? null" bare advanced allow-h1 :min-height="0" @image-reference="locateCardImage(note.id, $event)" @character-count="onNoteCharacterCount(note.id, $event)" /></div>
             <aside v-if="notePreviews.get(note.id)?.length" class="note-images" :class="{ expanded: isNotePreviewExpanded(note.id) }" aria-label="小记图片总览">

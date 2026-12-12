@@ -47,6 +47,7 @@ export type ModuleId =
   | 'devices'
   | 'request-monitoring'
   | 'data-center'
+  | 'lookup'
   | 'text-polish'
   | 'dashboard'
   | 'drawings'

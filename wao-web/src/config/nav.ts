@@ -210,6 +210,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
     icon: 'ri-database-2-line',
     path: '/data-center',
   },
+  lookup: { id: 'lookup', label: '查词', icon: 'ri-book-open-line', path: '/lookup' },
   'text-polish': {
     id: 'text-polish',
     label: '润色',
@@ -311,7 +312,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
 /** 全体用户共用的主菜单；顺序和名称只随代码发布变更。 */
 export const FIXED_NAV_IDS = [
   'home', 'communication', 'notes', 'todo', 'knowledge', 'files', 'drawings', 'vault',
-  'calendar', 'navigation',
+  'calendar', 'navigation', 'lookup',
 ] as const satisfies readonly ModuleId[]
 export const FIXED_BUILTIN_MENUS: BuiltinMenuConfig[] = FIXED_NAV_IDS.map((id, index) => ({
   id, label: MODULES[id].label, icon: MODULES[id].icon,
@@ -457,6 +458,7 @@ export const DEFAULT_BUILTIN_MENUS: BuiltinMenuConfig[] = (
       order: 70,
       visible: false,
     },
+    { id: 'lookup', label: '查词', icon: 'ri-book-open-line', group: 'TOOLS', order: 3, visible: true },
     {
       id: 'text-polish',
       label: '润色',

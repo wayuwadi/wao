@@ -1,5 +1,21 @@
 # 接口入口
 
+## 查词与个人单词本
+
+网页、Mac 工作区、独立消息窗和跨应用查词窗使用登录会话。服务端从会话取得个人账号，响应沿用 `ApiResponse<T>`。查词不限于某个项目或组织。词本搜索不在 URL 传关键词。V232 新增个人词条与操作回执，已退役的单词本不参与迁移。
+
+| 接口 | 请求和结果 |
+| --- | --- |
+| `POST /api/lookup` | 提交 `{ requestId, text, target, translateOnly, question?, context? }`。每次主动查询使用新 UUID，重试复用。原文最多 4000 字，目标为 ZH 或 EN。追问最多 500 字，可主动附上 1000 字以内的原句。返回 `{ answer, word, pending }`。 |
+| `POST /api/lookup/{requestId}/retry` | 自动收录失败时仅补写同一账号的词条。优先核对持久化回执，进程内失败结果最多保留 10 分钟的重试资格。过期或服务重启且没有回执时需重新查询。 |
+| `POST /api/wordbook/search` | `{ search, frequent, mastered?, page }`。检索本人的单词和释义，按最近或高频降序，学习状态不传时返回全部，页码从 0 开始，每页最多 50 条。 |
+| `PATCH /api/wordbook/{id}` | `{ mastered, revision }` 标记已掌握或恢复学习。 |
+| `DELETE /api/wordbook/{id}?revision=…` | 移除本人词条。修改与移除均检查版本，冲突后刷新再操作。 |
+
+词条字段为 `id, term, meaning, hits, mastered, revision, firstSeen, lastSeen`。查到的英文词和短语自动收录，同一账号重复查询复用简释并递增次数。相同请求重试只计一次。整句、强制翻译、追问和打开已有词条都不增加次数。词本不存消息、原句、来源或追问历史。
+
+新词、翻译与追问使用已启用的文本模型 API 账号及 AI 问答用途额度。无账号或用途未授权时明确提示，不转交持久化任务队列。独立消息窗和查词窗只新增查词与补写请求，不开放词本列表与管理操作。工作区 MCP 和 CLI 没有新增授权。
+
 ## 待办自然语言 AI 异步解析与执行（2026-12-04）
 
 浏览器登录会话可调用以下接口提交自然语言任务创建/更新指令并追踪后台执行状态；默认 `autoApply=true` 在 AI 完成后于独立事务内经既有 `TaskService`、`TaskLabelService` 与 `TaskChangeStream` 自动落库，仅在 `UPDATE` 遇到并发版本冲突时暂停为 `CONFLICT` 交由用户核对：

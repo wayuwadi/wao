@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { reactive } from 'vue'
+import LookupHost from '@/components/lookup/LookupHost.vue'
+import LookupCard from '@/components/lookup/LookupCard.vue'
+import LookupView from '@/views/LookupView.vue'
+import LookupWindow from '@/components/lookup/LookupWindow.vue'
+import { lookup, searchWords, retryWord, type Word } from '@/api/lookup'
+import {
+  defaultTarget,
+  lookupSentence,
+  openLookup,
+  readLookupSelection,
+} from '@/composables/lookup'
+
+const session = reactive({ readOwner: 'a' })
+vi.mock('@/stores/session', () => ({ useSessionStore: () => session }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/notes', fullPath: '/notes' }) }))
+vi.mock('@/api/lookup', () => ({
+  lookup: vi.fn(),
+  searchWords: vi.fn(),
+  updateWord: vi.fn(),
+  retryWord: vi.fn(),
+}))
+
+const word: Word = {
+  id: 'a',
+  term: 'ship',
+  meaning: '发布',
+  hits: 2,
+  mastered: false,
+  revision: 2,
+  firstSeen: '2026-12-01',
+  lastSeen: '2026-12-10',
+}
+const result = { word, answer: '发布', pending: false }
+beforeEach(() => {
+  vi.resetAllMocks()
+  session.readOwner = 'a'
+  localStorage.clear()
+  vi.mocked(lookup).mockResolvedValue(result)
+  vi.mocked(searchWords).mockResolvedValue([word])
+})
+afterEach(() => {
+  document.body.replaceChildren()
+})
+
+it('仅在消息和授权正文读取选区，划选不触发请求', async () => {
+  const host = mount(LookupHost)
+  const root = document.createElement('div')
+  root.innerHTML = '<div class="im-bubble"><span class="im-body">We ship tomorrow.</span></div>'
+  document.body.appendChild(root)
+  const node = root.querySelector('span')!.firstChild!
+  const range = new Range()
+  range.setStart(node, 3)
+  range.setEnd(node, 7)
+  range.getBoundingClientRect = () => new DOMRect(5, 5, 50, 20)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  await flushPromises()
+  expect(lookup).not.toHaveBeenCalled()
+  document.querySelector<HTMLButtonElement>('.lookup-trigger')!.click()
+  await flushPromises()
+  expect(lookup).not.toHaveBeenCalled()
+  document.querySelector<HTMLButtonElement>('.lookup-card .wao-button')!.click()
+  await flushPromises()
+  expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ text: 'ship', context: undefined }))
+  expect(document.body.textContent).toContain('查过 2 次')
+  root.querySelector('span')!.className = ''
+  expect(readLookupSelection()).toBeUndefined()
+  host.unmount()
+})
+
+it('语境仅在主动追问时附加，查看词本不发起查词', async () => {
+  expect(defaultTarget('跟进')).toBe('EN')
+  expect(lookupSentence('Hi. We ship tomorrow. Bye', 7, 11)).toBe('We ship tomorrow')
+  const card = mount(LookupCard, {
+    props: { input: { text: 'ship', word, context: 'We ship tomorrow' }, pinned: false },
+  })
+  await flushPromises()
+  expect(lookup).not.toHaveBeenCalled()
+  await card.get('.actions button').trigger('click')
+  expect(lookup).toHaveBeenCalledWith(
+    expect.objectContaining({ context: 'We ship tomorrow', translateOnly: true }),
+  )
+  card.unmount()
+})
+
+it('未收录保留答案，仅补写相同请求', async () => {
+  vi.mocked(lookup).mockResolvedValueOnce({ word: null, pending: true, answer: '发布' })
+  vi.mocked(retryWord).mockResolvedValueOnce(result)
+  const card = mount(LookupCard, { props: { input: { text: 'ship' }, pinned: false } })
+  await flushPromises()
+  expect(card.text()).toContain('发布')
+  await card.get('.body button').trigger('click')
+  await flushPromises()
+  expect(retryWord).toHaveBeenCalledWith(vi.mocked(lookup).mock.calls[0]![0].requestId)
+  expect(lookup).toHaveBeenCalledTimes(1)
+  expect(card.text()).toContain('已收录')
+  card.unmount()
+})
+
+it('切换账号清除草稿和词条，迟到的旧响应不再显示', async () => {
+  let release!: (w: Word[]) => void
+  vi.mocked(searchWords)
+    .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+    .mockResolvedValue([])
+  const view = mount(LookupView)
+  await view.get('textarea').setValue('secret')
+  session.readOwner = 'b'
+  release([word])
+  await flushPromises()
+  expect(view.get('textarea').element.value).toBe('')
+  expect(view.text()).not.toContain('ship')
+  view.unmount()
+})
+
+it('Mac 无权限可手动粘贴，预览不会上传', async () => {
+  const win = mount(LookupWindow, {
+    props: { read: async () => ({ text: '', permission: false }), pin: vi.fn(), close: vi.fn() },
+  })
+  await flushPromises()
+  expect(win.text()).toContain('辅助功能')
+  await win.get('textarea').setValue('ship')
+  expect(lookup).not.toHaveBeenCalled()
+  await win.get('form').trigger('submit')
+  await flushPromises()
+  expect(lookup).toHaveBeenCalledOnce()
+  win.unmount()
+})
+
+it('主动连续查询忽略先发后到的结果', async () => {
+  localStorage.setItem('wao-lookup-disclosure:a', '1')
+  const active = mount(LookupHost)
+  let finish!: (v: typeof result) => void
+  vi.mocked(lookup).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  openLookup({ text: 'old' })
+  await flushPromises()
+  openLookup({ text: 'ship' })
+  await flushPromises()
+  finish({ ...result, answer: '旧释义' })
+  await flushPromises()
+  expect(document.body.textContent).not.toContain('旧释义')
+  expect(document.body.textContent).toContain('发布')
+  active.unmount()
+})
