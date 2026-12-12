@@ -526,11 +526,11 @@
   --wao-shot-hud-border: rgba(26, 28, 35, 0.12);
   --wao-shot-hud-text: #1a1c23;
   --wao-shot-hud-muted: #5a5e6b;
-  --wao-shot-hud-hover: rgba(67, 88, 214, 0.1);
+  --wao-shot-hud-hover: rgba(31, 35, 41, 0.08);
   --wao-shot-mask: rgba(12, 16, 28, 0.46);
-  --wao-shot-selection-ring: #4358d6;
+  --wao-shot-selection-ring: #3370ff;
   --wao-shot-handle-bg: #ffffff;
-  --wao-shot-handle-border: #4358d6;
+  --wao-shot-handle-border: #3370ff;
   --wao-shot-pin-bg: rgba(255, 255, 255, 0.98);
 }
 :root[data-theme='dark'] {

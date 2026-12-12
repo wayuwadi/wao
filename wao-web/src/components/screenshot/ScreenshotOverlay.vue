@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RegionCapture from './RegionCapture.vue'
+import CaptureIcon from './CaptureIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   clampRect,
@@ -82,19 +84,57 @@ const STROKE_WIDTHS = [
   { label: '粗', value: 8 },
 ]
 
-const TOOLS: Array<{ id: AnnotationTool; label: string; icon: string }> = [
-  { id: 'select', label: '选区/调整', icon: 'ri-cursor-line' },
-  { id: 'rect', label: '矩形', icon: 'ri-rectangle-line' },
-  { id: 'ellipse', label: '椭圆', icon: 'ri-circle-line' },
-  { id: 'arrow', label: '箭头', icon: 'ri-arrow-right-up-line' },
-  { id: 'line', label: '直线', icon: 'ri-subtract-line' },
-  { id: 'brush', label: '画笔', icon: 'ri-pencil-line' },
-  { id: 'marker', label: '荧光笔', icon: 'ri-mark-pen-line' },
-  { id: 'mosaic', label: '马赛克', icon: 'ri-grid-line' },
-  { id: 'blur', label: '模糊', icon: 'ri-blur-off-line' },
-  { id: 'text', label: '文字', icon: 'ri-text' },
-  { id: 'step', label: '序号', icon: 'ri-list-ordered' },
+const TOOLS: Array<{ id: AnnotationTool; label: string }> = [
+  { id: 'select', label: '选区/调整' },
+  { id: 'rect', label: '矩形' },
+  { id: 'ellipse', label: '椭圆' },
+  { id: 'line', label: '直线' },
+  { id: 'arrow', label: '箭头' },
+  { id: 'brush', label: '画笔' },
+  { id: 'text', label: '文字' },
+  { id: 'step', label: '序号' },
+  { id: 'mosaic', label: '马赛克' },
+  { id: 'blur', label: '模糊' },
+  { id: 'marker', label: '荧光笔' },
 ]
+
+const regionMode = ref<'gif' | 'scroll' | null>(null)
+let initialMode: ScreenshotSessionInfo['initialMode']
+const moreOpen = ref(false)
+const toolbar = ref<HTMLElement | null>(null)
+const manualPosition = ref<Point>()
+let grip: Point | undefined
+const barSize = reactive({ width: 830, height: 40 })
+let observer: ResizeObserver | undefined
+watch(toolbar, el => {
+  observer?.disconnect()
+  if (el && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(() => {
+      barSize.width = el.offsetWidth
+      barSize.height = el.offsetHeight
+    })
+    observer.observe(el)
+  }
+})
+function grab(event: PointerEvent) {
+  if (!toolbarPos.value) return
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  grip = { x: event.clientX - toolbarPos.value.x, y: event.clientY - toolbarPos.value.y }
+}
+function moveBar(event: PointerEvent) {
+  if (!grip) return
+  manualPosition.value = { x: event.clientX - grip.x, y: event.clientY - grip.y }
+}
+
+function configure(mode: 'scroll' | 'gif') {
+  if (!selection.value || !props.desktopBridge?.region || busy.value || props.editingPin) return
+  if (historyIndex.value >= 0) return showNotice('请先退出历史回看')
+  if (annotations.value.length) return showNotice('请先撤销标注，再采集实时画面')
+  if (selection.value.width < 32 || selection.value.height < 32) return showNotice('请框选至少 32 × 32 的区域')
+  moreOpen.value = false
+  ocrState.value.open = false
+  regionMode.value = mode
+}
 
 const rootEl = ref<HTMLElement | null>(null)
 const mainCanvas = ref<HTMLCanvasElement | null>(null)
@@ -231,7 +271,13 @@ const magnifierPos = computed(() =>
 
 const toolbarPos = computed(() => {
   if (!selection.value || drag.value.kind === 'create') return null
-  return placeToolbar(selection.value, historyIndex.value < 0 ? viewport : { width: window.innerWidth, height: window.innerHeight }, { width: 728, height: 100 })
+  const bounds = historyIndex.value < 0 ? viewport : { width: window.innerWidth, height: window.innerHeight }
+  const pos = manualPosition.value
+  if (pos) return {
+    x: Math.max(8, Math.min(pos.x, bounds.width - barSize.width - 8)),
+    y: Math.max(8, Math.min(pos.y, bounds.height - barSize.height - 8)),
+  }
+  return placeToolbar(selection.value, bounds, barSize, 12)
 })
 
 const activeHoverRect = computed(() => (selection.value ? null : hoverTarget.value))
@@ -405,6 +451,8 @@ function localPoint(event: PointerEvent | MouseEvent): Point {
 }
 
 function onPointerDown(event: PointerEvent) {
+  moreOpen.value = false
+  manualPosition.value = undefined
   if (event.button === 2) return
   if (textDraft.value.open) {
     commitTextAnnotation()
@@ -590,6 +638,12 @@ function onPointerUp(event: PointerEvent) {
   }
   drag.value = { kind: 'none' }
   scheduleDraw()
+  if (currentDrag.kind === 'create' && selection.value && initialMode) {
+    const mode = initialMode
+    initialMode = undefined
+    if (mode === 'ocr') void runOcr()
+    else configure(mode)
+  }
 }
 
 function onContextMenu(event: MouseEvent) {
@@ -679,6 +733,7 @@ function commitTextAnnotation() {
 }
 
 function pinSelection() {
+  if (regionMode.value) return
   if (selection.value) void commitAction('pin')
   else showNotice('请先框选，或单击吸附区域')
 }
@@ -752,7 +807,7 @@ async function runOcr() {
     ocrState.value = {
       open: true,
       loading: false,
-      error: '浏览器端暂不支持离线 OCR，请使用 WAO 桌面端（Mac / Windows）体验离线文字识别。',
+      error: '浏览器端暂不支持离线 OCR，请使用 WAO Mac 提取文字。',
       result: null,
     }
     return
@@ -816,6 +871,7 @@ async function openPermission(kind: 'screen' | 'accessibility') {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (regionMode.value) return
   if (textDraft.value.open) {
     if (textDraft.value.composing || event.isComposing) return
     if (event.key === 'Escape') {
@@ -834,6 +890,11 @@ function onKeydown(event: KeyboardEvent) {
 
   if (busy.value) return
   if (ocrState.value.open && event.key !== 'Escape') return
+  if (!mod && (key === 'g' || key === 'l') && props.desktopBridge?.region && selection.value) {
+    event.preventDefault()
+    configure(key === 'g' ? 'gif' : 'scroll')
+    return
+  }
   if (key === 'f3' && props.mode === 'desktop') {
     event.preventDefault()
     pinSelection()
@@ -994,6 +1055,7 @@ onMounted(async () => {
       const displayIndex = Number(params.get('display') || '0')
       const info = await props.desktopBridge.getSession(sessionId, displayIndex)
       session.value = info
+      initialMode = info.initialMode
       stopPin = await props.desktopBridge.onPin?.(pinSelection)
       if (disposed) { stopPin?.(); return }
       viewport.width = info.width
@@ -1019,6 +1081,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  observer?.disconnect()
   disposed = true
   stopPin?.()
   window.removeEventListener('keydown', onKeydown, true)
@@ -1032,6 +1095,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="rootEl"
+    :inert="!!regionMode"
     class="wao-shot-overlay"
     :class="{ 'is-web': mode === 'web' }"
     role="application"
@@ -1054,7 +1118,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="sizeBadgeText && !loadError"
+      v-if="sizeBadgeText && !loadError && !regionMode"
       class="wao-shot-size-badge"
       :style="sizeBadgeStyle"
     >
@@ -1097,147 +1161,58 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="toolbarPos && !loadError"
+      v-if="toolbarPos && !loadError && !regionMode"
+      ref="toolbar"
       class="wao-shot-toolbar"
       :style="{ left: `${toolbarPos.x}px`, top: `${toolbarPos.y}px` }"
       @pointerdown.stop
       @dblclick.stop
     >
       <div class="wao-shot-bar-row">
-        <div class="wao-shot-group">
-          <button
-            v-for="tool in TOOLS"
-            :key="tool.id"
-            type="button"
-            class="wao-shot-icon-btn"
-            :class="{ active: activeTool === tool.id }"
-            :title="tool.label"
-            :aria-label="tool.label"
-            @click="activeTool = tool.id; selectedId = ''"
-          >
-            <i :class="tool.icon" aria-hidden="true"></i>
+        <button class="wao-shot-icon-btn grip" title="拖动工具栏" aria-label="拖动工具栏"
+          @pointerdown.prevent="grab" @pointermove="moveBar" @lostpointercapture="grip = undefined">
+          <CaptureIcon name="grip" />
+        </button>
+        <template v-for="tool in TOOLS" :key="tool.id">
+          <span v-if="tool.id === 'mosaic'" class="wao-shot-sep"></span>
+          <button type="button" class="wao-shot-icon-btn" :class="{ active: activeTool === tool.id && tool.id !== 'select' }"
+            :title="tool.label" :aria-label="tool.label" :aria-pressed="activeTool === tool.id"
+            @click="activeTool = tool.id; selectedId = ''; moreOpen = false">
+            <CaptureIcon :name="tool.id" />
           </button>
-        </div>
-
-        <span class="wao-shot-sep" aria-hidden="true"></span>
-
-        <div class="wao-shot-group">
-          <button
-            type="button"
-            class="wao-shot-icon-btn"
-            title="撤销 (⌘/Ctrl+Z)"
-            aria-label="撤销"
-            :disabled="!undoStack.length"
-            @click="undo"
-          >
-            <i class="ri-arrow-go-back-line" aria-hidden="true"></i>
-          </button>
-          <button
-            type="button"
-            class="wao-shot-icon-btn"
-            title="重做 (⌘/Ctrl+Shift+Z)"
-            aria-label="重做"
-            :disabled="!redoStack.length"
-            @click="redo"
-          >
-            <i class="ri-arrow-go-forward-line" aria-hidden="true"></i>
-          </button>
-        </div>
-
-        <span class="wao-shot-sep" aria-hidden="true"></span>
-
-        <div class="wao-shot-group actions">
-          <button
-            v-if="!editingPin"
-            type="button"
-            class="wao-shot-icon-btn"
-            title="贴图到屏幕 (F3 / ⌘T)"
-            aria-label="贴图"
-            :disabled="busy"
-            @click="commitAction('pin')"
-          >
-            <i class="ri-pushpin-line" aria-hidden="true"></i>
-          </button>
-          <button
-            type="button"
-            class="wao-shot-icon-btn"
-            title="OCR 识别文字 (O)"
-            aria-label="OCR 识别"
-            :disabled="busy"
-            @click="runOcr"
-          >
-            <i class="ri-text-spacing" aria-hidden="true"></i>
-          </button>
-          <button
-            v-if="!editingPin"
-            type="button"
-            class="wao-shot-icon-btn"
-            title="保存到本地 (⌘/Ctrl+S)"
-            aria-label="保存"
-            :disabled="busy"
-            @click="commitAction('save')"
-          >
-            <i class="ri-download-2-line" aria-hidden="true"></i>
-          </button>
-          <button
-            v-if="!editingPin"
-            type="button"
-            class="wao-shot-icon-btn"
-            title="存入参考图库"
-            aria-label="存入参考图库"
-            :disabled="busy"
-            @click="commitAction('reference')"
-          >
-            <i class="ri-image-add-line" aria-hidden="true"></i>
-          </button>
-          <button v-if="!editingPin" type="button" class="wao-shot-icon-btn" title="添加到任务草稿"
-            aria-label="添加到任务草稿" :disabled="busy" @click="commitAction('task')">
-            <i class="ri-task-line" aria-hidden="true"></i>
-          </button>
-          <button
-            v-if="!editingPin"
-            type="button"
-            class="wao-shot-icon-btn"
-            title="插入快速小记"
-            aria-label="插入小记"
-            :disabled="busy"
-            @click="commitAction('note')"
-          >
-            <i class="ri-sticky-note-add-line" aria-hidden="true"></i>
-          </button>
-          <button
-            type="button"
-            class="wao-shot-icon-btn danger"
-            title="取消 (Esc)"
-            aria-label="取消"
-            @click="cancelScreenshot"
-          >
-            <i class="ri-close-line" aria-hidden="true"></i>
-          </button>
-          <button
-            v-if="returnActionLabel"
-            type="button"
-            class="wao-shot-btn primary"
-            :disabled="busy"
-            @click="commitAction('return')"
-          >
-            <i class="ri-check-line" aria-hidden="true"></i>
-            <span>{{ returnActionLabel }}</span>
-          </button>
-          <button
-            v-else
-            type="button"
-            class="wao-shot-btn primary"
-            :disabled="busy"
-            title="复制截图 (Enter)"
-            @click="commitAction('copy')"
-          >
-            <i class="ri-check-line" aria-hidden="true"></i>
-            <span>复制</span>
-          </button>
-        </div>
+        </template>
+        <button v-if="!editingPin" class="wao-shot-icon-btn" title="贴图到屏幕 (F3 / ⌘T)" aria-label="贴图"
+          :disabled="busy" @click="commitAction('pin')"><CaptureIcon name="pin" /></button>
+        <button class="wao-shot-icon-btn" title="提取文字 (O)" aria-label="OCR 识别"
+          :disabled="busy" @click="runOcr"><CaptureIcon name="ocr" /></button>
+        <template v-if="desktopBridge?.region && !editingPin && historyIndex < 0">
+          <button class="wao-shot-icon-btn" title="滚动截图 (L)" aria-label="滚动截图"
+            :disabled="busy" @click="configure('scroll')"><CaptureIcon name="scroll" /></button>
+          <button class="wao-shot-icon-btn" title="GIF 录屏 (G)" aria-label="GIF 录屏"
+            :disabled="busy" @click="configure('gif')"><CaptureIcon name="gif" /></button>
+        </template>
+        <button v-if="!editingPin" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
+          :aria-expanded="moreOpen" :class="{ active: moreOpen }" @click="moreOpen = !moreOpen"><CaptureIcon name="more" /></button>
+        <span class="wao-shot-sep"></span>
+        <button class="wao-shot-icon-btn" title="撤销 (⌘/Ctrl+Z)" aria-label="撤销"
+          :disabled="!undoStack.length" @click="undo"><CaptureIcon name="undo" /></button>
+        <button class="wao-shot-icon-btn" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做"
+          :disabled="!redoStack.length" @click="redo"><CaptureIcon name="redo" /></button>
+        <button v-if="!editingPin" class="wao-shot-icon-btn" title="保存到本地 (⌘/Ctrl+S)" aria-label="保存"
+          :disabled="busy" @click="commitAction('save')"><CaptureIcon name="save" /></button>
+        <button class="wao-shot-icon-btn danger" title="取消 (Esc)" aria-label="取消"
+          @click="cancelScreenshot"><CaptureIcon name="close" /></button>
+        <button class="wao-shot-btn primary wao-shot-icon-btn confirm" :disabled="busy"
+          :title="(returnActionLabel || '复制截图') + ' (Enter)'" :aria-label="returnActionLabel || '复制'"
+          @click="commitAction(returnActionLabel ? 'return' : 'copy')">
+          <CaptureIcon name="check" /><span>{{ returnActionLabel || '复制' }}</span>
+        </button>
       </div>
-
+      <div v-if="moreOpen" class="wao-shot-bar-row sub extra">
+        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('reference')">存入参考图库</button>
+        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('task')">添加到任务草稿</button>
+        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('note')">插入小记</button>
+      </div>
       <div v-if="activeTool !== 'select' || selectedId" class="wao-shot-bar-row sub">
         <div class="wao-shot-group">
           <button
@@ -1307,6 +1282,9 @@ onBeforeUnmount(() => {
 
     <div v-if="statusMessage" class="wao-shot-toast" role="status">{{ statusMessage }}</div>
   </div>
+  <RegionCapture v-if="regionMode && selection && session && desktopBridge"
+    :mode="regionMode" :rect="selection" :session="session" :bridge="desktopBridge"
+    @back="regionMode = null" @cancel="cancelScreenshot" />
 </template>
 
 <style scoped>
@@ -1370,13 +1348,13 @@ onBeforeUnmount(() => {
   gap: 6px;
   max-width: calc(100vw - 20px);
   max-height: calc(100vh - 20px);
+  box-sizing: border-box;
   overflow: auto;
-  padding: 6px 8px;
-  border: 1px solid var(--wao-shot-hud-border);
-  border-radius: var(--wao-radius-card);
-  background: var(--wao-shot-hud-bg);
+  padding: 4px 8px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
   box-shadow: var(--wao-shadow-modal);
-  backdrop-filter: blur(12px);
+  cursor: default;
 }
 .wao-shot-bar-row {
   display: flex;
@@ -1403,8 +1381,9 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -1416,9 +1395,21 @@ onBeforeUnmount(() => {
   background: var(--wao-shot-hud-hover);
 }
 .wao-shot-icon-btn.active {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+  background: var(--wao-shot-hud-hover);
 }
+.wao-shot-icon-btn.grip { width: 20px; cursor: grab; color: var(--wao-shot-hud-muted); }
+.wao-shot-icon-btn.grip:active { cursor: grabbing; }
+.wao-shot-icon-btn.danger { color: var(--wao-danger); }
+.wao-shot-icon-btn.confirm.primary {
+  background: transparent;
+  color: var(--wao-success);
+  border: 0;
+  padding: 0;
+  height: 32px;
+}
+.wao-shot-icon-btn.confirm:hover { background: var(--wao-success-bg); }
+.confirm span { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; }
+.extra { justify-content: flex-end; }
 .wao-shot-icon-btn.danger:hover:not(:disabled) {
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);

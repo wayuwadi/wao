@@ -1,0 +1,255 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { placeToolbar } from '@/utils/screenshot/geometry'
+import { ScrollCapture } from '@/utils/screenshot/scrollCapture'
+import type { DesktopOverlayBridge, Rect, RegionRequest, ScreenshotFinishAction, ScreenshotSessionInfo } from '@/utils/screenshot/types'
+
+const props = defineProps<{
+  mode: 'gif' | 'scroll'
+  rect: Rect
+  session: ScreenshotSessionInfo
+  bridge: DesktopOverlayBridge
+}>()
+const emit = defineEmits<{ back: []; cancel: [] }>()
+const gif = props.mode === 'gif'
+const insert = props.session.targetMode === 'return'
+const stage = ref<'setup' | 'opening' | 'live' | 'finishing' | 'preview'>('setup')
+const fps = ref(10)
+const cursor = ref(true)
+const status = ref('')
+const error = ref('')
+const preview = ref('')
+const busy = ref(false)
+const tooLarge = ref(false)
+const pos = computed(() => {
+  const { rect, session } = props
+  const height = error.value ? 216 : 172
+  const center = rect.x + rect.width / 2
+  const point = placeToolbar({ ...rect, x: center - 146, width: 292 }, session, { width: 292, height }, 12)
+  if (rect.y >= height + 22) point.y = rect.y - height - 12
+  return { left: point.x + 'px', top: point.y + 'px' }
+})
+let result: Blob | undefined
+let disposed = false
+let stopped = false
+let cancelled = false
+let outputHeight = 0
+
+function request(action: RegionRequest['action']) {
+  const { sessionId, displayIndex } = props.session
+  return props.bridge.region!({ action, sessionId, displayIndex, mode: props.mode, rect: props.rect, cursor: gif && cursor.value })
+}
+
+function clearPreview() {
+  if (preview.value) URL.revokeObjectURL(preview.value)
+  result = undefined
+  preview.value = ''
+}
+
+async function start() {
+  if (stage.value !== 'setup') return
+  stage.value = 'opening'
+  error.value = ''
+  status.value = '正在准备…'
+  cancelled = stopped = false
+  const scroll = new ScrollCapture()
+  let opened = false
+  try {
+    await request('begin')
+    opened = true
+    const startTime = performance.now()
+    stage.value = 'live'
+    let count = 0
+    let limit = false
+    let lost = false
+    // One outstanding request at a time, including the last frame before stop.
+    do {
+      if (disposed || cancelled) break
+      const now = performance.now()
+      const bytes = await request('frame')
+      if (disposed || cancelled) break
+      if (gif) {
+        if (bytes.byteLength === 1) { limit = true; break }
+        count++
+        const elapsed = (performance.now() - startTime) / 1000
+        status.value = 'GIF  ·  ' + elapsed.toFixed(1) + ' / 20 秒  ·  ' + count + ' 帧'
+        if (elapsed >= 20) break
+      } else {
+        const state = await scroll.add(bytes)
+        if (state === 'full') { limit = true; break }
+        lost = state === 'lost'
+        status.value = lost ? '未接上，请向上回滚一点' : scroll.height + ' px  ·  在选区内缓慢向下滚动'
+      }
+      if (stopped || cancelled || disposed) break
+      const interval = gif ? 1000 / fps.value : 180
+      await new Promise(resolve => window.setTimeout(resolve, Math.max(0, interval - (performance.now() - now))))
+    } while ((!stopped || !gif) && !cancelled && !disposed)
+    if (cancelled || disposed) return
+    stage.value = 'finishing'
+    status.value = gif ? '正在生成 GIF…' : '正在生成长图…'
+    const bytes = await request('finish')
+    opened = false
+    if (disposed) return
+    const blob = gif ? new Blob([bytes], { type: 'image/gif' }) : await scroll.finish()
+    if (disposed) return
+    if (blob.size > 40 * 1024 * 1024) throw new Error('文件超过 40 MB，请缩小范围后重试')
+    if (!blob.size) throw new Error('画面为空，请重新采集')
+    outputHeight = gif ? props.rect.height : props.rect.width * scroll.height / scroll.width
+    const info = gif ? 'GIF · ' + count + ' 帧' : scroll.width + ' × ' + scroll.height + ' px'
+    status.value = info + ' · ' + (blob.size / 1048576).toFixed(2) + ' MB'
+    tooLarge.value = insert && blob.size > 20 * 1024 * 1024
+    if (tooLarge.value) error.value = '附件超过 20 MB，请保存到本地或缩小范围重试'
+    else if (limit) error.value = '达到大小或时长上限，已保留采集到的部分'
+    else if (lost) error.value = '最后一段未接上，仅保留已拼接部分'
+    else if (!gif && scroll.count === 1) error.value = '没有检测到向下滚动，仅保留首屏'
+    result = blob
+    preview.value = URL.createObjectURL(blob)
+    stage.value = 'preview'
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    if (opened) await request('discard').catch(() => {})
+    scroll.dispose()
+    if (!disposed && !preview.value) {
+      stage.value = 'setup'
+      if (cancelled) emit('cancel')
+    }
+  }
+}
+
+async function deliver(action: ScreenshotFinishAction, download = false) {
+  if (!result || busy.value) return
+  if (action === 'return' && tooLarge.value) {
+    error.value = '附件超过 20 MB，请保存到本地或缩小范围重试'
+    return
+  }
+  busy.value = true
+  try {
+    const pngBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result).split(',')[1]!)
+      reader.onerror = () => reject(new Error('无法读取预览'))
+      reader.readAsDataURL(result!)
+    })
+    const { sessionId, displayIndex } = props.session
+    const { x, y, width } = props.rect
+    await props.bridge.finish({ action, download, sessionId, displayIndex, pngBase64, screenX: x, screenY: y, width, height: outputHeight })
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+function stop() { stopped = true }
+function cancel() {
+  if (busy.value || stage.value === 'finishing') return
+  if (stage.value === 'live' || stage.value === 'opening') cancelled = true
+  else if (stage.value === 'setup') emit('back')
+  else emit('cancel')
+}
+function retry() {
+  clearPreview()
+  error.value = ''
+  stage.value = 'setup'
+}
+function keyboard(event: KeyboardEvent) {
+  if (event.key !== 'Escape' && event.key !== 'Enter') return
+  event.preventDefault()
+  if (event.repeat || busy.value) return
+  if (event.key === 'Escape') cancel()
+  else if (stage.value === 'setup') void start()
+  else if (stage.value === 'live') stopped = true
+  else if (stage.value === 'preview') void deliver(insert ? 'return' : 'copy')
+}
+onMounted(() => window.addEventListener('keydown', keyboard, true))
+onBeforeUnmount(() => {
+  disposed = true
+  clearPreview()
+  window.removeEventListener('keydown', keyboard, true)
+})
+</script>
+
+<template>
+  <div class="region" @contextmenu.prevent>
+    <section v-if="stage === 'setup'" class="panel setup" :style="pos">
+      <button class="primary start" type="button" @click="start">{{ gif ? '开始录制' : '开始滚动截图' }}</button>
+      <div class="options">
+        <template v-if="gif">
+          <div class="row">
+            <strong>GIF</strong>
+            <label v-for="rate in [5, 10]" :key="rate"><input v-model="fps" type="radio" :value="rate">{{ rate }} 帧/秒</label>
+          </div>
+          <div class="row"><label><input v-model="cursor" type="checkbox">显示鼠标</label><span>无声 · 最长 20 秒</span></div>
+        </template>
+        <p v-else>框选可滚动的内容，尽量避开固定栏。开始后在选区内缓慢向下滚动，WAO 会自动拼接。</p>
+        <p v-if="error" role="alert">{{ error }}</p>
+        <button class="back" type="button" @click="cancel">返回选区 · Esc</button>
+      </div>
+    </section>
+    <section v-else-if="stage === 'preview'" class="panel preview">
+      <div class="media" :class="{ animation: gif }"><img :src="preview" :alt="gif ? 'GIF 录屏预览' : '滚动截图预览'"></div>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <footer>
+        <span>{{ status }}</span>
+        <button :disabled="busy" @click="retry">{{ gif ? '重新录制' : '重新截图' }}</button>
+        <button v-if="!gif" :disabled="busy" @click="deliver('pin')">贴图</button>
+        <button :disabled="busy" @click="deliver('save', true)">存到下载</button>
+        <button :disabled="busy" @click="deliver('save')">另存为…</button>
+        <button v-if="insert" :disabled="busy" @click="deliver('copy')">复制</button>
+        <button :disabled="busy" @click="cancel">取消</button>
+        <button class="primary" :disabled="busy || tooLarge" @click="deliver(insert ? 'return' : 'copy')">{{ insert ? '完成插入' : '复制' }}</button>
+      </footer>
+    </section>
+    <section v-else class="panel live">
+      <i :class="{ recording: gif }"></i><span>{{ status }}</span>
+      <button :disabled="stage === 'finishing'" @click="cancel">取消</button>
+      <button class="primary" :disabled="stage !== 'live'" @click="stop">{{ gif ? '结束录制' : '完成' }}</button>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.region {
+  position: fixed;
+  inset: 0;
+  z-index: 9540;
+  display: grid;
+  place-items: center;
+  font: var(--wao-font-body) var(--wao-font);
+  color: var(--wao-shot-hud-text);
+  user-select: none;
+}
+.panel {
+  box-sizing: border-box;
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-modal);
+  border-radius: var(--wao-radius-nav);
+  overflow: hidden;
+  max-height: 100vh;
+}
+.setup { position: absolute; width: min(292px, 96vw); overflow: auto; }
+button { color: inherit; background: transparent; padding: 7px 10px; border: 0; border-radius: var(--wao-radius-control); cursor: pointer; font: inherit; }
+button:hover { background: var(--wao-shot-hud-hover); }
+button:disabled { opacity: .5; cursor: default; }
+.primary { background: var(--wao-shot-selection-ring); color: var(--wao-on-primary); }
+.primary:hover { background: var(--wao-primary); }
+.start { margin: 12px 16px 10px; width: calc(100% - 32px); height: 36px; font-weight: 600; }
+.options { background: var(--wao-shot-hud-bg-2); padding: 10px 20px 6px; color: var(--wao-shot-hud-muted); }
+.row, label, footer, .live { display: flex; align-items: center; gap: 6px; }
+.row { justify-content: space-between; height: 32px; }
+label, strong { color: var(--wao-shot-hud-text); }
+input { margin: 0; width: 16px; height: 16px; accent-color: var(--wao-shot-selection-ring); }
+.back { display: block; margin: 2px auto 0; font-size: var(--wao-font-caption); }
+p { margin: 4px 0; line-height: 1.6; }
+[role="alert"] { text-align: center; color: var(--wao-danger-strong); }
+.live { width: 100%; height: 100%; padding: 0 14px; gap: 8px; font-variant-numeric: tabular-nums; }
+.live i { width: 9px; height: 9px; border-radius: 50%; background: var(--wao-shot-selection-ring); }
+.live .recording { background: var(--wao-danger); }
+.live span, footer span { flex: 1; font-size: var(--wao-font-caption); }
+.preview { max-width: 92vw; padding: 12px; }
+.media { max-height: 70vh; overflow: auto; background: var(--wao-shot-hud-bg-2); }
+.media img { display: block; max-width: 100%; margin: auto; }
+.animation img { max-height: 70vh; }
+footer { margin-top: 12px; flex-wrap: wrap; }
+</style>

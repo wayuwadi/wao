@@ -31,6 +31,7 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
         window.addEventListener('wao-pin-selection', callback)
         return () => window.removeEventListener('wao-pin-selection', callback)
       },
+      region: args => invoke('screenshot_region', { args }),
       history: index => invoke('screenshot_history', { index }),
       getSession: (sessionId, displayIndex) => invoke('screenshot_session', { sessionId, displayIndex }),
       hitElement: (sessionId, displayIndex, x, y) => invoke('screenshot_hit_element', { sessionId, displayIndex, x, y }),

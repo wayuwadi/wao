@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { desktopHost } from '@/utils/desktopHost'
-import type { Rect, ScreenshotFinishAction } from '@/utils/screenshot/types'
+import type { CaptureMode, Rect, ScreenshotFinishAction } from '@/utils/screenshot/types'
 
 export interface WebCaptureSession {
   width: number
@@ -47,11 +47,11 @@ async function captureWebDisplayFrame(): Promise<{ imageSrc: string; width: numb
 }
 
 export function useScreenshotCapture() {
-  async function captureForFile(filename = '截图.png'): Promise<File | null> {
-    if (window.waoCaptureChat) return window.waoCaptureChat(filename)
+  async function captureForFile(filename = '截图.png', mode?: CaptureMode): Promise<File | null> {
+    if (window.waoCaptureChat) return mode ? window.waoCaptureChat(filename, mode) : window.waoCaptureChat(filename)
     const host = desktopHost()
     if (host?.startScreenshot) {
-      return await host.startScreenshot({ target: 'return', filename })
+      return await host.startScreenshot({ target: 'return', filename, ...(mode ? { mode } : {}) })
     }
     if (pendingResolve) {
       pendingResolve(null)

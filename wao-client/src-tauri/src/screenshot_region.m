@@ -1,0 +1,206 @@
+#import <QuartzCore/QuartzCore.h>
+// Compiled with screenshot_mac.m. A session owns one fixed display crop.
+// No microphone, camera, input monitoring, temporary recordings or files.
+@interface WaoRegion : NSObject
+@property(nonatomic, strong) SCContentFilter *filter API_AVAILABLE(macos(14.0));
+@property(nonatomic, strong) SCStreamConfiguration *configuration API_AVAILABLE(macos(14.0));
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, strong) NSPanel *border;
+@property(nonatomic) NSRect original;
+@property(nonatomic) BOOL gif;
+@property(nonatomic, strong) NSMutableArray<NSData *> *frames;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *times;
+@property(nonatomic) NSUInteger stored;
+@end
+@implementation WaoRegion
+@end
+
+static NSData *wao_encode_gif(NSArray<NSData *> *frames, NSArray<NSNumber *> *times) {
+  if (!frames.count || frames.count != times.count) return nil;
+  NSMutableData *out = [NSMutableData data];
+  CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+      (__bridge CFMutableDataRef)out, CFSTR("com.compuserve.gif"), frames.count, NULL);
+  if (!dst) return nil;
+  NSDictionary *props = @{(__bridge NSString *)kCGImagePropertyGIFDictionary:
+      @{(__bridge NSString *)kCGImagePropertyGIFLoopCount:@0}};
+  CGImageDestinationSetProperties(dst, (__bridge CFDictionaryRef)props);
+  BOOL ok = YES;
+  for (NSUInteger i = 0; i < frames.count; i++) {
+    @autoreleasepool {
+      CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)frames[i], NULL);
+      if (!src) { ok = NO; break; }
+      CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+      CFRelease(src);
+      if (!img) { ok = NO; break; }
+      double delay = i+1 < frames.count ? times[i+1].doubleValue - times[i].doubleValue :
+          (i ? times[i].doubleValue - times[i-1].doubleValue : 0.1);
+      NSDictionary *options = @{(__bridge NSString *)kCGImagePropertyGIFDictionary:
+          @{(__bridge NSString *)kCGImagePropertyGIFDelayTime:@(MAX(0.04, MIN(delay, 2.0)))}};
+      CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)options);
+      CGImageRelease(img);
+      if (out.length > 40 * 1024 * 1024) { ok = NO; break; }
+    }
+  }
+  ok = ok && CGImageDestinationFinalize(dst);
+  CFRelease(dst);
+  return ok && out.length <= 40 * 1024 * 1024 ? out : nil;
+}
+
+void wao_region_release(void *ptr);
+
+void *wao_region_open(void *nsWindow, double dx, double dy, double x, double y,
+                      double w, double h, double scale, int gif, int cursor) {
+  @autoreleasepool {
+    if (@available(macOS 14.0, *)) {
+      if (!CGPreflightScreenCaptureAccess()) return NULL;
+      NSWindow *win = (__bridge NSWindow *)nsWindow;
+      if (!win) return NULL;
+      WaoRegion *region = [WaoRegion new];
+      __block NSInteger number = 0, borderNumber = 0;
+      SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+      cfg.sourceRect = CGRectMake(x, y, w, h);
+      double factor = gif ? MIN(scale, 960.0 / MAX(w,h)) : scale;
+      cfg.width = MAX(1, llround(w*factor));
+      cfg.height = MAX(1, llround(h*factor));
+      cfg.showsCursor = gif && cursor;
+      cfg.capturesAudio = NO;
+      region.configuration = cfg;
+      region.gif = gif;
+      region.frames = [NSMutableArray array];
+      region.times = [NSMutableArray array];
+      region.window = win;
+      wao_run_on_main_sync(^{
+        number = win.windowNumber;
+        region.original = win.frame;
+        NSRect box = NSMakeRect(dx + x, NSMaxY(region.original) - y - h, w, h);
+        NSPanel *border = [[NSPanel alloc] initWithContentRect:NSInsetRect(box,-2,-2)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        border.animationBehavior = NSWindowAnimationBehaviorNone;
+        border.releasedWhenClosed = NO;
+        border.hidesOnDeactivate = NO;
+        border.ignoresMouseEvents = YES;
+        border.hasShadow = NO;
+        border.opaque = NO;
+        border.backgroundColor = NSColor.clearColor;
+        border.level = win.level - 1;
+        border.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        border.contentView.wantsLayer = YES;
+        border.contentView.layer.borderColor = (gif ? NSColor.systemRedColor : NSColor.systemBlueColor).CGColor;
+        border.contentView.layer.borderWidth = 2;
+        [border setFrame:NSInsetRect(box,-2,-2) display:NO];
+        [border orderFrontRegardless];
+        [border displayIfNeeded];
+        [CATransaction flush];
+        region.border = border;
+        borderNumber = border.windowNumber;
+        NSRect screen = NSInsetRect(win.screen.visibleFrame, 8, 8);
+        CGFloat width = MIN(420, screen.size.width), height = 62;
+        CGFloat left = MAX(NSMinX(screen), MIN(NSMidX(box)-width/2,NSMaxX(screen)-width));
+        CGFloat bottom = NSMaxY(box)+8;
+        if (bottom+height > NSMaxY(screen)) bottom = NSMinY(box)-height-8;
+        if (bottom < NSMinY(screen)) bottom = NSMaxY(screen)-height;
+        [win setFrame:NSMakeRect(left,bottom,width,height) display:YES];
+      });
+      // Resolve both windows after ordering the border. macOS may animate its
+      // initial frame inside the crop even when its final bounds are outside.
+      SCDisplay *display = nil;
+      NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+      BOOL found = NO, foundBorder = NO;
+      for (int attempt = 0; attempt < 5; attempt++) {
+        if (attempt) [NSThread sleepForTimeInterval:0.045];
+        SCShareableContent *content = wao_shareable_content();
+        if (!content) break;
+        display = nil;
+        for (SCDisplay *d in content.displays) {
+          CGRect bounds = CGDisplayBounds(d.displayID);
+          if (fabs(bounds.origin.x-dx)<0.5 && fabs(bounds.origin.y-dy)<0.5) { display = d; break; }
+        }
+        [excluded removeAllObjects];
+        found = foundBorder = NO;
+        for (SCWindow *window in content.windows) {
+          if (window.windowID == number) found = YES;
+          if (window.windowID == borderNumber) foundBorder = YES;
+          if (window.windowID == number || window.windowID == borderNumber ||
+              (window.owningApplication.processID == getpid() &&
+              [window.title isEqualToString:@"WAO · 截图"])) [excluded addObject:window];
+        }
+        if (found && foundBorder) break;
+      }
+      if (!display || !found || !foundBorder) {
+        wao_region_release((__bridge_retained void *)region);
+        return NULL;
+      }
+      region.filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
+      return (__bridge_retained void *)region;
+    }
+    return NULL;
+  }
+}
+
+int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
+  @autoreleasepool {
+    if (@available(macOS 14.0, *)) {
+      WaoRegion *region = (__bridge WaoRegion *)ptr;
+      NSData *data = nil;
+      if (finish) {
+        if (!region.gif) return 1;
+        data = wao_encode_gif(region.frames, region.times);
+        if (!data) return -3;
+      } else {
+        if (!CGPreflightScreenCaptureAccess()) return -2;
+        if (region.gif && (region.frames.count >= 200 || region.stored >= 48*1024*1024 ||
+            (region.times.count && NSProcessInfo.processInfo.systemUptime - region.times[0].doubleValue >= 20))) return 2;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block id image = nil;
+        [SCScreenshotManager captureImageWithFilter:region.filter configuration:region.configuration
+            completionHandler:^(CGImageRef frame, NSError *err) {
+              if (frame && !err) image = (__bridge id)frame;
+              dispatch_semaphore_signal(sem);
+            }];
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) || !image) return -1;
+        NSNumber *now = @(NSProcessInfo.processInfo.systemUptime);
+        data = wao_encode_cgimage_png((__bridge CGImageRef)image);
+        if (!data.length) return -1;
+        if (region.gif) {
+          [region.times addObject:now];
+          [region.frames addObject:data];
+          region.stored += data.length;
+          return 1;
+        }
+      }
+      *bytes = malloc(data.length);
+      if (!*bytes) return -1;
+      memcpy(*bytes,data.bytes,data.length);
+      *size = data.length;
+      return 1;
+    }
+    return -1;
+  }
+}
+
+void wao_region_release(void *ptr) {
+  WaoRegion *region = (__bridge_transfer WaoRegion *)ptr;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [region.border orderOut:nil];
+    [region.border close];
+    NSWindow *win = region.window;
+    if (win.visible) {
+      [win setFrame:region.original display:YES];
+      [win makeKeyAndOrderFront:nil];
+    }
+  });
+}
+
+int wao_copy_gif(const uint8_t *bytes, size_t size) {
+  @autoreleasepool {
+    NSData *data = [NSData dataWithBytes:bytes length:size];
+    __block BOOL ok = NO;
+    wao_run_on_main_sync(^{
+      NSPasteboard *pb = NSPasteboard.generalPasteboard;
+      [pb clearContents];
+      ok = [pb setData:data forType:@"com.compuserve.gif"];
+    });
+    return ok;
+  }
+}

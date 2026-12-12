@@ -1,7 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+type CaptureMode = "scroll" | "gif" | "ocr";
+function fileFromCapture(bytes: ArrayBuffer, filename: string) {
+  const magic = String.fromCharCode(...new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 6)));
+  const gif = magic === "GIF89a" || magic === "GIF87a";
+  return new File([bytes], gif ? filename.replace(/\.[^.]*$/, "") + ".gif" : filename, {
+    type: gif ? "image/gif" : "image/png",
+  });
+}
+
 export interface ScreenshotStartOptions {
+  mode?: CaptureMode;
   target?: "free" | "return" | "reference" | "note";
   filename?: string;
   delayMs?: number;
@@ -22,7 +32,7 @@ export async function startDesktopScreenshot(
   const target = options.target ?? "free";
   if (target !== "return") {
     await invoke("screenshot_start", {
-      args: { target, delayMs: options.delayMs ?? 0 },
+      args: { target, mode: options.mode, delayMs: options.delayMs ?? 0 },
     });
     return null;
   }
@@ -44,9 +54,7 @@ export async function startDesktopScreenshot(
           const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
             resultId: event.payload.resultId,
           });
-          const file = new File([buf], options.filename || `WAO截图-${Date.now()}.png`, {
-            type: "image/png",
-          });
+          const file = fileFromCapture(buf, options.filename || `WAO截图-${Date.now()}.png`);
           finish(() => resolve(file));
         } catch (err) {
           finish(() => reject(err));
@@ -66,7 +74,7 @@ export async function startDesktopScreenshot(
         }
         cleanups.push(...unsubs);
         return invoke("screenshot_start", {
-          args: { target: "return", delayMs: options.delayMs ?? 0 },
+          args: { target: "return", mode: options.mode, delayMs: options.delayMs ?? 0 },
         });
       })
       .catch((err) => {
@@ -89,8 +97,8 @@ export async function openDesktopScreenshotPermissions(
   await invoke("screenshot_open_permission_settings", { kind });
 }
 
-export async function startBridgeChatScreenshot(filename: string): Promise<File | null> {
-  const started = await fetch("/_wao_bridge/screenshot_start", { method: "POST" });
+export async function startBridgeChatScreenshot(filename: string, mode?: CaptureMode): Promise<File | null> {
+  const started = await fetch("/_wao_bridge/screenshot_start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
   if (!started.ok) throw new Error(await started.text() || "无法开始截图");
   const { sessionId } = await started.json() as { sessionId: string };
   for (;;) {
@@ -105,6 +113,6 @@ export async function startBridgeChatScreenshot(filename: string): Promise<File 
       continue;
     }
     if (!result.ok) throw new Error(await result.text() || "无法读取截图结果");
-    return new File([await result.blob()], filename, { type: "image/png" });
+    return fileFromCapture(await result.arrayBuffer(), filename);
   }
 }

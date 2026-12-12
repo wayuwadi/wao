@@ -1641,6 +1641,7 @@ pub fn run() {
             screenshot::screenshot_preferences,
             lookup::lookup_input,
             screenshot::screenshot_start,
+            screenshot::region::screenshot_region,
             screenshot::screenshot_history,
             screenshot::screenshot_manage,
             screenshot::screenshot_ready,

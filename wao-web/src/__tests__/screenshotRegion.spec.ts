@@ -1,0 +1,74 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
+import RegionCapture from '@/components/screenshot/RegionCapture.vue'
+import type { DesktopOverlayBridge, RegionRequest, ScreenshotSessionInfo } from '@/utils/screenshot/types'
+
+const session = { sessionId: 'test', displayIndex: 1, width: 1200, height: 900, targetMode: 'return' } as ScreenshotSessionInfo
+const rect = { x: 80, y: 100, width: 320, height: 190 }
+function setup(region: DesktopOverlayBridge['region']) {
+  const bridge = { region, finish: vi.fn() } as unknown as DesktopOverlayBridge
+  const wrapper = mount(RegionCapture, { props: { mode: 'gif', rect, session, bridge } })
+  return { wrapper, bridge }
+}
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('finishes a capped recording once and keeps the preview after a failed delivery', async () => {
+  const region = vi.fn(async ({ action }: RegionRequest) => {
+    if (action === 'frame') return new Uint8Array([1]).buffer
+    if (action === 'finish') return new TextEncoder().encode('GIF89a').buffer
+    return new ArrayBuffer(0)
+  })
+  const url = { createObjectURL: vi.fn(() => 'blob:gif'), revokeObjectURL: vi.fn() }
+  vi.stubGlobal('URL', url)
+  const { wrapper, bridge } = setup(region)
+  try {
+    await wrapper.get('input[type="checkbox"]').setValue(false)
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'finish'])
+    expect(region.mock.calls[0]![0]).toMatchObject({ rect, cursor: false, sessionId: 'test', displayIndex: 1 })
+    expect(wrapper.get('.preview img').attributes('src')).toBe('blob:gif')
+    expect(bridge.finish).not.toHaveBeenCalled()
+    vi.mocked(bridge.finish).mockRejectedValueOnce(new Error('无法保存'))
+    await wrapper.get('footer .primary').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('无法保存'))
+    expect(bridge.finish).toHaveBeenCalledWith(expect.objectContaining({ action: 'return', pngBase64: 'R0lGODlh' }))
+    expect(wrapper.find('.preview').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+    expect(url.revokeObjectURL).toHaveBeenCalledWith('blob:gif')
+  }
+})
+
+it('releases a running region after frame failure and allows another attempt', async () => {
+  const region = vi.fn(async ({ action }: RegionRequest) => {
+    if (action === 'frame') throw new Error('录屏权限已关闭')
+    return new ArrayBuffer(0)
+  })
+  const { wrapper, bridge } = setup(region)
+  try {
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'discard'])
+    expect(wrapper.get('[role="alert"]').text()).toContain('录屏权限已关闭')
+    expect(wrapper.find('.start').exists()).toBe(true)
+    expect(bridge.finish).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it('cancels while a native frame is pending without saving or starting another frame', async () => {
+  let release!: (b: ArrayBuffer) => void
+  const pending = new Promise<ArrayBuffer>(resolve => { release = resolve })
+  const region = vi.fn(async ({ action }: RegionRequest) => action === 'frame' ? pending : new ArrayBuffer(0))
+  const { wrapper, bridge } = setup(region)
+  try {
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    release(new ArrayBuffer(0))
+    await flushPromises()
+    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'discard'])
+    expect(bridge.finish).not.toHaveBeenCalled()
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+  } finally { wrapper.unmount() }
+})

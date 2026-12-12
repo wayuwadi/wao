@@ -307,19 +307,20 @@ export function renderOverlayScene(
   // 选区边框
   ctx.save()
   ctx.strokeStyle = theme.selectionRing
-  ctx.lineWidth = selection ? 2 : 2.5
+  ctx.lineWidth = selection ? 1 : 1.5
   ctx.strokeRect(x, y, w, h)
 
   if (selection) {
     const pts = handlePoints({ x, y, width: w, height: h })
-    const size = 8
-    ctx.fillStyle = theme.handleBg
-    ctx.strokeStyle = theme.handleBorder
-    ctx.lineWidth = 1.5
+    ctx.fillStyle = theme.handleBorder
+    ctx.strokeStyle = theme.handleBg
+    ctx.lineWidth = 1
     for (const key of Object.keys(pts) as Array<keyof typeof pts>) {
       const p = pts[key]
-      ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size)
-      ctx.strokeRect(p.x - size / 2, p.y - size / 2, size, size)
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, 3.5, 0, 2 * Math.PI)
+      ctx.fill()
+      ctx.stroke()
     }
   }
   ctx.restore()

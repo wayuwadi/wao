@@ -98,7 +98,10 @@ export interface ScreenshotPermissions {
   platform: 'macos' | 'windows' | 'web' | 'unknown'
 }
 
+export type CaptureMode = 'scroll' | 'gif' | 'ocr'
+
 export interface ScreenshotSessionInfo {
+  initialMode?: CaptureMode
   historyCount?: number
   sessionId: string
   displayIndex: number
@@ -135,7 +138,17 @@ export interface PinInfo {
   platform: 'macos' | 'windows' | 'web'
 }
 
+export interface RegionRequest {
+  action: 'begin' | 'frame' | 'finish' | 'discard'
+  sessionId: string
+  displayIndex: number
+  mode?: 'scroll' | 'gif'
+  rect?: Rect
+  cursor?: boolean
+}
+
 export interface DesktopOverlayBridge {
+  region?(args: RegionRequest): Promise<ArrayBuffer>
   history?(index: number): Promise<ArrayBuffer>
   onPin?(callback: () => void): Promise<() => void>
   getSession(sessionId: string, displayIndex: number): Promise<ScreenshotSessionInfo>
@@ -146,6 +159,7 @@ export interface DesktopOverlayBridge {
     sessionId: string
     displayIndex: number
     action: ScreenshotFinishAction
+    download?: boolean
     pngBase64: string
     screenX: number
     screenY: number

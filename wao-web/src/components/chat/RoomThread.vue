@@ -450,6 +450,18 @@ function sendOptions(event: MouseEvent) {
   ])
 }
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
+import type { CaptureMode } from '@/utils/screenshot/types'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
+const captureMenu = ref(false)
+const captureAnchor = ref<HTMLButtonElement>()
+const nativeCapture = Boolean(window.waoCaptureChat || window.waoDesktop?.startScreenshot)
+const captureModes = [
+  { mode: 'ocr', label: '提取文字', icon: 'ri-character-recognition-line' },
+  { mode: 'scroll', label: '滚动截图', icon: 'ri-screenshot-2-line' },
+  { mode: 'gif', label: 'GIF 录屏', icon: 'ri-record-circle-line' },
+  { mode: undefined, label: '截图', icon: 'ri-scissors-cut-line' },
+] as const
+const lastCapture = ref<CaptureMode>()
 const { captureForFile } = useScreenshotCapture()
 const capturing = ref(false)
 const captureHelp = ref('')
@@ -461,12 +473,15 @@ async function openCaptureSettings() {
     failure.value = '无法打开系统设置，请按下方路径手动开启。'
   }
 }
-async function capture() {
+async function capture(mode?: CaptureMode) {
   if (capturing.value) return
+  captureMenu.value = false
+  lastCapture.value = mode
   capturing.value = true
+  await nextTick()
   captureHelp.value = ''
   try {
-    const file = await captureForFile(`聊天截图-${Date.now()}.png`)
+    const file = await captureForFile(`${mode === 'gif' ? '聊天录屏' : '聊天截图'}-${Date.now()}.png`, mode)
     if (file && active() && props.room.id === id) {
       attachFiles([file])
       await nextTick()
@@ -2290,7 +2305,7 @@ onBeforeUnmount(() => {
         <div>{{ captureHelp }}</div>
       </div>
       <button type="button" @click="openCaptureSettings">打开系统设置</button>
-      <button type="button" :disabled="capturing" @click="capture">重新截图</button>
+      <button type="button" :disabled="capturing" @click="capture(lastCapture)">重新截图</button>
       <button type="button" @click="captureHelp = ''">关闭</button>
     </div>
     <div v-if="failure && !expanded" role="alert" class="im-failure">
@@ -2429,7 +2444,19 @@ onBeforeUnmount(() => {
         <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" :aria-controls="emojiId" @mousedown.prevent @click="toggleEmoji"><WaoActionIcon icon="ri-emotion-happy-line" tone="warning" /></button>
         <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><WaoActionIcon icon="ri-at-line" /></button>
-        <button class="im-icon" title="截图" aria-label="截图" :disabled="capturing" @click="capture"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
+        <span class="im-capture-split" :class="{ 'with-menu': nativeCapture, open: captureMenu }">
+          <button class="im-icon" title="截图" aria-label="截图" :disabled="capturing" @click="capture()"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
+          <button v-if="nativeCapture" ref="captureAnchor" type="button" class="im-capture-toggle" aria-label="更多截图方式"
+            title="更多截图方式" :disabled="capturing" :aria-expanded="captureMenu" @click="captureMenu = !captureMenu">
+            <i class="ri-arrow-up-s-line" aria-hidden="true"></i>
+          </button>
+        </span>
+        <WaoPopover v-if="captureMenu && captureAnchor" :anchor="captureAnchor" width="124px" above class="im-capture-menu"
+          aria-label="截图方式" @close="captureMenu = false">
+          <button v-for="option in captureModes" :key="option.label" type="button" @click="capture(option.mode)">
+            <i :class="option.icon" aria-hidden="true"></i>{{ option.label }}
+          </button>
+        </WaoPopover>
         <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><WaoActionIcon icon="ri-attachment-2" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><WaoActionIcon icon="ri-add-circle-line" tone="accent" /></button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>

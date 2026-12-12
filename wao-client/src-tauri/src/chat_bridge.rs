@@ -274,7 +274,8 @@ fn handle_bridge_action(
         };
     }
     if path == "/_wao_bridge/screenshot_start" {
-        return match screenshot::start_bridge_capture(app, label) {
+        let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        return match screenshot::start_bridge_capture(app, label, args["mode"].as_str().unwrap_or("")) {
             Ok(id) => json_reply(200, json!({ "sessionId": id })),
             Err(error) => text_reply(400, &error),
         };
@@ -291,7 +292,7 @@ fn handle_bridge_action(
             Ok(screenshot::BridgeScreenshot::Cancelled) => text_reply(204, ""),
             Ok(screenshot::BridgeScreenshot::Image(bytes)) => tauri::http::Response::builder()
                 .status(200)
-                .header("Content-Type", "image/png")
+                .header("Content-Type", if screenshot::region::is_gif(&bytes) { "image/gif" } else { "image/png" })
                 .header("Cache-Control", "no-store")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(bytes).unwrap(),

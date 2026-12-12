@@ -16,11 +16,12 @@ declare global {
     waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoOpenCaptureSettings?: () => Promise<void>
-    waoCaptureChat?: (filename: string) => Promise<File | null>
+    waoCaptureChat?: (filename: string, mode?: 'gif' | 'scroll' | 'ocr') => Promise<File | null>
     waoOpenExternalLink?: (url: string) => Promise<void>
     waoDesktop?: {
       focusWorkspace?(): Promise<void>
       startScreenshot?(options?: {
+        mode?: 'gif' | 'scroll' | 'ocr'
         target?: 'free' | 'return' | 'reference' | 'note'
         filename?: string
         delayMs?: number

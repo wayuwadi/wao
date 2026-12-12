@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 #[path = "screenshot_archive.rs"]
 mod archive;
+#[path = "screenshot_region.rs"]
+pub(crate) mod region;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 
 #[cfg(target_os = "macos")]
@@ -57,6 +59,8 @@ pub(crate) struct DisplayCapture {
 }
 
 pub(crate) struct ActiveSession {
+    region: Option<region::Capture>,
+    initial_mode: Option<String>,
     pub id: String,
     pub target_mode: String,
     pub caller_label: String,
@@ -131,8 +135,18 @@ pub(super) enum BridgeScreenshot {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn start_bridge_capture(app: &tauri::AppHandle, label: &str) -> Result<String, String> {
-    start_capture_internal(app, format!("bridge-{label}"), "return".into(), 0)
+pub(super) fn start_bridge_capture(
+    app: &tauri::AppHandle,
+    label: &str,
+    mode: &str,
+) -> Result<String, String> {
+    start_capture_internal(
+        app,
+        format!("bridge-{label}"),
+        "return".into(),
+        region::initial_mode(mode),
+        0,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -630,12 +644,16 @@ pub(crate) fn start_capture_internal(
     app: &tauri::AppHandle,
     caller_label: String,
     target_mode: String,
+    initial_mode: Option<String>,
     delay_ms: u64,
 ) -> std::result::Result<String, String> {
     let state = app.state::<ScreenshotState>();
     let _starting = state.1.lock().map_err(|_| "截图状态锁定".to_owned())?;
     let (old, generation) = {
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        if guard.active.as_ref().is_some_and(|s| s.region.is_some()) {
+            return Err("请先结束当前录屏或滚动截图".into());
+        }
         if guard.saving.is_some() {
             return Err("请先完成当前截图的保存".into());
         }
@@ -682,6 +700,8 @@ pub(crate) fn start_capture_internal(
             return Err("截图已取消，工作区已锁定".into());
         }
         guard.active = Some(ActiveSession {
+            region: None,
+            initial_mode,
             id: session_id.clone(),
             target_mode,
             caller_label,
@@ -1047,24 +1067,73 @@ pub async fn screenshot_preferences(
     Ok(prefs)
 }
 
-fn save_dialog(prefs: Preferences, fallback: &str) -> rfd::FileDialog {
+fn save_download(dir: &std::path::Path, bytes: &[u8], gif: bool) -> Result<(), String> {
+    use std::io::Write;
+    let (name, ext) = if gif {
+        ("WAO录屏", "gif")
+    } else {
+        ("WAO截图", "png")
+    };
+    let suffix = random().map_err(|e| e.to_string())?;
+    let path = dir.join(format!(
+        "{name}-{}-{}.{ext}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        &suffix[..8]
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("无法在下载目录新建文件：{e}"))?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(path);
+        return Err(format!("写入下载目录失败：{error}"));
+    }
+    Ok(())
+}
+
+fn save_path(prefs: Preferences, fallback: &str, gif: bool) -> Option<std::path::PathBuf> {
     let prefix = if prefs.prefix.is_empty() {
         fallback
     } else {
         &prefs.prefix
     };
     let name = format!(
-        "{}-{}.png",
+        "{}-{}.{}",
         prefix,
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        if gif { "gif" } else { "png" }
     );
-    let mut dialog = rfd::FileDialog::new()
-        .set_file_name(name)
-        .add_filter("PNG 图片", &["png"]);
-    if let Some(dir) = prefs.directory.filter(|dir| dir.is_dir()) {
-        dialog = dialog.set_directory(dir);
+    let directory = prefs.directory.filter(|dir| dir.is_dir());
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, CString};
+        extern "C" {
+            fn wao_screenshot_save_path(
+                name: *const c_char,
+                directory: *const c_char,
+                gif: i32,
+            ) -> *mut c_char;
+        }
+        let filename = CString::new(name).ok()?;
+        let dir = CString::new(directory.unwrap_or_default().to_string_lossy().as_bytes()).ok()?;
+        unsafe {
+            take_c_string(wao_screenshot_save_path(
+                filename.as_ptr(),
+                dir.as_ptr(),
+                gif as i32,
+            ))
+            .map(Into::into)
+        }
     }
-    dialog
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut dialog = rfd::FileDialog::new().set_file_name(name);
+        if let Some(dir) = directory {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file()
+    }
 }
 
 #[tauri::command]
@@ -1085,7 +1154,7 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
     tauri::async_runtime::spawn_blocking(move || {
         let res = match act.as_str() {
             "screenshot" => {
-                start_capture_internal(&handle, "main".into(), "free".into(), 160).map(|_| ())
+                start_capture_internal(&handle, "main".into(), "free".into(), None, 160).map(|_| ())
             }
             "togglePins" | "restoreLast" | "recoverPins" => manage_pins(&handle, &act),
             "pin-clipboard" => create_pin_from_clipboard(&handle).map(|_| ()),
@@ -1187,14 +1256,11 @@ pub async fn screenshot_start(
     }
     let caller = window.label().to_owned();
     let opts = args.unwrap_or_else(|| json!({}));
-    let target_mode = opts
-        .get("target")
-        .and_then(Value::as_str)
-        .unwrap_or("free")
-        .to_owned();
+    let target_mode = opts["target"].as_str().unwrap_or("free").to_owned();
+    let initial_mode = region::initial_mode(opts["mode"].as_str().unwrap_or(""));
     let delay_ms = opts.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
     tauri::async_runtime::spawn_blocking(move || {
-        start_capture_internal(&app, caller, target_mode, delay_ms).map(|_| ())
+        start_capture_internal(&app, caller, target_mode, initial_mode, delay_ms).map(|_| ())
     })
     .await
     .map_err(|_| "截图任务被取消".to_owned())?
@@ -1236,6 +1302,7 @@ pub fn screenshot_session(
         "sessionId": session.id,
         "displayIndex": d.index,
         "targetMode": session.target_mode,
+        "initialMode": session.initial_mode,
         "historyCount": guard.history.len(),
         "x": d.x,
         "y": d.y,
@@ -1366,6 +1433,10 @@ pub async fn screenshot_finish(
         .to_owned();
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
     let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
+    let gif = region::is_gif(&png);
+    if gif && !matches!(action.as_str(), "copy" | "save" | "return") {
+        return Err("动图仅支持复制、保存或插入".into());
+    }
     let sx = args["screenX"].as_f64().unwrap_or(100.0);
     let sy = args["screenY"].as_f64().unwrap_or(100.0);
     let sw = args["width"].as_f64().unwrap_or(320.0);
@@ -1395,15 +1466,16 @@ pub async fn screenshot_finish(
             session.target_mode.clone(),
             (display.x, display.y),
         );
-        if guard.saving.is_some() {
-            return Err("正在提交截图".into());
+        if guard.saving.is_some() || session.region.is_some() {
+            return Err("当前仍在采集或提交截图".into());
         }
         guard.saving = Some(session_id.clone());
         data
     };
     // Keep the original session and its editable WebViews until an external write succeeds.
     let mut hidden = vec![];
-    if action == "save" {
+    let download = args["download"] == true;
+    if action == "save" && !download {
         for (label, w) in app.webview_windows() {
             if label.starts_with(&format!("screenshot-overlay-{session_id}-")) {
                 let _ = w.hide();
@@ -1412,11 +1484,18 @@ pub async fn screenshot_finish(
         }
     }
     let outcome: Result<bool, String> = match action.as_str() {
+        "copy" if gif => region::copy_gif(&png).map(|_| true),
         "copy" => platform_copy_png(&png).map(|_| true),
+        "save" if download => app
+            .path()
+            .download_dir()
+            .map_err(|_| "找不到下载目录".to_owned())
+            .and_then(|dir| save_download(&dir, &png, gif))
+            .map(|_| true),
         "save" => {
             let prefs = preferences(&app);
             match tauri::async_runtime::spawn_blocking(move || {
-                save_dialog(prefs, "WAO截图").save_file()
+                save_path(prefs, if gif { "WAO录屏" } else { "WAO截图" }, gif)
             })
             .await
             {
@@ -1455,13 +1534,15 @@ pub async fn screenshot_finish(
         }
         guard.saving = None;
         if matches!(outcome, Ok(true)) {
-            guard.remember(&png);
-            if let Err(error) = guard.persist_history(&png) {
-                let _ = app.emit_to(
-                    "main",
-                    "screenshot-storage-error",
-                    format!("未能保存本机历史：{error}"),
-                );
+            if !gif {
+                guard.remember(&png);
+                if let Err(error) = guard.persist_history(&png) {
+                    let _ = app.emit_to(
+                        "main",
+                        "screenshot-storage-error",
+                        format!("未能保存本机历史：{error}"),
+                    );
+                }
             }
             guard.active = None;
             if bridge_return {
@@ -1699,7 +1780,7 @@ pub async fn screenshot_pin_action(
             let prefs = preferences(&app);
             let saved = tauri::async_runtime::spawn_blocking(
                 move || -> std::result::Result<bool, String> {
-                    let Some(path) = save_dialog(prefs, "WAO贴图").save_file() else {
+                    let Some(path) = save_path(prefs, "WAO贴图", false) else {
                         return Ok(false);
                     };
                     std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;
@@ -1961,6 +2042,8 @@ mod tests {
         {
             let mut guard = state.0.lock().unwrap();
             guard.active = Some(ActiveSession {
+                region: None,
+                initial_mode: None,
                 id: "sess1".into(),
                 target_mode: "free".into(),
                 caller_label: "main".into(),

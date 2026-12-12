@@ -782,6 +782,21 @@
   max-height: none;
 }
 .im-compose-tools { align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: nowrap; flex-shrink: 0; cursor: default; }
+.im-capture-split { display: inline-flex; align-items: center; border-radius: var(--wao-radius-control); }
+.im-capture-split.with-menu:hover, .im-capture-split.open { background: var(--wao-bg-hover); }
+.im .im-capture-split .im-capture-toggle {
+  display: inline-grid; place-items: center; width: 16px; height: 28px; margin-left: -5px;
+  padding: 0; border: 0; background: transparent; cursor: pointer;
+  font-size: var(--wao-font-body); color: var(--wao-text-3);
+}
+.im-capture-menu.wao-popover { padding: 4px; }
+.im-capture-menu.wao-popover button {
+  display: flex; gap: 9px; align-items: center; width: 100%; height: 38px; padding: 0 10px;
+  border: 0; border-radius: var(--wao-radius-control); background: transparent;
+  color: var(--wao-text); cursor: pointer; font-size: var(--wao-font-body);
+}
+.im-capture-menu.wao-popover button:is(:hover,:focus-visible) { background: var(--wao-bg-hover); }
+.im-capture-menu.wao-popover i { color: var(--wao-text-3); font-size: var(--wao-font-section); }
 .im .im-compose-tools .im-icon {
   width: 28px;
   height: 28px;

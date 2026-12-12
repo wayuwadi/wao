@@ -29,6 +29,20 @@ describe("independent chat screenshot transport", () => {
     );
   });
 
+  it("requests GIF recording and keeps the animated file intact", async () => {
+    const bytes = "GIF89a-data";
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ sessionId: "capture" }))
+      .mockResolvedValueOnce(new Response(bytes));
+    vi.stubGlobal("fetch", fetch);
+    const file = await startBridgeChatScreenshot("capture.png", "gif");
+    expect(fetch).toHaveBeenNthCalledWith(1, "/_wao_bridge/screenshot_start",
+      expect.objectContaining({ body: JSON.stringify({ mode: "gif" }) }));
+    expect(file?.name).toBe("capture.gif");
+    expect(file?.type).toBe("image/gif");
+    expect(await file?.text()).toEqual(bytes);
+  });
+
   it("returns no attachment when the capture is cancelled", async () => {
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(Response.json({ sessionId: "capture" }))

@@ -6,6 +6,7 @@
 #import <ImageIO/ImageIO.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
@@ -638,3 +639,29 @@ void wao_screenshot_configure_pin_window(void *ns_window, int all_spaces, int ha
 void wao_screenshot_feedback(void) {
   dispatch_async(dispatch_get_main_queue(), ^{ [[NSSound soundNamed:@"Pop"] play]; });
 }
+
+// Called from a blocking worker. Keep the main run loop free while macOS
+// connects the out-of-process save panel and waits for the user's decision.
+char *wao_screenshot_save_path(const char *name, const char *directory, int gif) {
+  @autoreleasepool {
+    if (NSThread.isMainThread) return NULL;
+    __block char *result = NULL;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSSavePanel *panel = NSSavePanel.savePanel;
+      if (!panel) { dispatch_semaphore_signal(done); return; }
+      panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
+      if (*directory) panel.directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory] isDirectory:YES];
+      panel.allowedContentTypes = @[gif ? UTTypeGIF : UTTypePNG];
+      panel.canCreateDirectories = YES;
+      [panel beginWithCompletionHandler:^(NSModalResponse response) {
+        if (response == NSModalResponseOK) result = wao_strdup_nsstring(panel.URL.path);
+        dispatch_semaphore_signal(done);
+      }];
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return result;
+  }
+}
+
+#include "screenshot_region.m"
