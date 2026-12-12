@@ -15,6 +15,7 @@ declare global {
     waoPendingChatMessage?: number
     waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
+    waoOpenCaptureSettings?: () => Promise<void>
     waoCaptureChat?: (filename: string) => Promise<File | null>
     waoOpenExternalLink?: (url: string) => Promise<void>
     waoDesktop?: {

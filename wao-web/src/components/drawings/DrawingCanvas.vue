@@ -10,6 +10,7 @@ import '@excalidraw/excalidraw/index.css'
 import type {
   AppState,
   BinaryFiles,
+  BinaryFileData,
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
   LibraryItems,
@@ -400,6 +401,45 @@ function applyTable(data: TableData) {
   }
 }
 
+let takingShot = false
+async function insertScreenshot() {
+  const api = editableCanvas()
+  if (!api || takingShot) return
+  takingShot = true
+  try {
+    const { useScreenshotCapture } = await import('@/composables/screenshotCapture')
+    const file = await useScreenshotCapture().captureForFile()
+    if (!file) return
+    const dataURL = await new Promise<BinaryFileData['dataURL']>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as BinaryFileData['dataURL'])
+      reader.onerror = () => reject(Error('无法读取截图'))
+      reader.readAsDataURL(file)
+    })
+    const image = new Image()
+    image.src = dataURL
+    await image.decode()
+    if (editableCanvas() !== api || props.inactive) throw Error('画板已切换，未插入截图')
+    const state = api.getAppState()
+    const { x, y } = viewportCoordsToSceneCoords({
+      clientX: state.offsetLeft + state.width / 2, clientY: state.offsetTop + state.height / 2,
+    }, state)
+    const scale = Math.min(1, 0.75 * state.width / image.width, 0.75 * state.height / image.height) / state.zoom.value
+    const width = image.width * scale, height = image.height * scale
+    const fileId = crypto.randomUUID() as BinaryFileData['id']
+    const [element] = convertToExcalidrawElements([{
+      type: 'image', x: x - width / 2, y: y - height / 2, width, height, fileId, status: 'saved',
+    }])
+    if (!element) throw Error('未能创建图片元素')
+    api.addFiles([{ id: fileId, dataURL, mimeType: 'image/png', created: Date.now() }])
+    insertNodes(api, [...api.getSceneElementsIncludingDeleted(), element], element.id)
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'NotAllowedError')) {
+      toast(String(error).replace(/^SCREEN_PERMISSION_REQUIRED:/, ''), 'ri-error-warning-line')
+    }
+  } finally { takingShot = false }
+}
+
 function beginPlacement(item: '思维导图' | '表格' | FlowPreset) {
   if (!editableCanvas()) return
   placing.value = item
@@ -556,6 +596,7 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
     button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
   if (!execute || !canAlign(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button('截图', 'ri-scissors-cut-line', '截图并插入画板', () => void insertScreenshot(), mobile),
     button('表格', 'ri-table-2', '在画布上放置可编辑表格', () => beginPlacement('表格'), mobile),
     flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile),
     button('嵌入 HTML', 'ri-code-box-line', '嵌入本机 HTML 或网页', () => openHtml(), mobile))

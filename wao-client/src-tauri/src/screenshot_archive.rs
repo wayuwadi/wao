@@ -1,0 +1,159 @@
+//! An optional per-profile SQLCipher sidecar, excluded from workspace sync and backups.
+use super::super::{connect, hash, read, set, Result};
+use super::{Inner, PinRecord};
+use rusqlite::{params, Connection};
+use std::path::Path;
+
+pub(super) fn open(path: &Path, key: &str) -> Result<Connection> {
+    let db = connect(path, key, false)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY, meta TEXT NOT NULL, image BLOB);
+         CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, digest TEXT UNIQUE, image BLOB NOT NULL);"
+    )?;
+    Ok(db)
+}
+
+pub(super) fn enabled(db: &Connection) -> Result<bool> {
+    Ok(read(db, "restore")?.as_deref() == Some("yes"))
+}
+
+pub(super) fn disable(db: &Connection) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("DELETE FROM pins; DELETE FROM history;")?;
+    set(&tx, "restore", "no")?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn enable(state: &Inner, db: &Connection) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for pin in state.pins.values() {
+        save_pin(&tx, pin, true)?;
+    }
+    for image in state.history.iter().rev() {
+        append(&tx, image)?;
+    }
+    set(&tx, "restore", "yes")?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn append(db: &Connection, image: &[u8]) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO history(digest,image) VALUES(?1,?2)",
+        params![hash(image), image],
+    )?;
+    db.execute_batch(
+        "DELETE FROM history WHERE seq IN (
+        SELECT seq FROM (SELECT seq, row_number() OVER w AS n, sum(length(image)) OVER w AS bytes
+         FROM history WINDOW w AS (ORDER BY seq DESC)) WHERE n>10 OR bytes>67108864)",
+    )?;
+    Ok(())
+}
+
+pub(super) fn save_pin(db: &Connection, pin: &PinRecord, image: bool) -> Result<()> {
+    let meta = serde_json::to_string(pin)?;
+    if image {
+        db.execute(
+            "INSERT OR REPLACE INTO pins(id,meta,image) VALUES(?1,?2,?3)",
+            params![pin.id, meta, pin.png],
+        )?;
+    } else {
+        db.execute("UPDATE pins SET meta=?2 WHERE id=?1", params![pin.id, meta])?;
+    }
+    Ok(())
+}
+
+pub(super) fn restore(db: &Connection, state: &mut Inner) -> Result<Vec<PinRecord>> {
+    let mut shots = db.prepare("SELECT image FROM history ORDER BY seq DESC LIMIT 10")?;
+    state.history = shots
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut pins = db.prepare("SELECT meta,image FROM pins ORDER BY rowid")?;
+    let mut rows = pins.query([])?;
+    let mut windows = vec![];
+    while let Some(row) = rows.next()? {
+        let mut pin: PinRecord = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        pin.png = row.get(1)?;
+        windows.push(pin);
+    }
+    Ok(windows)
+}
+
+impl Inner {
+    pub(super) fn persist_pin(&self, id: &str, image: bool) -> std::result::Result<(), String> {
+        if let Some(db) = &self.archive {
+            if let Some(pin) = self.pins.get(id) {
+                save_pin(db, pin, image).map_err(|e| format!("无法保存贴图，请重试：{e}"))?;
+            } else {
+                db.execute("DELETE FROM pins WHERE id=?1", [id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn persist_history(&self, image: &[u8]) -> Result<()> {
+        if let Some(db) = &self.archive {
+            let tx = db.unchecked_transaction()?;
+            append(&tx, image)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encrypted_history_is_bounded_and_opt_in() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.db");
+        let key = hash(b"synthetic");
+        let db = open(&path, &key)?;
+        assert!(!enabled(&db)?);
+        let mut state = Inner::default();
+        state.remember(b"synthetic-private-pixels");
+        let pin = PinRecord {
+            id: "demo".into(),
+            kind: "image".into(),
+            png: Some(vec![1, 2, 3]),
+            group: "草稿".into(),
+            hidden: true,
+            width: 320.,
+            height: 160.,
+            opacity: 0.75,
+            ..Default::default()
+        };
+        state.pins.insert(pin.id.clone(), pin);
+        enable(&state, &db)?;
+        drop(db);
+        assert!(!std::fs::read(&path)?
+            .windows(24)
+            .any(|w| w == b"synthetic-private-pixels"));
+        assert!(open(&path, &hash(b"different")).is_err());
+        let db = open(&path, &key)?;
+        assert!(enabled(&db)?);
+        let mut saved = restore(&db, &mut state)?;
+        let mut pin = saved.pop().unwrap();
+        assert!(pin.hidden);
+        assert_eq!(pin.group, "草稿");
+        assert_eq!(pin.opacity, 0.75);
+        pin.hidden = false;
+        save_pin(&db, &pin, false)?;
+        let restored = restore(&db, &mut state)?.pop().unwrap();
+        assert!(!restored.hidden);
+        assert_eq!(restored.png, Some(vec![1, 2, 3]));
+        for i in 0..14 {
+            append(&db, &[i])?;
+        }
+        restore(&db, &mut state)?;
+        assert_eq!(state.history.len(), 10);
+        assert_eq!(state.history[0], vec![13]);
+        disable(&db)?;
+        assert!(restore(&db, &mut state)?.is_empty());
+        assert!(state.history.is_empty());
+        assert!(!enabled(&db)?);
+        Ok(())
+    }
+}

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   clampRect,
+  hitsAnnotation,
+  translateItem,
   formatPixelColor,
   hitTestHandle,
   moveRect,
@@ -106,4 +108,15 @@ describe('screenshot geometry', () => {
     expect(formatPixelColor(67, 88, 214, 'rgb')).toBe('rgb(67, 88, 214)')
     expect(formatPixelColor(255, 0, 0, 'hsl')).toBe('hsl(0, 100%, 50%)')
   })
+})
+
+it('移动标注时只改变命中的对象，保留撤销所需的原始坐标', () => {
+  const item = { id: 'line', tool: 'arrow' as const, color: 'blue', strokeWidth: 3,
+    start: { x: 1, y: 2 }, end: { x: 101, y: 102 }, rect: { x: 1, y: 2, width: 100, height: 100 } }
+  expect(hitsAnnotation(item, { x: 51, y: 52 })).toBe(true)
+  expect(hitsAnnotation(item, { x: 4, y: 96 })).toBe(false)
+  expect(translateItem(item, 5, -1)).toMatchObject({
+    start: { x: 6, y: 1 }, end: { x: 106, y: 101 }, rect: { x: 6, y: 1 },
+  })
+  expect(item.start).toEqual({ x: 1, y: 2 })
 })

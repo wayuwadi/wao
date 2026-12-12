@@ -2253,6 +2253,7 @@ const slashActions = computed<SlashAction[]>(() => [
   { id: 'diagram-mindmap', label: '思维导图', hint: 'Mermaid 层级脑图', icon: 'ri-node-tree', run: () => insertMermaid('mindmap'), full: true },
   { id: 'columns-2', label: '分栏', hint: '默认两栏，最多五栏', icon: 'ri-layout-column-line', run: () => insertColumns(2), full: true },
   { id: 'details', label: '折叠块', hint: '收起补充内容', icon: 'ri-arrow-right-s-line', run: insertDetails, full: true },
+  { id: 'screenshot', label: '截图', hint: '框选和标注后插入正文', icon: 'ri-scissors-cut-line', run: insertScreenshot },
   { id: 'image', label: '图片', hint: '上传、粘贴或拖入', icon: 'ri-image-add-line', run: chooseImage },
   { id: 'file', label: '附件 / 音视频', hint: '上传到 WAO 文件库', icon: 'ri-attachment-2', run: () => filePicker.value?.click(), full: true },
   { id: 'link-card', label: '链接卡片', hint: '安全展示外部地址', icon: 'ri-links-line', run: insertLinkCard, full: true },
@@ -2672,6 +2673,26 @@ function insertImages(files: File[]) {
 }
 
 /** 打开系统图片选择器；不设置 capture，以便手机优先提供图册/文件选择。 */
+async function insertScreenshot() {
+  const target = editor.value
+  const version = externalContentVersion
+  if (!target || props.readonly) return
+  try {
+    const { useScreenshotCapture } = await import('@/composables/screenshotCapture')
+    const file = await useScreenshotCapture().captureForFile()
+    if (!file) return
+    if (target.isDestroyed || target !== editor.value || version !== externalContentVersion || props.readonly) {
+      toast('编辑内容已切换，未插入截图。', 'ri-information-line')
+      return
+    }
+    insertImages([file])
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'NotAllowedError')) {
+      toast(String(error).replace(/^SCREEN_PERMISSION_REQUIRED:/, ''), 'ri-error-warning-line')
+    }
+  }
+}
+
 function chooseImage() {
   imagePicker.value?.click()
 }
@@ -2934,6 +2955,7 @@ onBeforeUnmount(() => {
       <button type="button" title="有序列表" :class="{ active: editor.isActive('orderedList') }" :aria-pressed="editor.isActive('orderedList')" @click="editor.chain().focus().toggleOrderedList().run()" aria-label="有序列表"><i class="ri-list-ordered-2" aria-hidden="true"></i></button>
       <button type="button" title="任务列表" :class="{ active: editor.isActive('taskList') }" :aria-pressed="editor.isActive('taskList')" @click="editor.chain().focus().toggleTaskList().run()" aria-label="任务列表"><i class="ri-list-check-3" aria-hidden="true"></i></button>
       <button type="button" title="链接" @click="toggleLinkFromToolbar" aria-label="链接"><i class="ri-link" aria-hidden="true"></i></button>
+      <button type="button" title="截图并插入" @click="insertScreenshot" aria-label="截图并插入"><i class="ri-scissors-cut-line" aria-hidden="true"></i></button>
       <button type="button" title="图片" @click="chooseImage" aria-label="图片"><i class="ri-image-add-line" aria-hidden="true"></i></button>
       <button v-if="!compact" type="button" title="表格" @click="insertTable" aria-label="表格"><i class="ri-table-2" aria-hidden="true"></i></button>
       <button v-if="editor.isActive('table')" type="button" title="删除整个表格（可撤销）" aria-label="删除当前表格" @mousedown.prevent @click="runTableAction('deleteTable')"><i class="ri-delete-bin-line" aria-hidden="true"></i><span>删除表格</span></button>

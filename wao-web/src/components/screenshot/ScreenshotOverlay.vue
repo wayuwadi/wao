@@ -2,6 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   clampRect,
+  hitsAnnotation,
+  translateItem,
+  formatPixelColor,
   hitTestHandle,
   moveRect,
   normalizeRect,
@@ -14,6 +17,7 @@ import {
 } from '@/utils/screenshot/geometry'
 import {
   drawMagnifierCanvas,
+  readSourcePixel,
   exportCroppedPng,
   renderOverlayScene,
   type OverlayThemeColors,
@@ -36,6 +40,7 @@ const props = withDefaults(
   defineProps<{
     mode?: 'desktop' | 'web'
     desktopBridge?: DesktopOverlayBridge
+    editingPin?: boolean
     webSession?: {
       width: number
       height: number
@@ -119,7 +124,47 @@ const activeStroke = ref(4)
 const activeFontSize = ref(18)
 
 const annotations = ref<AnnotationItem[]>([])
-const redoStack = ref<AnnotationItem[]>([])
+const undoStack = ref<AnnotationItem[][]>([])
+const redoStack = ref<AnnotationItem[][]>([])
+const selectedId = ref('')
+const historyIndex = ref(-1)
+let stopPin: (() => void) | undefined
+let disposed = false
+function resetArtwork() {
+  annotations.value = []
+  redoStack.value = []
+  undoStack.value = []
+  selectedId.value = ''
+}
+async function browseHistory(delta: number) {
+  const info = session.value
+  if (!info || !props.desktopBridge?.history || busy.value) return
+  if (annotations.value.length) return showNotice('请先完成标注，或右键取消选区')
+  const index = historyIndex.value + delta
+  if (index < -1 || index >= (info.historyCount ?? 0)) return showNotice('没有更多截图')
+  busy.value = true
+  let url = ''
+  try {
+    if (index >= 0) {
+      const bytes = await props.desktopBridge.history(index)
+      url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+    }
+    await loadImage(url || info.imageUrl)
+    historyIndex.value = index
+    const ratio = Math.min(info.width / sourcePixels.width, info.height / sourcePixels.height)
+    viewport.width = index < 0 ? info.width : sourcePixels.width * ratio
+    viewport.height = index < 0 ? info.height : sourcePixels.height * ratio
+    selection.value = index < 0 ? null : { x: 0, y: 0, ...viewport }
+    resetArtwork()
+    activeTool.value = 'select'
+    showNotice(index < 0 ? '当前屏幕' : `历史截图 ${index + 1} / ${info.historyCount} · 按句号返回`)
+    scheduleDraw()
+  } catch (error) { showNotice(String(error)) }
+  finally {
+    if (url) URL.revokeObjectURL(url)
+    busy.value = false
+  }
+}
 const draftAnnotation = ref<AnnotationItem | null>(null)
 const nextStepNumber = computed(() => {
   const maxStep = annotations.value.reduce(
@@ -164,6 +209,7 @@ let rafId = 0
 
 type DragMode =
   | { kind: 'none' }
+  | { kind: 'annotation'; start: Point; item: AnnotationItem; moved: boolean }
   | { kind: 'create'; start: Point }
   | { kind: 'move'; start: Point; origin: Rect }
   | { kind: 'resize'; handle: ResizeHandle; start: Point; origin: Rect }
@@ -185,7 +231,7 @@ const magnifierPos = computed(() =>
 
 const toolbarPos = computed(() => {
   if (!selection.value || drag.value.kind === 'create') return null
-  return placeToolbar(selection.value, viewport, { width: 640, height: 84 })
+  return placeToolbar(selection.value, historyIndex.value < 0 ? viewport : { width: window.innerWidth, height: window.innerHeight }, { width: 728, height: 100 })
 })
 
 const activeHoverRect = computed(() => (selection.value ? null : hoverTarget.value))
@@ -215,6 +261,7 @@ const sizeBadgeStyle = computed(() => {
 
 const returnActionLabel = computed(() => {
   const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
+  if (props.editingPin) return '应用标注'
   if (mode === 'return') return '完成插入'
   if (mode === 'reference') return '存入参考图'
   if (mode === 'note') return '插入小记'
@@ -299,7 +346,7 @@ function drawScene() {
 
 function updateHoverSnap() {
   if (selection.value) return
-  const windows = session.value?.windows ?? []
+  const windows = historyIndex.value < 0 ? session.value?.windows ?? [] : []
   hoverTarget.value = pickSnapTarget(
     cursor,
     { x: 0, y: 0, width: viewport.width, height: viewport.height },
@@ -312,6 +359,7 @@ function updateHoverSnap() {
 function scheduleElementHit() {
   if (
     props.mode !== 'desktop' ||
+    historyIndex.value >= 0 ||
     !session.value?.permissions.accessibility ||
     selection.value ||
     preferWindow.value
@@ -343,8 +391,9 @@ function scheduleElementHit() {
       /* 控件探测失败静默回退到窗口吸附 */
     } finally {
       hitInFlight = false
+      if (Math.abs(qx - cursor.x) >= 2 || Math.abs(qy - cursor.y) >= 2) scheduleElementHit()
     }
-  }, 55)
+  }, 32)
 }
 
 function localPoint(event: PointerEvent | MouseEvent): Point {
@@ -381,6 +430,16 @@ function onPointerDown(event: PointerEvent) {
 
   if (pointInRect(pt, selection.value)) {
     if (activeTool.value === 'select') {
+      const hit = [...annotations.value].reverse().find(item => hitsAnnotation(item, pt))
+      selectedId.value = hit?.id ?? ''
+      if (hit) {
+        activeColor.value = hit.color
+        activeStroke.value = hit.strokeWidth
+        drag.value = { kind: 'annotation', start: pt, item: hit, moved: false }
+        ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+        scheduleDraw()
+        return
+      }
       drag.value = { kind: 'move', start: pt, origin: { ...selection.value } }
       ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
       return
@@ -461,6 +520,15 @@ function onPointerMove(event: PointerEvent) {
     scheduleDraw()
     return
   }
+  if (currentDrag.kind === 'annotation') {
+    if (!currentDrag.moved) { checkpoint(); currentDrag.moved = true }
+    const dx = pt.x - currentDrag.start.x
+    const dy = pt.y - currentDrag.start.y
+    const updated = translateItem(currentDrag.item, dx, dy)
+    annotations.value = annotations.value.map(item => item.id === updated.id ? updated : item)
+    scheduleDraw()
+    return
+  }
   if (currentDrag.kind === 'move') {
     selection.value = moveRect(currentDrag.origin, pt.x - currentDrag.start.x, pt.y - currentDrag.start.y, bounds)
     scheduleDraw()
@@ -498,6 +566,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   const pt = localPoint(event)
   const currentDrag = drag.value
+  if (currentDrag.kind !== 'none' && (pt.x !== cursor.x || pt.y !== cursor.y)) onPointerMove(event)
   if (currentDrag.kind === 'create') {
     const moved = Math.hypot(pt.x - currentDrag.start.x, pt.y - currentDrag.start.y)
     if (moved < 4 && hoverTarget.value) {
@@ -533,8 +602,7 @@ function onContextMenu(event: MouseEvent) {
   }
   if (selection.value) {
     selection.value = null
-    annotations.value = []
-    redoStack.value = []
+    resetArtwork()
     activeTool.value = 'select'
     updateHoverSnap()
     scheduleDraw()
@@ -544,31 +612,42 @@ function onContextMenu(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
-  if (!selection.value || activeTool.value !== 'select') return
+  if (!selection.value) return
   const pt = localPoint(event)
   if (!pointInRect(pt, selection.value)) return
   const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
   void commitAction(mode === 'return' ? 'return' : 'copy')
 }
 
-function pushAnnotation(item: AnnotationItem) {
-  annotations.value = [...annotations.value, item]
+function checkpoint() {
+  undoStack.value = [...undoStack.value.slice(-49), annotations.value]
   redoStack.value = []
 }
-
-function undo() {
-  const last = annotations.value[annotations.value.length - 1]
-  if (!last) return
-  annotations.value = annotations.value.slice(0, -1)
-  redoStack.value = [...redoStack.value, last]
+function pushAnnotation(item: AnnotationItem) {
+  checkpoint()
+  annotations.value = [...annotations.value, item]
+}
+function styleSelection() {
+  if (!selectedId.value) return
+  checkpoint()
+  annotations.value = annotations.value.map(item => item.id === selectedId.value
+    ? { ...item, color: activeColor.value, strokeWidth: activeStroke.value } : item)
   scheduleDraw()
 }
-
+function undo() {
+  const previous = undoStack.value.pop()
+  if (!previous) return
+  redoStack.value.push(annotations.value)
+  annotations.value = previous
+  selectedId.value = ''
+  scheduleDraw()
+}
 function redo() {
-  const last = redoStack.value[redoStack.value.length - 1]
-  if (!last) return
-  redoStack.value = redoStack.value.slice(0, -1)
-  annotations.value = [...annotations.value, last]
+  const next = redoStack.value.pop()
+  if (!next) return
+  undoStack.value.push(annotations.value)
+  annotations.value = next
+  selectedId.value = ''
   scheduleDraw()
 }
 
@@ -597,10 +676,19 @@ function commitTextAnnotation() {
   scheduleDraw()
 }
 
+function pinSelection() {
+  if (selection.value) void commitAction('pin')
+  else showNotice('请先框选，或单击吸附区域')
+}
 async function copyColorValue() {
+  if (!offscreenCtx || !sourceImage) return
+  const rgb = readSourcePixel(offscreenCtx, cursor.x * sourcePixels.width / viewport.width,
+    cursor.y * sourcePixels.height / viewport.height, sourcePixels.width, sourcePixels.height, sourceImage)
+  currentColorText.value = formatPixelColor(...rgb, colorMode.value)
   try {
     if (props.mode === 'desktop' && props.desktopBridge) {
       await props.desktopBridge.copyText(currentColorText.value)
+      if (session.value?.targetMode === 'free') return await cancelScreenshot()
     } else {
       await navigator.clipboard?.writeText(currentColorText.value)
     }
@@ -630,6 +718,7 @@ async function buildSelectionPng() {
 
 async function commitAction(action: ScreenshotFinishAction) {
   if (busy.value) return
+  if (props.editingPin && action !== 'return') return showNotice('先应用标注，再从贴图菜单操作')
   if (textDraft.value.open) commitTextAnnotation()
   busy.value = true
   try {
@@ -703,9 +792,10 @@ async function copyOcrText() {
 }
 
 async function cancelScreenshot() {
-  if (props.mode === 'desktop' && session.value && props.desktopBridge) {
+  if (props.mode === 'desktop' && props.desktopBridge) {
     try {
-      await props.desktopBridge.cancel(session.value.sessionId)
+      const id = session.value?.sessionId || new URLSearchParams(location.search).get('session')
+      if (id) await props.desktopBridge.cancel(id)
     } catch {
       /* 忽略已关闭 */
     }
@@ -740,6 +830,26 @@ function onKeydown(event: KeyboardEvent) {
   const mod = event.metaKey || event.ctrlKey
   const key = event.key.toLowerCase()
 
+  if (busy.value) return
+  if (ocrState.value.open && event.key !== 'Escape') return
+  if (key === 'f3' && props.mode === 'desktop') {
+    event.preventDefault()
+    pinSelection()
+    return
+  }
+  if ((key === ',' || key === '.') && !mod) {
+    event.preventDefault()
+    void browseHistory(key === ',' ? 1 : -1)
+    return
+  }
+  if ((key === 'delete' || key === 'backspace') && selectedId.value) {
+    event.preventDefault()
+    checkpoint()
+    annotations.value = annotations.value.filter(item => item.id !== selectedId.value)
+    selectedId.value = ''
+    scheduleDraw()
+    return
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     if (ocrState.value.open) {
@@ -810,17 +920,23 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
 
-  if (selection.value && ['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
     event.preventDefault()
     const step = event.shiftKey ? 10 : 1
-    const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0
-    const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0
-    selection.value = moveRect(selection.value, dx, dy, {
-      x: 0,
-      y: 0,
-      width: viewport.width,
-      height: viewport.height,
-    })
+    const dx = (key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0) * viewport.width / sourcePixels.width
+    const dy = (key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0) * viewport.height / sourcePixels.height
+    const bounds = { x: 0, y: 0, ...viewport }
+    if (selection.value) {
+      selection.value = mod || event.altKey
+        ? resizeRectByHandle(selection.value, event.altKey ? 'nw' : 'se', dx, dy, bounds, 1)
+        : moveRect(selection.value, dx, dy, bounds)
+    } else {
+      cursor.x = Math.max(0, Math.min(viewport.width - viewport.width / sourcePixels.width, cursor.x + dx))
+      cursor.y = Math.max(0, Math.min(viewport.height - viewport.height / sourcePixels.height, cursor.y + dy))
+      hasPointer.value = true
+      updateHoverSnap()
+      scheduleElementHit()
+    }
     scheduleDraw()
   }
 }
@@ -837,11 +953,10 @@ async function loadImage(src: string) {
   sourcePixels.width = img.naturalWidth || viewport.width
   sourcePixels.height = img.naturalHeight || viewport.height
   offscreenCanvas = document.createElement('canvas')
-  offscreenCanvas.width = sourcePixels.width
-  offscreenCanvas.height = sourcePixels.height
+  offscreenCanvas.width = 1
+  offscreenCanvas.height = 1
   offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true })
-  offscreenCtx?.drawImage(img, 0, 0)
-  scheduleDraw()
+  if (props.mode === 'web') scheduleDraw()
 }
 
 function updateWebViewportSize() {
@@ -858,8 +973,7 @@ watch(
       viewport.width = window.innerWidth || props.webSession.width
       viewport.height = window.innerHeight || props.webSession.height
       selection.value = null
-      annotations.value = []
-      redoStack.value = []
+      resetArtwork()
       await loadImage(src)
     }
   },
@@ -878,18 +992,22 @@ onMounted(async () => {
       const displayIndex = Number(params.get('display') || '0')
       const info = await props.desktopBridge.getSession(sessionId, displayIndex)
       session.value = info
+      stopPin = await props.desktopBridge.onPin?.(pinSelection)
+      if (disposed) { stopPin?.(); return }
       viewport.width = info.width
       viewport.height = info.height
       cursor.x = info.cursorX
       cursor.y = info.cursorY
       hasPointer.value = info.isCursorDisplay
       await loadImage(info.imageUrl)
+      scheduleElementHit()
       updateHoverSnap()
-      scheduleDraw()
+      drawScene()
     } else if (props.webSession) {
       viewport.width = window.innerWidth || props.webSession.width
       viewport.height = window.innerHeight || props.webSession.height
       await loadImage(props.webSession.imageSrc)
+      if (props.editingPin) selection.value = { x: 0, y: 0, ...viewport }
       updateHoverSnap()
       scheduleDraw()
     }
@@ -899,6 +1017,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  stopPin?.()
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('resize', updateWebViewportSize)
   if (hitTimer) window.clearTimeout(hitTimer)
@@ -919,6 +1039,7 @@ onBeforeUnmount(() => {
     <canvas
       ref="mainCanvas"
       class="wao-shot-canvas"
+      :style="historyIndex >= 0 ? { width: viewport.width + 'px', height: viewport.height + 'px' } : undefined"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -990,7 +1111,7 @@ onBeforeUnmount(() => {
             :class="{ active: activeTool === tool.id }"
             :title="tool.label"
             :aria-label="tool.label"
-            @click="activeTool = tool.id"
+            @click="activeTool = tool.id; selectedId = ''"
           >
             <i :class="tool.icon" aria-hidden="true"></i>
           </button>
@@ -1004,7 +1125,7 @@ onBeforeUnmount(() => {
             class="wao-shot-icon-btn"
             title="撤销 (⌘/Ctrl+Z)"
             aria-label="撤销"
-            :disabled="!annotations.length"
+            :disabled="!undoStack.length"
             @click="undo"
           >
             <i class="ri-arrow-go-back-line" aria-hidden="true"></i>
@@ -1025,9 +1146,10 @@ onBeforeUnmount(() => {
 
         <div class="wao-shot-group actions">
           <button
+            v-if="!editingPin"
             type="button"
             class="wao-shot-icon-btn"
-            title="贴图到屏幕 (⌘/Ctrl+T)"
+            title="贴图到屏幕 (F3 / ⌘T)"
             aria-label="贴图"
             :disabled="busy"
             @click="commitAction('pin')"
@@ -1045,6 +1167,7 @@ onBeforeUnmount(() => {
             <i class="ri-text-spacing" aria-hidden="true"></i>
           </button>
           <button
+            v-if="!editingPin"
             type="button"
             class="wao-shot-icon-btn"
             title="保存到本地 (⌘/Ctrl+S)"
@@ -1055,6 +1178,7 @@ onBeforeUnmount(() => {
             <i class="ri-download-2-line" aria-hidden="true"></i>
           </button>
           <button
+            v-if="!editingPin"
             type="button"
             class="wao-shot-icon-btn"
             title="存入参考图库"
@@ -1064,7 +1188,12 @@ onBeforeUnmount(() => {
           >
             <i class="ri-image-add-line" aria-hidden="true"></i>
           </button>
+          <button v-if="!editingPin" type="button" class="wao-shot-icon-btn" title="添加到任务草稿"
+            aria-label="添加到任务草稿" :disabled="busy" @click="commitAction('task')">
+            <i class="ri-task-line" aria-hidden="true"></i>
+          </button>
           <button
+            v-if="!editingPin"
             type="button"
             class="wao-shot-icon-btn"
             title="插入快速小记"
@@ -1107,7 +1236,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="activeTool !== 'select'" class="wao-shot-bar-row sub">
+      <div v-if="activeTool !== 'select' || selectedId" class="wao-shot-bar-row sub">
         <div class="wao-shot-group">
           <button
             v-for="sw in STROKE_WIDTHS"
@@ -1115,7 +1244,7 @@ onBeforeUnmount(() => {
             type="button"
             class="wao-shot-chip"
             :class="{ active: activeStroke === sw.value }"
-            @click="activeStroke = sw.value"
+            @click="activeStroke = sw.value; styleSelection()"
           >
             {{ sw.label }}
           </button>
@@ -1130,7 +1259,7 @@ onBeforeUnmount(() => {
             :class="{ active: activeColor === color }"
             :style="{ backgroundColor: color }"
             :aria-label="`颜色 ${color}`"
-            @click="activeColor = color"
+            @click="activeColor = color; styleSelection()"
           ></button>
         </div>
         <template v-if="activeTool === 'text'">
@@ -1238,6 +1367,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 20px);
+  overflow: auto;
   padding: 6px 8px;
   border: 1px solid var(--wao-shot-hud-border);
   border-radius: var(--wao-radius-card);

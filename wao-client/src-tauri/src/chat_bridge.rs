@@ -267,6 +267,12 @@ fn handle_bridge_action(
     if method != "POST" {
         return text_reply(405, "Method Not Allowed");
     }
+    if path == "/_wao_bridge/screenshot_settings" {
+        return match screenshot::platform_request_permission("screen") {
+            Ok(()) => text_reply(204, ""),
+            Err(error) => text_reply(400, &error),
+        };
+    }
     if path == "/_wao_bridge/screenshot_start" {
         return match screenshot::start_bridge_capture(app, label) {
             Ok(id) => json_reply(200, json!({ "sessionId": id })),

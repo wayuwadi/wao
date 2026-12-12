@@ -1,4 +1,4 @@
-import type { ColorFormatMode, Point, Rect, SnapElementRect, SnapTarget, SnapWindowRect } from './types'
+import type { AnnotationItem, ColorFormatMode, Point, Rect, SnapElementRect, SnapTarget, SnapWindowRect } from './types'
 
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
@@ -105,7 +105,7 @@ export function pickSnapTarget(
   preferWindow: boolean,
 ): SnapTarget {
   const topWin = windows.find((w) => pointInRect(cursor, w)) ?? null
-  if (!preferWindow && elementHit && elementHit.width >= 4 && elementHit.height >= 4) {
+  if (!preferWindow && elementHit && pointInRect(cursor, elementHit) && elementHit.width >= 4 && elementHit.height >= 4) {
     const clipped = clampRect(elementHit, viewport, 4)
     const insideTopWin =
       !topWin ||
@@ -210,4 +210,28 @@ export function formatPixelColor(r: number, g: number, b: number, mode: ColorFor
     h /= 6
   }
   return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`
+}
+
+export function hitsAnnotation(item: AnnotationItem, pt: Point): boolean {
+  const nearLine = (a: Point, b: Point) => {
+    const dx = b.x - a.x, dy = b.y - a.y
+    const t = Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+    return Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) <= item.strokeWidth / 2 + 5
+  }
+  if ('points' in item) return item.points.some((p, i) => nearLine(item.points[i - 1] ?? p, p))
+  if ('rect' in item) return item.tool === 'line' || item.tool === 'arrow'
+    ? nearLine(item.start, item.end) : pointInRect(pt, item.rect)
+  if (item.tool === 'step') return Math.hypot(pt.x - item.point.x, pt.y - item.point.y) <= item.radius
+  const lines = item.text.split('\n')
+  return pointInRect(pt, { ...item.point, width: item.fontSize * Math.max(...lines.map(line => line.length)),
+    height: item.fontSize * 1.35 * lines.length })
+}
+
+export function translateItem(item: AnnotationItem, dx: number, dy: number): AnnotationItem {
+  const shift = (p: Point) => ({ x: p.x + dx, y: p.y + dy })
+  if ('points' in item) return { ...item, points: item.points.map(shift) }
+  if ('rect' in item) return {
+    ...item, start: shift(item.start), end: shift(item.end), rect: { ...item.rect, ...shift(item.rect) },
+  }
+  return { ...item, point: shift(item.point) }
 }

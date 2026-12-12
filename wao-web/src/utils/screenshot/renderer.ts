@@ -294,11 +294,16 @@ export function readSourcePixel(
   y: number,
   maxW: number,
   maxH: number,
+  source?: CanvasImageSource,
 ): [number, number, number] {
   if (!offscreenCtx) return [0, 0, 0]
   const px = Math.max(0, Math.min(maxW - 1, Math.floor(x)))
   const py = Math.max(0, Math.min(maxH - 1, Math.floor(y)))
-  const data = offscreenCtx.getImageData(px, py, 1, 1).data
+  if (source) {
+    offscreenCtx.clearRect(0, 0, 1, 1)
+    offscreenCtx.drawImage(source, px, py, 1, 1, 0, 0, 1, 1)
+  }
+  const data = offscreenCtx.getImageData(source ? 0 : px, source ? 0 : py, 1, 1).data
   return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0]
 }
 
@@ -348,7 +353,7 @@ export function drawMagnifierCanvas(
   ctx.lineWidth = 2
   ctx.strokeRect(center + 0.5, center + 0.5, cell - 1, cell - 1)
 
-  const [r, g, b] = readSourcePixel(offscreenCtx, sx, sy, sourcePixels.width, sourcePixels.height)
+  const [r, g, b] = readSourcePixel(offscreenCtx, sx, sy, sourcePixels.width, sourcePixels.height, source)
   const colorText = formatPixelColor(r, g, b, colorMode)
 
   // 底栏信息
@@ -410,7 +415,12 @@ export async function exportCroppedPng(
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
   })
-  const dataUrl = canvas.toDataURL('image/png')
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('无法读取导出图片'))
+    reader.readAsDataURL(blob)
+  })
   const base64 = dataUrl.replace(/^data:image\/png;base64,/, '')
   return { blob, base64, pixelWidth: pw, pixelHeight: ph }
 }

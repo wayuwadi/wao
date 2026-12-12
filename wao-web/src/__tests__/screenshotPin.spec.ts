@@ -1,0 +1,50 @@
+// @vitest-environment jsdom
+import { mount, flushPromises } from '@vue/test-utils'
+import { expect, it, vi } from 'vitest'
+import ScreenshotPinWindow from '@/components/screenshot/ScreenshotPinWindow.vue'
+import type { DesktopPinBridge } from '@/utils/screenshot/types'
+
+async function pin() {
+  const bridge: DesktopPinBridge = {
+    getPin: vi.fn(async () => ({
+      pinId: 'abc', kind: 'image' as const, imageUrl: '/image.png', width: 400, height: 240,
+      platform: 'macos' as const, allSpaces: false, alwaysOnTop: true, group: '原型', opacity: 0.8,
+    })),
+    runAction: vi.fn(async () => ({ ok: false })),
+    copyText: vi.fn(), setWindowSize: vi.fn(), startDragging: vi.fn(),
+  }
+  const wrapper = mount(ScreenshotPinWindow, { props: { desktopBridge: bridge } })
+  await flushPromises()
+  return { wrapper, bridge, view: wrapper.get('.wao-pin-window') }
+}
+
+it('双击和 Esc 隐藏，不销毁。P 开启鼠标穿透，单击不会启动拖动', async () => {
+  const { wrapper, bridge, view } = await pin()
+  try {
+    await view.trigger('mousedown', { button: 0 })
+    await view.trigger('dblclick')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p' }))
+    expect(bridge.startDragging).not.toHaveBeenCalled()
+    expect(vi.mocked(bridge.runAction).mock.calls.map(([args]) => args.action)).toEqual(['hide', 'hide', 'passthrough'])
+  } finally { wrapper.unmount() }
+})
+
+it('恢复分组和透明度，滚轮按光标缩放，缩略后能恢复', async () => {
+  const { wrapper, bridge, view } = await pin()
+  try {
+    expect(view.attributes('style')).toContain('0.8')
+    view.element.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, clientX: window.innerWidth / 2, clientY: window.innerHeight / 2 }))
+    await flushPromises()
+    expect(bridge.setWindowSize).toHaveBeenCalledWith(440, 264, { x: 0.5, y: 0.5 })
+    await view.trigger('dblclick', { shiftKey: true })
+    await view.trigger('dblclick', { shiftKey: true })
+    await flushPromises()
+    expect(bridge.setWindowSize).toHaveBeenLastCalledWith(440, 264, { x: 0.5, y: 0.5 })
+    await view.trigger('contextmenu')
+    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('原型')
+    await wrapper.findAll('.pin-menu button').find(b => b.text().includes('保存为 PNG'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('已保存')
+  } finally { wrapper.unmount() }
+})

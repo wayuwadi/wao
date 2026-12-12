@@ -451,9 +451,19 @@ function sendOptions(event: MouseEvent) {
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 const { captureForFile } = useScreenshotCapture()
 const capturing = ref(false)
+const captureHelp = ref('')
+async function openCaptureSettings() {
+  try {
+    if (window.waoOpenCaptureSettings) await window.waoOpenCaptureSettings()
+    else await window.waoDesktop?.openScreenshotPermissions?.('screen')
+  } catch {
+    failure.value = '无法打开系统设置，请按下方路径手动开启。'
+  }
+}
 async function capture() {
   if (capturing.value) return
   capturing.value = true
+  captureHelp.value = ''
   try {
     const file = await captureForFile(`聊天截图-${Date.now()}.png`)
     if (file && active() && props.room.id === id) {
@@ -463,8 +473,10 @@ async function capture() {
     }
   } catch (error) {
     if (active() && !(error instanceof DOMException && error.name === 'NotAllowedError')) {
-      const message = typeof error === 'string' ? error : reporting(error)
-      failure.value = message.replace(/^SCREEN_PERMISSION_REQUIRED:/, '')
+      const message = typeof error === 'string' ? error : error instanceof Error ? error.message : reporting(error)
+      if (message.startsWith('SCREEN_PERMISSION_REQUIRED:')) {
+        captureHelp.value = message.slice('SCREEN_PERMISSION_REQUIRED:'.length)
+      } else failure.value = message
     }
   } finally {
     capturing.value = false
@@ -2270,6 +2282,15 @@ onBeforeUnmount(() => {
     <button v-else-if="away && !hasNewer" class="im-more" @click="jumpToBottom">
       {{ (newCount || room.unread) ? (newCount || room.unread) + ' 条新消息' : '回到最新' }} ↓
     </button>
+    <div v-if="captureHelp" class="im-capture-help" role="status">
+      <div>
+        <strong>允许 WAO 截取屏幕</strong>
+        <div>{{ captureHelp }}</div>
+      </div>
+      <button type="button" @click="openCaptureSettings">打开系统设置</button>
+      <button type="button" :disabled="capturing" @click="capture">重新截图</button>
+      <button type="button" @click="captureHelp = ''">关闭</button>
+    </div>
     <div v-if="failure && !expanded" role="alert" class="im-failure">
       {{ failure }} <button @click="failure = ''">关闭</button>
     </div>

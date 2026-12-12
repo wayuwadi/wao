@@ -1,50 +1,50 @@
-# WAO 截图与贴图工作室（Mac / Windows / Web）
+# WAO 截图与贴图工作室
 
-## 一、定位与目标
+WAO Mac 独立实现屏幕采集、标注、取色、贴图和文字识别，无需安装或启动其他截图应用。浏览器使用系统的画面选择器，复用同一套画布和编辑工具。网页贴图只在当前页面显示。
 
-将 Snipaste 级别的高频截图、精准吸附、实时取色、丰富标注、桌面贴图（Pin）与离线 OCR 识别能力内置到 WAO，Mac、Windows 与浏览器端使用同一套前端选区标注引擎，桌面端通过 Tauri 原生采集与系统能力实现零盲区体验。
+## 第一次使用
 
-## 二、架构分层
+点击聊天输入框的剪刀，或在 WAO Mac 按 F1。缺少录屏权限时，应用请求授权并打开系统设置。在「隐私与安全性 → 屏幕与系统音频录制」中开启当前使用的 WAO Mac 或 WAO 开发版。按系统要求重新打开应用，回到聊天点击「重新截图」。两种安装身份分别授权。若系统未定位到对应页面，可以用聊天里的「打开系统设置」再次进入。
 
-```mermaid
-flowchart LR
-  HotKey[全局快捷键 / 托盘 / 菜单 / 聊天 / 参考图] --> Coordinator[Rust screenshot.rs 协调器]
-  Coordinator --> MacNative[macOS: ScreenCaptureKit + CGWindow + AXUIElement + Vision + NSPasteboard]
-  Coordinator --> WinNative[Windows: GDI BitBlt + DWM + UIAutomation + WinRT OCR + CF_DIB/PNG]
-  Coordinator --> OverlayWin[无边框置顶透明 Overlay 窗口]
-  Coordinator --> PinWin[无边框置顶 Pin 贴图窗口]
-  OverlayWin -->|GET /_wao/screenshot/...png| WebProto[web_protocol.rs 只读二进制通道]
-  PinWin -->|GET /_wao/screenshot-pin/...png| WebProto
-  OverlayWin --> StudioUI[wao-web 共享截图工作室 Canvas]
-  WebCapture[浏览器 getDisplayMedia] --> StudioUI
-  StudioUI --> Actions[复制 / 贴图 / OCR / 保存 / 参考图库 / 插入小记 / 聊天附件]
-```
+没有辅助功能权限时仍可框选和吸附窗口。如需吸附其他应用中支持辅助功能的控件，在「隐私与安全性 → 辅助功能」中开启 WAO。无法读取控件、目标应用不支持或截图覆盖层遮挡时回退到窗口。
 
-## 三、三端能力与权限边界
+## 常用操作
 
-| 能力 | macOS (`WAO Mac`) | Windows (`WAO Desktop`) | 浏览器 (`wao-web`) |
-| --- | --- | --- | --- |
-| 屏幕与多屏捕获 | `ScreenCaptureKit`（macOS 14+ 排除自身窗口，旧版本回退 `CGDisplayCreateImage`） | `EnumDisplayMonitors` + `BitBlt(SRCCOPY \| CAPTUREBLT)` + DPI 换算 | `navigator.mediaDevices.getDisplayMedia` |
-| 窗口级自动吸附 | `CGWindowListCopyWindowInfo` | `EnumWindows` + `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` | 整屏画面内自由框选 |
-| UI 控件级吸附 | `AXUIElementCopyElementAtPosition`（需辅助功能权限，无权限优雅降级到窗口吸附） | `IUIAutomation::ElementFromPoint` | — |
-| 像素放大镜与取色 | 11×11 放大镜、`Shift` 切换 HEX/RGB/HSL、`C` 复制 | 同左 | 同左 |
-| 标注工具链 | 矩形/椭圆/箭头/直线/画笔/荧光笔/马赛克/模糊/文字/步骤序号 + 撤销重做 | 同左 | 同左 |
-| 屏幕贴图（Pin） | 独立无边框置顶窗口，支持缩放、透明度、OCR、跨桌面 | 独立无边框置顶窗口，支持缩放、透明度、OCR | 应用内浮动置顶贴图卡片 |
-| 本地离线 OCR | Apple `Vision` (`VNRecognizeTextRequest`，支持中文简繁与英文) | WinRT `Windows.Media.Ocr.OcrEngine` | 明确提示桌面端提供系统离线 OCR |
-| 全局快捷键 | 截图 `CommandOrControl+Shift+X`、贴图剪贴板 `CommandOrControl+Shift+T` | 同左 | 页内动态菜单 / 聊天 / 参考图入口 |
+| 操作 | Mac 默认按键或手势 |
+| --- | --- |
+| 截图 | F1。悬停预览，单击吸附，拖动框选。Tab 切换窗口优先或控件优先 |
+| 复制或插入 | 回车或双击选区完成默认操作。⌘C 复制，⌘S 另存 PNG，Esc 退出 |
+| 取色 | 框选前用方向键移动取色点，Shift 切换 HEX、RGB、HSL，C 复制。独立截图取色后退出，F3 可贴出十六进制色卡 |
+| 微调 | 方向键移动一个源图像素，⇧ 加速到十个。选区内 ⌥ 配合方向键调整左上角，⌘ 调整右下角 |
+| 标注 | 矩形、椭圆、箭头、线、画笔、荧光笔、马赛克、模糊、文字和序号。选择工具可移动或删除标注，⌘Z 撤销，⇧⌘Z 重做 |
+| 识别 | 框选后按 O，或在图片贴图右键菜单中选择 OCR。通过本机 Vision 识别 |
+| 回看 | 新截图中按英文逗号浏览已完成的截图，句号返回较新一张或当前屏幕 |
+| 贴图 | F3 将选区贴在原位置。未截图时读取剪贴板图片、图片文件或文本 |
+| 大小和透明度 | 滚轮围绕鼠标缩放，⌘ 加滚轮调整透明度，⇧ 双击切换缩略，0 恢复大小 |
+| 隐藏和穿透 | 双击或 Esc 隐藏，P 开启穿透，⌥F4 恢复鼠标操作。F4 隐藏或显示全部，同时解除穿透 |
+| 编辑贴图 | 空格重新标注，1 和 2 旋转，3 和 4 翻转。拖入支持的图片替换内容，右键可分组、置顶、跨桌面显示或关闭 |
 
-桌面聊天点击剪刀直接打开原生选区。完成插入将截图放回发起会话的编辑区，保留发送确认。独立 Mac 消息窗通过现有本机鉴权桥领取一次性截图结果。浏览器仍经系统的画面选择，然后进入同一套标注界面。
+Mac 功能键控制亮度或调度中心时，加按 fn。可在快捷键设置中修改和停用。升级时旧版默认截图和贴图键迁移到 F1 和 F3，保留其他自定义值和明确停用项。系统拒绝注册时优先尝试旧组合，截图和贴图另有 ⌘⇧X 和 ⌘⇧T 备用。释放占用后重新应用快捷键。开发版默认在主窗口前台响应功能键，手动应用后才注册全局键。菜单栏图标和顶部「截图与贴图」菜单也能恢复贴图。
 
-## 四、安全与性能约束
+## 在 WAO 中使用
 
-1. **零 Base64 截屏传输**：抓屏结果与贴图保留在 Rust 内存会话表内，通过 `web_protocol.rs` 的 `/_wao/screenshot/...` 与 `/_wao/screenshot-pin/...` 按 `Content-Type: image/png` 只读返回。
-2. **能力最小化**：`capabilities/screenshot.json` 仅绑定 `screenshot-overlay-*` 与 `screenshot-pin-*` 窗口，不授予工作区数据库、全局快捷键、自动更新或 `/api/*` 访问权限。
-3. **不抢焦点**：全局快捷键与托盘触发截图/贴图时，不唤起或前置 `main` 主窗口，避免遮挡目标画面。
-4. **隐私与锁屏清理**：锁屏（`lock`）时立即销毁所有 `screenshot-overlay-*` 窗口并清空活动截图内存缓冲。
-5. **权限友好降级**：macOS 未授录屏权限时先引导打开「系统设置 → 隐私与安全性 → 录屏」；未授辅助功能权限时悬停不弹窗打扰，仍可使用完整窗口级吸附与框选标注。
+- 独立消息窗通过已鉴权的本机桥取回一次性结果。聊天截图进入原会话草稿，用户自行发送。
+- 正文编辑器的剪刀和斜杠菜单可插图。截图或贴图也可插入快速小记、存入参考图库、加入任务草稿。在任务草稿里确认上传后才插入描述，不自动创建任务。
+- 草图编辑器将截图作为图片元素插入。AI 面板在本地预览，明确发送后才上传到参考图库并交给所选 AI。切换会话移除预览。
+- 存入参考图库、插入业务编辑器等操作沿用对应业务的上传和同步规则。单独截图、取色、贴图和 OCR 在本机执行。没有新增对外 HTTP API、CLI 或 MCP 授权。
 
-## 五、验收范围
+## 数据与实现边界
 
-- `wao-web`：`npm run type-check`、`npm run ui:check -- --base origin/main`、单元测试（几何吸附、标注渲染、覆盖层交互）与 `npm run build`。
-- `wao-client`：`npm test`、`npm run build`、`cargo test --locked --lib`、`cargo check --target x86_64-pc-windows-msvc --lib`，以及 macOS `.app` 构建与 `codesign --verify --deep --strict`。
-- Windows NSIS 构建与实机屏幕采集/WinRT OCR/贴图、macOS 实机 TCC 授权与全屏截图贴图链路需在对应真机桌面会话中完成实操验收。
+Mac 用 ScreenCaptureKit 并行采集各屏，按需回退到系统旧采集接口。保留 WAO 自身窗口，排除截图覆盖层。每块屏幕各自框选，按原图像素导出。空白窗口可以预热，只有活动会话对应的覆盖层可读取该屏画面。画面使用本机协议传递 PNG，标注结果经桌面桥提交。取消保存或写入失败保留当前编辑。结束后销毁本轮覆盖层。
+
+默认只在内存中保留已完成的截图，去重后最多 10 张且总计不超过 64 MiB。取消的整屏画面不进入历史。可在设置中清空历史、管理贴图分组、设置截图完成音、文件名前缀、默认目录和新贴图的边框及阴影。保存文件时仍弹出确认框。
+
+解锁后可选择在本机加密保存历史和贴图。单独的 SQLCipher 数据库使用按账号派生的密钥，位于工作区数据目录的 screenshots 子目录，不加入工作区同步和应用内工作区备份。锁定和退出清理内存与窗口，下次解锁相同账号时恢复。鼠标穿透不持久化。关闭恢复会清除该存档中的记录，清空历史不会关闭贴图。
+
+## 回归验收
+
+1. 用未授权的应用身份从聊天发起截图，验证系统定位、引导、草稿和重试。授权后检查双屏缩放、负坐标、切换显示器后首次拖选及本应用窗口。
+2. 在其他应用前台用实体功能键验证全局注册、冲突提示和重新绑定。在截图中验证吸附、取色、像素微调、撤销、复制、保存取消和 F3 贴图。
+3. 验证贴图缩放、穿透恢复、跨桌面、分组、重标注和关闭。分别验证默认不留存、启用加密后重启恢复、切换账号隔离、关闭后清除。
+4. 使用虚构数据验证原会话草稿、正文、任务、草图和 AI 预览，检查网络失败和切换上下文。测试禁止向真实联系人发送内容。
+5. 分别测量冷启动、热截图、标注导出和原生复制。持续监测 WebView 数量、内存和帧率。合成画布循环测试与完整的多屏原生压力测试分开记录。

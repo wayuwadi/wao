@@ -19,6 +19,8 @@ import {
   type AiCapability,
   type ChatMessage,
 } from '@/api/assistant'
+import { uploadReferenceImage } from '@/api/referenceImages'
+import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useUiStore } from '@/stores/ui'
@@ -42,6 +44,30 @@ const messages = ref<Msg[]>([])
 const conversations = ref<AssistantConversation[]>([])
 const activeConversationId = ref<string | null>(null)
 const input = ref('')
+const takingShot = ref(false)
+const shot = ref<{ file: File; preview: string; reference?: string }>()
+function clearShot() {
+  if (shot.value) URL.revokeObjectURL(shot.value.preview)
+  shot.value = undefined
+}
+let shotVersion = 0
+function invalidateShot() { shotVersion++; clearShot() }
+onBeforeUnmount(invalidateShot)
+watch(() => session.userId, invalidateShot)
+async function attachScreenshot() {
+  if (takingShot.value || sending.value || shot.value) return
+  const version = ++shotVersion
+  takingShot.value = true
+  try {
+    const file = await useScreenshotCapture().captureForFile()
+    if (!file || version !== shotVersion || sending.value) return
+    shot.value = { file, preview: URL.createObjectURL(file) }
+    focusInput()
+  } catch (error) {
+    if (version === shotVersion && !(error instanceof DOMException && error.name === 'NotAllowedError'))
+      sendError.value = String(error).replace(/^SCREEN_PERMISSION_REQUIRED:/, '')
+  } finally { takingShot.value = false }
+}
 const draftError = ref('')
 const sendError = ref('')
 const savedReply = ref(false)
@@ -64,7 +90,8 @@ function saveDraft(value: string, id: string | null = activeConversationId.value
     draftError.value = ''
   } catch { draftError.value = '本机草稿保存失败，请保留输入后再刷新' }
 }
-function activateConversation(id: string | null) {
+function activateConversation(id: string | null, keepShot = false) {
+  if (!keepShot) invalidateShot()
   saveDraft(input.value)
   activeConversationId.value = id
   input.value = readDraft(id)
@@ -345,7 +372,7 @@ async function ensureConversation(): Promise<string> {
   const created = await createAssistantConversation()
   conversations.value.unshift(created)
   const draft = input.value
-  activateConversation(created.id)
+  activateConversation(created.id, true)
   input.value = draft
   saveDraft('', null)
   return created.id
@@ -364,23 +391,31 @@ async function send(text?: string, context?: string) {
   savedReply.value = false
   sourcePanelOpen.value = false
   const originalDraftId = activeConversationId.value
+  const attachment = text === undefined ? shot.value : undefined
   // 在服务端返回完整答复前保留问题，刷新或网络失败后仍可恢复。
   input.value = msg
   try {
     const conversationId = await ensureConversation()
+    if (attachment && !attachment.reference) {
+      if (attachment !== shot.value) throw Error('会话已切换，未发送截图')
+      attachment.reference = (await uploadReferenceImage(attachment.file, controller.signal)).id
+    }
+    if (attachment && attachment !== shot.value) throw Error('会话已切换，未发送截图')
     input.value = msg
     const history: ChatMessage[] = messages.value.slice(-10).map(item => ({ role: item.role, content: item.content }))
-    messages.value.push({ role: 'user', content: msg })
+    messages.value.push({ role: 'user', content: attachment?.reference
+      ? msg + '\n\n![参考图](/api/reference-images/' + attachment.reference + '/raw)' : msg })
     const assistantMsg = reactive<Msg>({ role: 'assistant', content: '', streaming: true })
     messages.value.push(assistantMsg)
     scrollToBottom()
     try {
       for await (const token of streamChat(msg, history, context, conversationId,
-        currentSourceFilter(), capabilityId.value, undefined, controller.signal)) {
+        currentSourceFilter(), capabilityId.value, attachment?.reference ? [attachment.reference] : undefined, controller.signal)) {
         assistantMsg.content += token
         scrollToBottom()
       }
       input.value = ''
+      if (attachment && attachment === shot.value) clearShot()
       saveDraft('', originalDraftId)
       savedReply.value = true
     } catch (error) {
@@ -695,6 +730,14 @@ onBeforeUnmount(stopStatusRefresh)
                   <i class="ri-database-2-line"></i><span>{{ sourceSummary }}</span>
                   <em v-if="activeFilterCount">{{ activeFilterCount }}</em>
                   <i :class="sourcePanelOpen ? 'ri-arrow-down-s-line' : 'ri-arrow-up-s-line'"></i>
+                </button>
+                <div v-if="shot" class="user-reference-images">
+                  <img :src="shot.preview" alt="待发送截图" />
+                  <span>发送时会上传到参考图库并交给所选 AI。切换会话将移除预览。</span>
+                  <button type="button" :disabled="sending" @click="clearShot">移除截图</button>
+                </div>
+                <button v-else type="button" class="source-summary" :disabled="takingShot || sending || historyLoading || !assistantStatus.configured" @click="attachScreenshot">
+                  <i class="ri-scissors-cut-line" aria-hidden="true"></i>添加截图
                 </button>
                 <textarea
                   ref="textareaRef"

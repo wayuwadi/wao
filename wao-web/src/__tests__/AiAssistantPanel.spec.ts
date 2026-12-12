@@ -2,6 +2,7 @@ import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { uploadReferenceImage } from '@/api/referenceImages'
 import AiAssistantPanel from '@/components/assistant/AiAssistantPanel.vue'
 import { useUiStore } from '@/stores/ui'
 import {
@@ -14,6 +15,7 @@ import {
   streamChat,
 } from '@/api/assistant'
 
+vi.mock('@/api/referenceImages', () => ({ uploadReferenceImage: vi.fn(async () => ({ id: 'demo-image' })) }))
 vi.mock('@/api/assistant', () => ({
   fetchAssistantStatus: vi.fn<(typeof import('@/api/assistant'))['fetchAssistantStatus']>(),
   fetchAssistantConversations: vi.fn<(typeof import('@/api/assistant'))['fetchAssistantConversations']>(),
@@ -212,6 +214,35 @@ describe('AiAssistantPanel', () => {
     expect(document.body.textContent).toContain('找到了')
     wrapper.unmount()
   })
+  it('截图只在本地预览，明确发送后才上传并传递参考图 ID', async () => {
+    const file = new File(['demo'], 'demo.png', { type: 'image/png' })
+    vi.stubGlobal('waoCaptureChat', vi.fn(async () => file))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:preview' }
+      static revokeObjectURL() {}
+    })
+    vi.mocked(streamChat).mockImplementation(async function* () { yield '已收到' })
+    vi.mocked(createAssistantConversation).mockResolvedValue({ id: 'cv3', title: '新会话', updatedAt: '' })
+    const wrapper = await openPanel()
+    try {
+      document.querySelector<HTMLButtonElement>('.assistant-input .ri-scissors-cut-line')!.click()
+      await flushPromises()
+      expect(document.querySelector('img[alt="待发送截图"]')).toBeTruthy()
+      expect(uploadReferenceImage).not.toHaveBeenCalled()
+      expect(streamChat).not.toHaveBeenCalled()
+      typeDraft('分析这张图')
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('.send-btn')!.click()
+      await flushPromises()
+      expect(uploadReferenceImage).toHaveBeenCalledWith(file, expect.any(AbortSignal))
+      expect(vi.mocked(streamChat).mock.calls[0]?.[6]).toEqual(['demo-image'])
+      expect(document.querySelector('img[alt="待发送截图"]')).toBeNull()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   async function openPanel() {
     vi.mocked(fetchAssistantStatus).mockResolvedValue({ configured: true, message: '已连接本地 Codex' })
     vi.mocked(fetchAssistantConversations).mockResolvedValue([

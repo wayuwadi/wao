@@ -110,6 +110,41 @@ const shortcutStatus = ref("");
 const bindingKeys = ref(false);
 const screenshotPerms = ref<ScreenshotPermissionStatus | null>(null);
 const screenshotStatusMsg = ref("");
+type ShotPreferences = { prefix: string; directory?: string; border: boolean; shadow: boolean; sound: boolean };
+const shotPreferences = ref<ShotPreferences>();
+const savingShotPreferences = ref(false);
+async function saveShotPreferences(folder?: "choose" | "reset") {
+  if (savingShotPreferences.value) return;
+  savingShotPreferences.value = true;
+  try {
+    shotPreferences.value = await invoke<ShotPreferences>("screenshot_preferences", {
+      change: { ...shotPreferences.value, folder },
+    });
+    screenshotStatusMsg.value = "截图偏好已保存，外观在新贴图上生效";
+  } catch (e) {
+    screenshotStatusMsg.value = String(e);
+  } finally { savingShotPreferences.value = false; }
+}
+watch(settings, open => {
+  if (!open) return;
+  void refreshScreenshotPermissions();
+  if (!shotPreferences.value) void invoke<ShotPreferences>("screenshot_preferences")
+    .then(value => { shotPreferences.value = value; }).catch(fail);
+});
+const managingShots = ref(false);
+async function manageShots(action: string) {
+  if (managingShots.value) return;
+  if (action === "disableArchive" && !window.confirm("关闭恢复并清除本机保存的截图与贴图？当前窗口仍会保留到锁定或退出。")) return;
+  if (action === "clearHistory" && !window.confirm("清空本账号的截图历史？已打开的贴图不受影响。")) return;
+  managingShots.value = true;
+  try {
+    await invoke("screenshot_manage", { action });
+    await refreshScreenshotPermissions();
+    screenshotStatusMsg.value = "已更新";
+  } catch (err) {
+    screenshotStatusMsg.value = String(err);
+  } finally { managingShots.value = false; }
+}
 async function refreshScreenshotPermissions() {
   if (!isTauri()) return;
   try {
@@ -367,6 +402,7 @@ async function open(args: object) {
     updater.reset();
     communicationBadge.value = { count: 0 };
     session.value = s;
+    void refreshScreenshotPermissions();
     offline.value = !s.online;
     rows.value = [];
     preview.value = [];
@@ -935,11 +971,16 @@ async function recover(row: Row) {
   }
 }
 async function quick(kind: string) {
+  if (kind === "togglePins" || kind === "recoverPins") {
+    try { await invoke("screenshot_manage", { action: kind }); }
+    catch (e) { error.value = String(e); }
+    return;
+  }
   if (kind === "screenshot") {
     try {
       await startDesktopScreenshot({ target: "free" });
     } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e);
+      error.value = String(e).replace(/^SCREEN_PERMISSION_REQUIRED:/, "");
     }
     return;
   }
@@ -1013,6 +1054,20 @@ watch(
   },
   { immediate: true },
 );
+// macOS usually consumes a registered key before it reaches WebKit. Keep the
+// focused window usable when another app owns the global key, or in live dev.
+function foregroundShotKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || updating.value ||
+      event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !/^F\d+$/.test(event.key)) return;
+  const saved = readShortcuts();
+  const command = commands.find((item, index) =>
+    ["screenshot", "pinClipboard", "togglePins", "recoverPins"].includes(item.id) &&
+    saved[index]?.toUpperCase() === event.key);
+  if (!command) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void quick(command.id);
+}
 function openSettings(event: KeyboardEvent) {
   if (event.code !== "Comma" || !event.ctrlKey || event.altKey || event.metaKey ||
       event.shiftKey || event.isComposing || !session.value || updating.value) return;
@@ -1022,16 +1077,18 @@ function openSettings(event: KeyboardEvent) {
 }
 const cleanups: (() => void)[] = [];
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", foregroundShotKey, true);
   window.removeEventListener("keydown", openSettings, true);
   while (cleanups.length) cleanups.pop()?.();
 });
 onMounted(() => {
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
+  if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
   void listen<string>("quick", (e) => void quick(e.payload));
   void listen<{ resultId: string; action: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
-    if (action !== "reference" && action !== "note") return;
+    if (action !== "reference" && action !== "note" && action !== "task") return;
     try {
       const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
         resultId: e.payload.resultId,
@@ -1042,8 +1099,9 @@ onMounted(() => {
       fail(err);
     }
   });
+  void listen<string>("screenshot-storage-error", (e) => fail(e.payload));
   void listen<string>("screenshot-error", (e) => {
-    if (e.payload) fail(e.payload);
+    if (e.payload) fail(e.payload.replace(/^SCREEN_PERMISSION_REQUIRED:/, ""));
   });
   void refreshScreenshotPermissions();
   void call<boolean>("startup")
@@ -1066,6 +1124,7 @@ onMounted(() => {
   const onFocus = () => {
     // Refresh the Dock even when the latest unread count remains zero.
     if (!windows) communicationBadge.value = { ...communicationBadge.value };
+    if (settings.value) void refreshScreenshotPermissions();
     void sync("focus");
     void updater.check(); void checkUi();
   };
@@ -1437,6 +1496,7 @@ defineExpose({
         {{ command.label }}
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
       </label>
+      <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
       <h3>截图与贴图</h3>
@@ -1470,6 +1530,35 @@ defineExpose({
           >
           <WaoButton @click="refreshScreenshotPermissions">刷新状态</WaoButton>
         </div>
+        <p>方向键微调 1 像素，按住 ⇧ 移动 10 像素。⌘ 调整右下边，⌥ 调整左上边。C 复制颜色，逗号和句号回看截图。</p>
+        <p>双击隐藏，⇧ 双击缩略，空格重新标注，P 穿透。可从菜单栏恢复鼠标操作。</p>
+        <div class="shot-perm-actions">
+          <WaoButton @click="manageShots('togglePins')">隐藏或显示全部</WaoButton>
+          <WaoButton @click="manageShots('restoreLast')">恢复上一张贴图</WaoButton>
+          <WaoButton @click="manageShots('recoverPins')">关闭鼠标穿透</WaoButton>
+          <WaoButton v-for="name in screenshotPerms.groups" :key="name" @click="manageShots('group:' + name)">切换分组「{{ name }}」</WaoButton>
+        </div>
+        <p>最近 {{ screenshotPerms.historyCount || 0 }} / 10 张，仅保留已完成的截图。{{ screenshotPerms.archive ? "已开启本机加密保存，解锁此账号时恢复贴图。" : "仅保留在内存中，锁定或退出后清空。" }}</p>
+        <div class="shot-perm-actions">
+          <WaoButton :disabled="managingShots" @click="manageShots(screenshotPerms.archive ? 'disableArchive' : 'enableArchive')">{{ screenshotPerms.archive ? "关闭恢复并清除存档" : "在本机加密保存历史与贴图" }}</WaoButton>
+          <WaoButton :disabled="managingShots" @click="manageShots('clearHistory')">清空截图历史</WaoButton>
+        </div>
+        <template v-if="shotPreferences">
+          <label class="shortcut-row">文件名前缀
+            <input v-model="shotPreferences.prefix" maxlength="40" placeholder="WAO截图 / WAO贴图" :disabled="savingShotPreferences" />
+          </label>
+          <p>保存时仍会确认位置和文件名，默认目录为 {{ shotPreferences.directory || "系统上次使用的位置" }}</p>
+          <div class="shot-perm-actions">
+            <label><input type="checkbox" v-model="shotPreferences.sound" :disabled="savingShotPreferences" />截图提示音</label>
+            <label><input type="checkbox" v-model="shotPreferences.border" :disabled="savingShotPreferences" />贴图边框</label>
+            <label><input type="checkbox" v-model="shotPreferences.shadow" :disabled="savingShotPreferences" />贴图阴影</label>
+          </div>
+          <div class="shot-perm-actions">
+            <WaoButton :disabled="savingShotPreferences" @click="saveShotPreferences()">保存偏好</WaoButton>
+            <WaoButton :disabled="savingShotPreferences" @click="saveShotPreferences('choose')">选择目录并保存</WaoButton>
+            <WaoButton v-if="shotPreferences.directory" :disabled="savingShotPreferences" @click="saveShotPreferences('reset')">恢复默认目录</WaoButton>
+          </div>
+        </template>
         <p v-if="screenshotStatusMsg" role="status">{{ screenshotStatusMsg }}</p>
       </template>
       <p v-else>本机截图、窗口/控件吸附、贴图与系统离线 OCR 已就绪。</p>

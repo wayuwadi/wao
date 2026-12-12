@@ -7,13 +7,13 @@ vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
 }));
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); });
 
-it("保留小记偏好，五项独立注册，只在按下时触发", async () => {
+it("保留小记偏好，七项独立注册，只在按下时触发", async () => {
   localStorage.setItem("mac-quick", "Cmd+Shift+M");
   const quick = vi.fn();
   expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
   expect(register).toHaveBeenNthCalledWith(1, "Cmd+Shift+M", expect.any(Function));
-  expect(register).toHaveBeenNthCalledWith(4, "CommandOrControl+Shift+X", expect.any(Function));
-  expect(register).toHaveBeenNthCalledWith(5, "CommandOrControl+Shift+T", expect.any(Function));
+  expect(register).toHaveBeenNthCalledWith(4, "F1", expect.any(Function));
+  expect(register).toHaveBeenNthCalledWith(5, "F3", expect.any(Function));
   const handler = vi.mocked(register).mock.calls[2]![1];
   handler({ state: "Pressed", id: 1, shortcut: "D" });
   handler({ state: "Released", id: 1, shortcut: "D" });
@@ -25,6 +25,42 @@ it("快捷键冲突保留旧键，支持单独停用，设置不注册为系统�
   const errors = await applyShortcuts(["Cmd+Shift+M", "", "Cmd+Comma", "CommandOrControl+Shift+X", ""], vi.fn());
   expect(errors).toContain("快速小记");
   expect(errors).toContain("新建草图");
-  expect(readShortcuts()).toEqual([original[0], "", original[2], "CommandOrControl+Shift+X", ""]);
+  expect(readShortcuts()).toEqual([original[0], "", original[2], "CommandOrControl+Shift+X", "", ...original.slice(5)]);
   expect(register).not.toHaveBeenCalledWith("Cmd+Comma", expect.any(Function));
+});
+
+it("升级时只迁移旧默认键，保留明确停用和自定义设置", async () => {
+  localStorage.setItem("wao-quick-screenshot", "CommandOrControl+Shift+X");
+  localStorage.setItem("wao-quick-pin", "");
+  expect(readShortcuts().slice(3,5)).toEqual(["F1", ""]);
+  const chosen = readShortcuts();
+  chosen[3] = "CommandOrControl+Shift+X";
+  chosen[4] = "F8";
+  expect(await applyShortcuts(chosen, vi.fn())).toBe("");
+  expect(readShortcuts().slice(3,5)).toEqual(["CommandOrControl+Shift+X", "F8"]);
+});
+
+it("F1 被占用时临时回退并在再次应用时恢复，F3 仍独立工作", async () => {
+  localStorage.setItem("wao-quick-screenshot", "CommandOrControl+Shift+X");
+  vi.mocked(register).mockImplementation(async key => {
+    if (key === "F1") throw Error("busy");
+  });
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toContain("暂用 CommandOrControl+Shift+X");
+  const pin = vi.mocked(register).mock.calls.find(([key]) => key === "F3")!;
+  pin[1]({ state: "Pressed", id: 1, shortcut: "F3" });
+  expect(quick).toHaveBeenCalledWith("pinClipboard");
+  expect(readShortcuts()[3]).toBe("F1");
+  vi.mocked(register).mockResolvedValue(undefined);
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+});
+
+it("不接受裸字母或重复功能键，不影响已生效的绑定", async () => {
+  const keys = readShortcuts();
+  keys[3] = "x";
+  keys[5] = "F3";
+  const errors = await applyShortcuts(keys, vi.fn());
+  expect(errors).toContain("屏幕截图");
+  expect(errors).toContain("隐藏或恢复贴图");
+  expect(readShortcuts()[5]).toBe("F4");
 });

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ScreenshotOverlay from './ScreenshotOverlay.vue'
 import type { DesktopPinBridge, OcrResult, PinInfo } from '@/utils/screenshot/types'
 
 const props = defineProps<{
@@ -18,6 +19,17 @@ const ocr = ref<{ open: boolean; loading: boolean; error: string; text: string }
   text: '',
 })
 const status = ref('')
+let stopLayout: (() => void) | undefined
+let layoutTimer: number | undefined
+let disposed = false
+function saveLayout() {
+  window.clearTimeout(layoutTimer)
+  layoutTimer = window.setTimeout(() => {
+    if (!pin.value || editing.value || disposed) return
+    void props.desktopBridge?.runAction({ pinId: pin.value.pinId, action: 'layout', opacity: opacity.value })
+      .catch(error => flash(String(error)))
+  }, 250)
+}
 let baseW = 320
 let baseH = 200
 let statusTimer: number | undefined
@@ -32,37 +44,115 @@ function flash(msg: string) {
   }, 1800)
 }
 
-async function applyZoom(nextZoom: number) {
-  const clamped = Math.max(0.25, Math.min(4, Number(nextZoom.toFixed(2))))
-  zoom.value = clamped
-  try {
-    await props.desktopBridge?.setWindowSize(
-      Math.round(baseW * clamped),
-      Math.round(baseH * clamped),
-    )
-  } catch {
-    /* 缩放窗口尺寸失败时保留当前视图比例 */
-  }
+const editing = ref(false)
+const groupName = ref('')
+const image = ref<HTMLImageElement>()
+const swatch = computed(() => {
+  const value = pin.value?.text?.trim() ?? ''
+  return /^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value) ? value : ''
+})
+let thumbnailZoom: number | undefined
+let resizing = Promise.resolve()
+function applyZoom(nextZoom: number, anchor = { x: 0.5, y: 0.5 }) {
+  zoom.value = Math.max(0.05, Math.min(8, Number(nextZoom.toFixed(3))))
+  const width = Math.max(50, Math.round(baseW * zoom.value))
+  const height = Math.max(40, Math.round(baseH * zoom.value))
+  resizing = resizing.then(() => props.desktopBridge?.setWindowSize(width, height, anchor))
+    .catch(() => flash('无法调整贴图大小'))
+  return resizing
 }
-
 function onWheel(event: WheelEvent) {
+  if ((event.target as HTMLElement)?.closest('.pin-menu, .pin-ocr') || !event.deltaY) return
   event.preventDefault()
   const delta = event.deltaY < 0 ? 0.1 : -0.1
   if (event.metaKey || event.ctrlKey) {
     opacity.value = Math.max(0.2, Math.min(1, Number((opacity.value + delta).toFixed(2))))
+    saveLayout()
     flash(`透明度 ${Math.round(opacity.value * 100)}%`)
     return
   }
-  void applyZoom(zoom.value + delta)
+  void applyZoom(zoom.value * (delta > 0 ? 1.1 : 1 / 1.1), {
+    x: event.clientX / window.innerWidth, y: event.clientY / window.innerHeight,
+  })
 }
-
-function startDrag(event: MouseEvent) {
-  if (event.button !== 0) return
-  if ((event.target as HTMLElement | null)?.closest('button, textarea, .pin-menu, .pin-ocr')) {
-    return
+function doubleClick(event: MouseEvent) {
+  if ((event.target as HTMLElement)?.closest('button, input, .pin-menu, .pin-ocr')) return
+  if (!event.shiftKey) return void runAction('hide')
+  if (thumbnailZoom === undefined) {
+    thumbnailZoom = zoom.value
+    void applyZoom(Math.min(zoom.value, 148 / Math.max(baseW, baseH)))
+  } else {
+    void applyZoom(thumbnailZoom)
+    thumbnailZoom = undefined
   }
+}
+let dragStart: { x: number; y: number } | undefined
+function startDrag(event: MouseEvent) {
+  if (event.button !== 0 || (event.target as HTMLElement)?.closest('button, input, textarea, .pin-menu, .pin-ocr')) return
   menu.value.open = false
+  dragStart = { x: event.clientX, y: event.clientY }
+}
+function move(event: MouseEvent) {
+  if (event.buttons !== 1 || !dragStart) { dragStart = undefined; return }
+  if (Math.hypot(dragStart.x - event.clientX, dragStart.y - event.clientY) < 3) return
+  dragStart = undefined
   void props.desktopBridge?.startDragging()
+}
+async function editPin() {
+  if (!pin.value?.imageUrl) return
+  menu.value.open = false
+  const scale = Math.min((screen.availWidth || 1440) / baseW, (screen.availHeight || 900) / baseH,
+    Math.max(600 / baseW, 360 / baseH, zoom.value))
+  await props.desktopBridge?.setWindowSize(Math.round(baseW * scale), Math.round(baseH * scale))
+  editing.value = true
+}
+function stopEdit() {
+  editing.value = false
+  void applyZoom(zoom.value, { x: 0, y: 0 })
+}
+async function replaceImage({ base64, pixelWidth, pixelHeight }: { base64: string; pixelWidth: number; pixelHeight: number }) {
+  if (!pin.value || !props.desktopBridge) return
+  try {
+    await props.desktopBridge.runAction({ action: 'replace', pinId: pin.value.pinId, pngBase64: base64 })
+    pin.value.imageUrl = '/_wao/screenshot-pin/' + pin.value.pinId + '.png?v=' + Date.now()
+    pin.value.kind = 'image'
+    baseH = Math.max(40, baseW * pixelHeight / pixelWidth)
+    stopEdit()
+  } catch (error) { flash(String(error)) }
+}
+async function transformImage(key: string) {
+  const img = image.value
+  if (!img?.naturalWidth) return
+  const rotate = key === '1' || key === '2'
+  const canvas = document.createElement('canvas')
+  canvas.width = rotate ? img.naturalHeight : img.naturalWidth
+  canvas.height = rotate ? img.naturalWidth : img.naturalHeight
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.translate(canvas.width / 2, canvas.height / 2)
+  if (rotate) ctx.rotate(key === '1' ? -Math.PI / 2 : Math.PI / 2)
+  else ctx.scale(key === '3' ? -1 : 1, key === '4' ? -1 : 1)
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2)
+  if (rotate) baseW = baseH
+  await replaceImage({ base64: canvas.toDataURL('image/png'), pixelWidth: canvas.width, pixelHeight: canvas.height })
+}
+async function dropImage(event: DragEvent) {
+  const file = event.dataTransfer?.files[0]
+  if (!file || !/^image\/(png|jpeg|webp|gif|bmp)$/i.test(file.type) || file.size > 40 * 1024 * 1024) return
+  const url = URL.createObjectURL(file)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    if (img.naturalWidth * img.naturalHeight > 64000000) throw Error('图片过大')
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(img, 0, 0)
+    await replaceImage({ base64: canvas.toDataURL('image/png'), pixelWidth: canvas.width, pixelHeight: canvas.height })
+  } catch (error) { flash(String(error)) } finally { URL.revokeObjectURL(url) }
 }
 
 function openMenu(event: MouseEvent) {
@@ -70,7 +160,7 @@ function openMenu(event: MouseEvent) {
   menu.value = {
     open: true,
     x: Math.min(event.clientX, Math.max(8, window.innerWidth - 170)),
-    y: Math.min(event.clientY, Math.max(8, window.innerHeight - 220)),
+    y: Math.min(event.clientY, Math.max(8, window.innerHeight - 560)),
   }
 }
 
@@ -105,9 +195,11 @@ async function runAction(action: string, extra: Record<string, unknown> = {}) {
       pinId: pin.value.pinId,
       action,
       ...extra,
-    })) as { alwaysOnTop?: boolean; allSpaces?: boolean }
+    })) as { ok?: boolean; alwaysOnTop?: boolean; allSpaces?: boolean }
     if (action === 'copy') flash('已复制到剪贴板')
-    else if (action === 'save') flash('已保存')
+    else if (action === 'save' && res.ok) flash('已保存')
+    else if (action === 'passthrough') flash('已穿透 · 菜单栏可恢复')
+    else if (action === 'group') flash('已更新分组')
     else if (action === 'set-always-on-top' && typeof res.alwaysOnTop === 'boolean') {
       pin.value.alwaysOnTop = res.alwaysOnTop
       flash(res.alwaysOnTop ? '已开启置顶' : '已取消置顶')
@@ -131,6 +223,18 @@ async function copyOcrText() {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (editing.value || event.isComposing) return
+  if (event.key !== 'Escape') {
+    if (ocr.value.open || event.target instanceof HTMLInputElement) return
+    if (event.key === ' ') { event.preventDefault(); void editPin() }
+    else if (['1', '2', '3', '4'].includes(event.key)) void transformImage(event.key)
+    else if (event.key === '+' || event.key === '=') void applyZoom(zoom.value * 1.1)
+    else if (event.key === '-') void applyZoom(zoom.value / 1.1)
+    else if (event.key === '0') void applyZoom(1)
+    else if (event.key.toLowerCase() === 'p') void runAction('passthrough')
+    else if (event.metaKey && event.key === 'c' && !window.getSelection()?.toString()) void runAction('copy')
+    return
+  }
   if (event.key === 'Escape') {
     if (ocr.value.open) {
       ocr.value.open = false
@@ -140,7 +244,7 @@ function onKeydown(event: KeyboardEvent) {
       menu.value.open = false
       return
     }
-    void runAction('close')
+    void runAction('hide')
   }
 }
 
@@ -153,12 +257,19 @@ onMounted(async () => {
     pin.value = info
     baseW = info.width
     baseH = info.height
+    opacity.value = info.opacity ?? 1
+    groupName.value = info.group ?? ''
+    stopLayout = await props.desktopBridge.onLayout?.(saveLayout)
+    if (disposed) stopLayout?.()
   } catch (err) {
     flash(err instanceof Error ? err.message : String(err))
   }
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  stopLayout?.()
+  window.clearTimeout(layoutTimer)
   window.removeEventListener('keydown', onKeydown)
   if (statusTimer) window.clearTimeout(statusTimer)
 })
@@ -166,17 +277,21 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    v-show="!editing"
     class="wao-pin-window"
-    :style="{ opacity: displayOpacity }"
+    @dragover.prevent
+    @drop.prevent="dropImage"
+    @mousemove="move"
+    :style="{ opacity: displayOpacity, borderColor: pin?.border === false ? 'transparent' : undefined }"
     @mouseenter="showTools = true"
     @mouseleave="showTools = false"
     @mousedown="startDrag"
     @wheel="onWheel"
-    @dblclick="runAction('close')"
+    @dblclick="doubleClick"
     @contextmenu="openMenu"
   >
-    <img v-if="pin?.kind === 'image' && pin.imageUrl" :src="pin.imageUrl" alt="屏幕贴图" draggable="false" />
-    <pre v-else-if="pin?.kind === 'text'" class="pin-text">{{ pin.text }}</pre>
+    <img ref="image" v-if="pin?.kind === 'image' && pin.imageUrl" :src="pin.imageUrl" alt="屏幕贴图" draggable="false" />
+    <pre v-else-if="pin?.kind === 'text'" class="pin-text"><span v-if="swatch" class="swatch" :style="{ backgroundColor: swatch }"></span>{{ pin.text }}</pre>
 
     <div v-if="showTools" class="pin-toolbar">
       <button type="button" title="复制" aria-label="复制" @click.stop="runAction('copy')">
@@ -188,7 +303,7 @@ onBeforeUnmount(() => {
       <button v-if="pin?.kind === 'image'" type="button" title="存入参考图库" aria-label="存入参考图库" @click.stop="runAction('send-reference')">
         <i class="ri-image-add-line" aria-hidden="true"></i>
       </button>
-      <button type="button" title="关闭 (Esc / 双击)" aria-label="关闭贴图" @click.stop="runAction('close')">
+      <button type="button" title="关闭并移除" aria-label="关闭贴图" @click.stop="runAction('close')">
         <i class="ri-close-line" aria-hidden="true"></i>
       </button>
     </div>
@@ -199,6 +314,13 @@ onBeforeUnmount(() => {
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('save')">保存为 PNG…</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-reference')">存入 WAO 参考图</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-note')">插入快速小记</button>
+      <button v-if="pin?.kind === 'image'" type="button" @click="editPin">重新标注（空格）</button>
+      <button v-if="pin?.kind === 'image'" type="button" @click="transformImage('2')">顺时针旋转（2）</button>
+      <button v-if="pin?.kind === 'image'" type="button" @click="transformImage('3')">水平翻转（3）</button>
+      <button type="button" @click="runAction('hide')">隐藏（双击）</button>
+      <button type="button" @click="runAction('passthrough')">鼠标穿透（P）</button>
+      <input v-model="groupName" aria-label="贴图分组" placeholder="分组名，回车应用" maxlength="40" @keydown.enter="runAction('group', { name: groupName })" />
+      <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-task')">添加到任务草稿</button>
       <button type="button" @click="applyZoom(1)">恢复 100% 大小</button>
       <button type="button" @click="runAction('set-always-on-top', { enabled: !pin?.alwaysOnTop })">
         {{ pin?.alwaysOnTop ? '✓ 置顶窗口' : '置顶窗口' }}
@@ -222,8 +344,11 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <div v-if="status" class="pin-status">{{ status }}</div>
   </div>
+  <ScreenshotOverlay v-if="editing && pin?.imageUrl" mode="web" editing-pin
+    :web-session="{ imageSrc: pin.imageUrl, width: baseW, height: baseH, targetMode: 'return' }"
+    @finish="replaceImage" @cancel="stopEdit" />
+  <div v-if="status" class="pin-status" role="status">{{ status }}</div>
 </template>
 
 <style scoped>
@@ -283,12 +408,18 @@ img {
 .pin-toolbar button:hover {
   background: var(--wao-shot-hud-hover);
 }
+.swatch { display: inline-block; width: 2em; height: 2em; vertical-align: middle; margin-right: var(--wao-space-2); }
+.pin-menu > * { flex-shrink: 0; }
 .pin-menu {
+  max-height: calc(100vh - 16px);
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  overflow: auto;
   position: fixed;
   z-index: 30;
   display: flex;
   flex-direction: column;
-  min-width: 150px;
+  min-width: min(150px, calc(100vw - 16px));
   padding: 4px;
   border: 1px solid var(--wao-shot-hud-border);
   border-radius: var(--wao-radius-control);
@@ -357,6 +488,8 @@ img {
   cursor: pointer;
 }
 .pin-status {
+  z-index: 9600;
+  pointer-events: none;
   position: fixed;
   left: 50%;
   bottom: 8px;

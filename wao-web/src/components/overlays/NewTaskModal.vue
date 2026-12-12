@@ -135,6 +135,21 @@ onBeforeUnmount(() => { createGeneration++; if (draftTimer) clearTimeout(draftTi
  * 键盘也跟着直接弹出来。已经有草稿标题时不抢焦点，免得手一抖把恢复出来的内容顶掉。
  */
 const titleInput = ref<HTMLInputElement | null>(null)
+const descriptionEditor = ref<{ insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
+const pendingShot = ref<File>()
+function acceptScreenshot(event: Event) {
+  const file = (event as CustomEvent<File>).detail
+  if (!file || pendingShot.value || taskSaved.value || createState.value === 'submitting' || identity() !== composerIdentity) return
+  event.preventDefault()
+  pendingShot.value = file
+}
+function insertPendingShot() {
+  if (!pendingShot.value || !descriptionEditor.value || taskSaved.value || identity() !== composerIdentity) return
+  descriptionEditor.value.insertImages([pendingShot.value])
+  pendingShot.value = undefined
+}
+onMounted(() => window.addEventListener('wao-task-screenshot', acceptScreenshot))
+onBeforeUnmount(() => window.removeEventListener('wao-task-screenshot', acceptScreenshot))
 onMounted(() => {
   if (!title.value) nextTick(() => titleInput.value?.focus())
 })
@@ -149,12 +164,17 @@ async function onUploadImage(file: File, done: (url: string | null, name: string
     done(null, '')
     return
   }
-  const ref = await data.uploadImage(file, '新建任务')
+  const ref = await data.uploadImage(file, '新建任务').catch(() => null)
+  if (!ref && file.name.startsWith('WAO截图-') && !pendingShot.value) pendingShot.value = file
   if (!ref) toast('图片上传失败，请重试', 'ri-error-warning-line')
   done(ref?.url ?? null, ref?.name ?? file.name)
 }
 
 async function create() {
+  if (pendingShot.value || descriptionEditor.value?.hasPendingUploads?.()) {
+    toast('请先处理待插入的截图，或等待图片上传完成。', 'ri-information-line')
+    return
+  }
   if (createState.value === 'submitting') return
   if ((session.account?.accountId ?? session.userId) !== draftAccount || identity() !== composerIdentity) {
     toast('登录账号已变化，请切回原账号继续处理草稿', 'ri-error-warning-line')
@@ -264,7 +284,13 @@ useOverlayDismiss(() => true, requestClose)
     <TaskCaptureFields :projects="openProjects" v-model="capture" :saved="taskSaved" :title="title" :disabled="createState==='submitting'" @title="title=$event" />
     <div class="label">描述 <span class="label-hint">敲 ## 变标题、- 变列表；粘贴或拖入的截图会插在光标处</span></div>
     <div class="desc-wrap">
+      <div v-if="pendingShot" class="source-note">
+        待插入截图 · {{ Math.ceil(pendingShot.size / 1024) }} KB
+        <button type="button" :disabled="!descriptionEditor" @click="insertPendingShot">上传并插入描述</button>
+        <button type="button" @click="pendingShot = undefined">移除</button>
+      </div>
       <MarkdownEditor
+        ref="descriptionEditor"
         v-model="desc"
         :readonly="taskSaved || createState==='submitting'"
         placeholder="补充背景、目标与边界…可直接 Ctrl/Cmd+V 粘贴截图"

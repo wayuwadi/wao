@@ -474,3 +474,28 @@ it("指纹一致时跳过 sync/pull，focus 冷却期内不重复触发，立即
     vi.useRealTimers();
   }
 });
+
+it("前台功能键遵循用户偏好，忽略长按、组合键、输入法和已停用的键", async () => {
+  native.mockReturnValue(true);
+  remote.mockImplementation(async () => undefined);
+  const view = mount(Workspace);
+  const key = (key: string, init: KeyboardEventInit = {}) =>
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true, ...init }));
+  try {
+    key("F1");
+    key("F1", { repeat: true });
+    key("F1", { metaKey: true });
+    key("F3", { isComposing: true });
+    key("F3");
+    key("F4");
+    localStorage.setItem("wao-quick-pin", "");
+    localStorage.setItem("wao-quick-screenshot", "F8");
+    key("F3");
+    key("F1");
+    key("F8");
+    await flushPromises();
+    expect(remote.mock.calls.filter(([cmd]) => cmd.startsWith("screenshot_") && cmd !== "screenshot_permission_status")
+      .map(([cmd]) => cmd)).toEqual(["screenshot_start", "screenshot_pin_clipboard", "screenshot_manage", "screenshot_start"]);
+    expect(remote).toHaveBeenCalledWith("screenshot_manage", { action: "togglePins" });
+  } finally { view.unmount(); }
+});

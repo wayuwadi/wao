@@ -8,6 +8,9 @@ export interface ScreenshotStartOptions {
 }
 
 export interface ScreenshotPermissionStatus {
+  archive?: boolean;
+  historyCount?: number;
+  groups?: string[];
   screen: boolean;
   accessibility: boolean;
   platform: "macos" | "windows" | "web" | "unknown";

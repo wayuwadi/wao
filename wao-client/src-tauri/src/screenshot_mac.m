@@ -42,7 +42,9 @@ static NSData *wao_encode_cgimage_png(CGImageRef image) {
   CGImageDestinationRef dest = CGImageDestinationCreateWithData(
       (__bridge CFMutableDataRef)data, CFSTR("public.png"), 1, NULL);
   if (!dest) return nil;
-  CGImageDestinationAddImage(dest, image, NULL);
+  NSDictionary *options = @{(__bridge NSString *)kCGImagePropertyPNGDictionary:
+      @{(__bridge NSString *)kCGImagePropertyPNGCompressionFilter: @(IMAGEIO_PNG_FILTER_SUB)}};
+  CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)options);
   BOOL ok = CGImageDestinationFinalize(dest);
   CFRelease(dest);
   return ok ? data : nil;
@@ -54,32 +56,29 @@ static CGImageRef wao_capture_display_legacy(CGDirectDisplayID displayId) {
   return fn ? fn(displayId) : NULL;
 }
 
+// All monitors share one inventory taken before any overlay becomes visible.
+static SCShareableContent *wao_shareable_content(void) API_AVAILABLE(macos(14.0)) {
+  __block SCShareableContent *snapshot = nil;
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+      completionHandler:^(SCShareableContent *content, NSError *error) {
+        if (!error) snapshot = content;
+        dispatch_semaphore_signal(sem);
+      }];
+  if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC))) return nil;
+  return snapshot;
+}
+
 static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
                                           double width,
                                           double height,
-                                          double scale) {
+                                          double scale,
+                                          id snapshot) {
   if (@available(macOS 14.0, *)) {
-    if (![SCShareableContent class] || ![SCScreenshotManager class]) {
-      return NULL;
-    }
-    __block NSArray<SCDisplay *> *displays = nil;
-    __block NSArray<SCRunningApplication *> *apps = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [SCShareableContent
-        getShareableContentExcludingDesktopWindows:NO
-                               onScreenWindowsOnly:YES
-                                 completionHandler:^(SCShareableContent *content, NSError *error) {
-                                   if (!error && content) {
-                                     displays = content.displays;
-                                     apps = content.applications;
-                                   }
-                                   dispatch_semaphore_signal(sem);
-                                 }];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
-    if (!displays) return NULL;
-
+    SCShareableContent *content = snapshot;
+    if (!content) return NULL;
     SCDisplay *target = nil;
-    for (SCDisplay *d in displays) {
+    for (SCDisplay *d in content.displays) {
       if (d.displayID == displayId) {
         target = d;
         break;
@@ -87,17 +86,13 @@ static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
     }
     if (!target) return NULL;
 
-    pid_t selfPid = getpid();
-    NSMutableArray<SCRunningApplication *> *excludedApps = [NSMutableArray array];
-    for (SCRunningApplication *app in apps) {
-      if (app.processID == selfPid) {
-        [excludedApps addObject:app];
-      }
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+    for (SCWindow *win in content.windows) {
+      if (win.owningApplication.processID == getpid() &&
+          [win.title isEqualToString:@"WAO · 截图"]) [excluded addObject:win];
     }
-
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target
-                                                 excludingApplications:excludedApps
-                                                      exceptingWindows:@[]];
+                                                     excludingWindows:excluded];
     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
     cfg.width = (size_t)llround(width * scale);
     cfg.height = (size_t)llround(height * scale);
@@ -107,19 +102,19 @@ static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
     }
     cfg.scalesToFit = NO;
 
-    __block CGImageRef captured = NULL;
+    __block id captured = nil;
     dispatch_semaphore_t capSem = dispatch_semaphore_create(0);
     [SCScreenshotManager
         captureImageWithFilter:filter
                  configuration:cfg
              completionHandler:^(CGImageRef sampleBufferImage, NSError *error) {
                if (!error && sampleBufferImage) {
-                 captured = CGImageRetain(sampleBufferImage);
+                 captured = (__bridge id)sampleBufferImage;
                }
                dispatch_semaphore_signal(capSem);
              }];
-    dispatch_semaphore_wait(capSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-    return captured;
+    if (dispatch_semaphore_wait(capSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return NULL;
+    return captured ? CGImageRetain((__bridge CGImageRef)captured) : NULL;
   }
   return NULL;
 }
@@ -150,20 +145,22 @@ int wao_screenshot_request_permission(int kind) {
       CGRequestScreenCaptureAccess();
       NSURL *url = [NSURL URLWithString:
                               @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+      __block BOOL opened = NO;
       wao_run_on_main_sync(^{
-        [[NSWorkspace sharedWorkspace] openURL:url];
+        opened = [[NSWorkspace sharedWorkspace] openURL:url];
       });
-      return 1;
+      return opened ? 1 : 0;
     }
     if (kind == 1) {
       NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
       AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
       NSURL *url = [NSURL URLWithString:
                               @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+      __block BOOL opened = NO;
       wao_run_on_main_sync(^{
-        [[NSWorkspace sharedWorkspace] openURL:url];
+        opened = [[NSWorkspace sharedWorkspace] openURL:url];
       });
-      return 1;
+      return opened ? 1 : 0;
     }
     return 0;
   }
@@ -226,7 +223,8 @@ int wao_screenshot_capture_displays(char **out_json,
         NSDictionary *boundsDict = dict[(__bridge NSString *)kCGWindowBounds];
         if (!layer || layer.intValue != 0) continue;
         if (!alpha || alpha.doubleValue <= 0.01) continue;
-        if (ownerPid && ownerPid.intValue == selfPid) continue;
+        if (ownerPid.intValue == selfPid &&
+            [dict[(__bridge NSString *)kCGWindowName] isEqualToString:@"WAO · 截图"]) continue;
         CGRect bounds = CGRectZero;
         if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(
                                (__bridge CFDictionaryRef)boundsDict, &bounds)) {
@@ -239,6 +237,7 @@ int wao_screenshot_capture_displays(char **out_json,
           @"width" : @(bounds.size.width),
           @"height" : @(bounds.size.height),
           @"title" : dict[(__bridge NSString *)kCGWindowName] ?: @"",
+          @"pid" : ownerPid ?: @0,
           @"owner" : dict[(__bridge NSString *)kCGWindowOwnerName] ?: @""
         }];
       }
@@ -253,43 +252,40 @@ int wao_screenshot_capture_displays(char **out_json,
       return -4;
     }
 
+    id snapshot = nil;
+    if (@available(macOS 14.0, *)) snapshot = wao_shareable_content();
+    CGSize *dimensions = calloc(count, sizeof(CGSize));
+    if (!dimensions) { free(pngs); free(lens); return -4; }
+    // Each worker owns a single slot. Only assemble JSON after all workers finish.
+    dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+      @autoreleasepool {
+        WaoScreenSnapshotInfo info;
+        [screenInfos[i] getValue:&info];
+        CGImageRef image = wao_capture_display_sck(info.displayId, info.width, info.height, info.scale, snapshot);
+        if (!image) image = wao_capture_display_legacy(info.displayId);
+        if (!image) return;
+        dimensions[i] = CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image));
+        NSData *data = wao_encode_cgimage_png(image);
+        CGImageRelease(image);
+        if (!data.length) return;
+        pngs[i] = malloc(data.length);
+        if (!pngs[i]) return;
+        memcpy(pngs[i], data.bytes, data.length);
+        lens[i] = data.length;
+      }
+    });
+
     NSMutableArray<NSDictionary *> *displayMeta = [NSMutableArray arrayWithCapacity:count];
     for (size_t i = 0; i < count; i++) {
-      WaoScreenSnapshotInfo info;
-      [screenInfos[i] getValue:&info];
-
-      CGImageRef img = wao_capture_display_sck(info.displayId, info.width, info.height, info.scale);
-      if (!img) {
-        img = wao_capture_display_legacy(info.displayId);
-      }
-      if (!img) {
-        for (size_t j = 0; j < i; j++) free(pngs[j]);
-        free(pngs);
-        free(lens);
+      if (!pngs[i]) {
+        for (size_t j = 0; j < count; j++) free(pngs[j]);
+        free(pngs); free(lens); free(dimensions);
         return -5;
       }
-
-      size_t pixelWidth = CGImageGetWidth(img);
-      size_t pixelHeight = CGImageGetHeight(img);
-      NSData *pngData = wao_encode_cgimage_png(img);
-      CGImageRelease(img);
-      if (!pngData || pngData.length == 0) {
-        for (size_t j = 0; j < i; j++) free(pngs[j]);
-        free(pngs);
-        free(lens);
-        return -6;
-      }
-
-      uint8_t *buf = (uint8_t *)malloc(pngData.length);
-      if (!buf) {
-        for (size_t j = 0; j < i; j++) free(pngs[j]);
-        free(pngs);
-        free(lens);
-        return -4;
-      }
-      memcpy(buf, pngData.bytes, pngData.length);
-      pngs[i] = buf;
-      lens[i] = pngData.length;
+      WaoScreenSnapshotInfo info;
+      [screenInfos[i] getValue:&info];
+      size_t pixelWidth = dimensions[i].width;
+      size_t pixelHeight = dimensions[i].height;
 
       // 裁剪可见窗口到当前屏，并转为屏内逻辑坐标
       CGRect screenRect = CGRectMake(info.x, info.y, info.width, info.height);
@@ -305,6 +301,7 @@ int wao_screenshot_capture_displays(char **out_json,
           @"width" : @(inter.size.width),
           @"height" : @(inter.size.height),
           @"title" : w[@"title"],
+          @"pid" : w[@"pid"],
           @"owner" : w[@"owner"]
         }];
       }
@@ -325,6 +322,7 @@ int wao_screenshot_capture_displays(char **out_json,
       }];
     }
 
+    free(dimensions);
     char *json = wao_json_strdup(displayMeta);
     if (!json) {
       for (size_t j = 0; j < count; j++) free(pngs[j]);
@@ -376,11 +374,13 @@ static BOOL wao_ax_read_rect(AXUIElementRef el, CGRect *outRect) {
   return YES;
 }
 
-char *wao_screenshot_hit_element(double global_x, double global_y) {
+char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
   @autoreleasepool {
     if (!AXIsProcessTrusted()) return NULL;
-    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    // Query the window owner captured before our full-screen overlay appeared.
+    AXUIElementRef sys = pid > 0 ? AXUIElementCreateApplication(pid) : AXUIElementCreateSystemWide();
     if (!sys) return NULL;
+    AXUIElementSetMessagingTimeout(sys, 0.15);
     AXUIElementRef el = NULL;
     AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
     CFRelease(sys);
@@ -534,6 +534,20 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
         }
       }
       if (!pngData) {
+        // Finder publishes file URLs. Accept only local image files, never fetch URLs.
+        NSURL *url = [pb readObjectsForClasses:@[[NSURL class]]
+                                      options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}].firstObject;
+        if (url.isFileURL) {
+          NSNumber *size = nil;
+          [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+          if (size && size.unsignedLongLongValue <= 40 * 1024 * 1024) {
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfURL:url]];
+            if (rep && rep.pixelsWide * rep.pixelsHigh <= 64000000)
+              pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+          }
+        }
+      }
+      if (!pngData) {
         text = [pb stringForType:NSPasteboardTypeString];
       }
     });
@@ -554,7 +568,7 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
   }
 }
 
-void wao_screenshot_configure_overlay_window(void *ns_window) {
+void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y) {
   if (!ns_window) return;
   wao_run_on_main_sync(^{
     NSWindow *win = (__bridge NSWindow *)ns_window;
@@ -566,6 +580,16 @@ void wao_screenshot_configure_overlay_window(void *ns_window) {
     [win setOpaque:NO];
     [win setBackgroundColor:[NSColor clearColor]];
     [win setAcceptsMouseMovedEvents:YES];
+    // AppKit may shift normal windows below the menu bar. Reapply the full
+    // display frame at overlay level, in points, including on mixed-DPI Macs.
+    CGFloat primaryHeight = NSScreen.screens.firstObject.frame.size.height;
+    for (NSScreen *screen in NSScreen.screens) {
+      NSRect frame = screen.frame;
+      if (fabs(NSMinX(frame) - x) < 0.5 && fabs(primaryHeight - NSMaxY(frame) - y) < 0.5) {
+        [win setFrame:frame display:NO];
+        break;
+      }
+    }
   });
 }
 
@@ -573,7 +597,7 @@ void wao_screenshot_configure_pin_window(void *ns_window, int all_spaces, int ha
   if (!ns_window) return;
   wao_run_on_main_sync(^{
     NSWindow *win = (__bridge NSWindow *)ns_window;
-    [win setLevel:NSFloatingWindowLevel];
+    // Tauri controls the window level, including when the user unpins it.
     NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
     if (all_spaces) {
       behavior |= NSWindowCollectionBehaviorCanJoinAllSpaces;
@@ -585,4 +609,8 @@ void wao_screenshot_configure_pin_window(void *ns_window, int all_spaces, int ha
     [win setOpaque:NO];
     [win setBackgroundColor:[NSColor clearColor]];
   });
+}
+
+void wao_screenshot_feedback(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{ [[NSSound soundNamed:@"Pop"] play]; });
 }

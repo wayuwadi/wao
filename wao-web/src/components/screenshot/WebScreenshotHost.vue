@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted } from 'vue'
 import ScreenshotOverlay from './ScreenshotOverlay.vue'
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import { uploadReferenceImage } from '@/api/referenceImages'
@@ -17,7 +17,7 @@ const {
   cancelWebCapture,
 } = useScreenshotCapture()
 
-async function dispatchFileTarget(action: 'reference' | 'note', file: File) {
+async function dispatchFileTarget(action: 'reference' | 'note' | 'task', file: File) {
   if (action === 'reference') {
     try {
       await uploadReferenceImage(file)
@@ -25,6 +25,17 @@ async function dispatchFileTarget(action: 'reference' | 'note', file: File) {
     } catch (err) {
       toast(err instanceof Error ? err.message : '存入参考图库失败', 'ri-error-warning-line')
     }
+    return
+  }
+  if (action === 'task') {
+    if (ui.taskComposerLocked || (ui.modal && ui.modal !== 'task')) {
+      toast('请先完成当前编辑，再从贴图或截图历史添加。', 'ri-information-line')
+      return
+    }
+    ui.openNewTask()
+    await nextTick()
+    const request = new CustomEvent('wao-task-screenshot', { detail: file, cancelable: true })
+    if (window.dispatchEvent(request)) toast('草稿暂时无法接收，请从截图历史重试。', 'ri-information-line')
     return
   }
   if (action === 'note') {
@@ -73,13 +84,13 @@ async function onWebFinish(payload: {
     return
   }
 
-  if (payload.action === 'reference' || payload.action === 'note') {
+  if (payload.action === 'reference' || payload.action === 'note' || payload.action === 'task') {
     await dispatchFileTarget(payload.action, file)
   }
 }
 
 function onDesktopDispatch(event: Event) {
-  const detail = (event as CustomEvent<{ action: 'reference' | 'note'; file: File }>).detail
+  const detail = (event as CustomEvent<{ action: 'reference' | 'note' | 'task'; file: File }>).detail
   if (!detail?.file) return
   void dispatchFileTarget(detail.action, detail.file)
 }

@@ -586,6 +586,7 @@ struct Vault {
     prepared: Option<PreparedUpdate>,
     profile: String,
     db: Connection,
+    screenshot_key: String,
     client: Option<Client>,
     root: PathBuf,
     preview: Option<Connection>,
@@ -655,7 +656,9 @@ fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
     if profile != "local" && client.is_none() && !file.exists() {
         return Err("请先联网登录".into());
     }
-    let db = connect(&file, &keychain.secret(&profile, !file.exists())?, false)?;
+    let secret = keychain.secret(&profile, !file.exists())?;
+    let db = connect(&file, &secret, false)?;
+    let screenshot_key = hash(format!("wao-screenshot-v1/{profile}/{secret}").as_bytes());
     if let Some(identity) = identity {
         set(&db, "identity", &identity.to_string())?
     }
@@ -667,6 +670,7 @@ fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
         cookies,
         prepared: None,
         profile,
+        screenshot_key,
         db,
         client,
         root,
@@ -1119,7 +1123,12 @@ async fn workspace(
             };
             let response = info(&v)?;
             let label = communication_label(&v.profile);
+            screenshot::lock_cleanup(&app);
+            let archive = (v.root.join("screenshots").join(format!("{}.db", v.profile)), v.screenshot_key.clone());
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
+            if let Err(error) = screenshot::attach_archive(&app, archive) {
+                let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
+            }
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
             }
@@ -1568,7 +1577,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             workspace,
             workspace_snapshot,
+            screenshot::screenshot_preferences,
             screenshot::screenshot_start,
+            screenshot::screenshot_history,
+            screenshot::screenshot_manage,
+            screenshot::screenshot_ready,
             screenshot::screenshot_session,
             screenshot::screenshot_hit_element,
             screenshot::screenshot_ocr,
@@ -1597,6 +1610,15 @@ pub fn run() {
                 )?;
                 app_menu.insert(&settings, 2)?;
                 app_menu.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 3)?;
+                let shots = tauri::menu::SubmenuBuilder::new(app, "截图与贴图")
+                    .text("screenshot", "截图")
+                    .text("pin-clipboard", "贴图剪贴板")
+                    .separator()
+                    .text("togglePins", "隐藏或显示所有贴图")
+                    .text("restoreLast", "恢复上一个隐藏贴图")
+                    .text("recoverPins", "关闭所有贴图的鼠标穿透")
+                    .build()?;
+                menu.insert(&shots, 3)?;
             }
             #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
@@ -1618,6 +1640,9 @@ pub fn run() {
                 .separator()
                 .text("screenshot", "截图")
                 .text("pin-clipboard", "贴图剪贴板")
+                .text("togglePins", "隐藏或显示所有贴图")
+                .text("restoreLast", "恢复上一个隐藏贴图")
+                .text("recoverPins", "关闭所有贴图的鼠标穿透")
                 .separator()
                 .text("note", "快速小记")
                 .text("task", "添加任务")
@@ -1645,7 +1670,7 @@ pub fn run() {
             tray.menu(&menu)
                 .on_menu_event(|app, event| {
                     let action = match event.id().as_ref() {
-                        id @ ("screenshot" | "pin-clipboard") => {
+                        id @ ("screenshot" | "pin-clipboard" | "togglePins" | "restoreLast" | "recoverPins") => {
                             screenshot::trigger_from_tray(app, id);
                             return;
                         }
@@ -1829,6 +1854,7 @@ mod tests {
                 cookies: Arc::default(),
                 prepared: None,
                 profile: "test".into(),
+                screenshot_key: hash(b"synthetic"),
                 db: connect(&file, &key, false)?,
                 client: None,
                 root: root.clone(),

@@ -1,10 +1,13 @@
-use super::{json, random, Value, Engine, STANDARD};
+use super::{json, random, Engine, Value, STANDARD};
 use std::collections::HashMap;
 use std::sync::Mutex;
+#[path = "screenshot_archive.rs"]
+mod archive;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
 
 #[cfg(target_os = "macos")]
 extern "C" {
+    fn wao_screenshot_feedback();
     fn wao_screenshot_permission_status() -> *mut std::ffi::c_char;
     fn wao_screenshot_request_permission(kind: i32) -> i32;
     fn wao_screenshot_capture_displays(
@@ -19,7 +22,7 @@ extern "C" {
         lens: *mut usize,
         count: usize,
     );
-    fn wao_screenshot_hit_element(global_x: f64, global_y: f64) -> *mut std::ffi::c_char;
+    fn wao_screenshot_hit_element(global_x: f64, global_y: f64, pid: i32) -> *mut std::ffi::c_char;
     fn wao_screenshot_ocr_png(bytes: *const u8, len: usize) -> *mut std::ffi::c_char;
     fn wao_screenshot_copy_png(bytes: *const u8, len: usize) -> i32;
     fn wao_screenshot_copy_text(utf8: *const std::ffi::c_char) -> i32;
@@ -28,7 +31,7 @@ extern "C" {
         out_len: *mut usize,
         out_text: *mut *mut std::ffi::c_char,
     ) -> i32;
-    fn wao_screenshot_configure_overlay_window(ns_window: *mut std::ffi::c_void);
+    fn wao_screenshot_configure_overlay_window(ns_window: *mut std::ffi::c_void, x: f64, y: f64);
     fn wao_screenshot_configure_pin_window(
         ns_window: *mut std::ffi::c_void,
         all_spaces: i32,
@@ -60,9 +63,16 @@ pub(crate) struct ActiveSession {
     pub displays: Vec<DisplayCapture>,
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PinRecord {
+    x: f64,
+    y: f64,
+    opacity: f64,
+    hidden: bool,
+    group: String,
     pub id: String,
     pub kind: String,
+    #[serde(skip)]
     pub png: Option<Vec<u8>>,
     pub text: Option<String>,
     pub width: f64,
@@ -74,8 +84,14 @@ pub(crate) struct PinRecord {
 #[derive(Default)]
 struct Inner {
     active: Option<ActiveSession>,
+    standby: Option<(String, usize)>,
     generation: u64,
     pins: HashMap<String, PinRecord>,
+    history: std::collections::VecDeque<Vec<u8>>,
+    hidden: Vec<String>,
+    saving: Option<String>,
+    archive: Option<rusqlite::Connection>,
+    archive_key: Option<(std::path::PathBuf, String)>,
     results: HashMap<String, (String, Vec<u8>)>,
 }
 
@@ -83,8 +99,23 @@ struct Inner {
 pub struct ScreenshotState(Mutex<Inner>, Mutex<()>);
 
 impl Inner {
+    fn remember(&mut self, png: &[u8]) {
+        self.history.retain(|item| item != png);
+        self.history.push_front(png.to_vec());
+        let mut bytes = 0;
+        self.history.truncate(10);
+        self.history.retain(|image| {
+            bytes += image.len();
+            bytes <= 64 * 1024 * 1024
+        });
+    }
+
     fn take_result(&mut self, caller: &str, id: &str) -> Option<Vec<u8>> {
-        if self.results.get(id).is_some_and(|(owner, _)| owner == caller) {
+        if self
+            .results
+            .get(id)
+            .is_some_and(|(owner, _)| owner == caller)
+        {
             self.results.remove(id).map(|(_, image)| image)
         } else {
             None
@@ -106,7 +137,9 @@ pub(super) fn start_bridge_capture(app: &tauri::AppHandle, label: &str) -> Resul
 
 #[cfg(target_os = "macos")]
 pub(super) fn poll_bridge_capture(
-    app: &tauri::AppHandle, label: &str, id: &str,
+    app: &tauri::AppHandle,
+    label: &str,
+    id: &str,
 ) -> Result<BridgeScreenshot, String> {
     let owner = format!("bridge-{label}");
     let state = app.state::<ScreenshotState>();
@@ -114,7 +147,11 @@ pub(super) fn poll_bridge_capture(
     if let Some(image) = guard.take_result(&owner, id) {
         return Ok(BridgeScreenshot::Image(image));
     }
-    if guard.active.as_ref().is_some_and(|s| s.id == id && s.caller_label == owner) {
+    if guard
+        .active
+        .as_ref()
+        .is_some_and(|s| s.id == id && s.caller_label == owner)
+    {
         return Ok(BridgeScreenshot::Pending);
     }
     Ok(BridgeScreenshot::Cancelled)
@@ -174,7 +211,7 @@ fn platform_permission_status() -> Value {
     json!({ "screen": false, "accessibility": false, "platform": "unknown" })
 }
 
-fn platform_request_permission(kind: &str) -> std::result::Result<(), String> {
+pub(super) fn platform_request_permission(kind: &str) -> std::result::Result<(), String> {
     let code = match kind {
         "screen" => 0,
         "accessibility" => 1,
@@ -213,7 +250,13 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
             &mut count,
         );
         if rc == -2 {
-            return Err("SCREEN_PERMISSION_REQUIRED:请先在系统设置中允许 WAO 录屏权限后再截图".into());
+            let name = if cfg!(debug_assertions) {
+                "WAO 开发版"
+            } else {
+                "WAO Mac"
+            };
+            let _ = platform_request_permission("screen");
+            return Err(format!("SCREEN_PERMISSION_REQUIRED:在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中打开「{name}」，然后返回重试。如系统要求重启，请先保存工作。"));
         }
         if rc != 0 {
             wao_screenshot_free_capture(json_ptr, pngs_ptr, lens_ptr, count);
@@ -222,8 +265,10 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
         let json_str = std::ffi::CStr::from_ptr(json_ptr)
             .to_string_lossy()
             .into_owned();
-        let meta: Vec<Value> = serde_json::from_str(&json_str)
-            .map_err(|_| "屏幕元数据解析失败".to_owned())?;
+        let Ok(meta) = serde_json::from_str::<Vec<Value>>(&json_str) else {
+            wao_screenshot_free_capture(json_ptr, pngs_ptr, lens_ptr, count);
+            return Err("屏幕元数据解析失败".into());
+        };
         let pngs_slice = std::slice::from_raw_parts(pngs_ptr, count);
         let lens_slice = std::slice::from_raw_parts(lens_ptr, count);
         let mut out = Vec::with_capacity(count);
@@ -283,11 +328,11 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
     }
 }
 
-fn platform_hit_element(global_x: f64, global_y: f64, scale: f64) -> Option<Value> {
+fn platform_hit_element(global_x: f64, global_y: f64, scale: f64, pid: i32) -> Option<Value> {
     #[cfg(target_os = "macos")]
     unsafe {
         let _ = scale;
-        let raw = take_c_string(wao_screenshot_hit_element(global_x, global_y))?;
+        let raw = take_c_string(wao_screenshot_hit_element(global_x, global_y, pid))?;
         serde_json::from_str::<Value>(&raw).ok()
     }
     #[cfg(windows)]
@@ -316,7 +361,11 @@ fn platform_ocr_png(bytes: &[u8]) -> std::result::Result<Value, String> {
         let raw = take_c_string(wao_screenshot_ocr_png(bytes.as_ptr(), bytes.len()))
             .ok_or("OCR 识别未返回结果")?;
         let val: Value = serde_json::from_str(&raw).map_err(|_| "OCR 结果解析失败".to_owned())?;
-        if let Some(err) = val.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(err) = val
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             return Err(err.to_owned());
         }
         Ok(val)
@@ -418,10 +467,10 @@ fn platform_read_clipboard() -> std::result::Result<ClipboardPayload, String> {
     }
 }
 
-fn configure_overlay_native(w: &tauri::WebviewWindow) {
+fn configure_overlay_native(w: &tauri::WebviewWindow, x: f64, y: f64) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
-        unsafe { wao_screenshot_configure_overlay_window(ns) };
+        unsafe { wao_screenshot_configure_overlay_window(ns, x, y) };
     }
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
@@ -436,7 +485,13 @@ fn configure_pin_native(w: &tauri::WebviewWindow, all_spaces: bool, always_on_to
     {
         let _ = always_on_top;
         if let Ok(ns) = w.ns_window() {
-            unsafe { wao_screenshot_configure_pin_window(ns, i32::from(all_spaces), 1) };
+            unsafe {
+                wao_screenshot_configure_pin_window(
+                    ns,
+                    i32::from(all_spaces),
+                    i32::from(preferences(w.app_handle()).shadow),
+                )
+            };
         }
     }
     #[cfg(windows)]
@@ -464,12 +519,28 @@ pub(crate) fn lock_cleanup(app: &tauri::AppHandle) {
     if let Ok(mut guard) = state.0.lock() {
         guard.generation = guard.generation.wrapping_add(1);
         guard.active = None;
+        guard.saving = None;
+        guard.standby = None;
+        guard.pins.clear();
+        guard.history.clear();
+        guard.archive = None;
+        guard.archive_key = None;
+        guard.hidden.clear();
         guard.results.clear();
     }
     close_overlay_windows(app, None);
+    for (label, win) in app.webview_windows() {
+        if is_pin_label(&label) {
+            let _ = win.destroy();
+        }
+    }
 }
 
-pub(crate) fn serve_capture_png(state: &ScreenshotState, session_id: &str, index: usize) -> Option<Vec<u8>> {
+pub(crate) fn serve_capture_png(
+    state: &ScreenshotState,
+    session_id: &str,
+    index: usize,
+) -> Option<Vec<u8>> {
     let guard = state.0.lock().ok()?;
     let session = guard.active.as_ref()?;
     if session.id != session_id {
@@ -496,6 +567,65 @@ fn focus_caller_window(app: &tauri::AppHandle, caller_label: &str) -> Option<tau
     Some(w)
 }
 
+fn build_overlay(
+    app: &tauri::AppHandle,
+    id: &str,
+    idx: usize,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let label = format!("screenshot-overlay-{id}-{idx}");
+    let url = format!("index.html?screenshotOverlay=1&session={id}&display={idx}");
+    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+        .title("WAO · 截图")
+        .accept_first_mouse(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .focused(false)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .visible(false)
+        .inner_size(64., 64.)
+        .build()
+}
+
+// Preload empty shells, never the desktop. A shell is only used once, so cancellation
+// drops every pixel, undo operation and outstanding AX request with its WebView.
+fn prepare_next_capture(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ScreenshotState>();
+        let Ok(_starting) = state.1.try_lock() else {
+            return;
+        };
+        let Ok(id) = random() else { return };
+        let Some(count) = app.available_monitors().ok().map(|m| m.len()) else {
+            return;
+        };
+        let generation = {
+            let Ok(guard) = state.0.lock() else { return };
+            if guard.active.is_some() || guard.standby.is_some() {
+                return;
+            }
+            guard.generation
+        };
+        for idx in 0..count {
+            if build_overlay(&app, &id, idx).is_err() {
+                close_overlay_windows(&app, Some(&id));
+                return;
+            }
+        }
+        if let Ok(mut guard) = state.0.lock() {
+            if generation == guard.generation {
+                guard.standby = Some((id, count));
+                return;
+            }
+        }
+        close_overlay_windows(&app, Some(&id));
+    });
+}
+
 pub(crate) fn start_capture_internal(
     app: &tauri::AppHandle,
     caller_label: String,
@@ -506,6 +636,9 @@ pub(crate) fn start_capture_internal(
     let _starting = state.1.lock().map_err(|_| "截图状态锁定".to_owned())?;
     let (old, generation) = {
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        if guard.saving.is_some() {
+            return Err("请先完成当前截图的保存".into());
+        }
         // A bridge only needs the latest result for its caller.
         if caller_label.starts_with("bridge-") {
             guard.results.retain(|_, (owner, _)| owner != &caller_label);
@@ -515,7 +648,11 @@ pub(crate) fn start_capture_internal(
     if let Some(old) = old {
         close_overlay_windows(app, Some(&old.id));
         if let Some(w) = app.get_webview_window(&old.caller_label) {
-            let _ = w.emit("screenshot-cancelled", json!({ "sessionId": old.id }));
+            let _ = w.emit_to(
+                w.label(),
+                "screenshot-cancelled",
+                json!({ "sessionId": old.id }),
+            );
         }
     }
     if delay_ms > 0 {
@@ -523,7 +660,16 @@ pub(crate) fn start_capture_internal(
     }
 
     let displays = platform_capture_displays()?;
-    let session_id = random().map_err(|e| e.to_string())?;
+    let standby = state.0.lock().map_err(|_| "截图状态锁定")?.standby.take();
+    let session_id = match standby {
+        Some((id, count)) if count == displays.len() => id,
+        other => {
+            if let Some((id, _)) = other {
+                close_overlay_windows(app, Some(&id));
+            }
+            random().map_err(|e| e.to_string())?
+        }
+    };
     let metas: Vec<(usize, f64, f64, f64, f64, bool)> = displays
         .iter()
         .map(|d| (d.index, d.x, d.y, d.width, d.height, d.is_cursor_display))
@@ -546,19 +692,11 @@ pub(crate) fn start_capture_internal(
     let mut focus_target: Option<tauri::WebviewWindow> = None;
     for (idx, x, y, w, h, is_cursor) in metas {
         let label = format!("screenshot-overlay-{session_id}-{idx}");
-        let url = format!("index.html?screenshotOverlay=1&session={session_id}&display={idx}");
-        let win = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
-            .title("WAO · 截图")
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .visible(false)
-            .position(x, y)
-            .inner_size(w, h)
-            .build();
+        let win = if let Some(w) = app.get_webview_window(&label) {
+            Ok(w)
+        } else {
+            build_overlay(app, &session_id, idx)
+        };
         let win = match win {
             Ok(win) => win,
             Err(err) => {
@@ -571,8 +709,17 @@ pub(crate) fn start_capture_internal(
         };
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_size(LogicalSize::new(w, h));
-        configure_overlay_native(&win);
+        configure_overlay_native(&win, x, y);
+        if !state
+            .0
+            .lock()
+            .is_ok_and(|g| g.active.as_ref().is_some_and(|s| s.id == session_id))
+        {
+            close_overlay_windows(app, Some(&session_id));
+            return Err("截图已取消".into());
+        }
         let _ = win.show();
+        let _ = win.eval("window.dispatchEvent(new Event('wao-shot-ready'))");
         if is_cursor || focus_target.is_none() {
             focus_target = Some(win);
         }
@@ -594,46 +741,338 @@ fn spawn_pin_window(
     height: f64,
 ) -> std::result::Result<String, String> {
     let pin_id = random().map_err(|e| e.to_string())?[..16].to_owned();
-    let w = width.clamp(120.0, 2400.0);
-    let h = height.clamp(80.0, 1600.0);
-    {
+    create_pin(
+        app,
+        PinRecord {
+            id: pin_id,
+            kind,
+            png,
+            text,
+            x,
+            y,
+            width,
+            height,
+            opacity: 1.0,
+            always_on_top: true,
+            ..Default::default()
+        },
+        false,
+    )
+}
+
+pub(super) fn attach_archive(
+    app: &tauri::AppHandle,
+    location: (std::path::PathBuf, String),
+) -> super::Result<()> {
+    let db = if location.0.exists() {
+        Some(archive::open(&location.0, &location.1)?)
+    } else {
+        None
+    };
+    let pins = {
         let state = app.state::<ScreenshotState>();
-        let mut guard = state.0.lock().map_err(|_| "贴图状态锁定".to_owned())?;
-        guard.pins.insert(
-            pin_id.clone(),
-            PinRecord {
-                id: pin_id.clone(),
-                kind,
-                png,
-                text,
-                width: w,
-                height: h,
-                always_on_top: true,
-                all_spaces: false,
-            },
-        );
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+        guard.archive_key = Some(location);
+        let Some(db) = db else {
+            return Ok(());
+        };
+        if !archive::enabled(&db)? {
+            return Ok(());
+        }
+        let pins = archive::restore(&db, &mut guard)?;
+        guard.archive = Some(db);
+        pins
+    };
+    for pin in pins {
+        create_pin(app, pin, true)?;
+    }
+    Ok(())
+}
+
+fn create_pin(
+    app: &tauri::AppHandle,
+    mut pin: PinRecord,
+    restoring: bool,
+) -> Result<String, String> {
+    let pin_id = pin.id.clone();
+    let w = pin.width.clamp(50.0, 4096.0);
+    let h = pin.height.clamp(40.0, 4096.0);
+    if restoring
+        && !app
+            .available_monitors()
+            .unwrap_or_default()
+            .iter()
+            .any(|m| {
+                let scale = m.scale_factor();
+                let left = m.position().x as f64 / scale;
+                let top = m.position().y as f64 / scale;
+                pin.x + w > left + 20.0
+                    && pin.x < left + m.size().width as f64 / scale - 20.0
+                    && pin.y + h > top + 20.0
+                    && pin.y < top + m.size().height as f64 / scale - 20.0
+            })
+    {
+        (pin.x, pin.y) = centered_position(app, w, h);
+    }
+    let (x, y, hidden, all_spaces, on_top) =
+        (pin.x, pin.y, pin.hidden, pin.all_spaces, pin.always_on_top);
+    let state = app.state::<ScreenshotState>();
+    {
+        let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+        if restoring && guard.archive.is_none() {
+            return Err("工作区已锁定".into());
+        }
+        if hidden {
+            guard.hidden.push(pin_id.clone());
+        }
+        guard.pins.insert(pin_id.clone(), pin);
     }
     let label = format!("screenshot-pin-{pin_id}");
     let url = format!("index.html?screenshotPin=1&pinId={pin_id}");
     let win = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
         .title("WAO · 贴图")
+        .accept_first_mouse(true)
+        .disable_drag_drop_handler()
         .decorations(false)
         .transparent(true)
         .shadow(true)
         .resizable(true)
         .skip_taskbar(true)
-        .always_on_top(true)
+        .always_on_top(on_top)
         .visible(false)
         .position(x, y)
         .inner_size(w, h)
         .build()
-        .map_err(|e| format!("创建贴图窗口失败: {e}"))?;
+        .map_err(|e| {
+            if let Ok(mut g) = state.0.lock() {
+                g.pins.remove(&pin_id);
+            }
+            format!("创建贴图窗口失败: {e}")
+        })?;
     let _ = win.set_position(LogicalPosition::new(x, y));
     let _ = win.set_size(LogicalSize::new(w, h));
-    configure_pin_native(&win, false, true);
-    let _ = win.show();
-    let _ = win.set_focus();
+    configure_pin_native(&win, all_spaces, on_top);
+    if !state.0.lock().is_ok_and(|g| g.pins.contains_key(&pin_id)) {
+        let _ = win.destroy();
+        return Err("贴图已关闭".into());
+    }
+    if !hidden {
+        let _ = win.show();
+    }
+    if !restoring {
+        let _ = win.set_focus();
+        if let Err(error) = state
+            .0
+            .lock()
+            .map_err(|_| "贴图状态锁定")?
+            .persist_pin(&pin_id, true)
+        {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.emit_to("main", "screenshot-storage-error", error);
+            }
+        }
+    }
     Ok(pin_id)
+}
+
+#[tauri::command]
+pub fn screenshot_history(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let state = app.state::<ScreenshotState>();
+    let guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+    if !guard.active.as_ref().is_some_and(|s| {
+        window
+            .label()
+            .starts_with(&format!("screenshot-overlay-{}-", s.id))
+    }) {
+        return Err("截图会话已过期".into());
+    }
+    let bytes = guard.history.get(index).ok_or("没有更多截图")?;
+    Ok(tauri::ipc::Response::new(bytes.clone()))
+}
+
+fn manage_pins(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
+    let state = app.state::<ScreenshotState>();
+    let ids = {
+        let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+        match action {
+            "clearHistory" => {
+                if let Some(db) = &guard.archive {
+                    db.execute("DELETE FROM history", [])
+                        .map_err(|e| e.to_string())?;
+                }
+                guard.history.clear();
+                return Ok(());
+            }
+            "enableArchive" => {
+                if guard.archive.is_some() {
+                    return Ok(());
+                }
+                let (path, key) = guard.archive_key.as_ref().ok_or("请先解锁工作区")?;
+                std::fs::create_dir_all(path.parent().ok_or("无效目录")?)
+                    .map_err(|e| e.to_string())?;
+                let db = archive::open(path, key).map_err(|e| e.to_string())?;
+                archive::enable(&guard, &db).map_err(|e| e.to_string())?;
+                guard.archive = Some(db);
+                return Ok(());
+            }
+            "disableArchive" => {
+                if let Some(db) = &guard.archive {
+                    archive::disable(db).map_err(|e| e.to_string())?;
+                }
+                guard.archive = None;
+                return Ok(());
+            }
+            "restoreLast" => guard.hidden.pop().into_iter().collect::<Vec<_>>(),
+            "togglePins" | "recoverPins" => guard.pins.keys().cloned().collect(),
+            _ if action.starts_with("group:") => guard
+                .pins
+                .keys()
+                .filter(|id| guard.pins[*id].group.as_str() == &action[6..])
+                .cloned()
+                .collect(),
+            _ => return Err("未知贴图操作".into()),
+        }
+    };
+    let wins: Vec<_> = ids
+        .into_iter()
+        .filter_map(|id| {
+            app.get_webview_window(&format!("screenshot-pin-{id}"))
+                .map(|w| (id, w))
+        })
+        .collect();
+    let hide = action != "restoreLast" && wins.iter().any(|(_, w)| w.is_visible().unwrap_or(false));
+    for (id, w) in wins {
+        w.set_ignore_cursor_events(false)
+            .map_err(|e| e.to_string())?;
+        if action == "recoverPins" {
+            continue;
+        }
+        if hide { w.hide() } else { w.show() }.map_err(|e| e.to_string())?;
+        let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+        guard.hidden.retain(|old| old != &id);
+        if hide {
+            guard.hidden.push(id.clone());
+        }
+        if let Some(pin) = guard.pins.get_mut(&id) {
+            pin.hidden = hide;
+        }
+        guard.persist_pin(&id, false)?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    prefix: String,
+    directory: Option<std::path::PathBuf>,
+    sound: bool,
+    border: bool,
+    shadow: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            prefix: String::new(),
+            directory: None,
+            sound: false,
+            border: true,
+            shadow: true,
+        }
+    }
+}
+
+fn preferences(app: &tauri::AppHandle) -> Preferences {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .and_then(|dir| std::fs::read(dir.join("screenshot.json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn screenshot_preferences(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    change: Option<Value>,
+) -> Result<Preferences, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可以修改截图偏好".into());
+    }
+    let mut prefs = preferences(&app);
+    let Some(change) = change else {
+        return Ok(prefs);
+    };
+    let prefix = change["prefix"].as_str().unwrap_or_default().trim();
+    if prefix.chars().count() > 40
+        || prefix
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return Err("文件名前缀请使用 40 个字以内的有效文件名".into());
+    }
+    prefs.prefix = prefix.to_owned();
+    prefs.border = change["border"].as_bool().unwrap_or(true);
+    prefs.shadow = change["shadow"].as_bool().unwrap_or(true);
+    prefs.sound = change["sound"].as_bool().unwrap_or(false);
+    match change["folder"].as_str() {
+        Some("choose") => {
+            let picked =
+                tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+                    .await
+                    .map_err(|_| "目录选择中断")?;
+            if picked.is_some() {
+                prefs.directory = picked;
+            }
+        }
+        Some("reset") => prefs.directory = None,
+        _ => {}
+    }
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer(tmp.as_file(), &prefs).map_err(|e| e.to_string())?;
+    tmp.persist(dir.join("screenshot.json"))
+        .map_err(|e| e.to_string())?;
+    Ok(prefs)
+}
+
+fn save_dialog(prefs: Preferences, fallback: &str) -> rfd::FileDialog {
+    let prefix = if prefs.prefix.is_empty() {
+        fallback
+    } else {
+        &prefs.prefix
+    };
+    let name = format!(
+        "{}-{}.png",
+        prefix,
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let mut dialog = rfd::FileDialog::new()
+        .set_file_name(name)
+        .add_filter("PNG 图片", &["png"]);
+    if let Some(dir) = prefs.directory.filter(|dir| dir.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog
+}
+
+#[tauri::command]
+pub async fn screenshot_manage(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    action: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可以管理贴图".into());
+    }
+    manage_pins(&app, &action)
 }
 
 pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
@@ -641,7 +1080,10 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
     let act = action.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let res = match act.as_str() {
-            "screenshot" => start_capture_internal(&handle, "main".into(), "free".into(), 160).map(|_| ()),
+            "screenshot" => {
+                start_capture_internal(&handle, "main".into(), "free".into(), 160).map(|_| ())
+            }
+            "togglePins" | "restoreLast" | "recoverPins" => manage_pins(&handle, &act),
             "pin-clipboard" => create_pin_from_clipboard(&handle).map(|_| ()),
             _ => Ok(()),
         };
@@ -649,7 +1091,7 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
             if let Some(w) = handle.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.set_focus();
-                let _ = w.emit("screenshot-error", err);
+                let _ = w.emit_to("main", "screenshot-error", err);
             }
         }
     });
@@ -730,13 +1172,27 @@ pub async fn screenshot_start(
 }
 
 #[tauri::command]
+pub fn screenshot_ready(app: tauri::AppHandle, window: tauri::WebviewWindow) -> bool {
+    let state = app.state::<ScreenshotState>();
+    let Ok(guard) = state.0.lock() else {
+        return false;
+    };
+    guard.active.as_ref().is_some_and(|session| {
+        session
+            .displays
+            .iter()
+            .any(|d| window.label() == format!("screenshot-overlay-{}-{}", session.id, d.index))
+    })
+}
+
+#[tauri::command]
 pub fn screenshot_session(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     session_id: String,
     display_index: usize,
 ) -> std::result::Result<Value, String> {
-    if !is_overlay_label(window.label()) {
+    if window.label() != format!("screenshot-overlay-{session_id}-{display_index}") {
         return Err("仅截图覆盖层可读取会话".into());
     }
     let perms = platform_permission_status();
@@ -746,14 +1202,12 @@ pub fn screenshot_session(
     if session.id != session_id {
         return Err("截图会话不匹配".into());
     }
-    let d = session
-        .displays
-        .get(display_index)
-        .ok_or("屏幕索引无效")?;
+    let d = session.displays.get(display_index).ok_or("屏幕索引无效")?;
     Ok(json!({
         "sessionId": session.id,
         "displayIndex": d.index,
         "targetMode": session.target_mode,
+        "historyCount": guard.history.len(),
         "x": d.x,
         "y": d.y,
         "width": d.width,
@@ -782,7 +1236,7 @@ pub async fn screenshot_hit_element(
     if !is_overlay_label(window.label()) {
         return Err("无权探测元素".into());
     }
-    let (dx, dy, dw, dh, scale) = {
+    let (dx, dy, dw, dh, scale, pid) = {
         let state = app.state::<ScreenshotState>();
         let guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
         let Some(session) = guard.active.as_ref().filter(|s| s.id == session_id) else {
@@ -791,14 +1245,32 @@ pub async fn screenshot_hit_element(
         let Some(d) = session.displays.get(display_index) else {
             return Ok(Value::Null);
         };
-        (d.x, d.y, d.width, d.height, d.scale)
+        let pid = d
+            .windows
+            .iter()
+            .find_map(|win| {
+                let left = win["x"].as_f64()?;
+                let top = win["y"].as_f64()?;
+                if x >= left
+                    && y >= top
+                    && x < left + win["width"].as_f64()?
+                    && y < top + win["height"].as_f64()?
+                {
+                    win["pid"].as_i64().map(|pid| pid as i32)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        (d.x, d.y, d.width, d.height, d.scale, pid)
     };
     let gx = dx + x;
     let gy = dy + y;
-    let hit = tauri::async_runtime::spawn_blocking(move || platform_hit_element(gx, gy, scale))
-        .await
-        .ok()
-        .flatten();
+    let hit =
+        tauri::async_runtime::spawn_blocking(move || platform_hit_element(gx, gy, scale, pid))
+            .await
+            .ok()
+            .flatten();
     let Some(val) = hit else {
         return Ok(Value::Null);
     };
@@ -870,87 +1342,154 @@ pub async fn screenshot_finish(
     let sw = args["width"].as_f64().unwrap_or(320.0);
     let sh = args["height"].as_f64().unwrap_or(200.0);
 
-    if !matches!(action.as_str(), "copy" | "save" | "pin" | "return" | "reference" | "note") {
+    if !matches!(
+        action.as_str(),
+        "copy" | "save" | "pin" | "return" | "reference" | "note" | "task"
+    ) {
         return Err("不支持的截图完成动作".into());
     }
-    let (caller_label, target_mode, display_origin, bridge_return) = {
-        let state = app.state::<ScreenshotState>();
-        let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
-        let session = guard.active.as_ref().ok_or("截图会话已过期")?;
-        if session.id != session_id {
-            return Err("截图会话不匹配".into());
+    let state = app.state::<ScreenshotState>();
+    let idx = args["displayIndex"].as_u64().unwrap_or(0) as usize;
+    if window.label() != format!("screenshot-overlay-{session_id}-{idx}") {
+        return Err("截图窗口与会话不匹配".into());
+    }
+    let (caller_label, target_mode, origin) = {
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+        let session = guard
+            .active
+            .as_ref()
+            .filter(|s| s.id == session_id)
+            .ok_or("截图会话已过期")?;
+        let display = session.displays.get(idx).ok_or("屏幕索引无效")?;
+        let data = (
+            session.caller_label.clone(),
+            session.target_mode.clone(),
+            (display.x, display.y),
+        );
+        if guard.saving.is_some() {
+            return Err("正在提交截图".into());
         }
-        let idx = args["displayIndex"].as_u64().unwrap_or(0) as usize;
-        let origin = session
-            .displays
-            .get(idx)
-            .map(|d| (d.x, d.y))
-            .unwrap_or((0.0, 0.0));
-        let session = guard.active.take().expect("session was matched");
-        let bridge_return = action == "return" && session.caller_label.starts_with("bridge-");
-        if bridge_return {
-            guard.results.insert(session_id.clone(), (session.caller_label.clone(), std::mem::take(&mut png)));
-        }
-        (session.caller_label, session.target_mode, origin, bridge_return)
+        guard.saving = Some(session_id.clone());
+        data
     };
-
+    // Keep the original session and its editable WebViews until an external write succeeds.
+    let mut hidden = vec![];
+    if action == "save" {
+        for (label, w) in app.webview_windows() {
+            if label.starts_with(&format!("screenshot-overlay-{session_id}-")) {
+                let _ = w.hide();
+                hidden.push(w);
+            }
+        }
+    }
+    let outcome: Result<bool, String> = match action.as_str() {
+        "copy" => platform_copy_png(&png).map(|_| true),
+        "save" => {
+            let prefs = preferences(&app);
+            match tauri::async_runtime::spawn_blocking(move || {
+                save_dialog(prefs, "WAO截图").save_file()
+            })
+            .await
+            {
+                Ok(Some(path))
+                    if state
+                        .0
+                        .lock()
+                        .is_ok_and(|s| s.saving.as_ref() == Some(&session_id)) =>
+                {
+                    std::fs::write(path, &png)
+                        .map(|_| true)
+                        .map_err(|e| format!("保存图片失败: {e}"))
+                }
+                Ok(_) => Ok(false),
+                Err(_) => Err("保存对话框中断".into()),
+            }
+        }
+        "pin" => spawn_pin_window(
+            &app,
+            "image".into(),
+            Some(png.clone()),
+            None,
+            origin.0 + sx,
+            origin.1 + sy,
+            sw,
+            sh,
+        )
+        .map(|_| true),
+        _ => Ok(true),
+    };
+    let bridge_return = action == "return" && caller_label.starts_with("bridge-");
+    {
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+        if guard.saving.as_ref() != Some(&session_id) {
+            return Err("截图会话已结束".into());
+        }
+        guard.saving = None;
+        if matches!(outcome, Ok(true)) {
+            guard.remember(&png);
+            if let Err(error) = guard.persist_history(&png) {
+                let _ = app.emit_to(
+                    "main",
+                    "screenshot-storage-error",
+                    format!("未能保存本机历史：{error}"),
+                );
+            }
+            guard.active = None;
+            if bridge_return {
+                guard.results.insert(
+                    session_id.clone(),
+                    (caller_label.clone(), std::mem::take(&mut png)),
+                );
+            }
+        }
+    }
+    if !matches!(outcome, Ok(true)) {
+        for w in hidden {
+            let _ = w.show();
+        }
+        let _ = window.set_focus();
+        return outcome.map(|_| json!({"ok": false}));
+    }
     close_overlay_windows(&app, Some(&session_id));
+    prepare_next_capture(&app);
+    #[cfg(target_os = "macos")]
+    if preferences(&app).sound {
+        unsafe {
+            wao_screenshot_feedback();
+        }
+    }
     if bridge_return {
         focus_caller_window(&app, &caller_label);
         return Ok(json!({ "ok": true }));
     }
     if target_mode == "return" && action != "return" {
         if let Some(w) = app.get_webview_window(&caller_label) {
-            let _ = w.emit("screenshot-cancelled", json!({ "sessionId": session_id }));
+            let _ = w.emit_to(
+                w.label(),
+                "screenshot-cancelled",
+                json!({ "sessionId": session_id }),
+            );
         }
     }
 
     match action.as_str() {
-        "copy" => {
-            tauri::async_runtime::spawn_blocking(move || platform_copy_png(&png))
-                .await
-                .map_err(|_| "写入剪贴板中断".to_owned())??;
-            Ok(json!({ "ok": true }))
-        }
-        "save" => {
-            let saved = tauri::async_runtime::spawn_blocking(move || -> std::result::Result<bool, String> {
-                let name = format!("WAO截图-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-                let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(&name)
-                    .add_filter("PNG 图片", &["png"])
-                    .save_file()
-                else {
-                    return Ok(false);
-                };
-                std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;
-                Ok(true)
-            })
-            .await
-            .map_err(|_| "保存对话框中断".to_owned())??;
-            Ok(json!({ "ok": saved }))
-        }
-        "pin" => {
-            let pin_id = spawn_pin_window(
-                &app,
-                "image".into(),
-                Some(png),
-                None,
-                display_origin.0 + sx,
-                display_origin.1 + sy,
-                sw,
-                sh,
-            )?;
-            Ok(json!({ "ok": true, "pinId": pin_id }))
-        }
-        "return" | "reference" | "note" => {
+        "copy" | "save" | "pin" => Ok(json!({"ok":true})),
+        "return" | "reference" | "note" | "task" => {
             let result_id = random().map_err(|e| e.to_string())?[..16].to_owned();
-            let target_label = if action == "return" { caller_label } else { "main".to_owned() };
+            let target_label = if action == "return" {
+                caller_label
+            } else {
+                "main".to_owned()
+            };
             if let Some(target_win) = focus_caller_window(&app, &target_label) {
                 let state = app.state::<ScreenshotState>();
                 let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
-                guard.results.insert(result_id.clone(), (target_win.label().to_owned(), png));
+                guard
+                    .results
+                    .insert(result_id.clone(), (target_win.label().to_owned(), png));
                 drop(guard);
-                let _ = target_win.emit(
+                let _ = target_win.emit_to(
+                    target_win.label(),
                     "screenshot-result",
                     json!({
                         "resultId": result_id,
@@ -978,6 +1517,9 @@ pub fn screenshot_cancel(
     let caller = {
         let state = app.state::<ScreenshotState>();
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
+        if guard.saving.is_some() {
+            return Err("请先完成截图操作".into());
+        }
         if guard.active.as_ref().is_some_and(|s| s.id == session_id) {
             guard.active.take().map(|s| s.caller_label)
         } else {
@@ -986,11 +1528,16 @@ pub fn screenshot_cancel(
     };
     if let Some(caller_label) = caller {
         close_overlay_windows(&app, Some(&session_id));
+        prepare_next_capture(&app);
         if caller_label.starts_with("bridge-") {
             focus_caller_window(&app, &caller_label);
         }
         if let Some(w) = app.get_webview_window(&caller_label) {
-            let _ = w.emit("screenshot-cancelled", json!({ "sessionId": session_id }));
+            let _ = w.emit_to(
+                w.label(),
+                "screenshot-cancelled",
+                json!({ "sessionId": session_id }),
+            );
         }
     }
     Ok(())
@@ -1021,6 +1568,26 @@ pub async fn screenshot_pin_clipboard(
     if !is_caller_label(window.label()) {
         return Err("当前窗口无权贴图".into());
     }
+    let active = app
+        .state::<ScreenshotState>()
+        .0
+        .lock()
+        .map_err(|_| "截图状态锁定")?
+        .active
+        .as_ref()
+        .map(|s| s.id.clone());
+    if let Some(session) = active {
+        for (label, win) in app.webview_windows() {
+            if label.starts_with(&format!("screenshot-overlay-{session}-"))
+                && win.is_focused().unwrap_or(false)
+            {
+                win.eval("window.dispatchEvent(new Event('wao-pin-selection'))")
+                    .map_err(|e| e.to_string())?;
+                return Ok(json!({"ok":true}));
+            }
+        }
+        return Err("请先选择截图区域".into());
+    }
     let pin_id = tauri::async_runtime::spawn_blocking(move || create_pin_from_clipboard(&app))
         .await
         .map_err(|_| "贴图任务中断".to_owned())??;
@@ -1033,7 +1600,7 @@ pub fn screenshot_pin_get(
     window: tauri::WebviewWindow,
     pin_id: String,
 ) -> std::result::Result<Value, String> {
-    if !is_pin_label(window.label()) {
+    if window.label() != format!("screenshot-pin-{pin_id}") {
         return Err("仅贴图窗口可读取贴图信息".into());
     }
     let state = app.state::<ScreenshotState>();
@@ -1041,6 +1608,9 @@ pub fn screenshot_pin_get(
     let p = guard.pins.get(&pin_id).ok_or("贴图不存在")?;
     Ok(json!({
         "pinId": p.id,
+        "border": preferences(&app).border,
+        "opacity": p.opacity,
+        "group": p.group,
         "kind": p.kind,
         "width": p.width,
         "height": p.height,
@@ -1062,6 +1632,9 @@ pub async fn screenshot_pin_action(
         return Err("仅贴图窗口可执行该操作".into());
     }
     let pin_id = args["pinId"].as_str().ok_or("缺少贴图标识")?.to_owned();
+    if window.label() != format!("screenshot-pin-{pin_id}") {
+        return Err("贴图标识不匹配".into());
+    }
     let action = args["action"].as_str().ok_or("缺少贴图动作")?.to_owned();
     match action.as_str() {
         "copy" => {
@@ -1094,18 +1667,16 @@ pub async fn screenshot_pin_action(
                     .and_then(|p| p.png.clone())
                     .ok_or("当前文本贴图无图片可保存")?
             };
-            let saved = tauri::async_runtime::spawn_blocking(move || -> std::result::Result<bool, String> {
-                let name = format!("WAO贴图-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-                let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(&name)
-                    .add_filter("PNG 图片", &["png"])
-                    .save_file()
-                else {
-                    return Ok(false);
-                };
-                std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;
-                Ok(true)
-            })
+            let prefs = preferences(&app);
+            let saved = tauri::async_runtime::spawn_blocking(
+                move || -> std::result::Result<bool, String> {
+                    let Some(path) = save_dialog(prefs, "WAO贴图").save_file() else {
+                        return Ok(false);
+                    };
+                    std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;
+                    Ok(true)
+                },
+            )
             .await
             .map_err(|_| "保存中断".to_owned())??;
             Ok(json!({ "ok": saved }))
@@ -1124,7 +1695,7 @@ pub async fn screenshot_pin_action(
                 .await
                 .map_err(|_| "OCR 中断".to_owned())?
         }
-        "send-reference" | "send-note" => {
+        "send-reference" | "send-note" | "send-task" => {
             let (png, width, height) = {
                 let state = app.state::<ScreenshotState>();
                 let guard = state.0.lock().map_err(|_| "贴图状态锁定".to_owned())?;
@@ -1136,11 +1707,14 @@ pub async fn screenshot_pin_action(
             {
                 let state = app.state::<ScreenshotState>();
                 let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
-                guard.results.insert(result_id.clone(), ("main".into(), png));
+                guard
+                    .results
+                    .insert(result_id.clone(), ("main".into(), png));
             }
-            let target = if action == "send-reference" { "reference" } else { "note" };
+            let target = action.trim_start_matches("send-");
             if let Some(main_win) = focus_caller_window(&app, "main") {
-                let _ = main_win.emit(
+                let _ = main_win.emit_to(
+                    "main",
                     "screenshot-result",
                     json!({
                         "resultId": result_id,
@@ -1152,6 +1726,65 @@ pub async fn screenshot_pin_action(
             }
             Ok(json!({ "ok": true }))
         }
+        "hide" => {
+            window.hide().map_err(|e| e.to_string())?;
+            let state = app.state::<ScreenshotState>();
+            let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+            guard.hidden.retain(|id| id != &pin_id);
+            guard.hidden.push(pin_id.clone());
+            if let Some(pin) = guard.pins.get_mut(&pin_id) {
+                pin.hidden = true;
+            }
+            guard.persist_pin(&pin_id, false)?;
+            Ok(json!({"ok": true}))
+        }
+        "passthrough" => {
+            window
+                .set_ignore_cursor_events(true)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true}))
+        }
+        "group" => {
+            let name = args["name"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(40)
+                .collect::<String>();
+            let state = app.state::<ScreenshotState>();
+            let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+            guard.pins.get_mut(&pin_id).ok_or("贴图已关闭")?.group = name;
+            guard.persist_pin(&pin_id, false)?;
+            Ok(json!({"ok": true}))
+        }
+        "layout" => {
+            let scale = window.scale_factor().map_err(|e| e.to_string())?;
+            let pos = window.outer_position().map_err(|e| e.to_string())?;
+            let size = window.inner_size().map_err(|e| e.to_string())?;
+            let state = app.state::<ScreenshotState>();
+            let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+            let p = guard.pins.get_mut(&pin_id).ok_or("贴图已关闭")?;
+            p.x = pos.x as f64 / scale;
+            p.y = pos.y as f64 / scale;
+            p.width = size.width as f64 / scale;
+            p.height = size.height as f64 / scale;
+            p.opacity = args["opacity"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
+            guard.persist_pin(&pin_id, false)?;
+            Ok(json!({"ok":true}))
+        }
+        "replace" => {
+            let png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图片")?)?;
+            read_png_dimensions(&png).ok_or("图片无效")?;
+            let state = app.state::<ScreenshotState>();
+            let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+            let p = guard.pins.get_mut(&pin_id).ok_or("贴图已关闭")?;
+            p.kind = "image".into();
+            p.text = None;
+            p.png = Some(png);
+            guard.persist_pin(&pin_id, true)?;
+            Ok(json!({"ok": true}))
+        }
         "set-always-on-top" => {
             let enabled = args["enabled"].as_bool().unwrap_or(true);
             let all_spaces = {
@@ -1159,7 +1792,9 @@ pub async fn screenshot_pin_action(
                 let mut guard = state.0.lock().map_err(|_| "贴图状态锁定".to_owned())?;
                 let p = guard.pins.get_mut(&pin_id).ok_or("贴图不存在")?;
                 p.always_on_top = enabled;
-                p.all_spaces
+                let spaces = p.all_spaces;
+                guard.persist_pin(&pin_id, false)?;
+                spaces
             };
             let _ = window.set_always_on_top(enabled);
             configure_pin_native(&window, all_spaces, enabled);
@@ -1172,7 +1807,9 @@ pub async fn screenshot_pin_action(
                 let mut guard = state.0.lock().map_err(|_| "贴图状态锁定".to_owned())?;
                 let p = guard.pins.get_mut(&pin_id).ok_or("贴图不存在")?;
                 p.all_spaces = enabled;
-                p.always_on_top
+                let top = p.always_on_top;
+                guard.persist_pin(&pin_id, false)?;
+                top
             };
             configure_pin_native(&window, enabled, always_on_top);
             Ok(json!({ "allSpaces": enabled }))
@@ -1180,6 +1817,8 @@ pub async fn screenshot_pin_action(
         "close" => {
             if let Ok(mut guard) = app.state::<ScreenshotState>().0.lock() {
                 guard.pins.remove(&pin_id);
+                guard.hidden.retain(|id| id != &pin_id);
+                guard.persist_pin(&pin_id, false)?;
             }
             let _ = window.destroy();
             Ok(json!({ "ok": true }))
@@ -1189,11 +1828,28 @@ pub async fn screenshot_pin_action(
 }
 
 #[tauri::command]
-pub fn screenshot_permission_status(window: tauri::WebviewWindow) -> std::result::Result<Value, String> {
+pub fn screenshot_permission_status(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> std::result::Result<Value, String> {
     if !is_caller_label(window.label()) && !is_overlay_label(window.label()) {
         return Err("无权读取权限状态".into());
     }
-    Ok(platform_permission_status())
+    let mut status = platform_permission_status();
+    if window.label() == "main" {
+        let state = app.state::<ScreenshotState>();
+        let guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+        status["archive"] = json!(guard.archive.is_some());
+        status["historyCount"] = json!(guard.history.len());
+        let groups = guard
+            .pins
+            .values()
+            .map(|p| p.group.as_str())
+            .filter(|name| !name.is_empty())
+            .collect::<std::collections::BTreeSet<_>>();
+        status["groups"] = json!(groups);
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1252,17 +1908,21 @@ mod tests {
     #[test]
     fn clip_rect_translates_multi_display_coordinates() {
         // 副屏位于左侧 [-1920, 0, 1920, 1080]，窗口跨屏从 -200 到 +300
-        let clipped = clip_rect_to_display(-200.0, 100.0, 500.0, 400.0, -1920.0, 0.0, 1920.0, 1080.0)
-            .expect("should intersect left display");
+        let clipped =
+            clip_rect_to_display(-200.0, 100.0, 500.0, 400.0, -1920.0, 0.0, 1920.0, 1080.0)
+                .expect("should intersect left display");
         assert_eq!(clipped, (1720.0, 100.0, 200.0, 400.0));
 
         // 右侧主屏 [0, 0, 1440, 900]
-        let clipped_main = clip_rect_to_display(-200.0, 100.0, 500.0, 400.0, 0.0, 0.0, 1440.0, 900.0)
-            .expect("should intersect main display");
+        let clipped_main =
+            clip_rect_to_display(-200.0, 100.0, 500.0, 400.0, 0.0, 0.0, 1440.0, 900.0)
+                .expect("should intersect main display");
         assert_eq!(clipped_main, (0.0, 100.0, 300.0, 400.0));
 
         // 过小或完全脱离屏幕被忽略
-        assert!(clip_rect_to_display(-2000.0, 100.0, 50.0, 50.0, 0.0, 0.0, 1440.0, 900.0).is_none());
+        assert!(
+            clip_rect_to_display(-2000.0, 100.0, 50.0, 50.0, 0.0, 0.0, 1440.0, 900.0).is_none()
+        );
         assert!(clip_rect_to_display(10.0, 10.0, 3.0, 3.0, 0.0, 0.0, 1440.0, 900.0).is_none());
     }
 
@@ -1302,10 +1962,14 @@ mod tests {
                     height: 100.0,
                     always_on_top: true,
                     all_spaces: false,
+                    ..Default::default()
                 },
             );
         }
-        assert_eq!(serve_capture_png(&state, "sess1", 0), Some(vec![137, 80, 78, 71]));
+        assert_eq!(
+            serve_capture_png(&state, "sess1", 0),
+            Some(vec![137, 80, 78, 71])
+        );
         assert_eq!(serve_capture_png(&state, "other", 0), None);
         assert_eq!(serve_capture_png(&state, "sess1", 2), None);
         assert_eq!(serve_pin_png(&state, "pin1"), Some(vec![1, 2, 3, 4]));
@@ -1315,7 +1979,9 @@ mod tests {
     #[test]
     fn screenshot_result_can_only_be_consumed_once_by_its_caller() {
         let mut state = Inner::default();
-        state.results.insert("key".into(), ("bridge-chat-a".into(), vec![1, 2]));
+        state
+            .results
+            .insert("key".into(), ("bridge-chat-a".into(), vec![1, 2]));
         assert_eq!(state.take_result("main", "key"), None);
         assert_eq!(state.take_result("bridge-chat-b", "key"), None);
         assert_eq!(state.take_result("bridge-chat-a", "key"), Some(vec![1, 2]));
@@ -1324,7 +1990,9 @@ mod tests {
 
     #[test]
     fn png_header_dimensions_and_base64_decode_work() {
-        let mut hdr = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        let mut hdr = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
         hdr.extend_from_slice(&1920u32.to_be_bytes());
         hdr.extend_from_slice(&1080u32.to_be_bytes());
         assert_eq!(read_png_dimensions(&hdr), Some((1920, 1080)));

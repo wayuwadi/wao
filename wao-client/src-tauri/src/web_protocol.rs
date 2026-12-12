@@ -413,6 +413,10 @@ pub(super) fn serve(
             if let Some((session_id, file)) = rest.split_once('/') {
                 if let Some(idx_str) = file.strip_suffix(".png") {
                     if let Ok(idx) = idx_str.parse::<usize>() {
+                        if label != format!("screenshot-overlay-{session_id}-{idx}") {
+                            reply.respond(error(403, "无权读取其他屏幕"));
+                            return;
+                        }
                         if let Some(bytes) = super::screenshot::serve_capture_png(
                             &app.state::<super::screenshot::ScreenshotState>(),
                             session_id,
@@ -436,6 +440,10 @@ pub(super) fn serve(
         }
         if let Some(rest) = path.strip_prefix("/_wao/screenshot-pin/") {
             if let Some(pin_id) = rest.strip_suffix(".png") {
+                if label != format!("screenshot-pin-{pin_id}") {
+                    reply.respond(error(403, "无权读取其他贴图"));
+                    return;
+                }
                 if let Some(bytes) = super::screenshot::serve_pin_png(
                     &app.state::<super::screenshot::ScreenshotState>(),
                     pin_id,

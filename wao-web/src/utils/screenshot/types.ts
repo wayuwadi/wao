@@ -99,6 +99,7 @@ export interface ScreenshotPermissions {
 }
 
 export interface ScreenshotSessionInfo {
+  historyCount?: number
   sessionId: string
   displayIndex: number
   targetMode: 'free' | 'return' | 'reference' | 'note'
@@ -117,9 +118,12 @@ export interface ScreenshotSessionInfo {
   permissions: ScreenshotPermissions
 }
 
-export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note'
+export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note' | 'task'
 
 export interface PinInfo {
+  border?: boolean
+  group?: string
+  opacity?: number
   pinId: string
   kind: 'image' | 'text'
   width: number
@@ -132,6 +136,8 @@ export interface PinInfo {
 }
 
 export interface DesktopOverlayBridge {
+  history?(index: number): Promise<ArrayBuffer>
+  onPin?(callback: () => void): Promise<() => void>
   getSession(sessionId: string, displayIndex: number): Promise<ScreenshotSessionInfo>
   hitElement(sessionId: string, displayIndex: number, x: number, y: number): Promise<SnapElementRect | null>
   ocr(pngBase64: string): Promise<OcrResult>
@@ -151,9 +157,10 @@ export interface DesktopOverlayBridge {
 }
 
 export interface DesktopPinBridge {
+  onLayout?(f: () => void): Promise<() => void>
   getPin(pinId: string): Promise<PinInfo>
   runAction(args: { pinId: string; action: string; [key: string]: unknown }): Promise<Record<string, unknown>>
   copyText(text: string): Promise<void>
-  setWindowSize(width: number, height: number): Promise<void>
+  setWindowSize(width: number, height: number, anchor?: Point): Promise<void>
   startDragging(): Promise<void>
 }
