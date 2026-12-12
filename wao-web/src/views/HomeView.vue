@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useWallClock } from '@/composables/now'
+import { clockTime } from '@/utils/time'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { homeJourneyExperience } from '@/composables/homeJourneyExperience'
 import WaoLogo from '@/components/WaoLogo.vue'
@@ -39,25 +41,9 @@ const waoTimeActive = computed(() =>
   manualPreview.value === 'on' ? true : manualPreview.value === 'off' ? false : scheduledWaoTime.value,
 )
 const waoTimeRangeLabel = computed(() => formatWaoTimeRange(preferences.homeWaoTime))
-const waoClockText = computed(() => {
-  const current = now.value
-  return [current.getHours(), current.getMinutes(), current.getSeconds()]
-    .map((part) => String(part).padStart(2, '0'))
-    .join(':')
-})
-let clockTimer: ReturnType<typeof setTimeout> | undefined
-function scheduleClockTick() {
-  clearTimeout(clockTimer)
-  const delay = waoTimeActive.value ? 1000 : 15000
-  clockTimer = setTimeout(() => {
-    now.value = new Date()
-    scheduleClockTick()
-  }, delay)
-}
-function syncClockNow() {
-  now.value = new Date()
-  scheduleClockTick()
-}
+useWallClock(now, waoTimeActive)
+const hoursMinutes = computed(() => clockTime(now.value))
+const seconds = computed(() => String(now.value.getSeconds()).padStart(2, '0'))
 function toggleWaoTimePreview() {
   manualPreview.value = waoTimeActive.value ? 'off' : 'on'
   waoTimeDialogOpen.value = false
@@ -65,20 +51,9 @@ function toggleWaoTimePreview() {
 function clearManualPreview() {
   manualPreview.value = null
 }
-watch(waoTimeActive, () => scheduleClockTick())
 watch(() => [preferences.homeWaoTime.enabled, preferences.homeWaoTime.startMinute, preferences.homeWaoTime.endMinute], () => {
   manualPreview.value = null
   now.value = new Date()
-})
-onMounted(() => {
-  syncClockNow()
-  window.addEventListener('focus', syncClockNow)
-  document.addEventListener('visibilitychange', syncClockNow)
-})
-onBeforeUnmount(() => {
-  clearTimeout(clockTimer)
-  window.removeEventListener('focus', syncClockNow)
-  document.removeEventListener('visibilitychange', syncClockNow)
 })
 const choices = createWorldChoices()
 const anchors = () => companions.value?.anchors() ?? []
@@ -173,7 +148,7 @@ function write(replay = false) { begin('writing', replay) }
         </p>
         <p v-else class="home-brand-signature"><WaoLogo wordmark /><span>· 一呼一吸</span></p>
         <h1>{{ waoTimeActive ? '娃与娃Time' : '留一点空白，再开始。' }}</h1>
-        <p v-if="waoTimeActive" class="wao-time-clock wao-tabular" aria-live="off">{{ waoClockText }}</p>
+        <time v-if="waoTimeActive" class="wao-time-clock wao-tabular" aria-live="off">{{ hoursMinutes }}<small>:{{ seconds }}</small></time>
         <p>{{ waoTimeActive ? '夜幕已至，把节奏放慢，留给属于娃与娃的专注与陪伴。' : '随时暂停手边的事，回到呼吸与静坐的空间。' }}</p>
         <div class="home-actions">
           <div class="entry-action">
@@ -336,13 +311,18 @@ function write(replay = false) { begin('writing', replay) }
   letter-spacing: 0.02em;
 }
 .wao-time-clock {
+  display: block;
   margin: 0 0 8px;
   font-family: var(--wao-font-mono);
   font-size: var(--wao-time-clock-size);
   font-weight: 600;
   line-height: 1.25;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.02em;
   color: var(--wao-time-accent-bright);
+}
+.wao-time-clock small {
+  font-size: .625em;
+  color: var(--wao-time-text-2);
 }
 .home-rest-welcome.is-wao-time .rest-entrance {
   background: var(--wao-time-btn-bg);

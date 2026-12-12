@@ -27,6 +27,7 @@ import TaskDrawer from '@/components/task/TaskDrawer.vue'
 import NewTaskModal from '@/components/overlays/NewTaskModal.vue'
 import QuickNotePopover from '@/components/overlays/QuickNotePopover.vue'
 import GlobalToolsMenu from '@/components/nav/GlobalToolsMenu.vue'
+import HeaderClock from '@/components/nav/HeaderClock.vue'
 import QuietCompanionHost from '@/components/companions/QuietCompanionHost.vue'
 import NewProjectModal from '@/components/overlays/NewProjectModal.vue'
 import GlobalSearch from '@/components/overlays/GlobalSearch.vue'
@@ -551,6 +552,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <GlobalToolsMenu />
           <FloatingChat :show-trigger="false" />
         </div>
+        <HeaderClock v-if="!isMobile && !desktopToolbar" />
       </header>
       </Teleport>
 

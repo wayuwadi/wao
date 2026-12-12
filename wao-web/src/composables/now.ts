@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { todayIso } from '@/utils/time'
 
 /**
@@ -14,6 +14,30 @@ export function useNow(intervalMs = 30_000) {
   const timer = setInterval(() => (now.value = new Date()), intervalMs)
   onBeforeUnmount(() => clearInterval(timer))
   return now
+}
+
+/** 跟随本机整分或整秒刷新，切回窗口时重新对时。 */
+export function useWallClock(now: Ref<Date>, seconds?: Readonly<Ref<boolean>>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function sync() {
+    clearTimeout(timer)
+    if (document.hidden) return
+    const current = new Date()
+    now.value = current
+    const period = seconds?.value ? 1000 : 60_000
+    timer = setTimeout(sync, period - current.getTime() % period)
+  }
+  if (seconds) watch(seconds, sync)
+  onMounted(() => {
+    sync()
+    window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+  })
+  onBeforeUnmount(() => {
+    clearTimeout(timer)
+    window.removeEventListener('focus', sync)
+    document.removeEventListener('visibilitychange', sync)
+  })
 }
 
 export function useToday() {

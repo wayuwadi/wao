@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import HomeView from '@/views/HomeView.vue'
+import HeaderClock from '@/components/nav/HeaderClock.vue'
 import {
   DEFAULT_HOME_WAO_TIME,
   isWaoTimeActive,
@@ -51,6 +52,30 @@ describe('娃与娃Time 仪式感模式', () => {
     document.body.innerHTML = ''
   })
 
+  it('顶栏按本机整分更新，跨天和从后台恢复时立即对时', async () => {
+    vi.setSystemTime(new Date(2026, 11, 11, 23, 59, 59, 900))
+    const wrapper = mount(HeaderClock)
+    expect(wrapper.text()).toBe('23:59')
+    const day = wrapper.attributes('title')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.text()).toBe('00:00')
+    expect(wrapper.attributes('title')).not.toBe(day)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(0)
+    vi.setSystemTime(new Date(2026, 11, 12, 8, 5, 20))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.attributes('datetime')).toBe('08:05')
+    vi.setSystemTime(new Date(2026, 11, 12, 12, 30))
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.text()).toBe('12:30')
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('精确判定 18:00-24:00 默认时段、跨午夜时段与异常配置回退', () => {
     expect(isWaoTimeActive(DEFAULT_HOME_WAO_TIME, new Date(2026, 11, 11, 17, 59))).toBe(false)
     expect(isWaoTimeActive(DEFAULT_HOME_WAO_TIME, new Date(2026, 11, 11, 18, 0))).toBe(true)
@@ -86,7 +111,9 @@ describe('娃与娃Time 仪式感模式', () => {
     const stageCard = wrapper.get('.home-rest-welcome')
     expect(stageCard.classes()).toContain('is-wao-time')
     expect(wrapper.get('h1').text()).toBe('娃与娃Time')
-    expect(wrapper.get('.wao-time-clock').text()).toContain('19:30:')
+    expect(wrapper.get('time.wao-time-clock').text()).toBe('19:30:12')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.wao-time-clock small').text()).toBe(':13')
     expect(wrapper.find('.wao-time-stage').exists()).toBe(true)
     expect(wrapper.text()).toContain('今日一卦')
     expect(wrapper.get('.rest-entrance').text()).toContain('休息一下')

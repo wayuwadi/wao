@@ -45,8 +45,8 @@ export function relativeTime(value: string, now: Date = new Date()): string {
 }
 
 /** 只取时分（HH:mm），用于「自动保存成功 14:32」这种就近发生的提示。 */
-export function clockTime(value: string): string {
-  const d = parseTimestamp(value)
+export function clockTime(value: string | Date): string {
+  const d = value instanceof Date ? value : parseTimestamp(value)
   return d ? hhmm(d) : ''
 }
 
