@@ -1332,7 +1332,7 @@
 }
 .im-groups header { min-height: 44px; margin-bottom: var(--wao-space-1); }
 .im-groups .im-inbox-title { justify-content: flex-start; }
-.im button.im-filter, .im-group-options button {
+.im button.im-filter {
   display: flex; align-items: center; gap: var(--wao-space-1); width: 100%;
   padding: var(--wao-space-1) var(--wao-space-2); min-height: 36px;
   text-align: start; color: var(--wao-text-2); border-radius: var(--wao-radius-control);
@@ -1340,7 +1340,6 @@
 .im button.im-filter:hover { background: var(--wao-bg-hover); }
 .im button.im-filter[aria-pressed='true'] { color: var(--wao-primary-text); background: var(--wao-im-selected); }
 .im-filter .wao-action-icon { inline-size: var(--wao-font-section); }
-.im-group-options { border-bottom: 1px solid var(--wao-line); }
 @container (max-width: 680px) {
   .im:not(.im-list) .im-groups { display: none; }
   .im.im-list .im-groups + .im-inbox { width: auto; flex: 1; }

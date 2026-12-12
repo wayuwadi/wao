@@ -27,6 +27,7 @@ import { personalNavigationIcon } from '@/config/navigationIcons'
 const messageArtwork = personalNavigationIcon('communication')
 const todoArtwork = personalNavigationIcon('todo')
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
@@ -277,6 +278,10 @@ const progressExample = [
 const detailLabelAnchor = ref<HTMLButtonElement | null>(null)
 const detailLabelInput = ref<HTMLInputElement | null>(null)
 const detailLabelsOpen = ref(false)
+const sampleAnchor = ref<HTMLElement>()
+function toggleSample(event: MouseEvent) {
+  sampleAnchor.value = sampleAnchor.value ? undefined : event.currentTarget as HTMLElement
+}
 const detailLabels = ref('')
 </script>
 
@@ -578,12 +583,14 @@ const detailLabels = ref('')
             <h2>浮层的边界</h2>
             <p>图片菜单使用同一套 13px 字体，名称与常用操作直接展示；精确尺寸放入展开区。长名称省略显示，完整内容通过悬浮查看。下面为图片名称示例，不写入账号。</p>
             <NoteReadingImages :images="[{ src: '/brand/wao-soft-loop-v4.svg', alt: 'image.png' }, { src: '/brand/wao-soft-loop-v4.svg', alt: '思考图（合成演示）', derived: true, sourceRev: 1, current: false, outline: '原文观察：合成记录。AI推测：待验证的关系。下一步：补充一次观察。', questions: ['哪一个条件值得单独观察？'] }]" :active="null" @question="feedback = '合成问题示例，没有打开私人会话。'" />
-            <div class="popover-sample" role="group" aria-label="浮层外观示例">
-              <strong>当前内容的操作</strong><span>轻量菜单使用浮层阴影</span
-              ><WaoButton variant="ghost" @click="feedback = '浮层示例操作已触发。'"
-                >查看说明</WaoButton
-              >
-            </div>
+            <WaoButton variant="secondary" aria-haspopup="dialog" :aria-expanded="!!sampleAnchor" @click="toggleSample">打开工具浮层</WaoButton>
+            <WaoPopover v-if="sampleAnchor" :anchor="sampleAnchor" align-start width="300px" aria-label="工具浮层示例" @close="sampleAnchor = undefined">
+              <div class="popover-sample">
+                <strong>当前内容的操作</strong>
+                <span>按 Esc 返回按钮，也可以点击浮层外部关闭。</span>
+              </div>
+            </WaoPopover>
+            <p>展开工具时，观察这行文字和上方按钮。两者都应留在原位。</p>
             <p role="status">{{ feedback }}</p>
           </section>
         </template>
@@ -1175,13 +1182,7 @@ small {
   display: grid;
   justify-items: start;
   gap: var(--wao-space-1);
-  width: min(100%, 300px);
-  padding: var(--wao-space-2);
-  margin-bottom: var(--wao-space-3);
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-card);
-  background: var(--wao-bg-card);
-  box-shadow: var(--wao-shadow-pop);
+  padding: var(--wao-space-1);
 }
 .popover-sample span {
   font-size: var(--wao-font-caption);

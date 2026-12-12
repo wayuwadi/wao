@@ -33,14 +33,16 @@ onBeforeUnmount(() => { clearTimers(); window.removeEventListener('blur', cancel
 </script>
 
 <template>
-  <button type="button" class="stage-icon" :class="{ charging: holding }" :disabled="disabled" :style="holding ? { '--charge': `${progress * 360}deg` } : undefined"
+  <button type="button" class="stage-icon" :class="{ charging: holding }" :disabled="disabled" :style="holding ? { '--charge': `${progress * 100}%` } : undefined"
     @pointerdown="start" @pointerup="release()" @pointercancel="cancel" @pointerleave="cancel" @blur="cancel" @click.stop="click" @keydown.enter.stop.prevent="enter" @keydown.space.stop.prevent="start()" @keyup.space.stop.prevent="spaceRelease" @keydown.esc.stop.prevent="cancel">
     <slot />
   </button>
 </template>
 
 <style scoped>
-.charging { position:relative; transform:scale(1.15); }
-.charging::after { content:''; position:absolute; inset:-4px; border-radius:50%; background:conic-gradient(var(--wao-primary) var(--charge), transparent 0); mask:radial-gradient(transparent 55%,black 57%); pointer-events:none; }
-@media (prefers-reduced-motion: reduce) { .charging { transform:none; } }
+.charging { position: relative; background: var(--wao-bg-hover); }
+.charging::after {
+  content: ''; position: absolute; inset: auto 0 0; width: var(--charge); height: 3px;
+  border-radius: var(--wao-radius-pill); background: var(--wao-primary); pointer-events: none;
+}
 </style>

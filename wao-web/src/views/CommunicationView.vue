@@ -62,7 +62,7 @@ const query = ref(''),
   selected = ref<string[]>([]),
   title = ref('')
 const groupMode = ref(false), searchingList = ref(false)
-const groupsOpen = ref(false), groupOptions = ref(false), tagsOpen = ref(true)
+const groupsOpen = ref(false), tagsOpen = ref(true)
 const shortcuts = [
   ['全部', '消息', actionIconArtwork('chat-inbox', 'filter-messages')],
   ['未读', '未读', actionIconArtwork('chat-unread', 'filter-unread')],
@@ -142,10 +142,17 @@ async function selectFilter(value: string) {
   }
   if (!shown.value.some(r => r.id === active.value)) active.value = shown.value[0]?.id || ''
 }
+function openGroupOptions(event: MouseEvent) {
+  const items: ContextAction[] = [{ id: 'create', label: '创建群聊', icon: 'ri-group-line', run: () => start([], true) }]
+  if (browserNotifications && webPermission.value === 'default') {
+    items.push({ id: 'notifications', label: '开启桌面通知', icon: 'ri-notification-line', run: enableNotifications })
+  }
+  if (current.value) items.push({ id: 'fold', label: '收起会话列表', icon: 'ri-side-bar-line', run: () => fold(true) })
+  void menu.value?.openAt(event, '分组设置', items, event.currentTarget as HTMLElement)
+}
 function toggleGroups() {
   if (folded.value) fold(false)
   groupsOpen.value = !groupsOpen.value
-  groupOptions.value = false
   preference('groupsOpen', String(groupsOpen.value))
 }
 async function externalRoom(r: Room) {
@@ -269,7 +276,6 @@ watch(
     ++filterRequest
     matchingIds.value = new Set()
     groupsOpen.value = preference('groupsOpen') === 'true'
-    groupOptions.value = false
     findingRooms.value = false
     filter.value = '全部'
     tagRoom.value = undefined
@@ -395,13 +401,8 @@ onBeforeUnmount(() => {
     <nav v-if="groupsOpen && !creating && !(folded && current)" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
       <header class="im-row">
         <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-bind="groupsArtwork ?? {}" />分组</button>
-        <button class="im-icon" aria-label="分组设置" :aria-expanded="groupOptions" @click="groupOptions=!groupOptions"><WaoActionIcon v-bind="settingsArtwork ?? {}" /></button>
+        <button class="im-icon" aria-label="分组设置" aria-haspopup="menu" @click="openGroupOptions"><WaoActionIcon v-bind="settingsArtwork ?? {}" /></button>
       </header>
-      <div v-if="groupOptions" class="im-group-options">
-        <button @click="start([],true)">创建群聊</button>
-        <button v-if="browserNotifications && webPermission==='default'" @click="enableNotifications">开启桌面通知</button>
-        <button v-if="current" @click="fold(true); groupOptions=false">收起会话列表</button>
-      </div>
       <button v-for="[id,label,artwork] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
       <button class="im-filter" :aria-expanded="tagsOpen" @click="tagsOpen=!tagsOpen"><WaoActionIcon v-bind="(tagsOpen ? openTagArtwork : closedTagArtwork) ?? {}" :selected="false" />标签</button>
       <template v-if="tagsOpen">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { useRouter } from 'vue-router'
 import {
   createAssistantConversation,
@@ -82,6 +83,7 @@ let listVersion = 0
 let statusVersion = 0
 const historyError = ref('')
 const sidebarOpen = ref(true)
+const sourceButton = ref<HTMLElement>()
 const sourcePanelOpen = ref(false)
 const sourceOptionsLoading = ref(false)
 const sourceOptionsError = ref('')
@@ -471,7 +473,12 @@ watch(() => props.modelValue || props.embedded, (value) => {
 watch(() => ui.assistantDraft, () => {
   applyAssistantDraft()
 })
-watch(open, (value) => { if (!value) emit('update:modelValue', false) })
+watch(open, value => {
+  if (!value) {
+    sourcePanelOpen.value = false
+    emit('update:modelValue', false)
+  }
+})
 watch(capabilityId, (value) => {
   try { localStorage.setItem('wao-assistant-capability-v1', value) } catch { /* 当前会话仍可使用 */ }
   assistantStatus.value = { configured: false, message: '正在检查所选 AI 能力…' }
@@ -610,7 +617,8 @@ onBeforeUnmount(stopStatusRefresh)
             <footer class="composer-wrap">
               <div v-if="sendError" class="inline-error" role="alert">{{ sendError }}<button :disabled="sending" @click="send()">重试发送</button></div>
               <div class="draft-state" role="status">{{ draftError || (sending ? '正在回复 · 问题已保留在本机' : input ? '草稿已保存在本机' : savedReply ? '对话已保存到 WAO' : '') }}</div>
-              <div v-if="sourcePanelOpen" class="source-filter-panel">
+              <WaoPopover v-if="sourcePanelOpen && sourceButton" :anchor="sourceButton" above align-start width="640px"
+                class="source-filter-panel" aria-label="筛选 AI 来源" @close="sourcePanelOpen = false">
                 <div class="source-filter-head">
                   <div><b>检索 WAO 资产</b><small>筛选只影响下一次及后续提问</small></div>
                   <button :disabled="!activeFilterCount" @click="resetSourceFilter">恢复全部</button>
@@ -672,7 +680,7 @@ onBeforeUnmount(stopStatusRefresh)
                     </div>
                   </section>
                 </template>
-              </div>
+              </WaoPopover>
               <div class="assistant-input" :class="{ disabled: !assistantStatus.configured }">
                 <label class="capability-picker">
                   <i class="ri-sparkling-2-line"></i>
@@ -683,7 +691,7 @@ onBeforeUnmount(stopStatusRefresh)
                     </option>
                   </select>
                 </label>
-                <button class="source-summary" :class="{ active: sourcePanelOpen || activeFilterCount }" @click="sourcePanelOpen = !sourcePanelOpen">
+                <button ref="sourceButton" aria-haspopup="dialog" :aria-expanded="sourcePanelOpen" class="source-summary" :class="{ active: sourcePanelOpen || activeFilterCount }" @click="sourcePanelOpen = !sourcePanelOpen">
                   <i class="ri-database-2-line"></i><span>{{ sourceSummary }}</span>
                   <em v-if="activeFilterCount">{{ activeFilterCount }}</em>
                   <i :class="sourcePanelOpen ? 'ri-arrow-down-s-line' : 'ri-arrow-up-s-line'"></i>
@@ -907,7 +915,6 @@ onBeforeUnmount(stopStatusRefresh)
 .source-summary:hover, .source-summary.active { background: color-mix(in srgb, var(--wao-primary) 8%, transparent); color: var(--wao-primary-text); }
 .source-summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-summary em { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--wao-primary); color: #fff; font-style: normal; font-size: 9px; line-height: 16px; }
-.source-filter-panel { width: min(780px, 100%); max-height: min(430px, 48vh); margin: 0 auto 9px; padding: 14px; overflow-y: auto; border: 1px solid var(--wao-line); border-radius: 14px; background: var(--wao-bg-card); box-shadow: 0 14px 40px rgba(20, 28, 55, .15); }
 .source-filter-head { margin-bottom: 12px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .source-filter-head b, .source-filter-head small { display: block; }
 .source-filter-head b { color: var(--wao-text); font-size: 13px; }
@@ -960,7 +967,6 @@ onBeforeUnmount(stopStatusRefresh)
   .chat-heading small { max-width: 220px; }
   .assistant-list { padding: 16px 16px 6px; }
   .composer-wrap { padding: 8px 12px 14px; }
-  .source-filter-panel { max-height: 52vh; padding: 12px; }
   .filter-section { grid-template-columns: 1fr; gap: 4px; }
   .filter-section > label { padding-top: 0; }
   .date-filter { grid-template-columns: 1fr auto 1fr; }

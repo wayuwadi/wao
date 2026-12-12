@@ -174,7 +174,15 @@ describe('AiAssistantPanel', () => {
     })
     await flushPromises()
 
-    document.querySelector<HTMLButtonElement>('.source-summary')!.click()
+    const source = document.querySelector<HTMLButtonElement>('.source-summary')!
+    source.click()
+    await flushPromises()
+    expect(source.getAttribute('aria-expanded')).toBe('true')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(document.activeElement).toBe(source)
+    expect(document.querySelector('.source-filter-panel')).toBeNull()
+    source.click()
     await flushPromises()
     const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('.filter-chips button'))
     chips.find((item) => item.textContent === 'WAO 项目群')!.click()

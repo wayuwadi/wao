@@ -65,6 +65,7 @@ import { copyRichContent, portableClipboardHtml, plainClipboardText } from '@/ut
 import { DocumentLink, repairFilePathLinks, shouldAutoLink } from './editorLink'
 import NoteMediaCopyDialog from '@/components/notes/NoteMediaCopyDialog.vue'
 import { noteMediaCopyText } from '@/utils/noteMediaClipboard'
+import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { toast } from '@/composables/toast'
 import { countCharacters } from '@/utils/characterCount'
 import { editorBlockImages } from '@/utils/richDoc'
@@ -817,6 +818,14 @@ function updateCharacterCount(e: Editor) {
   emit('character-count', characterCount.value)
 }
 const toolbarOpen = ref(false)
+const toolbarHost = ref<HTMLElement>()
+function closeFloatingToolbar() {
+  toolbarOpen.value = false
+  toolbarHost.value?.querySelector<HTMLElement>('.toolbar-toggle')?.focus({ preventScroll: true })
+}
+useOverlayDismiss(() => toolbarOpen.value && !props.toolbarTarget && !!toolbarHost.value, closeFloatingToolbar, event => {
+  if (!toolbarHost.value?.contains(event.target as Node)) toolbarOpen.value = false
+})
 const mediaCopyContent = ref<RichDocContent | null>(null)
 const mediaTextCopied = ref(false)
 
@@ -1801,6 +1810,7 @@ const slashIndex = ref(0)
 watch(slashIndex, () => nextTick(() => slashMenuEl.value?.querySelector('.active')?.scrollIntoView?.({ block: 'nearest' })))
 const composing = ref(false)
 const findOpen = ref(false)
+const findPanel = ref<HTMLElement>()
 const helpOpen = ref(false)
 const findText = ref('')
 const replaceText = ref('')
@@ -2111,7 +2121,19 @@ function showFindMatch(index: number, reveal = true) {
   let transaction = e.state.tr.setMeta(searchHighlightKey, { ranges: findMatches.value, active: findIndex.value })
   if (match && reveal) transaction = transaction.setSelection(TextSelection.create(e.state.doc, match.from, match.to)).scrollIntoView()
   e.view.dispatch(transaction)
-  if (match && reveal) e.view.dom.querySelector('.content-search-hit')?.scrollIntoView?.({ block: 'nearest' })
+  const hit = match && e.view.dom.querySelector('.content-search-hit')
+  if (hit && reveal) hit.scrollIntoView?.({ block: 'nearest' })
+  // 页首命中可能在浮动查找条下，只让查找条避开它，保持正文和光标位置。
+  const panel = findPanel.value
+  if (!panel) return
+  panel.style.removeProperty('translate')
+  if (!hit) return
+  const box = panel.getBoundingClientRect()
+  const rect = hit.getClientRects()[0] ?? hit.getBoundingClientRect()
+  if (rect.right > box.left && rect.left < box.right && rect.top < box.bottom && rect.bottom > box.top) {
+    const offset = Math.min(rect.bottom + 8, window.innerHeight - box.height - 8) - box.top
+    panel.style.translate = `0 ${Math.max(0, offset)}px`
+  }
 }
 
 function refreshFind(reset = false, reveal = false) {
@@ -2145,6 +2167,7 @@ async function openSearch() {
     const selection = e.state.doc.textBetween(e.state.selection.from, e.state.selection.to, '\n')
     if (selection.length <= 120 && !selection.includes('\n')) findText.value = selection
   }
+  toolbarOpen.value = false
   findOpen.value = true
   slashOpen.value = false
   hideSelectionMenu()
@@ -2414,7 +2437,9 @@ function preserveToolbarSelection(event: MouseEvent) {
 
 function onToolbarKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
-    event.preventDefault(); event.stopPropagation(); editor.value?.view.focus()
+    event.preventDefault(); event.stopPropagation()
+    if (props.toolbarTarget) editor.value?.view.focus()
+    else closeFloatingToolbar()
     return
   }
   if (event.target instanceof HTMLSelectElement || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -2881,8 +2906,8 @@ onBeforeUnmount(() => {
       @change="onFilePicked"
     />
     <Teleport :to="toolbarTarget || 'body'" :disabled="!toolbarTarget">
-    <div v-if="advanced && !hideToolbar && !readonly && editor" class="editor-tools" :class="{ docked: toolbarTarget }">
-      <button v-if="!toolbarTarget" type="button" class="toolbar-toggle" :aria-expanded="toolbarOpen" :title="toolbarOpen ? '收起编辑工具' : '展开编辑工具'" @mousedown.prevent @click="toolbarOpen = !toolbarOpen">
+    <div v-if="advanced && !hideToolbar && !readonly && editor" ref="toolbarHost" class="editor-tools" :class="{ docked: toolbarTarget }">
+      <button v-if="!toolbarTarget" type="button" class="toolbar-toggle" :aria-expanded="toolbarOpen" :title="toolbarOpen ? '收起编辑工具' : '展开编辑工具'" @mousedown.prevent @click="if (findOpen) closeSearch(false); toolbarOpen = !toolbarOpen">
         <i class="ri-equalizer-line" aria-hidden="true"></i>
         <span>编辑工具</span>
         <i :class="toolbarOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>
@@ -2920,7 +2945,8 @@ onBeforeUnmount(() => {
     </div>
     </div>
     </Teleport>
-    <form v-if="advanced && findOpen" class="find-panel" role="search" aria-label="文内查找" @submit.prevent="runFind()" @keydown="onFindKeydown">
+    <div v-if="advanced && findOpen" class="find-anchor">
+    <form ref="findPanel" class="find-panel" role="search" aria-label="文内查找" @submit.prevent="runFind()" @keydown="onFindKeydown">
       <div class="find-row">
         <div class="find-field"><i class="ri-search-line" aria-hidden="true"></i><input ref="findInput" v-model="findText" placeholder="查找正文" aria-label="查找内容" :maxlength="MAX_FIND_QUERY_LENGTH" autocomplete="off" spellcheck="false" /></div>
         <span class="find-status" role="status" aria-live="polite" :title="findMatches.length > MAX_SEARCH_HIGHLIGHTS ? '高亮显示当前位置附近的匹配，所有结果均可跳转和替换' : undefined">{{ findStatus }}</span>
@@ -2937,6 +2963,7 @@ onBeforeUnmount(() => {
         <span v-else-if="findNotice" class="find-notice" role="status">{{ findNotice }}</span>
       </div>
     </form>
+    </div>
     <div v-if="peerMarks.length" class="peer-track" aria-hidden="true">
       <template v-for="m in peerMarks" :key="m.id">
         <span
@@ -3389,6 +3416,11 @@ onBeforeUnmount(() => {
   z-index: 8;
   margin-bottom: 6px;
 }
+.editor-tools:not(.docked) .advanced-toolbar {
+  position: absolute; top: 100%; right: 0;
+  width: min(100%, 640px); max-height: 46dvh; overflow: auto; overscroll-behavior: contain;
+  box-shadow: var(--wao-shadow-pop);
+}
 .editor-tools.docked { position: relative; margin: 0; }
 .docked .advanced-toolbar { margin: 0; border: 0; border-bottom: 1px solid var(--wao-divider); border-radius: 0; box-shadow: none; padding: 5px 12px; }
 .toolbar-toggle {
@@ -3466,10 +3498,20 @@ onBeforeUnmount(() => {
 .tool-palette > div button { width: 28px; min-width: 28px; height: 28px; border: 2px solid var(--wao-bg-card); box-shadow: 0 0 0 1px var(--wao-line-control); }
 :deep(.content-search-match) { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 :deep(.content-search-hit) { background: var(--wao-primary-soft); color: var(--wao-primary-text); outline: 1px solid var(--wao-primary); }
-.find-panel {
+.find-anchor {
   position: sticky;
   top: 0;
   z-index: 9;
+  height: 0;
+  flex: none;
+}
+.find-panel {
+  width: min(100%, 520px);
+  max-height: 46dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-inline-start: auto;
+  box-shadow: var(--wao-shadow-pop);
   display: grid;
   gap: var(--wao-space-1);
   padding: var(--wao-space-1);
@@ -4310,7 +4352,6 @@ onBeforeUnmount(() => {
 .md-body :deep(details) { margin:12px 0; padding:8px 11px; border:1px solid var(--wao-line-control); border-radius:9px; }.md-body :deep(summary) { cursor:pointer; font-weight:650; }
 @media (max-width: 680px) {
   .advanced-toolbar { top: 0; border-radius: 8px; }
-  .find-panel { top: 0; }
   .find-panel span { white-space: normal; overflow-wrap: anywhere; }
   .md-body :deep(div[data-columns]:not(.editor-columns)) { grid-template-columns:1fr !important; }
   .shortcut-grid { grid-template-columns:1fr; }

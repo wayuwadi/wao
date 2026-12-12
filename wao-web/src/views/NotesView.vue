@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { usePreferenceStore } from '@/stores/preferences'
 import { useNoteDisplayPreferences } from '@/composables/noteDisplayPreferences'
 import NoteOriginalReader from '@/components/notes/NoteOriginalReader.vue'
@@ -38,7 +39,7 @@ import { copyText, copyToClipboard } from '@/utils/clipboard'
 import { toast } from '@/composables/toast'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import { desktopHost } from '@/utils/desktopHost'
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import NoteComposer from '@/components/notes/NoteComposer.vue'
 import NoteDiscoverySavedList from '@/components/notes/NoteDiscoverySavedList.vue'
 import { fetchDiscoverySource, clearDiscoveryLegacyCache } from '@/api/noteDiscoveries'
@@ -210,6 +211,8 @@ const notePreviewOverflowIds = ref<string[]>([])
 const notePreviewBodies = new Map<string, HTMLElement>()
 const notePreviewBodyIds = new WeakMap<HTMLElement, string>()
 let notePreviewResizeObserver: ResizeObserver | undefined
+let previewFrame = 0
+const resizedNotes = new Set<string>()
 const NOTE_PREVIEW_BODY_MAX_HEIGHT = 170
 function isNotePreviewExpandable(id: string) { return notePreviewOverflowIds.value.includes(id) }
 function isNotePreviewExpanded(id: string) { return isNotePreviewExpandable(id) && expandedIds.value.includes(id) }
@@ -298,7 +301,7 @@ const timeFilter = ref<'all' | 'today' | 'yesterday' | 'earlier'>('all')
 const selectedAuthor = ref('')
 const showSystemArticles = ref(true)
 const filterOpen = ref(false)
-const filterControl = ref<HTMLElement>()
+const filterButton = ref<HTMLElement>()
 const pageActionsOpen = ref(false)
 const pageActionsControl = ref<HTMLElement>()
 const pageActionsButton = ref<HTMLButtonElement>()
@@ -351,12 +354,12 @@ const filterSummary = computed(() => [selectedTag.value === null ? '无标签' :
   { today: '今天', yesterday: '昨天', earlier: '以前', all: '' }[timeFilter.value],
   { updatedDesc: '最近更新', createdDesc: '最近创建', updatedAsc: '最早更新' }[sort.value]].filter(Boolean).join(' · '))
 function resetFilters() { selectedTag.value = ''; selectedAuthor.value = ''; imageFilter.value = 'all'; timeFilter.value = 'all'; sort.value = 'updatedDesc'; showSystemArticles.value = true }
-function onOutsideFilter(event: PointerEvent) {
-  if (!filterControl.value?.contains(event.target as Node)) filterOpen.value = false
+function onOutsideReaderMore(event: PointerEvent) {
   if (readerMore.value?.open && !readerMore.value.contains(event.target as Node)) closeReaderMore()
 }
 const tagNames = ref<string[]>([])
 const tagsError = ref('')
+const tagManagementError = ref('')
 const managingTags = ref(false)
 const sourceTag = ref('')
 const targetTag = ref('')
@@ -375,7 +378,7 @@ async function manageTag(merge: boolean) {
   const source = sourceTag.value, target = targetTag.value
   if (!window.confirm(merge ? `将“${source}”合并到“${target}”？文章保留，重复标签会去重。` : `删除标签“${source}”？只移除标签，不删除文章。`)) return
   tagSaving.value = true
-  tagsError.value = ''
+  tagManagementError.value = ''
   try {
     if (merge) await apiMergeNoteTag(source, target)
     else await apiDeleteNoteTag(source)
@@ -385,7 +388,7 @@ async function manageTag(merge: boolean) {
     if (selectedTag.value === source) selectedTag.value = merge ? target : ''
     sourceTag.value = ''
     targetTag.value = ''
-  } catch (cause) { tagsError.value = cause instanceof Error ? cause.message : '标签修改失败，请重试' }
+  } catch (cause) { tagManagementError.value = cause instanceof Error ? cause.message : '标签修改失败，请重试' }
   finally { tagSaving.value = false }
 }
 const addingTag = ref(false)
@@ -393,7 +396,26 @@ const newTag = ref('')
 const creatingTag = ref(false)
 const tagError = ref('')
 const editingIds = ref<string[]>([])
-const mobileActionsId = ref('')
+const tagNameField = ref<HTMLInputElement>()
+const tagSelector = ref<HTMLSelectElement>()
+async function toggleTagForm(mode: 'add' | 'manage') {
+  addingTag.value = mode === 'add' && !addingTag.value
+  managingTags.value = mode === 'manage' && !managingTags.value
+  await nextTick()
+  const field = tagNameField.value ?? tagSelector.value
+  field?.focus({ preventScroll: true })
+  field?.closest('.new-tag-form')?.scrollIntoView?.({ block: 'nearest' })
+}
+const aiPanelId = useId()
+const aiTarget = shallowRef<{ id: string; anchor: HTMLElement }>()
+function toggleAiTools(id: string, event: MouseEvent) {
+  aiTarget.value = aiTarget.value?.id === id ? undefined : { id, anchor: event.currentTarget as HTMLElement }
+}
+function deleteFromTools(id: string) {
+  const anchor = aiTarget.value?.anchor
+  aiTarget.value = undefined
+  void toggleDeleteConfirmation(id, anchor)
+}
 const noteDrafts = ref<Record<string, NoteDraftSnapshot>>({})
 const noteTextCache = createNoteTextCache()
 function noteText(note: Doc) { return noteTextCache.text(note.id, displayedContent(note)) }
@@ -411,16 +433,13 @@ const confirmingDeleteId = ref('')
 const deleteError = ref<{ id: string; message: string } | null>(null)
 const deleteConfirmation = ref<HTMLElement | null>(null)
 const deleteMenuAnchor = ref<HTMLElement | null>(null)
-const deleteButtons = new Map<string, HTMLElement>()
+
 const readerDeleteButton = ref<HTMLElement | null>(null)
 function setReaderDeleteButton(value: unknown) { readerDeleteButton.value = value instanceof HTMLElement ? value : null }
-function deleteAnchor(id: string) { return reading.value ? readerMenuAnchor.value?.id === id ? readerMenuAnchor.value.element : readerMore.value?.querySelector<HTMLElement>('summary') ?? readerDeleteButton.value : deleteMenuAnchor.value ?? deleteButtons.get(id) }
+function deleteAnchor(id: string) { return reading.value ? readerMenuAnchor.value?.id === id ? readerMenuAnchor.value.element : readerMore.value?.querySelector<HTMLElement>('summary') ?? readerDeleteButton.value : deleteMenuAnchor.value }
 const deleteConfirmationStyle = ref<Record<string, string>>({ visibility: 'hidden' })
 function setDeleteConfirmation(value: unknown) { deleteConfirmation.value = value instanceof HTMLElement ? value : null }
-function setDeleteButton(id: string, value: unknown) {
-  if (value instanceof HTMLElement) deleteButtons.set(id, value)
-  else deleteButtons.delete(id)
-}
+
 function positionDeleteConfirmation() {
   const anchor = deleteAnchor(confirmingDeleteId.value)
   const panel = deleteConfirmation.value
@@ -932,7 +951,7 @@ async function continueThinking(text: string) {
 function cardImages(note: Doc): NotePreviewImage[] {
   return withThinkingImage(notePreviewImages(displayedContent(note)), note.id)
 }
-function stageIcon(stage: 'title' | 'image' | 'polish' | 'tags' | 'thinking') { return { title: 'T', image: '▧', polish: '✦', tags: '#', thinking: '◇' }[stage] }
+function stageIcon(stage: 'title' | 'image' | 'polish' | 'tags' | 'thinking') { return { title: 'ri-text', image: 'ri-image-line', polish: 'ri-magic-line', tags: 'ri-price-tag-3-line', thinking: 'ri-lightbulb-line' }[stage] }
 function stageLabel(stage: 'title' | 'image' | 'polish' | 'tags' | 'thinking') { return { title: '标题', image: '配图', polish: '润色', tags: '标签', thinking: '思考图' }[stage] }
 function workflowProgress(id: string) {
   const server = serverWorkflows.value[id]
@@ -946,6 +965,15 @@ function progressVisible(id: string) {
   const steps = workflowProgress(id)
   return !!steps && Object.values(steps).some(value => value === 'running' || value === 'pending' || value === 'failed') || /失败|超时|未完成/.test(noteEnrichmentStatus[id] || '')
 }
+function stageStatus(id: string, stage: typeof panelStages[number]) {
+  const value = workflowProgress(id)?.[stage]
+  if (value === 'done') return '已完成'
+  if (value === 'failed') return '重试'
+  if (value === 'running') return '处理中'
+  if (serverWorkflows.value[id]?.[stage] === 'PENDING') return '排队中'
+  return '生成'
+}
+
 function stageDisabled(id: string, stage: 'title' | 'image' | 'polish' | 'tags' | 'thinking') {
   return retryingEnrichment.value.includes(id) || workflowProgress(id)?.[stage] === 'running'
     || !!serverWorkflows.value[id] && ['PENDING', 'RUNNING'].includes(serverWorkflows.value[id]![stage] ?? '')
@@ -994,6 +1022,14 @@ function hasPendingNoteDraft(note: Doc) {
 }
 const chargingNote = ref('')
 const aiStages = ['title', 'image', 'polish', 'tags'] as const
+const panelStages = [...aiStages, 'thinking'] as const
+watch(aiTarget, () => { chargingNote.value = '' })
+watch(() => session.currentUser.id, () => {
+  aiTarget.value = undefined
+  addingTag.value = managingTags.value = false
+  sourceTag.value = targetTag.value = newTag.value = ''
+  tagError.value = tagManagementError.value = ''
+})
 function fourStageComplete(id: string, stage: typeof aiStages[number]) {
   if (workflowProgress(id)?.[stage] === 'done') return true
   const server = serverWorkflows.value[id]
@@ -1080,6 +1116,10 @@ const visible = computed(() => {
   return located ? [located, ...list.filter(note => note.id !== located.id)] : list
 })
 const notePreviews = computed(() => new Map(visible.value.map(note => [note.id, cardImages(note)])))
+watch([visible, () => aiTarget.value && editingIds.value.includes(aiTarget.value.id)], () => {
+  const id = aiTarget.value?.id
+  if (id && (!visible.value.some(note => note.id === id) || editingIds.value.includes(id))) aiTarget.value = undefined
+})
 const cardActiveImages = ref<Record<string, number | undefined>>({})
 watch(() => session.currentUser.id, () => { cardActiveImages.value = {} })
 watch(() => new Map([...notePreviews.value].map(([id, images]) => [id, JSON.stringify(images)])), (current, previous) => {
@@ -1243,8 +1283,14 @@ onMounted(() => {
     notePreviewResizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
         const id = notePreviewBodyIds.get(entry.target as HTMLElement)
-        if (id) measureNotePreview(id)
+        if (id) resizedNotes.add(id)
       }
+      // 收起长文会改变被观察的正文高度，把读写合到下一帧，避免观察器反复触发。
+      if (!previewFrame) previewFrame = requestAnimationFrame(() => {
+        previewFrame = 0
+        for (const id of resizedNotes) measureNotePreview(id)
+        resizedNotes.clear()
+      })
     })
     for (const body of notePreviewBodies.values()) notePreviewResizeObserver.observe(body)
   }
@@ -1258,9 +1304,9 @@ onMounted(() => {
   void loadTags()
   window.addEventListener('scroll', onNotesScroll, { passive: true })
 })
-onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('pointerdown', onOutsideFilter); window.addEventListener('keydown', onReaderKeydown) })
+onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
 onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; document.removeEventListener('visibilitychange', onWorkflowVisibility) })
-onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) clearInterval(workflowTimer); window.removeEventListener('pointerdown', onOutsideFilter); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
+onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) clearInterval(workflowTimer); window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
 watch(() => session.currentUser.id, memberId => { workflowSnapshotLoaded = false; serverWorkflows.value = {}; tagNames.value = []; if (memberId) { void data.ensureDocsLoaded(); void loadTags() }; void initializeNoteWorkflow(memberId); void loadServerWorkflows() })
 watch([() => session.currentUser.id, notes], ([memberId, values], previous) => {
   if (previous?.[0] !== memberId) noteDrafts.value = {}
@@ -1301,9 +1347,9 @@ onMounted(() => void loadPins())
       <section ref="notesList" class="notes-list" aria-label="小记清单" :aria-busy="loading || refreshing" @scroll.passive="onNotesScroll">
         <div class="list-toolbar">
           <label class="search"><i class="ri-search-line"></i><input v-model="query" type="search" placeholder="搜索内容或标签" aria-label="搜索小记内容"><button v-if="query" type="button" aria-label="清除小记查找" @click="query = ''">清除</button></label>
-          <div ref="filterControl" class="filter-control">
-            <button class="filter-toggle" type="button" :aria-expanded="filterOpen" aria-controls="note-filter-panel" @click="filterOpen = !filterOpen"><i class="ri-equalizer-line"></i>筛选与排序<span v-if="activeFilterCount" class="filter-count">{{ activeFilterCount }}</span><i class="ri-arrow-down-s-line"></i></button>
-            <div v-if="filterOpen" id="note-filter-panel" class="filter-panel" role="group" aria-label="小记筛选与排序">
+          <div class="filter-control">
+            <button ref="filterButton" aria-haspopup="dialog" class="filter-toggle" type="button" :aria-expanded="filterOpen" aria-controls="note-filter-panel" @click="filterOpen = !filterOpen"><i class="ri-equalizer-line"></i>筛选与排序<span v-if="activeFilterCount" class="filter-count">{{ activeFilterCount }}</span><i class="ri-arrow-down-s-line"></i></button>
+            <WaoPopover v-if="filterOpen && filterButton" id="note-filter-panel" :anchor="filterButton" width="460px" class="filter-panel" aria-label="小记筛选与排序" @close="filterOpen = false">
               <div class="filter-group system-filter"><strong>系统文章</strong><button type="button" class="system-visibility" role="switch" aria-label="显示系统文章" :aria-checked="showSystemArticles" @click="showSystemArticles = !showSystemArticles"><span>显示系统文章</span><span class="system-switch-track" aria-hidden="true"></span></button></div>
               <div class="filter-group"><strong>标签</strong><div class="filter-options"><button type="button" :aria-pressed="selectedTag === ''" @click="selectedTag = ''">全部</button><button type="button" :aria-pressed="selectedTag === null" @click="selectedTag = null">无标签</button><button v-for="tag in availableTags" :key="tag" type="button" :aria-pressed="selectedTag === tag" @click="selectedTag = tag"># {{ tag }}</button></div></div>
               <div class="filter-group"><strong>作者</strong><select v-model="selectedAuthor" aria-label="按作者筛选"><option value="__me__">我的小记（当前账号）</option><option value="">全部作者</option><option v-for="author in availableAuthors" :key="author.id" :value="author.id">{{ author.name }}</option></select></div>
@@ -1311,51 +1357,65 @@ onMounted(() => void loadPins())
               <div class="filter-group"><strong>更新时间</strong><div class="filter-options"><button v-for="option in [{ value: 'all', label: '不限' }, { value: 'today', label: '今天' }, { value: 'yesterday', label: '昨天' }, { value: 'earlier', label: '以前' }]" :key="option.value" type="button" :aria-pressed="timeFilter === option.value" @click="timeFilter = option.value as typeof timeFilter">{{ option.label }}</button></div></div>
               <div class="filter-group"><strong>排序</strong><select v-model="sort" aria-label="小记排序"><option value="updatedDesc">最近更新</option><option value="createdDesc">最近创建</option><option value="updatedAsc">最早更新</option></select></div>
               <div class="filter-group"><strong>查看</strong><div class="filter-options"><button type="button" :aria-pressed="discoveryMode === 'notes'" @click="selectDiscoveryMode('notes')">小记</button><button type="button" :aria-pressed="discoveryMode === 'saved'" @click="selectDiscoveryMode('saved')">已收藏的发现</button><button type="button" :aria-pressed="discoveryMode === 'legacy'" @click="selectDiscoveryMode('legacy')">旧版生成内容</button></div></div>
-              <div class="filter-footer"><button type="button" @click="addingTag = !addingTag; filterOpen = false">新增标签</button><button type="button" @click="managingTags = !managingTags; filterOpen = false">管理标签</button><button type="button" @click="resetFilters">清除筛选</button></div>
-            </div>
+              <div class="filter-footer"><button type="button" :aria-expanded="addingTag" @click="toggleTagForm('add')">新增标签</button><button type="button" :aria-expanded="managingTags" @click="toggleTagForm('manage')">管理标签</button><button type="button" @click="resetFilters">清除筛选</button></div>
+              <div v-if="managingTags" class="new-tag-form" aria-label="标签管理">
+                <select ref="tagSelector" v-model="sourceTag" aria-label="待处理标签" :disabled="tagSaving"><option value="">选择标签</option><option v-for="tag in availableTags" :key="tag" :value="tag">{{ tag }}</option></select>
+                <button :disabled="tagSaving || !sourceTag" @click="manageTag(false)">删除标签（保留文章）</button>
+                <select v-model="targetTag" aria-label="合并到标签" :disabled="tagSaving"><option value="">合并到…</option><option v-for="tag in availableTags.filter(item => item !== sourceTag)" :key="tag" :value="tag">{{ tag }}</option></select>
+                <button :disabled="tagSaving || !sourceTag || !targetTag || sourceTag === targetTag" @click="manageTag(true)">{{ tagSaving ? '保存中…' : '合并标签' }}</button>
+                <span v-if="tagManagementError" class="error" role="alert">{{ tagManagementError }}</span>
+              </div>
+              <form v-if="addingTag" class="new-tag-form" @submit.prevent="createTag">
+                <input ref="tagNameField" v-model="newTag" aria-label="新标签名称" placeholder="标签名称" maxlength="32" :disabled="creatingTag">
+                <button type="submit" :disabled="creatingTag || !newTag.trim()">{{ creatingTag ? '正在保存…' : tagError ? '重试新增' : '保存标签' }}</button>
+                <span v-if="tagError" class="error" role="alert">{{ tagError }}</span>
+              </form>
+            </WaoPopover>
           </div>
           <button class="reader-toggle" type="button" aria-label="阅读模式" :disabled="!matching.length" @click="startReading(undefined, $event)"><i class="ri-book-open-line" aria-hidden="true"></i><span>阅读模式</span></button>
           <button class="refresh" :disabled="loading || refreshing" :aria-busy="loading || refreshing" title="刷新清单" aria-label="刷新小记清单" @click="reload"><i :class="loading || refreshing ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i></button>
         </div>
         <NoteDiscoverySavedList v-if="discoveryMode !== 'notes'" :mode="discoveryMode" :member-id="session.currentUser.id" @source="openDiscoverySource" />
         <template v-else>
-        <div v-if="managingTags" class="new-tag-form" aria-label="标签管理">
-          <select v-model="sourceTag" aria-label="待处理标签" :disabled="tagSaving"><option value="">选择标签</option><option v-for="tag in availableTags" :key="tag" :value="tag">{{ tag }}</option></select>
-          <button :disabled="tagSaving || !sourceTag" @click="manageTag(false)">删除标签（保留文章）</button>
-          <select v-model="targetTag" aria-label="合并到标签" :disabled="tagSaving"><option value="">合并到…</option><option v-for="tag in availableTags.filter(item => item !== sourceTag)" :key="tag" :value="tag">{{ tag }}</option></select>
-          <button :disabled="tagSaving || !sourceTag || !targetTag || sourceTag === targetTag" @click="manageTag(true)">{{ tagSaving ? '保存中…' : '合并标签' }}</button>
-        </div>
-        <form v-if="addingTag" class="new-tag-form" @submit.prevent="createTag">
-          <input v-model="newTag" aria-label="新标签名称" placeholder="标签名称" maxlength="32" :disabled="creatingTag">
-          <button type="submit" :disabled="creatingTag || !newTag.trim()">{{ creatingTag ? '正在保存…' : tagError ? '重试新增' : '保存标签' }}</button>
-          <span v-if="tagError" class="error" role="alert">{{ tagError }}</span>
-        </form>
+
         <p v-if="pinError" class="error" role="alert">{{ pinError }}<button v-if="!pinsReady" @click="loadPins">重试读取置顶</button></p>
         <p v-if="tagsError" class="tag-status error" role="alert">{{ tagsError }}<button @click="loadTags">重试标签</button></p>
         <div class="list-summary"><span v-if="!nativePending || showingPreview">{{ matching.length }} 条小记 </span><span>{{ filterSummary }}</span></div>
         <p v-if="loadError" class="empty error" role="alert">小记读取失败，已有内容和草稿仍保留。<button @click="reload">重试加载</button></p>
         <p v-if="!loading && !loadError && !visible.length" class="empty">{{ query || activeFilterCount ? '没有找到相关小记，调整筛选条件试试。' : '还没有小记，写下第一条想法吧。' }}</p>
         <p v-if="retainedEdits.length" class="tag-status" role="status">正在编辑的小记会保留在列表中，保存或收起后恢复筛选结果。</p>
-        <article v-for="note in visible" :key="note.id" class="note-card" :class="{ 'fixed-height': isNotePreviewExpandable(note.id) && !isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), expanded: isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), highlighted: highlighted === note.id, editing: editingIds.includes(note.id), 'delete-confirming': confirmingDeleteId === note.id, 'mobile-actions-open': mobileActionsId === note.id, 'compact-focus': focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id), 'system-generated': note.systemGenerated && noteDisplay.settings.value.distinguishSystem }" :style="{ '--note-system-color': noteDisplay.settings.value.systemColor }" :data-note-id="note.id"
+        <article v-for="note in visible" :key="note.id" class="note-card" :class="{ 'fixed-height': isNotePreviewExpandable(note.id) && !isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), expanded: isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), highlighted: highlighted === note.id, editing: editingIds.includes(note.id), 'delete-confirming': confirmingDeleteId === note.id, 'compact-focus': focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id), 'system-generated': note.systemGenerated && noteDisplay.settings.value.distinguishSystem }" :style="{ '--note-system-color': noteDisplay.settings.value.systemColor }" :data-note-id="note.id"
           tabindex="0" :aria-expanded="isNotePreviewExpandable(note.id) ? isNotePreviewExpanded(note.id) : undefined" :title="isNotePreviewExpandable(note.id) ? isNotePreviewExpanded(note.id) ? '单击收起全文，按 Enter 阅读，双击编辑' : '单击展开全文，按 Enter 阅读，双击编辑' : '双击编辑，按 Enter 阅读'" :aria-label="`小记：${note.title}，${isNotePreviewExpandable(note.id) ? `单击${isNotePreviewExpanded(note.id) ? '收起' : '展开'}全文，` : ''}按 Enter 开始阅读，双击编辑`"
           @click="scheduleCardPreview(note.id, $event)" @dblclick="editNote(note.id, $event)" @keydown.enter.self.prevent="startReading(note.id, $event)" @keydown.esc="cancelDeleteOnEscape(note.id, $event)" @keydown="openNoteMenu($event, note.id)" @contextmenu="openNoteMenu($event, note.id)">
           <div v-if="!editingIds.includes(note.id)" class="note-meta">
             <div class="note-heading"><h2 :title="displayedTitle(note)">{{ displayedTitle(note) }}</h2></div>
-
-
-
-            <span v-if="chargingNote === note.id" class="four-charge-hint" role="status">按住 3 秒 · 松开取消</span>
             <span class="note-meta-trailing"><span v-if="highlighted === note.id && !editingIds.includes(note.id)" class="saved" role="status">已保存</span><span v-if="noteCounts[note.id] !== undefined && !editingIds.includes(note.id)" class="note-count">{{ noteCounts[note.id]?.toLocaleString('zh-CN') }} 字</span>
               <button class="note-card-text-action" type="button" :aria-label="`阅读小记：${note.title}`" @click.stop="startReading(note.id, $event)">阅读</button>
               <button class="note-card-text-action" type="button" :aria-label="`编辑小记：${note.title}`" @click.stop="editNote(note.id)">编辑</button>
-              <button class="note-card-text-action" type="button" :aria-expanded="mobileActionsId === note.id" :aria-label="`AI 工具：${note.title}`" @click.stop="mobileActionsId = mobileActionsId === note.id ? '' : note.id">AI 工具</button>
+              <button class="note-card-text-action note-ai-trigger" type="button" aria-haspopup="dialog" :aria-expanded="aiTarget?.id === note.id"
+                :aria-controls="aiTarget?.id === note.id ? aiPanelId : undefined" :aria-label="`AI 工具：${note.title}`" @click.stop="toggleAiTools(note.id, $event)">AI 工具</button>
+              <WaoPopover v-if="aiTarget?.id === note.id" :id="aiPanelId" :anchor="aiTarget.anchor" width="336px" aria-label="小记 AI 工具" @close="aiTarget = undefined">
+                <div class="note-ai-tools">
+                  <NoteAiStageButton v-for="stage in panelStages" :key="stage" :class="`stage-${workflowProgress(note.id)?.[stage] || 'pending'}`"
+                    :hold-enabled="stage !== 'thinking'" :disabled="stageDisabled(note.id, stage)"
+                    :title="`${stageLabel(stage)}：${stageActionText(note.id, stage)}`"
+                    :aria-label="`${stageLabel(stage)}${stageActionText(note.id, stage)}${stage === 'thinking' ? '' : '，长按 3 秒一键四连'}`"
+                    @activate="onStageClick(note, stage)" @four="retryOrStart(note, 'four')" @charging="chargingNote = $event ? note.id : ''">
+                    <i :class="stageIcon(stage)" aria-hidden="true"></i>
+                    <strong>{{ stageLabel(stage) }}</strong>
+                    <span>{{ stageStatus(note.id, stage) }}</span>
+                  </NoteAiStageButton>
+                </div>
+                <div class="note-ai-hint" role="status">{{ chargingNote === note.id ? '按住 3 秒 · 松开取消' : '长按前四项中的任一项 3 秒，一键四连' }}</div>
+                <div class="card-quick-actions">
+                  <button type="button" aria-label="复制小记图文" @click="aiTarget = undefined; openMediaCopy(note)"><i class="ri-file-copy-2-line" aria-hidden="true"></i>复制图文</button>
+                  <button type="button" class="card-delete-icon" :aria-label="`删除小记：${note.title}`" :disabled="!!deletingId" @click="deleteFromTools(note.id)"><i class="ri-delete-bin-line" aria-hidden="true"></i>移入回收站</button>
+                </div>
+              </WaoPopover>
               <button class="note-more-actions" type="button" :aria-label="`小记操作：${note.title}`" aria-haspopup="menu" @click.stop="openNoteMenu($event, note.id)"><i class="ri-more-line" aria-hidden="true"></i></button>
-              <button class="note-touch-ai" type="button" aria-label="显示 AI 操作" :aria-expanded="mobileActionsId === note.id" @click.stop="mobileActionsId = mobileActionsId === note.id ? '' : note.id"><i class="ri-sparkling-line" aria-hidden="true"></i></button>
             </span>
-            <span class="card-action-slot"><span class="card-identity"><span class="author" :class="{ 'system-author': note.systemGenerated }" :title="note.systemGenerated ? 'Skill 生成的系统文章' : undefined"><i v-if="note.systemGenerated" class="ri-sparkling-line" aria-hidden="true"></i>{{ noteAuthorName(note) }}</span><time :title="timeLabel(note.updated || note.created)">{{ new Date(note.updated || note.created).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</time></span><span class="card-hover-actions"><div class="stage-list" :class="{ 'stage-list-complete': !progressVisible(note.id), 'stage-list-open': mobileActionsId === note.id }" role="group" aria-label="AI 产出与按需操作">
-              <NoteAiStageButton v-for="stage in aiStages" :key="stage" :class="`stage-${workflowProgress(note.id)?.[stage] || 'pending'}`" hold-enabled :disabled="stageDisabled(note.id, stage)" :title="`${stageLabel(stage)}：${stageActionText(note.id, stage)}；长按 3 秒一键四连`" :aria-label="`${stageLabel(stage)}${stageActionText(note.id, stage)}，长按 3 秒一键四连`" @activate="onStageClick(note, stage)" @four="retryOrStart(note, 'four')" @charging="chargingNote = $event ? note.id : ''">{{ stageIcon(stage) }}</NoteAiStageButton>
-              <NoteAiStageButton :disabled="stageDisabled(note.id, 'thinking')" :title="`思考图：${stageActionText(note.id, 'thinking')}`" :aria-label="`思考图${stageActionText(note.id, 'thinking')}`" @activate="onStageClick(note, 'thinking')"><i class="ri-lightbulb-line" aria-hidden="true"></i></NoteAiStageButton>
-            </div><span class="card-quick-actions"><button type="button" aria-label="复制小记图文" title="复制正文和原图" @click.stop="openMediaCopy(note)"><i class="ri-file-copy-2-line" aria-hidden="true"></i></button><button type="button" class="card-delete-icon" :ref="value => setDeleteButton(note.id, value)" :aria-label="`删除小记：${note.title}`" :aria-expanded="confirmingDeleteId === note.id" title="删除小记（移入回收站）" :disabled="!!deletingId" @click.stop="toggleDeleteConfirmation(note.id)"><i class="ri-delete-bin-line" aria-hidden="true"></i></button></span></span></span>
+            <span class="card-action-slot"><span class="card-identity"><span class="author" :class="{ 'system-author': note.systemGenerated }" :title="note.systemGenerated ? 'Skill 生成的系统文章' : undefined"><i v-if="note.systemGenerated" class="ri-sparkling-line" aria-hidden="true"></i>{{ noteAuthorName(note) }}</span><time :title="timeLabel(note.updated || note.created)">{{ new Date(note.updated || note.created).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</time></span></span>
+
           </div>
 
           <button v-if="query && noteSearchHit(note)" class="note-search-hit" type="button" @click.stop="locateSearchNote(note.id, query, noteSearchHit(note)?.field === '正文')">
@@ -1503,7 +1563,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .filter-control { flex: none; }
 .filter-toggle { display: inline-flex; align-items: center; justify-content: center; gap: calc(var(--wao-space-1) / 2); white-space: nowrap; border: 1px solid var(--wao-line-control); background: var(--wao-bg-card); }
 .filter-count { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 1.5em; height: 1.5em; padding-inline: .25em; font-size: var(--wao-font-caption); line-height: 1; font-variant-numeric: tabular-nums; border-radius: var(--wao-radius-pill); background: var(--wao-primary); color: var(--wao-on-primary); }
-.filter-panel { position: absolute; top: 100%; right: 0; z-index: 10; box-sizing: border-box; width: min(460px, 100%); padding: var(--wao-space-2); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
+.filter-panel .new-tag-form select { min-width: 0; max-width: 100%; }
 .filter-group { display: grid; grid-template-columns: 4em minmax(0, 1fr); align-items: center; gap: var(--wao-space-1); margin-bottom: var(--wao-space-1); }
 .filter-group strong { color: var(--wao-text-2); font-size: var(--wao-font-caption); }
 .filter-options { display: flex; gap: calc(var(--wao-space-1) / 2); flex-wrap: wrap; min-width: 0; }
@@ -1539,35 +1599,33 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-card.delete-confirming { transform: none; transition: border-color .18s, box-shadow .18s; }
 .note-card.highlighted, .note-card.editing { border-color: var(--wao-primary); }
 .note-card:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 3px; }
-.note-mobile-actions { display: none; }
 .note-meta { font-size: var(--wao-font-caption); color: var(--wao-text-3); margin-bottom: 16px; flex-wrap: wrap; gap: 5px 9px; }
-.stage-list { display: inline-flex; align-items: center; gap: 4px; }
-.four-charge-hint { color:var(--wao-primary-text); font-size: var(--wao-font-caption); }
+.note-ai-trigger[aria-expanded="true"] { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
+.note-ai-tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: calc(var(--wao-space-1) / 2); }
+.note-ai-tools .stage-icon {
+  display: grid; place-items: center; gap: calc(var(--wao-space-1) / 2); padding: var(--wao-space-1) 0;
+  border-radius: var(--wao-radius-control); color: var(--wao-text); font-size: var(--wao-font-help); line-height: 1.4;
+}
+.note-ai-tools i { font-size: var(--wao-font-title); color: var(--wao-primary-text); }
+.note-ai-tools span, .note-ai-hint { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.note-ai-tools .stage-done span { color: var(--wao-success-strong); }
+.note-ai-tools .stage-failed span, .card-quick-actions .card-delete-icon { color: var(--wao-danger-strong); }
+.note-ai-tools .stage-running span { color: var(--wao-primary-text); }
+.note-ai-tools button:enabled:is(:hover, :focus-visible) { background: var(--wao-bg-hover); }
+.note-ai-hint { padding: var(--wao-space-1); text-align: center; }
+.card-quick-actions { display: flex; justify-content: space-between; border-top: 1px solid var(--wao-line); }
+.card-quick-actions button { display: flex; align-items: center; gap: var(--wao-space-1); min-height: 44px; font-size: var(--wao-font-help); }
+.card-quick-actions .card-delete-icon:hover { background: var(--wao-danger-bg); }
+
 .note-four-action { display:inline-flex; align-items:center; gap:4px; padding:5px 8px; border:0; border-radius:7px; background:var(--wao-bg-hover); color:var(--wao-primary-text); font-size: var(--wao-font-caption); cursor:pointer; opacity:0; visibility:hidden; }
 .note-card:hover .note-four-action, .note-card:focus-within .note-four-action, .note-four-action.is-running { opacity:1; visibility:visible; }
 @media (hover: none), (pointer: coarse) { .note-four-action { opacity:1; visibility:visible; } }
 .note-four-action:disabled { cursor:default; color:var(--wao-text-faint); background:var(--wao-bg-sub); }
 .note-four-action:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
-.stage-icon { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--wao-line-control); border-radius: 50%; font-size: 12px; font-weight: 700; }
-.stage-icon:not(:disabled) { cursor: pointer; }
-.stage-icon:not(:disabled):hover, .stage-icon:not(:disabled):focus-visible { border-color: var(--wao-primary); color: var(--wao-primary-text); outline: none; box-shadow: 0 0 0 2px var(--wao-bg-hover); }
-.stage-pending, .stage-skipped { color: var(--wao-text-2); background: var(--wao-bg-card); }
-.stage-done { color: #248455; border-color: #a6dac0; background: #effaf4; }
-.stage-running { color: #7453bd; border-color: #c6b4ef; background: #f5f0ff; animation: stage-pulse 1.5s infinite; }
-.stage-failed { color: var(--wao-danger-strong); border-color: var(--wao-danger-strong); background: var(--wao-danger-bg); }
-.stage-skipped { opacity: 1; }
-.stage-list-complete { opacity: 0; visibility: hidden; transition: opacity .16s; }
-.note-card:hover .stage-list-complete, .note-card:focus-within .stage-list-complete { opacity: 1; visibility: visible; }
-.card-quick-actions { display: inline-flex; gap: 2px; opacity: 0; visibility: hidden; transition: opacity .16s, visibility .16s; }
-.note-card:hover .card-quick-actions, .note-card:focus-within .card-quick-actions { opacity: 1; visibility: visible; }
-.note-card.delete-confirming .card-quick-actions { opacity: 1; visibility: visible; }
-.card-quick-actions button, .card-quick-actions .full-doc-icon { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 3px; border-radius: 6px; font-size: 14px; text-decoration: none; }
-.card-quick-actions .card-delete-icon { color: var(--wao-danger-strong); }
-.card-quick-actions .card-delete-icon:hover, .card-quick-actions .card-delete-icon[aria-expanded="true"] { color: var(--wao-danger-strong); background: var(--wao-danger-bg); }
-.card-quick-actions .full-doc-icon:hover, .card-quick-actions .full-doc-icon:focus-visible { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
+
 .workflow-status { margin: -6px 0 12px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .workflow-status button { color: var(--wao-primary-text); text-decoration: underline; }
-@keyframes stage-pulse { 50% { box-shadow: 0 0 0 4px rgba(116,83,189,.14); } }
+
 .note-meta-trailing { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; white-space: nowrap; }
 .note-count { color: var(--wao-text-3); font-variant-numeric: tabular-nums; }
 .author { color: var(--wao-text-2); font-size: var(--wao-font-caption); font-weight: 600; }
@@ -1738,14 +1796,13 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 }
 @container app-main (max-width: 600px) { .notes-page { padding: 16px 12px 40px; } .note-card { padding: 14px 12px 16px; } .note-card.fixed-height { height: 286px; min-height: 286px; max-height: 286px; padding: 14px 12px 34px; } .note-card.expanded, .note-card.editing { padding: 14px 12px 34px; } .reader-toggle { padding: 7px; } .reader-toggle span { display: none; } .list-summary { flex-wrap: wrap; } }
 @container app-main (max-width: 600px) { .note-content.has-images { grid-template-columns: minmax(0, 1fr) 82px; gap: 8px; } .note-images { max-height: 150px; padding-left: 7px; } }
-@media (hover: none) { .stage-list-complete, .card-quick-actions, .note-read-action { opacity: 1; visibility: visible; } .note-card:hover { transform: none; } }
+@media (hover: none) { .note-read-action { opacity: 1; visibility: visible; } .note-card:hover { transform: none; } }
 @container app-main (max-width: 600px) {
   .search { flex: 1 1 100%; }
   .filter-control { display: contents; }
-  .list-toolbar:has(.filter-panel) { position: relative; }
-  .filter-panel { position: static; order: 1; flex-basis: 100%; width: 100%; padding: var(--wao-space-1); }
+
 }
-@media (prefers-reduced-motion: reduce) { .note-card, .stage-icon, .notes-back-top { transition: none; animation: none; } }
+@media (prefers-reduced-motion: reduce) { .note-card, .notes-back-top { transition: none; animation: none; } }
 .search button { flex: none; white-space: nowrap; border: 0; background: transparent; color: var(--wao-primary-text); cursor: pointer; padding: 4px; }
 .note-search-hit { width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; border: 0; border-radius: 6px; background: var(--wao-bg-sub); color: var(--wao-text-3); padding: 8px; margin: 6px 0; cursor: pointer; }
 .note-search-hit mark { background: #fff0ae; color: #604a08; }
@@ -1757,8 +1814,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 @container app-main (max-width: 600px) {
   .note-meta-trailing { flex-wrap: wrap; gap: 6px; max-width: 100%; }
   .note-edit-action { min-height: 40px; padding: 8px 10px; }
-  .card-quick-actions { opacity: 1; visibility: visible; gap: 3px; }
-  .card-quick-actions button, .card-quick-actions .full-doc-icon { width: 36px; height: 36px; }
+
   .note-count { margin-left: auto; }
 }
 @container app-main (max-width:600px){.notes-settings-toggle{padding:8px;min-width:40px}.notes-settings-toggle span,.notes-trash-toggle span{display:none}}
@@ -1782,15 +1838,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 @media (max-width: 760px) {
   .note-meta { gap: 4px 8px; margin-bottom: 8px; }
   .note-meta > time { flex: 1; min-width: 0; }
-  .note-mobile-actions { display: inline-flex; align-items: center; justify-content: center; margin-left: auto; width: 44px; height: 44px; padding: 0; font-size: 20px; flex: none; }
-  .note-meta .stage-list, .note-meta-trailing { display: none; }
-  .mobile-actions-open .stage-list { display: flex; order: 2; width: 100%; opacity: 1; visibility: visible; }
-  .mobile-actions-open .stage-list :deep(.stage-icon) { width: 44px; height: 44px; }
-  .mobile-actions-open .note-meta-trailing { display: flex; order: 3; flex-wrap: wrap; width: 100%; gap: 6px; margin: 0; }
-  .mobile-actions-open .note-meta-trailing button, .mobile-actions-open .full-doc-icon { min-width: 44px; min-height: 44px; }
-  .mobile-actions-open .note-four-action, .mobile-actions-open .note-edit-action, .mobile-actions-open .card-quick-actions { opacity: 1; visibility: visible; }
-  .mobile-actions-open .note-preview-actions { opacity: 1; pointer-events: auto; }
-  .mobile-actions-open .card-quick-actions { flex-wrap: wrap; max-width: 100%; }
+
   .note-card.fixed-height { height: auto; min-height: 0; max-height: none; }
   .note-content.has-images { display: flex; flex-direction: column; gap: 12px; }
   .note-content.has-images > .note-body { width: 100%; }
@@ -1814,25 +1862,24 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-meta { position:relative; flex-wrap:nowrap; min-width:0; height:28px; margin-bottom:8px; gap:6px; }
 .note-meta > time { min-width:0; flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .note-meta > .author { flex:none; }
-.note-meta .stage-list { flex:none; }
+
 .note-meta-trailing { flex:none; flex-wrap:nowrap; gap:6px; margin-left:auto; }
 .note-more-actions { width:28px; height:28px; padding:0; flex:none; border:0; background:transparent; }
 .note-heading { flex-wrap:nowrap; min-width:0; }
 .note-heading h2 { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .card-tags { flex-wrap:nowrap; max-width:35%; overflow:hidden; white-space:nowrap; }
-.four-charge-hint { position:absolute; top:30px; right:0; z-index:3; padding:4px 8px; border-radius:6px; background:var(--wao-bg-card); box-shadow:0 2px 8px color-mix(in srgb,var(--wao-text) 12%,transparent); }
-.note-touch-ai { display:none; }
+
 .reader-article :deep(.note-composer.contained) { border:0; padding:0; min-height:65dvh; }
 @container app-main (min-width:1101px) {.writing-pane { display:flex; overflow:hidden; } .writing-pane :deep(.note-composer:not(.fullscreen)) { height:100%; min-height:0; max-height:none; box-sizing:border-box; } .writing-pane :deep(.editor-space), .writing-pane :deep(.md-body) { min-height:0!important; max-height:none; }}
 @container app-main (max-width:1100px) {.list-toolbar { top:0; margin-top:0; } }
-@media (max-width:760px) {.note-meta { height:32px; } .note-meta-trailing, .mobile-actions-open .note-meta-trailing { display:flex; width:auto; order:0; flex-wrap:nowrap; gap:2px; margin-left:auto; } .note-count { display:none; } .note-touch-ai { display:inline-grid; place-items:center; min-width:40px; min-height:40px; border:0; background:transparent; padding:0; } .note-more-actions { width:40px;height:40px; } .note-meta .stage-list { display:none; } .note-meta .stage-list-open { position:absolute; display:flex; width:auto; right:0; top:36px; z-index:5; padding:6px; border:1px solid var(--wao-line); border-radius:8px; background:var(--wao-bg-card); visibility:visible; opacity:1; } .stage-list-open :deep(.stage-icon) { min-width:44px; min-height:44px; } .card-tags { display:none; } .note-meta > time { font-size: var(--wao-font-caption); } }
+@media (max-width:760px) {.note-meta { height:32px; } .note-meta-trailing { display:flex; width:auto; order:0; flex-wrap:nowrap; gap:2px; margin-left:auto; } .note-count { display:none; } .note-more-actions { width:40px;height:40px; } .card-tags { display:none; } .note-meta > time { font-size: var(--wao-font-caption); } }
 </style>
 
 <style scoped>
 .note-card { container-type:inline-size; }
-.note-meta-trailing .card-quick-actions { gap:2px; }
-@container (max-width:560px) { .note-meta-trailing .card-quick-actions, .note-meta-trailing .saved { display:none; } }
-@media(max-width:760px) {.note-meta-trailing .card-quick-actions { display:none; }}
+
+@container (max-width:560px) { .note-meta-trailing .saved { display:none; } }
+
 </style>
 
 <style scoped>
@@ -1850,18 +1897,14 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-card.fixed-height .note-meta .note-heading h2 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 /* 身份和悬浮操作在同一个网格单元替换；保存状态、字数独立排列。 */
 .card-action-slot{display:grid;flex:1;min-width:0;align-items:center}
-.card-identity,.card-hover-actions{grid-area:1/1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:7px}
+.card-identity{grid-area:1/1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:7px}
 .card-identity{overflow:hidden;white-space:nowrap;font-size:var(--wao-font-caption);color:var(--wao-text-3)}.card-identity time{flex:none}.card-identity .author{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:400}
-.card-hover-actions{visibility:hidden;opacity:0;pointer-events:none;gap:8px}
+
 .note-meta-trailing{display:flex;min-width:0;width:100%;margin:0;gap:6px;justify-content:flex-end;flex-wrap:nowrap}
 .note-meta-trailing .saved,.note-meta-trailing .note-count{flex:none;margin:0;white-space:nowrap}
 .note-meta-trailing .saved{font-size:var(--wao-font-caption)}
-.note-meta .stage-list{position:static;visibility:inherit;opacity:1;gap:4px;margin:0;flex:none}
-.note-meta-trailing .card-quick-actions{display:flex;opacity:1;visibility:inherit;pointer-events:inherit;flex:none}
-.note-card:hover .card-identity,.note-card:focus-within .card-identity{visibility:hidden;opacity:0}
-.note-card:hover .card-hover-actions,.note-card:focus-within .card-hover-actions{visibility:visible;opacity:1;pointer-events:auto}
 
-.four-charge-hint{position:absolute;right:0;top:33px;z-index:2;background:var(--wao-bg-card);border-radius:6px;padding:3px 7px}
+
 .note-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;min-height:28px;padding:var(--wao-space-1) 0 0;margin:0;background:var(--wao-bg-card);opacity:1;pointer-events:auto;transition:opacity .16s;z-index:1}
 .note-card:hover .note-card-footer,.note-card:focus-within .note-card-footer{opacity:1;pointer-events:auto}
 .note-card.fixed-height .note-card-footer{position:absolute;inset:auto 0 0;padding:22px 16px 9px;margin:0;background:linear-gradient(transparent,var(--wao-bg-card) 42%);z-index:1}
@@ -1869,9 +1912,9 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-card-footer .note-read-guide,.note-card.expanded .note-card-footer .note-read-guide{position:static;inset:auto;min-height:0;margin:0;padding:0;background:none;opacity:1;pointer-events:inherit;flex:none}
 .note-card-footer .compact-workflow{min-width:0;max-width:160px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--wao-font-caption)}.compact-workflow button{color:var(--wao-primary-text);font:inherit;border:0;padding:0;background:transparent;cursor:pointer}
 .notes-toolbar{margin-top:0}.note-image-lightbox img{max-height:calc(100dvh - 150px)}
-@container(max-width:700px){.card-identity{max-width:100%}.note-meta .stage-list{position:static}.note-meta-trailing .card-quick-actions{display:none}}
-@media(max-width:760px){.note-meta{grid-template-columns:minmax(0,1fr) 88px;min-height:44px}.card-identity{display:none}.note-meta .stage-list{display:none}.note-meta .stage-list-open{position:absolute;display:flex;top:100%;right:0;opacity:1;visibility:visible}.note-meta-trailing{display:flex;width:100%;gap:2px}.card-action-slot{min-width:0;flex:0}.card-hover-actions{visibility:visible;opacity:1}.note-card-footer .compact-workflow{max-width:90px}.notes-trash-toggle{min-width:40px;padding:8px}.notes-trash-toggle span{display:none}}
-@media(hover:none),(pointer:coarse){.note-card-footer{opacity:1;pointer-events:auto}.note-card-footer .card-tags button{min-height:36px}.card-action-slot .card-identity{display:none}.card-hover-actions{opacity:1;visibility:visible;pointer-events:auto}}
+@container(max-width:700px){.card-identity{max-width:100%}}
+@media(max-width:760px){.note-meta{grid-template-columns:minmax(0,1fr) 88px;min-height:44px}.note-meta-trailing{display:flex;width:100%;gap:2px}.card-action-slot{min-width:0;flex:0}.note-card-footer .compact-workflow{max-width:90px}.notes-trash-toggle{min-width:40px;padding:8px}.notes-trash-toggle span{display:none}}
+@media(hover:none),(pointer:coarse){.note-card-footer{opacity:1;pointer-events:auto}.note-card-footer .card-tags button{min-height:36px}}
 </style>
 
 <style scoped>@container app-main (max-width:600px){.heading-title{gap:6px}.daily-count-label{display:none}.daily-note-count{padding:5px 7px}.heading-title h1{font-size: var(--wao-font-title); line-height: var(--wao-line-heading); font-weight: var(--wao-weight-heading);}.heading-title .writing-toggle{font-size: var(--wao-font-caption);padding:8px 7px}.notes-trash-toggle{width:36px;min-width:36px}.notes-settings-toggle{min-width:36px}}</style>
@@ -1895,19 +1938,15 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .notes-page-actions { display:block; flex:none; }
   .notes-page-actions button { min-width:44px; min-height:44px; }
   .filter-toggle, .filter-options button, .filter-group select, .system-visibility, .list-toolbar > button, .reader-layout-actions button, .reader-more summary, .workflow-status button { min-height:44px; }
-  .note-touch-ai, .note-more-actions { min-width:44px; min-height:44px; }
+  .note-more-actions { min-width:44px; min-height:44px; }
   .search { min-height:44px; box-sizing:border-box; }
   .search input { font-size:var(--wao-font-card-title); }
   .writing-pane :deep(.note-composer:not(.fullscreen)) { min-height:270px; }
 }
 /* Card actions remain explicit on mouse, keyboard and touch surfaces. */
 .note-meta .card-action-slot { display:flex; flex-direction:column; align-items:flex-start; }
-.note-card .card-identity,.note-card:hover .card-identity,.note-card:focus-within .card-identity { display:flex; visibility:visible; opacity:1; }
 .card-identity .author { max-width:12em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.note-card .card-hover-actions { display:none; }
-.note-card.mobile-actions-open .card-hover-actions { display:flex; flex-wrap:wrap; visibility:visible; opacity:1; pointer-events:auto; }
-.note-card.mobile-actions-open .stage-list { display:flex; position:static; flex-wrap:wrap; }
-.note-card .note-touch-ai { display:none; }
+
 .note-meta-trailing { flex-wrap:wrap; }
 .note-meta-trailing > .card-action-slot { flex:1 1 220px; }
 @media(max-width:760px) {
