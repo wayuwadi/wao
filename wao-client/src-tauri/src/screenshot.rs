@@ -1366,7 +1366,9 @@ fn quick_save(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
 
 fn save_download(dir: &std::path::Path, bytes: &[u8], gif: bool) -> Result<(), String> {
     use std::io::Write;
-    let (name, ext) = if gif {
+    let (name, ext) = if bytes.get(4..8) == Some(b"ftyp") {
+        ("WAO录屏", "mp4")
+    } else if gif {
         ("WAO录屏", "gif")
     } else {
         ("WAO截图", "png")
@@ -1389,7 +1391,7 @@ fn save_download(dir: &std::path::Path, bytes: &[u8], gif: bool) -> Result<(), S
     Ok(())
 }
 
-fn save_path(prefs: Preferences, fallback: &str, gif: bool) -> Option<std::path::PathBuf> {
+fn save_path(prefs: Preferences, fallback: &str, format: i32) -> Option<std::path::PathBuf> {
     let prefix = if prefs.prefix.is_empty() {
         fallback
     } else {
@@ -1399,7 +1401,11 @@ fn save_path(prefs: Preferences, fallback: &str, gif: bool) -> Option<std::path:
         "{}-{}.{}",
         prefix,
         chrono::Local::now().format("%Y%m%d-%H%M%S"),
-        if gif { "gif" } else { "png" }
+        match format {
+            1 => "gif",
+            2 => "mp4",
+            _ => "png",
+        }
     );
     let directory = prefs.directory.filter(|dir| dir.is_dir());
     #[cfg(target_os = "macos")]
@@ -1418,7 +1424,7 @@ fn save_path(prefs: Preferences, fallback: &str, gif: bool) -> Option<std::path:
             take_c_string(wao_screenshot_save_path(
                 filename.as_ptr(),
                 dir.as_ptr(),
-                gif as i32,
+                format,
             ))
             .map(Into::into)
         }
@@ -1629,6 +1635,7 @@ pub fn screenshot_session(
         "targetMode": if session.target_mode == "draft" { "return" } else { &session.target_mode },
         "initialMode": session.initial_mode.as_deref().filter(|m| matches!(*m, "scroll" | "gif" | "ocr")),
         "preset": session.initial_mode,
+        "chatDraft": session.target_mode == "draft",
         "lastRect": guard.last_rect.get(&d.display_id),
         "historyCount": guard.history.len(),
         "x": d.x,
@@ -1828,6 +1835,10 @@ pub async fn screenshot_finish(
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
     let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
     let gif = region::is_gif(&png);
+    let movie = png.get(4..8) == Some(b"ftyp");
+    if movie && !matches!(action.as_str(), "save" | "return") {
+        return Err("视频请另存或插入聊天".into());
+    }
     if gif && !matches!(action.as_str(), "copy" | "save" | "return" | "pin") {
         return Err("动图仅支持复制、保存或插入".into());
     }
@@ -1912,7 +1923,15 @@ pub async fn screenshot_finish(
         "save" => {
             let prefs = preferences(&app);
             match tauri::async_runtime::spawn_blocking(move || {
-                save_path(prefs, if gif { "WAO录屏" } else { "WAO截图" }, gif)
+                save_path(
+                    prefs,
+                    if gif || movie {
+                        "WAO录屏"
+                    } else {
+                        "WAO截图"
+                    },
+                    if movie { 2 } else { gif as i32 },
+                )
             })
             .await
             {
@@ -1961,7 +1980,7 @@ pub async fn screenshot_finish(
             return Ok(json!({"ok":true}));
         }
         if matches!(outcome, Ok(true)) {
-            if !gif {
+            if !gif && !movie {
                 if args["live"] == true {
                     let id = guard.active.as_ref().unwrap().displays[idx].display_id;
                     guard
@@ -2263,7 +2282,8 @@ pub async fn screenshot_pin_action(
             let prefs = preferences(&app);
             let saved = tauri::async_runtime::spawn_blocking(
                 move || -> std::result::Result<bool, String> {
-                    let Some(path) = save_path(prefs, "WAO贴图", region::is_gif(&png)) else {
+                    let Some(path) = save_path(prefs, "WAO贴图", region::is_gif(&png) as i32)
+                    else {
                         return Ok(false);
                     };
                     std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;

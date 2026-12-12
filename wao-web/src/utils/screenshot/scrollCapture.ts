@@ -11,17 +11,21 @@ function difference(a: number, b: number) {
     Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)))
 }
 
-export function findScrollOffset(previous: Pixels, next: Pixels, width = 96): number | null {
+type Ignore = { right: number; top: number; bottom: number }
+const all = { right: 0, top: 0, bottom: 0 }
+
+export function findScrollOffset(previous: Pixels, next: Pixels, width = 96, ignore: Ignore = all): number | null {
   const height = previous.length / width
   if (width < 8 || height < 32 || previous.length !== next.length || !Number.isInteger(height)) return null
   const margin = Math.min(16, Math.ceil(width / 32))
+  const limit = Math.min(width - margin, Math.floor(width * (1 - ignore.right / 100)))
   const tolerance = previous instanceof Uint32Array ? 7 : 0
   const changed: number[] = []
   const anchor = new Uint32Array(height)
   const right = new Uint32Array(height)
-  for (let y = 0; y < height; y++) {
+  for (let y = Math.floor(height * ignore.top / 100); y < Math.ceil(height * (1 - ignore.bottom / 100)); y++) {
     let strongest = tolerance
-    for (let x = margin; x < width - margin; x++) {
+    for (let x = margin; x < limit; x++) {
       const i = y * width + x
       const delta = difference(previous[i]!, next[i]!)
       if (delta > tolerance) right[y] = i
@@ -62,7 +66,7 @@ export function findScrollOffset(previous: Pixels, next: Pixels, width = 96): nu
     let different = 0
     for (let y = start; y <= end; y++) {
       if (different > (end - start + 1) * 0.1) break
-      for (let x = margin; x < width - margin; x++) {
+      for (let x = margin; x < limit; x++) {
         if (difference(previous[(y + shift) * width + x]!, next[y * width + x]!) > tolerance) {
           different++
           break
@@ -98,6 +102,7 @@ function pixels(image: ImageBitmap) {
 }
 
 export class ScrollCapture {
+  constructor(private readonly ignore: Ignore = all) {}
   private strips: HTMLCanvasElement[] = []
   private last?: ImageBitmap
   private signature?: Uint32Array
@@ -114,7 +119,7 @@ export class ScrollCapture {
       if (this.last && (width !== this.width || height !== this.last.height)) throw new Error('屏幕尺寸已改变，请重新框选')
       const signature = pixels(frame)
       if (this.signature && this.last) {
-        const shift = findScrollOffset(this.signature, signature, width)
+        const shift = findScrollOffset(this.signature, signature, width, this.ignore)
         if (shift === null) return 'lost'
         if (!shift) return 'still'
         if (this.height + shift > HEIGHT_LIMIT || (this.height + shift) * width > PIXEL_LIMIT) return 'full'

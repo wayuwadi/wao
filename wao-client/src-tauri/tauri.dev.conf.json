@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "devCsp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1430 http://127.0.0.1:1430; font-src 'self' data:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob: https://feishu.cn https://*.feishu.cn https://larksuite.com https://*.larksuite.com; worker-src 'self' blob:"
+      "devCsp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1430 http://127.0.0.1:1430; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'self' blob: https://feishu.cn https://*.feishu.cn https://larksuite.com https://*.larksuite.com; worker-src 'self' blob:"
     }
   }
 }

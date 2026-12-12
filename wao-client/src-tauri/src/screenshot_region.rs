@@ -45,8 +45,10 @@ extern "C" {
         w: f64,
         h: f64,
         scale: f64,
-        gif: i32,
+        format: i32,
         cursor: i32,
+        max_edge: i32,
+        speed: f64,
     ) -> usize;
     fn wao_region_read(handle: usize, finish: i32, bytes: *mut *mut u8, size: *mut usize) -> i32;
     fn wao_region_release(handle: usize, restore: i32);
@@ -66,7 +68,11 @@ impl Drop for Native {
 }
 
 pub(super) fn initial_mode(mode: &str) -> Option<String> {
-    matches!(mode, "scroll" | "gif" | "ocr" | "active" | "last" | "history" | "size").then(|| mode.to_owned())
+    matches!(
+        mode,
+        "scroll" | "gif" | "ocr" | "active" | "last" | "history" | "size"
+    )
+    .then(|| mode.to_owned())
 }
 
 pub(crate) fn is_gif(data: &[u8]) -> bool {
@@ -147,9 +153,10 @@ fn run(
             let d = session.displays.get(index).ok_or(expired)?;
             (d.display_id, d.x, d.scale, rect(&args, d.width, d.height)?)
         };
-        let gif = match args["mode"].as_str() {
-            Some("gif") => true,
-            Some("scroll") => false,
+        let format = match args["mode"].as_str() {
+            Some("gif") => 1,
+            Some("mp4") => 2,
+            Some("scroll") => 0,
             _ => return Err("无效模式".into()),
         };
         let win = window.ns_window().map_err(|_| expired)?;
@@ -163,8 +170,13 @@ fn run(
                 w,
                 h,
                 scale,
-                gif as i32,
+                format,
                 (args["cursor"] == true) as i32,
+                args["maxEdge"]
+                    .as_i64()
+                    .unwrap_or(960)
+                    .clamp(480, if format == 2 { 1920 } else { 1280 }) as i32,
+                args["speed"].as_f64().unwrap_or(1.).clamp(0.5, 2.),
             )
         };
         if raw == 0 {
@@ -236,7 +248,7 @@ fn run(
                 1 => {}
                 2 => result.push(1),
                 -2 => error = Some("录屏权限已关闭"),
-                -3 => error = Some("动图过大或编码失败，请缩小选区或缩短录制"),
+                -3 => error = Some("录制过大或编码失败，请缩小选区或缩短录制"),
                 _ => error = Some("无法读取画面，请确认屏幕仍连接后重试"),
             }
         }

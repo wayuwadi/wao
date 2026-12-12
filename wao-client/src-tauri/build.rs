@@ -14,6 +14,10 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rerun-if-changed=src/screenshot_mac.m");
         println!("cargo:rerun-if-changed=src/screenshot_region.m");
+        println!("cargo:rerun-if-changed=src/screenshot_movie.m");
+        for name in ["AVFoundation","CoreMedia","CoreVideo"] {
+            println!("cargo:rustc-link-lib=framework={name}");
+        }
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
         println!("cargo:rustc-link-lib=framework=Vision");

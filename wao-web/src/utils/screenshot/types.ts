@@ -132,6 +132,7 @@ export interface ScreenshotSessionInfo {
   initialMode?: CaptureMode
   lastRect?: Rect
   preset?: string
+  chatDraft?: boolean
   historyCount?: number
   sessionId: string
   displayIndex: number
@@ -174,7 +175,9 @@ export interface RegionRequest {
   action: 'begin' | 'frame' | 'finish' | 'discard' | 'back'
   sessionId: string
   displayIndex: number
-  mode?: 'scroll' | 'gif'
+  mode?: 'scroll' | 'gif' | 'mp4'
+  maxEdge?: number
+  speed?: number
   rect?: Rect
   cursor?: boolean
 }

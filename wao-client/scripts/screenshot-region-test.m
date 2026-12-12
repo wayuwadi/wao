@@ -1,7 +1,7 @@
 // Standalone macOS regression test. No permission prompts or screen reads.
 // clang -fobjc-arc -fblocks -framework AppKit -framework ApplicationServices -framework Vision \
 //   -framework ImageIO -framework ScreenCaptureKit -framework UniformTypeIdentifiers \
-//   -framework CoreImage -framework QuartzCore screenshot-region-test.m -o "$TMPDIR/wao-region-test" && "$TMPDIR/wao-region-test"
+//   -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreImage -framework QuartzCore screenshot-region-test.m -o "$TMPDIR/wao-region-test" && "$TMPDIR/wao-region-test"
 #import "../src-tauri/src/screenshot_mac.m"
 #include <assert.h>
 #import <CoreImage/CoreImage.h>
@@ -34,13 +34,27 @@ int main(void) {
     region.times = [NSMutableArray array];
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(NULL, 64, 64, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    WaoMovie *movie = [[WaoMovie alloc] initWithWidth:64 height:64];
+    assert(movie);
     for (int i = 0; i < 2; i++) {
       CGContextSetRGBFillColor(ctx, i, 0, 1-i, 1);
       CGContextFillRect(ctx, CGRectMake(0, 0, 64, 64));
       CGImageRef frame = CGBitmapContextCreateImage(ctx);
       assert(wao_append_frame(region, wao_encode_cgimage_png(frame), @(i * 0.1)));
+      assert([movie append:frame at:i*0.1]==1);
       CGImageRelease(frame);
     }
+    NSData *video=[movie finish];
+    assert(video.length>16 && !memcmp((const char *)video.bytes+4,"ftyp",4));
+    NSURL *tmp=movie.file;
+    AVURLAsset *asset=[AVURLAsset assetWithURL:tmp];
+    AVAssetImageGenerator *generator=[AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    CGImageRef check=[generator copyCGImageAtTime:kCMTimeZero actualTime:NULL error:nil];
+    assert(check && CGImageGetWidth(check)==64);
+    CGImageRelease(check);
+    movie=nil;
+    assert(![NSFileManager.defaultManager fileExistsAtPath:tmp.path]);
+    puts("MP4 encode, decode and temporary cleanup OK");
     CGContextRelease(ctx);
     CGColorSpaceRelease(space);
     region.stored = WaoGifBudget - 1;

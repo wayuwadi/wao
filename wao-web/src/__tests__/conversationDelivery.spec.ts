@@ -158,7 +158,7 @@ describe('聊天发送与阅读', () => {
     await restored.get('textarea').trigger('keydown', { key: 'Escape' })
     expect(w.get('article[data-seq="1"] .im-bubble').text()).toContain('另一端保存的内容')
   })
-  it.each([['GIF 录屏', 'gif'], ['滚动截图', 'scroll'], ['提取文字', 'ocr']])('剪刀菜单进入%s并保留草稿', async (label, mode) => {
+  it.each([['GIF / MP4 录屏', 'gif'], ['滚动截图', 'scroll'], ['提取文字', 'ocr']])('剪刀菜单进入%s并保留草稿', async (label, mode) => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send')
     const capture = vi.fn().mockResolvedValue(mode === 'gif' ? new File(['GIF89a'], '测试.gif', { type: 'image/gif' }) : null)
@@ -167,7 +167,7 @@ describe('聊天发送与阅读', () => {
     await w.get('[aria-label="更多截图方式"]').trigger('click')
     await flushPromises()
     const items = Array.from(document.querySelectorAll<HTMLButtonElement>('.im-capture-menu button'))
-    expect(items.map(item => item.textContent?.trim())).toEqual(['提取文字', '滚动截图', 'GIF 录屏', '截图'])
+    expect(items.map(item => item.textContent?.trim())).toEqual(['提取文字', '滚动截图', 'GIF / MP4 录屏', '截图'])
     items.find(item => item.textContent?.trim() === label)!.click()
     await flushPromises()
     expect(capture).toHaveBeenCalledWith(expect.any(String), mode, expect.any(Function))

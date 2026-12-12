@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { placeToolbar } from '@/utils/screenshot/geometry'
 import { ScrollCapture } from '@/utils/screenshot/scrollCapture'
 import type { DesktopOverlayBridge, Rect, RegionRequest, ScreenshotFinishAction, ScreenshotSessionInfo } from '@/utils/screenshot/types'
@@ -12,7 +12,19 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ back: []; cancel: [] }>()
 const gif = props.mode === 'gif'
-const insert = props.session.targetMode === 'return'
+const movie = ref(false)
+const maxEdge = ref(960)
+const speed = ref(1)
+const duration = computed(() => movie.value ? 120 : 20)
+const format = computed(() => movie.value ? 'MP4' : 'GIF')
+const insert = computed(() => props.session.targetMode === 'return' && (!movie.value || !!props.session.chatDraft))
+const primaryAction = computed(() => insert.value ? 'return' : movie.value ? 'save' : 'copy')
+const ignoreRight = ref(0)
+const trimTop = ref(0)
+const trimBottom = ref(0)
+const paused = ref(false)
+function setIgnore(i:number,n:number) { [trimTop, trimBottom, ignoreRight][i]!.value = n }
+watch(movie, v => { if (!v) maxEdge.value = Math.min(maxEdge.value,1280) })
 const stage = ref<'setup' | 'opening' | 'live' | 'finishing' | 'preview'>('setup')
 const fps = ref(10)
 const cursor = ref(true)
@@ -30,7 +42,7 @@ function showBusy() {
 const tooLarge = ref(false)
 const pos = computed(() => {
   const { rect, session } = props
-  const height = error.value ? 216 : 172
+  const height = error.value ? 286 : 238
   const center = rect.x + rect.width / 2
   const point = placeToolbar({ ...rect, x: center - 146, width: 292 }, session, { width: 292, height }, 12)
   if (rect.y >= height + 22) point.y = rect.y - height - 12
@@ -44,7 +56,14 @@ let outputHeight = 0
 
 function request(action: RegionRequest['action']) {
   const { sessionId, displayIndex } = props.session
-  return props.bridge.region!({ action, sessionId, displayIndex, mode: props.mode, rect: props.rect, cursor: gif && cursor.value })
+  return props.bridge.region!({ action, sessionId, displayIndex, mode: movie.value ? 'mp4' : props.mode, maxEdge: maxEdge.value, speed: speed.value, rect: props.rect, cursor: gif && cursor.value })
+}
+
+function showMovieSize(event: Event) {
+  const player = event.currentTarget as HTMLVideoElement
+  if (player.videoWidth && player.videoHeight) {
+    status.value += ' · ' + player.videoWidth + ' × ' + player.videoHeight
+  }
 }
 
 function clearPreview() {
@@ -63,7 +82,8 @@ async function capture() {
   error.value = ''
   status.value = '正在准备…'
   cancelled = stopped = false
-  const scroll = new ScrollCapture()
+  paused.value = false
+  const scroll = new ScrollCapture({ right: ignoreRight.value, top: trimTop.value, bottom: trimBottom.value })
   let opened = false
   try {
     await request('begin')
@@ -76,6 +96,10 @@ async function capture() {
     // One outstanding request at a time, including the last frame before stop.
     do {
       if (disposed || cancelled) break
+      if (paused.value && !stopped) {
+        await new Promise(resolve => window.setTimeout(resolve, 80))
+        continue
+      }
       const now = performance.now()
       const bytes = await request('frame')
       if (disposed || cancelled) break
@@ -83,8 +107,8 @@ async function capture() {
         if (bytes.byteLength === 1) { limit = true; break }
         count++
         const elapsed = (performance.now() - startTime) / 1000
-        status.value = 'GIF  ·  ' + elapsed.toFixed(1) + ' / 20 秒  ·  ' + count + ' 帧'
-        if (elapsed >= 20) break
+        status.value = format.value + '  ·  ' + elapsed.toFixed(1) + ' / ' + duration.value + ' 秒  ·  ' + count + ' 帧'
+        if (elapsed >= duration.value) break
       } else {
         const state = await scroll.add(bytes)
         if (state === 'full') { limit = true; break }
@@ -98,18 +122,18 @@ async function capture() {
     } while ((!stopped || !gif) && !cancelled && !disposed)
     if (cancelled || disposed) return
     stage.value = 'finishing'
-    status.value = gif ? '正在生成 GIF…' : '正在生成长图…'
+    status.value = gif ? '正在生成 ' + format.value + '…' : '正在生成长图…'
     const bytes = await request('finish')
     opened = false
     if (disposed) return
-    const blob = gif ? new Blob([bytes], { type: 'image/gif' }) : await scroll.finish()
+    const blob = gif ? new Blob([bytes], { type: movie.value ? 'video/mp4' : 'image/gif' }) : await scroll.finish()
     if (disposed) return
     if (blob.size > 40 * 1024 * 1024) throw new Error('文件超过 40 MB，请缩小范围后重试')
     if (!blob.size) throw new Error('画面为空，请重新采集')
     outputHeight = gif ? props.rect.height : props.rect.width * scroll.height / scroll.width
-    const info = gif ? 'GIF · ' + count + ' 帧' : scroll.width + ' × ' + scroll.height + ' px'
+    const info = gif ? format.value + ' · ' + count + ' 帧' : scroll.width + ' × ' + scroll.height + ' px'
     status.value = info + ' · ' + (blob.size / 1048576).toFixed(2) + ' MB'
-    tooLarge.value = insert && blob.size > 20 * 1024 * 1024
+    tooLarge.value = insert.value && blob.size > 20 * 1024 * 1024
     if (tooLarge.value) error.value = '附件超过 20 MB，请保存到本地或缩小范围重试'
     else if (limit) error.value = '达到大小或时长上限，已保留采集到的部分'
     else if (lost) error.value = '最后一段未接上，仅保留已拼接部分'
@@ -178,13 +202,13 @@ function retry() {
 }
 function keyboard(event: KeyboardEvent) {
   if (event.key !== 'Escape' && event.key !== 'Enter') return
-  if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, input, textarea, select, [contenteditable]')) return
+  if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, input, textarea, select, video, [contenteditable]')) return
   event.preventDefault()
   if (event.repeat || busy.value) return
   if (event.key === 'Escape') cancel()
   else if (stage.value === 'setup') void start()
   else if (stage.value === 'live') stopped = true
-  else if (stage.value === 'preview') void deliver(insert ? 'return' : 'copy')
+  else if (stage.value === 'preview') void deliver(primaryAction.value)
 }
 onMounted(() => {
   window.addEventListener('keydown', keyboard, true)
@@ -206,32 +230,50 @@ onBeforeUnmount(() => {
       <div class="options">
         <template v-if="gif">
           <div class="row">
-            <strong>GIF</strong>
-            <label v-for="rate in [5, 10]" :key="rate"><input v-model="fps" type="radio" :value="rate">{{ rate }} 帧/秒</label>
+            <label><input v-model="movie" type="radio" :value="false">GIF</label>
+            <label><input v-model="movie" type="radio" :value="true">MP4</label>
+            <select v-model="fps" aria-label="录制帧率"><option v-for="rate in [5,10,15]" :key="rate" :value="rate">{{rate}} 帧/秒</option></select>
           </div>
-          <div class="row"><label><input v-model="cursor" type="checkbox">显示鼠标</label><span>无声 · 最长 20 秒</span></div>
+          <div class="row">
+            <label>长边<select v-model="maxEdge" aria-label="最长边"><option v-for="n in [640,960,1280,1920]" :key="n" :value="n" :disabled="!movie && n>1280">{{n}} px</option></select></label>
+            <label v-if="!movie">速度<select v-model="speed" aria-label="播放速度"><option v-for="n in [0.5,1,1.5,2]" :key="n" :value="n">{{n}}×</option></select></label>
+            <span v-else>H.264</span>
+          </div>
+          <div class="row"><label><input v-model="cursor" type="checkbox">显示鼠标</label><span>无声 · 最长 {{ duration }} 秒</span></div>
         </template>
-        <p v-else>框选可滚动的内容，尽量避开固定栏。开始后在选区内缓慢向下滚动，WAO 会自动拼接。</p>
+        <template v-else>
+          <p>在选区内缓慢向下滚动。可忽略动态栏的匹配，保留首尾原图。</p>
+          <div class="row">
+            <label v-for="(name,i) in ['顶部','底部','右侧']" :key="name">{{name}}
+              <select :aria-label="'忽略'+name" :value="[trimTop,trimBottom,ignoreRight][i]"
+                @change="setIgnore(i, +($event.target as HTMLSelectElement).value)">
+                <option v-for="n in [0,5,10,15,20,25]" :key="n" :value="n">{{n}}%</option>
+              </select>
+            </label>
+          </div>
+        </template>
         <p v-if="error" role="alert">{{ error }}</p>
         <button class="back" type="button" @click="cancel">返回选区 · Esc</button>
       </div>
     </section>
     <section v-else-if="stage === 'preview'" class="panel preview">
-      <div class="media" :class="{ animation: gif }"><img :src="preview" :alt="gif ? 'GIF 录屏预览' : '滚动截图预览'"></div>
+      <div class="media" :class="{ animation: gif }"><video v-if="movie" :src="preview" controls muted playsinline preload="metadata" aria-label="MP4 预览"
+        @loadedmetadata="showMovieSize" @error="error = '无法播放预览，可先另存为再用系统播放器打开'" /><img v-else :src="preview" :alt="gif ? 'GIF 录屏预览' : '滚动截图预览'"></div>
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
         <span>{{ occupied ? '请先完成当前采集' : status }}</span>
         <button :disabled="busy" @click="retry">{{ gif ? '重新录制' : '重新截图' }}</button>
-        <button :disabled="busy" @click="deliver('pin')">贴图</button>
+        <button v-if="!movie" :disabled="busy" @click="deliver('pin')">贴图</button>
         <button :disabled="busy" @click="deliver('save', true)">存到下载</button>
-        <button :disabled="busy" @click="deliver('save')">另存为…</button>
-        <button v-if="insert" :disabled="busy" @click="deliver('copy')">复制</button>
+        <button v-if="!movie || insert" :disabled="busy" @click="deliver('save')">另存为…</button>
+        <button v-if="insert && !movie" :disabled="busy" @click="deliver('copy')">复制</button>
         <button :disabled="busy" @click="cancel">取消</button>
-        <button class="primary" :disabled="busy || tooLarge" @click="deliver(insert ? 'return' : 'copy')">{{ insert ? '完成插入' : '复制' }}</button>
+        <button class="primary" :disabled="busy || tooLarge" @click="deliver(primaryAction)">{{ insert ? '完成插入' : movie ? '另存为…' : '复制' }}</button>
       </footer>
     </section>
     <section v-else class="panel live">
       <i :class="{ recording: gif }"></i><span>{{ occupied ? '请先完成当前采集' : status }}</span>
+      <button v-if="!gif && stage==='live'" @click="paused=!paused">{{paused?'继续':'暂停'}}</button>
       <button :disabled="stage === 'finishing'" @click="cancel">取消</button>
       <button class="primary" :disabled="stage !== 'live'" @click="stop">{{ gif ? '结束录制' : '完成' }}</button>
     </section>
@@ -278,6 +320,8 @@ p { margin: 4px 0; line-height: 1.6; }
 .live span, footer span { flex: 1; font-size: var(--wao-font-caption); }
 .preview { max-width: 92vw; padding: 12px; }
 .media { max-height: 70vh; overflow: auto; background: var(--wao-shot-hud-bg-2); }
+.media video { display: block; max-height: 66vh; max-width: 80vw; margin: auto; }
+.row select { border: 1px solid var(--wao-line); background: var(--wao-bg-card); color: inherit; border-radius: var(--wao-radius-control); padding: 3px; }
 .media img { display: block; max-width: 100%; margin: auto; }
 .animation img { max-height: 70vh; }
 footer { margin-top: 12px; flex-wrap: wrap; }

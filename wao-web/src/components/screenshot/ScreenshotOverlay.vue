@@ -1575,7 +1575,7 @@ onBeforeUnmount(() => {
         <template v-if="canRecord && !compact">
           <button class="wao-shot-icon-btn" title="滚动截图 (L)" aria-label="滚动截图"
             :disabled="busy" @click="configure('scroll')"><CaptureIcon name="scroll" /></button>
-          <button class="wao-shot-icon-btn" title="GIF 录屏 (G)" aria-label="GIF 录屏"
+          <button class="wao-shot-icon-btn" title="GIF / MP4 录屏 (G)" aria-label="GIF 录屏"
             :disabled="busy" @click="configure('gif')"><CaptureIcon name="gif" /></button>
         </template>
         <button ref="moreButton" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
@@ -1614,7 +1614,7 @@ onBeforeUnmount(() => {
         <button v-if="narrow" :disabled="busy" @click="moreOpen = false; runOcr()">提取文字</button>
         <template v-if="canRecord && compact">
           <button :disabled="busy" @click="moreOpen = false; configure('scroll')">滚动截图</button>
-          <button :disabled="busy" @click="moreOpen = false; configure('gif')">GIF 录屏</button>
+          <button :disabled="busy" @click="moreOpen = false; configure('gif')">GIF / MP4 录屏</button>
         </template>
         <template v-if="!editingPin">
           <button :disabled="busy" @click="commitAction('reference')">存入参考图库</button>

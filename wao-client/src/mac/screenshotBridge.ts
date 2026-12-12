@@ -4,6 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 type CaptureMode = "scroll" | "gif" | "ocr";
 function fileFromCapture(bytes: ArrayBuffer, filename: string) {
   const magic = String.fromCharCode(...new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 6)));
+  if (bytes.byteLength >= 12 && String.fromCharCode(...new Uint8Array(bytes,4,4)) === "ftyp") {
+    return new File([bytes], filename.replace(/\.[^.]*$/, "") + ".mp4", { type: "video/mp4" });
+  }
   const gif = magic === "GIF89a" || magic === "GIF87a";
   return new File([bytes], gif ? filename.replace(/\.[^.]*$/, "") + ".gif" : filename, {
     type: gif ? "image/gif" : "image/png",

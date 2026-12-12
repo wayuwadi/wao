@@ -29,6 +29,14 @@ describe("independent chat screenshot transport", () => {
     );
   });
 
+  it("returns MP4 with a video MIME type and file name", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({sessionId:"test"}))
+      .mockResolvedValueOnce(new Response("0000ftypisom")));
+    const file = await startBridgeChatScreenshot("demo.png","gif");
+    expect(file?.type).toBe("video/mp4");
+    expect(file?.name).toBe("demo.mp4");
+  });
+
   it("requests GIF recording and keeps the animated file intact", async () => {
     const bytes = "GIF89a-data";
     const fetch = vi.fn()

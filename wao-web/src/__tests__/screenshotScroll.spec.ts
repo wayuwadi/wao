@@ -61,3 +61,10 @@ it('checks full RGB rows despite small frame-to-frame dithering', () => {
   expect(findScrollOffset(image(0, 0), image(-12, 3))).toBeNull()
   expect(findScrollOffset(image(0, 0), image(0, 3))).toBe(0)
 })
+
+it('跳过用户指定的动态侧栏后匹配实际内容', () => {
+  const a=rows(0), b=rows(67)
+  for(let i=0;i<b.length;i++) if(i%96>=80) b[i]=i%255
+  expect(findScrollOffset(a,b)).toBeNull()
+  expect(findScrollOffset(a,b,96,{right:20,top:0,bottom:0})).toBe(67)
+})

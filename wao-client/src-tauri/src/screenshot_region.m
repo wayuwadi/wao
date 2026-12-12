@@ -1,6 +1,7 @@
 #import <QuartzCore/QuartzCore.h>
+#include "screenshot_movie.m"
 // Compiled with screenshot_mac.m. A session owns one fixed display crop.
-// No microphone, camera, input monitoring, temporary recordings or files.
+// No microphone, camera or input monitoring. MP4 uses a temporary writer file.
 @interface WaoRegion : NSObject
 @property(nonatomic, strong) SCContentFilter *filter API_AVAILABLE(macos(14.0));
 @property(nonatomic, strong) SCStreamConfiguration *configuration API_AVAILABLE(macos(14.0));
@@ -8,6 +9,8 @@
 @property(nonatomic, strong) NSPanel *border;
 @property(nonatomic) NSRect original;
 @property(nonatomic) BOOL gif;
+@property(nonatomic,strong) WaoMovie *movie;
+@property(nonatomic) double speed;
 @property(nonatomic, strong) NSMutableArray<NSData *> *frames;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *times;
 @property(nonatomic) NSUInteger stored;
@@ -89,7 +92,7 @@ static BOOL wao_append_frame(WaoRegion *region, NSData *data, NSNumber *now) {
 void wao_region_release(void *ptr, int restore);
 
 void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, double y,
-                      double w, double h, double scale, int gif, int cursor) {
+                      double w, double h, double scale, int format, int cursor, int maxEdge, double speed) {
   @autoreleasepool {
     if (@available(macOS 14.0, *)) {
       if (!CGPreflightScreenCaptureAccess()) return NULL;
@@ -99,10 +102,19 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
       __block NSInteger number = 0, borderNumber = 0;
       SCStreamConfiguration *cfg = [SCStreamConfiguration new];
       cfg.sourceRect = CGRectMake(x, y, w, h);
-      double factor = gif ? MIN(scale, 960.0 / MAX(w,h)) : scale;
+      BOOL gif = format==1;
+      BOOL mp4 = format==2;
+      double factor = format ? MIN(scale, maxEdge / MAX(w,h)) : scale;
       cfg.width = MAX(1, llround(w*factor));
       cfg.height = MAX(1, llround(h*factor));
-      cfg.showsCursor = gif && cursor;
+      if (mp4) {
+        cfg.width = MAX(32,cfg.width & ~(size_t)1);
+        cfg.height = MAX(32,cfg.height & ~(size_t)1);
+        region.movie = [[WaoMovie alloc] initWithWidth:cfg.width height:cfg.height];
+        if (!region.movie) return NULL;
+      }
+      region.speed=speed;
+      cfg.showsCursor = format && cursor;
       cfg.capturesAudio = NO;
       region.configuration = cfg;
       region.gif = gif;
@@ -126,7 +138,7 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         border.level = win.level - 1;
         border.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         border.contentView.wantsLayer = YES;
-        border.contentView.layer.borderColor = (gif ? NSColor.systemRedColor : NSColor.systemBlueColor).CGColor;
+        border.contentView.layer.borderColor = (format ? NSColor.systemRedColor : NSColor.systemBlueColor).CGColor;
         border.contentView.layer.borderWidth = 2;
         [border setFrame:NSInsetRect(box,-2,-2) display:NO];
         [border orderFrontRegardless];
@@ -183,8 +195,12 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
       WaoRegion *region = (__bridge WaoRegion *)ptr;
       NSData *data = nil;
       if (finish) {
-        if (!region.gif) return 1;
-        data = wao_encode_gif(region.frames, region.times);
+        if (region.movie) data = [region.movie finish];
+        else if (region.gif) {
+          NSMutableArray *times=[NSMutableArray array];
+          for (NSNumber *time in region.times) [times addObject:@(time.doubleValue / region.speed)];
+          data = wao_encode_gif(region.frames, times);
+        } else return 1;
         if (!data) return -3;
       } else {
         if (!CGPreflightScreenCaptureAccess()) return -2;
@@ -199,6 +215,7 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
             }];
         if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) || !image) return -1;
         NSNumber *now = @(NSProcessInfo.processInfo.systemUptime);
+        if (region.movie) return [region.movie append:(__bridge CGImageRef)image at:now.doubleValue];
         data = wao_encode_cgimage_png((__bridge CGImageRef)image);
         if (!data.length) return -1;
         if (region.gif) {

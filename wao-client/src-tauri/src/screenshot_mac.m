@@ -716,7 +716,7 @@ char *wao_screenshot_save_path(const char *name, const char *directory, int gif)
       if (!panel) { dispatch_semaphore_signal(done); return; }
       panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
       if (*directory) panel.directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory] isDirectory:YES];
-      panel.allowedContentTypes = @[gif ? UTTypeGIF : UTTypePNG];
+      panel.allowedContentTypes = @[gif == 2 ? UTTypeMPEG4Movie : gif ? UTTypeGIF : UTTypePNG];
       panel.canCreateDirectories = YES;
       [panel beginWithCompletionHandler:^(NSModalResponse response) {
         if (response == NSModalResponseOK) result = wao_strdup_nsstring(panel.URL.path);

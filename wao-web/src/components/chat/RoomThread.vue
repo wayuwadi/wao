@@ -461,7 +461,7 @@ const nativeCapture = Boolean(window.waoCaptureChat || window.waoDesktop?.startS
 const captureModes = [
   { mode: 'ocr', label: '提取文字', icon: 'ri-character-recognition-line' },
   { mode: 'scroll', label: '滚动截图', icon: 'ri-screenshot-2-line' },
-  { mode: 'gif', label: 'GIF 录屏', icon: 'ri-record-circle-line' },
+  { mode: 'gif', label: 'GIF / MP4 录屏', icon: 'ri-record-circle-line' },
   { mode: undefined, label: '截图', icon: 'ri-scissors-cut-line' },
 ] as const
 const lastCapture = ref<CaptureMode>()

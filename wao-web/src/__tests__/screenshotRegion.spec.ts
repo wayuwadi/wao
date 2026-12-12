@@ -107,3 +107,25 @@ it('升级时结束正在录制的 GIF 并等待写入下载目录，失败时�
     expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'finish'])
   } finally { wrapper.unmount() }
 })
+
+it('MP4 预览只向聊天附件返回视频，普通图片请求可另存', async () => {
+  vi.stubGlobal('URL', { createObjectURL: () => 'blob:mp4', revokeObjectURL:vi.fn() })
+  const region = vi.fn(async ({action}:RegionRequest) => {
+    if (action === 'frame') return new Uint8Array([1]).buffer
+    if (action === 'finish') return new TextEncoder().encode('0000ftypisom').buffer
+    return new ArrayBuffer(0)
+  })
+  const {wrapper,bridge}=setup(region)
+  try {
+    await wrapper.findAll('input[type="radio"]')[1]!.setValue()
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    expect(region.mock.calls[0]![0].mode).toBe('mp4')
+    expect(wrapper.get('video').attributes('src')).toBe('blob:mp4')
+    expect(wrapper.get('footer .primary').text()).toBe('另存为…')
+    await wrapper.setProps({session:{...session,chatDraft:true}})
+    expect(wrapper.get('footer .primary').text()).toBe('完成插入')
+    await wrapper.get('footer .primary').trigger('click')
+    await vi.waitFor(()=>expect(bridge.finish).toHaveBeenCalledWith(expect.objectContaining({action:'return'})))
+  } finally {wrapper.unmount()}
+})
