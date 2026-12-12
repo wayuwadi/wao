@@ -209,6 +209,7 @@ export function formatPixelColor(r: number, g: number, b: number, mode: ColorFor
     }
     h /= 6
   }
+  if (mode === 'hsv') return `hsv(${Math.round(h * 360)}, ${max ? Math.round((max - min) / max * 100) : 0}%, ${Math.round(max * 100)}%)`
   return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`
 }
 

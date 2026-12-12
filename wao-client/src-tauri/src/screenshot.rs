@@ -26,6 +26,7 @@ extern "C" {
     );
     fn wao_screenshot_hit_element(global_x: f64, global_y: f64, pid: i32) -> *mut std::ffi::c_char;
     fn wao_screenshot_ocr_png(bytes: *const u8, len: usize) -> *mut std::ffi::c_char;
+    fn wao_copy_png_file(bytes: *const u8, len: usize, file: *const std::ffi::c_char) -> i32;
     fn wao_screenshot_copy_png(bytes: *const u8, len: usize) -> i32;
     fn wao_screenshot_copy_text(utf8: *const std::ffi::c_char) -> i32;
     fn wao_screenshot_read_clipboard(
@@ -91,6 +92,8 @@ pub(crate) struct PinRecord {
 #[derive(Default)]
 struct Inner {
     active: Option<ActiveSession>,
+    last_rect: HashMap<u32, Value>,
+    clipboard_dir: Option<tempfile::TempDir>,
     standby: Option<(String, usize)>,
     generation: u64,
     pins: HashMap<String, PinRecord>,
@@ -686,6 +689,8 @@ pub(crate) fn lock_cleanup(app: &tauri::AppHandle) {
         guard.saving = None;
         guard.standby = None;
         guard.pins.clear();
+        guard.last_rect.clear();
+        guard.clipboard_dir = None;
         guard.history.clear();
         guard.archive = None;
         guard.archive_key = None;
@@ -831,7 +836,17 @@ pub(crate) fn start_capture_internal(
         std::thread::sleep(std::time::Duration::from_millis(delay_ms.min(5000)));
     }
 
-    let displays = platform_capture_displays()?;
+    let mut displays = platform_capture_displays()?;
+    if initial_mode.as_deref() == Some("active") {
+        if let Some(front) = displays
+            .iter()
+            .position(|d| d.windows.iter().any(|w| w["active"] == true))
+        {
+            for (i, display) in displays.iter_mut().enumerate() {
+                display.is_cursor_display = i == front;
+            }
+        }
+    }
     let standby = state.0.lock().map_err(|_| "截图状态锁定")?.standby.take();
     let session_id = match standby {
         Some((id, count)) if count == displays.len() => id,
@@ -1158,6 +1173,7 @@ fn manage_pins(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
 pub struct Preferences {
     prefix: String,
     directory: Option<std::path::PathBuf>,
+    auto_save: bool,
     sound: bool,
     border: bool,
     shadow: bool,
@@ -1168,6 +1184,7 @@ impl Default for Preferences {
         Self {
             prefix: String::new(),
             directory: None,
+            auto_save: false,
             sound: false,
             border: true,
             shadow: true,
@@ -1208,6 +1225,7 @@ pub async fn screenshot_preferences(
     prefs.prefix = prefix.to_owned();
     prefs.border = change["border"].as_bool().unwrap_or(true);
     prefs.shadow = change["shadow"].as_bool().unwrap_or(true);
+    prefs.auto_save = change["auto_save"] == true;
     prefs.sound = change["sound"].as_bool().unwrap_or(false);
     match change["folder"].as_str() {
         Some("choose") => {
@@ -1229,6 +1247,14 @@ pub async fn screenshot_preferences(
     tmp.persist(dir.join("screenshot.json"))
         .map_err(|e| e.to_string())?;
     Ok(prefs)
+}
+
+fn quick_save(app: &tauri::AppHandle, bytes: &[u8]) -> Result<(), String> {
+    let dir = preferences(app)
+        .directory
+        .or_else(|| app.path().download_dir().ok())
+        .ok_or("请先选择保存目录")?;
+    save_download(&dir, bytes, false)
 }
 
 fn save_download(dir: &std::path::Path, bytes: &[u8], gif: bool) -> Result<(), String> {
@@ -1481,7 +1507,9 @@ pub fn screenshot_session(
         "sessionId": session.id,
         "displayIndex": d.index,
         "targetMode": if session.target_mode == "draft" { "return" } else { &session.target_mode },
-        "initialMode": session.initial_mode,
+        "initialMode": session.initial_mode.as_deref().filter(|m| matches!(*m, "scroll" | "gif" | "ocr")),
+        "preset": session.initial_mode,
+        "lastRect": guard.last_rect.get(&d.display_id),
         "historyCount": guard.history.len(),
         "x": d.x,
         "y": d.y,
@@ -1497,6 +1525,69 @@ pub fn screenshot_session(
         "imageUrl": format!("/_wao/screenshot/{}/{}.png", session.id, d.index),
         "permissions": perms,
     }))
+}
+
+#[tauri::command]
+pub async fn screenshot_refresh(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    session_id: String,
+    display_index: usize,
+    delay: u64,
+) -> Result<Value, String> {
+    if window.label() != format!("screenshot-overlay-{session_id}-{display_index}") {
+        return Err("截图窗口无效".into());
+    }
+    let state = app.state::<ScreenshotState>();
+    let valid = || {
+        state.0.lock().is_ok_and(|g| {
+            g.saving.is_none()
+                && g.active
+                    .as_ref()
+                    .is_some_and(|s| s.id == session_id && s.region_windows.is_none())
+        })
+    };
+    if !valid() {
+        return Err("当前不可刷新".into());
+    }
+    window.hide().map_err(|e| e.to_string())?;
+    let app = app.clone();
+    let expected = session_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay.clamp(120, 5000)));
+        let state = app.state::<ScreenshotState>();
+        if !state
+            .0
+            .lock()
+            .is_ok_and(|g| g.active.as_ref().is_some_and(|s| s.id == expected))
+        {
+            return Err("截图已取消".into());
+        }
+        platform_capture_displays()
+    })
+    .await;
+    if !valid() {
+        return Err("截图已取消".into());
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    let mut displays = result.map_err(|_| "刷新中断")??;
+    let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+    let session = guard
+        .active
+        .as_mut()
+        .filter(|s| s.id == session_id)
+        .ok_or("截图已取消")?;
+    if displays.len() != session.displays.len()
+        || displays.iter().zip(&session.displays).any(|(a, b)| {
+            (a.display_id, a.x, a.y, a.width, a.height, a.scale)
+                != (b.display_id, b.x, b.y, b.width, b.height, b.scale)
+        })
+    {
+        return Err("显示器已改变，请重新截图".into());
+    }
+    session.displays[display_index] = displays.swap_remove(display_index);
+    Ok(json!(session.displays[display_index].windows))
 }
 
 #[tauri::command]
@@ -1566,6 +1657,10 @@ pub async fn screenshot_hit_element(
         "y": rect.1,
         "width": rect.2,
         "height": rect.3,
+        "parents": val["parents"].as_array().into_iter().flatten().filter_map(|r| {
+            let (x,y,width,height) = clip_rect_to_display(r["x"].as_f64()?,r["y"].as_f64()?,r["width"].as_f64()?,r["height"].as_f64()?,dx,dy,dw,dh)?;
+            Some(json!({ "x":x,"y":y,"width":width,"height":height }))
+        }).collect::<Vec<_>>(),
         "role": val["role"].as_str().unwrap_or(""),
     }))
 }
@@ -1653,7 +1748,8 @@ pub async fn screenshot_finish(
     };
     // Keep the original session and its editable WebViews until an external write succeeds.
     let mut hidden = vec![];
-    let download = args["download"] == true;
+    let quick = args["quick"] == true;
+    let download = args["download"] == true || quick;
     if action == "save" && !download {
         for (label, w) in app.webview_windows() {
             if label.starts_with(&format!("screenshot-overlay-{session_id}-"))
@@ -1669,7 +1765,24 @@ pub async fn screenshot_finish(
             deliver_draft(&state, &session_id, &png).await.map(|_| true)
         }
         "copy" if gif => region::copy_gif(&png).map(|_| true),
+        #[cfg(target_os = "macos")]
+        "copy" if args["asFile"] == true => (|| {
+            let dir = tempfile::Builder::new()
+                .prefix("wao-clipboard-")
+                .tempdir()
+                .map_err(|e| e.to_string())?;
+            let path = dir.path().join("WAO截图.png");
+            std::fs::write(&path, &png).map_err(|e| e.to_string())?;
+            let file = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+                .map_err(|_| "文件名无效")?;
+            if unsafe { wao_copy_png_file(png.as_ptr(), png.len(), file.as_ptr()) } == 0 {
+                return Err("无法复制图片文件".to_string());
+            }
+            state.0.lock().map_err(|_| "截图状态锁定")?.clipboard_dir = Some(dir);
+            Ok(true)
+        })(),
         "copy" => platform_copy_png(&png).map(|_| true),
+        "save" if quick => quick_save(&app, &png).map(|_| true),
         "save" if download => app
             .path()
             .download_dir()
@@ -1728,6 +1841,21 @@ pub async fn screenshot_finish(
         }
         if matches!(outcome, Ok(true)) {
             if !gif {
+                if args["live"] == true {
+                    let id = guard.active.as_ref().unwrap().displays[idx].display_id;
+                    guard
+                        .last_rect
+                        .insert(id, json!({"x":sx,"y":sy,"width":sw,"height":sh}));
+                }
+                if action != "save" && preferences(&app).auto_save {
+                    if let Err(error) = quick_save(&app, &png) {
+                        let _ = app.emit_to(
+                            "main",
+                            "screenshot-storage-error",
+                            format!("自动保存失败：{error}"),
+                        );
+                    }
+                }
                 guard.remember(&png);
                 if let Err(error) = guard.persist_history(&png) {
                     let _ = app.emit_to(

@@ -13,9 +13,11 @@ export interface Point {
 export interface SnapWindowRect extends Rect {
   title?: string
   owner?: string
+  active?: boolean
 }
 
 export interface SnapElementRect extends Rect {
+  parents?: Rect[]
   role?: string
 }
 
@@ -37,7 +39,7 @@ export type AnnotationTool =
   | 'text'
   | 'step'
 
-export type ColorFormatMode = 'hex' | 'rgb' | 'hsl'
+export type ColorFormatMode = 'hex' | 'rgb' | 'hsl' | 'hsv'
 
 export interface AnnotationBase {
   id: string
@@ -102,6 +104,8 @@ export type CaptureMode = 'scroll' | 'gif' | 'ocr'
 
 export interface ScreenshotSessionInfo {
   initialMode?: CaptureMode
+  lastRect?: Rect
+  preset?: string
   historyCount?: number
   sessionId: string
   displayIndex: number
@@ -152,6 +156,7 @@ export interface DesktopOverlayBridge {
   history?(index: number): Promise<ArrayBuffer>
   onPin?(callback: () => void): Promise<() => void>
   getSession(sessionId: string, displayIndex: number): Promise<ScreenshotSessionInfo>
+  refresh?(sessionId: string, displayIndex: number, delay: number): Promise<SnapWindowRect[]>
   hitElement(sessionId: string, displayIndex: number, x: number, y: number): Promise<SnapElementRect | null>
   ocr(pngBase64: string): Promise<OcrResult>
   copyText(text: string): Promise<void>
@@ -161,6 +166,9 @@ export interface DesktopOverlayBridge {
     action: ScreenshotFinishAction
     download?: boolean
     checkpoint?: boolean
+    asFile?: boolean
+    quick?: boolean
+    live?: boolean
     pngBase64: string
     screenX: number
     screenY: number

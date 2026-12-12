@@ -112,7 +112,7 @@ const shortcutStatus = ref("");
 const bindingKeys = ref(false);
 const screenshotPerms = ref<ScreenshotPermissionStatus | null>(null);
 const screenshotStatusMsg = ref("");
-type ShotPreferences = { prefix: string; directory?: string; border: boolean; shadow: boolean; sound: boolean };
+type ShotPreferences = { auto_save: boolean; prefix: string; directory?: string; border: boolean; shadow: boolean; sound: boolean };
 const shotPreferences = ref<ShotPreferences>();
 const savingShotPreferences = ref(false);
 async function saveShotPreferences(folder?: "choose" | "reset") {
@@ -1041,9 +1041,13 @@ async function quick(kind: string) {
     }
     return;
   }
-  if (kind === "screenshot") {
+  if (kind === "screenshot" || kind.startsWith("shot-")) {
     try {
-      await startDesktopScreenshot({ target: "free" });
+      const mode = kind.slice(5);
+      if (mode === "active" || mode === "last" || mode === "history" || mode === "size" ||
+          mode === "ocr" || mode === "scroll" || mode === "gif") {
+        await startDesktopScreenshot({ target: "free", mode });
+      } else await startDesktopScreenshot({ target: "free", delayMs: kind === "shot-delay" ? 3000 : 0 });
     } catch (e) {
       error.value = String(e).replace(/^SCREEN_PERMISSION_REQUIRED:/, "");
     }
@@ -1126,7 +1130,7 @@ function foregroundShotKey(event: KeyboardEvent) {
       event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || !/^F\d+$/.test(event.key)) return;
   const saved = readShortcuts();
   const command = commands.find((item, index) =>
-    ["screenshot", "pinClipboard", "togglePins", "recoverPins"].includes(item.id) &&
+    (item.id.startsWith("shot-") || ["screenshot", "pinClipboard", "togglePins", "recoverPins"].includes(item.id)) &&
     saved[index]?.toUpperCase() === event.key);
   if (!command) return;
   event.preventDefault();
@@ -1618,6 +1622,7 @@ defineExpose({
           </label>
           <p>保存时仍会确认位置和文件名，默认目录为 {{ shotPreferences.directory || "系统上次使用的位置" }}</p>
           <div class="shot-perm-actions">
+            <label><input type="checkbox" v-model="shotPreferences.auto_save" :disabled="savingShotPreferences" />完成后自动保存静态截图到所选目录或下载目录</label>
             <label><input type="checkbox" v-model="shotPreferences.sound" :disabled="savingShotPreferences" />截图提示音</label>
             <label><input type="checkbox" v-model="shotPreferences.border" :disabled="savingShotPreferences" />贴图边框</label>
             <label><input type="checkbox" v-model="shotPreferences.shadow" :disabled="savingShotPreferences" />贴图阴影</label>

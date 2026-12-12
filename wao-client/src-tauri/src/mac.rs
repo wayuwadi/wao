@@ -1706,6 +1706,7 @@ pub fn run() {
             screenshot::screenshot_manage,
             screenshot::screenshot_ready,
             screenshot::screenshot_session,
+            screenshot::screenshot_refresh,
             screenshot::screenshot_hit_element,
             screenshot::screenshot_ocr,
             screenshot::screenshot_copy_text,

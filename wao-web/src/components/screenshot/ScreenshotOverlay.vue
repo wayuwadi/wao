@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import RegionCapture from './RegionCapture.vue'
 import CaptureIcon from './CaptureIcon.vue'
@@ -151,6 +152,7 @@ function configure(mode: 'scroll' | 'gif') {
   if (!selection.value || !props.desktopBridge?.region || busy.value || props.editingPin) return
   if (historyIndex.value >= 0) return showNotice('请先退出历史回看')
   if (annotations.value.length) return showNotice('请先撤销标注，再采集实时画面')
+  if (board.value) return showNotice('请先恢复屏幕底图')
   if (selection.value.width < 32 || selection.value.height < 32) return showNotice('请框选至少 32 × 32 的区域')
   moreOpen.value = false
   ocrState.value.open = false
@@ -178,6 +180,88 @@ const cursor = reactive<Point>({ x: 0, y: 0 })
 const hasPointer = ref(false)
 const colorMode = ref<ColorFormatMode>('hex')
 const currentColorText = ref('#000000')
+
+const panel = ref<'size' | 'keys' | 'history' | 'style' | 'compare' | null>(null)
+const frame = reactive({ radius: 0, border: 0, shadow: false })
+const ratio = ref(0)
+const board = ref<'white' | 'transparent' | null>(null)
+const lens = reactive(preference('lens', { cells: 11, grid: false, visible: true }))
+const keymap = reactive(preference('keys', defaults()))
+const units = ref<'px' | 'pt'>('px')
+const dimensions = reactive({ w: 0, h: 0 })
+const factor = computed(() => units.value === 'pt' ? 1 : sourcePixels.width / viewport.width)
+function sizePanel() {
+  moreOpen.value = false
+  panel.value = 'size'
+  const r = selection.value ?? hoverTarget.value ?? viewport
+  dimensions.w = Math.round(r.width * factor.value)
+  dimensions.h = Math.round(r.height * factor.value)
+}
+function bindKey(name: Command, event: KeyboardEvent) {
+  if (event.key === 'Tab' || event.key === 'Escape') return
+  event.preventDefault()
+  const key = event.key.toLowerCase()
+  if (event.metaKey || event.altKey || event.ctrlKey || !/^[a-z0-9]$|^f(?:[5-9]|1\d|20)$/.test(key)) return showNotice('使用字母、数字或 F5–F20')
+  const other = (Object.keys(keymap) as Command[]).find(k => keymap[k] === key)
+  if (other) keymap[other] = keymap[name]
+  keymap[name] = key
+  if (!remember('keys', keymap)) showNotice('无法保存按键')
+}
+watch(lens, () => { remember('lens', lens); nextTick(scheduleDraw) })
+function applySize() {
+  const width = dimensions.w / factor.value
+  const height = dimensions.h / factor.value
+  if (!(width >= 1 && height >= 1 && width <= viewport.width && height <= viewport.height)) return showNotice('尺寸超出屏幕范围')
+  const rect = { x: selection.value?.x ?? (viewport.width - width) / 2, y: selection.value?.y ?? (viewport.height - height) / 2, width, height }
+  selection.value = fitRatio(rect, ratio.value, { x: 0, y: 0, ...viewport })
+  panel.value = null
+  scheduleDraw()
+}
+async function background(mode: 'white' | 'transparent' | null) {
+  if (busy.value || !session.value || historyIndex.value >= 0) return
+  busy.value = true
+  try {
+    await loadImage(mode ? blankBoard(sourcePixels.width, sourcePixels.height, mode === 'transparent') : session.value.imageUrl)
+    board.value = mode
+    panel.value = null
+    scheduleDraw()
+  } catch (e) { showNotice(String(e)) } finally { busy.value = false }
+}
+function preset(mode: 'last' | 'active') {
+  const s = session.value
+  if (!s || historyIndex.value >= 0 || annotations.value.length) return showNotice('请先返回当前屏幕并清空标注')
+  const rect = mode === 'last' ? s.lastRect : s.windows.find(w => w.active)
+  if (!rect) return showNotice(mode === 'last' ? '此屏幕还没有上次选区' : '未找到前台窗口')
+  selection.value = clampRect(rect, { x: 0, y: 0, ...viewport })
+  panel.value = null
+  scheduleDraw()
+}
+async function refresh(delay = 0) {
+  const s = session.value
+  if (!s || !props.desktopBridge?.refresh || busy.value || historyIndex.value >= 0) return
+  panel.value = null
+  busy.value = true
+  try {
+    s.windows = await props.desktopBridge.refresh(s.sessionId, s.displayIndex, delay)
+    s.imageUrl = s.imageUrl.split('?')[0] + '?refresh=' + Date.now()
+    await loadImage(s.imageUrl)
+    board.value = null
+    lastElementHit.value = null
+    updateHoverSnap()
+    scheduleDraw()
+  } catch (e) { showNotice(String(e)) } finally { busy.value = false }
+}
+let level = 0
+let lastWheel = 0
+function cycleSnap(event: WheelEvent) {
+  if (selection.value || !event.deltaY || event.timeStamp - lastWheel < 90) return
+  lastWheel = event.timeStamp
+  const hit = lastElementHit.value
+  const count = hit?.parents?.length ?? 0
+  level = Math.min(count + 1, Math.max(0, level + Math.sign(event.deltaY)))
+  updateHoverSnap()
+  scheduleDraw()
+}
 
 const activeTool = ref<AnnotationTool>('select')
 const activeColor = ref('#E5484D')
@@ -211,6 +295,7 @@ async function browseHistory(delta: number) {
       url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
     }
     await loadImage(url || info.imageUrl)
+    board.value = null
     historyIndex.value = index
     const ratio = Math.min(info.width / sourcePixels.width, info.height / sourcePixels.height)
     viewport.width = index < 0 ? info.width : sourcePixels.width * ratio
@@ -419,7 +504,7 @@ function drawScene() {
         cursor,
         viewport,
         colorMode.value,
-        theme,
+        theme, lens,
       )
     }
   }
@@ -432,7 +517,7 @@ function updateHoverSnap() {
     cursor,
     { x: 0, y: 0, width: viewport.width, height: viewport.height },
     windows,
-    lastElementHit.value,
+    level > 0 ? lastElementHit.value?.parents?.[level - 1] ?? null : lastElementHit.value,
     preferWindow.value,
   )
 }
@@ -464,6 +549,7 @@ function scheduleElementHit() {
         cursor.y,
       )
       if (!selection.value && Math.abs(cursor.x - qx) < 24 && Math.abs(cursor.y - qy) < 24) {
+        if (hit?.x !== lastElementHit.value?.x || hit?.y !== lastElementHit.value?.y) level = 0
         lastElementHit.value = hit
         updateHoverSnap()
         scheduleDraw()
@@ -600,7 +686,7 @@ function onPointerMove(event: PointerEvent) {
   if (currentDrag.kind === 'create') {
     const r = normalizeRect(currentDrag.start, pt)
     if (r.width >= 3 || r.height >= 3) {
-      selection.value = clampRect(r, bounds, 4)
+      selection.value = fitRatio(clampRect(r, bounds, 4), ratio.value, bounds, pt.x < currentDrag.start.x ? 'sw' : 'se')
     }
     scheduleDraw()
     return
@@ -620,14 +706,14 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   if (currentDrag.kind === 'resize') {
-    selection.value = resizeRectByHandle(
+    selection.value = fitRatio(resizeRectByHandle(
       currentDrag.origin,
       currentDrag.handle,
       pt.x - currentDrag.start.x,
       pt.y - currentDrag.start.y,
       bounds,
       8,
-    )
+    ), ratio.value, bounds, currentDrag.handle)
     scheduleDraw()
     return
   }
@@ -803,7 +889,7 @@ async function buildSelectionPng() {
     sourcePixels,
     viewport,
     rect,
-    annotations.value,
+    annotations.value, frame,
   )
   return { ...exported, rect }
 }
@@ -831,7 +917,7 @@ defineExpose({
   },
 })
 
-async function commitAction(action: ScreenshotFinishAction) {
+async function commitAction(action: ScreenshotFinishAction, option?: 'quick' | 'file') {
   if (busy.value) return
   if (props.editingPin && action !== 'return') return showNotice('先应用标注，再从贴图菜单操作')
   if (textDraft.value.open) commitTextAnnotation()
@@ -842,7 +928,8 @@ async function commitAction(action: ScreenshotFinishAction) {
       await props.desktopBridge.finish({
         sessionId: session.value.sessionId,
         displayIndex: session.value.displayIndex,
-        action,
+        action, quick: option === 'quick', asFile: option === 'file',
+        live: historyIndex.value < 0 && !board.value,
         pngBase64: base64,
         screenX: rect.x,
         screenY: rect.y,
@@ -929,6 +1016,10 @@ async function openPermission(kind: 'screen' | 'accessibility') {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (panel.value) {
+    if (event.key === 'Escape') { event.preventDefault(); panel.value = null }
+    return
+  }
   if (regionMode.value || (moreOpen.value && event.key === 'Escape')) return
   if (textDraft.value.open) {
     if (textDraft.value.composing || event.isComposing) return
@@ -948,9 +1039,19 @@ function onKeydown(event: KeyboardEvent) {
 
   if (busy.value) return
   if (ocrState.value.open && event.key !== 'Escape') return
-  if (!mod && (key === 'g' || key === 'l') && props.desktopBridge?.region && selection.value) {
+  const command = !mod && !event.altKey && !event.isComposing
+    ? (Object.keys(keymap) as Command[]).find(name => keymap[name] === key) : undefined
+  if (command && !moreOpen.value) {
     event.preventDefault()
-    configure(key === 'g' ? 'gif' : 'scroll')
+    if (command === 'last' || command === 'active') return preset(command)
+    if (command === 'refresh') return void refresh()
+    if (command === 'size') return sizePanel()
+    if (command === 'history') return void browseHistory(1)
+    if (selection.value && tools[command]) return chooseTool(tools[command]!)
+  }
+  if ((command === 'gif' || command === 'scroll') && props.desktopBridge?.region && selection.value) {
+    event.preventDefault()
+    configure(command)
     return
   }
   if (key === 'f3' && props.mode === 'desktop') {
@@ -991,13 +1092,13 @@ function onKeydown(event: KeyboardEvent) {
   }
 
   if (event.key === 'Shift' && showMagnifier.value) {
-    const order: ColorFormatMode[] = ['hex', 'rgb', 'hsl']
+    const order: ColorFormatMode[] = ['hex', 'rgb', 'hsl', 'hsv']
     colorMode.value = order[(order.indexOf(colorMode.value) + 1) % order.length] ?? 'hex'
     scheduleDraw()
     return
   }
 
-  if (!mod && key === 'c' && showMagnifier.value && !selection.value) {
+  if (command === 'pick' && showMagnifier.value && !selection.value) {
     event.preventDefault()
     void copyColorValue()
     return
@@ -1029,7 +1130,7 @@ function onKeydown(event: KeyboardEvent) {
     void commitAction('pin')
     return
   }
-  if (!mod && key === 'o' && selection.value) {
+  if (command === 'ocr' && selection.value) {
     event.preventDefault()
     void runOcr()
     return
@@ -1050,7 +1151,8 @@ function onKeydown(event: KeyboardEvent) {
     const bounds = { x: 0, y: 0, ...viewport }
     if (selection.value) {
       selection.value = mod || event.altKey
-        ? resizeRectByHandle(selection.value, event.altKey ? 'nw' : 'se', dx, dy, bounds, 1)
+        ? fitRatio(resizeRectByHandle(selection.value, event.altKey ? 'nw' : 'se', dx, dy, bounds, 1),
+          ratio.value, bounds, dy ? (event.altKey ? 'n' : 's') : (event.altKey ? 'nw' : 'se'))
         : moveRect(selection.value, dx, dy, bounds)
     } else {
       cursor.x = Math.max(0, Math.min(viewport.width - viewport.width / sourcePixels.width, cursor.x + dx))
@@ -1109,6 +1211,7 @@ onMounted(async () => {
   }
   try {
     if (props.mode === 'desktop') {
+      if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark'
       if (!props.desktopBridge) throw new Error('桌面截图桥接未就绪')
       const params = new URLSearchParams(location.search)
       const sessionId = params.get('session') || ''
@@ -1124,6 +1227,11 @@ onMounted(async () => {
       cursor.y = info.cursorY
       hasPointer.value = info.isCursorDisplay
       await loadImage(info.imageUrl)
+      if (info.isCursorDisplay) {
+        if (info.preset === 'last' || info.preset === 'active') preset(info.preset)
+        if (info.preset === 'size') sizePanel()
+        if (info.preset === 'history') void browseHistory(1)
+      }
       scheduleElementHit()
       updateHoverSnap()
       drawScene()
@@ -1168,6 +1276,7 @@ onBeforeUnmount(() => {
       class="wao-shot-canvas"
       :style="historyIndex >= 0 ? { width: viewport.width + 'px', height: viewport.height + 'px' } : undefined"
       @pointerdown="onPointerDown"
+      @wheel.prevent="cycleSnap"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @dblclick="onDoubleClick"
@@ -1183,7 +1292,7 @@ onBeforeUnmount(() => {
       class="wao-shot-size-badge"
       :style="sizeBadgeStyle"
     >
-      <span>{{ sizeBadgeText }}</span>
+      <button class="shot-dimensions" :disabled="!selection" @click="sizePanel">{{ sizeBadgeText }}</button>
       <button
         v-if="mode === 'desktop' && session && !session.permissions.accessibility"
         type="button"
@@ -1196,7 +1305,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="showMagnifier && !loadError"
+      v-if="showMagnifier && lens.visible && !loadError && !panel"
       class="wao-shot-magnifier"
       :style="{ left: `${magnifierPos.x}px`, top: `${magnifierPos.y}px` }"
     >
@@ -1271,6 +1380,12 @@ onBeforeUnmount(() => {
       </div>
       <WaoPopover v-if="moreOpen && moreButton" :anchor="moreButton" width="166px" class="shot-extra"
         :above="toolbarPos.y < (selection?.y || 0)" aria-label="更多截图操作" @close="moreOpen = false">
+        <button @click="sizePanel">尺寸、圆角与选项</button>
+        <template v-if="session && !editingPin">
+          <button @click="commitAction('save', 'quick')">快速保存</button>
+          <button @click="commitAction('copy', 'file')">复制图片和文件</button>
+          <button @click="moreOpen = false; runOcr()">识别二维码与条码</button>
+        </template>
         <button v-for="tool in foldedTools" :key="tool.id" :aria-pressed="activeTool === tool.id"
           @click="chooseTool(tool.id)"><CaptureIcon :name="tool.id" />{{ tool.label }}</button>
         <button v-if="compact" :disabled="!redoStack.length" @click="redo(); moreOpen = false">重做</button>
@@ -1330,6 +1445,50 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <section v-if="panel" class="studio-panel" @contextmenu.stop aria-label="截图选项">
+      <header><strong>{{ ({ size:'选区与导出', keys:'截图内快捷键', style:'标注样式', history:'截图历史', compare:'对比图片' })[panel] }}</strong>
+        <button class="wao-shot-icon-btn" aria-label="关闭面板" @click="panel = null"><CaptureIcon name="close" /></button>
+      </header>
+      <template v-if="panel === 'size'">
+        <form @submit.prevent="applySize">
+          <div><input v-model.number="dimensions.w" type="number" aria-label="宽度" min="1" required /> ×
+            <input v-model.number="dimensions.h" type="number" aria-label="高度" min="1" required />
+            <select v-model="units" aria-label="单位" @change="sizePanel"><option>px</option><option>pt</option></select>
+          </div>
+          <div>比例<select v-model="ratio" aria-label="锁定比例">
+            <option :value="0">自由</option><option :value="1">1 ∶ 1</option><option :value="16/9">16 ∶ 9</option>
+            <option :value="4/3">4 ∶ 3</option><option :value="9/16">9 ∶ 16</option>
+            <option :value="dimensions.w / (dimensions.h || 1)">输入比例</option></select>
+            <button class="wao-shot-btn primary" type="submit">应用尺寸</button>
+          </div>
+        </form>
+        <div v-if="!editingPin">圆角<input v-model.number="frame.radius" type="range" aria-label="圆角" min="0" max="100" />{{ frame.radius }} px</div>
+        <div v-if="!editingPin">内边框<input v-model.number="frame.border" type="range" aria-label="内边框" min="0" max="12" />{{ frame.border }} px</div>
+        <div v-if="!editingPin"><label><input v-model="frame.shadow" type="checkbox" />导出阴影</label></div>
+        <div v-if="session && historyIndex < 0">
+          <button @click="background('white')">白板</button><button @click="background('transparent')">透明白板</button>
+          <button v-if="board" @click="background(null)">恢复底图</button>
+        </div>
+        <div v-if="session && historyIndex < 0">
+          <button @click="preset('last')">上次选区</button><button @click="preset('active')">前台窗口</button>
+        </div>
+        <div v-if="desktopBridge?.refresh && historyIndex < 0">
+          <button @click="refresh()">刷新</button><button @click="refresh(3000)">延时 3 秒</button><button @click="refresh(5000)">5 秒</button>
+        </div>
+        <div><label><input v-model="lens.visible" type="checkbox" />放大镜</label>
+          <select v-model="lens.cells" aria-label="倍率"><option :value="15">8×</option><option :value="11">11×</option><option :value="7">17×</option></select>
+          <label><input v-model="lens.grid" type="checkbox" />网格</label>
+        </div>
+        <div><button @click="panel = 'keys'">自定义截图内快捷键</button></div>
+      </template>
+      <template v-if="panel === 'keys'">
+        <p>选中输入框后按新键，重复按键会交换。</p>
+        <div v-for="([label], name) in bindings" :key="name">{{ label }}
+          <input readonly :aria-label="label + '快捷键'" :value="keymap[name].toUpperCase()" @keydown="bindKey(name, $event)" />
+        </div>
+        <div><button @click="Object.assign(keymap, defaults()); remember('keys', keymap)">恢复默认</button></div>
+      </template>
+    </section>
     <section
       v-if="ocrState.open"
       class="wao-shot-ocr-panel"
@@ -1447,7 +1606,26 @@ onBeforeUnmount(() => {
   border-radius: var(--wao-radius-control);
   box-shadow: var(--wao-shadow-pop);
 }
-.shot-extra.wao-popover { z-index: 9530; }
+.shot-extra.wao-popover { z-index: 9530; max-height: min(70vh, 540px); overflow-y: auto; }
+.shot-dimensions { color: inherit; background: none; border: 0; font: inherit; pointer-events: auto; cursor: pointer; }
+.shot-dimensions:disabled { pointer-events: none; }
+.studio-panel {
+  position: fixed; z-index: 9540; top: 50%; right: 12px; transform: translateY(-50%);
+  box-sizing: border-box; width: min(320px, calc(100vw - 24px)); max-height: calc(100vh - 32px);
+  overflow: auto; padding: 0 16px 16px; border: 1px solid var(--wao-shot-hud-border);
+  background: var(--wao-bg-card); color: var(--wao-shot-hud-text); box-shadow: var(--wao-shadow-pop);
+  font-size: var(--wao-font-body); border-radius: var(--wao-radius-control); cursor: default;
+}
+.studio-panel header, .studio-panel div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+.studio-panel header { position: sticky; top: 0; background: var(--wao-bg-card); z-index: 1; }
+.studio-panel :is(button:not(.primary),input:not([type=range]),select) {
+  color: inherit; background: var(--wao-shot-hud-bg-2); border: 1px solid var(--wao-shot-hud-border);
+  padding: 5px 8px; border-radius: var(--wao-radius-control); font: inherit;
+}
+.studio-panel input:not([type=checkbox],[type=range]) { width: 62px; }
+.studio-panel button { cursor: pointer; }
+.studio-panel button:hover { background: var(--wao-shot-hud-hover); }
+
 .shot-extra button {
   display: flex;
   gap: var(--wao-space-2);

@@ -40,6 +40,7 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
       region: args => invoke('screenshot_region', { args }),
       history: index => invoke('screenshot_history', { index }),
       getSession: (sessionId, displayIndex) => invoke('screenshot_session', { sessionId, displayIndex }),
+      refresh: (sessionId, displayIndex, delay) => invoke('screenshot_refresh', { sessionId, displayIndex, delay }),
       hitElement: (sessionId, displayIndex, x, y) => invoke('screenshot_hit_element', { sessionId, displayIndex, x, y }),
       ocr: (pngBase64) => invoke('screenshot_ocr', { pngBase64 }),
       copyText: (text) => invoke('screenshot_copy_text', { text }),

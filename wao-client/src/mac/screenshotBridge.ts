@@ -38,7 +38,7 @@ async function receiveDraft(
 
 export interface ScreenshotStartOptions {
   acceptDraft?: AcceptDraft;
-  mode?: CaptureMode;
+  mode?: CaptureMode | "last" | "active" | "history" | "size";
   target?: "free" | "return" | "reference" | "note";
   filename?: string;
   delayMs?: number;

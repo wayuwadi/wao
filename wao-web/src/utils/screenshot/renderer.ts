@@ -354,10 +354,11 @@ export function drawMagnifierCanvas(
   viewport: { width: number; height: number },
   colorMode: ColorFormatMode,
   theme: OverlayThemeColors,
+  options = { cells: 11, grid: false },
 ): string {
-  const grid = 11
-  const cell = 11
-  const previewW = grid * cell
+  const grid = options.cells
+  const previewW = 121
+  const cell = previewW / grid
   const totalW = previewW
   const totalH = previewW + 46
   ctx.clearRect(0, 0, totalW, totalH)
@@ -385,6 +386,13 @@ export function drawMagnifierCanvas(
     previewW,
   )
 
+  if (options.grid) {
+    ctx.fillStyle = theme.hudBorder
+    for (let i = 1; i < grid; i++) {
+      ctx.fillRect(Math.floor(i * cell), 0, 1, previewW)
+      ctx.fillRect(0, Math.floor(i * cell), previewW, 1)
+    }
+  }
   // 十字准星高亮中心像素
   const center = half * cell
   ctx.strokeStyle = theme.selectionRing
@@ -419,6 +427,7 @@ export async function exportCroppedPng(
   viewport: { width: number; height: number },
   selection: Rect,
   annotations: AnnotationItem[],
+  frame = { radius: 0, border: 0, shadow: false },
 ): Promise<{ blob: Blob; base64: string; pixelWidth: number; pixelHeight: number }> {
   const scaleX = sourcePixels.width / viewport.width
   const scaleY = sourcePixels.height / viewport.height
@@ -450,8 +459,9 @@ export async function exportCroppedPng(
   }
   ctx.restore()
 
+  const output = decorate(canvas, frame)
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
+    output.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png')
   })
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
@@ -460,5 +470,38 @@ export async function exportCroppedPng(
     reader.readAsDataURL(blob)
   })
   const base64 = dataUrl.replace(/^data:image\/png;base64,/, '')
-  return { blob, base64, pixelWidth: pw, pixelHeight: ph }
+  return { blob, base64, pixelWidth: output.width, pixelHeight: output.height }
+}
+
+function decorate(source: HTMLCanvasElement, frame: { radius: number; border: number; shadow: boolean }) {
+  const { width, height } = source
+  if (!frame.radius && !frame.border && !frame.shadow) return source
+  const canvas = document.createElement('canvas')
+  const pad = frame.shadow ? 32 : 0
+  canvas.width = width + pad * 2
+  canvas.height = height + pad * 2
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw Error('无法创建圆角画布')
+  ctx.beginPath()
+  ctx.roundRect(pad, pad, width, height, Math.max(0, frame.radius))
+  if (frame.shadow) {
+    ctx.save()
+    ctx.shadowBlur = 16
+    ctx.shadowOffsetY = 6
+    ctx.shadowColor = 'rgba(0,0,0,.35)'
+    ctx.fill()
+    ctx.restore()
+    ctx.save()
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.fill()
+    ctx.restore()
+  }
+  ctx.clip()
+  ctx.drawImage(source, pad, pad)
+  if (frame.border) {
+    ctx.lineWidth = frame.border * 2
+    ctx.strokeStyle = 'rgba(30,40,60,.45)'
+    ctx.stroke()
+  }
+  return canvas
 }

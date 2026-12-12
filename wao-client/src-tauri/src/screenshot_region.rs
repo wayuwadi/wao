@@ -66,7 +66,7 @@ impl Drop for Native {
 }
 
 pub(super) fn initial_mode(mode: &str) -> Option<String> {
-    matches!(mode, "scroll" | "gif" | "ocr").then(|| mode.to_owned())
+    matches!(mode, "scroll" | "gif" | "ocr" | "active" | "last" | "history" | "size").then(|| mode.to_owned())
 }
 
 pub(crate) fn is_gif(data: &[u8]) -> bool {

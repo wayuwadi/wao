@@ -217,6 +217,7 @@ int wao_screenshot_capture_displays(char **out_json,
     NSMutableArray<NSDictionary *> *rawWindows = [NSMutableArray array];
     if (windowList) {
       CFIndex winCount = CFArrayGetCount(windowList);
+      pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
       for (CFIndex i = 0; i < winCount; i++) {
         NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windowList, i);
         NSNumber *layer = dict[(__bridge NSString *)kCGWindowLayer];
@@ -239,6 +240,7 @@ int wao_screenshot_capture_displays(char **out_json,
           @"width" : @(bounds.size.width),
           @"height" : @(bounds.size.height),
           @"title" : dict[(__bridge NSString *)kCGWindowName] ?: @"",
+          @"active": @(ownerPid.intValue == front),
           @"pid" : ownerPid ?: @0,
           @"owner" : dict[(__bridge NSString *)kCGWindowOwnerName] ?: @""
         }];
@@ -303,6 +305,7 @@ int wao_screenshot_capture_displays(char **out_json,
           @"width" : @(inter.size.width),
           @"height" : @(inter.size.height),
           @"title" : w[@"title"],
+          @"active": w[@"active"],
           @"pid" : w[@"pid"],
           @"owner" : w[@"owner"]
         }];
@@ -414,6 +417,21 @@ char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
       }
       CFRelease(roleVal);
     }
+    NSMutableArray *parents = [NSMutableArray array];
+    CGRect last = rect;
+    for (int i=0; i<12; i++) {
+      CFTypeRef parent = NULL;
+      if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) != kAXErrorSuccess || !parent) break;
+      CFRelease(el);
+      el = (AXUIElementRef)parent;
+      CGRect bounds;
+      if (wao_ax_read_rect(el, &bounds) && !CGRectEqualToRect(bounds,last) &&
+          CGRectContainsRect(bounds,last) && CGRectContainsPoint(bounds, CGPointMake(global_x,global_y))) {
+        [parents addObject:@{@"x":@(bounds.origin.x),@"y":@(bounds.origin.y),
+          @"width":@(bounds.size.width),@"height":@(bounds.size.height)}];
+        last=bounds;
+      }
+    }
     CFRelease(el);
 
     if (rect.size.width < 4 || rect.size.height < 4) return NULL;
@@ -422,7 +440,7 @@ char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
       @"y" : @(rect.origin.y),
       @"width" : @(rect.size.width),
       @"height" : @(rect.size.height),
-      @"role" : role ?: @""
+      @"parents": parents, @"role" : role ?: @""
     });
   }
 }
@@ -468,7 +486,15 @@ char *wao_screenshot_ocr_png(const uint8_t *bytes, size_t len) {
 
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     NSError *performError = nil;
-    [handler performRequests:@[ req ] error:&performError];
+    VNDetectBarcodesRequest *codes = [VNDetectBarcodesRequest new];
+    [handler performRequests:@[ req, codes ] error:&performError];
+    for (VNBarcodeObservation *code in codes.results) {
+      if (!code.payloadStringValue.length) continue;
+      CGRect r = code.boundingBox;
+      [texts addObject:code.payloadStringValue];
+      [lines addObject:@{@"text":code.payloadStringValue,@"confidence":@(code.confidence),
+        @"x":@(r.origin.x),@"y":@(1-CGRectGetMaxY(r)),@"width":@(r.size.width),@"height":@(r.size.height),@"barcode":@YES}];
+    }
     CGImageRelease(image);
     if (performError || ocrError) {
       NSString *msg = (performError ?: ocrError).localizedDescription ?: @"OCR 识别失败";
@@ -478,6 +504,22 @@ char *wao_screenshot_ocr_png(const uint8_t *bytes, size_t len) {
       @"text" : [texts componentsJoinedByString:@"\n"],
       @"lines" : lines
     });
+  }
+}
+
+int wao_copy_png_file(const uint8_t *bytes, size_t len, const char *file) {
+  @autoreleasepool {
+    NSData *image = [NSData dataWithBytes:bytes length:len];
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:file]];
+    __block BOOL ok = NO;
+    wao_run_on_main_sync(^{
+      NSPasteboardItem *item = [NSPasteboardItem new];
+      [item setData:image forType:NSPasteboardTypePNG];
+      [item setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+      [NSPasteboard.generalPasteboard clearContents];
+      ok = [NSPasteboard.generalPasteboard writeObjects:@[item]];
+    });
+    return ok;
   }
 }
 

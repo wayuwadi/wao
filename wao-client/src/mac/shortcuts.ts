@@ -9,6 +9,14 @@ export const commands = [
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
   { id: "recoverPins", label: "恢复鼠标操作", key: "wao-recover-pins", fallback: "Alt+F4" },
   { id: "lookup", label: "划词翻译", key: "wao-lookup", fallback: "" },
+  { id: "shot-active", label: "截取前台窗口", key: "wao-shot-active", fallback: "" },
+  { id: "shot-last", label: "重复上次选区", key: "wao-shot-last", fallback: "" },
+  { id: "shot-delay", label: "延时 3 秒截图", key: "wao-shot-delay", fallback: "" },
+  { id: "shot-size", label: "指定尺寸截图", key: "wao-shot-size", fallback: "" },
+  { id: "shot-history", label: "截图历史", key: "wao-shot-history", fallback: "" },
+  { id: "shot-ocr", label: "识别文字和条码", key: "wao-shot-ocr", fallback: "" },
+  { id: "shot-scroll", label: "滚动截图", key: "wao-shot-scroll", fallback: "" },
+  { id: "shot-gif", label: "区域录屏", key: "wao-shot-gif", fallback: "" },
 ] as const;
 
 export function readShortcuts() {
@@ -31,7 +39,7 @@ export async function applyShortcuts(keys: string[], quick: (id: string) => void
     const normalized = key.toLowerCase();
     if (bound.has(normalized)) throw Error("occupied");
     // Plain function keys do not intercept text input.
-    const functionKey = /^(?:screenshot|pinClipboard|togglePins|recoverPins)$/.test(id) && /^F(?:[1-9]|1[0-9]|20)$/i.test(key);
+    const functionKey = /^(?:screenshot|pinClipboard|togglePins|recoverPins|shot-[a-z]+)$/.test(id) && /^F(?:[1-9]|1[0-9]|20)$/i.test(key);
     if (!functionKey && (!/^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|Shift|Super)\+)+[a-z\d]+$/i.test(key)
         || /^(shift\+)+[^+]+$|\+comma$/i.test(key)))
       throw Error("invalid");

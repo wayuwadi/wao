@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import { register } from "@tauri-apps/plugin-global-shortcut";
-import { applyShortcuts, readShortcuts } from "./shortcuts";
+import { commands, applyShortcuts, readShortcuts } from "./shortcuts";
 vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
   register: vi.fn(), unregisterAll: vi.fn(),
 }));
@@ -67,16 +67,29 @@ it("不接受裸字母或重复功能键，不影响已生效的绑定", async (
 
 it("划词仅显式设置后注册一次，清空停用", async () => {
   const keys = readShortcuts()
-  expect(keys.at(-1)).toBe("")
-  keys[keys.length - 1] = "CommandOrControl+Alt+L"
+  const index = commands.findIndex(item => item.id === "lookup")
+  expect(keys[index]).toBe("")
+  keys[index] = "CommandOrControl+Alt+L"
   const quick = vi.fn()
   await applyShortcuts(keys, quick)
   const handler = vi.mocked(register).mock.calls.at(-1)![1]
   handler({state:"Pressed", id:1, shortcut:"L"})
   handler({state:"Released", id:1, shortcut:"L"})
   expect(quick).toHaveBeenCalledExactlyOnceWith("lookup")
-  keys[keys.length - 1] = ""
+  keys[index] = ""
   vi.clearAllMocks()
   await applyShortcuts(keys, quick)
   expect(register).not.toHaveBeenCalledWith("CommandOrControl+Alt+L", expect.any(Function))
+})
+
+it("截图扩展快捷键默认不占用，按命令独立设置", async () => {
+  const keys = readShortcuts()
+  const index = commands.findIndex(item => item.id === "shot-last")
+  expect(keys[index]).toBe("")
+  keys[index] = "F9"
+  const quick = vi.fn()
+  expect(await applyShortcuts(keys, quick)).toBe("")
+  const handler = vi.mocked(register).mock.calls.find(([key]) => key === "F9")![1]
+  handler({ state: "Pressed", id: 1, shortcut: "F9" })
+  expect(quick).toHaveBeenCalledExactlyOnceWith("shot-last")
 })
