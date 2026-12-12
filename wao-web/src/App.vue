@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ConfigProvider, theme as antTheme } from 'ant-design-vue'
 import { useTheme } from '@/composables/theme'
 import { useDataStore } from '@/stores/data'
@@ -18,6 +18,9 @@ import RestEntryTransition from '@/components/relax/RestEntryTransition.vue'
 import { writingJourneyRequested } from '@/composables/writingJourney'
 import WritingEntryTransition from '@/components/home/WritingEntryTransition.vue'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
+const localFiles = !!window.waoLocalFile
+const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
+const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
 const { effective } = useTheme()
 const componentTheme = computed(() => ({
   algorithm: effective.value === 'dark' ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
@@ -75,6 +78,10 @@ onBeforeUnmount(() => {
   <ConfigProvider :theme="componentTheme">
     <RouterView />
     <SessionRecovery v-if="useSessionStore().recoveryRequired" />
+    <template v-if="useSessionStore().readOwner">
+      <LocalFiles v-if="localFiles" :key="useSessionStore().readOwner" />
+      <FileReferences :key="useSessionStore().readOwner + '-refs'" />
+    </template>
     <ToastHost />
     <WebScreenshotHost />
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />

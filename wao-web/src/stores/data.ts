@@ -1041,14 +1041,16 @@ export const useDataStore = defineStore('data', () => {
    * <p>标题留空而不是塞「未命名文档」：新建后光标就落在标题上，占位文案由 placeholder 提供，
    * 用户一敲就是自己的标题，不用先把四个字删掉。作者由服务端按会话署名，离线兜底才用当前登录成员。
    */
-  async function addDoc(kbId: string, folderId: string, templateId?: string, pageType: 'document' | 'spreadsheet' | 'drawing' = 'document'): Promise<string | null> {
+  async function addDoc(kbId: string, folderId: string, templateId?: string, pageType: 'document' | 'spreadsheet' | 'drawing' = 'document', initial?: { title: string; text: string }): Promise<string | null> {
     const kb = kbById(kbId)
     const folder = kb?.folders.find((f) => f.id === folderId)
     if (!kb || !folder) return null
     const generation = docMemberGeneration
+    const content = initial && { version: 1 as const, document: null, markdown: initial.text }
+    const seed = content ? { content, blocks: legacyProjection(content) } : {}
     if (apiLive.value) {
       try {
-        const d = await apiCreateDoc({ kbId, folderId, title: '', templateId, pageType })
+        const d = await apiCreateDoc({ kbId, folderId, title: initial?.title ?? '', templateId, pageType, ...seed })
         const current = kbById(kbId)?.folders.find(folder => folder.id === folderId)
         if (generation !== docMemberGeneration || !current) return null
         if (!docs[d.id] || (docs[d.id]!.rev ?? 1) <= (d.rev ?? 1)) docs[d.id] = d
@@ -1062,9 +1064,9 @@ export const useDataStore = defineStore('data', () => {
     if (pageType !== 'document') return null
     const id = uid('d')
     docs[id] = {
-      id, title: '', author: currentAuthor(), created: nowIso(), updated: nowIso(),
+      id, title: initial?.title ?? '', author: currentAuthor(), created: nowIso(), updated: nowIso(),
       links: [],
-      blocks: [], backlinks: [], kbId, folderId, rev: 1,
+      blocks: [], backlinks: [], kbId, folderId, rev: 1, ...seed,
     }
     folder.docs.push(id)
     return id

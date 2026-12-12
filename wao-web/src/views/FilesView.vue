@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isReadableText } from '@/utils/chatFilePreview'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation: dismissAction } = useConfirmAction()
@@ -460,6 +461,10 @@ function uploadBatch(files: File[], kind: UploadAttempt['kind']) {
 }
 
 const replacement = ref<ReplacementTarget | null>(null)
+const hasLocalFiles = !!window.waoLocalFile
+function localOpen(op: 'pick' | 'folder') {
+  window.dispatchEvent(new CustomEvent('wao-file-open', { detail: op }))
+}
 const preview = ref<AssetPreview | null>(null)
 
 // 打开页面时重新拉一次，让其他标签页 / 其他人上传的图也出现
@@ -932,6 +937,8 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="spacer"></div>
+      <WaoButton v-if="hasLocalFiles" variant="ghost" title="打开本机文件 ⌘O" @click="localOpen('pick')">打开本机文件</WaoButton>
+      <WaoButton v-if="hasLocalFiles" variant="ghost" title="打开本机文件夹 ⇧⌘O" @click="localOpen('folder')">打开文件夹</WaoButton>
       <WaoButton class="settings-button" variant="ghost" @click="settingsOpen = true">
         <i aria-hidden="true" class="ri-settings-3-line"></i>设置
       </WaoButton>
@@ -1174,10 +1181,10 @@ onBeforeUnmount(() => {
             <span class="file-size">{{ f.size }}</span>
             <div class="file-actions">
               <button
-                v-if="f.id && isMarkdown(f.name)"
+                v-if="f.id && isReadableText(f.name)"
                 class="copy-btn"
-                title="站内预览 Markdown"
-                @click="preview = { kind: 'markdown', id: f.id, name: fileDisplayName(f) }"
+                title="站内预览文件"
+                @click="preview = { kind: isMarkdown(f.name) ? 'markdown' : 'text', originalName: f.name, id: f.id, name: fileDisplayName(f) }"
               >
                 <i aria-hidden="true" class="ri-eye-line"></i>预览
               </button>

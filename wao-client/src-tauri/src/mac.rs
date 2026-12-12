@@ -41,6 +41,9 @@ mod chat_bridge;
 #[cfg(target_os = "macos")]
 #[path = "cli_grant.rs"]
 mod cli_grant;
+#[cfg(target_os = "macos")]
+#[path = "local_files.rs"]
+mod local_files;
 
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
@@ -593,6 +596,8 @@ impl PreparedUpdate {
     }
 }
 struct Vault {
+    #[cfg(target_os = "macos")]
+    files: Arc<Mutex<local_files::Files>>,
     cookies: Arc<reqwest::cookie::Jar>,
     prepared: Option<PreparedUpdate>,
     profile: String,
@@ -687,6 +692,8 @@ fn open(
     }
     set(&db, "profile", &profile)?;
     let vault = Vault {
+        #[cfg(target_os = "macos")]
+        files: Default::default(),
         cookies,
         prepared: None,
         profile,
@@ -1257,6 +1264,21 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        #[cfg(target_os = "macos")]
+        if action == "local_file" {
+            let files = v.files.clone();
+            let path = v.root.join(format!("{}.reader.db", v.profile));
+            let key = hash(format!("wao-reader-v1/{}", v.screenshot_key).as_bytes());
+            drop(guard);
+            let op = text(&args, "op")?;
+            let picked = local_files::picker(op);
+            let active = || state.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|v| Arc::ptr_eq(&files, &v.files)));
+            let mut session = files.lock().map_err(|_| "文件服务不可用")?;
+            if !active() { return Err("工作区已切换".into()); }
+            let result = session.run(&path, &key, op, &args, picked)?;
+            if !active() { return Err("工作区已切换".into()); }
+            return Ok(result);
+        }
         #[cfg(windows)]
         if action == "task_alarm" {
             drop(guard);
@@ -1712,6 +1734,11 @@ pub fn run() {
                     .text("recoverPins", "关闭所有贴图的鼠标穿透")
                     .build()?;
                 menu.insert(&shots, 3)?;
+                let files = tauri::menu::SubmenuBuilder::new(app, "本地文件")
+                    .item(&tauri::menu::MenuItem::with_id(app, "file-pick", "打开文件…", true, Some("Cmd+O"))?)
+                    .item(&tauri::menu::MenuItem::with_id(app, "file-folder", "打开文件夹…", true, Some("Cmd+Shift+O"))?)
+                    .build()?;
+                menu.insert(&files, 1)?;
             }
             #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
@@ -1767,6 +1794,7 @@ pub fn run() {
                             screenshot::trigger_from_tray(app, id);
                             return;
                         }
+                        id @ ("file-pick" | "file-folder") => id,
                         "wao-settings" => "settings",
                         "communication" => {
                             if let Some((label, true)) = active_communication_session(app)
@@ -1808,6 +1836,13 @@ pub fn run() {
                     if let Some(main_thread) = objc2::MainThreadMarker::new() {
                         let application = objc2_app_kit::NSApplication::sharedApplication(main_thread);
                         unsafe { application.setApplicationIconImage(None) };
+                    }
+                }
+                tauri::RunEvent::Opened { urls } => {
+                    let paths: Vec<_> = urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
+                    if !paths.is_empty() {
+                        if let Ok(mut queue) = local_files::INBOX.lock() { queue.extend(paths); }
+                        show_main_for_quick_action(app, "file-inbox");
                     }
                 }
                 tauri::RunEvent::Reopen { .. } => {
@@ -1944,6 +1979,8 @@ mod tests {
         let key = random()?;
         let reopen = || -> Result<Vault> {
             Ok(Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
                 cookies: Arc::default(),
                 prepared: None,
                 profile: "test".into(),

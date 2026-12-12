@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { fetchFilePreview } from '@/api/board'
-import { renderMarkdown } from '@/utils/markdown'
+import { fetchFilePreview, fetchTextAsset } from '@/api/board'
+import FileReader from '@/components/reader/FileReader.vue'
+import type { Anchor } from '@/components/reader/fileText'
+import { loadChatDocumentPreview } from '@/utils/chatFilePreview'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 export type AssetPreview = {
-  kind: 'markdown' | 'image' | 'html'
+  kind: 'markdown' | 'image' | 'html' | 'text'
+  originalName?: string
+  anchor?: Anchor
   name: string
   id?: string
   url?: string
@@ -19,7 +23,7 @@ const loading = ref(false)
 const error = ref('')
 const markdown = ref('')
 const mediaVersion = ref(0)
-const markdownHtml = computed(() => renderMarkdown(markdown.value))
+const truncated = ref(false)
 const htmlSandbox = computed(() => props.asset.sourceType === 'MANUAL_UPLOAD'
   ? 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups'
   : 'allow-scripts allow-modals allow-popups')
@@ -52,7 +56,8 @@ async function load() {
   markdown.value = ''
   loading.value = false
   mediaVersion.value++
-  if (props.asset.kind !== 'markdown') {
+  truncated.value = false
+  if (props.asset.kind !== 'markdown' && props.asset.kind !== 'text') {
     if (!mediaUrl.value) error.value = '没有可预览的地址，请刷新资源列表后重试。'
     else loading.value = true
     return
@@ -65,6 +70,14 @@ async function load() {
   request = controller
   loading.value = true
   try {
+    if (props.asset.kind === 'text') {
+      const blob = await fetchTextAsset(props.asset.id, controller.signal)
+      const preview = await loadChatDocumentPreview(blob,'text')
+      if (disposed || current !== generation || preview.kind !== 'text') return
+      markdown.value = preview.text
+      truncated.value = preview.truncated
+      return
+    }
     const result = await fetchFilePreview(props.asset.id, { signal: controller.signal })
     if (disposed || current !== generation) return
     markdown.value = result.content
@@ -122,8 +135,10 @@ onBeforeUnmount(() => {
         <i class="ri-error-warning-line" aria-hidden="true"></i><span>{{ error }}</span>
         <WaoButton @click="load"><i class="ri-refresh-line" aria-hidden="true"></i>重试</WaoButton>
       </div>
-      <template v-else-if="asset.kind === 'markdown' && !loading">
-        <article v-if="markdown" class="markdown-body" v-html="markdownHtml"></article>
+      <template v-else-if="(asset.kind === 'markdown' || asset.kind === 'text') && !loading">
+        <small v-if="truncated">仅显示前 2 MB，可下载查看原文件。</small>
+        <FileReader v-if="markdown" :name="asset.originalName || asset.name" :text="markdown" :markdown="asset.kind==='markdown'" links
+          :anchor="asset.anchor" :source="{asset:asset.id}" />
         <div v-else class="preview-state" role="status">这个文件还没有内容。</div>
       </template>
       <div v-else-if="asset.kind === 'image' && mediaUrl" v-show="!loading && !error" class="image-preview">
@@ -170,22 +185,6 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .preview-state.error { color: var(--wao-danger-strong); }
-.markdown-body {
-  flex: 1;
-  overflow: auto;
-  padding: var(--wao-space-3) clamp(16px, 5vw, 72px);
-  line-height: var(--wao-line-body);
-  font-size: var(--wao-font-reading);
-  overflow-wrap: anywhere;
-}
-.markdown-body :deep(img) { max-width: 100%; height: auto; }
-.markdown-body :deep(pre) {
-  overflow: auto;
-  padding: var(--wao-space-2);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-}
-.markdown-body :deep(table) { display: block; max-width: 100%; overflow: auto; }
 .image-preview {
   flex: 1;
   min-height: 0;

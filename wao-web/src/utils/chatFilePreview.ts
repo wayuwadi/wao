@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate'
 
-const textExtensions = /^(?:txt|log|csv|tsv|jsonl?|xml|ya?ml|toml|ini|sql|html?|css|js|jsx|ts|tsx|vue|py|java|kt|c|h|cpp|cs|go|rs|rb|sh|ps1|conf|properties|diff|patch)$/
+const textExtensions = /^(?:txt|log|mjs|cjs|jsonc|scss|bash|zsh|csv|tsv|jsonl?|xml|ya?ml|toml|ini|sql|html?|css|js|jsx|ts|tsx|vue|py|java|kt|c|h|cpp|cs|go|rs|rb|sh|ps1|conf|properties|diff|patch)$/
 const maxPreviewBytes = 2 * 1024 * 1024
 const maxPackageBytes = 8 * 1024 * 1024
 
@@ -13,6 +13,10 @@ export type ChatDocumentPreview = {
 
 export function chatFileExtension(name: string) {
   return /\.([a-z0-9]{1,12})$/i.exec(name)?.[1]?.toLowerCase() ?? ''
+}
+
+export function isReadableText(name: string) {
+  return ['markdown','text'].includes(chatFileKind(name,''))
 }
 
 export function chatFileKind(name: string, mediaType: string): FileKind {

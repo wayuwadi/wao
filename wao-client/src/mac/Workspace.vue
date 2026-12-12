@@ -493,6 +493,11 @@ async function open(args: object) {
   return account.value!;
 }
 async function lock() {
+  const pending: Promise<void>[] = []
+  window.dispatchEvent(new CustomEvent("wao-file-before-lock", {
+    detail: { waitUntil: (work: Promise<void>) => pending.push(work) },
+  }))
+  await Promise.all(pending)
   await draftQueue;
   await writes;
   if (failure.value || saving.value || busy.value)
@@ -1018,6 +1023,10 @@ async function recover(row: Row) {
   }
 }
 async function quick(kind: string) {
+  if (kind.startsWith("file-")) {
+    window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
+    return
+  }
   if (kind === "togglePins" || kind === "recoverPins") {
     try { await invoke("screenshot_manage", { action: kind }); }
     catch (e) { error.value = String(e); }
@@ -1328,6 +1337,7 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  localFile: (args: unknown) => call("local_file", args),
   focusWorkspace: async () => {
     const main = getCurrentWindow();
     await main.show();

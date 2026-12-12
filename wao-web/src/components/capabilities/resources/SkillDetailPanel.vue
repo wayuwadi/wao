@@ -15,6 +15,10 @@ import { toast } from '@/composables/toast'
 import { copyText } from '@/utils/clipboard'
 import { renderMarkdown } from '@/utils/markdown'
 
+import FileReader from '@/components/reader/FileReader.vue'
+import FileTree from '@/components/reader/FileTree.vue'
+import { packageTree } from '@/components/reader/fileText'
+
 type DetailTab = 'overview' | 'files' | 'versions'
 
 const route = useRoute()
@@ -138,7 +142,7 @@ function selectVersion(version: SkillVersion, tab: DetailTab = 'overview') {
 function selectTab(tab: DetailTab) {
   activeTab.value = tab
   if (tab === 'files' && !selectedFilePath.value && selectedVersion.value?.files.length) {
-    void showFile(selectedVersion.value.files[0]!.path)
+    void showFile(selectedVersion.value.files.find(f => f.path==='SKILL.md')?.path ?? selectedVersion.value.files[0]!.path)
   }
 }
 
@@ -247,15 +251,7 @@ onMounted(load)
 
         <section v-else-if="activeTab === 'files'" class="files-panel">
           <aside class="file-list">
-            <button
-              v-for="file in selectedVersion.files"
-              :key="file.path"
-              :class="{ active: selectedFilePath === file.path }"
-              @click="showFile(file.path)"
-            >
-              <i class="ri-file-code-line"></i><span>{{ file.path }}</span
-              ><small>{{ formatBytes(file.size) }}</small>
-            </button>
+            <FileTree :items="packageTree(selectedVersion.files)" :current="selectedFilePath" @choose="showFile($event.id)" />
           </aside>
           <div class="file-detail">
             <header v-if="selectedFile">
@@ -276,7 +272,7 @@ onMounted(load)
             <div v-else-if="fileError" class="market-error">
               {{ fileError }} <button @click="showFile(selectedFilePath)">重试</button>
             </div>
-            <pre v-else-if="filePreview?.previewable">{{ filePreview.content }}</pre>
+            <FileReader v-else-if="filePreview?.previewable" :key="selectedFilePath" :text="filePreview.content ?? ''" :name="selectedFilePath" />
             <div v-else-if="filePreview" class="panel-empty">
               <i class="ri-file-warning-line"></i>{{ filePreview.message }}
             </div>
@@ -577,39 +573,10 @@ onMounted(load)
   background: var(--wao-bg-sub);
   overflow: auto;
 }
-.file-list button {
-  width: 100%;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 2px 7px;
-  padding: 9px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--market-ink);
-  cursor: pointer;
-  text-align: left;
-}
-.file-list button:hover,
-.file-list button.active {
-  background: var(--market-card);
-}
-.file-list i {
-  grid-row: 1/3;
-  color: var(--market-blue);
-  margin-top: 2px;
-}
-.file-list span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-}
-.file-list small {
-  color: var(--market-sub);
-  font-size: 9px;
-}
 .file-detail {
+  display: flex;
+  flex-direction: column;
+  height: min(72dvh, 760px);
   padding: 18px;
   min-width: 0;
 }
@@ -625,20 +592,6 @@ onMounted(load)
   margin-top: 3px;
   color: var(--market-sub);
   font-size: 9px;
-}
-.file-detail pre {
-  min-height: 475px;
-  max-height: 680px;
-  margin: 16px 0 0;
-  padding: 18px;
-  overflow: auto;
-  border-radius: 12px;
-  background: #171b2b;
-  color: #e8eaf3;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 11px;
-  line-height: 1.65;
 }
 .panel-empty {
   min-height: 420px;

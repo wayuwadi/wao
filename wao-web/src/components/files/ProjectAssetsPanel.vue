@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isReadableText } from '@/utils/chatFilePreview'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
@@ -330,8 +331,8 @@ async function removePage(page: HostedPage) {
           <span>{{ file.size }} · {{ file.by }} · {{ file.time }}</span>
         </div>
         <button
-          v-if="isMarkdown(file.name)"
-          @click="preview = { kind: 'markdown', id: file.id, name: fileDisplayName(file) }"
+          v-if="isReadableText(file.name)"
+          @click="preview = { kind: isMarkdown(file.name) ? 'markdown' : 'text', originalName: file.name, id: file.id, name: fileDisplayName(file) }"
         >
           <i class="ri-eye-line"></i>预览
         </button>

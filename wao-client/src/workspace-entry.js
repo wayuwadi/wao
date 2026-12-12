@@ -102,6 +102,9 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
 } else {
   const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
+  if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
+    window.waoLocalFile = host.localFile
+  }
   installTransport(http, host, network)
   void import('../../wao-web/src/main').then(async ({ mounted, firstRouteReady }) => {
     await Promise.all([mounted, firstRouteReady])

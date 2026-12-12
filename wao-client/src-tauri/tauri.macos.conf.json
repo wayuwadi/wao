@@ -17,6 +17,10 @@
   },
   "plugins": {"updater": {"endpoints": ["https://wao.wayuwa.cn/api/desktop-updates/mac/latest.json"]}},
   "bundle": {
+    "fileAssociations": [{
+      "ext": ["txt", "md", "markdown", "log", "json", "jsonl", "yaml", "yml", "xml", "toml", "ini", "csv", "tsv", "js", "jsx", "ts", "tsx", "vue", "css", "html", "java", "py", "sh", "go", "rs", "sql", "diff", "patch"],
+      "name": "文本与源代码", "role": "Editor", "rank": "Alternate"
+    }],
     "createUpdaterArtifacts": false,
     "targets": ["app", "dmg"],
     "icon": ["icons/icon-macos.png", "icons/icon-macos.icns"]

@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue
 import { readConversationFile } from '@/api/conversations'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import { renderChatFileMarkdown } from '@/utils/markdown'
+import FileReader from '@/components/reader/FileReader.vue'
 import { chatFileKind, loadChatDocumentPreview, type ChatDocumentPreview } from '@/utils/chatFilePreview'
 import { formatResourceBytes } from '@/utils/resourceLibrary'
 import ChatFileDownload from './ChatFileDownload.vue'
@@ -16,7 +16,6 @@ const loading = ref(false)
 const error = ref('')
 const size = ref<number>()
 const url = computed(() => typeof props.source === 'string' ? props.source : undefined)
-const markdown = computed(() => content.value?.kind === 'markdown' ? renderChatFileMarkdown(content.value.text) : '')
 let request: AbortController | undefined
 
 async function load() {
@@ -68,7 +67,7 @@ onBeforeUnmount(() => request?.abort())
         </p>
         <p v-if="content.truncated" class="preview-note" role="status">已显示部分内容，可下载原文件查看完整内容。</p>
         <p v-if="!content.text.trim()" class="preview-state">文件暂无可显示的内容。</p>
-        <article v-else-if="content.kind === 'markdown'" class="preview-document markdown-body" v-html="markdown" />
+        <FileReader v-else-if="content.kind === 'markdown' || content.kind === 'text'" :text="content.text" :name="name" :markdown="content.kind==='markdown'" />
         <pre v-else class="preview-document preview-text">{{ content.text }}</pre>
       </template>
     </div>

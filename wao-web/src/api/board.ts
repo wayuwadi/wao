@@ -581,3 +581,11 @@ export async function apiUploadTaskCommentImage(taskId: string, file: File): Pro
   form.append('file', file)
   return (await http.post<ApiResponse<ImageItem>>(`/api/tasks/${encodeURIComponent(taskId)}/comments/images`, form, { timeout: 60_000 })).data.data
 }
+
+/** 仅在主动预览文本附件时读取已登录会话可下载的原件。 */
+export async function fetchTextAsset(id: string, signal: AbortSignal) {
+  const response = await http.get<Blob>('/api/files/' + encodeURIComponent(id) + '/download', {
+    signal, responseType:'blob',
+  })
+  return response.data
+}

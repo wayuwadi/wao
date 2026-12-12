@@ -141,7 +141,7 @@ describe('SkillDetailView', () => {
       '1.0.0',
       'references/guide.md',
     )
-    expect(wrapper.find('.file-detail pre').text()).toContain('不要执行生产 SQL')
+    expect(wrapper.find('.file-detail .markdown-body').text()).toContain('不要执行生产 SQL')
 
     vi.mocked(fetchSkillFile).mockRejectedValueOnce(new Error('文件暂时不可用'))
     await wrapper.findAll('.file-list button')[1]!.trigger('click')
