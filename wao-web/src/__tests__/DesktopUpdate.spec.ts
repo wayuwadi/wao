@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 
 vi.mock('ant-design-vue', () => ({
-  Popover: { props: ['open'], template: '<div><slot/><slot v-if="open" name="content"/></div>' },
+  Popover: { name: 'Popover', props: ['open'], template: '<div><slot/><slot v-if="open" name="content"/></div>' },
 }))
 afterEach(() => { vi.useRealTimers() })
 
@@ -48,6 +48,26 @@ it('界面热更复用保存入口并显示资源版本', async () => {
   const host = { update: { kind: 'ui', phase: 'ready', version: 'UI 43', notes: '界面更新已就绪', message: '' }, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
   const view = mount(DesktopUpdate, { props: { host, compact: false } })
   expect(view.get('button').attributes('aria-label')).toBe('保存并刷新到 UI 43')
+  await view.get('button').trigger('click')
+  expect(restartUpdate).toHaveBeenCalledOnce()
+  view.unmount()
+})
+
+it('可在按下升级前查看版本差距和更新列表，构建中不重复触发', async () => {
+  const restartUpdate = vi.fn()
+  const update = { phase: 'available', current: '2.0.0-alpha.10', version: '2.0.0-alpha.12', behind: 2,
+    changes: ['优化小记工具', '修复聊天滚动'], notes: '', message: '' }
+  const host = { update, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact:true } })
+  expect(view.get('button').text()).toBe('2')
+  view.getComponent({ name:'Popover' }).vm.$emit('open-change', true)
+  await view.vm.$nextTick()
+  expect(view.text()).toContain('落后 2 个版本')
+  expect(view.findAll('li').map(item => item.text())).toEqual(update.changes)
+  expect(restartUpdate).not.toHaveBeenCalled()
+  await view.get('button').trigger('click')
+  await view.setProps({ host: { ...host, update: { ...update, phase: 'building' } } })
+  expect(view.get('button').attributes('aria-busy')).toBe('true')
   await view.get('button').trigger('click')
   expect(restartUpdate).toHaveBeenCalledOnce()
   view.unmount()

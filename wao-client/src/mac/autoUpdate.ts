@@ -22,9 +22,14 @@ export type UpgradeStep = typeof upgradeSteps[number]["id"];
 
 export const updateInterval = 60_000;
 
-type Release = { version: string; notes?: string };
+type Release = {
+  version: string; notes?: string; current?: string; behind?: number;
+  changes?: string[]; needsBuild?: boolean;
+};
+const emptyDetails = { current: "", behind: 0, changes: [] as string[], problem: "" };
 export function autoUpdate(options: {
   online: () => boolean;
+  buildMain?: () => Promise<Release>;
   prepareLocal?: () => Promise<Release | null>;
   prepare: () => Promise<Release | null>;
   save: () => Promise<boolean>;
@@ -33,7 +38,8 @@ export function autoUpdate(options: {
 }) {
   const state = reactive({
     step: "wait" as UpgradeStep,
-    phase: "idle" as "idle" | "checking" | "ready" | "installing" | "error",
+    ...emptyDetails,
+    phase: "idle" as "idle" | "available" | "building" | "checking" | "ready" | "installing" | "error",
     version: "",
     notes: "",
     message: "联网登录后会自动检查并下载签名更新",
@@ -44,11 +50,13 @@ export function autoUpdate(options: {
     checking = false;
   let pending: Promise<void> | undefined;
   let installed = false;
+  let needsBuild = false;
   function reset() {
     epoch++;
     next = nextLocal = 0;
-    checking = installed = false;
+    checking = installed = needsBuild = false;
     Object.assign(state, {
+      ...emptyDetails,
       step: "wait",
       phase: "idle",
       version: "",
@@ -60,10 +68,10 @@ export function autoUpdate(options: {
     if (checking) return pending;
     return pending = refresh(manual);
   }
-  const isInstalling = () => state.phase === "installing";
+  const active = () => state.phase === "installing" || state.phase === "building";
   async function refresh(manual: boolean) {
-    if (installed || state.phase === "installing") return;
-    const ready = state.phase === "ready";
+    if (installed || active()) return;
+    const ready = state.phase === "ready" || state.phase === "available";
     const local = options.prepareLocal && (manual || Date.now() >= nextLocal);
     const remote = options.online() && (manual || Date.now() >= next);
     if (!local && !remote) return;
@@ -94,16 +102,27 @@ export function autoUpdate(options: {
         if (run !== epoch) return;
         next = Date.now() + updateInterval;
       }
-      if (ready && (!release || release.version === state.version)) return;
+      if (ready && (!release || (release.version === state.version &&
+          !!release.needsBuild === needsBuild))) return;
       if (!release && localFailed) {
         state.phase = "error";
         state.message = "本机更新未通过校验，请重新准备更新包。当前版本可继续使用。";
         return;
       }
       if (!release && !remote && !manual) return;
+      needsBuild = !!release?.needsBuild;
+      state.current = release?.current || "";
+      state.behind = release?.behind || 0;
+      state.changes = release?.changes || [];
+      state.problem = "";
       state.version = release?.version || "";
       state.notes = release?.notes?.trim() || "";
-      if (isInstalling()) return;
+      if (active()) return;
+      if (release?.needsBuild) {
+        state.phase = "available";
+        state.message = `落后 main ${state.behind} 个版本 · ${state.version}`;
+        return;
+      }
       state.phase = release ? "ready" : "idle";
       state.message = release
         ? "新版本已就绪 · " + release.version
@@ -124,8 +143,30 @@ export function autoUpdate(options: {
     state.message = upgradeSteps.find(item => item.id === step)!.message;
   }
   async function restart() {
-    if (state.phase !== "ready") return;
+    if (state.phase !== "ready" && state.phase !== "available") return;
     const run = epoch;
+    if (state.phase === "available") {
+      state.phase = "building";
+      state.problem = "";
+      state.message = "正在后台同步、构建和验签，可以继续使用 WAO。完成后将自动保存并重启。";
+      try {
+        if (checking) await pending;
+        if (run !== epoch) return;
+        const built = await options.buildMain?.();
+        if (run !== epoch) return;
+        if (!built?.version || built.needsBuild) throw Error();
+        if (built.version !== state.version) Object.assign(state, emptyDetails);
+        needsBuild = false;
+        state.version = built.version;
+        state.notes = built.notes || "";
+      } catch (error) {
+        if (run !== epoch) return;
+        state.phase = "available";
+        state.problem = error instanceof UpdateBlocked ? error.message : "本机构建未完成，请重试。当前版本可继续使用。";
+        state.message = state.problem;
+        return;
+      }
+    }
     const requested = state.version;
     enter("wait");
     state.phase = "installing";
@@ -133,9 +174,9 @@ export function autoUpdate(options: {
     try {
       if (checking) await pending;
       if (run !== epoch) return;
-      if (requested !== state.version) {
+      if (needsBuild || requested !== state.version) {
         state.message = "检测到更新的版本，请确认版本后再次点击升级。";
-        state.phase = "ready";
+        state.phase = needsBuild ? "available" : "ready";
         return;
       }
       if (options.wait && !(await options.wait())) throw Error();
@@ -157,6 +198,7 @@ export function autoUpdate(options: {
     } catch (error) {
       if (run !== epoch) return;
       state.message = error instanceof UpdateBlocked ? error.message : reason;
+      state.problem = state.message;
       state.phase = "ready";
     }
   }

@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
 
 function parseVersion(version) {
@@ -7,18 +8,23 @@ function parseVersion(version) {
   return [Number(major), Number(minor), Number(patch), alpha === undefined ? Infinity : Number(alpha)]
 }
 
-const [sequence, installed] = process.argv.slice(2)
-if (!/^[1-9]\d*$/.test(sequence ?? '')) throw Error('无法确定 main 的构建序号')
-const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.macos.conf.json', import.meta.url), 'utf8'))
-const [major, minor, patch, alpha] = parseVersion(config.version)
-const version = `${major}.${minor}.${alpha === Infinity ? patch + 1 : patch}-alpha.${sequence}`
+export function mainVersion(base, sequence, installed) {
+  if (!/^[1-9]\d*$/.test(sequence ?? '')) throw Error('无法确定 main 的构建序号')
+  const [major, minor, patch, alpha] = parseVersion(base)
+  const version = `${major}.${minor}.${alpha === Infinity ? patch + 1 : patch}-alpha.${sequence}`
 
-if (installed !== undefined) {
-  const current = parseVersion(installed)
-  const next = parseVersion(version)
-  const difference = next.findIndex((part, index) => part !== current[index])
-  if (difference === -1 || next[difference] < current[difference]) {
-    throw Error(`main 构建版本 ${version} 需要高于本机已安装版本 ${installed}`)
+  if (installed !== undefined) {
+    const current = parseVersion(installed)
+    const next = parseVersion(version)
+    const difference = next.findIndex((part, index) => part !== current[index])
+    if (difference === -1 || next[difference] < current[difference]) {
+      throw Error(`main 构建版本 ${version} 需要高于本机已安装版本 ${installed}`)
+    }
   }
+  return version
 }
-console.log(version)
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.macos.conf.json', import.meta.url), 'utf8'))
+  console.log(mainVersion(config.version, process.argv[2], process.argv[3]))
+}

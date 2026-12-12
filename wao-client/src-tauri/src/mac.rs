@@ -560,6 +560,9 @@ fn snapshot(db: &Connection, dest: &Path, password: &str) -> Result<()> {
 #[cfg(target_os = "macos")]
 #[path = "local_update.rs"]
 mod local_update;
+#[cfg(target_os = "macos")]
+#[path = "main_update.rs"]
+mod main_update;
 
 enum PreparedUpdate {
     Server(Box<tauri_plugin_updater::Update>, Vec<u8>),
@@ -1024,7 +1027,7 @@ async fn workspace(
     let local_only = std::env::var("WAO_DESKTOP_DEV_ONLINE").as_deref() == Ok("0");
     #[cfg(feature = "live-dev")]
     match action.as_str() {
-        "prepare_update" | "prepare_local_update" | "install_update" => return Err("开发版通过源码更新".into()),
+        "prepare_update" | "prepare_local_update" | "build_main_update" | "install_update" => return Err("开发版通过源码更新".into()),
         action if action.starts_with("ui_") => return Err("开发版通过源码更新".into()),
         "login_hint" if local_only => return Ok(Value::Null),
         "open" if local_only && (args["email"].is_string() || args["profile"] != "local") => {
@@ -1057,7 +1060,7 @@ async fn workspace(
             return Ok(Value::Null);
         }
         #[cfg(target_os = "macos")]
-        if action == "prepare_local_update" {
+        if action == "prepare_local_update" || action == "build_main_update" {
             let (cookies, minimum) = {
                 let guard = state.lock().map_err(|_| "工作区已锁定")?;
                 let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("请先解锁")?;
@@ -1067,19 +1070,49 @@ async fn workspace(
                 };
                 (v.cookies.clone(), minimum)
             };
-            // Verify only the small manifest on each poll. Read the archive only for a newer version.
-            let Some((release, bytes)) = local_update::prepare(&app.path().home_dir()?, &minimum)? else {
-                return Ok(Value::Null);
+            let home = app.path().home_dir()?;
+            let current = &app.package_info().version;
+            // No vault lock during the build. Recheck the session before caching any bytes.
+            let built = if action == "build_main_update" {
+                Some(main_update::build(&home, current)?)
+            } else { None };
+            let package = match local_update::prepare(&home, &minimum) {
+                Ok(package) => package,
+                Err(_) if built.is_none() && main_update::available(&home, current, None).is_some() => None,
+                Err(_) => return Err("本机更新包未通过验证，请重新构建".into()),
             };
             let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
             let v = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)).ok_or("账号已切换")?;
-            if let Some(cached) = &v.prepared {
-                if semver::Version::parse(&release.version)?.cmp_precedence(&semver::Version::parse(cached.version())?).is_le() {
-                    return Ok(cached.metadata());
+            let mut metadata = Value::Null;
+            if let Some((release, bytes)) = package {
+                if built.is_some() && built != release.commit {
+                    return Err("更新包与本次构建不匹配，请重新检查".into());
+                }
+                let newer = match &v.prepared {
+                    Some(cached) => semver::Version::parse(&release.version)?.cmp_precedence(&semver::Version::parse(cached.version())?).is_gt(),
+                    None => true,
+                };
+                if newer {
+                    metadata = v.prepared.insert(PreparedUpdate::Local(release, bytes)).metadata();
                 }
             }
-            let update = v.prepared.insert(PreparedUpdate::Local(release, bytes));
-            return Ok(update.metadata());
+            let ready = match &v.prepared {
+                Some(PreparedUpdate::Local(release, _)) => release.commit.as_deref(),
+                _ => None,
+            };
+            if let Some(commit) = built {
+                if ready != Some(&commit) { return Err("更新包未就绪，请重新检查更新".into()); }
+                return Ok(v.prepared.as_ref().ok_or("请重新检查更新")?.metadata());
+            }
+            if let Some(tip) = main_update::available(&home, current, ready) {
+                if let Some(cached) = &v.prepared {
+                    if semver::Version::parse(cached.version())?.cmp_precedence(&semver::Version::parse(text(&tip, "version")?)?).is_gt() {
+                        return Ok(cached.metadata());
+                    }
+                }
+                return Ok(tip);
+            }
+            return Ok(metadata);
         }
         if action.starts_with("ui_") {
             return ui_update::command(&app, &state, &profile, &action, &args);
@@ -1225,6 +1258,13 @@ async fn workspace(
             return Ok(result?);
         }
         if action == "install_update" {
+            #[cfg(target_os = "macos")]
+            {
+                let saved: Vec<String> = serde_json::from_value(args["windows"].clone()).unwrap_or_default();
+                if app.webview_windows().keys().any(|label| label != "main" && !saved.contains(label)) {
+                    return Err("请先保存新打开的窗口，再重试升级".into());
+                }
+            }
             if v.prepared.as_ref().ok_or("请重新检查更新")?.version() != text(&args, "version")? {
                 return Err("版本已变化，请重新检查更新".into());
             }

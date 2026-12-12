@@ -58,7 +58,7 @@ Mac 版复用网页业务界面，在 `wao-client` 独立构建。Windows 桌面
 
 ## 开发与部署
 
-维护者从最新 `main` 开发，在本机验证后推送 `main`。两台 Mac 各自同步并在本机构建，通过 WAO 左下角升级。GitHub Actions 已停用。见[本机开发与 Mac 构建约定](docs/ci-cd.md)。
+维护者从最新 `main` 开发，在本机验证后推送 `main`。两台 Mac 各自检查更新，在 WAO 左下角查看版本差距及改动，点击后在本机构建、签名并升级。GitHub Actions 已停用。见[本机开发与 Mac 构建约定](docs/ci-cd.md)。
 
 ```bash
 mvn test

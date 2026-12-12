@@ -184,7 +184,7 @@ async function checkUi(manual = false) {
   finally { checkingUi = false }
 }
 async function applyUi() {
-  if (!ui.value?.sequence || updating.value || applyingUi.value) return
+  if (!ui.value?.sequence || updating.value || updater.state.phase === "building") return
   applyingUi.value = true
   const wasInert = document.body.inert
   document.body.inert = true
@@ -200,6 +200,15 @@ async function applyUi() {
   finally { document.body.inert = wasInert; applyingUi.value = false }
 }
 const updater = autoUpdate({
+  buildMain: !windows && import.meta.env.PROD
+    ? async () => {
+        try { return await call<{ version: string; notes?: string }>("build_main_update") }
+        catch (error) {
+          if (typeof error === "string" && /^(本机|同步|更新包|请|已有)/.test(error)) throw new UpdateBlocked(error)
+          throw error
+        }
+      }
+    : undefined,
   prepareLocal: !windows && import.meta.env.PROD
     ? () => session.value ? call("prepare_local_update") : Promise.resolve(null)
     : undefined,
@@ -209,8 +218,15 @@ const updater = autoUpdate({
   wait: () => waitForIdle(() => syncing.value || busy.value || saving.value > 0),
   save: saveForUpdate,
   install: async (version) => {
-    try { await call("install_update", { version }); }
+    try {
+      const windowsToSave = windows ? [] : await call<string[]>("ui_windows")
+      if (windowsToSave.some(label => label.startsWith("screenshot-") || label.startsWith("lookup-"))) {
+        throw new UpdateBlocked("请先结束截图、贴图或查词，再重试升级。")
+      }
+      await withSavedWindows(windowsToSave, () => call("install_update", { version, windows: windowsToSave }))
+    }
     catch (error) {
+      if (error instanceof Error && error.message.startsWith("其他窗口")) throw new UpdateBlocked(error.message)
       if (typeof error === "string" && /^(无法|请|安装包|更新包|版本)/.test(error))
         throw new UpdateBlocked(error);
       throw error;
@@ -1326,10 +1342,10 @@ defineExpose({
   pinClipboard: pinDesktopClipboard,
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
-  update: computed(() => ui.value?.pending && !["ready", "installing"].includes(updater.state.phase)
+  update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
         notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),
-  restartUpdate: () => ui.value?.pending && updater.state.phase !== "ready" ? applyUi() : updater.restart(),
+  restartUpdate: () => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase) ? applyUi() : updater.restart(),
   preference,
   open,
   lock,
@@ -1576,17 +1592,20 @@ defineExpose({
       <p v-if="installedVersion">安装包版本 {{ installedVersion }}</p>
       <p v-if="ui">界面版本 UI {{ ui.version }}</p>
       <p v-if="ui?.pending" role="status">界面更新已就绪 · UI {{ ui.pending }}</p>
-      <WaoButton v-if="ui?.pending" :disabled="updating" @click="applyUi">保存并刷新</WaoButton>
+      <WaoButton v-if="ui?.pending" :disabled="updating || updater.state.phase === 'building'" @click="applyUi">保存并刷新</WaoButton>
       <p v-if="ui?.recovery">界面资源缺失，下次启动恢复上一版。</p>
       <p v-if="uiMessage" role="status">{{ uiMessage }}</p>
       <p>{{ updater.state.message }}</p>
-      <WaoButton v-if="updater.state.phase === 'ready'" @click="updater.restart"
-        >重启并升级</WaoButton
-      >
+      <details v-if="updater.state.changes.length">
+        <summary>落后 {{ updater.state.behind }} 个版本 · 最近更新</summary>
+        <ul><li v-for="(change, index) in updater.state.changes" :key="index">{{ change }}</li></ul>
+      </details>
+      <WaoButton v-if="updater.state.phase === 'available'" :disabled="applyingUi" @click="updater.restart">构建并自动重启升级</WaoButton>
+      <WaoButton v-else-if="updater.state.phase === 'ready'" :disabled="applyingUi" @click="updater.restart">重启并升级</WaoButton>
       <WaoButton
         v-else
         :disabled="
-          (windows && !session.online) || updating || updater.state.phase === 'checking'
+          (windows && !session.online) || updating || ['checking', 'building'].includes(updater.state.phase)
         "
         @click="updater.check(true); checkUi(true)"
         >检查更新</WaoButton

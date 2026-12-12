@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo '需要 macOS' >&2; exit 1; }
 mode=${1:-local}
-unset WAO_LOCAL_UPDATE_PIN
+unset WAO_LOCAL_UPDATE_PIN WAO_MAIN_COMMIT
 verify_main() {
   case "$(git remote get-url origin)" in
     https://github.com/wayuwadi/wao.git|https://github.com/wayuwadi/wao|git@github.com:wayuwadi/wao.git|ssh://git@github.com/wayuwadi/wao.git) ;;
@@ -30,6 +30,7 @@ case "$mode" in
       [[ "$(uname -m)" == arm64 ]] || { echo 'main-update 需要 Apple 芯片原生终端' >&2; exit 1; }
       unset WAO_FROZEN_UI
       commit=$(git rev-parse HEAD)
+      export WAO_MAIN_COMMIT="$commit"
       verify_main
       sequence=$(git rev-list --first-parent --count "$commit")
       requested_version=$(node scripts/mac-main-version.mjs "$sequence")
@@ -91,6 +92,9 @@ echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO Mac.app"
 if [[ "$mode" == local-update || "$mode" == main-update ]]; then
+  if [[ "$mode" == main-update ]]; then
+    /usr/libexec/PlistBuddy -c "Add :WAOMainCommit string $commit" "$app/Contents/Info.plist"
+  fi
   bash scripts/sign-local-mac.sh "$app"
 fi
 codesign --verify --deep --strict "$app"

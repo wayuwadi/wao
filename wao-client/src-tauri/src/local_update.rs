@@ -15,6 +15,7 @@ struct Envelope {
 #[derive(Deserialize)]
 pub struct Release {
     pub version: String,
+    pub commit: Option<String>,
     pub notes: String,
     sha256: String,
 }

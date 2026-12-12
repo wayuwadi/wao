@@ -185,3 +185,67 @@ it("Windows 每分钟检查新包，断网、无更新或验签失败时保留�
     expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.0-alpha.37");
   } finally { vi.useRealTimers(); }
 });
+
+const mainTip = {
+  version: "2.0.0-alpha.25", current: "2.0.0-alpha.23",
+  behind: 2, changes: ["优化小记工具", "修复聊天滚动"], needsBuild: true,
+};
+it("只报告落后版本，点击一次后后台构建，验签成功才等待保存、安装与重启", async () => {
+  const opts = setup();
+  let finish!: (v: {version: string}) => void;
+  const buildMain = vi.fn(() => new Promise<{version:string}>(resolve => { finish = resolve }));
+  const wait = vi.fn(async () => true);
+  const u = autoUpdate({ ...opts, wait, prepareLocal: async () => mainTip, buildMain });
+  await u.check();
+  expect(u.state).toMatchObject({ phase: "available", behind: 2, changes: mainTip.changes });
+  expect(buildMain).not.toHaveBeenCalled();
+  const update = u.restart();
+  await u.restart();
+  await u.check(true);
+  expect(u.state.phase).toBe("building");
+  expect(buildMain).toHaveBeenCalledOnce();
+  expect(wait).not.toHaveBeenCalled();
+  expect(opts.save).not.toHaveBeenCalled();
+  finish({ version: "2.0.0-alpha.26" });
+  await update;
+  expect(wait).toHaveBeenCalledBefore(opts.save);
+  expect(opts.save).toHaveBeenCalledBefore(opts.install);
+  expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.0-alpha.26");
+  expect(relaunch).toHaveBeenCalledOnce();
+});
+it("构建失败可重试，保存被拦截后复用已验签的包", async () => {
+  const opts = setup();
+  const buildMain = vi.fn().mockRejectedValueOnce(Error()).mockResolvedValue({version:mainTip.version});
+  const u = autoUpdate({ ...opts, prepareLocal: async () => mainTip, buildMain });
+  await u.check();
+  await u.restart();
+  expect(u.state.phase).toBe("available");
+  expect(u.state.problem).toContain("重试");
+  opts.save.mockResolvedValueOnce(false);
+  await u.restart();
+  expect(u.state.phase).toBe("ready");
+  expect(opts.install).not.toHaveBeenCalled();
+  await u.restart();
+  expect(buildMain).toHaveBeenCalledTimes(2);
+  expect(opts.install).toHaveBeenCalledOnce();
+});
+it("构建期间退出账号不会在下一会话自动重启", async () => {
+  const opts = setup();
+  const u = autoUpdate({ ...opts, prepareLocal: async () => mainTip, buildMain: async () => ({ version: mainTip.version }) });
+  await u.check();
+  const upgrade = u.restart();
+  u.reset();
+  await upgrade;
+  expect(u.state).toMatchObject({ phase:"idle", changes:[], behind:0 });
+  expect(opts.install).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
+});
+it("同一版本手动构建就绪时更新入口，未点击绝不重启", async () => {
+  const opts = setup();
+  const prepareLocal = vi.fn().mockResolvedValueOnce(mainTip).mockResolvedValue({...mainTip, needsBuild:false});
+  const u = autoUpdate({ ...opts, prepareLocal });
+  await u.check();
+  await u.check(true);
+  expect(u.state.phase).toBe("ready");
+  expect(opts.install).not.toHaveBeenCalled();
+});
