@@ -198,24 +198,60 @@ function drawBlur(
   scaleX: number,
   scaleY: number,
 ) {
-  if (rect.width < 2 || rect.height < 2) return
-  ctx.save()
-  ctx.beginPath()
-  ctx.rect(rect.x, rect.y, rect.width, rect.height)
-  ctx.clip()
-  ctx.filter = `blur(${radius}px)`
-  ctx.drawImage(
-    source,
-    rect.x * scaleX,
-    rect.y * scaleY,
-    rect.width * scaleX,
-    rect.height * scaleY,
-    rect.x,
-    rect.y,
-    rect.width,
-    rect.height,
-  )
-  ctx.restore()
+  if (rect.width <= 0 || rect.height <= 0) return
+  // Some WebKit builds accept ctx.filter without applying it to drawImage.
+  // Smooth a reduced image in both axes and render only the processed pixels.
+  const reduced = document.createElement('canvas')
+  const step = Math.max(radius / 2, rect.width / 1280, rect.height / 1280)
+  reduced.width = Math.max(1, Math.ceil(rect.width / step))
+  reduced.height = Math.max(1, Math.ceil(rect.height / step))
+  const buffer = reduced.getContext('2d', { willReadFrequently: true })
+  if (!buffer) throw new Error('无法生成模糊区域')
+  buffer.imageSmoothingQuality = 'high'
+  buffer.drawImage(source, rect.x * scaleX, rect.y * scaleY, rect.width * scaleX, rect.height * scaleY,
+    0, 0, reduced.width, reduced.height)
+  const pixels = buffer.getImageData(0, 0, reduced.width, reduced.height)
+  smoothPixels(pixels)
+  buffer.putImageData(pixels, 0, 0)
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(reduced, rect.x, rect.y, rect.width, rect.height)
+}
+
+// Apply two separable [1, 2, 1] kernels with replicated edge samples.
+// Work on the small image so a large drag does not read the full Retina canvas.
+export function smoothPixels({ data, width, height }: ImageData) {
+  const row = width * 4
+  const tmp = new Uint8ClampedArray(data.length)
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const offset = y * row + x * 4
+        const left = x ? offset - 4 : offset
+        const right = x + 1 < width ? offset + 4 : offset
+        for (let c = 0; c < 4; c++) {
+          tmp[offset + c] = (data[left + c]! + 2 * data[offset + c]! + data[right + c]!) / 4
+        }
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      const above = Math.max(y - 1, 0) * row
+      const below = Math.min(y + 1, height - 1) * row
+      for (let i = 0; i < row; i++) {
+        data[y * row + i] = (tmp[above + i]! + 2 * tmp[y * row + i]! + tmp[below + i]!) / 4
+      }
+    }
+  }
+}
+
+export function sourcePixelRect(rect: Rect, scaleX: number, scaleY: number, pixels: { width: number; height: number }): Rect {
+  const width = Math.min(pixels.width, Math.max(1, Math.round(rect.width * scaleX)))
+  const height = Math.min(pixels.height, Math.max(1, Math.round(rect.height * scaleY)))
+  return {
+    x: Math.max(0, Math.min(pixels.width - width, Math.round(rect.x * scaleX))),
+    y: Math.max(0, Math.min(pixels.height - height, Math.round(rect.y * scaleY))),
+    width,
+    height,
+  }
 }
 
 export function renderOverlayScene(
@@ -243,10 +279,11 @@ export function renderOverlayScene(
   }
 
   // 四边分块遮罩，保持选区内 100% 原色不失真
-  const x = Math.round(active.x)
-  const y = Math.round(active.y)
-  const w = Math.round(active.width)
-  const h = Math.round(active.height)
+  const crop = sourcePixelRect(active, scaleX, scaleY, sourcePixels)
+  const x = crop.x / scaleX
+  const y = crop.y / scaleY
+  const w = crop.width / scaleX
+  const h = crop.height / scaleY
   ctx.fillRect(0, 0, viewport.width, y)
   ctx.fillRect(0, y + h, viewport.width, viewport.height - (y + h))
   ctx.fillRect(0, y, x, h)
@@ -271,7 +308,7 @@ export function renderOverlayScene(
   ctx.save()
   ctx.strokeStyle = theme.selectionRing
   ctx.lineWidth = selection ? 2 : 2.5
-  ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1))
+  ctx.strokeRect(x, y, w, h)
 
   if (selection) {
     const pts = handlePoints({ x, y, width: w, height: h })
@@ -384,8 +421,8 @@ export async function exportCroppedPng(
 ): Promise<{ blob: Blob; base64: string; pixelWidth: number; pixelHeight: number }> {
   const scaleX = sourcePixels.width / viewport.width
   const scaleY = sourcePixels.height / viewport.height
-  const pw = Math.max(1, Math.round(selection.width * scaleX))
-  const ph = Math.max(1, Math.round(selection.height * scaleY))
+  const crop = sourcePixelRect(selection, scaleX, scaleY, sourcePixels)
+  const { width: pw, height: ph } = crop
 
   const canvas = document.createElement('canvas')
   canvas.width = pw
@@ -395,10 +432,10 @@ export async function exportCroppedPng(
 
   ctx.drawImage(
     source,
-    selection.x * scaleX,
-    selection.y * scaleY,
-    selection.width * scaleX,
-    selection.height * scaleY,
+    crop.x,
+    crop.y,
+    pw,
+    ph,
     0,
     0,
     pw,
@@ -408,7 +445,7 @@ export async function exportCroppedPng(
   ctx.save()
   ctx.scale(scaleX, scaleY)
   for (const item of annotations) {
-    drawAnnotation(ctx, item, source, scaleX, scaleY, { x: selection.x, y: selection.y })
+    drawAnnotation(ctx, item, source, scaleX, scaleY, { x: crop.x / scaleX, y: crop.y / scaleY })
   }
   ctx.restore()
 

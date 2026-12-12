@@ -812,7 +812,7 @@ fn create_pin(
                     && pin.y < top + m.size().height as f64 / scale - 20.0
             })
     {
-        (pin.x, pin.y) = centered_position(app, w, h);
+        (pin.x, pin.y) = centered_position(pin_monitor(app).as_ref(), w, h);
     }
     let (x, y, hidden, all_spaces, on_top) =
         (pin.x, pin.y, pin.hidden, pin.all_spaces, pin.always_on_top);
@@ -1097,34 +1097,59 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
     });
 }
 
+// Tao reports the macOS cursor in the primary display's physical pixels,
+// while monitor_from_point uses the global CoreGraphics coordinate space.
+fn pin_monitor(app: &tauri::AppHandle) -> Option<tauri::Monitor> {
+    let primary = app.primary_monitor().ok().flatten()?;
+    #[cfg(target_os = "macos")]
+    if let Ok(cursor) = app.cursor_position() {
+        let pt = cursor.to_logical::<f64>(primary.scale_factor());
+        if let Ok(Some(monitor)) = app.monitor_from_point(pt.x, pt.y) {
+            return Some(monitor);
+        }
+    }
+    Some(primary)
+}
+
+fn clipboard_image_size(pw: u32, ph: u32, scale: f64, max_w: f64, max_h: f64) -> (f64, f64) {
+    let (w, h) = (pw.max(1) as f64 / scale, ph.max(1) as f64 / scale);
+    let factor = 1.0_f64.min(max_w / w).min(max_h / h);
+    ((w * factor).round().max(50.), (h * factor).round().max(40.))
+}
+
 fn create_pin_from_clipboard(app: &tauri::AppHandle) -> std::result::Result<String, String> {
+    let monitor = pin_monitor(app);
     match platform_read_clipboard()? {
         ClipboardPayload::Png(bytes) => {
             let (pw, ph) = read_png_dimensions(&bytes).unwrap_or((360, 240));
-            let scale = app
-                .primary_monitor()
-                .ok()
-                .flatten()
-                .map(|m| m.scale_factor())
-                .unwrap_or(2.0);
-            let w = ((pw as f64) / scale).clamp(160.0, 900.0);
-            let h = ((ph as f64) / scale).clamp(100.0, 700.0);
-            let (cx, cy) = centered_position(app, w, h);
+            let (scale, max_w, max_h) = monitor
+                .as_ref()
+                .map(|m| {
+                    let scale = m.scale_factor();
+                    (
+                        scale,
+                        (m.size().width as f64 * 0.9 / scale).min(900.),
+                        (m.size().height as f64 * 0.9 / scale).min(700.),
+                    )
+                })
+                .unwrap_or((2., 900., 700.));
+            let (w, h) = clipboard_image_size(pw, ph, scale, max_w, max_h);
+            let (cx, cy) = centered_position(monitor.as_ref(), w, h);
             spawn_pin_window(app, "image".into(), Some(bytes), None, cx, cy, w, h)
         }
         ClipboardPayload::Text(text) => {
             let lines = text.lines().count().clamp(2, 16) as f64;
             let w = 360.0;
             let h = (64.0 + lines * 24.0).clamp(120.0, 480.0);
-            let (cx, cy) = centered_position(app, w, h);
+            let (cx, cy) = centered_position(monitor.as_ref(), w, h);
             spawn_pin_window(app, "text".into(), None, Some(text), cx, cy, w, h)
         }
         ClipboardPayload::Empty => Err("剪贴板中没有可贴图的图片或文字".into()),
     }
 }
 
-fn centered_position(app: &tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
-    if let Ok(Some(mon)) = app.primary_monitor() {
+fn centered_position(monitor: Option<&tauri::Monitor>, w: f64, h: f64) -> (f64, f64) {
+    if let Some(mon) = monitor {
         let s = mon.scale_factor();
         let mw = (mon.size().width as f64) / s;
         let mh = (mon.size().height as f64) / s;
@@ -1986,6 +2011,23 @@ mod tests {
         assert_eq!(state.take_result("bridge-chat-b", "key"), None);
         assert_eq!(state.take_result("bridge-chat-a", "key"), Some(vec![1, 2]));
         assert_eq!(state.take_result("bridge-chat-a", "key"), None);
+    }
+
+    #[test]
+    fn fit_clipboard_image_to_cursor_screen_preserves_ratio() {
+        assert_eq!(
+            clipboard_image_size(1200, 600, 2., 900., 700.),
+            (600., 300.)
+        );
+        assert_eq!(
+            clipboard_image_size(1200, 600, 1., 900., 700.),
+            (900., 450.)
+        );
+        assert_eq!(
+            clipboard_image_size(1200, 2400, 1., 900., 700.),
+            (350., 700.)
+        );
+        assert_eq!(clipboard_image_size(0, 1, 2., 900., 700.), (50., 40.));
     }
 
     #[test]
