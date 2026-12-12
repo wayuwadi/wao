@@ -44,9 +44,6 @@ mod cli_grant;
 #[cfg(target_os = "macos")]
 #[path = "local_files.rs"]
 mod local_files;
-#[cfg(target_os = "macos")]
-#[path = "music.rs"]
-mod music;
 
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
@@ -1199,8 +1196,6 @@ async fn workspace(
             screenshot::lock_cleanup(&app);
             let archive = (v.root.join("screenshots").join(format!("{}.db", v.profile)), v.screenshot_key.clone());
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
-            #[cfg(target_os = "macos")]
-            music::clear(&app);
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
@@ -1269,12 +1264,6 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
-        #[cfg(target_os = "macos")]
-        if action == "music" {
-            let session = v.cookies.clone();
-            drop(guard);
-            return music::run(&app, state, session, &profile, &args);
-        }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
             let files = v.files.clone();
@@ -1402,8 +1391,6 @@ async fn workspace(
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
-            #[cfg(target_os = "macos")]
-            music::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {

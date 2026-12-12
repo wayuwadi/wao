@@ -80,25 +80,21 @@ describe('统一主菜单', () => {
       vi.unstubAllGlobals()
     }
   })
-  it('切换账号时移除音乐播放信息，侧栏折叠后仍有入口', async () => {
+  it.each(['网页', 'Mac'])('%s 侧栏展开或折叠都隐藏音乐，不调用旧播放器', async (platform) => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
     await router.push('/')
-    const music = vi.fn().mockResolvedValue({ open: true, title: '测试播放', playing: true })
-    vi.stubGlobal('waoMusic', music)
-    const session = useSessionStore()
-    session.account = { accountId: 'a', member: { id: 'first' } } as AuthSession
-    const view = mount(SideNav, { global: { plugins: [router], stubs: { teleport: true } } })
+    const music = vi.fn()
+    if (platform === 'Mac') vi.stubGlobal('waoMusic', music)
+    const nav = useNavStore()
+    const view = mount(SideNav, { global: { plugins: [router] } })
     try {
+      for (const compact of [false, true]) {
+        if (nav.collapsed !== compact) nav.toggleCollapse()
+        await flushPromises()
+        expect(view.find('[aria-label="网易云音乐"], [aria-label="音乐播放控制"], a[href*="music.163.com"]').exists()).toBe(false)
+        expect(view.find('.user-row').exists()).toBe(true)
+      }
       expect(music).not.toHaveBeenCalled()
-      useNavStore().toggleCollapse()
-      await view.vm.$nextTick()
-      await view.get('button[aria-label="网易云音乐"]').trigger('click')
-      await flushPromises()
-      expect(music).toHaveBeenCalledWith({ op: 'open' })
-      expect(view.find('[aria-label="音乐播放控制"]').exists()).toBe(true)
-      session.account = { accountId: 'b', member: { id: 'second' } } as AuthSession
-      await flushPromises()
-      expect(view.find('[aria-label="音乐播放控制"]').exists()).toBe(false)
     } finally {
       view.unmount()
       vi.unstubAllGlobals()

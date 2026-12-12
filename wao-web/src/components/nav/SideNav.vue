@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import MusicPanel from './MusicPanel.vue'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
@@ -225,7 +224,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
         </div>
       </div>
     </nav>
-    <MusicPanel :key="session.readOwner" :compact="isCollapsed" />
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
     <div class="user-row">
       <button

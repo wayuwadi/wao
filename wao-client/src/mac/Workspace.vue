@@ -1341,7 +1341,6 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
-  music: (args: unknown) => call("music", args),
   localFile: (args: unknown) => call("local_file", args),
   focusWorkspace: async () => {
     const main = getCurrentWindow();
