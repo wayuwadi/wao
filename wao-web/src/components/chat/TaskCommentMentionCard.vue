@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { taskCommentPreview, type TaskCommentPreview } from '@/api/conversations'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import ChatMessageCard from './ChatMessageCard.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 
@@ -50,11 +51,8 @@ onBeforeUnmount(close)
 </script>
 
 <template>
-  <button class="im-task-mention" type="button" aria-haspopup="dialog" aria-label="预览任务评论" @click.stop="load">
-    <i class="ri-at-line" aria-hidden="true" />
-    <span>{{ mine ? '你在任务评论中提到了对方' : '在任务评论中提到了你' }}</span>
-    <i class="ri-arrow-right-s-line" aria-hidden="true" />
-  </button>
+  <ChatMessageCard kind="comment" :title="mine ? '你在任务评论中提到了对方' : '在任务评论中提到了你'"
+    action="查看评论" action-label="预览任务评论" @preview="load" />
   <SettingsDialogShell v-if="open" title="任务评论预览" icon="ri-chat-quote-line"
     width="520px" height="auto" appearance="compact" @close="close">
     <p v-if="loading" aria-busy="true"></p>
@@ -73,14 +71,6 @@ onBeforeUnmount(close)
 </template>
 
 <style scoped>
-.im-task-mention {
-  display: flex;
-  align-items: center;
-  text-align: start;
-  gap: var(--wao-space-1);
-  padding: 0;
-  min-height: var(--wao-control-height);
-}
 .task-comment-preview-title {
   margin: 0;
   font-size: var(--wao-font-section);

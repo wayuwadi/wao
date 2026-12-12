@@ -21,6 +21,7 @@ import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 const samplePaneWidth = ref(236)
 const demoShowSubs = ref(true), demoShowDone = ref(false), demoCollapsed = ref(false)
 import WaoLogo from '@/components/WaoLogo.vue'
+import ChatMessageCard from '@/components/chat/ChatMessageCard.vue'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { personalNavigationIcon } from '@/config/navigationIcons'
@@ -140,6 +141,16 @@ const projectDemoName = ref('阅读计划（演示）')
 const projectDemoVisible = ref('show')
 const sampleError = ref('')
 const feedback = ref('')
+const cardExample = ref('')
+const messageCards = [
+  { kind: 'note', title: '沿着河岸找颜色', context: '发送时的副本', action: '查看全文',
+    excerpt: '从桥下出发，沿途记下三种颜色。回到工作室，把它们拼成一张明信片。' },
+  { kind: 'task', title: '确认二层展厅的布展时间', action: '打开待办',
+    fields: [{ label: '当前状态', value: '进行中' }, { label: '截止日期', value: '2026-12-18' }] },
+  { kind: 'event', title: '周末工作坊', action: '打开日历',
+    fields: [{ label: '日期', value: '2026-12-19' }] },
+  { kind: 'drawing', title: '展厅动线与布置草图', action: '查看草图' },
+] satisfies InstanceType<typeof ChatMessageCard>['$props'][]
 
 type State = 'loading' | 'empty' | 'draft' | 'saving' | 'saved' | 'error' | 'conflict'
 const states: { id: State; label: string; title: string; description: string; icon: string }[] = [
@@ -461,6 +472,16 @@ const detailLabels = ref('')
                 <p>说明需要被看见，也可以轻一点。不叠加强阴影。</p></WaoCard
               >
             </div>
+          </section>
+          <section class="reference-section">
+            <h2>聊天卡片 · 示例</h2>
+            <div class="message-card-examples">
+              <ChatMessageCard v-for="card in messageCards" :key="card.kind" v-bind="card" @preview="cardExample = card.title" />
+            </div>
+            <SettingsDialogShell v-if="cardExample" :title="cardExample" :theme="theme" width="420px"
+              height="auto" appearance="compact" @close="cardExample = ''">
+              <p>这是聊天卡片示例，内容仅用于预览。</p>
+            </SettingsDialogShell>
           </section>
           <section class="reference-section">
             <h2>主清单与日常区</h2>
@@ -1152,6 +1173,12 @@ small {
 }
 .two-columns .wao-field {
   margin-bottom: var(--wao-space-2);
+}
+.message-card-examples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--wao-space-2);
 }
 .card-grid {
   display: grid;

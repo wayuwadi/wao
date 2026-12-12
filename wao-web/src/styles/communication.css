@@ -815,27 +815,24 @@
 .im-rich .tiptap { min-height: 2em; outline: none; padding: 2px 0; overflow-wrap: anywhere; line-height: 1.6; }
 .im-formatted { overflow-wrap: anywhere; white-space: normal; }
 .im-formatted p, .im-rich p { margin: 0; }
-.im .im-bubble.im-bot-card {
+.im .im-bubble:has(> .chat-message-card) {
   padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--rim);
-  background: var(--wao-bg-card);
+  background: transparent;
+  border-radius: var(--wao-radius-card);
+  backdrop-filter: none;
 }
+.im-message-located .chat-message-card { outline: 2px solid var(--tone); }
+.im .im-packet:has(.chat-message-card) { max-width: 100%; }
+.im .own .im-packet:has(.chat-message-card) { max-width: calc(100% - 24px); }
+.im-message:has(.chat-message-card).continued { margin-top: var(--wao-space-1); }
 .im-bot-card .im-formatted p {
-  padding: 0 14px;
-  margin: 9px 0;
   white-space: pre-line;
 }
-.im-bot-card .im-formatted p:first-child {
-  padding: 8px 14px;
-  margin-top: 0;
-  background: var(--tint);
-  color: var(--ink);
-}
+.im-bot-card .im-formatted p + p { margin-top: var(--wao-space-1); }
 .im-bot-card .im-formatted a {
   display: inline-block;
-  padding: 3px 10px;
-  margin: 2px 4px 2px 0;
+  max-width: 100%;
+  padding: 4px 10px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-primary-text);
   background: var(--wao-primary-soft);
@@ -1299,6 +1296,15 @@
   .own .im-bubble-line:has(.im-receipt) .im-hover-tools { left: auto; right: 0; }
   .own .im-hover-tools::before { inset: -6px -6px -12px -6px; }
 }
+
+/* 卡片占满可用宽度时，快捷操作贴在上沿，避免伸出会话或遮挡标题。 */
+.im .im-message .im-bubble-line:has(.chat-message-card) .im-hover-tools {
+  top: auto;
+  bottom: calc(100% - 4px);
+  right: 0;
+  left: auto;
+}
+.im .im-bubble-line:has(.chat-message-card) .im-hover-tools::before { inset: -4px -4px -8px; }
 
 .im-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .im-reaction-palette {

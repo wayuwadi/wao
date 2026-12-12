@@ -1,5 +1,6 @@
 import { safeChatHtml } from './chatFormatting'
 import { chatImageType } from './chatImage'
+import { chatBotCard, chatCardLink, type ChatCardLink } from './chatCard'
 import { chatNote, type ChatNote } from './chatNote'
 
 export interface NormalizedAttachment {
@@ -10,6 +11,8 @@ export interface NormalizedAttachment {
 }
 
 export type MessageSegment =
+  | { kind: 'link'; link: ChatCardLink }
+  | { kind: 'bot'; title: string; html: string }
   | { kind: 'note'; note: ChatNote; item: NormalizedAttachment }
   | { kind: 'html'; html: string }
   | { kind: 'text'; text: string }
@@ -94,6 +97,7 @@ export function serializeRichAttachments(
 export function buildMessageSegments(input: {
   body: string
   richBody?: string | null
+  bot?: boolean
   attachments: NormalizedAttachment[]
 }): MessageSegment[] {
   const segments: MessageSegment[] = []
@@ -106,6 +110,16 @@ export function buildMessageSegments(input: {
   const byIdx = new Map(attachments.map((item) => [item.idx, item]))
   const used = new Set<number>()
   const rich = input.richBody ? safeChatHtml(input.richBody) : ''
+
+  if (!attachments.length) {
+    if (input.bot && rich) {
+      const card = chatBotCard(rich)
+      if (card) return [{ kind: 'bot', ...card }]
+    } else if (!input.bot) {
+      const link = chatCardLink(input.body, rich)
+      if (link) return [{ kind: 'link', link }]
+    }
+  }
 
   if (rich && rich.includes('data-chat-attachment')) {
     const root = document.createElement('div')

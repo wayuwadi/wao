@@ -38,6 +38,8 @@ import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import ChatFileCard from './ChatFileCard.vue'
+import ChatMessageCard from './ChatMessageCard.vue'
+import ChatLinkCard from './ChatLinkCard.vue'
 import ChatNoteCard from './ChatNoteCard.vue'
 import { chatFileKind } from '@/utils/chatFilePreview'
 import { chatImageType } from '@/utils/chatImage'
@@ -110,7 +112,7 @@ const messageSegments = computed(() => {
         })
       }
     }
-    map.set(m.seq, buildMessageSegments({ body: m.body, richBody: m.richBody, attachments: list }))
+    map.set(m.seq, buildMessageSegments({ body: m.body, richBody: m.richBody, attachments: list, bot: m.senderId.startsWith('bot:') }))
   }
   return map
 })
@@ -163,10 +165,10 @@ function openMessageLink(event: MouseEvent) {
   if (event.defaultPrevented || event.button > 1 || !(event.target instanceof Element)) return
   if (event.target.closest('.im-link-options') && showMessageLinkMenu(event)) return
   const anchor = messageAnchor(event.target)
-  if (anchor) messageLinks.activate(event, anchor.href, anchor.textContent || '')
+  if (anchor) messageLinks.activate(event, anchor.href, anchor.dataset.linkLabel ?? anchor.textContent ?? '')
 }
 function messageAnchor(element: Element) {
-  return element.closest<HTMLAnchorElement>('.im-body a[href], .im-formatted a[href]')
+  return element.closest<HTMLAnchorElement>('.im-body a[href], .im-formatted a[href], a.im-card-link[href]')
 }
 function showMessageLinkMenu(event: MouseEvent | KeyboardEvent) {
   if (!(event.target instanceof Element)) return false
@@ -174,7 +176,7 @@ function showMessageLinkMenu(event: MouseEvent | KeyboardEvent) {
   const anchor = trigger ? trigger.previousElementSibling : messageAnchor(event.target)
   if (!(anchor instanceof HTMLAnchorElement)) return false
   const href = anchor.href
-  const target = messageLinks.targetFor(href, anchor.textContent || '')
+  const target = messageLinks.targetFor(href, anchor.dataset.linkLabel ?? anchor.textContent ?? '')
   const items: ContextAction[] = [
     { id: 'link-browser', label: '在浏览器中打开', icon: 'ri-external-link-line', run: () => messageLinks.openBrowser(href) },
     ...(target ? [{ id: 'link-sidebar', label: '在侧边栏打开', icon: 'ri-layout-left-line', run: () => messageLinks.openSidebar(target) }] : []),
@@ -2212,7 +2214,7 @@ onBeforeUnmount(() => {
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
             <template v-else>
               <div class="im-bubble-line">
-                <div class="im-bubble" :class="{ 'im-bot-card': m.richBody && m.senderId.startsWith('bot:') }" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
+                <div class="im-bubble" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
                     <img
@@ -2229,6 +2231,10 @@ onBeforeUnmount(() => {
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
                   <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
                     <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
+                    <ChatMessageCard v-else-if="seg.kind === 'bot'" class="im-bot-card" kind="bot" :title="seg.title">
+                      <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
+                    </ChatMessageCard>
+                    <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" />
                     <ChatNoteCard v-else-if="seg.kind === 'note'" :note="seg.note" :item="seg.item" :mine="mine(m)" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
