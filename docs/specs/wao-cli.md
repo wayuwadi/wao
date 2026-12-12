@@ -1,5 +1,7 @@
 # WAO CLI 规格与能力台账
 
+小记「分享到聊天」复用交互式成员会话和[成员消息附件](../api.md#成员消息)，需用户选择会话并确认发送。CLI 的 `notes create` 仍只创建小记，工作区 MCP 令牌不获得收件人查询、聊天发送或附件读取权限。未来支持自动化分享前需单独设计收件人确认与会话授权。
+
 星狮 DevOps 设备授权使用 `wao connections devops status|environments|sync|restore`，以及本机 stdio 工具 `devops_environments`。需要新 `vault_devops` CLI 操作授权，管理范围为当前成员和设备的密文条目。CLI 固定使用星狮官方服务地址，优先验证 WAO 授权，再检查团队 CLI 的既有本机授权。授权密钥留在同一设备的 macOS 钥匙串。见 [密码本 CLI API](../api.md#密码本-cli) 和 [CLI 使用说明](../../wao-cli/README.md#星狮-devops)。
 
 MySQL 只读 MCP 使用 `wao connections mysql authorize` 和 `wao connections mysql status|sync|serve 实例名`。需要显式 `vault_mysql` CLI 授权。`serve` 为本机 stdio 入口，先用只读探针验证 WAO 优先的实例授权，再启动只读 DBHub；工作区 MCP 不新增 MySQL 查询工具。`wao auth revoke-self` 通过隐藏输入吊销当次指定的令牌。见 [MySQL CLI 使用说明](../../wao-cli/README.md#mysql-mcp)。

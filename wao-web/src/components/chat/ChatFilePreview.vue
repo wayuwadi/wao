@@ -73,6 +73,7 @@ onBeforeUnmount(() => request?.abort())
       </template>
     </div>
     <template #footer>
+      <slot name="actions" />
       <span v-if="size !== undefined" class="preview-size">{{ formatResourceBytes(size) }}</span>
       <ChatFileDownload v-if="url" :url="url" :name="name" class="preview-download" v-slot="{ saving }">
         <i class="ri-download-2-line" aria-hidden="true" /> {{ saving ? '正在下载…' : '下载原文件' }}

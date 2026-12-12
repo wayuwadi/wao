@@ -105,7 +105,7 @@ describe('小记集中记录空间', () => {
     await card.get('.note-more-actions').trigger('click')
     await flushPromises()
     const menu = new DOMWrapper(document.body).get('[role="menu"]')
-    expect(menu.findAll('button').map(b => b.text())).toEqual(['分享设置', '置顶'])
+    expect(menu.findAll('button').map(b => b.text())).toEqual(['分享到聊天', '分享设置', '置顶'])
     await menu.findAll('button').find(button => button.text() === '置顶')!.trigger('click'); await flushPromises()
     expect(savePreference).toHaveBeenCalledWith('note-pins-v1', '["one"]')
     expect(card.get<HTMLInputElement>('[aria-label="小记标题"]').element.value).toBe('保留手写标题')

@@ -37,6 +37,7 @@ import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import ChatFileCard from './ChatFileCard.vue'
+import ChatNoteCard from './ChatNoteCard.vue'
 import { chatFileKind } from '@/utils/chatFilePreview'
 import { chatImageType } from '@/utils/chatImage'
 import {
@@ -832,7 +833,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m, pending) })
-    if (m.body && !m.taskCommentMention) items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+    if (m.body && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'note') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
@@ -2199,6 +2200,7 @@ onBeforeUnmount(() => {
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
                   <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
                     <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
+                    <ChatNoteCard v-else-if="seg.kind === 'note'" :note="seg.note" :item="seg.item" :mine="mine(m)" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
                         v-for="img in seg.items"

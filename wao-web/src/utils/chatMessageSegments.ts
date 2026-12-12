@@ -1,5 +1,6 @@
 import { safeChatHtml } from './chatFormatting'
 import { chatImageType } from './chatImage'
+import { chatNote, type ChatNote } from './chatNote'
 
 export interface NormalizedAttachment {
   idx: number
@@ -9,6 +10,7 @@ export interface NormalizedAttachment {
 }
 
 export type MessageSegment =
+  | { kind: 'note'; note: ChatNote; item: NormalizedAttachment }
   | { kind: 'html'; html: string }
   | { kind: 'text'; text: string }
   | { kind: 'images'; items: NormalizedAttachment[] }
@@ -96,6 +98,11 @@ export function buildMessageSegments(input: {
 }): MessageSegment[] {
   const segments: MessageSegment[] = []
   const attachments = input.attachments
+  if (!input.richBody && attachments.length === 1 && attachments[0]?.idx === 0) {
+    const item = attachments[0]
+    const note = chatNote(input.body, item.fileName)
+    if (note) return [{ kind: 'note', note, item }]
+  }
   const byIdx = new Map(attachments.map((item) => [item.idx, item]))
   const used = new Set<number>()
   const rich = input.richBody ? safeChatHtml(input.richBody) : ''
