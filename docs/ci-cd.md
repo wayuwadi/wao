@@ -41,6 +41,18 @@ bash wao-client/scripts/build-mac.sh main-update
 
 交付时记录提交 SHA、Mac 构建版本和更新就绪情况。用户点击后核对实际运行版本及关键功能。两台机器分别核对。
 
+## main 更新群通知
+
+指定一台常用 Mac 安装 [main 通知脚本](../scripts/main_notify.py)。它由当前用户的 launchd 每分钟读取官方仓库的 `main`，通过[群机器人接口](api.md#成员消息)投递更新卡片。通知独立于编译、安装和生产发布。只在一台机器上启用，避免多个通知任务向同一群重复发送。
+
+在消息通知群取得专用机器人的 Webhook 地址，运行 `python3 scripts/main_notify.py install` 后在隐藏提示中输入。地址只接受 WAO 线上群机器人，密钥保存在 macOS 钥匙串中。首次安装以当时的远端提交为起点。运行副本、独立裸仓库和投递进度位于 `~/Library/Application Support/WAO-Main-Notify`。更新脚本或更换机器人后再次安装会保留进度。任务不执行远端仓库代码。
+
+直接推送和合并均按第一父链顺序发送，每轮最多五条。机器休眠或离线时通知会延后，恢复后继续检查。只有收到有效消息序号才自动推进进度。
+
+- `python3 scripts/main_notify.py status` 查看上次结果、提交和消息序号。连接失败或机器人明确拒绝请求时，修复网络或权限后会重试。
+- 若出现 `pending`，先按提交号核对群记录。机器人接口没有幂等键，回执不确定时暂停自动重发。已收到时运行 `python3 scripts/main_notify.py resolve --sha 完整提交号 --result delivered`，确认未收到时改用 `--result retry`。
+- `python3 scripts/main_notify.py uninstall` 停用本机通知并移除专用钥匙串条目，保留投递进度。迁移到其他设备或服务端前先停用原任务。
+
 ## 网页与服务端
 
 推送 `main` 只同步代码，Mac 本机升级只更换本机 App。网页资源和服务端有单独的生产发布任务时，从受信任的 `main` 构建，沿授权的运行协调器交付。按[部署和数据保护](deployment.md)核对备份、兼容迁移、制品、回退路径以及实际线上版本。
