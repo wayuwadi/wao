@@ -80,24 +80,25 @@ describe('统一主菜单', () => {
       vi.unstubAllGlobals()
     }
   })
-  it('音乐按需检测，切换账号时关闭面板，侧栏折叠后仍有入口', async () => {
+  it('切换账号时移除音乐播放信息，侧栏折叠后仍有入口', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
     await router.push('/')
-    const cli = vi.fn().mockResolvedValue({ status: 'ready' })
-    vi.stubGlobal('waoMusic', cli)
+    const music = vi.fn().mockResolvedValue({ open: true, title: '测试播放', playing: true })
+    vi.stubGlobal('waoMusic', music)
     const session = useSessionStore()
     session.account = { accountId: 'a', member: { id: 'first' } } as AuthSession
     const view = mount(SideNav, { global: { plugins: [router], stubs: { teleport: true } } })
     try {
-      expect(cli).not.toHaveBeenCalled()
+      expect(music).not.toHaveBeenCalled()
       useNavStore().toggleCollapse()
       await view.vm.$nextTick()
       await view.get('button[aria-label="网易云音乐"]').trigger('click')
-      await vi.waitFor(() => expect(cli).toHaveBeenCalledWith({ op: 'check' }))
-      expect(view.find('[role="dialog"][aria-label="网易云音乐"]').exists()).toBe(true)
+      await flushPromises()
+      expect(music).toHaveBeenCalledWith({ op: 'open' })
+      expect(view.find('[aria-label="音乐播放控制"]').exists()).toBe(true)
       session.account = { accountId: 'b', member: { id: 'second' } } as AuthSession
       await flushPromises()
-      expect(view.find('[role="dialog"][aria-label="网易云音乐"]').exists()).toBe(false)
+      expect(view.find('[aria-label="音乐播放控制"]').exists()).toBe(false)
     } finally {
       view.unmount()
       vi.unstubAllGlobals()

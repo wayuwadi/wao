@@ -1,6 +1,8 @@
 fn main() {
     #[cfg(target_os = "macos")]
     {
+        println!("cargo:rerun-if-changed=src/music_mac.m");
+        println!("cargo:rustc-link-lib=framework=WebKit");
         println!("cargo:rerun-if-changed=src/lookup_mac.m");
         println!("cargo:rustc-link-lib=framework=Carbon");
         println!("cargo:rerun-if-changed=src/unlock.m");
@@ -22,6 +24,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
         cc::Build::new()
+            .file("src/music_mac.m")
             .file("src/task_alarm.m")
             .file("src/unlock.m")
             .file("src/lookup_mac.m")

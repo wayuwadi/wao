@@ -1199,6 +1199,8 @@ async fn workspace(
             screenshot::lock_cleanup(&app);
             let archive = (v.root.join("screenshots").join(format!("{}.db", v.profile)), v.screenshot_key.clone());
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
+            #[cfg(target_os = "macos")]
+            music::clear(&app);
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
@@ -1271,8 +1273,7 @@ async fn workspace(
         if action == "music" {
             let session = v.cookies.clone();
             drop(guard);
-            let active = || state.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|v| Arc::ptr_eq(&session, &v.cookies)));
-            return music::run(&app.path().home_dir()?, &profile, &args, active);
+            return music::run(&app, state, session, &profile, &args);
         }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
@@ -1401,6 +1402,8 @@ async fn workspace(
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
+            #[cfg(target_os = "macos")]
+            music::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {

@@ -1,131 +1,89 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
-import { musicTarget, setupCommand, type MusicItem } from '@/api/neteaseMusic'
+import { musicProgress } from '@/api/neteaseMusic'
 import MusicPanel from '@/components/nav/MusicPanel.vue'
 
-const mountPanel = () => mount(MusicPanel, { global: { stubs: { teleport: true } } })
-const song: MusicItem = { kind: 'song', name: '晚风', id: 'a'.repeat(32), originalId: '12', artist: '示例' }
+const mountPlayer = () => mount(MusicPanel, { props: { compact: false } })
+const song = { open: true, title: '晚风', artist: '示例', playing: true, time: '01:05 / 03:15' }
 
 afterEach(() => {
   delete window.waoMusic
-  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
-it('只提取官方歌曲和歌单的明文编号，移除参数和分享文本', () => {
-  expect(musicTarget('分享 https://music.163.com/#/song?id=123&userid=77')).toBe('https://music.163.com/#/song?id=123')
-  expect(musicTarget('https://y.music.163.com/m/playlist?id=456')).toBe('https://music.163.com/#/playlist?id=456')
-  expect(musicTarget('https://music.163.com.fake.test/song?id=12')).toBe('')
-  expect(musicTarget('https://music.163.com/song?id=xyz')).toBe('')
-  expect(musicTarget('歌 & 曲')).toContain(encodeURIComponent('歌 & 曲'))
+it('网页版直接打开独立的网易播放器，无需本机配置', () => {
+  const view = mountPlayer()
+  const link = view.get('a')
+  expect(link.attributes('href')).toBe('https://music.163.com/')
+  expect(link.attributes('target')).toBe('_blank')
+  expect(link.attributes('rel')).toContain('noopener')
+  expect(view.text()).not.toContain('终端')
+  view.unmount()
 })
 
-it('浏览器可回车打开歌曲，拒绝非官方链接并保留输入，Esc 退出', async () => {
-  const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  const wrapper = mountPanel()
-  const field = wrapper.get('input')
-  await field.setValue('https://example.org')
-  await wrapper.get('form').trigger('submit')
-  expect(wrapper.get('[role="alert"]').text()).toContain('完整链接')
-  expect(field.element.value).toBe('https://example.org')
-  expect(open).not.toHaveBeenCalled()
-  await field.setValue('https://music.163.com/song?id=987')
-  await wrapper.get('form').trigger('submit')
-  expect(open).toHaveBeenCalledWith('https://music.163.com/#/song?id=987', '_blank', 'noopener,noreferrer')
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-  expect(wrapper.emitted('close')).toHaveLength(1)
-  wrapper.unmount()
+it('按需打开，等待扫码时不显示假曲目或假进度，选歌后显示正在播放的信息', async () => {
+  vi.useFakeTimers()
+  const host = vi.fn().mockResolvedValueOnce({ open: true, needsLogin: true }).mockResolvedValue(song)
+  window.waoMusic = host
+  const view = mountPlayer()
+  expect(host).not.toHaveBeenCalled()
+  await view.get('.entry').trigger('click')
+  await flushPromises()
+  expect(host).toHaveBeenCalledWith({ op: 'open' })
+  expect(view.text()).toContain('扫码登录')
+  expect(view.find('.controls').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(350)
+  expect(host).toHaveBeenLastCalledWith({ op: 'status' })
+  expect(view.text()).toContain('晚风')
+  expect(view.text()).toContain('示例')
+  expect(view.text()).toContain('01:05 / 03:15')
+  await view.setProps({ compact: true })
+  expect(view.find('[aria-label="暂停"]').exists()).toBe(true)
+  view.unmount()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(host).toHaveBeenCalledTimes(2)
 })
 
-it('按账号生成配置命令，拒绝异常目录名，配置后可以重试', async () => {
-  expect(setupCommand({ status: 'login', key: '../x' })).toBe('')
-  expect(setupCommand({ status: 'ready', key: 'a'.repeat(64) })).toContain('ncm-cli logout')
-  const cli = vi.fn().mockResolvedValueOnce({ status: 'configure', key: 'a'.repeat(64) })
-    .mockResolvedValue({ status: 'ready' })
-  window.waoMusic = cli
-  const wrapper = mountPanel()
+it('切歌、暂停、继续和关闭使用同一播放器，关闭后停止检测', async () => {
+  vi.useFakeTimers()
+  const host = vi.fn().mockResolvedValue(song)
+  window.waoMusic = host
+  const view = mountPlayer()
+  await view.get('.entry').trigger('click')
   await flushPromises()
-  expect(wrapper.get('code').text()).toContain('ncm-cli configure')
-  expect(wrapper.get('code').text()).toContain('ncm-cli login')
-  expect(wrapper.find('.controls').exists()).toBe(false)
-  await wrapper.findAll('button').find(b => b.text() === '重新检测')!.trigger('click')
-  await flushPromises()
-  expect(wrapper.find('.controls').exists()).toBe(true)
-  wrapper.unmount()
+  for (const [label, op] of [['上一首','prev'],['下一首','next'],['暂停','toggle'],['播放','toggle'],['停止并关闭播放器','close']]) {
+    if (label === '暂停') host.mockResolvedValueOnce({ ...song, playing: false })
+    if (op === 'close') host.mockResolvedValueOnce({ open: false })
+    await view.get(`[aria-label="${label}"]`).trigger('click')
+    await flushPromises()
+    expect(host).toHaveBeenLastCalledWith({ op })
+  }
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(host).toHaveBeenCalledTimes(6)
+  expect(view.text()).not.toContain('晚风')
+  view.unmount()
 })
 
-it('歌单查看、返回、整单播放和歌曲播放只发送必要编号', async () => {
-  const list = { ...song, kind: 'playlist', name: '周末' }
-  const cli = vi.fn().mockResolvedValueOnce({ status: 'ready' })
-    .mockResolvedValueOnce({ status: 'ready', items: [list] })
-    .mockResolvedValueOnce({ status: 'ready', items: [song, { ...song, id: '', name: '受限' }] })
-    .mockResolvedValue({ status: 'ready' })
-  window.waoMusic = cli
-  const wrapper = mountPanel()
-  await flushPromises()
-  await wrapper.findAll('.sections button')[2]!.trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'created' })
-  await wrapper.get('.name').trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'tracks', id: list.id, originalId: '12', kind: 'playlist' })
-  expect(wrapper.get('[aria-label="播放受限"]').attributes('disabled')).toBeDefined()
-  await wrapper.get('[aria-label="播放晚风"]').trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'play', id: song.id, originalId: '12', kind: 'song' })
-  await wrapper.get('.heading button').trigger('click')
-  await wrapper.get('[aria-label="播放周末"]').trigger('click')
-  expect(cli).toHaveBeenLastCalledWith({ op: 'play', id: list.id, originalId: '12', kind: 'playlist' })
-  wrapper.unmount()
-})
-
-it('搜索和播放防重入，失败保留列表，登录失效清空曲目', async () => {
-  let resolve!: (response: unknown) => void
-  const cli = vi.fn().mockResolvedValueOnce({ status: 'ready' })
+it('迟到的进度不能让已关闭的播放器重新出现', async () => {
+  vi.useFakeTimers()
+  let resolve!: (v: unknown) => void
+  const host = vi.fn().mockResolvedValueOnce(song)
     .mockReturnValueOnce(new Promise(r => { resolve = r }))
-    .mockRejectedValueOnce('请求总量超限')
-    .mockResolvedValueOnce({ status: 'login', key: 'b'.repeat(64) })
-  window.waoMusic = cli
-  const wrapper = mountPanel()
+    .mockResolvedValueOnce({ open: false })
+  window.waoMusic = host
+  const view = mountPlayer()
+  await view.get('.entry').trigger('click')
+  await vi.advanceTimersByTimeAsync(400)
+  await view.get('[aria-label="停止并关闭播放器"]').trigger('click')
+  resolve(song)
   await flushPromises()
-  await wrapper.get('input').setValue(' 晚风 ')
-  await wrapper.get('form').trigger('submit')
-  await wrapper.get('form').trigger('submit')
-  expect(cli).toHaveBeenCalledTimes(2)
-  expect(cli).toHaveBeenLastCalledWith({ op: 'search', term: '晚风' })
-  resolve({ status: 'ready', items: [song] })
-  await flushPromises()
-  await wrapper.get('[aria-label="暂停"]').trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'pause' })
-  expect(wrapper.text()).toContain('请求总量超限')
-  expect(wrapper.get('.name').text()).toContain('晚风')
-  await wrapper.get('.sections button').trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'likes' })
-  expect(wrapper.find('.track').exists()).toBe(false)
-  expect(wrapper.text()).toContain('扫码授权')
-  wrapper.unmount()
+  expect(view.find('.controls').exists()).toBe(false)
+  view.unmount()
 })
 
-it('按需加载下一页歌单，打开歌单再返回仍保留列表', async () => {
-  const list = { ...song, kind: 'playlist', name: '曲集' }
-  const cli = vi.fn().mockResolvedValueOnce({ status: 'ready' })
-    .mockResolvedValueOnce({ status: 'ready', items: [list], nextOffset: 100 })
-    .mockResolvedValueOnce({ status: 'ready', items: [{ ...list, name: '曲集二', originalId: '34' }] })
-    .mockResolvedValueOnce({ status: 'ready', items: [] })
-  window.waoMusic = cli
-  const wrapper = mountPanel()
-  await flushPromises()
-  await wrapper.findAll('.sections button')[3]!.trigger('click')
-  await flushPromises()
-  await wrapper.get('.results .wao-button').trigger('click')
-  await flushPromises()
-  expect(cli).toHaveBeenLastCalledWith({ op: 'collected', offset: 100 })
-  expect(wrapper.findAll('.track')).toHaveLength(2)
-  await wrapper.get('.name').trigger('click')
-  await flushPromises()
-  expect(wrapper.text()).toContain('暂无内容')
-  await wrapper.get('.heading button').trigger('click')
-  expect(wrapper.findAll('.track')).toHaveLength(2)
-  wrapper.unmount()
+it('进度不超过总时长', () => {
+  expect(musicProgress('01:05 / 02:10')).toBe(50)
+  expect(musicProgress('00:00 / 00:00')).toBe(0)
+  expect(musicProgress('加载中')).toBe(0)
+  expect(musicProgress('01:10 / 00:59')).toBe(100)
 })
