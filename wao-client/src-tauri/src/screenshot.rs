@@ -719,6 +719,9 @@ pub(crate) fn start_capture_internal(
             return Err("截图已取消".into());
         }
         let _ = win.show();
+        // These WebViews are created unfocused so preloading won't take over
+        // another app. Making the NSWindow key alone doesn't focus WKWebView.
+        let _ = win.as_ref().set_focus();
         let _ = win.eval("window.dispatchEvent(new Event('wao-shot-ready'))");
         if is_cursor || focus_target.is_none() {
             focus_target = Some(win);
@@ -861,6 +864,7 @@ fn create_pin(
     }
     if !restoring {
         let _ = win.set_focus();
+        let _ = win.as_ref().set_focus();
         if let Err(error) = state
             .0
             .lock()

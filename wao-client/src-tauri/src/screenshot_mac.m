@@ -7,6 +7,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
@@ -568,6 +569,21 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
   }
 }
 
+// WebKit only delivers hover events to the key window on some macOS
+// versions. Track the overlay's own visible area, never other apps or keys.
+@interface WaoOverlayTracker : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@end
+
+@implementation WaoOverlayTracker
+- (void)mouseEntered:(NSEvent *)event {
+  NSWindow *win = self.window;
+  if (win.visible && !win.keyWindow && NSEvent.pressedMouseButtons == 0 && NSApp.active) {
+    [win makeKeyWindow];
+  }
+}
+@end
+
 void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y) {
   if (!ns_window) return;
   wao_run_on_main_sync(^{
@@ -580,6 +596,14 @@ void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y
     [win setOpaque:NO];
     [win setBackgroundColor:[NSColor clearColor]];
     [win setAcceptsMouseMovedEvents:YES];
+    static char trackerKey;
+    WaoOverlayTracker *tracker = [[WaoOverlayTracker alloc] init];
+    tracker.window = win;
+    objc_setAssociatedObject(win, &trackerKey, tracker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:tracker userInfo:nil];
+    [win.contentView addTrackingArea:area];
     // AppKit may shift normal windows below the menu bar. Reapply the full
     // display frame at overlay level, in points, including on mixed-DPI Macs.
     CGFloat primaryHeight = NSScreen.screens.firstObject.frame.size.height;

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ScreenshotOverlay from '@/components/screenshot/ScreenshotOverlay.vue'
+import type { DesktopOverlayBridge } from '@/utils/screenshot/types'
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 
 const { exportCroppedPngMock } = vi.hoisted(() => ({
@@ -118,6 +119,34 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
       pixelWidth: 200,
       pixelHeight: 120,
     })
+    wrapper.unmount()
+  })
+
+  it('副屏第一次单击即按点击处吸附，无需预先移动光标', async () => {
+    const finish = vi.fn()
+    const bridge: DesktopOverlayBridge = {
+      getSession: async () => ({
+        sessionId: 'demo', displayIndex: 1, targetMode: 'free', x: 1512, y: 0,
+        width: 1280, height: 800, pixelWidth: 1280, pixelHeight: 800, scale: 1,
+        cursorX: -400, cursorY: 12, isCursorDisplay: false,
+        windows: [{ x: 160, y: 120, width: 640, height: 432, owner: '测试窗口' }],
+        imageUrl: '/sample.png', permissions: { screen: true, accessibility: false, platform: 'macos' },
+      }),
+      finish, hitElement: vi.fn(), copyText: vi.fn(), ocr: vi.fn(), cancel: vi.fn(), openPermissionSettings: vi.fn(),
+    }
+    const wrapper = mount(ScreenshotOverlay, { props: { mode: 'desktop', desktopBridge: bridge } })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas')
+      for (const type of ['pointerdown', 'pointerup']) {
+        canvas.element.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 200, clientY: 180 }))
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F3' }))
+      await flushPromises()
+      expect(finish).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'pin', displayIndex: 1, screenX: 160, screenY: 120, width: 640, height: 432,
+      }))
+    } finally { wrapper.unmount() }
   })
 
   it('routes desktop captureForFile through waoDesktop.startScreenshot', async () => {

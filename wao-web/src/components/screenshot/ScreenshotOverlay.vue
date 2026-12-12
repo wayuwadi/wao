@@ -416,6 +416,8 @@ function onPointerDown(event: PointerEvent) {
   hasPointer.value = true
 
   if (!selection.value) {
+    // The first click may arrive before the first pointermove on another display.
+    updateHoverSnap()
     drag.value = { kind: 'create', start: pt }
     ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
     return
