@@ -158,6 +158,7 @@ it.each([false, true])(
     expect(backup).toHaveBeenCalledExactlyOnceWith({
       cloud: folder,
       server: true,
+      manual: true,
     });
     expect(view.text()).toContain(
       folder ? "已写入文件夹 · 服务器已校验" : "服务器已校验",
@@ -200,7 +201,34 @@ it("本机落库失败不能返回已确认，磁盘恢复后自动补存", asyn
   }
 });
 
-it.each(["success", "failed", "paused"])(
+it("启动后到期的服务器备份只请求静默访问钥匙串", async () => {
+  const session = {
+    profile: "a".repeat(64), account: "a", member: "m", online: true, serverEnabled: "1",
+  };
+  const backup = vi.fn();
+  remote.mockImplementation(async (cmd: string, { action, args }) => {
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "open" || action === "info") return session;
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+    if (action === "backup") {
+      backup(args);
+      throw "备份密钥需要钥匙串授权，请点击「立即备份」";
+    }
+  });
+  const view = mount(Workspace);
+  await view.vm.open({ email: "demo@example.invalid" });
+  await flushPromises();
+  expect(backup).toHaveBeenCalledExactlyOnceWith({ cloud: false, server: true, manual: false });
+  for (const dialog of view.findAll("dialog")) {
+    Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+  }
+  await view.vm.details();
+  expect(view.text()).toContain("备份密钥需要钥匙串授权");
+  view.unmount();
+});
+
+it.each(["success", "failed", "keychain", "paused"])(
   "Mac 启动自动登录只尝试一次，退出后不自动重入：%s",
   async (mode) => {
     const email = "example@example.invalid";
@@ -210,6 +238,7 @@ it.each(["success", "failed", "paused"])(
       if (action === "open") {
         calls.push(args);
         if (mode === "failed") throw Error("网络异常");
+        if (mode === "keychain") throw "钥匙串需要授权";
         return { profile: "test", member: "sample", account: "sample", online: false };
       }
       if (_cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
@@ -221,6 +250,7 @@ it.each(["success", "failed", "paused"])(
       expect(result?.accountId).toBe("sample");
       await host.lock();
     } else expect(result).toBeUndefined();
+    if (mode === "keychain") expect(view.vm.savedLogin.notice).toContain("输入 WAO 账号密码");
     expect(await host.resumeLogin!()).toBeUndefined();
     expect(calls).toEqual(mode === "paused" ? [] : [{ email, saved: true, automatic: true }]);
     expect(JSON.stringify(localStorage)).not.toContain(email);

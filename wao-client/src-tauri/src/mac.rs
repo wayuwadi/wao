@@ -1,8 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
-#[cfg(target_os = "macos")]
-use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -47,8 +45,9 @@ mod windows_alarm;
 #[cfg(windows)]
 #[path = "windows_vault.rs"]
 mod windows_vault;
-#[cfg(windows)]
-use windows_vault::secret;
+#[path = "keychain.rs"]
+mod keychain;
+use keychain::Keychain;
 #[cfg(windows)]
 fn cloud_status(_: &Path) -> Result<i32> {
     Ok(0)
@@ -270,18 +269,6 @@ fn now() -> i64 {
 }
 fn valid(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
-}
-#[cfg(target_os = "macos")]
-fn secret(id: &str, new: bool) -> Result<String> {
-    match get_generic_password(SERVICE, id) {
-        Ok(b) => Ok(String::from_utf8(b)?),
-        Err(e) if e.code() == -25300 && new => {
-            let k = random()?;
-            set_generic_password(SERVICE, id, k.as_bytes())?;
-            Ok(k)
-        }
-        Err(_) => Err("无法获取钥匙串密钥，原始资料已保留".into()),
-    }
 }
 fn connect(path: &Path, key: &str, readonly: bool) -> Result<Connection> {
     if !valid(key) {
@@ -634,7 +621,7 @@ fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     }
     Ok(v["data"].clone())
 }
-fn open(root: PathBuf, args: &Value) -> Result<Vault> {
+fn open(root: PathBuf, args: &Value, keychain: &mut Keychain) -> Result<Vault> {
     let cookies = Arc::new(reqwest::cookie::Jar::default());
     let (profile, client, identity) = if args["email"].is_string() {
         let c = Client::builder()
@@ -668,7 +655,7 @@ fn open(root: PathBuf, args: &Value) -> Result<Vault> {
     if profile != "local" && client.is_none() && !file.exists() {
         return Err("请先联网登录".into());
     }
-    let db = connect(&file, &secret(&profile, !file.exists())?, false)?;
+    let db = connect(&file, &keychain.secret(&profile, !file.exists())?, false)?;
     if let Some(identity) = identity {
         set(&db, "identity", &identity.to_string())?
     }
@@ -812,7 +799,10 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             }
             return Ok(json!(STANDARD.encode(bytes)));
         }
-        "recovery" => return Ok(json!(secret(&format!("recovery-{}", v.profile), true)?)),
+        "recovery" => {
+            let key = Keychain::Once.secret(&format!("recovery-{}", v.profile), true)?;
+            return Ok(json!(key));
+        }
         "folder" => {
             let dir = rfd::FileDialog::new()
                 .pick_folder()
@@ -877,7 +867,7 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             };
             let password = text(a, "password")?;
             let key = if password.is_empty() {
-                secret(&format!("recovery-{}", v.profile), false)?
+                Keychain::Once.secret(&format!("recovery-{}", v.profile), false)?
             } else {
                 password.to_string()
             };
@@ -1122,7 +1112,11 @@ async fn workspace(
             #[cfg(not(feature = "live-dev"))]
             let v = authenticate()?;
             #[cfg(feature = "live-dev")]
-            let v = if local_only { open(root, &args)? } else { authenticate()? };
+            let v = if local_only {
+                open(root, &args, &mut Keychain::Once)?
+            } else {
+                authenticate()?
+            };
             let response = info(&v)?;
             let label = communication_label(&v.profile);
             *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
@@ -1295,7 +1289,6 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "backup" {
-            let key = secret(&format!("recovery-{}", v.profile), false)?;
             let id = info(v)?;
             let device = text(&id, "device")?;
             let dir = read(&v.db, "folder")?.map(PathBuf::from);
@@ -1304,6 +1297,12 @@ async fn workspace(
             if !cloud && client.is_none() {
                 return Err("请先选择云盘目录或联网登录".into());
             }
+            let mut keychain = if args["manual"] == true {
+                Keychain::Once
+            } else {
+                Keychain::Silent
+            };
+            let key = keychain.secret(&format!("recovery-{}", v.profile), false)?;
             let temp = Scratch(v.root.join(format!("{}.partial", random()?)));
             snapshot(&v.db, &temp.0, &key)?;
             if client.is_some() {

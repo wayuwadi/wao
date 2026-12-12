@@ -345,8 +345,10 @@ async function resumeLogin() {
     const hint = await savedLogin.hint();
     if (!hint?.auto || !navigator.onLine || session.value) return;
     return await open({ email: hint.email, automatic: true, saved: true });
-  } catch {
-    savedLogin.notice = "自动登录未成功，请检查网络或重新输入密码。";
+  } catch (error) {
+    savedLogin.notice = String(error).includes("钥匙串")
+      ? "钥匙串未能自动解锁，请输入 WAO 账号密码登录。"
+      : "自动登录未成功，请检查网络或重新输入密码。";
   } finally {
     clearTimeout(slowLogin);
     waitingForLogin.value = false;
@@ -886,7 +888,7 @@ async function backup(manual = true) {
     if (failure.value) return;
     backupStatus.value = "正在创建加密备份";
     if (cloud) cloudStatus.value = 0;
-    backupStatus.value = await call<string>("backup", { cloud, server });
+    backupStatus.value = await call<string>("backup", { cloud, server, manual });
     session.value = await call<Session>("info");
     await probeCloud();
   } catch (e) {

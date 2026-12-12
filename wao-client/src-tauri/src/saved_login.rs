@@ -1,9 +1,5 @@
 // The webview gets only a login hint. A stored password goes directly to the fixed WAO endpoint.
-use super::{json, open, text, Result, Value, Vault};
-#[cfg(target_os = "macos")]
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
+use super::{json, open, text, Keychain, Result, Value, Vault};
 use std::{fs, io::ErrorKind, path::Path};
 
 #[cfg(windows)]
@@ -14,16 +10,8 @@ const ITEM: &str = "remembered-login-v2";
 const HINT: &str = "remembered-login-hint-v2";
 const ENABLED: &str = "automatic-login-v1";
 
-fn read(service: &str) -> Result<Option<Value>> {
-    #[cfg(target_os = "macos")]
-    let bytes = match get_generic_password(service, ITEM) {
-        Ok(bytes) => bytes,
-        Err(e) if e.code() == -25300 => return Ok(None),
-        Err(_) => return Err("无法读取登录钥匙串，请手动登录".into()),
-    };
-    #[cfg(windows)]
-    let Some(bytes) = super::windows_vault::read_login(service, ITEM)?
-    else {
+fn read(service: &str, keychain: &mut Keychain) -> Result<Option<Value>> {
+    let Some(bytes) = keychain.read(service, ITEM)? else {
         return Ok(None);
     };
     let record: Value = serde_json::from_slice(&bytes).map_err(|_| "请重新输入登录密码")?;
@@ -42,33 +30,25 @@ pub fn pause(root: &Path) -> Result<()> {
 }
 
 pub fn forget(root: &Path, service: &str) -> Result<()> {
-    forget_current(root, service)?;
+    let mut keychain = Keychain::Once;
+    forget_current(root, service, &mut keychain)?;
     #[cfg(target_os = "macos")]
-    delete_item(service, "remembered-login-v1")?;
+    keychain.delete(service, "remembered-login-v1")?;
     Ok(())
 }
 
-fn forget_current(root: &Path, service: &str) -> Result<()> {
+fn forget_current(root: &Path, service: &str, keychain: &mut Keychain) -> Result<()> {
     pause(root)?;
+    keychain.delete(service, ITEM)?;
     #[cfg(windows)]
-    return super::windows_vault::delete_login(service, ITEM);
+    return Ok(());
     #[cfg(target_os = "macos")]
     {
-        delete_item(service, ITEM)?;
         match fs::remove_file(root.join(HINT)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn delete_item(service: &str, item: &str) -> Result<()> {
-    match delete_generic_password(service, item) {
-        Ok(()) => Ok(()),
-        Err(e) if e.code() == -25300 => Ok(()),
-        Err(_) => Err("无法清除已保存的密码，请检查钥匙串权限".into()),
     }
 }
 
@@ -92,18 +72,18 @@ pub fn hint(root: &Path, _service: &str) -> Result<Value> {
     #[cfg(target_os = "macos")]
     let record = read_hint(root);
     #[cfg(windows)]
-    let record = read(_service)?;
+    let record = read(_service, &mut Keychain::Once)?;
     Ok(match record {
         Some(record) => json!({"email": record["email"], "auto": enabled(root, &record)}),
         None => Value::Null,
     })
 }
 
-fn store(root: &Path, service: &str, record: &Value) -> Result<()> {
+fn store(root: &Path, service: &str, record: &Value, keychain: &mut Keychain) -> Result<()> {
     pause(root)?;
     let bytes = serde_json::to_vec(record)?;
     #[cfg(windows)]
-    super::windows_vault::write_login(service, ITEM, &bytes)?;
+    keychain.save(service, ITEM, &bytes)?;
     #[cfg(target_os = "macos")]
     {
         let mut hint = tempfile::NamedTempFile::new_in(root)?;
@@ -111,8 +91,7 @@ fn store(root: &Path, service: &str, record: &Value) -> Result<()> {
             &mut hint,
             &json!({"email":record["email"],"profile":record["profile"],"auto":record["auto"]}),
         )?;
-        set_generic_password(service, ITEM, &bytes)
-            .map_err(|_| "无法保存到钥匙串，请允许访问或取消勾选记住密码")?;
+        keychain.save(service, ITEM, &bytes)?;
         hint.persist(root.join(HINT))?;
     }
     if record["auto"] == true {
@@ -129,8 +108,9 @@ pub fn login(
     active: &str,
     unlock: impl FnOnce() -> Result<()>,
 ) -> Result<Vault> {
+    let mut keychain = Keychain::Once;
     if !args["email"].is_string() {
-        let vault = open(root.to_owned(), args)?;
+        let vault = open(root.to_owned(), args, &mut keychain)?;
         pause(root)?;
         return Ok(vault);
     }
@@ -149,9 +129,10 @@ pub fn login(
             }
             if !automatic {
                 unlock()?;
+                keychain = Keychain::Silent;
             }
         }
-        let record = read(service)?.ok_or("已清除保存的密码，请重新输入")?;
+        let record = read(service, &mut keychain)?.ok_or("已清除保存的密码，请重新输入")?;
         if record["email"] != email || (automatic && !enabled(root, &record)) {
             return Err("登录账号或自动登录设置已变化".into());
         }
@@ -164,7 +145,7 @@ pub fn login(
         json!({"email":email,"password":text(args,"password")?})
     };
     let credentials = json!({"email":email,"password":record["password"]});
-    let vault = open(root.to_owned(), &credentials)?;
+    let vault = open(root.to_owned(), &credentials, &mut keychain)?;
     if !active.is_empty() && vault.profile != active {
         return Err("请使用原账号重新登录，当前草稿已保留".into());
     }
@@ -186,9 +167,10 @@ pub fn login(
                 service,
                 &json!({"email":email,"password":record["password"],
                 "profile":vault.profile,"auto":args["auto"] == true}),
+                &mut keychain,
             )?;
         } else {
-            forget_current(root, service)?;
+            forget_current(root, service, &mut keychain)?;
         }
     }
     Ok(vault)
@@ -259,13 +241,13 @@ mod tests {
         fs::create_dir(&dir)?;
         let service = format!("cn.wayuwa.wao.test.{id}");
         let record = json!({"email":"test@example.invalid","password":"temporary-fake","profile":"sample","auto":true});
-        store(&dir, &service, &record)?;
-        let restored = read(&service)?;
+        store(&dir, &service, &record, &mut Keychain::Silent)?;
+        let restored = read(&service, &mut Keychain::Silent)?;
         let visible = hint(&dir, &service)?;
         pause(&dir)?;
         let locked = hint(&dir, &service)?;
         forget(&dir, &service)?;
-        assert!(read(&service)?.is_none());
+        assert!(read(&service, &mut Keychain::Silent)?.is_none());
         fs::remove_dir(dir)?;
         assert!(restored.as_ref() == Some(&record));
         assert_eq!(visible, json!({"email":"test@example.invalid","auto":true}));
