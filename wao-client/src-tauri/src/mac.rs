@@ -38,6 +38,10 @@ mod windows_screenshot;
 #[path = "chat_bridge.rs"]
 mod chat_bridge;
 
+#[cfg(target_os = "macos")]
+#[path = "cli_grant.rs"]
+mod cli_grant;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -1681,6 +1685,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 let _ = CHAT_APP.set(app.handle().clone());
+                if let Ok(home) = app.path().home_dir() {
+                    if cli_grant::start(&home, app.state::<State>().inner().clone()).is_err() {
+                        eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");
+                    }
+                }
                 unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 let menu = app.menu().ok_or("应用菜单不可用")?;

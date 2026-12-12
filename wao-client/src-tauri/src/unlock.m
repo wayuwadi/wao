@@ -1,20 +1,36 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 
 // Called only from a blocking worker. macOS owns both Touch ID and password fallback.
-int wao_unlock(void) {
+static int confirm_owner(NSString *reason, dispatch_time_t deadline) {
     @autoreleasepool {
         LAContext *context = [[LAContext alloc] init];
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
         __block BOOL ok = NO;
         [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication
-                localizedReason:@"解锁此 Mac 上的 WAO 资料"
+                localizedReason:reason
                           reply:^(BOOL success, NSError *error) {
             (void)error;
             ok = success;
             dispatch_semaphore_signal(ready);
         }];
-        dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+        if (dispatch_semaphore_wait(ready, deadline) != 0) {
+            [context invalidate];
+            return 0;
+        }
         return ok ? 1 : 0;
+    }
+}
+
+int wao_unlock(void) {
+    return confirm_owner(@"解锁此 Mac 上的 WAO 资料", DISPATCH_TIME_FOREVER);
+}
+
+int wao_confirm_cli_grant(const char *member) {
+    @autoreleasepool {
+        NSString *reason = [NSString stringWithFormat:
+            @"允许本机 CLI 长期查询和创建小记及可见项目待办，读取身份和项目列表（账号 %@）",
+            [NSString stringWithUTF8String:member]];
+        return confirm_owner(reason, dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC));
     }
 }
 

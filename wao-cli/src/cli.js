@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { createClient, endpoint, hostedPageUrl } from './client.js'
 import { getToken, normalizeWorkspaceToken, readToken, removeToken, storeToken } from './auth.js'
+import { loginMac, MAC_ENDPOINT } from './mac-login.js'
 import { COMMANDS } from './commands.js'
 import { readUtf8, exportDocument } from './content.js'
 import { runPets, confirmPetShare } from './pets.js'
@@ -29,6 +30,7 @@ const HELP = `WAO 工作区 CLI
 
 认证：
   wao auth login                 安全输入令牌，存入 Windows DPAPI 或 macOS 钥匙串
+  wao auth login --mac           通过已登录的 WAO Mac 签发小记与待办连接，首次需系统验证
   wao auth login --token-stdin   从标准输入读取令牌（不会出现在命令参数中）
   wao auth status                检查令牌及可用工具数
   wao auth revoke-self           吊销这次安全输入的工作区令牌
@@ -392,12 +394,15 @@ async function prepareReceipt(toolName, args, receiptFile, receiptDirectory, std
 }
 
 export async function run(argv, { stdout = process.stdout, stderr = process.stderr, stdin = process.stdin,
-  tokenProvider = getToken, clientFactory = createClient, tokenStore = storeToken,
+  tokenProvider, clientFactory = createClient, tokenStore = storeToken,
   confirmHostedPage = confirmHostedHtml, confirmShare = confirmPetShare, receiptDirectory = defaultReceiptDirectory(),
   memoryTokenProvider = (url) => deviceWorkspaceToken('agent-memory', url, tokenProvider),
   memoryTokenStore = (url, token) => storeDeviceGrant('agent-memory', url, token) } = {}) {
   const { rest, globals } = removeGlobalOptions(argv)
   const path = rest.slice(0, 2).join(' ')
+  const macLogin = path === 'auth login' && ['--mac', '--mac-dev'].includes(rest[2])
+  if (macLogin && !globals.url && !process.env.WAO_URL) globals.url = MAC_ENDPOINT
+  tokenProvider ??= () => getToken({ url: endpoint(globals.url) })
   if (rest.length === 1 && (rest[0] === '--version' || rest[0] === '-v')) { stdout.write(VERSION + '\n'); return }
   if (!rest.length || rest[0] === 'help' || rest[0] === '--help' || rest[0] === '-h') {
     stdout.write(`${HELP}\n`); return
@@ -454,8 +459,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     }
     throw new Error(help)
   }
-  if (path === 'auth logout') { await removeToken(); stdout.write('已移除本机安全凭据库中的 WAO 令牌。\n'); return }
   const url = endpoint(globals.url)
+  if (path === 'auth logout') { await removeToken({ url }); stdout.write('已移除本机安全凭据库中的 WAO 令牌。\n'); return }
   if (path === 'memories authorize') {
     const help = '用法：wao memories authorize [--token-stdin]，在 macOS 钥匙串保存本工作区的 Agent 记忆专用令牌。'
     if (rest[2] === '--help' && rest.length === 3) { stdout.write(help + '\n'); return }
@@ -493,7 +498,13 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return
   }
   if (path === 'auth login') {
-    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin')) throw new Error('用法：wao auth login [--token-stdin]')
+    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin' && !macLogin)) throw new Error('用法：wao auth login [--token-stdin | --mac | --mac-dev]')
+    if (macLogin) {
+      const result = await loginMac({ url, dev: rest[2] === '--mac-dev', tokenProvider, clientFactory })
+      stdout.write(globals.output === 'json' ? JSON.stringify(result) + '\n'
+        : `已验证 ${result.member.name || result.member.id} 的小记与待办连接，${result.toolCount} 项操作。\n`)
+      return
+    }
     const token = normalizeWorkspaceToken(await readToken({ stdin, stdout, fromStdin: rest[2] === '--token-stdin' }))
     await clientFactory({ url, token }).listTools()
     await tokenStore(token)

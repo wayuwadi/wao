@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { MAC_ACCOUNT, MAC_ENDPOINT } from './mac-login.js'
 
 const exec = promisify(execFile)
 const SERVICE = 'cn.wayuwa.wao.cli'
@@ -96,10 +97,14 @@ export async function tokenFromWindowsCredentialStore(windowsRunner = runPowerSh
   }
 }
 
-export async function getToken({ platform = process.platform, env = process.env,
+export async function getToken({ platform = process.platform, env = process.env, url,
   windowsRunner = runPowerShell } = {}) {
   if (env.WAO_TOKEN?.trim()) return env.WAO_TOKEN.trim()
-  if (platform === 'darwin') return tokenFromKeychain()
+  if (platform === 'darwin') {
+    const legacy = await tokenFromKeychain()
+    if (legacy || url !== MAC_ENDPOINT) return legacy
+    return readMacCredential(SERVICE, MAC_ACCOUNT)
+  }
   if (platform === 'win32') return tokenFromWindowsCredentialStore(windowsRunner)
   return null
 }
@@ -120,10 +125,11 @@ export async function storeToken(token, { platform = process.platform,
   throw new Error('当前系统请使用 WAO_TOKEN 环境变量')
 }
 
-export async function removeToken({ platform = process.platform,
+export async function removeToken({ platform = process.platform, url,
   windowsRunner = runPowerShell } = {}) {
   if (platform === 'darwin') {
-    try { await exec('security', ['delete-generic-password', '-a', ACCOUNT, '-s', SERVICE]) }
+    const account = url === MAC_ENDPOINT && !await tokenFromKeychain() ? MAC_ACCOUNT : ACCOUNT
+    try { await exec('/usr/bin/security', ['delete-generic-password', '-a', account, '-s', SERVICE]) }
     catch (error) {
       if (error.code !== 44) throw new Error('无法删除 macOS 钥匙串中的 WAO 令牌')
     }

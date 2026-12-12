@@ -1,0 +1,334 @@
+// Only the running app can use its current online session. The local protocol
+// accepts no caller-provided credentials, endpoints, resource IDs or permissions.
+use super::{json, request, Client, Result, State, Value, HOST};
+use std::{
+    fs::{self, DirBuilder},
+    io::{Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+const ACTIONS: [&str; 8] = [
+    "get_workspace_info",
+    "list_projects",
+    "list_tasks",
+    "get_task",
+    "create_task",
+    "list_notes",
+    "get_document",
+    "create_note",
+];
+const REQUEST: &[u8; 11] = b"wao-cli-v1\n";
+const SERVICE: &str = "cn.wayuwa.wao.cli";
+const ACCOUNT: &str = "workspace-mac-v1";
+
+extern "C" {
+    fn wao_confirm_cli_grant(member: *const libc::c_char) -> i32;
+}
+
+fn policy() -> Value {
+    json!({"name":"Mac · 小记与待办", "clientType":"CLI", "permissions": ACTIONS,
+           "projectIds": null, "knowledgeBaseIds":["kb-notes"]})
+}
+
+fn valid_grant(token: &Value, secret: &str) -> bool {
+    let actions = token["permissions"].as_array();
+    token["clientType"] == "CLI"
+        && token["permissionMode"] == "granular"
+        && token["canPublishHostedPage"] == false
+        && token["projectIds"].is_null()
+        && token["knowledgeBaseIds"] == json!(["kb-notes"])
+        && actions.is_some_and(|items| {
+            items.len() == ACTIONS.len() && ACTIONS.iter().all(|a| items.iter().any(|v| v == a))
+        })
+        && secret.strip_prefix("wao_workspace_").is_some_and(|v| {
+            v.len() == 43
+                && v.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        })
+}
+
+fn security(action: &str, account: &str) -> Command {
+    let mut cmd = Command::new("/usr/bin/security");
+    cmd.args([action, "-a", account, "-s", SERVICE])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+fn empty_slot() -> bool {
+    [ACCOUNT, "workspace-token"].iter().all(|account| {
+        security("find-generic-password", account)
+            .status()
+            .is_ok_and(|s| s.code() == Some(44))
+    })
+}
+
+// Use the same Keychain writer as the CLI, with no -U so concurrent enrollment cannot replace an item.
+fn add_credential(secret: &str) -> Result<()> {
+    let mut child = security("add-generic-password", ACCOUNT)
+        .arg("-w")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = writeln!(child.stdin.take().ok_or("stdin")?, "{secret}\n{secret}");
+    let status = child.wait()?;
+    written?;
+    if !status.success() {
+        return Err("keychain".into());
+    }
+    Ok(())
+}
+
+fn revoke(client: &Client, token: &Value) -> bool {
+    let Some(id) = token["id"]
+        .as_str()
+        .filter(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+    else {
+        return false;
+    };
+    client
+        .delete(format!("{HOST}/workspace-mcp/tokens/{id}"))
+        .timeout(Duration::from_secs(8))
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json::<Value>())
+        .is_ok_and(|v| v["code"] == 0)
+}
+
+fn issue(state: &State, stream: &UnixStream) -> &'static str {
+    let Some((client, session, name)) = state.lock().ok().and_then(|lock| {
+        let v = lock.as_ref()?;
+        let info: Value = serde_json::from_str(&super::read(&v.db, "identity").ok()??).ok()?;
+        let name = info["name"].as_str().or_else(|| info["member"].as_str())?;
+        let label: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
+        Some((
+            v.client.clone()?,
+            v.cookies.clone(),
+            std::ffi::CString::new(label).ok()?,
+        ))
+    }) else {
+        return "locked";
+    };
+    if !empty_slot() {
+        return "exists";
+    }
+    let active = || {
+        state.lock().ok().is_some_and(|g| {
+            g.as_ref()
+                .is_some_and(|v| Arc::ptr_eq(&session, &v.cookies) && v.client.is_some())
+        })
+    };
+    enroll(
+        || unsafe { wao_confirm_cli_grant(name.as_ptr()) == 1 },
+        || active() && connected(stream),
+        || request(&client, "workspace-mcp/tokens", &policy()),
+        |secret| empty_slot() && active() && connected(stream) && add_credential(secret).is_ok(),
+        |token| revoke(&client, token),
+    )
+}
+
+fn enroll(
+    confirm: impl FnOnce() -> bool,
+    active: impl Fn() -> bool,
+    create: impl FnOnce() -> Result<Value>,
+    save: impl FnOnce(&str) -> bool,
+    rollback: impl FnOnce(&Value) -> bool,
+) -> &'static str {
+    if !confirm() {
+        return "cancelled";
+    }
+    if !active() {
+        return "changed";
+    }
+    let Ok(data) = create() else { return "failed" };
+    let token = &data["token"];
+    let secret = data["secret"].as_str().unwrap_or_default();
+    if valid_grant(token, secret) && active() && save(secret) {
+        return "ok";
+    }
+    if rollback(token) {
+        "revoked"
+    } else {
+        "failed"
+    }
+}
+
+fn connected(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // A closed peer, extra bytes or an I/O error cancel the pending grant.
+    unsafe { libc::poll(&mut fd, 1, 0) == 0 }
+}
+
+fn serve(mut stream: UnixStream, action: impl FnOnce(&UnixStream) -> &'static str) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut request = [0; REQUEST.len()];
+    stream.read_exact(&mut request)?;
+    if &request == REQUEST && connected(&stream) {
+        let result = action(&stream);
+        stream.write_all(result.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn bind(home: &Path) -> Result<UnixListener> {
+    let dir = home.join("Library/Application Support/WAO-CLI");
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    let attr = fs::symlink_metadata(&dir)?;
+    if !attr.is_dir() || attr.uid() != unsafe { libc::geteuid() } || attr.mode() & 0o077 != 0 {
+        return Err("unsafe directory".into());
+    }
+    let path = dir.join(if cfg!(feature = "live-dev") {
+        "dev.sock"
+    } else {
+        "mac.sock"
+    });
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if !meta.file_type().is_socket()
+            || !matches!(UnixStream::connect(&path), Err(e) if e.kind()==std::io::ErrorKind::ConnectionRefused)
+        {
+            return Err("socket busy".into());
+        }
+        fs::remove_file(&path)?;
+    }
+    Ok(UnixListener::bind(path)?)
+}
+
+pub(super) fn start(home: &Path, state: State) -> Result<()> {
+    let listener = bind(home)?;
+    std::thread::Builder::new()
+        .name("wao-cli-grant".into())
+        .spawn(move || {
+            let mut last = None;
+            for socket in listener.incoming().flatten() {
+                let _ = serve(socket, |peer| {
+                    if last
+                        .is_some_and(|t: std::time::Instant| t.elapsed() < Duration::from_secs(5))
+                    {
+                        return "busy";
+                    }
+                    let result = issue(&state, peer);
+                    last = Some(std::time::Instant::now());
+                    result
+                });
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_scope_only() {
+        let mut token = policy();
+        token["permissionMode"] = json!("granular");
+        token["canPublishHostedPage"] = json!(false);
+        let secret = format!("wao_workspace_{}", "x".repeat(43));
+        assert!(valid_grant(&token, &secret));
+        assert!(!valid_grant(&token, "bad"));
+        for (key, value) in [
+            ("clientType", json!("MCP")),
+            ("knowledgeBaseIds", Value::Null),
+            ("canPublishHostedPage", json!(true)),
+            ("permissionMode", json!("legacy")),
+            ("projectIds", json!(["other"])),
+        ] {
+            let mut changed = token.clone();
+            changed[key] = value;
+            assert!(!valid_grant(&changed, &secret));
+        }
+        token["permissions"][0] = json!("vault_lookup");
+        assert!(!valid_grant(&token, &secret));
+    }
+
+    #[test]
+    fn cancellation_session_switch_and_save_failure() {
+        let never = || panic!("should not issue");
+        let no_save = |_: &str| panic!("should not store");
+        let no_revoke = |_: &Value| panic!("should not revoke");
+        assert_eq!(
+            enroll(|| false, || true, never, no_save, no_revoke),
+            "cancelled"
+        );
+        assert_eq!(
+            enroll(|| true, || false, never, no_save, no_revoke),
+            "changed"
+        );
+        let create = || {
+            let mut token = policy();
+            token["permissionMode"] = json!("granular");
+            token["canPublishHostedPage"] = json!(false);
+            token["id"] = json!("fixture");
+            Ok(json!({"token":token,"secret":format!("wao_workspace_{}", "x".repeat(43))}))
+        };
+        let rollback = |v: &Value| v["id"] == "fixture";
+        let active = std::cell::Cell::new(true);
+        assert_eq!(
+            enroll(|| true, || active.replace(false), create, no_save, rollback),
+            "revoked"
+        );
+        assert_eq!(
+            enroll(|| true, || true, create, |_| false, rollback),
+            "revoked"
+        );
+        assert_eq!(
+            enroll(|| true, || true, create, |_| false, |_| false),
+            "failed"
+        );
+        assert_eq!(enroll(|| true, || true, create, |_| true, no_revoke), "ok");
+    }
+
+    #[test]
+    fn rejects_other_requests_and_disconnected_clients() {
+        for bytes in [b"invalid-v1\n".as_slice(), b"wao-cli-v1\nother"] {
+            let (mut peer, server) = UnixStream::pair().unwrap();
+            peer.write_all(bytes).unwrap();
+            serve(server, |_| panic!("unexpected grant")).unwrap();
+        }
+        let (mut peer, server) = UnixStream::pair().unwrap();
+        peer.write_all(REQUEST).unwrap();
+        drop(peer);
+        // A disconnected socket may fail before read_exact on macOS.
+        let _ = serve(server, |_| panic!("peer closed"));
+    }
+
+    #[test]
+    fn socket_is_private_and_locked_session_cannot_issue() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let listener = bind(home.path()).unwrap();
+        let path = listener
+            .local_addr()
+            .unwrap()
+            .as_pathname()
+            .unwrap()
+            .to_owned();
+        assert_eq!(path.parent().unwrap().metadata().unwrap().mode() & 0o077, 0);
+        let mut peer = UnixStream::connect(&path).unwrap();
+        peer.write_all(REQUEST).unwrap();
+        serve(listener.accept().unwrap().0, |s| {
+            issue(&State::default(), s)
+        })
+        .unwrap();
+        let mut answer = String::new();
+        peer.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "locked");
+        assert!(bind(home.path()).is_err());
+        drop(listener);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "unrelated").unwrap();
+        assert!(bind(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated");
+    }
+}
