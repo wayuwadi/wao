@@ -4,9 +4,10 @@ import { shallowRef, onMounted, onBeforeUnmount } from 'vue'
 export function useLookupVoice() {
   const voice = shallowRef<SpeechSynthesisVoice>()
   function voices() {
-    voice.value = window.speechSynthesis
+    const local = window.speechSynthesis
       ?.getVoices()
-      .find((v) => v.localService && /^en[-_]/i.test(v.lang))
+      .filter((v) => v.localService && /^en[-_]/i.test(v.lang))
+    voice.value = local?.find((v) => /^en[-_]US$/i.test(v.lang)) ?? local?.[0]
   }
   function pronounce(text: string) {
     if (!voice.value) return

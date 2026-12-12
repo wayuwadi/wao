@@ -2,6 +2,7 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
 import { defaultTarget, type LookupInput } from '@/composables/lookup'
+import LookupIpa from './LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
@@ -119,14 +120,12 @@ async function copy() {
         <WaoButton variant="primary" @click="run()">开始查询</WaoButton>
       </template>
       <template v-if="result">
-        <button
-          v-if="result.word && voice"
-          aria-label="朗读英文"
-          title="使用本机语音朗读"
-          @click="pronounce(input.text)"
-        >
-          <i class="ri-volume-up-line" /> 朗读
-        </button>
+        <div v-if="result.word || result.pending" class="pronunciation">
+          <button v-if="voice" aria-label="朗读英文" title="使用本机语音朗读" @click="pronounce(input.text)">
+            <i class="ri-volume-up-line" /> 朗读
+          </button>
+          <LookupIpa :term="result.word?.term ?? input.text" />
+        </div>
         <p class="answer">{{ result.answer }}</p>
         <small v-if="result.word" class="saved"
           ><i class="ri-check-line" /> 已收录到我的单词本 · 查过 {{ result.word.hits }} 次</small
@@ -243,6 +242,16 @@ header i {
   font-size: var(--wao-font-title);
   font-weight: 600;
   color: var(--wao-text);
+}
+.pronunciation {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.pronunciation button {
+  color: var(--wao-primary-text);
+  padding-inline: 0;
 }
 .answer {
   font-size: var(--wao-font-section);

@@ -3,6 +3,7 @@ import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated } from 'v
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { openLookup } from '@/composables/lookup'
+import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
@@ -280,24 +281,27 @@ onBeforeUnmount(() => {
             :aria-label="word.term"
           >
             <div class="headword">
-              <button
-                class="term"
-                type="button"
-                lang="en"
-                @click="openLookup({ text: word.term, word })"
-              >
-                {{ word.term }}
-              </button>
-              <button
-                v-if="voice"
-                type="button"
-                class="icon-action audio"
-                :aria-label="'朗读 ' + word.term"
-                title="朗读英文"
-                @click="pronounce(word.term)"
-              >
-                <i class="ri-volume-up-line" aria-hidden="true" />
-              </button>
+              <div class="spoken-word">
+                <button
+                  class="term"
+                  type="button"
+                  lang="en"
+                  @click="openLookup({ text: word.term, word })"
+                >
+                  {{ word.term }}
+                </button>
+                <button
+                  v-if="voice"
+                  type="button"
+                  class="icon-action audio"
+                  :aria-label="'朗读 ' + word.term"
+                  title="朗读英文"
+                  @click="pronounce(word.term)"
+                >
+                  <i class="ri-volume-up-line" aria-hidden="true" />
+                </button>
+              </div>
+              <LookupIpa :term="word.term" compact />
             </div>
             <button class="definition" type="button" @click="openLookup({ text: word.term, word })">
               <span v-if="part" class="part">{{ part }}</span
@@ -636,8 +640,15 @@ input::placeholder {
 }
 .headword {
   grid-area: word;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   align-self: end;
+}
+.spoken-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .term {
   font-weight: 600;
