@@ -35,8 +35,9 @@ import { safeChatHtml } from '@/utils/chatFormatting'
 import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
-import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+import { isChatEmoji, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
+import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
 import ChatFileCard from './ChatFileCard.vue'
 import ChatMessageCard from './ChatMessageCard.vue'
 import ChatLinkCard from './ChatLinkCard.vue'
@@ -1115,6 +1116,37 @@ const pageEnd = ref<number>()
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
 const hasNewer = computed(() => ready.value && lastLoaded.value < props.room.lastSeq)
 const canContinueHistory = computed(() => pageEnd.value !== undefined && hasNewer.value)
+const previewSource = ref<ChatPhoto['source']>()
+const photos = computed(() => {
+  const items: ChatPhoto[] = []
+  for (const { message, segments, pending } of timeline.value) {
+    if (message.recalled || message.taskCommentMention) continue
+    for (const segment of segments ?? []) {
+      if (segment.kind !== 'images') continue
+      for (const { source, fileName, idx } of segment.items) {
+        if (!source || (isChatEmoji(fileName) && source !== previewSource.value)) continue
+        items.push({ source, fileName, idx, seq: pending ? undefined : message.seq })
+      }
+    }
+  }
+  return items
+})
+watch(() => props.visible && sameLogin() && props.room.id === id, visible => {
+  if (!visible) previewSource.value = undefined
+})
+async function loadPhotoPage(direction: number) {
+  if (!active() || !previewSource.value || older.value) return false
+  if (direction < 0) return history()
+  const last = lastLoaded.value
+  if (canContinueHistory.value || props.room.lastSeq > last + 60) pageEnd.value = last + 60
+  await reload()
+  return lastLoaded.value > last
+}
+async function locatePhoto(seq: number, idx: number) {
+  previewSource.value = undefined
+  await nextTick()
+  if (active() && props.visible) await jump(seq, idx)
+}
 let engaged = false,
   intentUntil = 0,
   readPending = 0,
@@ -1129,6 +1161,7 @@ function readingSurface(interacting = false) {
   return (
     active() &&
     props.visible &&
+    !previewSource.value &&
     ['communication', 'communication-window'].includes(String(router.currentRoute.value.name)) &&
     !document.hidden &&
     (document.hasFocus() || (interacting && window.matchMedia('(pointer: coarse)').matches)) &&
@@ -1268,7 +1301,7 @@ async function reload() {
   try {
     const priorEnd = lastLoaded.value
     // Preserve the current history window when a reader has scrolled away from live messages.
-    if (away.value && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
+    if ((away.value || previewSource.value) && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
     const snapshotMark = outbox.nextSyncMark()
@@ -1336,48 +1369,55 @@ async function reload() {
   }
 }
 async function history() {
-  if (older.value || !hasOlder.value) return
+  if (older.value || !hasOlder.value) return false
   older.value = true
   ++request
   try {
-    const incoming = await im.messages(id, rows.value[0]?.seq)
-    if (!active()) return
+    const before = rows.value[0]?.seq
+    const incoming = await im.messages(id, before)
+    if (!active()) return false
+    if (before && incoming.messages.some(message => message.seq >= before)) return false
     const page = store.applyRecalls(props.room, incoming)
     const el = stream.value,
       h = el?.scrollHeight || 0
     rows.value.unshift(...page.messages)
     reactions.value.unshift(...page.reactions)
     if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
-    hasOlder.value = page.messages.length === 60
+    hasOlder.value = page.messages.length === 60 && page.messages[0]!.seq > props.room.joinedSeq + 1
     await nextTick()
     if (el) {
       el.scrollTop += el.scrollHeight - h
       scrolled()
     }
+    return true
   } catch (e) {
-    failure.value = reporting(e)
-    hasOlder.value = false
+    if (active() && !previewSource.value) failure.value = reporting(e)
+    return false
   } finally {
     older.value = false
   }
 }
 let jumpRequest = 0
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
-async function jump(seq: number) {
+async function jump(seq: number, imageIndex?: number) {
   const key = ++jumpRequest
   clearTimeout(highlightTimer)
   highlight.value = 0
   drawer.value = ''
   messageMenu.value?.close()
-  while (active() && key === jumpRequest && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq)
-    await history()
+  while (active() && key === jumpRequest && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq) {
+    if (!(await history())) break
+  }
   await nextTick()
   if (!active() || key !== jumpRequest) return
   const el = stream.value?.querySelector('[data-seq="' + seq + '"]')
   if (el) {
     highlight.value = seq
     highlightTimer = setTimeout(() => { highlight.value = 0 }, 1800)
-    el.scrollIntoView({ block: 'center' })
+    const image = imageIndex === undefined ? null : el.querySelector<HTMLButtonElement>(`[data-attachment-index="${imageIndex}"]`)
+    image?.focus({ preventScroll: true })
+    const target = image ?? el
+    target.scrollIntoView({ block: 'center' })
   } else failure.value = '暂时无法定位原消息'
 }
 let focusedMessage: number | undefined
@@ -2027,6 +2067,7 @@ function updateReadingLock() {
     releaseReading = undefined
   }
 }
+watch(previewSource, updateReadingLock, { flush: 'post' })
 watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
   updateReadingLock()
   autoReadVisible()
@@ -2250,6 +2291,8 @@ onBeforeUnmount(() => {
                         :key="img.idx"
                         :source="img.source"
                         :name="img.fileName"
+                        :data-attachment-index="img.idx"
+                        @preview="previewSource = $event"
                         @load="nextTick(followLatest)"
                       />
                     </div>
@@ -2257,6 +2300,8 @@ onBeforeUnmount(() => {
                       v-else-if="seg.kind === 'images'"
                       :source="seg.items[0]!.source"
                       :name="seg.items[0]!.fileName"
+                      :data-attachment-index="seg.items[0]!.idx"
+                      @preview="previewSource = $event"
                       @load="nextTick(followLatest)"
                     />
                     <audio
@@ -2482,6 +2527,8 @@ onBeforeUnmount(() => {
     </footer>
     <div v-if="composeMultiline && !expanded" class="im-compose-hint" aria-hidden="true">{{ composeHintText }}</div>
     </div>
+    <ChatImageViewer v-if="previewSource" :initial="previewSource" :images="photos" :older="hasOlder" :newer="hasNewer"
+      :load-page="loadPhotoPage" @close="previewSource = undefined" @locate="locatePhoto" />
     <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"
       :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" @close="draftFilePreview = undefined" />
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"

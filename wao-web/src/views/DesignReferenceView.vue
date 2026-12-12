@@ -625,7 +625,7 @@ const detailLabels = ref('')
           <TaskDueDate :due="deadlineExample" today="2026-10-28" @change="deadlineExample = $event" />
           <p class="demonstration-note">日期弹层支持清除截止日期；未完成的逾期任务同时出现在「今天」，保留原日期和延期提示。</p>
           <WaoButton variant="ghost" @click="showTaskMenuExample">任务快捷菜单 · 演示</WaoButton><ContextActionMenu ref="taskMenuExample" />
-          <p class="demonstration-note">今天按「已过期／今天」分组，顺延先确认当前筛选范围，失败可重试。列表标题、搜索和新增留在左栏，详情日期与正文从右栏顶部开始；打开菜单不挤动内容。</p>
+          <p class="demonstration-note">今天按「已过期／今天」分组，顺延先确认当前筛选范围，失败可重试。列表标题、搜索和新增留在左栏，详情日期与正文从右栏顶部开始；打开菜单不挤动内容。原生对话框内的右键菜单跟随对话框显示，支持方向键选择和 Esc 收起。</p>
           <div class="density-examples">
             <TaskCommentPreview v-slot="{ triggerAttrs }" title="发布验收" :comments="progressExample">
               <WaoButton v-bind="triggerAttrs" variant="ghost">悬停预览任务进展</WaoButton>

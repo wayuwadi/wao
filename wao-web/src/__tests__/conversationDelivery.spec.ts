@@ -775,6 +775,110 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
   })
+  it('看图按图文顺序切换并跨页查找，右键能定位到同一消息里的具体图片', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const history = page(5, 64)
+    const earlier = page(1, 4)
+    Object.assign(earlier.messages[1]!, { fileName: '更早.png', mediaType: 'image/png' })
+    Object.assign(history.messages[0]!, {
+      fileName: '第一张.png', mediaType: 'image/png',
+      richBody: '<p><span data-chat-attachment="1"></span>中间文字<span data-chat-attachment="0"></span></p>',
+    })
+    history.attachments = [{ seq: 5, idx: 1, fileName: '第二张.png', mediaType: 'image/png' }]
+    Object.assign(history.messages[1]!, { fileName: '撤回.png', mediaType: 'image/png', recalled: true })
+    Object.assign(history.messages[2]!, { fileName: 'WAO-Emoji-笑.png', mediaType: 'image/png' })
+    Object.assign(history.messages[3]!, { fileName: '末张.jpg', mediaType: 'image/jpeg' })
+    const messages = vi.spyOn(api, 'messages').mockImplementation(async (_, before) => before ? earlier : history)
+    await start({ ...room, lastSeq: 64 }, document.body)
+    await w.get('[aria-label="查看原图 末张.jpg"]').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.chat-photo')!
+    const key = async (key: string) => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+    const image = () => dialog.querySelector('img')!
+    const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true })
+    image().dispatchEvent(wheel)
+    await flushPromises()
+    expect(wheel.defaultPrevented).toBe(true)
+    expect(dialog.querySelector('.ratio')?.textContent).toBe('122%')
+    await key('ArrowUp')
+    expect(dialog.querySelector('.ratio')?.textContent).toBe('100%')
+    expect(image().alt).toBe('第一张.png')
+    await key('ArrowLeft')
+    expect(image().alt).toBe('第二张.png')
+    await key('ArrowLeft')
+    expect(messages).toHaveBeenCalledWith('r', 5)
+    expect(image().alt).toBe('更早.png')
+    await key('ArrowDown')
+    await key('ArrowRight')
+    expect(image().alt).toBe('第一张.png')
+    await key('ArrowUp')
+    expect(dialog.querySelector('a[download]')?.getAttribute('href')).toBe('/api/conversations/r/files/5/1')
+    image().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    const locate = dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="定位到原消息"]')!
+    expect(document.activeElement).toBe(locate)
+    locate.click()
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+    expect(document.activeElement).toBe(w.get('article[data-seq="5"].im-message-located [data-attachment-index="1"]').element)
+  })
+
+  it('看图时新消息不会被标为已读或切走当前图，当前图撤回后关闭预览', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const initial = page(1, 1), incoming = page(1, 2), recalled = page(1, 3)
+    for (const snapshot of [initial, incoming, recalled]) {
+      Object.assign(snapshot.messages[0]!, { fileName: '原图.png', mediaType: 'image/png' })
+    }
+    Object.assign(incoming.messages[1]!, { fileName: '新图.png', mediaType: 'image/png' })
+    recalled.messages[1]!.recalled = true
+    vi.spyOn(api, 'messages').mockResolvedValueOnce(initial).mockResolvedValueOnce(incoming).mockResolvedValue(recalled)
+    const read = vi.spyOn(api, 'read').mockResolvedValue()
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 200))
+    await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+    await w.get('[aria-label="查看原图 原图.png"]').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.chat-photo')!
+    await w.setProps({ room: { ...room, unread: 1, lastSeq: 2, readSeq: 1 } })
+    await flushPromises()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(dialog.querySelector('img')?.alt).toBe('原图.png')
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushPromises()
+    expect(dialog.querySelector('img')?.alt).toBe('新图.png')
+    expect(read).not.toHaveBeenCalled()
+    await w.setProps({ room: { ...room, unread: 1, lastSeq: 3, readSeq: 1 } })
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+  })
+
+  it('看图读历史失败可重试，重复按键不重复请求，离开会话忽略迟到结果', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const history = page(2, 61)
+    Object.assign(history.messages[0]!, { fileName: '图.png', mediaType: 'image/png' })
+    const pending = defer<api.Page>()
+    const load = vi.spyOn(api, 'messages').mockResolvedValueOnce(history)
+      .mockRejectedValueOnce(new Error('offline')).mockReturnValue(pending.promise)
+    await start({ ...room, lastSeq: 61 })
+    await w.get('[aria-label="查看原图 图.png"]').trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.chat-photo')!
+    const previous = () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    previous()
+    await flushPromises()
+    expect(dialog.textContent).toContain('请重试')
+    previous()
+    previous()
+    expect(load).toHaveBeenCalledTimes(3)
+    await w.setProps({ visible: false })
+    pending.resolve(page(1, 1))
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+  })
+
   it('历史截图仅显示图片，在原图中放大和保存', async () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true }
     HTMLDialogElement.prototype.close = function () { this.open = false }

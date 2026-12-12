@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import type { ContextAction } from '@/types/contextAction'
 
 const menu = ref<HTMLElement | null>(null)
+const portal = shallowRef<Element | string>('body')
 const open = ref(false)
 const ready = ref(false)
 const label = ref('')
@@ -56,6 +57,7 @@ async function openAt(event: MouseEvent | KeyboardEvent, targetLabel: string, it
   close()
   anchored = !!anchor
   trigger = anchor ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null)
+  portal.value = trigger?.closest('dialog[open]') ?? 'body'
   const rect = trigger?.getBoundingClientRect()
   const keyboard = !!anchor || event instanceof KeyboardEvent
   position.value = {
@@ -109,7 +111,8 @@ defineExpose({ openAt, close })
 </script>
 
 <template>
-  <Teleport to="body">
+  <!-- A modal dialog makes menus portalled to body inert. Keep its menu in the same top layer. -->
+  <Teleport :to="portal">
     <div v-if="open" ref="menu" class="wao-context-menu" role="menu" :aria-label="`${label}的操作`"
       :style="{ left: `${position.left}px`, top: `${position.top}px`, visibility: ready ? 'visible' : 'hidden' }"
       @keydown="keydown" @contextmenu.prevent>

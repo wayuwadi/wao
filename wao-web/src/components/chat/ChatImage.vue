@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import CommentImageDialog from '@/components/task/CommentImageDialog.vue'
 import { useConversations } from '@/stores/conversations'
 import { isChatEmoji, emojiLabel } from '@/utils/chatEmoji'
 import { parseChatFileUrl } from '@/utils/chatImage'
 
 const props = defineProps<{ source: File | string; name: string }>()
-const emit = defineEmits<{ load: [] }>()
+const emit = defineEmits<{ load: []; preview: [source: string | File] }>()
 const store = useConversations()
 const label = computed(() => isChatEmoji(props.name) ? emojiLabel(props.name) : props.name)
 const fileSrc = ref('')
-const open = ref(false)
 const failed = ref(false)
 const loaded = ref(false)
 const imgRef = ref<HTMLImageElement | null>(null)
@@ -30,7 +28,6 @@ function onLoad() {
   emit('load')
 }
 watch(() => props.source, (source, _, cleanup) => {
-  open.value = false
   failed.value = false
   loaded.value = false
   if (typeof source === 'string') {
@@ -63,9 +60,8 @@ watch(src, async (next) => {
     class="im-image-open"
     :class="{ 'is-loading': !loaded && !sticker }"
     :aria-label="'查看原图 ' + label"
-    @click="open = true"
+    @click="emit('preview', source)"
   >
     <img ref="imgRef" :src="src" :alt="label" :class="{ 'im-sticker-image': sticker }" @load="onLoad" @error="failed = true" />
   </button>
-  <CommentImageDialog v-if="open" :src="src" :label="label" :download-name="name" @close="open = false" />
 </template>

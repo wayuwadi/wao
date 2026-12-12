@@ -1,0 +1,292 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import ChatFileDownload from './ChatFileDownload.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import { useConversations } from '@/stores/conversations'
+import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
+
+export interface ChatPhoto {
+  source: string | File
+  fileName: string
+  seq?: number
+  idx: number
+}
+const props = defineProps<{
+  images: ChatPhoto[]
+  initial: ChatPhoto['source']
+  older: boolean
+  newer: boolean
+  loadPage: (direction: number) => Promise<boolean>
+}>()
+const emit = defineEmits<{ close: []; locate: [seq: number, idx: number] }>()
+const store = useConversations()
+const dialog = ref<HTMLDialogElement>()
+const photo = ref<HTMLImageElement>()
+const nativeDownload = !!window.waoSaveChatFile
+const menu = ref<InstanceType<typeof ContextActionMenu>>()
+const selected = shallowRef(props.initial)
+const index = computed(() => props.images.findIndex(item => item.source === selected.value))
+const current = computed(() => props.images[index.value])
+const label = computed(() => {
+  const name = current.value?.fileName || ''
+  return isChatEmoji(name) ? emojiLabel(name) : name
+})
+const local = ref('')
+const src = computed(() => typeof selected.value === 'string' ? store.resolveChatImage(selected.value) : local.value)
+const failed = ref(false)
+const busy = ref(false)
+const notice = ref('')
+let alive = true
+watch(index, value => { if (value < 0) emit('close') })
+function more(direction: number) {
+  return direction < 0 ? props.older : props.newer
+}
+function adjacent(direction: number) {
+  return props.images[index.value + direction]
+}
+async function move(direction: number) {
+  if (busy.value || !current.value) return
+  menu.value?.close()
+  notice.value = ''
+  // Do not fetch the entire conversation when there are long gaps between photos.
+  for (let page = 0; !adjacent(direction) && more(direction) && page < 5; page++) {
+    busy.value = true
+    const loaded = await props.loadPage(direction)
+    await nextTick()
+    if (!alive || !current.value) return
+    busy.value = false
+    if (!loaded) {
+      notice.value = '暂时无法读取历史消息，请重试'
+      return
+    }
+  }
+  const next = adjacent(direction)
+  if (next) selected.value = next.source
+  else if (more(direction)) notice.value = '这段消息没有图片，再按一次继续查找'
+  else notice.value = direction < 0 ? '已是第一张' : '已是最后一张'
+}
+function locate() {
+  if (current.value?.seq) emit('locate', current.value.seq, current.value.idx)
+}
+function actions(event: MouseEvent) {
+  if (!current.value) return
+  void menu.value?.openAt(event, '图片', [
+    ...(current.value.seq ? [{ id: 'locate', label: '定位到原消息', icon: 'ri-focus-3-line', run: locate }] : []),
+    { id: 'fit', label: '适应窗口', icon: 'ri-fullscreen-line', run: reset },
+    { id: 'save', label: '保存图片', icon: 'ri-download-2-line', disabled: !src.value, run: () => dialog.value?.querySelector<HTMLElement>('.save')?.click() },
+  ])
+}
+
+const scale = ref(1)
+const x = ref(0)
+const y = ref(0)
+const transform = computed(() => `translate(${x.value}px, ${y.value}px) scale(${scale.value})`)
+let drag: { id: number; startX: number; startY: number; x: number; y: number } | undefined
+let moved = false
+function reset() {
+  drag = undefined
+  scale.value = 1
+  x.value = y.value = 0
+}
+watch(selected, (source, _, cleanup) => {
+  reset()
+  failed.value = false
+  notice.value = ''
+  if (typeof source !== 'string') {
+    const url = URL.createObjectURL(source)
+    local.value = url
+    cleanup(() => URL.revokeObjectURL(url))
+  }
+}, { immediate: true })
+function pan(left: number, top: number) {
+  const image = photo.value
+  if (!image || !dialog.value) return
+  const limit = (offset: number, size: number, viewport: number) => {
+    const max = Math.max(0, (size * scale.value - viewport) / 2)
+    return Math.max(-max, Math.min(max, offset))
+  }
+  x.value = limit(left, image.offsetWidth, dialog.value.clientWidth)
+  y.value = limit(top, image.offsetHeight, dialog.value.clientHeight)
+}
+function zoom(factor: number, event?: MouseEvent) {
+  if (!photo.value || !dialog.value) return
+  const prior = scale.value
+  scale.value = Math.max(0.1, Math.min(16, prior * factor))
+  const ratio = scale.value / prior
+  // The fitted photo and the dialog share a center. Keep the pixel under the pointer in place.
+  const dx = event ? event.clientX - dialog.value.clientWidth / 2 : 0
+  const dy = event ? event.clientY - dialog.value.clientHeight / 2 : 0
+  pan(dx + (x.value - dx) * ratio, dy + (y.value - dy) * ratio)
+}
+function wheel(event: WheelEvent) {
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 200 : 1)
+  zoom(Math.exp(-Math.max(-200, Math.min(200, delta)) * (event.ctrlKey ? 0.01 : 0.002)), event)
+}
+function start(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0) return
+  moved = false
+  drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x: x.value, y: y.value }
+  photo.value?.setPointerCapture?.(event.pointerId)
+}
+function slide(event: PointerEvent) {
+  if (drag?.id !== event.pointerId) return
+  const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY
+  if (Math.hypot(dx, dy) > 4) moved = true
+  if (moved) pan(drag.x + dx, drag.y + dy)
+}
+function end(event: PointerEvent) {
+  if (drag?.id !== event.pointerId) return
+  const dx = event.clientX - drag.startX
+  if (event.pointerType === 'touch' && scale.value <= 1 && Math.abs(dx) > Math.max(50, Math.abs(event.clientY - drag.startY))) {
+    moved = true
+    void move(dx > 0 ? -1 : 1)
+  }
+  drag = undefined
+}
+function toggle(event: MouseEvent) {
+  if (moved) return
+  if (scale.value === 1) zoom(2, event)
+  else reset()
+}
+function keydown(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+      (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
+  switch (event.key) {
+    case 'ArrowLeft': case 'ArrowUp': void move(-1); break
+    case 'ArrowRight': case 'ArrowDown': void move(1); break
+    case '+': case '=': zoom(1.25); break
+    case '-': zoom(0.8); break
+    case '0': reset(); break
+    case 'Escape': emit('close'); break
+    default: return
+  }
+  event.preventDefault()
+}
+onMounted(() => {
+  dialog.value?.showModal()
+  window.addEventListener('resize', reset)
+})
+onBeforeUnmount(() => {
+  alive = false
+  window.removeEventListener('resize', reset)
+  if (dialog.value?.open) dialog.value.close()
+})
+</script>
+
+<template>
+  <Teleport to="body">
+    <dialog ref="dialog" class="chat-photo" :aria-label="label" @cancel.prevent="emit('close')" @click.self="emit('close')"
+      @keydown.stop="keydown" @wheel.stop.prevent="wheel" @contextmenu.prevent.stop="actions">
+      <button class="close" type="button" aria-label="关闭原图" title="关闭原图 (Esc)" autofocus @click="emit('close')">
+        <i class="ri-close-line" />
+      </button>
+      <img v-if="src && !failed" ref="photo" :key="src" :src="src" :alt="label" draggable="false" :style="{ transform }"
+        :class="{ zoomed: scale > 1 }" @error="failed = true" @pointerdown="start" @pointermove="slide"
+        @pointerup="end" @pointercancel="drag = undefined" @click="toggle">
+      <p v-else-if="failed" role="alert">图片加载失败 <button type="button" @click="failed = false">重试</button></p>
+      <p v-else role="status">正在读取图片…</p>
+      <footer>
+        <span v-if="busy || notice" class="notice" role="status">{{ busy ? '正在查找图片…' : notice }}</span>
+        <div class="tools">
+          <button type="button" aria-label="上一张图片" title="上一张图片 (← / ↑)" :aria-disabled="busy || (!index && !older)" @click="move(-1)">
+            <i class="ri-arrow-left-s-line" />
+          </button>
+          <span class="count" aria-live="polite" title="当前图片 / 已加载图片">{{ index + 1 }} / {{ images.length }}</span>
+          <button type="button" aria-label="下一张图片" title="下一张图片 (→ / ↓)" :aria-disabled="busy || (index === images.length - 1 && !newer)" @click="move(1)">
+            <i class="ri-arrow-right-s-line" />
+          </button>
+          <span class="divider" />
+          <button type="button" aria-label="缩小图片" title="缩小图片 (−)" :disabled="scale <= 0.1" @click="zoom(0.8)"><i class="ri-zoom-out-line" /></button>
+          <button type="button" class="ratio" aria-label="适应窗口" title="适应窗口 (0)" @click="reset">{{ Math.round(scale * 100) }}%</button>
+          <button type="button" aria-label="放大图片" title="放大图片 (+)" :disabled="scale >= 16" @click="zoom(1.25)"><i class="ri-zoom-in-line" /></button>
+          <span class="divider" />
+          <button v-if="current?.seq" class="locate" type="button" aria-label="定位到原消息" title="定位到原消息" @click="locate"><i class="ri-focus-3-line" /></button>
+          <ChatFileDownload v-if="nativeDownload && current && typeof current.source === 'string'"
+            class="save" :url="current.source" :name="current.fileName" aria-label="保存图片" title="保存图片">
+            <i class="ri-download-2-line" />
+          </ChatFileDownload>
+          <a v-else-if="src" class="save" :href="src" :download="current?.fileName" aria-label="保存图片" title="保存图片"><i class="ri-download-2-line" /></a>
+        </div>
+      </footer>
+      <ContextActionMenu ref="menu" />
+    </dialog>
+  </Teleport>
+</template>
+
+<style scoped>
+.chat-photo {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  color: var(--wao-text);
+  user-select: none;
+  overscroll-behavior: none;
+}
+.chat-photo[open] { display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.chat-photo::backdrop { background: color-mix(in srgb, var(--wao-mask-bg) 30%, var(--wao-time-bg) 70%); }
+img {
+  max-width: calc(100% - var(--wao-space-4));
+  max-height: calc(100% - 144px);
+  touch-action: none;
+  cursor: zoom-in;
+}
+img.zoomed { cursor: grab; }
+img.zoomed:active { cursor: grabbing; }
+.close, .tools, .notice, p {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  box-shadow: var(--wao-shadow-pop);
+}
+button, a {
+  display: inline-grid; place-items: center;
+  color: inherit; background: transparent; border: 0;
+  font: inherit; font-size: var(--wao-font-section);
+  padding: 0;
+  width: 40px; height: 40px;
+  border-radius: var(--wao-radius-pill);
+  cursor: pointer;
+  text-decoration: none;
+}
+button:disabled, button[aria-disabled="true"] { color: var(--wao-text-weak); opacity: .55; cursor: default; }
+button:enabled:not([aria-disabled="true"]):hover, a:hover { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--wao-primary); }
+.close { position: absolute; z-index: 1; top: var(--wao-space-2); right: var(--wao-space-2); }
+footer {
+  position: absolute; bottom: max(var(--wao-space-2), env(safe-area-inset-bottom));
+  display: grid; justify-items: center; gap: var(--wao-space-1);
+  max-width: calc(100% - var(--wao-space-2));
+}
+.tools { display: flex; padding: 4px; align-items: center; justify-content: center; }
+.divider { width: 1px; height: 18px; margin-inline: 6px; background: var(--wao-line-control); }
+.count, .ratio { font-size: var(--wao-font-help); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.count { min-width: 54px; text-align: center; }
+.ratio { width: 60px; color: var(--wao-primary-text); font-weight: 550; }
+.notice, p { padding: var(--wao-space-1) var(--wao-space-2); font-size: var(--wao-font-help); }
+@media (max-width: 420px) {
+  .tools { flex-wrap: wrap; }
+  .tools .save, .tools .locate {
+    position: fixed;
+    top: var(--wao-space-2);
+    background: var(--wao-bg-card);
+    border: 1px solid var(--wao-line-control);
+  }
+  .save { right: calc(var(--wao-space-2) + 52px); }
+  .locate { right: calc(var(--wao-space-2) + 104px); }
+  .divider { display: none; }
+  .count { min-width: 42px; }
+  .ratio { width: 50px; }
+  button, a { height: 44px; }
+  button:not(.ratio), a { width: 44px; }
+}
+</style>

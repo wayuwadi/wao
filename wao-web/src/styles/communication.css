@@ -521,6 +521,10 @@
 .im-message-located .im-bubble {
   background: var(--wao-primary-soft);
 }
+.im-message-located .im-image-open:focus {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
 .im-message-selected .im-bubble {
   outline: 1px solid var(--wao-primary);
 }
