@@ -6,7 +6,7 @@ import CaptureIcon from './CaptureIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   clampRect,
-  hitsAnnotation,
+  hitsAnnotation, itemCenter, itemBounds, scaleAnnotation,
   translateItem,
   formatPixelColor,
   hitTestHandle,
@@ -27,7 +27,7 @@ import {
   type OverlayThemeColors,
 } from '@/utils/screenshot/renderer'
 import type {
-  AnnotationItem,
+  AnnotationItem, Ink, Artwork,
   AnnotationTool,
   ColorFormatMode,
   DesktopOverlayBridge,
@@ -45,6 +45,7 @@ const props = withDefaults(
     mode?: 'desktop' | 'web'
     desktopBridge?: DesktopOverlayBridge
     editingPin?: boolean
+    artwork?: Artwork
     webSession?: {
       width: number
       height: number
@@ -58,6 +59,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   finish: [
     payload: {
+      artwork?: Artwork
       action: ScreenshotFinishAction
       blob: Blob
       base64: string
@@ -80,11 +82,7 @@ const PALETTE = [
   '#1A1C23',
 ]
 
-const STROKE_WIDTHS = [
-  { label: '细', value: 2 },
-  { label: '中', value: 4 },
-  { label: '粗', value: 8 },
-]
+
 
 const TOOLS: Array<{ id: AnnotationTool; label: string }> = [
   { id: 'select', label: '选区/调整' },
@@ -98,6 +96,10 @@ const TOOLS: Array<{ id: AnnotationTool; label: string }> = [
   { id: 'mosaic', label: '马赛克' },
   { id: 'blur', label: '模糊' },
   { id: 'marker', label: '荧光笔' },
+  { id: 'zoom', label: '局部放大' },
+  { id: 'polyline', label: '折线' },
+  { id: 'erase', label: '橡皮擦' },
+  { id: 'cover', label: '实色遮挡' },
 ]
 
 const region = ref<InstanceType<typeof RegionCapture>>()
@@ -114,12 +116,18 @@ function resizeBar() {
 const compact = computed(() => barViewport.width < 850)
 const narrow = computed(() => barViewport.width < 550)
 const foldedTools = computed(() => TOOLS.filter(({ id }) =>
+  ['zoom', 'polyline', 'erase', 'cover'].includes(id) ||
   (compact.value && ['ellipse', 'line', 'marker', 'step', 'blur'].includes(id)) ||
   (narrow.value && ['arrow', 'mosaic'].includes(id))))
 const visibleTools = computed(() => TOOLS.filter(tool => !foldedTools.value.includes(tool)))
 const canRecord = computed(() => props.desktopBridge?.region && !props.editingPin && historyIndex.value < 0)
 function chooseTool(id: AnnotationTool) {
+  endLine()
+  if (id !== 'select') restoreStyle(id)
+  if (id === 'polyline') showNotice('单击添加折点，回车完成')
+  if (id === 'select') showNotice('按住 Shift 多选或框选标注')
   activeTool.value = id
+  scheduleDraw()
   selectedId.value = ''
   moreOpen.value = false
 }
@@ -271,12 +279,92 @@ const activeFontSize = ref(18)
 const annotations = ref<AnnotationItem[]>([])
 const undoStack = ref<AnnotationItem[][]>([])
 const redoStack = ref<AnnotationItem[][]>([])
-const selectedId = ref('')
+const defaultInk: Ink = { pattern: 'solid', arrow: 'solid', radius: 0, oval: false, alpha: 1,
+  background: '', outline: '#ffffff', outlineWidth: 0, magnification: 2 }
+const ink = reactive({ ...defaultInk })
+const selected = ref<string[]>([])
+const selectedId = computed({
+  get: () => selected.value[selected.value.length - 1] ?? '',
+  set: (id: string) => { selected.value = id ? [id] : [] },
+})
+const chosen = computed(() => annotations.value.find(i => i.id === selectedId.value))
+const toolKind = computed(() => chosen.value?.tool ?? activeTool.value)
+const styleSaved = reactive(preference<Record<string, { ink: Ink; color: string; stroke: number; size: number }>>('styles', {}))
+const palette = reactive(preference('palette', { colors: [...PALETTE], tips: [2,4,8] }))
+watch(palette, () => { if (!remember('palette', palette)) showNotice('色板保存失败') })
+const keepLayers = ref(false)
+const linePoints = ref<Point[]>([])
+function endLine() {
+  linePoints.value = []
+  if (draftAnnotation.value?.tool === 'polyline') {
+    if (draftAnnotation.value.points.length > 1) pushAnnotation(draftAnnotation.value)
+    draftAnnotation.value = null
+    scheduleDraw()
+  }
+}
+function restoreStyle(id: AnnotationTool, item?: AnnotationItem) {
+  const saved = styleSaved[id]
+  Object.assign(ink, defaultInk, item ? item.ink : saved?.ink)
+  activeColor.value = item?.color ?? saved?.color ?? (id === 'cover' ? '#1A1C23' : PALETTE[0]!)
+  activeStroke.value = item?.strokeWidth ?? saved?.stroke ?? 4
+  activeFontSize.value = item?.tool === 'text' ? item.fontSize : saved?.size ?? 18
+}
+function saveStyle() {
+  if (activeTool.value === 'select') return
+  styleSaved[activeTool.value] = { ink: { ...ink }, color: activeColor.value, stroke: activeStroke.value, size: activeFontSize.value }
+  if (!remember('styles', styleSaved)) showNotice('无法记住工具设置')
+}
+function transformPicked(action: 'clone' | 'rotate' | 'grow' | 'shrink') {
+  if (!selected.value.length) return
+  checkpoint()
+  const has = (item: AnnotationItem) => selected.value.includes(item.id)
+  if (action === 'clone') {
+    const copies = annotations.value.filter(has).map(item => ({ ...translateItem(item, 12, 12), id: crypto.randomUUID() }))
+    annotations.value = annotations.value.concat(copies)
+    selected.value = copies.map(i => i.id)
+  } else {
+    annotations.value = annotations.value.map(item => {
+      if (!has(item)) return item
+      if (action === 'rotate') return { ...item, angle: ((item.angle ?? 0) + 15) % 360 }
+      return { ...item, zoom: Math.min(5, Math.max(0.2, (item.zoom ?? 1) * (action === 'grow' ? 1.2 : 1/1.2))) }
+    })
+  }
+  scheduleDraw()
+}
+function changeText(event: Event) {
+  const text = (event.target as HTMLTextAreaElement).value
+  if (!text.trim()) return
+  checkpoint()
+  annotations.value = annotations.value.map(i => i.id === selectedId.value && i.tool === 'text' ? { ...i, text } : i)
+  scheduleDraw()
+}
+function eraseAt(pt: Point) {
+  const hit = [...annotations.value].reverse().find(i => hitsAnnotation(i, pt))
+  if (hit) {
+    annotations.value = annotations.value.filter(i => i !== hit)
+    scheduleDraw()
+  }
+}
+async function editable(rect: Rect): Promise<Artwork | undefined> {
+  if (!keepLayers.value || !sourceImage || !annotations.value.length) return
+  if (annotations.value.some(item => item.tool === 'cover')) return
+  const base = await exportCroppedPng(sourceImage, sourcePixels, viewport, rect, [])
+  if (base.blob.size > 12 * 1024 * 1024) throw Error('选区底图超过 12 MiB，请缩小或关闭图层保留')
+  return { original: base.base64, width: rect.width, height: rect.height,
+    items: annotations.value.map(i => translateItem(i, -rect.x, -rect.y)) }
+}
+function restoreArtwork(saved: Artwork) {
+  annotations.value = saved.items.map(item => scaleAnnotation(item, viewport.width / saved.width, viewport.height / saved.height))
+  keepLayers.value = true
+}
+
 const historyIndex = ref(-1)
 let stopPin: (() => void) | undefined
 let disposed = false
 function resetArtwork() {
   annotations.value = []
+  draftAnnotation.value = null
+  linePoints.value = []
   redoStack.value = []
   undoStack.value = []
   selectedId.value = ''
@@ -296,6 +384,7 @@ async function browseHistory(delta: number) {
     }
     await loadImage(url || info.imageUrl)
     board.value = null
+    keepLayers.value = false
     historyIndex.value = index
     const ratio = Math.min(info.width / sourcePixels.width, info.height / sourcePixels.height)
     viewport.width = index < 0 ? info.width : sourcePixels.width * ratio
@@ -355,7 +444,9 @@ let rafId = 0
 
 type DragMode =
   | { kind: 'none' }
-  | { kind: 'annotation'; start: Point; item: AnnotationItem; moved: boolean }
+  | { kind: 'annotation'; start: Point; items: AnnotationItem[]; moved: boolean }
+  | { kind: 'erase' }
+  | { kind: 'marquee'; start: Point; end: Point }
   | { kind: 'create'; start: Point }
   | { kind: 'move'; start: Point; origin: Rect }
   | { kind: 'resize'; handle: ResizeHandle; start: Point; origin: Rect }
@@ -391,7 +482,7 @@ const paletteStyle = computed(() => {
   if (!pos || !selection.value) return {}
   const index = visibleTools.value.findIndex(tool => tool.id === activeTool.value)
   const center = pos.x + (index < 0 ? barSize.width - 215 : 48 + index * 36)
-  const width = Math.min(barViewport.width - 20, activeTool.value === 'text' ? 465 : 340)
+  const width = Math.min(barViewport.width - 20, activeTool.value === 'text' ? 510 : 390)
   const space = barViewport.width < 470 ? 100 : 52
   const above = pos.y < selection.value.y || pos.y + barSize.height + space > barViewport.height
   return {
@@ -491,6 +582,23 @@ function drawScene() {
     draftAnnotation.value,
     theme,
   )
+  if (selected.value.length || drag.value.kind === 'marquee') {
+    ctx.strokeStyle = theme.selectionRing
+    ctx.setLineDash([4,3])
+    for (const i of annotations.value) {
+      if (!selected.value.includes(i.id)) continue
+      const r = itemBounds(i), c = itemCenter(i), z = i.zoom ?? 1
+      ctx.save()
+      ctx.translate(c.x, c.y)
+      ctx.rotate((i.angle ?? 0) * Math.PI / 180)
+      ctx.strokeRect(-r.width * z / 2 - 4, -r.height * z / 2 - 4, r.width * z + 8, r.height * z + 8)
+      ctx.restore()
+    }
+    if (drag.value.kind === 'marquee') {
+      const r = normalizeRect(drag.value.start, drag.value.end)
+      ctx.strokeRect(r.x, r.y, r.width, r.height)
+    }
+  }
   ctx.restore()
 
   if (showMagnifier.value && magnifierCanvas.value) {
@@ -575,6 +683,7 @@ function onPointerDown(event: PointerEvent) {
   moreOpen.value = false
   manualPosition.value = undefined
   if (event.button === 2) return
+  if (panel.value) { panel.value = null; return }
   if (textDraft.value.open) {
     commitTextAnnotation()
     return
@@ -602,17 +711,42 @@ function onPointerDown(event: PointerEvent) {
   if (pointInRect(pt, selection.value)) {
     if (activeTool.value === 'select') {
       const hit = [...annotations.value].reverse().find(item => hitsAnnotation(item, pt))
-      selectedId.value = hit?.id ?? ''
+      if (event.shiftKey) {
+        if (hit) {
+          selected.value = selected.value.includes(hit.id) ? selected.value.filter(id => id !== hit.id) : [...selected.value, hit.id]
+          if (chosen.value) restoreStyle(chosen.value.tool, chosen.value)
+        } else {
+          drag.value = { kind: 'marquee', start: pt, end: pt }
+          ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+        }
+        scheduleDraw()
+        return
+      }
+      if (!hit || !selected.value.includes(hit.id)) selectedId.value = hit?.id ?? ''
+      scheduleDraw()
       if (hit) {
-        activeColor.value = hit.color
-        activeStroke.value = hit.strokeWidth
-        drag.value = { kind: 'annotation', start: pt, item: hit, moved: false }
+        restoreStyle(hit.tool, hit)
+        drag.value = { kind: 'annotation', start: pt, items: annotations.value, moved: false }
         ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
         scheduleDraw()
         return
       }
       drag.value = { kind: 'move', start: pt, origin: { ...selection.value } }
       ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+      return
+    }
+    if (activeTool.value === 'erase') {
+      checkpoint()
+      eraseAt(pt)
+      drag.value = { kind: 'erase' }
+      ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+      return
+    }
+    if (activeTool.value === 'polyline') {
+      linePoints.value.push(pt)
+      draftAnnotation.value = { id: crypto.randomUUID(), tool: 'polyline', color: activeColor.value,
+        strokeWidth: activeStroke.value, ink: { ...ink }, points: [...linePoints.value] }
+      scheduleDraw()
       return
     }
     if (activeTool.value === 'text') {
@@ -636,7 +770,7 @@ function onPointerDown(event: PointerEvent) {
     const id = crypto.randomUUID()
     if (activeTool.value === 'brush' || activeTool.value === 'marker') {
       draftAnnotation.value = {
-        id,
+        id, ink: { ...ink },
         tool: activeTool.value,
         color: activeColor.value,
         strokeWidth: activeStroke.value,
@@ -644,7 +778,7 @@ function onPointerDown(event: PointerEvent) {
       }
     } else {
       draftAnnotation.value = {
-        id,
+        id, ink: { ...ink },
         tool: activeTool.value,
         color: activeColor.value,
         strokeWidth: activeStroke.value,
@@ -691,12 +825,20 @@ function onPointerMove(event: PointerEvent) {
     scheduleDraw()
     return
   }
+  if (currentDrag.kind === 'erase') return eraseAt(pt)
+  if (currentDrag.kind === 'marquee') {
+    currentDrag.end = pt
+    const r = normalizeRect(currentDrag.start, pt)
+    selected.value = annotations.value.filter(i => pointInRect(itemCenter(i), r)).map(i => i.id)
+    if (chosen.value) restoreStyle(chosen.value.tool, chosen.value)
+    scheduleDraw()
+    return
+  }
   if (currentDrag.kind === 'annotation') {
     if (!currentDrag.moved) { checkpoint(); currentDrag.moved = true }
     const dx = pt.x - currentDrag.start.x
     const dy = pt.y - currentDrag.start.y
-    const updated = translateItem(currentDrag.item, dx, dy)
-    annotations.value = annotations.value.map(item => item.id === updated.id ? updated : item)
+    annotations.value = currentDrag.items.map(item => selected.value.includes(item.id) ? translateItem(item, dx, dy) : item)
     scheduleDraw()
     return
   }
@@ -724,7 +866,7 @@ function onPointerMove(event: PointerEvent) {
           y: Math.max(selection.value.y, Math.min(selection.value.y + selection.value.height, pt.y)),
         }
       : pt
-    if (draftAnnotation.value.tool === 'brush' || draftAnnotation.value.tool === 'marker') {
+    if ('points' in draftAnnotation.value) {
       draftAnnotation.value.points.push(clampedPt)
     } else if ('rect' in draftAnnotation.value) {
       draftAnnotation.value.end = clampedPt
@@ -751,7 +893,7 @@ function onPointerUp(event: PointerEvent) {
   } else if (currentDrag.kind === 'draw' && draftAnnotation.value) {
     const d = draftAnnotation.value
     const valid =
-      d.tool === 'brush' || d.tool === 'marker'
+      'points' in d
         ? d.points.length >= 1
         : 'rect' in d && (d.rect.width >= 3 || d.rect.height >= 3)
     if (valid) pushAnnotation(d)
@@ -789,6 +931,8 @@ function onContextMenu(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
+  if (activeTool.value === 'polyline') return endLine()
+  if (selectedId.value) { panel.value = 'style'; return }
   if (!selection.value) return
   const pt = localPoint(event)
   if (!pointInRect(pt, selection.value)) return
@@ -802,13 +946,15 @@ function checkpoint() {
 }
 function pushAnnotation(item: AnnotationItem) {
   checkpoint()
-  annotations.value = [...annotations.value, item]
+  annotations.value = [...annotations.value, { ...item, ink: item.ink ?? { ...ink } }]
 }
 function styleSelection() {
+  saveStyle()
   if (!selectedId.value) return
   checkpoint()
-  annotations.value = annotations.value.map(item => item.id === selectedId.value
-    ? { ...item, color: activeColor.value, strokeWidth: activeStroke.value } : item)
+  annotations.value = annotations.value.map(item => selected.value.includes(item.id)
+    ? { ...item, color: activeColor.value, strokeWidth: activeStroke.value, ink: { ...ink },
+      ...(item.tool === 'text' ? { fontSize: activeFontSize.value } : {}) } : item)
   scheduleDraw()
 }
 function undo() {
@@ -854,7 +1000,7 @@ function commitTextAnnotation() {
 }
 
 function pinSelection() {
-  if (regionMode.value) return
+  if (regionMode.value || panel.value) return
   if (selection.value) void commitAction('pin')
   else showNotice('请先框选，或单击吸附区域')
 }
@@ -877,6 +1023,7 @@ async function copyColorValue() {
 }
 
 async function buildSelectionPng() {
+  endLine()
   if (!sourceImage) throw new Error('画面尚未加载完成')
   const rect = selection.value ?? {
     x: 0,
@@ -897,7 +1044,8 @@ async function buildSelectionPng() {
 async function exportForUpgrade() {
   if (busy.value) throw new Error('截图正在保存')
   if (textDraft.value.open) commitTextAnnotation()
-  return buildSelectionPng()
+  const image = await buildSelectionPng()
+  return { ...image, artwork: props.editingPin ? await editable(image.rect) : undefined }
 }
 defineExpose({
   exportForUpgrade,
@@ -919,16 +1067,18 @@ defineExpose({
 
 async function commitAction(action: ScreenshotFinishAction, option?: 'quick' | 'file') {
   if (busy.value) return
+  if (panel.value) panel.value = null
   if (props.editingPin && action !== 'return') return showNotice('先应用标注，再从贴图菜单操作')
   if (textDraft.value.open) commitTextAnnotation()
   busy.value = true
   try {
     const { blob, base64, pixelWidth, pixelHeight, rect } = await buildSelectionPng()
+    const artwork = props.editingPin || action === 'pin' ? await editable(rect) : undefined
     if (props.mode === 'desktop' && session.value && props.desktopBridge) {
       await props.desktopBridge.finish({
         sessionId: session.value.sessionId,
         displayIndex: session.value.displayIndex,
-        action, quick: option === 'quick', asFile: option === 'file',
+        action, artwork, quick: option === 'quick', asFile: option === 'file',
         live: historyIndex.value < 0 && !board.value,
         pngBase64: base64,
         screenX: rect.x,
@@ -937,7 +1087,7 @@ async function commitAction(action: ScreenshotFinishAction, option?: 'quick' | '
         height: rect.height,
       })
     } else {
-      emit('finish', { action, blob, base64, pixelWidth, pixelHeight, rect })
+      emit('finish', { action, artwork, blob, base64, pixelWidth, pixelHeight, rect })
     }
   } catch (err) {
     showNotice(err instanceof Error ? err.message : String(err))
@@ -1038,6 +1188,13 @@ function onKeydown(event: KeyboardEvent) {
   const key = event.key.toLowerCase()
 
   if (busy.value) return
+  if (linePoints.value.length && (key === 'escape' || key === 'enter')) {
+    event.preventDefault()
+    if (key === 'escape') draftAnnotation.value = null
+    endLine()
+    scheduleDraw()
+    return
+  }
   if (ocrState.value.open && event.key !== 'Escape') return
   const command = !mod && !event.altKey && !event.isComposing
     ? (Object.keys(keymap) as Command[]).find(name => keymap[name] === key) : undefined
@@ -1067,7 +1224,7 @@ function onKeydown(event: KeyboardEvent) {
   if ((key === 'delete' || key === 'backspace') && selectedId.value) {
     event.preventDefault()
     checkpoint()
-    annotations.value = annotations.value.filter(item => item.id !== selectedId.value)
+    annotations.value = annotations.value.filter(item => !selected.value.includes(item.id))
     selectedId.value = ''
     scheduleDraw()
     return
@@ -1238,7 +1395,8 @@ onMounted(async () => {
     } else if (props.webSession) {
       viewport.width = window.innerWidth || props.webSession.width
       viewport.height = window.innerHeight || props.webSession.height
-      await loadImage(props.webSession.imageSrc)
+      await loadImage(props.artwork ? 'data:image/png;base64,' + props.artwork.original : props.webSession.imageSrc)
+      if (props.artwork) restoreArtwork(props.artwork)
       if (props.editingPin) selection.value = { x: 0, y: 0, ...viewport }
       updateHoverSnap()
       scheduleDraw()
@@ -1361,7 +1519,7 @@ onBeforeUnmount(() => {
           <button class="wao-shot-icon-btn" title="GIF 录屏 (G)" aria-label="GIF 录屏"
             :disabled="busy" @click="configure('gif')"><CaptureIcon name="gif" /></button>
         </template>
-        <button v-if="!editingPin || compact" ref="moreButton" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
+        <button ref="moreButton" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
           :aria-expanded="moreOpen" :class="{ active: moreOpen }" @click="moreOpen = !moreOpen"><CaptureIcon name="more" /></button>
         <span class="wao-shot-sep"></span>
         <button class="wao-shot-icon-btn" title="撤销 (⌘/Ctrl+Z)" aria-label="撤销"
@@ -1381,6 +1539,9 @@ onBeforeUnmount(() => {
       <WaoPopover v-if="moreOpen && moreButton" :anchor="moreButton" width="166px" class="shot-extra"
         :above="toolbarPos.y < (selection?.y || 0)" aria-label="更多截图操作" @close="moreOpen = false">
         <button @click="sizePanel">尺寸、圆角与选项</button>
+        <button v-if="session || editingPin" @click="keepLayers = !keepLayers; moreOpen = false; showNotice(keepLayers ? '贴图在本机保留未遮挡底图，可重新编辑' : '贴图仅保留合成结果')">
+          {{ keepLayers ? '✓ ' : '' }}贴图保留原图与标注
+        </button>
         <template v-if="session && !editingPin">
           <button @click="commitAction('save', 'quick')">快速保存</button>
           <button @click="commitAction('copy', 'file')">复制图片和文件</button>
@@ -1401,24 +1562,25 @@ onBeforeUnmount(() => {
           <button :disabled="busy" @click="commitAction('note')">插入小记</button>
         </template>
       </WaoPopover>
-      <div v-if="!moreOpen && (activeTool !== 'select' || selectedId)" class="wao-shot-bar-row sub" :style="paletteStyle">
+      <div v-if="!moreOpen && !panel && activeTool !== 'erase' && (activeTool !== 'select' || selectedId)" class="wao-shot-bar-row sub" :style="paletteStyle">
+        <button class="wao-shot-chip" aria-label="标注样式" @click="panel = 'style'">{{ chosen ? '编辑' : '样式' }}</button>
         <div class="wao-shot-group">
           <button
-            v-for="sw in STROKE_WIDTHS"
-            :key="sw.value"
+            v-for="(sw, index) in palette.tips"
+            :key="index"
             type="button"
             class="wao-shot-chip"
-            :class="{ active: activeStroke === sw.value }"
-            @click="activeStroke = sw.value; styleSelection()"
+            :class="{ active: activeStroke === sw }"
+            @click="activeStroke = sw; styleSelection()"
           >
-            {{ sw.label }}
+            {{ ['细','中','粗'][index] }}
           </button>
         </div>
         <span class="wao-shot-sep" aria-hidden="true"></span>
         <div class="wao-shot-group">
           <button
-            v-for="color in PALETTE"
-            :key="color"
+            v-for="(color, i) in palette.colors"
+            :key="i"
             type="button"
             class="wao-shot-swatch"
             :class="{ active: activeColor === color }"
@@ -1436,7 +1598,7 @@ onBeforeUnmount(() => {
               type="button"
               class="wao-shot-chip"
               :class="{ active: activeFontSize === sz }"
-              @click="activeFontSize = sz"
+              @click="activeFontSize = sz; styleSelection()"
             >
               {{ sz }}
             </button>
@@ -1449,6 +1611,45 @@ onBeforeUnmount(() => {
       <header><strong>{{ ({ size:'选区与导出', keys:'截图内快捷键', style:'标注样式', history:'截图历史', compare:'对比图片' })[panel] }}</strong>
         <button class="wao-shot-icon-btn" aria-label="关闭面板" @click="panel = null"><CaptureIcon name="close" /></button>
       </header>
+      <template v-if="panel === 'style'">
+        <div v-if="chosen">
+          <button @click="transformPicked('clone')">克隆</button><button @click="transformPicked('rotate')">旋转 15°</button>
+          <button @click="transformPicked('grow')">放大</button><button @click="transformPicked('shrink')">缩小</button>
+          <span>已选 {{ selected.length }} 项</span>
+          <textarea v-if="chosen.tool === 'text'" :value="chosen.text" aria-label="修改文字" @change="changeText" />
+        </div>
+        <div>颜色<input v-model="activeColor" type="color" aria-label="标注颜色" @input="styleSelection" />
+          <input v-model.number="activeStroke" aria-label="笔尖粗细" type="range" min="1" max="40" @input="styleSelection" />{{ activeStroke }}</div>
+        <div v-if="toolKind !== 'cover'">不透明度<input v-model.number="ink.alpha" aria-label="不透明度" type="range" min="0.05" max="1" step="0.05" @input="styleSelection" />{{ Math.round(ink.alpha*100) }}%</div>
+        <div v-if="['rect','ellipse','line','arrow','brush','polyline'].includes(toolKind)">线型
+          <select v-model="ink.pattern" aria-label="线型" @change="styleSelection">
+            <option value="solid">实线</option><option value="dash">虚线</option><option value="dot">点线</option>
+          </select>
+        </div>
+        <div v-if="toolKind === 'rect'">矩形圆角<input v-model.number="ink.radius" aria-label="矩形圆角" type="range" min="0" max="60" @input="styleSelection" />{{ ink.radius }}</div>
+        <div v-if="toolKind === 'zoom'">倍率<input v-model.number="ink.magnification" aria-label="放大倍数" type="range" min="1.5" max="6" step="0.5" @input="styleSelection" />{{ ink.magnification }}</div>
+        <div v-if="toolKind === 'arrow'">箭头
+          <select v-model="ink.arrow" aria-label="箭头样式" @change="styleSelection">
+            <option value="solid">实心</option><option value="open">开口</option><option value="double">双向</option><option value="reverse">反向</option>
+          </select>
+        </div>
+        <div v-if="['mosaic','blur'].includes(toolKind)"><label><input v-model="ink.oval" type="checkbox" @change="styleSelection" /> 椭圆范围</label></div>
+        <template v-if="toolKind === 'text'">
+          <div>字号<input v-model.number="activeFontSize" aria-label="字号" type="range" min="10" max="96" @input="styleSelection" />{{ activeFontSize }}</div>
+          <div>背景<input v-model="ink.background" type="color" aria-label="文字背景" @input="styleSelection" />
+            <button @click="ink.background = ''; styleSelection()">透明</button></div>
+          <div>描边<input v-model="ink.outline" type="color" aria-label="文字描边" @input="styleSelection" />
+            <input v-model.number="ink.outlineWidth" aria-label="描边宽度" type="range" min="0" max="12" @input="styleSelection" />{{ ink.outlineWidth }}</div>
+        </template>
+        <div>工具色板<button @click="palette.colors = [...PALETTE]; palette.tips = [2,4,8]">重置</button></div>
+        <div class="custom-palette">
+          <input v-for="(_, i) in palette.colors" :key="i" v-model="palette.colors[i]" type="color" :aria-label="'色位 ' + (i+1)" />
+        </div>
+        <div>笔尖预设<select v-for="(_, i) in palette.tips" :key="i" v-model="palette.tips[i]" :aria-label="'粗细 ' + (i+1)">
+          <option v-for="n in 32" :key="n" :value="n">{{ n }}</option>
+        </select></div>
+        <div><button @click="panel = null">完成调整</button></div>
+      </template>
       <template v-if="panel === 'size'">
         <form @submit.prevent="applySize">
           <div><input v-model.number="dimensions.w" type="number" aria-label="宽度" min="1" required /> ×
@@ -1623,6 +1824,9 @@ onBeforeUnmount(() => {
   padding: 5px 8px; border-radius: var(--wao-radius-control); font: inherit;
 }
 .studio-panel input:not([type=checkbox],[type=range]) { width: 62px; }
+.studio-panel input[type=color] { max-width: 42px; height: 30px; }
+.studio-panel .custom-palette input[type=color] { max-width: 26px; padding: 1px; }
+.studio-panel textarea { width: 100%; color: inherit; background: inherit; }
 .studio-panel button { cursor: pointer; }
 .studio-panel button:hover { background: var(--wao-shot-hud-hover); }
 

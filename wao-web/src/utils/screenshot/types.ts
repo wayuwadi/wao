@@ -38,25 +38,51 @@ export type AnnotationTool =
   | 'blur'
   | 'text'
   | 'step'
+  | 'zoom'
+  | 'polyline'
+  | 'erase'
+  | 'cover'
 
 export type ColorFormatMode = 'hex' | 'rgb' | 'hsl' | 'hsv'
 
+export interface Ink {
+  pattern: 'solid' | 'dash' | 'dot'
+  arrow: 'solid' | 'open' | 'double' | 'reverse'
+  radius: number
+  oval: boolean
+  alpha: number
+  background: string
+  outline: string
+  outlineWidth: number
+  magnification: number
+}
+
+export interface Artwork {
+  original: string
+  width: number
+  height: number
+  items: AnnotationItem[]
+}
+
 export interface AnnotationBase {
+  ink?: Ink
+  angle?: number
+  zoom?: number
   id: string
-  tool: Exclude<AnnotationTool, 'select'>
+  tool: Exclude<AnnotationTool, 'select' | 'erase'>
   color: string
   strokeWidth: number
 }
 
 export interface ShapeAnnotation extends AnnotationBase {
-  tool: 'rect' | 'ellipse' | 'arrow' | 'line' | 'mosaic' | 'blur'
+  tool: 'rect' | 'ellipse' | 'arrow' | 'line' | 'mosaic' | 'blur' | 'zoom' | 'cover'
   rect: Rect
   start: Point
   end: Point
 }
 
 export interface PathAnnotation extends AnnotationBase {
-  tool: 'brush' | 'marker'
+  tool: 'brush' | 'marker' | 'polyline'
   points: Point[]
 }
 
@@ -131,6 +157,7 @@ export interface PinInfo {
   border?: boolean
   group?: string
   opacity?: number
+  artwork?: Artwork
   pinId: string
   kind: 'image' | 'text'
   width: number
@@ -166,6 +193,7 @@ export interface DesktopOverlayBridge {
     action: ScreenshotFinishAction
     download?: boolean
     checkpoint?: boolean
+    artwork?: Artwork
     asFile?: boolean
     quick?: boolean
     live?: boolean

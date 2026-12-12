@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ScreenshotOverlay from './ScreenshotOverlay.vue'
-import type { DesktopPinBridge, OcrResult, PinInfo } from '@/utils/screenshot/types'
+import type { Artwork, DesktopPinBridge, OcrResult, PinInfo } from '@/utils/screenshot/types'
 
 const props = defineProps<{
   desktopBridge?: DesktopPinBridge
@@ -53,8 +53,8 @@ defineExpose({
     const pinId = pin.value.pinId
     if (editing.value) {
       if (!editor.value) return false
-      const { base64 } = await editor.value.exportForUpgrade()
-      await props.desktopBridge.runAction({ action: 'replace', pinId, pngBase64: base64 })
+      const { base64, artwork } = await editor.value.exportForUpgrade()
+      await props.desktopBridge.runAction({ action: 'replace', pinId, artwork, pngBase64: base64 })
     } else {
       await props.desktopBridge.runAction({ action: 'layout', pinId, opacity: opacity.value })
     }
@@ -126,10 +126,11 @@ function stopEdit() {
   editing.value = false
   void applyZoom(zoom.value, { x: 0, y: 0 })
 }
-async function replaceImage({ base64, pixelWidth, pixelHeight }: { base64: string; pixelWidth: number; pixelHeight: number }) {
+async function replaceImage({ base64, pixelWidth, pixelHeight, artwork }: { artwork?: Artwork; base64: string; pixelWidth: number; pixelHeight: number }) {
   if (!pin.value || !props.desktopBridge) return
   try {
-    await props.desktopBridge.runAction({ action: 'replace', pinId: pin.value.pinId, pngBase64: base64 })
+    await props.desktopBridge.runAction({ action: 'replace', pinId: pin.value.pinId, artwork, pngBase64: base64 })
+    pin.value.artwork = artwork
     pin.value.imageUrl = '/_wao/screenshot-pin/' + pin.value.pinId + '.png?v=' + Date.now()
     pin.value.kind = 'image'
     baseH = Math.max(40, baseW * pixelHeight / pixelWidth)
@@ -361,7 +362,7 @@ onBeforeUnmount(() => {
     </section>
 
   </div>
-  <ScreenshotOverlay ref="editor" v-if="editing && pin?.imageUrl" mode="web" editing-pin
+  <ScreenshotOverlay ref="editor" v-if="editing && pin?.imageUrl" mode="web" editing-pin :artwork="pin.artwork"
     :web-session="{ imageSrc: pin.imageUrl, width: baseW, height: baseH, targetMode: 'return' }"
     @finish="replaceImage" @cancel="stopEdit" />
   <div v-if="status" class="pin-status" role="status">{{ status }}</div>

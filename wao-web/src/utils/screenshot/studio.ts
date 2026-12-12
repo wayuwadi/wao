@@ -15,6 +15,7 @@ export function fitRatio(rect: Rect, ratio: number, bounds: Rect, handle: Resize
 }
 
 export const bindings = {
+  zoom: ['局部放大', 'z'], erase: ['橡皮擦', 'k'], polyline: ['折线', 'p'], cover: ['遮挡', 'j'],
   last: ['上次区域', 'r'], active: ['前台窗口', 'w'], refresh: ['刷新画面', 'f5'],
   size: ['截图选项', 'd'], history: ['历史中心', 'h'], scroll: ['滚动截图', 'l'],
   gif: ['区域录屏', 'g'], ocr: ['识别文字和条码', 'o'], pick: ['复制颜色', 'c'],
@@ -24,7 +25,7 @@ export const bindings = {
 } as const
 export type Command = keyof typeof bindings
 export const tools: Partial<Record<Command, AnnotationTool>> = {
-  number: 'step', pen: 'brush', arrow: 'arrow', text: 'text', rect: 'rect', ellipse: 'ellipse',
+  zoom: 'zoom', erase: 'erase', polyline: 'polyline', cover: 'cover', number: 'step', pen: 'brush', arrow: 'arrow', text: 'text', rect: 'rect', ellipse: 'ellipse',
   line: 'line', blur: 'blur', marker: 'marker', mosaic: 'mosaic', select: 'select',
 }
 export function defaults() {

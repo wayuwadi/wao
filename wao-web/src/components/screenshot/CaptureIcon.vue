@@ -1,6 +1,10 @@
 <script setup lang="ts">
 defineProps<{ name: string }>()
 const icons: Record<string, string> = {
+  zoom: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M7 10h6M10 7v6',
+  erase: 'M9 20l-6-6L15 2l7 7-11 11ZM7 10l7 7M10 20h11',
+  polyline: 'M2 18l7-11 6 10 7-13',
+  cover: 'M4 5h16v14H4ZM5 8h14M5 11h14M5 14h14M5 17h14',
   grip: 'M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1',
   select: 'M4 3l16 9-7 1.5L10 21Z',
   rect: 'M4 3.5h16q.5 0 .5.5v16q0 .5-.5.5H4q-.5 0-.5-.5V4q0-.5.5-.5Z',

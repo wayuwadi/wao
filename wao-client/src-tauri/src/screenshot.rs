@@ -82,6 +82,8 @@ pub(crate) struct PinRecord {
     pub kind: String,
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    artwork: Option<Value>,
     pub text: Option<String>,
     pub width: f64,
     pub height: f64,
@@ -928,6 +930,7 @@ fn spawn_pin_window(
     app: &tauri::AppHandle,
     kind: String,
     png: Option<Vec<u8>>,
+    artwork: Option<Value>,
     text: Option<String>,
     x: f64,
     y: f64,
@@ -940,6 +943,7 @@ fn spawn_pin_window(
         PinRecord {
             id: pin_id,
             kind,
+            artwork,
             png,
             text,
             x,
@@ -1413,14 +1417,14 @@ fn create_pin_from_clipboard(app: &tauri::AppHandle) -> std::result::Result<Stri
                 .unwrap_or((2., 900., 700.));
             let (w, h) = clipboard_image_size(pw, ph, scale, max_w, max_h);
             let (cx, cy) = centered_position(monitor.as_ref(), w, h);
-            spawn_pin_window(app, "image".into(), Some(bytes), None, cx, cy, w, h)
+            spawn_pin_window(app, "image".into(), Some(bytes), None, None, cx, cy, w, h)
         }
         ClipboardPayload::Text(text) => {
             let lines = text.lines().count().clamp(2, 16) as f64;
             let w = 360.0;
             let h = (64.0 + lines * 24.0).clamp(120.0, 480.0);
             let (cx, cy) = centered_position(monitor.as_ref(), w, h);
-            spawn_pin_window(app, "text".into(), None, Some(text), cx, cy, w, h)
+            spawn_pin_window(app, "text".into(), None, None, Some(text), cx, cy, w, h)
         }
         ClipboardPayload::Empty => Err("剪贴板中没有可贴图的图片或文字".into()),
     }
@@ -1814,6 +1818,7 @@ pub async fn screenshot_finish(
             &app,
             "image".into(),
             Some(png.clone()),
+            args.get("artwork").filter(|v| v.is_object()).cloned(),
             None,
             origin.0 + sx,
             origin.1 + sy,
@@ -2040,6 +2045,7 @@ pub fn screenshot_pin_get(
     let p = guard.pins.get(&pin_id).ok_or("贴图不存在")?;
     Ok(json!({
         "pinId": p.id,
+        "artwork": p.artwork,
         "border": preferences(&app).border,
         "opacity": p.opacity,
         "group": p.group,
@@ -2214,6 +2220,7 @@ pub async fn screenshot_pin_action(
             p.kind = "image".into();
             p.text = None;
             p.png = Some(png);
+            p.artwork = args.get("artwork").filter(|v| v.is_object()).cloned();
             guard.persist_pin(&pin_id, true)?;
             Ok(json!({"ok": true}))
         }

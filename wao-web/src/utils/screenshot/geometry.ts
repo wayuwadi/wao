@@ -213,7 +213,33 @@ export function formatPixelColor(r: number, g: number, b: number, mode: ColorFor
   return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`
 }
 
+export function itemBounds(item: AnnotationItem): Rect {
+  if ('rect' in item) return item.rect
+  if ('points' in item) {
+    let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity
+    for (const p of item.points) {
+      x = Math.min(x, p.x); y = Math.min(y, p.y)
+      right = Math.max(right, p.x); bottom = Math.max(bottom, p.y)
+    }
+    return { x, y, width: right - x, height: bottom - y }
+  }
+  if (item.tool === 'step') return { x: item.point.x - item.radius, y: item.point.y - item.radius, width: item.radius * 2, height: item.radius * 2 }
+  const lines = item.text.split('\n')
+  return { ...item.point, width: item.fontSize * Math.max(...lines.map(line => line.length)), height: item.fontSize * 1.35 * lines.length }
+}
+export function itemCenter(item: AnnotationItem) {
+  const r = itemBounds(item)
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+}
+
 export function hitsAnnotation(item: AnnotationItem, pt: Point): boolean {
+  if (item.angle || item.zoom) {
+    const c = itemCenter(item)
+    const angle = -(item.angle ?? 0) * Math.PI / 180
+    const dx = (pt.x - c.x) / (item.zoom ?? 1)
+    const dy = (pt.y - c.y) / (item.zoom ?? 1)
+    pt = { x: c.x + dx * Math.cos(angle) - dy * Math.sin(angle), y: c.y + dx * Math.sin(angle) + dy * Math.cos(angle) }
+  }
   const nearLine = (a: Point, b: Point) => {
     const dx = b.x - a.x, dy = b.y - a.y
     const t = Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
@@ -235,4 +261,15 @@ export function translateItem(item: AnnotationItem, dx: number, dy: number): Ann
     ...item, start: shift(item.start), end: shift(item.end), rect: { ...item.rect, ...shift(item.rect) },
   }
   return { ...item, point: shift(item.point) }
+}
+
+export function scaleAnnotation(item: AnnotationItem, sx: number, sy: number): AnnotationItem {
+  const scale = (point: Point) => ({ x: point.x * sx, y: point.y * sy })
+  const strokeWidth = item.strokeWidth * sx
+  const ink = item.ink && { ...item.ink, radius: item.ink.radius * sx, outlineWidth: item.ink.outlineWidth * sx }
+  if ('points' in item) return { ...item, ink, strokeWidth, points: item.points.map(scale) }
+  if ('rect' in item) return { ...item, ink, strokeWidth, start: scale(item.start), end: scale(item.end),
+    rect: { ...scale(item.rect), width: item.rect.width * sx, height: item.rect.height * sy } }
+  if (item.tool === 'step') return { ...item, ink, strokeWidth, point: scale(item.point), radius: item.radius * sx }
+  return { ...item, ink, strokeWidth, point: scale(item.point), fontSize: item.fontSize * sx }
 }

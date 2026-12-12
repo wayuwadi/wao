@@ -1,4 +1,4 @@
-import { handlePoints } from './geometry'
+import { handlePoints, itemCenter } from './geometry'
 import type { AnnotationItem, ColorFormatMode, Point, Rect, ShapeAnnotation } from './types'
 import { formatPixelColor } from './geometry'
 
@@ -28,9 +28,51 @@ export function drawAnnotation(
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
 
+  const ink = item.ink
+  ctx.globalAlpha = item.tool === 'cover' ? 1 : (ink?.alpha ?? 1)
+  if (item.angle || item.zoom) {
+    const c = itemCenter(item)
+    ctx.translate(c.x, c.y)
+    ctx.rotate((item.angle ?? 0) * Math.PI / 180)
+    ctx.scale(item.zoom ?? 1, item.zoom ?? 1)
+    ctx.translate(-c.x, -c.y)
+  }
+  if (ink?.pattern === 'dash') ctx.setLineDash([item.strokeWidth * 3, item.strokeWidth * 2])
+  if (ink?.pattern === 'dot') ctx.setLineDash([0.1, item.strokeWidth * 2])
+  if ((item.tool === 'mosaic' || item.tool === 'blur') && ink?.oval) {
+    const { x, y, width, height } = item.rect
+    ctx.beginPath()
+    ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2)
+    ctx.clip()
+  }
   switch (item.tool) {
+    case 'cover': {
+      ctx.fillRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height)
+      break
+    }
+    case 'zoom': {
+      const { x, y, width, height } = item.rect
+      const factor = ink?.magnification || 2
+      ctx.beginPath()
+      ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2)
+      ctx.save()
+      ctx.clip()
+      ctx.drawImage(source, (x + width * (1 - 1 / factor) / 2) * scaleX, (y + height * (1 - 1 / factor) / 2) * scaleY,
+        width * scaleX / factor, height * scaleY / factor, x, y, width, height)
+      ctx.restore()
+      ctx.stroke()
+      break
+    }
+    case 'polyline': {
+      ctx.beginPath()
+      item.points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))
+      ctx.stroke()
+      break
+    }
     case 'rect': {
-      ctx.strokeRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height)
+      ctx.beginPath()
+      ctx.roundRect(item.rect.x, item.rect.y, item.rect.width, item.rect.height, ink?.radius || 0)
+      ctx.stroke()
       break
     }
     case 'ellipse': {
@@ -49,7 +91,28 @@ export function drawAnnotation(
       break
     }
     case 'arrow': {
-      drawArrow(ctx, item)
+      if ((!ink || ink.arrow === 'solid') && (!ink || ink.pattern === 'solid')) drawArrow(ctx, item)
+      else {
+        let { start, end } = item
+        if (ink?.arrow === 'reverse') [start, end] = [end, start]
+        ctx.beginPath()
+        ctx.moveTo(start.x, start.y)
+        ctx.lineTo(end.x, end.y)
+        ctx.stroke()
+        ctx.setLineDash([])
+        const head = (a: Point, b: Point) => {
+          const angle = Math.atan2(b.y - a.y, b.x - a.x)
+          const len = Math.min(Math.hypot(b.y - a.y, b.x - a.x) / 2, Math.max(12, item.strokeWidth * 4))
+          ctx.beginPath()
+          for (const side of [-1, 1]) {
+            ctx.moveTo(b.x, b.y)
+            ctx.lineTo(b.x - len * Math.cos(angle + side * 0.5), b.y - len * Math.sin(angle + side * 0.5))
+          }
+          ctx.stroke()
+        }
+        head(start, end)
+        if (ink?.arrow === 'double') head(end, start)
+      }
       break
     }
     case 'brush': {
@@ -57,7 +120,7 @@ export function drawAnnotation(
       break
     }
     case 'marker': {
-      ctx.globalAlpha = 0.36
+      ctx.globalAlpha *= 0.36
       ctx.lineWidth = Math.max(10, item.strokeWidth * 3.5)
       drawSmoothPath(ctx, item.points)
       break
@@ -76,6 +139,16 @@ export function drawAnnotation(
       const lines = item.text.split('\n')
       const lineHeight = Math.round(item.fontSize * 1.35)
       lines.forEach((line, idx) => {
+        if (ink?.background) {
+          ctx.fillStyle = ink.background
+          ctx.fillRect(item.point.x - 3, item.point.y + idx * lineHeight - 2, ctx.measureText(line).width + 6, lineHeight)
+          ctx.fillStyle = item.color
+        }
+        if (ink?.outlineWidth) {
+          ctx.strokeStyle = ink.outline
+          ctx.lineWidth = ink.outlineWidth
+          ctx.strokeText(line, item.point.x, item.point.y + idx * lineHeight)
+        }
         ctx.fillText(line, item.point.x, item.point.y + idx * lineHeight)
       })
       break
@@ -254,6 +327,12 @@ export function sourcePixelRect(rect: Rect, scaleX: number, scaleY: number, pixe
   }
 }
 
+// Paint opaque privacy covers last so lenses and image filters cannot uncover them.
+export function paintOrder(items: AnnotationItem[]) {
+  return items.some(i => i.tool === 'cover')
+    ? [...items.filter(i => i.tool !== 'cover'), ...items.filter(i => i.tool === 'cover')] : items
+}
+
 export function renderOverlayScene(
   ctx: CanvasRenderingContext2D,
   viewport: { width: number; height: number },
@@ -295,7 +374,7 @@ export function renderOverlayScene(
     ctx.beginPath()
     ctx.rect(x, y, w, h)
     ctx.clip()
-    for (const item of annotations) {
+    for (const item of paintOrder(annotations)) {
       drawAnnotation(ctx, item, source, scaleX, scaleY)
     }
     if (draftAnnotation) {
@@ -454,7 +533,7 @@ export async function exportCroppedPng(
 
   ctx.save()
   ctx.scale(scaleX, scaleY)
-  for (const item of annotations) {
+  for (const item of paintOrder(annotations)) {
     drawAnnotation(ctx, item, source, scaleX, scaleY, { x: crop.x / scaleX, y: crop.y / scaleY })
   }
   ctx.restore()
