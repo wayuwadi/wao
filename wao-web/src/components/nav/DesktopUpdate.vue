@@ -44,7 +44,6 @@ onBeforeUnmount(() => clearTimeout(timer))
           stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 16V4m-5 5 5-5 5 5" />
         </svg>
-        <span v-if="compact && update.behind && !building" class="update-count">{{ update.behind > 99 ? '99+' : update.behind }}</span>
       </span>
       <span v-if="!compact">{{ action }}<template v-if="update.behind && !building"> · {{ update.behind }} 个版本</template></span>
     </button>
@@ -88,11 +87,6 @@ onBeforeUnmount(() => clearTimeout(timer))
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
-.update-count {
-  position: absolute; left: 60%; bottom: 56%; padding: 0 calc(var(--wao-space-1) / 2);
-  border-radius: var(--wao-radius-pill); background: var(--wao-primary); color: var(--wao-on-primary);
-  font-size: var(--wao-font-caption); line-height: 1.4;
-}
 .update-trigger[aria-busy="true"] { cursor: progress; }
 @media (prefers-reduced-motion: no-preference) {
   .update-icon i { animation: update-spin 1s linear infinite; }
@@ -100,7 +94,6 @@ onBeforeUnmount(() => clearTimeout(timer))
 }
 .update-trigger.compact { justify-content: center; }
 .update-icon {
-  position: relative;
   box-sizing: border-box;
   display: grid;
   place-items: center;

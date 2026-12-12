@@ -53,13 +53,28 @@ it('界面热更复用保存入口并显示资源版本', async () => {
   view.unmount()
 })
 
+it.each([1, 2, 100])('收起侧栏时只显示箭头，展开和聚焦仍可查看落后的 %i 个版本', async (behind) => {
+  const host = {
+    update: { phase: 'available', version: '2.0.1', behind, notes: '', message: '' },
+    restartUpdate: vi.fn(),
+  } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
+  const button = view.get('button')
+  expect(button.find('svg').exists()).toBe(true)
+  expect(button.text()).toBe('')
+  expect(button.attributes('aria-label')).toContain(`落后 ${behind} 个版本`)
+  await view.setProps({ compact: false })
+  expect(button.text()).toBe(`立即升级 · ${behind} 个版本`)
+  expect(host.restartUpdate).not.toHaveBeenCalled()
+  view.unmount()
+})
+
 it('可在按下升级前查看版本差距和更新列表，构建中不重复触发', async () => {
   const restartUpdate = vi.fn()
   const update = { phase: 'available', current: '2.0.0-alpha.10', version: '2.0.0-alpha.12', behind: 2,
     changes: ['优化小记工具', '修复聊天滚动'], notes: '', message: '' }
   const host = { update, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
-  const view = mount(DesktopUpdate, { props: { host, compact:true } })
-  expect(view.get('button').text()).toBe('2')
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
   view.getComponent({ name:'Popover' }).vm.$emit('open-change', true)
   await view.vm.$nextTick()
   expect(view.text()).toContain('落后 2 个版本')
