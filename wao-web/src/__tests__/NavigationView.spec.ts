@@ -152,18 +152,13 @@ describe('全量导航页', () => {
 
     const { wrapper } = await mountNavigation()
     await wrapper.get('.domains button').trigger('click')
-    const seen = [wrapper.text()]
-    while (wrapper.get('button[aria-label="下一页"]').attributes('disabled') === undefined) {
-      await wrapper.get('button[aria-label="下一页"]').trigger('click')
-      seen.push(wrapper.text())
-    }
-    expect(seen.join(' ')).not.toContain('游戏厅')
-    expect(seen.join(' ')).not.toContain('记忆中心')
-    expect(seen.join(' ')).toContain('隐藏应用')
-    expect(seen.join(' ')).toContain('我的资料')
-    while (wrapper.get('button[aria-label="上一页"]').attributes('disabled') === undefined) {
-      await wrapper.get('button[aria-label="上一页"]').trigger('click')
-    }
+    const catalog = wrapper.get('.catalog-section')
+    expect(catalog.findAll('.function-row')).toHaveLength(expected.length + 2)
+    expect(catalog.find('button[aria-label="下一页"]').exists()).toBe(false)
+    expect(catalog.text()).not.toContain('游戏厅')
+    expect(catalog.text()).not.toContain('记忆中心')
+    expect(catalog.text()).toContain('隐藏应用')
+    expect(catalog.text()).toContain('我的资料')
     expect(wrapper.find('.customize-toggle').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -281,7 +276,7 @@ describe('全量导航页', () => {
     wrapper.unmount()
   })
 
-  it('全部功能仍可搜索打开，但不再提供自定义入口', async () => {
+  it('工作台搜索不提供调整统一侧栏的入口', async () => {
     const { wrapper } = await mountNavigation()
     await wrapper.get('.search input').setValue('日历')
     expect(wrapper.text()).toContain('日历')

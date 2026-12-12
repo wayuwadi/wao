@@ -1,4 +1,5 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useSessionStore } from '@/stores/session'
 import { fetchPreference, savePreference } from '@/api/favorites'
 import { ALL_QUICK_LINKS as DEFAULT_LINKS, type QuickLink } from '@/config/quickLinks'
 
@@ -15,6 +16,8 @@ interface QuickLinksPreference {
   links: QuickLink[]
 }
 
+let owner = ''
+let generation = 0
 const links = ref<QuickLink[]>([])
 const loaded = ref(false)
 const loading = ref(false)
@@ -103,29 +106,36 @@ export function parseQuickLinksPreference(raw: string): QuickLink[] {
 /** 加载当前成员的左下角快捷链接；失败时保留安全默认值并暴露可重试状态。 */
 async function load(force = false) {
   if ((loaded.value && !force) || loading.value) return
+  const token = generation
   loading.value = true
   loadError.value = ''
   try {
-    links.value = parseQuickLinksPreference(await fetchPreference(PREF_KEY))
+    const raw = await fetchPreference(PREF_KEY)
+    if (token === generation) links.value = parseQuickLinksPreference(raw)
   } catch (error) {
+    if (token !== generation) return
     links.value = cloneDefaults()
     loadError.value = error instanceof Error ? error.message : '快捷链接读取失败'
   } finally {
-    loaded.value = true
-    loading.value = false
+    if (token === generation) {
+      loaded.value = true
+      loading.value = false
+    }
   }
 }
 
 /** 校验并保存当前成员的完整快捷链接列表，成功后才更新正在使用的左下角入口。 */
 async function save(next: QuickLink[]) {
+  const token = generation
   saveError.value = ''
   try {
     const canonical = canonicalizeQuickLinks(next)
     const preference: QuickLinksPreference = { version: PREF_VERSION, links: canonical }
     await savePreference(PREF_KEY, JSON.stringify(preference))
+    if (token !== generation) return
     links.value = canonical
   } catch (error) {
-    saveError.value = error instanceof Error ? error.message : '快捷链接保存失败'
+    if (token === generation) saveError.value = error instanceof Error ? error.message : '快捷链接保存失败'
     throw error
   }
 }
@@ -135,6 +145,18 @@ function resetToDefaults() {
 }
 
 export function useQuickLinks() {
+  const session = useSessionStore()
+  // The palette, workbench and link tabs share one cache, including during account switches.
+  watch(() => session.readOwner, next => {
+    if (next === owner) return
+    owner = next
+    generation++
+    const active = loaded.value || loading.value
+    links.value = []
+    loaded.value = loading.value = false
+    loadError.value = saveError.value = ''
+    if (next && active) void load()
+  }, { immediate: true, flush: 'sync' })
   return {
     links: computed(() => links.value),
     loaded,

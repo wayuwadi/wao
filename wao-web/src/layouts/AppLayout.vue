@@ -49,6 +49,7 @@ import { useSessionStore } from '@/stores/session'
 import { useQuickLinks } from '@/composables/quickLinks'
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useShortcuts } from '@/composables/shortcuts'
+import { useWorkbenchRecents, workbenchRouteKey } from '@/stores/workbench'
 import { useFunctionHealth } from '@/composables/functionHealth'
 import {
   hasDesktopToolbar,
@@ -209,6 +210,8 @@ const disconnectAlarms = useTaskNlQueueStore().connectAlarms(alarmHost.scheduleF
 onBeforeUnmount(disconnectAlarms)
 const quickLinks = useQuickLinks()
 const functionHealth = useFunctionHealth()
+const recentFunctions = useWorkbenchRecents()
+watch(() => workbenchRouteKey(route), id => recentFunctions.remember(id), { immediate: true })
 const TRACKED_FEATURES = new Set([
   'home',
   'ai-sessions',

@@ -97,7 +97,7 @@ export function useMemberPreference<T>(preferenceKey: MaybeRefOrGetter<string>, 
       state.value = 'idle'; error.value = ''
       void load()
     }, { immediate: true, flush: 'sync' })
-    return { value, state, error, loaded, set, retry, load }
+    return { value, state, error, loaded, set, retry, load, hasPending: () => pending }
   }
 
   return field()
