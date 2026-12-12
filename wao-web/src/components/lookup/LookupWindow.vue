@@ -2,7 +2,7 @@
 import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import LookupCard from './LookupCard.vue'
 const props = defineProps<{
-  read: () => Promise<{ permission: boolean; text: string }>
+  read: () => Promise<{ permission: boolean; text: string; draft?: string }>
   close: () => Promise<void>
   pin: (value: boolean) => Promise<void>
 }>()
@@ -12,6 +12,10 @@ const text = ref(''),
   pinned = ref(false),
   ready = ref(false),
   query = ref('')
+let original = ''
+defineExpose({
+  upgradeDraft: () => !query.value && text.value !== original ? text.value : '',
+})
 async function pin() {
   try {
     await props.pin(!pinned.value)
@@ -30,8 +34,10 @@ onMounted(async () => {
   window.addEventListener('keydown', key)
   try {
     const result = await props.read()
-    text.value = result.text.trim()
-    if (!result.permission)
+    original = result.text.trim()
+    text.value = result.draft || original
+    if (result.draft) error.value = '已恢复升级前的输入。'
+    else if (!result.permission)
       error.value =
         '如需读取选区，请在「系统设置 → 隐私与安全性 → 辅助功能」允许 WAO。也可直接粘贴。'
     else if (!text.value) error.value = '未取得可用选区，请粘贴要查的文字。'

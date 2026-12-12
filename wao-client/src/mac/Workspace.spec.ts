@@ -6,6 +6,7 @@ import { clone, type Row } from "./sync";
 import { readLocal, writeLocal, type Host } from "./transport";
 const native = vi.hoisted(() => vi.fn(() => false));
 const remote = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: remote,
   isTauri: native,
@@ -501,4 +502,54 @@ it("前台功能键遵循用户偏好，忽略长按、组合键、输入法和�
       .map(([cmd]) => cmd)).toEqual(["screenshot_start", "screenshot_pin_clipboard", "screenshot_manage", "screenshot_start"]);
     expect(remote).toHaveBeenCalledWith("screenshot_manage", { action: "togglePins" });
   } finally { view.unmount(); }
+});
+
+it("升级确认列出实际工具，取消保留现场，确认后等工具保存再安装", async () => {
+  const labels = ["screenshot-pin-1", "lookup-test", "screenshot-overlay-id-0"];
+  const install = vi.fn();
+  const save = vi.fn(async () => true);
+  const peer = new BroadcastChannel("wao-ui-activation-v1");
+  const prepared = vi.fn();
+  peer.onmessage = ({ data }) => {
+    if (data.type !== "prepare") return;
+    prepared(data);
+    for (const label of labels) peer.postMessage({ type: "answer", token: data.token, label, saved: true });
+  };
+  remote.mockImplementation(async (_cmd, { action, args }) => {
+    if (action === "update_windows") return labels;
+    if (action === "install_update") install(args);
+  });
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    const host = view.vm;
+    host.bindUpdateGuard(save);
+    Object.assign(host.update, { phase: "ready", version: "2.0.1" });
+    const pending = host.restartUpdate();
+    await flushPromises();
+    const prompt = view.get(".decision");
+    expect(prompt.text()).toContain("关闭工具并重启升级");
+    for (const tool of ["截图", "录屏", "贴图", "查词"]) expect(prompt.text()).toContain(tool);
+    expect(view.find("dialog.upgrade[open]").exists()).toBe(false);
+    expect(prompt.text()).toContain("保存并继续升级");
+    await prompt.trigger("cancel");
+    await pending;
+    expect(install).not.toHaveBeenCalled();
+    expect(prepared).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
+    const second = host.restartUpdate();
+    await flushPromises();
+    await prompt.get(".wao-button--primary").trigger("click");
+    await second;
+    expect(prepared).toHaveBeenCalledWith(expect.objectContaining({ labels, upgrade: true }));
+    expect(save).toHaveBeenCalledBefore(prepared);
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.1", windows: labels });
+  } finally {
+    view.unmount();
+    peer.close();
+  }
 });

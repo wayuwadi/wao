@@ -48,3 +48,12 @@ it('恢复分组和透明度，滚轮按光标缩放，缩略后能恢复', asyn
     expect(wrapper.text()).not.toContain('已保存')
   } finally { wrapper.unmount() }
 })
+
+it('升级前立即提交贴图布局，保留窗口直到安装成功', async () => {
+  const { wrapper, bridge } = await pin()
+  try {
+    expect(await wrapper.vm.saveForUpgrade()).toBe(true)
+    expect(bridge.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'layout', pinId: 'abc' }))
+    expect(bridge.runAction).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }))
+  } finally { wrapper.unmount() }
+})

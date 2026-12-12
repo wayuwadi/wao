@@ -32,6 +32,7 @@ export function autoUpdate(options: {
   buildMain?: () => Promise<Release>;
   prepareLocal?: () => Promise<Release | null>;
   prepare: () => Promise<Release | null>;
+  beforeSave?: () => Promise<boolean>;
   save: () => Promise<boolean>;
   install: (version: string) => Promise<void>;
   wait?: () => Promise<boolean>;
@@ -167,6 +168,7 @@ export function autoUpdate(options: {
         return;
       }
     }
+    state.problem = "";
     const requested = state.version;
     enter("wait");
     state.phase = "installing";
@@ -179,6 +181,17 @@ export function autoUpdate(options: {
         state.phase = needsBuild ? "available" : "ready";
         return;
       }
+      if (!installed && options.beforeSave) {
+        reason = "无法确认当前窗口状态，请重试升级。";
+        const proceed = await options.beforeSave();
+        if (run !== epoch) return;
+        if (!proceed) {
+          state.message = "更新包已就绪，可稍后重启升级。";
+          state.phase = "ready";
+          return;
+        }
+      }
+      reason = "同步或备份仍在进行，请稍后重试。";
       if (options.wait && !(await options.wait())) throw Error();
       if (run !== epoch) return;
       enter("save");

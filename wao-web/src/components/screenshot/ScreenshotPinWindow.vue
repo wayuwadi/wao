@@ -45,6 +45,22 @@ function flash(msg: string) {
 }
 
 const editing = ref(false)
+const editor = ref<InstanceType<typeof ScreenshotOverlay>>()
+defineExpose({
+  async saveForUpgrade() {
+    if (!pin.value || !props.desktopBridge) return false
+    window.clearTimeout(layoutTimer)
+    const pinId = pin.value.pinId
+    if (editing.value) {
+      if (!editor.value) return false
+      const { base64 } = await editor.value.exportForUpgrade()
+      await props.desktopBridge.runAction({ action: 'replace', pinId, pngBase64: base64 })
+    } else {
+      await props.desktopBridge.runAction({ action: 'layout', pinId, opacity: opacity.value })
+    }
+    return true
+  },
+})
 const groupName = ref('')
 const image = ref<HTMLImageElement>()
 const swatch = computed(() => {
@@ -345,7 +361,7 @@ onBeforeUnmount(() => {
     </section>
 
   </div>
-  <ScreenshotOverlay v-if="editing && pin?.imageUrl" mode="web" editing-pin
+  <ScreenshotOverlay ref="editor" v-if="editing && pin?.imageUrl" mode="web" editing-pin
     :web-session="{ imageSrc: pin.imageUrl, width: baseW, height: baseH, targetMode: 'return' }"
     @finish="replaceImage" @cancel="stopEdit" />
   <div v-if="status" class="pin-status" role="status">{{ status }}</div>

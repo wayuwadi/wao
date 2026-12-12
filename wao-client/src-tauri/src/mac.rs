@@ -70,6 +70,7 @@ extern "C" {
     fn wao_chat_alert(scope: *const libc::c_char, room: *const libc::c_char, title: *const libc::c_char) -> i32;
     fn wao_task_alarm(scope: *const libc::c_char, args: *const libc::c_char) -> *mut libc::c_char;
     fn wao_unlock() -> i32;
+    fn wao_upgrade_prompt(window: *mut std::ffi::c_void, show: i32);
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
 }
 
@@ -1142,6 +1143,11 @@ async fn workspace(
             }
             return Ok(json!({"title":row["value"]["title"],"body":row["value"]["body"]}));
         }
+        #[cfg(target_os = "macos")]
+        if action == "update_prompt" {
+            unsafe { wao_upgrade_prompt(window.ns_window()?, i32::from(args["show"] == true)) };
+            return Ok(Value::Null);
+        }
         let login_service = format!("{}.login", app.config().identifier);
         match action.as_str() {
             "login_hint" => return saved_login::hint(&root, &login_service),
@@ -1267,11 +1273,15 @@ async fn workspace(
             unsafe { libc::free(raw.cast()) };
             return Ok(result?);
         }
+        if action == "update_windows" {
+            return Ok(json!(screenshot::update_windows(&app)?));
+        }
         if action == "install_update" {
             #[cfg(target_os = "macos")]
+            let saved: Vec<String> = serde_json::from_value(args["windows"].clone())?;
+            #[cfg(target_os = "macos")]
             {
-                let saved: Vec<String> = serde_json::from_value(args["windows"].clone()).unwrap_or_default();
-                if app.webview_windows().keys().any(|label| label != "main" && !saved.contains(label)) {
+                if screenshot::update_windows(&app)?.iter().any(|label| !saved.contains(label)) {
                     return Err("请先保存新打开的窗口，再重试升级".into());
                 }
             }
@@ -1281,6 +1291,8 @@ async fn workspace(
             #[cfg(target_os = "macos")]
             let home = app.path().home_dir()?;
             let cookies = v.cookies.clone();
+            #[cfg(target_os = "macos")]
+            let temporary_pins = screenshot::save_for_restart(&app, &saved)?;
             let prepared = v.prepared.take().ok_or("请重新检查更新")?;
             drop(guard);
             let result: Result<()> = match &prepared {
@@ -1289,12 +1301,17 @@ async fn workspace(
                 PreparedUpdate::Local(release, bytes) => release.install(bytes, &home),
             };
             if let Err(error) = result {
+                #[cfg(target_os = "macos")]
+                screenshot::cancel_restart(temporary_pins);
                 let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
                 if let Some(v) = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
                     v.prepared.get_or_insert(prepared);
                 }
                 return Err(error);
             }
+            // Close tools only after the verified installer has succeeded.
+            screenshot::lock_cleanup(&app);
+            lookup::clear(&app);
             return Ok(Value::Null);
         }
         if action == "open_communication" {
@@ -1640,6 +1657,7 @@ pub fn run() {
             workspace_snapshot,
             screenshot::screenshot_preferences,
             lookup::lookup_input,
+            lookup::lookup_save_draft,
             screenshot::screenshot_start,
             screenshot::region::screenshot_region,
             screenshot::screenshot_history,

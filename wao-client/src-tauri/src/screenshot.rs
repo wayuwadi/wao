@@ -528,6 +528,55 @@ fn close_overlay_windows(app: &tauri::AppHandle, session: Option<&str>) {
     }
 }
 
+// Preloaded overlay WebViews are empty and do not run a UI save listener.
+// A real capture reuses the same labels, so classify against the live session
+// both before confirmation and at the final activation boundary.
+fn needs_save(label: &str, active: Option<&str>) -> bool {
+    label != "main"
+        && (!is_overlay_label(label)
+            || active.is_some_and(|id| label.starts_with(&format!("screenshot-overlay-{id}-"))))
+}
+
+pub(super) fn update_windows(app: &tauri::AppHandle) -> super::Result<Vec<String>> {
+    let labels = app.webview_windows();
+    let state = app.state::<ScreenshotState>();
+    let guard = state.0.lock().map_err(|_| "无法读取截图状态")?;
+    let active = guard.active.as_ref().map(|s| s.id.as_str());
+    Ok(labels
+        .into_keys()
+        .filter(|label| needs_save(label, active))
+        .collect())
+}
+
+pub(super) fn save_for_restart(
+    app: &tauri::AppHandle,
+    saved: &[String],
+) -> super::Result<Option<rusqlite::Connection>> {
+    let state = app.state::<ScreenshotState>();
+    let guard = state.0.lock().map_err(|_| "无法读取截图状态")?;
+    if guard.saving.is_some()
+        || guard.active.as_ref().is_some_and(|s| {
+            s.region.is_some()
+                || !saved
+                    .iter()
+                    .any(|label| label.starts_with(&format!("screenshot-overlay-{}-", s.id)))
+        })
+        || guard
+            .pins
+            .keys()
+            .any(|id| !saved.contains(&format!("screenshot-pin-{id}")))
+    {
+        return Err("请等待新打开的截图或贴图保存后再升级".into());
+    }
+    archive::checkpoint(&guard).map_err(|_| "无法保存贴图，已保留原窗口".into())
+}
+
+pub(super) fn cancel_restart(temporary: Option<rusqlite::Connection>) {
+    if let Some(db) = temporary {
+        let _ = archive::disable(&db);
+    }
+}
+
 pub(crate) fn lock_cleanup(app: &tauri::AppHandle) {
     let state = app.state::<ScreenshotState>();
     if let Ok(mut guard) = state.0.lock() {
@@ -792,22 +841,30 @@ pub(super) fn attach_archive(
     } else {
         None
     };
-    let pins = {
+    let (pins, temporary) = {
         let state = app.state::<ScreenshotState>();
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
         guard.archive_key = Some(location);
         let Some(db) = db else {
             return Ok(());
         };
-        if !archive::enabled(&db)? {
+        let once = super::read(&db, "restore")?.as_deref() == Some("once");
+        if !once && !archive::enabled(&db)? {
             return Ok(());
         }
         let pins = archive::restore(&db, &mut guard)?;
-        guard.archive = Some(db);
-        pins
+        if once {
+            (pins, Some(db))
+        } else {
+            guard.archive = Some(db);
+            (pins, None)
+        }
     };
     for pin in pins {
         create_pin(app, pin, true)?;
+    }
+    if let Some(db) = temporary {
+        archive::disable(&db)?;
     }
     Ok(())
 }
@@ -842,7 +899,7 @@ fn create_pin(
     let state = app.state::<ScreenshotState>();
     {
         let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
-        if restoring && guard.archive.is_none() {
+        if restoring && guard.archive_key.is_none() {
             return Err("工作区已锁定".into());
         }
         if hidden {
@@ -1533,6 +1590,11 @@ pub async fn screenshot_finish(
             return Err("截图会话已结束".into());
         }
         guard.saving = None;
+        if action == "save" && download && args["checkpoint"] == true {
+            // Keep every monitor's editable overlay until the install succeeds.
+            outcome?;
+            return Ok(json!({"ok":true}));
+        }
         if matches!(outcome, Ok(true)) {
             if !gif {
                 guard.remember(&png);
@@ -1998,6 +2060,17 @@ pub(crate) fn clip_rect_to_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_ignores_only_empty_overlays() {
+        assert!(!needs_save("main", None));
+        assert!(!needs_save("screenshot-overlay-standby-0", None));
+        assert!(!needs_save("screenshot-overlay-old-1", Some("new")));
+        assert!(needs_save("screenshot-overlay-new-1", Some("new")));
+        for label in ["lookup-window", "screenshot-pin-123", "chat-a", "reader-a"] {
+            assert!(needs_save(label, None));
+        }
+    }
 
     #[test]
     fn label_gates_enforce_least_privilege() {

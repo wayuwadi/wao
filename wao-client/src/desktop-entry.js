@@ -1,5 +1,6 @@
 // The capture windows must not load account stores, networking or the workspace UI.
 import { createApp } from 'vue'
+import { protectUiWindow } from './mac/uiWindows'
 import { getCurrentWindow, LogicalSize, LogicalPosition } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -13,11 +14,16 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
       import('../../wao-web/src/components/lookup/LookupWindow.vue'),
     ])
     const win = getCurrentWindow()
-    createApp(LookupWindow, {
+    const lookup = createApp(LookupWindow, {
       read: () => invoke('lookup_input'),
       close: () => win.close(),
       pin: value => win.setAlwaysOnTop(value),
     }).mount(document.getElementById('app'))
+    protectUiWindow(win.label, async () => {
+      const draft = lookup.upgradeDraft()
+      if (draft) await invoke('lookup_save_draft', { draft })
+      return true
+    }, true)
   })()
 } else if (params.has('screenshotOverlay')) {
   void (async () => {
@@ -45,9 +51,10 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
     // A cold WebView may finish its first navigation after the wake notification.
     const visible = new Promise(resolve => window.addEventListener('wao-shot-ready', resolve, { once: true }))
     if (!(await invoke('screenshot_ready'))) await visible
-    createApp(compMod.default, { mode: 'desktop', desktopBridge }).mount(
+    const tool = createApp(compMod.default, { mode: 'desktop', desktopBridge }).mount(
       document.body.appendChild(document.createElement('div')),
     )
+    protectUiWindow(getCurrentWindow().label, () => tool.saveForUpgrade(), true)
   })()
 } else if (params.has('screenshotPin')) {
   void (async () => {
@@ -77,9 +84,10 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
       },
       startDragging: () => getCurrentWindow().startDragging(),
     }
-    createApp(compMod.default, { desktopBridge }).mount(
+    const tool = createApp(compMod.default, { desktopBridge }).mount(
       document.body.appendChild(document.createElement('div')),
     )
+    protectUiWindow(getCurrentWindow().label, () => tool.saveForUpgrade(), true)
   })()
 } else {
   void import('./workspace-entry')

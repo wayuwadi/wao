@@ -72,3 +72,26 @@ it('cancels while a native frame is pending without saving or starting another f
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   } finally { wrapper.unmount() }
 })
+
+it('升级时结束正在录制的 GIF 并等待写入下载目录，失败时保留预览', async () => {
+  let release!: (bytes: ArrayBuffer) => void
+  const region = vi.fn(async ({ action }: RegionRequest) => {
+    if (action === 'frame') return new Promise<ArrayBuffer>(resolve => { release = resolve })
+    if (action === 'finish') return new TextEncoder().encode('GIF89a').buffer
+    return new ArrayBuffer(0)
+  })
+  vi.stubGlobal('URL', { createObjectURL: () => 'blob:gif', revokeObjectURL: vi.fn() })
+  const { wrapper, bridge } = setup(region)
+  try {
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    vi.mocked(bridge.finish).mockRejectedValueOnce(Error('磁盘空间不足'))
+    const pending = wrapper.vm.saveForUpgrade()
+    release(new ArrayBuffer(0))
+    expect(await pending).toBe(false)
+    expect(wrapper.find('.preview img').exists()).toBe(true)
+    expect(await wrapper.vm.saveForUpgrade()).toBe(true)
+    expect(bridge.finish).toHaveBeenCalledWith(expect.objectContaining({ action: 'save', download: true, checkpoint: true }))
+    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'finish'])
+  } finally { wrapper.unmount() }
+})

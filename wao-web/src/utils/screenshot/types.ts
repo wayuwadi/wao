@@ -160,6 +160,7 @@ export interface DesktopOverlayBridge {
     displayIndex: number
     action: ScreenshotFinishAction
     download?: boolean
+    checkpoint?: boolean
     pngBase64: string
     screenX: number
     screenY: number

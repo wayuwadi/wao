@@ -585,6 +585,25 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
 }
 @end
 
+// A capture covers every display above normal application windows. Keep the
+// upgrade decision reachable, then restore the original window level.
+void wao_upgrade_prompt(void *ns_window, int show) {
+  if (!ns_window) return;
+  wao_run_on_main_sync(^{
+    NSWindow *win = (__bridge NSWindow *)ns_window;
+    static char previousLevel;
+    NSNumber *level = objc_getAssociatedObject(win, &previousLevel);
+    if (show && !level) {
+      objc_setAssociatedObject(win, &previousLevel, @(win.level), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      win.level = NSMainMenuWindowLevel + 3;
+      [win makeKeyAndOrderFront:nil];
+    } else if (!show && level) {
+      win.level = level.integerValue;
+      objc_setAssociatedObject(win, &previousLevel, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+  });
+}
+
 void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y) {
   if (!ns_window) return;
   wao_run_on_main_sync(^{

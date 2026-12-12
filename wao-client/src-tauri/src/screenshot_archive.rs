@@ -25,6 +25,36 @@ pub(super) fn disable(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// A confirmed restart can carry open pins across once without enabling
+// history or persistent pin recovery for subsequent sessions.
+pub(super) fn checkpoint(state: &Inner) -> Result<Option<Connection>> {
+    if state.pins.is_empty() {
+        return Ok(None);
+    }
+    let temporary = if state.archive.is_none() {
+        let (path, key) = state.archive_key.as_ref().ok_or("缺少贴图存储位置")?;
+        std::fs::create_dir_all(path.parent().ok_or("无效目录")?)?;
+        Some(open(path, key)?)
+    } else {
+        None
+    };
+    let db = state
+        .archive
+        .as_ref()
+        .or(temporary.as_ref())
+        .ok_or("无法保存贴图")?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM pins", [])?;
+    for pin in state.pins.values() {
+        save_pin(&tx, pin, true)?;
+    }
+    if temporary.is_some() {
+        set(&tx, "restore", "once")?;
+    }
+    tx.commit()?;
+    Ok(temporary)
+}
+
 pub(super) fn enable(state: &Inner, db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     for pin in state.pins.values() {
@@ -105,6 +135,38 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_preserves_pins_once_without_enabling_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shots/test.db");
+        let key = hash(b"example");
+        let mut state = Inner {
+            archive_key: Some((path.clone(), key.clone())),
+            ..Default::default()
+        };
+        assert!(checkpoint(&state)?.is_none());
+        state.remember(b"not part of the upgrade");
+        let pin = PinRecord {
+            id: "pin".into(),
+            text: Some("example pin".into()),
+            ..Default::default()
+        };
+        state.pins.insert(pin.id.clone(), pin);
+        drop(checkpoint(&state)?);
+        let db = open(&path, &key)?;
+        assert!(!enabled(&db)?);
+        assert_eq!(read(&db, "restore")?.as_deref(), Some("once"));
+        let mut fresh = Inner::default();
+        assert_eq!(
+            restore(&db, &mut fresh)?[0].text.as_deref(),
+            Some("example pin")
+        );
+        assert!(fresh.history.is_empty());
+        disable(&db)?;
+        assert!(restore(&db, &mut fresh)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn encrypted_history_is_bounded_and_opt_in() -> Result<()> {
         let dir = tempfile::tempdir()?;

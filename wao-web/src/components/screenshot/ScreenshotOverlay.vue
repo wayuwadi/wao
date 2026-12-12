@@ -98,6 +98,7 @@ const TOOLS: Array<{ id: AnnotationTool; label: string }> = [
   { id: 'marker', label: '荧光笔' },
 ]
 
+const region = ref<InstanceType<typeof RegionCapture>>()
 const regionMode = ref<'gif' | 'scroll' | null>(null)
 let initialMode: ScreenshotSessionInfo['initialMode']
 const moreOpen = ref(false)
@@ -773,6 +774,29 @@ async function buildSelectionPng() {
   return { ...exported, rect }
 }
 
+async function exportForUpgrade() {
+  if (busy.value) throw new Error('截图正在保存')
+  if (textDraft.value.open) commitTextAnnotation()
+  return buildSelectionPng()
+}
+defineExpose({
+  exportForUpgrade,
+  async saveForUpgrade() {
+    // Never export a whole monitor simply because its overlay is open.
+    if (!selection.value) return true
+    const captured = await region.value?.saveForUpgrade()
+    if (captured !== undefined) return captured
+    if (!session.value || !props.desktopBridge) return false
+    const { base64, rect } = await exportForUpgrade()
+    const { sessionId, displayIndex } = session.value
+    await props.desktopBridge.finish({
+      action: 'save', download: true, checkpoint: true, sessionId, displayIndex,
+      pngBase64: base64, screenX: rect.x, screenY: rect.y, width: rect.width, height: rect.height,
+    })
+    return true
+  },
+})
+
 async function commitAction(action: ScreenshotFinishAction) {
   if (busy.value) return
   if (props.editingPin && action !== 'return') return showNotice('先应用标注，再从贴图菜单操作')
@@ -1282,7 +1306,7 @@ onBeforeUnmount(() => {
 
     <div v-if="statusMessage" class="wao-shot-toast" role="status">{{ statusMessage }}</div>
   </div>
-  <RegionCapture v-if="regionMode && selection && session && desktopBridge"
+  <RegionCapture ref="region" v-if="regionMode && selection && session && desktopBridge"
     :mode="regionMode" :rect="selection" :session="session" :bridge="desktopBridge"
     @back="regionMode = null" @cancel="cancelScreenshot" />
 </template>

@@ -69,22 +69,42 @@ pub(super) fn build(home: &Path, current: &Version) -> Result<String> {
         return Err("请重新检查 main 更新".into());
     }
     let root = home.join(DIR);
+    let (id, created) = queue(&root)?;
     let request = root.join("request");
-    let id = random()?;
-    let mut file = tempfile::NamedTempFile::new_in(&root)?;
-    file.write_all(id.as_bytes())?;
-    file.persist_noclobber(&request)
-        .map_err(|_| "已有本机构建任务，请稍后重试")?;
     let label = format!("gui/{}/cn.wayuwa.wao-main-build", unsafe { libc::getuid() });
     // No -k: never terminate a running check or build.
-    if !Command::new("/bin/launchctl")
-        .args(["kickstart", &label])
-        .status()
-        .is_ok_and(|status| status.success())
+    if created
+        && !Command::new("/bin/launchctl")
+            .args(["kickstart", &label])
+            .status()
+            .is_ok_and(|status| status.success())
     {
         let _ = fs::remove_file(request);
         return Err("请先启用本机跟进 main".into());
     }
+    wait_for_build(&root, &id)
+}
+
+fn queue(root: &Path) -> Result<(String, bool)> {
+    let request = root.join("request");
+    let id = random()?;
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(id.as_bytes())?;
+    let (id, created) = match file.persist_noclobber(&request) {
+        Ok(_) => (id, true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let pending = fs::read_to_string(&request)?;
+            if !super::valid(&pending) {
+                return Err("本机构建请求无效，请重新检查更新".into());
+            }
+            (pending, false)
+        }
+        Err(e) => return Err(e.error.into()),
+    };
+    Ok((id, created))
+}
+
+fn wait_for_build(root: &Path, id: &str) -> Result<String> {
     let result = root.join("result.json");
     for _ in 0..1800 {
         if let Some(out) = read::<Outcome>(&result).filter(|out| out.id == id) {
@@ -104,6 +124,23 @@ pub(super) fn build(home: &Path, current: &Version) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_request_joins_the_same_local_build() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (id, created) = queue(root.path())?;
+        assert!(created);
+        assert_eq!(queue(root.path())?, (id.clone(), false));
+        let sha = "d".repeat(40);
+        fs::write(
+            root.path().join("result.json"),
+            json!({"id":id,"commit":sha}).to_string(),
+        )?;
+        assert_eq!(wait_for_build(root.path(), &id)?, sha);
+        fs::write(root.path().join("request"), "invalid")?;
+        assert!(queue(root.path()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn compares_running_version_and_only_shows_missing_changes() {

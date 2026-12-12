@@ -39,8 +39,18 @@ case "$mode" in
     WAO_LOCAL_UPDATE_PIN=$(node scripts/local-mac-update.mjs public)
     export WAO_LOCAL_UPDATE_PIN
     update_lock="$HOME/Library/Application Support/WAO-Local-Updater/build.lock"
-    /usr/bin/shlock -f "$update_lock" -p "$$" || { echo '本机已有 WAO 更新正在构建' >&2; exit 1; }
+    # A maintenance build or cleanup may already own the lock. Wait before
+    # checking the signed manifest so identical requests share its output.
+    waiting=
+    deadline=$((SECONDS + 600))
+    until /usr/bin/shlock -f "$update_lock" -p "$$"; do
+      [[ -w "$(dirname "$update_lock")" ]] || { echo '无法创建本机构建锁，请检查更新目录权限' >&2; exit 1; }
+      (( SECONDS < deadline )) || { echo '等待本机构建超时' >&2; exit 1; }
+      if [[ -z "${waiting:-}" ]]; then echo '正在等待已有任务完成，随后复用已验签的更新包'; waiting=1; fi
+      sleep 2
+    done
     trap 'rm -f "$update_lock"' EXIT
+    if [[ "$mode" == main-update && -n "${waiting:-}" ]]; then verify_main; fi
     config='{}'
     if [[ "$mode" == main-update ]]; then
       installed='/Applications/WAO Mac.app/Contents/Info.plist'

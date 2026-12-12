@@ -46,7 +46,11 @@ function clearPreview() {
   preview.value = ''
 }
 
-async function start() {
+let recording: Promise<void> | undefined
+function start() {
+  if (stage.value === 'setup') recording = capture()
+}
+async function capture() {
   if (stage.value !== 'setup') return
   stage.value = 'opening'
   error.value = ''
@@ -117,7 +121,7 @@ async function start() {
   }
 }
 
-async function deliver(action: ScreenshotFinishAction, download = false) {
+async function deliver(action: ScreenshotFinishAction, download = false, checkpoint = false) {
   if (!result || busy.value) return
   if (action === 'return' && tooLarge.value) {
     error.value = '附件超过 20 MB，请保存到本地或缩小范围重试'
@@ -133,15 +137,25 @@ async function deliver(action: ScreenshotFinishAction, download = false) {
     })
     const { sessionId, displayIndex } = props.session
     const { x, y, width } = props.rect
-    await props.bridge.finish({ action, download, sessionId, displayIndex, pngBase64, screenX: x, screenY: y, width, height: outputHeight })
+    await props.bridge.finish({ action, download, checkpoint, sessionId, displayIndex, pngBase64, screenX: x, screenY: y, width, height: outputHeight })
+    return true
   } catch (e) {
     error.value = String(e)
+    return false
   } finally {
     busy.value = false
   }
 }
 
 function stop() { stopped = true }
+defineExpose({
+  async saveForUpgrade() {
+    if (stage.value === 'setup') return undefined
+    stop()
+    await recording
+    return (await deliver('save', true, true)) === true
+  },
+})
 function cancel() {
   if (busy.value || stage.value === 'finishing') return
   if (stage.value === 'live' || stage.value === 'opening') cancelled = true

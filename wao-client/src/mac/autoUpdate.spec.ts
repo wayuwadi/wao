@@ -249,3 +249,34 @@ it("同一版本手动构建就绪时更新入口，未点击绝不重启", asyn
   expect(u.state.phase).toBe("ready");
   expect(opts.install).not.toHaveBeenCalled();
 });
+
+it("暂缓关闭工具后保留已验签包，继续时只构建一次并先保存再重启", async () => {
+  const opts = setup();
+  const buildMain = vi.fn(async () => ({ version: mainTip.version }));
+  const beforeSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const u = autoUpdate({ ...opts, prepareLocal: async () => mainTip, buildMain, beforeSave });
+  await u.check();
+  await u.restart();
+  expect(u.state).toMatchObject({ phase: "ready", problem: "" });
+  expect(opts.save).not.toHaveBeenCalled();
+  expect(opts.install).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
+  await u.restart();
+  expect(buildMain).toHaveBeenCalledOnce();
+  expect(opts.save).toHaveBeenCalledBefore(opts.install);
+  expect(opts.install).toHaveBeenCalledBefore(vi.mocked(relaunch));
+});
+
+it("确认关闭期间锁定或换账号会撤销原升级请求", async () => {
+  const opts = setup();
+  let answer!: (yes: boolean) => void;
+  const u = autoUpdate({ ...opts, beforeSave: () => new Promise(resolve => { answer = resolve; }) });
+  await u.check();
+  const pending = u.restart();
+  u.reset();
+  answer(true);
+  await pending;
+  expect(u.state.phase).toBe("idle");
+  expect(opts.save).not.toHaveBeenCalled();
+  expect(opts.install).not.toHaveBeenCalled();
+});

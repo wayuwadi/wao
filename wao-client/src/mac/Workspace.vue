@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
-import { withSavedWindows } from "./uiWindows";
+import { upgradePrompt, withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -200,6 +200,7 @@ async function applyUi() {
   } catch (error) { uiMessage.value = String(error) }
   finally { document.body.inert = wasInert; applyingUi.value = false }
 }
+let approvedWindows: string[] = []
 const updater = autoUpdate({
   buildMain: !windows && import.meta.env.PROD
     ? async () => {
@@ -216,15 +217,30 @@ const updater = autoUpdate({
   online: () =>
     import.meta.env.PROD && !!session.value?.online && navigator.onLine,
   prepare: () => call("prepare_update"),
-  wait: () => waitForIdle(() => syncing.value || busy.value || saving.value > 0),
+  wait: () => {
+    blocking.value?.showModal()
+    return waitForIdle(() => syncing.value || busy.value || saving.value > 0)
+  },
+  beforeSave: async () => {
+    const labels = windows ? [] : await call<string[]>("update_windows")
+    const prompt = upgradePrompt(labels)
+    if (prompt) {
+      await call("update_prompt", { show: true })
+      try {
+        if (!(await ask(prompt.detail, prompt.title))) return false
+      } finally {
+        await call("update_prompt", { show: false })
+      }
+    }
+    approvedWindows = labels
+    return true
+  },
   save: saveForUpdate,
   install: async (version) => {
     try {
-      const windowsToSave = windows ? [] : await call<string[]>("ui_windows")
-      if (windowsToSave.some(label => label.startsWith("screenshot-") || label.startsWith("lookup-"))) {
-        throw new UpdateBlocked("请先结束截图、贴图或查词，再重试升级。")
-      }
-      await withSavedWindows(windowsToSave, () => call("install_update", { version, windows: windowsToSave }))
+      const current = windows ? [] : await call<string[]>("update_windows")
+      const windowsToSave = current.filter(label => approvedWindows.includes(label))
+      await withSavedWindows(windowsToSave, () => call("install_update", { version, windows: windowsToSave }), true)
     }
     catch (error) {
       if (error instanceof Error && error.message.startsWith("其他窗口")) throw new UpdateBlocked(error.message)
@@ -241,10 +257,11 @@ const updateReason = ref("");
 watch(
   updating,
   (active) => {
-    if (active) blocking.value?.showModal();
-    else {
+    if (active) {
+      if (applyingUi.value) blocking.value?.showModal();
+    } else {
       blocking.value?.close();
-      if (updater.state.phase === "ready") {
+      if (updater.state.phase === "ready" && updater.state.problem) {
         updateReason.value = updater.state.message;
         updateProblem.value?.showModal();
       }
@@ -296,8 +313,10 @@ async function persist(batch: Row[]) {
 const confirmation = ref<HTMLDialogElement>();
 const promptText = ref("");
 let answer: ((ok: boolean) => void) | undefined;
-function ask(text: string) {
+const upgradeTitle = ref("")
+function ask(text: string, title = "") {
   if (answer || !confirmation.value) return Promise.resolve(false);
+  upgradeTitle.value = title;
   promptText.value = text;
   confirmation.value.showModal();
   return new Promise<boolean>((resolve) => {
@@ -1108,6 +1127,7 @@ function openSettings(event: KeyboardEvent) {
 }
 const cleanups: (() => void)[] = [];
 onBeforeUnmount(() => {
+  if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
   window.removeEventListener("keydown", openSettings, true);
   while (cleanups.length) cleanups.pop()?.();
@@ -1705,12 +1725,18 @@ defineExpose({
   <dialog
     ref="confirmation"
     class="storage decision"
-    aria-label="确认操作"
+    :aria-label="upgradeTitle || '确认操作'"
+    aria-describedby="decision-detail"
     @cancel.prevent="finishDecision(false)"
   >
-    <p>{{ promptText }}</p>
-    <WaoButton @click="finishDecision(false)">取消</WaoButton>
-    <WaoButton @click="finishDecision(true)">确认继续</WaoButton>
+    <strong v-if="upgradeTitle">{{ upgradeTitle }}</strong>
+    <p id="decision-detail">{{ promptText }}</p>
+    <div class="decision-actions">
+      <WaoButton @click="finishDecision(false)">{{ upgradeTitle ? "稍后升级" : "取消" }}</WaoButton>
+      <WaoButton :variant="upgradeTitle ? 'primary' : 'secondary'" @click="finishDecision(true)">
+        {{ upgradeTitle ? "保存并继续升级" : "确认继续" }}
+      </WaoButton>
+    </div>
   </dialog>
 </template>
 <style scoped>
@@ -1734,7 +1760,17 @@ defineExpose({
   flex-wrap: wrap;
   gap: 8px;
 }
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--wao-space-2);
+}
+@media (max-width: 360px) {
+  .decision-actions { display: grid; grid-template-columns: 1fr; }
+}
 .storage.decision {
+  box-sizing: border-box;
   width: min(420px, 90vw);
 }
 .storage {

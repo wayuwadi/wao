@@ -145,3 +145,16 @@ it('主动连续查询忽略先发后到的结果', async () => {
   expect(document.body.textContent).toContain('发布')
   active.unmount()
 })
+
+it('升级恢复查词草稿不自动提交，不将未修改的划词当作草稿', async () => {
+  const win = mount(LookupWindow, {
+    props: { read: async () => ({ text: 'selection', permission: true, draft: 'unfinished' }), pin: vi.fn(), close: vi.fn() },
+  })
+  await flushPromises()
+  expect(win.get<HTMLTextAreaElement>('textarea').element.value).toBe('unfinished')
+  expect(win.vm.upgradeDraft()).toBe('unfinished')
+  await win.get('textarea').setValue('selection')
+  expect(win.vm.upgradeDraft()).toBe('')
+  expect(lookup).not.toHaveBeenCalled()
+  win.unmount()
+})

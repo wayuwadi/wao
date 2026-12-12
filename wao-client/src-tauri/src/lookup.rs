@@ -116,6 +116,22 @@ pub(super) fn open(app: &tauri::AppHandle, profile: &str) -> Result<()> {
     }
 }
 
+const UPGRADE_DRAFT: &str = "lookup-upgrade-draft";
+
+#[tauri::command]
+pub(super) fn lookup_save_draft(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, State>,
+    draft: String,
+) -> std::result::Result<(), String> {
+    let guard = state.lock().map_err(|_| "工作区已锁定")?;
+    let vault = guard
+        .as_ref()
+        .filter(|v| owns(window.label(), &v.profile))
+        .ok_or("查词窗口已过期")?;
+    set(&vault.db, UPGRADE_DRAFT, &draft).map_err(|_| "无法保存查词输入".to_owned())
+}
+
 #[tauri::command]
 pub(super) fn lookup_input(
     window: tauri::WebviewWindow,
@@ -124,7 +140,21 @@ pub(super) fn lookup_input(
     let state = app.state::<LookupState>();
     let mut pending = state.0.lock().map_err(|_| "选区不可用")?;
     if pending.as_ref().is_some_and(|(id, _)| id == window.label()) {
-        return Ok(pending.take().unwrap().1);
+        let mut input = pending.take().unwrap().1;
+        drop(pending);
+        let state = app.state::<State>();
+        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let vault = guard
+            .as_ref()
+            .filter(|v| owns(window.label(), &v.profile))
+            .ok_or("查词窗口已过期")?;
+        if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {
+            if !draft.is_empty() {
+                input["draft"] = json!(draft);
+                set(&vault.db, UPGRADE_DRAFT, "").map_err(|_| "无法恢复查词输入")?;
+            }
+        }
+        return Ok(input);
     }
     Err("选区已过期，请重新选择或粘贴".into())
 }

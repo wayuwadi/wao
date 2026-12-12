@@ -271,6 +271,12 @@ fn runtime(app: &tauri::AppHandle) -> Result<&'static Mutex<Runtime>> {
     }
     Ok(ui)
 }
+// UI-only updates keep independent tools alive. They pick up the new UI
+// on next launch and should neither block a refresh nor lose their contents.
+fn reloads_with_workspace(label: &str) -> bool {
+    !label.starts_with("screenshot-") && !label.starts_with("lookup-")
+}
+
 fn watch_trial(app: tauri::AppHandle, ui: &'static Mutex<Runtime>, sequence: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(READY_TIMEOUT);
@@ -283,7 +289,11 @@ fn watch_trial(app: tauri::AppHandle, ui: &'static Mutex<Runtime>, sequence: u64
                 && state.restore().is_ok()
             {
                 drop(state);
-                for window in app.webview_windows().values() {
+                for window in app
+                    .webview_windows()
+                    .values()
+                    .filter(|w| reloads_with_workspace(w.label()))
+                {
                     let _ = window.reload();
                 }
             }
@@ -383,10 +393,11 @@ pub(super) fn command(
         "ui_windows" => Ok(json!(app
             .webview_windows()
             .into_keys()
-            .filter(|s| s != "main")
+            .filter(|s| s != "main" && reloads_with_workspace(s))
             .collect::<Vec<_>>())),
         "ui_apply" => {
-            let windows = app.webview_windows();
+            let mut windows = app.webview_windows();
+            windows.retain(|label, _| reloads_with_workspace(label));
             let saved: HashSet<String> = serde_json::from_value(args["windows"].clone())?;
             if windows
                 .keys()
@@ -494,6 +505,16 @@ mod tests {
         };
         (state, e, bytes)
     }
+    #[test]
+    fn ui_refresh_keeps_independent_tools_open() {
+        for label in ["main", "reader-demo", "chat-demo"] {
+            assert!(reloads_with_workspace(label));
+        }
+        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "lookup-id"] {
+            assert!(!reloads_with_workspace(label));
+        }
+    }
+
     #[test]
     fn offline_start_trial_and_recover_without_a_webview() {
         let dir = tempfile::tempdir().unwrap();

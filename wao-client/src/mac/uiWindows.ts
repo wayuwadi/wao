@@ -1,9 +1,24 @@
 // The native host rechecks window labels at activation. New or unresponsive
 // windows postpone activation. A saved peer stays inert until reload or cancel.
 const channelName = 'wao-ui-activation-v1'
-type Request = { type: 'prepare' | 'cancel' | 'answer'; token: string; label?: string; saved?: boolean }
+type Request = { type: 'prepare' | 'cancel' | 'answer'; token: string; label?: string; saved?: boolean; labels?: string[]; upgrade?: boolean }
 
-export function protectUiWindow(label: string, save: () => Promise<boolean>) {
+export function upgradePrompt(labels: string[]) {
+  const has = (prefix: string) => labels.some(label => label.startsWith(prefix))
+  const saves: string[] = []
+  if (has('screenshot-overlay-')) {
+    saves.push('截图和录屏将结束，已选内容存到「下载」。')
+  }
+  if (has('screenshot-pin-')) {
+    saves.push('贴图会在下次解锁后恢复。')
+  }
+  if (has('lookup-')) {
+    saves.push('未提交的文字会保留到下次查词。')
+  }
+  return saves.length ? { title: '关闭工具并重启升级？', detail: saves.join('') } : null
+}
+
+export function protectUiWindow(label: string, save: () => Promise<boolean>, tool = false) {
   const channel = new BroadcastChannel(channelName)
   let held = ''
   let releaseTimer: ReturnType<typeof setTimeout>
@@ -14,7 +29,8 @@ export function protectUiWindow(label: string, save: () => Promise<boolean>) {
   }
   channel.onmessage = async ({ data }: MessageEvent<Request>) => {
     if (data.type === 'cancel' && held === data.token) release()
-    if (data.type !== 'prepare' || held) return
+    if (data.type !== 'prepare' || held || (data.labels && !data.labels.includes(label))) return
+    if (tool && (!data.upgrade || !data.labels)) return
     held = data.token
     document.body.inert = true
     releaseTimer = setTimeout(release, 45000)
@@ -27,7 +43,7 @@ export function protectUiWindow(label: string, save: () => Promise<boolean>) {
   window.addEventListener('pagehide', () => { release(); channel.close() }, { once: true })
 }
 
-export async function withSavedWindows(labels: string[], activate: () => Promise<void>) {
+export async function withSavedWindows(labels: string[], activate: () => Promise<void>, upgrade = false) {
   if (!labels.length) return activate()
   const channel = new BroadcastChannel(channelName)
   const token = crypto.randomUUID()
@@ -41,7 +57,7 @@ export async function withSavedWindows(labels: string[], activate: () => Promise
         if (!data.saved) reject(Error('其他窗口有未保存的内容，请先处理'))
         else if (!pending.size) resolve()
       }
-      channel.postMessage({ type: 'prepare', token })
+      channel.postMessage({ type: 'prepare', token, labels, upgrade })
     })
     await activate()
   } finally {
