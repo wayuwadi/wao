@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 #[path = "screenshot_archive.rs"]
 mod archive;
+#[path = "screenshot_collection.rs"]
+mod collection;
 #[path = "screenshot_region.rs"]
 pub(crate) mod region;
 use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
@@ -78,11 +80,13 @@ pub(crate) struct PinRecord {
     opacity: f64,
     hidden: bool,
     group: String,
+    #[serde(default)]
+    order: i64,
     pub id: String,
     pub kind: String,
     #[serde(skip)]
     pub png: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     artwork: Option<Value>,
     pub text: Option<String>,
     pub width: f64,
@@ -96,9 +100,11 @@ struct Inner {
     active: Option<ActiveSession>,
     last_rect: HashMap<u32, Value>,
     clipboard_dir: Option<tempfile::TempDir>,
+    solo: Option<HashMap<String, bool>>,
     standby: Option<(String, usize)>,
     generation: u64,
     pins: HashMap<String, PinRecord>,
+    details: HashMap<String, Value>,
     history: std::collections::VecDeque<Vec<u8>>,
     hidden: Vec<String>,
     saving: Option<String>,
@@ -112,6 +118,9 @@ pub struct ScreenshotState(Mutex<Inner>, Mutex<()>);
 
 impl Inner {
     fn remember(&mut self, png: &[u8]) {
+        let key = super::hash(png);
+        let meta = self.details.entry(key).or_insert_with(|| json!({}));
+        meta["date"] = json!(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
         self.history.retain(|item| item != png);
         self.history.push_front(png.to_vec());
         let mut bytes = 0;
@@ -120,6 +129,12 @@ impl Inner {
             bytes += image.len();
             bytes <= 64 * 1024 * 1024
         });
+        let keys = self
+            .history
+            .iter()
+            .map(|image| super::hash(image))
+            .collect::<Vec<_>>();
+        self.details.retain(|k, _| keys.contains(k));
     }
 
     fn take_result(&mut self, caller: &str, id: &str) -> Option<Vec<u8>> {
@@ -691,9 +706,11 @@ pub(crate) fn lock_cleanup(app: &tauri::AppHandle) {
         guard.saving = None;
         guard.standby = None;
         guard.pins.clear();
+        guard.solo = None;
         guard.last_rect.clear();
         guard.clipboard_dir = None;
         guard.history.clear();
+        guard.details.clear();
         guard.archive = None;
         guard.archive_key = None;
         guard.hidden.clear();
@@ -1083,6 +1100,88 @@ fn create_pin(
 }
 
 #[tauri::command]
+pub async fn screenshot_library(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    args: Value,
+) -> Result<Value, String> {
+    let state = app.state::<ScreenshotState>();
+    let mut guard = state.0.lock().map_err(|_| "历史记录已锁定")?;
+    let session = guard
+        .active
+        .as_ref()
+        .filter(|s| {
+            window
+                .label()
+                .starts_with(&format!("screenshot-overlay-{}-", s.id))
+        })
+        .ok_or("截图已取消")?;
+    if args["sessionId"] != session.id {
+        return Err("历史会话无效".into());
+    }
+    let op = args["op"].as_str().unwrap_or("list");
+    let ids = args["ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    if op == "save" {
+        let mut n = 0;
+        for image in &guard.history {
+            if ids.contains(super::hash(image).as_str()) {
+                quick_save(&app, image)?;
+                n += 1;
+            }
+        }
+        return Ok(json!({"saved":n}));
+    }
+    if op == "update" || op == "remove" {
+        let mut details = guard.details.clone();
+        let mut remove = vec![];
+        for id in ids {
+            if let Some(meta) = details.get_mut(id) {
+                if op == "remove" {
+                    remove.push(id);
+                    continue;
+                }
+                if let Some(tag) = args["tag"].as_str() {
+                    meta["tag"] = json!(tag.trim().chars().take(40).collect::<String>());
+                }
+                if let Some(star) = args["star"].as_bool() {
+                    meta["star"] = json!(star);
+                }
+            }
+        }
+        for id in &remove {
+            details.remove(*id);
+        }
+        if let Some(db) = &guard.archive {
+            let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            for id in &remove {
+                tx.execute("DELETE FROM history WHERE digest=?1", [id])
+                    .map_err(|e| e.to_string())?;
+            }
+            archive::details(&tx, &details).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        guard.details = details;
+        guard
+            .history
+            .retain(|img| !remove.contains(&super::hash(img).as_str()));
+    }
+    Ok(json!(guard
+        .history
+        .iter()
+        .map(|image| {
+            let key = super::hash(image);
+            let (width, height) = read_png_dimensions(image).unwrap_or_default();
+            json!({"id":key,"width":width,"height":height,"meta":guard.details.get(&key)})
+        })
+        .collect::<Vec<_>>()))
+}
+
+#[tauri::command]
 pub fn screenshot_history(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -1105,13 +1204,17 @@ fn manage_pins(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
     let state = app.state::<ScreenshotState>();
     let ids = {
         let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
+        if action == "togglePins" {
+            guard.solo = None;
+        }
         match action {
             "clearHistory" => {
                 if let Some(db) = &guard.archive {
-                    db.execute("DELETE FROM history", [])
+                    db.execute_batch("DELETE FROM history; DELETE FROM shot_details;")
                         .map_err(|e| e.to_string())?;
                 }
                 guard.history.clear();
+                guard.details.clear();
                 return Ok(());
             }
             "enableArchive" => {
@@ -1403,7 +1506,7 @@ fn create_pin_from_clipboard(app: &tauri::AppHandle) -> std::result::Result<Stri
     let monitor = pin_monitor(app);
     match platform_read_clipboard()? {
         ClipboardPayload::Png(bytes) => {
-            let (pw, ph) = read_png_dimensions(&bytes).unwrap_or((360, 240));
+            let (pw, ph) = image_dimensions(&bytes).ok_or("图片尺寸无效")?;
             let (scale, max_w, max_h) = monitor
                 .as_ref()
                 .map(|m| {
@@ -1440,6 +1543,19 @@ fn centered_position(monitor: Option<&tauri::Monitor>, w: f64, h: f64) -> (f64, 
         return (mx + (mw - w).max(0.0) / 2.0, my + (mh - h).max(0.0) / 2.0);
     }
     (120.0, 120.0)
+}
+
+fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() > 40 * 1024 * 1024 {
+        return None;
+    }
+    if region::is_gif(bytes) {
+        let w = u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?) as u32;
+        let h = u16::from_le_bytes(bytes.get(8..10)?.try_into().ok()?) as u32;
+        return (w > 0 && h > 0 && w * h <= 16_000_000).then_some((w, h));
+    }
+    read_png_dimensions(bytes)
+        .filter(|(w, h)| *w > 0 && *h > 0 && (*w as u64) * (*h as u64) <= 64_000_000)
 }
 
 fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1712,7 +1828,7 @@ pub async fn screenshot_finish(
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
     let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
     let gif = region::is_gif(&png);
-    if gif && !matches!(action.as_str(), "copy" | "save" | "return") {
+    if gif && !matches!(action.as_str(), "copy" | "save" | "return" | "pin") {
         return Err("动图仅支持复制、保存或插入".into());
     }
     let sx = args["screenX"].as_f64().unwrap_or(100.0);
@@ -2045,6 +2161,7 @@ pub fn screenshot_pin_get(
     let p = guard.pins.get(&pin_id).ok_or("贴图不存在")?;
     Ok(json!({
         "pinId": p.id,
+        "animated":p.png.as_deref().is_some_and(region::is_gif),
         "artwork": p.artwork,
         "border": preferences(&app).border,
         "opacity": p.opacity,
@@ -2075,6 +2192,40 @@ pub async fn screenshot_pin_action(
     }
     let action = args["action"].as_str().ok_or("缺少贴图动作")?.to_owned();
     match action.as_str() {
+        "download-image" => {
+            let url = args["url"].as_str().ok_or("缺少图片链接")?.to_string();
+            if !app
+                .state::<ScreenshotState>()
+                .0
+                .lock()
+                .is_ok_and(|g| g.pins.contains_key(&pin_id))
+            {
+                return Err("贴图已关闭".into());
+            }
+            tauri::async_runtime::spawn_blocking(move || collection::download(&url))
+                .await
+                .map_err(|_| "加载图片被中断")?
+        }
+        "batch" => collection::batch(&app, &pin_id, &args),
+        "color" => {
+            let color = args["value"].as_str().ok_or("色值无效")?;
+            if !color.starts_with('#')
+                || color.len() != 7
+                || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err("请输入六位色值".into());
+            }
+            let state = app.state::<ScreenshotState>();
+            let mut g = state.0.lock().map_err(|_| "贴图状态锁定")?;
+            let pin = g
+                .pins
+                .get_mut(&pin_id)
+                .filter(|p| p.kind == "text")
+                .ok_or("色卡已关闭")?;
+            pin.text = Some(color.to_owned());
+            g.persist_pin(&pin_id, false)?;
+            Ok(json!({"ok":true}))
+        }
         "copy" => {
             let (png, text) = {
                 let state = app.state::<ScreenshotState>();
@@ -2084,7 +2235,11 @@ pub async fn screenshot_pin_action(
             };
             tauri::async_runtime::spawn_blocking(move || {
                 if let Some(bytes) = png {
-                    platform_copy_png(&bytes)
+                    if region::is_gif(&bytes) {
+                        region::copy_gif(&bytes)
+                    } else {
+                        platform_copy_png(&bytes)
+                    }
                 } else if let Some(t) = text {
                     platform_copy_text(&t)
                 } else {
@@ -2108,7 +2263,7 @@ pub async fn screenshot_pin_action(
             let prefs = preferences(&app);
             let saved = tauri::async_runtime::spawn_blocking(
                 move || -> std::result::Result<bool, String> {
-                    let Some(path) = save_path(prefs, "WAO贴图", false) else {
+                    let Some(path) = save_path(prefs, "WAO贴图", region::is_gif(&png)) else {
                         return Ok(false);
                     };
                     std::fs::write(path, png).map_err(|e| format!("保存图片失败: {e}"))?;
@@ -2165,6 +2320,14 @@ pub async fn screenshot_pin_action(
             Ok(json!({ "ok": true }))
         }
         "hide" => {
+            if app
+                .state::<ScreenshotState>()
+                .0
+                .lock()
+                .is_ok_and(|g| g.solo.is_some())
+            {
+                collection::batch(&app, &pin_id, &json!({"op":"restore"}))?;
+            }
             window.hide().map_err(|e| e.to_string())?;
             let state = app.state::<ScreenshotState>();
             let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
@@ -2213,7 +2376,7 @@ pub async fn screenshot_pin_action(
         }
         "replace" => {
             let png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图片")?)?;
-            read_png_dimensions(&png).ok_or("图片无效")?;
+            image_dimensions(&png).ok_or("图片无效")?;
             let state = app.state::<ScreenshotState>();
             let mut guard = state.0.lock().map_err(|_| "贴图状态锁定")?;
             let p = guard.pins.get_mut(&pin_id).ok_or("贴图已关闭")?;
@@ -2254,6 +2417,14 @@ pub async fn screenshot_pin_action(
             Ok(json!({ "allSpaces": enabled }))
         }
         "close" => {
+            if app
+                .state::<ScreenshotState>()
+                .0
+                .lock()
+                .is_ok_and(|g| g.solo.is_some())
+            {
+                collection::batch(&app, &pin_id, &json!({"op":"restore"}))?;
+            }
             if let Ok(mut guard) = app.state::<ScreenshotState>().0.lock() {
                 guard.pins.remove(&pin_id);
                 guard.hidden.retain(|id| id != &pin_id);

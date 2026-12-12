@@ -452,7 +452,7 @@ pub(super) fn serve(
                 ) {
                     reply.respond(
                         Response::builder()
-                            .header("Content-Type", "image/png")
+                            .header("Content-Type", if super::screenshot::region::is_gif(&bytes) {"image/gif"}else{"image/png"})
                             .header("Cache-Control", "no-store")
                             .header("X-Content-Type-Options", "nosniff")
                             .body(bytes)

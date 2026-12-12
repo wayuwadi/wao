@@ -158,6 +158,7 @@ export interface PinInfo {
   group?: string
   opacity?: number
   artwork?: Artwork
+  animated?: boolean
   pinId: string
   kind: 'image' | 'text'
   width: number
@@ -180,6 +181,7 @@ export interface RegionRequest {
 
 export interface DesktopOverlayBridge {
   region?(args: RegionRequest): Promise<ArrayBuffer>
+  library?(args: Record<string,unknown>): Promise<unknown>
   history?(index: number): Promise<ArrayBuffer>
   onPin?(callback: () => void): Promise<() => void>
   getSession(sessionId: string, displayIndex: number): Promise<ScreenshotSessionInfo>
@@ -208,6 +210,7 @@ export interface DesktopOverlayBridge {
 }
 
 export interface DesktopPinBridge {
+  onChange?(f: (data: { op: string; value: number; name: string }) => void): Promise<() => void>
   onLayout?(f: () => void): Promise<() => void>
   getPin(pinId: string): Promise<PinInfo>
   runAction(args: { pinId: string; action: string; [key: string]: unknown }): Promise<Record<string, unknown>>

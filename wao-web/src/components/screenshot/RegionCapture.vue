@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
       <footer>
         <span>{{ occupied ? '请先完成当前采集' : status }}</span>
         <button :disabled="busy" @click="retry">{{ gif ? '重新录制' : '重新截图' }}</button>
-        <button v-if="!gif" :disabled="busy" @click="deliver('pin')">贴图</button>
+        <button :disabled="busy" @click="deliver('pin')">贴图</button>
         <button :disabled="busy" @click="deliver('save', true)">存到下载</button>
         <button :disabled="busy" @click="deliver('save')">另存为…</button>
         <button v-if="insert" :disabled="busy" @click="deliver('copy')">复制</button>

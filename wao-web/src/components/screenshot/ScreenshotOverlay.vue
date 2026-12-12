@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { adjustInk, inkSummary, bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
+import CaptureHistory from './CaptureHistory.vue'
+import CaptureCompare from './CaptureCompare.vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import RegionCapture from './RegionCapture.vue'
 import CaptureIcon from './CaptureIcon.vue'
@@ -408,6 +410,22 @@ function resetArtwork() {
   undoStack.value = []
   selectedId.value = ''
 }
+const compareImages = ref<Blob[]>([])
+function openHistory() {
+  moreOpen.value = false
+  if (!props.desktopBridge?.library) return void browseHistory(1)
+  panel.value = 'history'
+}
+async function compareHistory(indices: number[]) {
+  if (!props.desktopBridge?.history || busy.value) return
+  busy.value = true
+  try {
+    const images = await Promise.all(indices.map(async i => new Blob([await props.desktopBridge!.history!(i)],{type:'image/png'})))
+    compareImages.value = images
+    panel.value = 'compare'
+  } catch (e) { showNotice(String(e)) } finally { busy.value = false }
+}
+watch(panel, next => { if (next !== 'compare') compareImages.value = [] })
 async function browseHistory(delta: number) {
   const info = session.value
   if (!info || !props.desktopBridge?.history || busy.value) return
@@ -1244,7 +1262,7 @@ function onKeydown(event: KeyboardEvent) {
     if (command === 'last' || command === 'active') return preset(command)
     if (command === 'refresh') return void refresh()
     if (command === 'size') return sizePanel()
-    if (command === 'history') return void browseHistory(1)
+    if (command === 'history') return openHistory()
     if (selection.value && tools[command]) return chooseTool(tools[command]!)
   }
   if ((command === 'gif' || command === 'scroll') && props.desktopBridge?.region && selection.value) {
@@ -1428,7 +1446,7 @@ onMounted(async () => {
       if (info.isCursorDisplay) {
         if (info.preset === 'last' || info.preset === 'active') preset(info.preset)
         if (info.preset === 'size') sizePanel()
-        if (info.preset === 'history') void browseHistory(1)
+        if (info.preset === 'history') openHistory()
       }
       scheduleElementHit()
       updateHoverSnap()
@@ -1584,6 +1602,7 @@ onBeforeUnmount(() => {
           {{ keepLayers ? '✓ ' : '' }}贴图保留原图与标注
         </button>
         <template v-if="session && !editingPin">
+          <button v-if="desktopBridge?.library" @click="openHistory">历史与图片对比</button>
           <button @click="commitAction('save', 'quick')">快速保存</button>
           <button @click="commitAction('copy', 'file')">复制图片和文件</button>
           <button @click="moreOpen = false; runOcr()">识别二维码与条码</button>
@@ -1648,10 +1667,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <section v-if="panel" class="studio-panel" @contextmenu.stop aria-label="截图选项">
+    <section v-if="panel" class="studio-panel" :class="{wide: panel==='history'||panel==='compare'}" @contextmenu.stop aria-label="截图选项">
       <header><strong>{{ ({ size:'选区与导出', keys:'截图内快捷键', style:'标注样式', history:'截图历史', compare:'对比图片' })[panel] }}</strong>
         <button class="wao-shot-icon-btn" aria-label="关闭面板" @click="panel = null"><CaptureIcon name="close" /></button>
       </header>
+      <CaptureHistory v-if="panel==='history' && desktopBridge && session" :bridge="desktopBridge" :session-id="session.sessionId"
+        @change="session.historyCount = $event" @choose="panel=null; browseHistory($event-historyIndex)" @compare="compareHistory" />
+      <CaptureCompare v-if="panel==='compare'" :images="compareImages" />
       <template v-if="panel === 'style'">
         <div v-if="chosen">
           <button @click="transformPicked('clone')">克隆</button><button @click="transformPicked('rotate')">旋转 15°</button>
@@ -1858,7 +1880,8 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card); color: var(--wao-shot-hud-text); box-shadow: var(--wao-shadow-pop);
   font-size: var(--wao-font-body); border-radius: var(--wao-radius-control); cursor: default;
 }
-.studio-panel header, .studio-panel div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+.studio-panel.wide { width: min(860px, calc(100vw - 24px)); right: 50%; transform: translate(50%,-50%); }
+.studio-panel header, .studio-panel:not(.wide) div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
 .studio-panel header { position: sticky; top: 0; background: var(--wao-bg-card); z-index: 1; }
 .studio-panel :is(button:not(.primary),input:not([type=range]),select) {
   color: inherit; background: var(--wao-shot-hud-bg-2); border: 1px solid var(--wao-shot-hud-border);

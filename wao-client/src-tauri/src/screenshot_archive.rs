@@ -8,6 +8,7 @@ pub(super) fn open(path: &Path, key: &str) -> Result<Connection> {
     let db = connect(path, key, false)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY, meta TEXT NOT NULL, image BLOB);
+         CREATE TABLE IF NOT EXISTS shot_details(digest TEXT PRIMARY KEY, meta TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, digest TEXT UNIQUE, image BLOB NOT NULL);"
     )?;
     Ok(db)
@@ -19,7 +20,7 @@ pub(super) fn enabled(db: &Connection) -> Result<bool> {
 
 pub(super) fn disable(db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
-    tx.execute_batch("DELETE FROM pins; DELETE FROM history;")?;
+    tx.execute_batch("DELETE FROM pins; DELETE FROM history; DELETE FROM shot_details;")?;
     set(&tx, "restore", "no")?;
     tx.commit()?;
     Ok(())
@@ -63,8 +64,23 @@ pub(super) fn enable(state: &Inner, db: &Connection) -> Result<()> {
     for image in state.history.iter().rev() {
         append(&tx, image)?;
     }
+    details(&tx, &state.details)?;
     set(&tx, "restore", "yes")?;
     tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn details(
+    db: &Connection,
+    details: &std::collections::HashMap<String, serde_json::Value>,
+) -> Result<()> {
+    db.execute("DELETE FROM shot_details", [])?;
+    for (id, meta) in details {
+        db.execute(
+            "INSERT INTO shot_details VALUES(?1,?2)",
+            params![id, meta.to_string()],
+        )?;
+    }
     Ok(())
 }
 
@@ -99,6 +115,16 @@ pub(super) fn restore(db: &Connection, state: &mut Inner) -> Result<Vec<PinRecor
     state.history = shots
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    state.details.clear();
+    for image in &state.history {
+        let id = hash(image);
+        let raw: String = db.query_row(
+            "SELECT COALESCE((SELECT meta FROM shot_details WHERE digest=?1),'{}')",
+            [&id],
+            |row| row.get(0),
+        )?;
+        state.details.insert(id, serde_json::from_str(&raw)?);
+    }
     let mut pins = db.prepare("SELECT meta,image FROM pins ORDER BY rowid")?;
     let mut rows = pins.query([])?;
     let mut windows = vec![];
@@ -126,6 +152,7 @@ impl Inner {
         if let Some(db) = &self.archive {
             let tx = db.unchecked_transaction()?;
             append(&tx, image)?;
+            details(&tx, &self.details)?;
             tx.commit()?;
         }
         Ok(())
@@ -176,6 +203,10 @@ mod tests {
         assert!(!enabled(&db)?);
         let mut state = Inner::default();
         state.remember(b"synthetic-private-pixels");
+        state
+            .details
+            .get_mut(&hash(b"synthetic-private-pixels"))
+            .unwrap()["tag"] = serde_json::json!("example");
         let pin = PinRecord {
             id: "demo".into(),
             kind: "image".into(),
@@ -197,6 +228,10 @@ mod tests {
         let db = open(&path, &key)?;
         assert!(enabled(&db)?);
         let mut saved = restore(&db, &mut state)?;
+        assert_eq!(
+            state.details[&hash(b"synthetic-private-pixels")]["tag"],
+            "example"
+        );
         let mut pin = saved.pop().unwrap();
         assert!(pin.hidden);
         assert_eq!(pin.group, "草稿");

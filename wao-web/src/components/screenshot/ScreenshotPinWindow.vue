@@ -67,12 +67,92 @@ const swatch = computed(() => {
   const value = pin.value?.text?.trim() ?? ''
   return /^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value) ? value : ''
 })
+type Row = { id: string; kind: string; group: string; order: number; w: number; h: number; hidden: boolean }
+const manager = ref(false)
+const rows = ref<Row[]>([])
+const ids = ref<string[]>([])
+const solo = ref(false)
+const order = ref(0)
+const exact = ref(100)
+const bg = ref('normal')
+const gray = ref(false)
+const invert = ref(false)
+const pendingLink = ref('')
+const thumbnail = ref<{x:number; y:number; w:number; h:number}>()
+const selecting = ref(false)
+const origin = ref<{x:number;y:number}>()
+const box = ref<{x:number;y:number;width:number;height:number}>()
+let stopChange: (()=>void) | undefined
+const imageStyle = computed(() => {
+  const a = thumbnail.value
+  return { filter: (gray.value ? 'grayscale(1)' : '') + (invert.value ? ' invert(1)' : ''),
+    ...(a ? { position: 'absolute' as const, left: -100*a.x/a.w+'%', top: -100*a.y/a.h+'%', width:100/a.w+'%', height:100/a.h+'%' } : {}) }
+})
+function thumbStart(e: PointerEvent) {
+  origin.value = { x:e.clientX, y:e.clientY }
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+}
+function thumbMove(e: PointerEvent) {
+  if (!origin.value) return
+  const x = Math.max(0,Math.min(innerWidth,e.clientX)), y = Math.max(0,Math.min(innerHeight,e.clientY))
+  box.value = { x:Math.min(x,origin.value.x), y:Math.min(y,origin.value.y), width:Math.abs(x-origin.value.x), height:Math.abs(y-origin.value.y) }
+}
+function thumbEnd(e: PointerEvent) {
+  thumbMove(e)
+  const b = box.value
+  if (b && b.width >= 50 && b.height >= 40) {
+    thumbnail.value = {x:b.x/innerWidth,y:b.y/innerHeight,w:b.width/innerWidth,h:b.height/innerHeight}
+    void props.desktopBridge?.setWindowSize(b.width,b.height,{x:b.x/(innerWidth-b.width||1),y:b.y/(innerHeight-b.height||1)})
+  }
+  selecting.value = false
+  box.value = origin.value = undefined
+}
+async function batch(op: string, extra = {}) {
+  if (!props.desktopBridge || !pin.value) return
+  try {
+    const result = await props.desktopBridge.runAction({pinId:pin.value.pinId, action:'batch', ids:ids.value, op, ...extra})
+    rows.value = result.items as Row[]
+    solo.value = !!result.solo
+    if (['hide','show','solo','restore','pass'].includes(op)) manager.value = false
+  } catch (e) { flash(String(e)) }
+}
+function manage() {
+  if (!pin.value) return
+  menu.value.open = false
+  manager.value = true
+  ids.value = [pin.value.pinId]
+  exact.value = Math.round(zoom.value*100)
+  void batch('list')
+}
+function selectGroup(row: Row) {
+  ids.value = rows.value.filter(p => p.group === row.group).map(p => p.id)
+  groupName.value = row.group
+  order.value = row.order
+}
+async function importUrl() {
+  if (!props.desktopBridge || !pin.value) return
+  const url = pendingLink.value
+  pendingLink.value = ''
+  try {
+    const result = await props.desktopBridge.runAction({pinId:pin.value.pinId,action:'download-image',url})
+    const raw = Uint8Array.from(atob(String(result.data)), ch => ch.charCodeAt(0))
+    await importFile(new File([raw], 'image', { type:String(result.mime) }))
+  } catch (e) { flash(String(e)) }
+}
+function paste(e: ClipboardEvent) {
+  if (editing.value || (e.target as Element)?.closest?.('input,textarea')) return
+  const file = e.clipboardData?.files[0]
+  if (file) { e.preventDefault(); void importFile(file); return }
+  const url = e.clipboardData?.getData('text/plain').trim()
+  if (url?.startsWith('https://')) { e.preventDefault(); pendingLink.value = url }
+}
+
 let thumbnailZoom: number | undefined
 let resizing = Promise.resolve()
 function applyZoom(nextZoom: number, anchor = { x: 0.5, y: 0.5 }) {
   zoom.value = Math.max(0.05, Math.min(8, Number(nextZoom.toFixed(3))))
-  const width = Math.max(50, Math.round(baseW * zoom.value))
-  const height = Math.max(40, Math.round(baseH * zoom.value))
+  const width = Math.max(50, Math.round(baseW * zoom.value * (thumbnail.value?.w || 1)))
+  const height = Math.max(40, Math.round(baseH * zoom.value * (thumbnail.value?.h || 1)))
   resizing = resizing.then(() => props.desktopBridge?.setWindowSize(width, height, anchor))
     .catch(() => flash('无法调整贴图大小'))
   return resizing
@@ -116,6 +196,8 @@ function move(event: MouseEvent) {
 }
 async function editPin() {
   if (!pin.value?.imageUrl) return
+  if (pin.value.animated) return flash('请先另存静态帧再标注')
+  thumbnail.value = undefined
   menu.value.open = false
   const scale = Math.min((screen.availWidth || 1440) / baseW, (screen.availHeight || 900) / baseH,
     Math.max(600 / baseW, 360 / baseH, zoom.value))
@@ -130,6 +212,8 @@ async function replaceImage({ base64, pixelWidth, pixelHeight, artwork }: { artw
   if (!pin.value || !props.desktopBridge) return
   try {
     await props.desktopBridge.runAction({ action: 'replace', pinId: pin.value.pinId, artwork, pngBase64: base64 })
+    thumbnail.value = undefined
+    pin.value.animated = base64.startsWith('R0lGOD')
     pin.value.artwork = artwork
     pin.value.imageUrl = '/_wao/screenshot-pin/' + pin.value.pinId + '.png?v=' + Date.now()
     pin.value.kind = 'image'
@@ -138,6 +222,7 @@ async function replaceImage({ base64, pixelWidth, pixelHeight, artwork }: { artw
   } catch (error) { flash(String(error)) }
 }
 async function transformImage(key: string) {
+  if (pin.value?.animated) return flash('动态图片不支持旋转和翻转')
   const img = image.value
   if (!img?.naturalWidth) return
   const rotate = key === '1' || key === '2'
@@ -155,6 +240,11 @@ async function transformImage(key: string) {
 }
 async function dropImage(event: DragEvent) {
   const file = event.dataTransfer?.files[0]
+  if (file) return importFile(file)
+  const url = event.dataTransfer?.getData('text/uri-list').split('\n').find(s => s.startsWith('https://'))
+  if (url) pendingLink.value = url.trim()
+}
+async function importFile(file: File) {
   if (!file || !/^image\/(png|jpeg|webp|gif|bmp)$/i.test(file.type) || file.size > 40 * 1024 * 1024) return
   const url = URL.createObjectURL(file)
   try {
@@ -162,6 +252,16 @@ async function dropImage(event: DragEvent) {
     img.src = url
     await img.decode()
     if (img.naturalWidth * img.naturalHeight > 64000000) throw Error('图片过大')
+    if (file.type === 'image/gif') {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(Error('无法读取 GIF'))
+        reader.onload = () => resolve(String(reader.result).split(',')[1]!)
+        reader.readAsDataURL(file)
+      })
+      await replaceImage({base64,pixelWidth:img.naturalWidth,pixelHeight:img.naturalHeight})
+      return
+    }
     const canvas = document.createElement('canvas')
     canvas.width = img.naturalWidth
     canvas.height = img.naturalHeight
@@ -213,6 +313,7 @@ async function runAction(action: string, extra: Record<string, unknown> = {}) {
       action,
       ...extra,
     })) as { ok?: boolean; alwaysOnTop?: boolean; allSpaces?: boolean }
+    if (action === 'color' && res.ok) pin.value.text = String(extra.value)
     if (action === 'copy') flash('已复制到剪贴板')
     else if (action === 'save' && res.ok) flash('已保存')
     else if (action === 'passthrough') flash('已穿透 · 菜单栏可恢复')
@@ -241,13 +342,23 @@ async function copyOcrText() {
 
 function onKeydown(event: KeyboardEvent) {
   if (editing.value || event.isComposing) return
+  if (event.key === 'Escape' && (pendingLink.value || selecting.value || manager.value)) {
+    pendingLink.value = ''
+    selecting.value = manager.value = false
+    box.value = origin.value = undefined
+    return
+  }
   if (event.key !== 'Escape') {
+    if (manager.value || pendingLink.value || selecting.value) return
     if (ocr.value.open || event.target instanceof HTMLInputElement) return
     if (event.key === ' ') { event.preventDefault(); void editPin() }
     else if (['1', '2', '3', '4'].includes(event.key)) void transformImage(event.key)
     else if (event.key === '+' || event.key === '=') void applyZoom(zoom.value * 1.1)
     else if (event.key === '-') void applyZoom(zoom.value / 1.1)
-    else if (event.key === '0') void applyZoom(1)
+    else if (event.key === '0') { thumbnail.value = undefined; void applyZoom(1) }
+    else if (event.key === '5') gray.value = !gray.value
+    else if (event.key === '6') invert.value = !invert.value
+    else if (event.key.toLowerCase() === 's' && !event.metaKey) void toggleSolo()
     else if (event.key.toLowerCase() === 'p') void runAction('passthrough')
     else if (event.metaKey && event.key === 'c' && !window.getSelection()?.toString()) void runAction('copy')
     return
@@ -265,7 +376,15 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+async function toggleSolo() {
+  if (!pin.value) return
+  menu.value.open = false
+  ids.value = [pin.value.pinId]
+  await batch('list')
+  await batch(solo.value ? 'restore' : 'solo')
+}
 onMounted(async () => {
+  window.addEventListener('paste', paste)
   window.addEventListener('keydown', onKeydown)
   const pinId = new URLSearchParams(location.search).get('pinId') || ''
   try {
@@ -277,7 +396,12 @@ onMounted(async () => {
     opacity.value = info.opacity ?? 1
     groupName.value = info.group ?? ''
     stopLayout = await props.desktopBridge.onLayout?.(saveLayout)
-    if (disposed) stopLayout?.()
+    stopChange = await props.desktopBridge.onChange?.(({ op, value, name }) => {
+      if (op === 'group') groupName.value = name
+      if (op === 'zoom' && !editing.value && Number.isFinite(value)) void applyZoom(value / 100)
+      if (op === 'opacity') { opacity.value = Math.max(0.2, Math.min(1, value / 100)); saveLayout() }
+    })
+    if (disposed) { stopLayout?.(); stopChange?.() }
   } catch (err) {
     flash(err instanceof Error ? err.message : String(err))
   }
@@ -285,6 +409,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true
+  stopChange?.()
+  window.removeEventListener('paste', paste)
   stopLayout?.()
   window.clearTimeout(layoutTimer)
   window.removeEventListener('keydown', onKeydown)
@@ -295,7 +421,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     v-show="!editing"
-    class="wao-pin-window"
+    class="wao-pin-window" :class="'pin-bg-' + bg"
     @dragover.prevent
     @drop.prevent="dropImage"
     @mousemove="move"
@@ -307,7 +433,7 @@ onBeforeUnmount(() => {
     @dblclick="doubleClick"
     @contextmenu="openMenu"
   >
-    <img ref="image" v-if="pin?.kind === 'image' && pin.imageUrl" :src="pin.imageUrl" alt="屏幕贴图" draggable="false" />
+    <img :style="imageStyle" ref="image" v-if="pin?.kind === 'image' && pin.imageUrl" :src="pin.imageUrl" alt="屏幕贴图" draggable="false" />
     <pre v-else-if="pin?.kind === 'text'" class="pin-text"><span v-if="swatch" class="swatch" :style="{ backgroundColor: swatch }"></span>{{ pin.text }}</pre>
 
     <div v-if="showTools" class="pin-toolbar">
@@ -325,15 +451,60 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <div v-if="selecting" class="pick-thumb" @pointerdown.stop="thumbStart" @pointermove.stop="thumbMove" @pointerup.stop="thumbEnd" @mousedown.stop>
+      <div v-if="box" :style="{left:box.x+'px',top:box.y+'px',width:box.width+'px',height:box.height+'px'}"></div>
+    </div>
+    <section v-if="pendingLink" class="pin-ocr pin-manage" @mousedown.stop @dblclick.stop>
+      <strong>联网读取并替换当前贴图？</strong><small>{{pendingLink}}</small>
+      <button @click="importUrl">加载网页图片</button><button @click="pendingLink = ''">取消</button>
+    </section>
+    <section v-if="manager" class="pin-ocr pin-manage" @mousedown.stop @dblclick.stop>
+      <header><strong>贴图管理 · {{ ids.length }}/{{ rows.length }}</strong><button @click="manager = false">关闭</button></header>
+      <div><button @click="ids = rows.map(p => p.id)">全选</button><button @click="ids = []">清空选择</button>
+        <button @click="batch(solo ? 'restore' : 'solo')">{{solo ? '退出独显' : '独显所选'}}</button>
+      </div>
+      <div v-for="row in rows" :key="row.id">
+        <label><input v-model="ids" type="checkbox" :value="row.id" />
+          {{ row.id === pin?.pinId ? '当前' : row.id.slice(0,4) }} · {{row.kind === 'text' ? '文字' : row.w + '×' + row.h}}{{row.hidden ? ' · 隐藏' : ''}}</label>
+        <button title="选择整组" @click="selectGroup(row)">{{row.group || '未分组'}}</button>
+      </div>
+      <div>
+        <input v-model="groupName" aria-label="组名" placeholder="组名" maxlength="40" />
+        <input v-model.number="order" aria-label="排序" type="number" title="分组顺序" />
+        <button @click="batch('group',{name:groupName,order})">分组或改名</button>
+        <button @click="batch('group',{name:'',order:0})">移出组</button>
+      </div>
+      <div><button @click="batch('show')">显示</button><button @click="batch('hide')">隐藏</button>
+        <button @click="batch('pass')">穿透</button><button @click="batch('recover')">恢复交互</button></div>
+      <div>移动 <button v-for="([x,y],i) in [[-24,0],[24,0],[0,-24],[0,24]]" :key="i" @click="batch('move',{x,y})">{{['←','→','↑','↓'][i]}}</button></div>
+      <div>缩放<input v-model.number="exact" type="number" min="5" max="800" aria-label="缩放百分比"/>%
+        <button @click="batch('zoom',{value:exact})">应用</button>
+      </div>
+      <div>透明度<input type="range" aria-label="批量透明度" min="20" max="100" :value="opacity*100" @change="batch('opacity',{value:Number(($event.target as HTMLInputElement).value)})" /></div>
+    </section>
     <div v-if="menu.open" class="pin-menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @click.stop>
       <button type="button" @click="runAction('copy')">复制</button>
+      <button @click="manage">多选与分组管理</button>
+      <button @click="toggleSolo">切换独显（S）</button>
+      <label v-if="swatch">色卡<input type="color" :value="swatch" @change="runAction('color', {value: ($event.target as HTMLInputElement).value})" /></label>
+      <template v-if="pin?.kind === 'image'">
+        <button v-if="!thumbnail" @click="menu.open = false; selecting = true; flash('拖出要保留的区域，0 恢复')">自由缩略</button>
+        <button v-else @click="thumbnail = undefined; menu.open=false; applyZoom(1)">取消缩略</button>
+        <button @click="gray = !gray">{{gray ? '✓ ' : ''}}灰度（5）</button>
+        <button @click="invert = !invert">{{invert ? '✓ ' : ''}}反色（6）</button>
+        <select v-model="bg" aria-label="贴图背景">
+          <option value="normal">默认背景</option><option value="alpha">透明背景</option>
+          <option value="light">浅色棋盘</option><option value="dark">深色棋盘</option>
+        </select>
+      </template>
+      <button v-if="pin?.text?.startsWith('https://')" @click="pendingLink=pin.text; menu.open=false">载入网页图片</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('ocr')">OCR 识别文字</button>
-      <button v-if="pin?.kind === 'image'" type="button" @click="runAction('save')">保存为 PNG…</button>
+      <button v-if="pin?.kind === 'image'" type="button" @click="runAction('save')">{{pin.animated ? '保存为 GIF…' : '保存为 PNG…'}}</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-reference')">存入 WAO 参考图</button>
       <button v-if="pin?.kind === 'image'" type="button" @click="runAction('send-note')">插入快速小记</button>
-      <button v-if="pin?.kind === 'image'" type="button" @click="editPin">重新标注（空格）</button>
-      <button v-if="pin?.kind === 'image'" type="button" @click="transformImage('2')">顺时针旋转（2）</button>
-      <button v-if="pin?.kind === 'image'" type="button" @click="transformImage('3')">水平翻转（3）</button>
+      <button v-if="pin?.kind === 'image' && !pin.animated" type="button" @click="editPin">裁剪与重新标注（空格）</button>
+      <button v-if="pin?.kind === 'image' && !pin.animated" type="button" @click="transformImage('2')">顺时针旋转（2）</button>
+      <button v-if="pin?.kind === 'image' && !pin.animated" type="button" @click="transformImage('3')">水平翻转（3）</button>
       <button type="button" @click="runAction('hide')">隐藏（双击）</button>
       <button type="button" @click="runAction('passthrough')">鼠标穿透（P）</button>
       <input v-model="groupName" aria-label="贴图分组" placeholder="分组名，回车应用" maxlength="40" @keydown.enter="runAction('group', { name: groupName })" />
@@ -427,6 +598,18 @@ img {
 }
 .swatch { display: inline-block; width: 2em; height: 2em; vertical-align: middle; margin-right: var(--wao-space-2); }
 .pin-menu > * { flex-shrink: 0; }
+.pin-bg-alpha { background: transparent; }
+.pin-bg-dark, .pin-bg-light {
+  background: repeating-conic-gradient(var(--check-a) 0 25%, var(--check-b) 0 50%) 0 0 / 18px 18px;
+}
+.pin-bg-light { --check-a: var(--wao-on-primary); --check-b: color-mix(in srgb, var(--wao-on-primary), var(--wao-shot-mask) 35%); }
+.pin-bg-dark { --check-a: var(--wao-shot-mask); --check-b: color-mix(in srgb, var(--wao-shot-mask) 80%, var(--wao-text-weak)); }
+.pick-thumb { position: absolute; inset: 0; cursor: crosshair; z-index: 50; }
+.pick-thumb div { position: absolute; outline: 1px solid var(--wao-primary); background: var(--wao-primary-soft); opacity: 0.6; }
+.pin-manage { overflow: auto; overflow-wrap: anywhere; }
+.pin-manage div { display:flex; flex-wrap:wrap; align-items:center; gap: 4px; }
+.pin-manage :is(button,input:not([type=checkbox])) { font: inherit; background: var(--wao-shot-hud-bg-2); color: inherit; padding: 4px 6px; border: 1px solid var(--wao-shot-hud-border); border-radius: var(--wao-radius-control); }
+.pin-manage input:not([type=checkbox]) { max-width: 80px; }
 .pin-menu {
   max-height: calc(100vh - 16px);
   max-width: calc(100vw - 16px);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { adjustInk, defaults, fitRatio } from '@/utils/screenshot/studio'
+import { adjustInk, differenceMap, defaults, fitRatio } from '@/utils/screenshot/studio'
 import { formatPixelColor, hitsAnnotation, translateItem, scaleAnnotation } from '@/utils/screenshot/geometry'
 
 describe('工作室选区', () => {
@@ -51,4 +51,13 @@ it('滚轮对描边、字号、序号、整体缩放分别调节，达到边界�
   expect(adjustInk({ ...base, tool: 'text', text: 'A', fontSize: 14 }, 1)).toMatchObject({ fontSize: 16 })
   expect(adjustInk({ ...base, tool: 'step', number: 1, radius: 11 }, -1)).toMatchObject({ radius: 10 })
   expect(original.strokeWidth).toBe(4)
+})
+
+it('像素对比支持透明度变化和阈值过滤', () => {
+  const a = new Uint8ClampedArray([255, 255, 255, 255, 30, 20, 10, 255])
+  const b = new Uint8ClampedArray([255, 255, 255, 0, 34, 20, 10, 255])
+  expect(differenceMap(a, b, 5)).toBe(1)
+  expect(a[1]).toBe(48)
+  expect(b[1]).toBe(255)
+  expect(() => differenceMap(a, new Uint8ClampedArray(), 0)).toThrow()
 })

@@ -71,3 +71,15 @@ export function inkSummary(item: AnnotationItem, scaleObject: boolean) {
   const label = item.tool === 'mosaic' ? '颗粒' : item.tool === 'blur' ? '模糊' : '粗细'
   return label + ' ' + Math.round(item.strokeWidth)
 }
+
+export function differenceMap(a: Uint8ClampedArray, b: Uint8ClampedArray, threshold: number) {
+  if (a.length !== b.length || a.length % 4) throw Error('对比像素尺寸不同')
+  let count = 0
+  for (let i=0;i<a.length;i+=4) {
+    if (Math.max(Math.abs(a[i]!-b[i]!),Math.abs(a[i+1]!-b[i+1]!),Math.abs(a[i+2]!-b[i+2]!),Math.abs(a[i+3]!-b[i+3]!)) > threshold) {
+      count++
+      a[i]=255; a[i+1]=48; a[i+2]=86; a[i+3]=255
+    } else a[i+3]=a[i+3]!/2
+  }
+  return count
+}

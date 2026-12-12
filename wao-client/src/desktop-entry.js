@@ -38,6 +38,7 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
         return () => window.removeEventListener('wao-pin-selection', callback)
       },
       region: args => invoke('screenshot_region', { args }),
+      library: args => invoke('screenshot_library', { args }),
       history: index => invoke('screenshot_history', { index }),
       getSession: (sessionId, displayIndex) => invoke('screenshot_session', { sessionId, displayIndex }),
       refresh: (sessionId, displayIndex, delay) => invoke('screenshot_refresh', { sessionId, displayIndex, delay }),
@@ -65,6 +66,7 @@ if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrent
       import('../../wao-web/src/components/screenshot/ScreenshotPinWindow.vue'),
     ])
     const desktopBridge = {
+      onChange: async f => getCurrentWindow().listen('pin-change', event => f(event.payload)),
       onLayout: async f => {
         const win = getCurrentWindow()
         const stops = await Promise.all([win.onMoved(f), win.onResized(f)])

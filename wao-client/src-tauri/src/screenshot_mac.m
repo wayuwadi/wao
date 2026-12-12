@@ -570,7 +570,7 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
     __block NSString *text = nil;
     wao_run_on_main_sync(^{
       NSPasteboard *pb = [NSPasteboard generalPasteboard];
-      pngData = [pb dataForType:NSPasteboardTypePNG];
+      pngData = [pb dataForType:@"com.compuserve.gif"] ?: [pb dataForType:NSPasteboardTypePNG];
       if (!pngData) {
         NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
         if (tiff) {
@@ -586,7 +586,9 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
           NSNumber *size = nil;
           [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
           if (size && size.unsignedLongLongValue <= 40 * 1024 * 1024) {
-            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfURL:url]];
+            NSData *file = [NSData dataWithContentsOfURL:url];
+            if (file.length>=10 && !memcmp(file.bytes,"GIF8",4)) { pngData=file; return; }
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:file];
             if (rep && rep.pixelsWide * rep.pixelsHigh <= 64000000)
               pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
           }
