@@ -2254,15 +2254,6 @@ onBeforeUnmount(() => {
             <div v-if="!pending && choosing" class="im-row im-meta">
               <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
             </div>
-            <div v-if="pending?.files?.length && (pending.status === 'queued' || pending.status === 'sending')" class="im-file-transfer">
-              <progress v-if="pending.status === 'sending' && pending.progress !== 100"
-                :value="pending.progress" max="100" aria-label="附件上传进度" />
-              <small role="status">{{
-                pending.status === 'queued' ? '等待发送'
-                  : pending.progress === 100 ? '等待服务器确认'
-                    : pending.progress === undefined ? '正在上传' : '正在上传 · ' + pending.progress + '%'
-              }}</small>
-            </div>
             <template v-if="pending?.status === 'failed'">
               <small role="status">发送失败 · {{ pending.error }}</small>
               <button @click="outbox.retry(pending)">重试发送</button>

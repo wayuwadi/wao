@@ -204,11 +204,10 @@ describe('聊天发送与阅读', () => {
     expect(await prepare()).toBe(false)
     expect(w.get('[aria-label="待发送附件"]').text()).toContain('草稿.txt')
   })
-  it('文件上传显示实际进度，失败后用同一个发送编号重试', async () => {
+  it('文件静默上传，失败后用同一个发送编号重试', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const pending = defer<void>()
-    const send = vi.spyOn(api, 'send').mockImplementationOnce(async (_room, _draft, _files, progress) => {
-      progress?.({ loaded: 6, total: 10, bytes: 6, lengthComputable: true })
+    const send = vi.spyOn(api, 'send').mockImplementationOnce(async () => {
       await pending.promise
       throw new Error('网络中断')
     }).mockResolvedValueOnce(1)
@@ -224,8 +223,9 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
 
     await w.get('[aria-label="发送"]').trigger('click')
-    expect(w.get('progress').attributes('value')).toBe('60')
-    expect(w.text()).toContain('正在上传 · 60%')
+    const uploading = w.get('[data-outgoing="sending"]')
+    expect(uploading.text()).toContain('对账.md')
+    expect(uploading.find('progress, [role="status"]').exists()).toBe(false)
     pending.resolve()
     await flushPromises()
     expect(w.text()).toContain('发送失败 · 网络中断')
@@ -773,7 +773,8 @@ describe('聊天发送与阅读', () => {
     await log.trigger('scroll')
     expect(top).toBe(620)
     expect(w.text()).not.toContain('回到最新')
-    expect(w.get('[data-outgoing="sending"]').text()).not.toContain('发送中')
+    expect(w.get('[data-outgoing="sending"]').find('progress, [role="status"]').exists()).toBe(false)
+    expect(w.get('[data-outgoing="sending"]').text()).not.toMatch(/正在上传|等待服务器确认|发送中/)
     ack.resolve(7)
     await flushPromises()
     expect(w.get('[data-outgoing="confirmed"] img').attributes('src')).toBe('blob:preview')

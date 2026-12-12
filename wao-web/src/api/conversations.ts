@@ -1,5 +1,4 @@
 import { http, type ApiResponse } from './http'
-import type { AxiosProgressEvent } from 'axios'
 
 export interface Room {
   description?: string
@@ -207,7 +206,6 @@ export function send(
   id: string,
   draft: Draft,
   files?: File | File[],
-  onUploadProgress?: (event: AxiosProgressEvent) => void,
 ) {
   const list = Array.isArray(files) ? files : files ? [files] : []
   if (!list.length) return data<number>(http.post(path + '/' + id + '/messages', draft))
@@ -218,7 +216,7 @@ export function send(
   if (draft.reply) form.append('reply', String(draft.reply))
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
-  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000, onUploadProgress }))
+  return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))
 }
 
 export interface Ring {
