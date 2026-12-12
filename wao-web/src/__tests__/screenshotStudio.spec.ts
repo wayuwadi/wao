@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { defaults, fitRatio } from '@/utils/screenshot/studio'
+import { adjustInk, defaults, fitRatio } from '@/utils/screenshot/studio'
 import { formatPixelColor, hitsAnnotation, translateItem, scaleAnnotation } from '@/utils/screenshot/geometry'
 
 describe('工作室选区', () => {
@@ -38,4 +38,17 @@ it('实色遮挡盖住其后绘制的放大镜，编辑顺序保持不变', asyn
   const items = [{ ...shape, tool: 'cover' as const }, { ...shape, tool: 'zoom' as const }]
   expect(paintOrder(items).map(i => i.tool)).toEqual(['zoom', 'cover'])
   expect(items[0]?.tool).toBe('cover')
+})
+
+it('滚轮对描边、字号、序号、整体缩放分别调节，达到边界不再增长', () => {
+  const base = { id: 'one', color: '#abc', point: { x: 4, y: 5 }, strokeWidth: 4 }
+  const original = { ...base, tool: 'rect' as const, start: base.point, end: base.point,
+    rect: { x: 4, y: 5, width: 22, height: 18 } }
+  expect(adjustInk(original, 1).strokeWidth).toBe(5)
+  expect(adjustInk(original, -20).strokeWidth).toBe(1)
+  expect(adjustInk(original, 100).strokeWidth).toBe(40)
+  expect(adjustInk(original, 1, true)).toMatchObject({ zoom: 1.1, strokeWidth: 4 })
+  expect(adjustInk({ ...base, tool: 'text', text: 'A', fontSize: 14 }, 1)).toMatchObject({ fontSize: 16 })
+  expect(adjustInk({ ...base, tool: 'step', number: 1, radius: 11 }, -1)).toMatchObject({ radius: 10 })
+  expect(original.strokeWidth).toBe(4)
 })

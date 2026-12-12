@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
+import { adjustInk, inkSummary, bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import RegionCapture from './RegionCapture.vue'
 import CaptureIcon from './CaptureIcon.vue'
@@ -261,8 +261,47 @@ async function refresh(delay = 0) {
 }
 let level = 0
 let lastWheel = 0
+let wheelAt = -Infinity
+let wheelItems: AnnotationItem[] | undefined
+let wheelGroup = ''
+let wheelDelta = 0
+function adjustWheel(event: WheelEvent) {
+  if (event.ctrlKey || event.metaKey || busy.value || panel.value || textDraft.value.open) return
+  const point = localPoint(event)
+  const hit = [...annotations.value].reverse().find(item => hitsAnnotation(item, point))
+  const ids = selected.value.length ? selected.value : hit ? [hit.id] : []
+  const group = ids.join(',') + ':' + event.shiftKey + activeTool.value
+  const continuing = event.timeStamp - wheelAt < 420 && group === wheelGroup && annotations.value === wheelItems
+  if (event.timeStamp - wheelAt >= 420 || group !== wheelGroup) wheelDelta = 0
+  wheelDelta += event.deltaMode ? Math.sign(event.deltaY) * 20 : event.deltaY
+  wheelAt = event.timeStamp
+  wheelGroup = group
+  const next = Math.abs(wheelDelta) >= 8 ? -Math.sign(wheelDelta) : 0
+  if (!next) { if (!continuing) wheelItems = undefined; return }
+  wheelDelta = 0
+  if (ids.length) {
+    if (!continuing) checkpoint()
+    annotations.value = annotations.value.map(i => ids.includes(i.id) ? adjustInk(i, next, event.shiftKey) : i)
+    const changed = annotations.value.find(i => i.id === ids[ids.length - 1])!
+    if (activeTool.value === changed.tool || activeTool.value === 'select') {
+      restoreStyle(changed.tool, changed)
+      saveStyle()
+    }
+    showNotice(ids.length > 1 ? '已调整 ' + ids.length + ' 项' : inkSummary(changed, event.shiftKey))
+    scheduleDraw()
+  } else if (!['select', 'erase'].includes(activeTool.value)) {
+    if (activeTool.value === 'text') activeFontSize.value = Math.min(96, Math.max(10, activeFontSize.value + 2 * next))
+    else if (activeTool.value === 'zoom') ink.magnification = Math.min(6, Math.max(1.5, ink.magnification + next / 2))
+    else activeStroke.value = Math.max(1, Math.min(40, activeStroke.value + next))
+    saveStyle()
+    showNotice(activeTool.value === 'text' ? '字号 ' + activeFontSize.value : activeTool.value === 'zoom' ? '放大 ' + ink.magnification + '×' : '粗细 ' + activeStroke.value)
+  }
+  wheelItems = annotations.value
+}
 function cycleSnap(event: WheelEvent) {
-  if (selection.value || !event.deltaY || event.timeStamp - lastWheel < 90) return
+  if (!event.deltaY) return
+  if (selection.value) { adjustWheel(event); return }
+  if (event.timeStamp - lastWheel < 90) return
   lastWheel = event.timeStamp
   const hit = lastElementHit.value
   const count = hit?.parents?.length ?? 0
@@ -958,6 +997,7 @@ function styleSelection() {
   scheduleDraw()
 }
 function undo() {
+  wheelItems = undefined
   const previous = undoStack.value.pop()
   if (!previous) return
   redoStack.value.push(annotations.value)
@@ -966,6 +1006,7 @@ function undo() {
   scheduleDraw()
 }
 function redo() {
+  wheelItems = undefined
   const next = redoStack.value.pop()
   if (!next) return
   undoStack.value.push(annotations.value)

@@ -1,4 +1,4 @@
-import type { Rect, AnnotationTool } from './types'
+import type { Rect, AnnotationTool, AnnotationItem } from './types'
 import type { ResizeHandle } from './geometry'
 import { clampRect } from './geometry'
 
@@ -52,4 +52,22 @@ export function blankBoard(width: number, height: number, transparent: boolean) 
     ctx.fillRect(0, 0, width, height)
   }
   return canvas.toDataURL()
+}
+
+export function adjustInk(item: AnnotationItem, delta: number, scaleObject = false): AnnotationItem {
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+  if (scaleObject || item.tool === 'cover') return { ...item, zoom: clamp((item.zoom || 1) * Math.pow(1.1, delta), 0.2, 5) }
+  if (item.tool === 'text') return { ...item, fontSize: clamp(item.fontSize + delta * 2, 10, 96) }
+  if (item.tool === 'step') return { ...item, radius: clamp(item.radius + delta, 5, 80) }
+  if (item.tool === 'zoom' && item.ink) return { ...item, ink: { ...item.ink, magnification: clamp(item.ink.magnification + delta * 0.5, 1.5, 6) } }
+  return { ...item, strokeWidth: clamp(item.strokeWidth + delta, 1, 40) }
+}
+
+export function inkSummary(item: AnnotationItem, scaleObject: boolean) {
+  if (scaleObject || item.tool === 'cover') return '大小 ' + Math.round((item.zoom || 1) * 100) + '%'
+  if (item.tool === 'text') return '字号 ' + Math.round(item.fontSize)
+  if (item.tool === 'step') return '序号直径 ' + Math.round(item.radius * 2)
+  if (item.tool === 'zoom' && item.ink) return '放大 ' + item.ink.magnification + '×'
+  const label = item.tool === 'mosaic' ? '颗粒' : item.tool === 'blur' ? '模糊' : '粗细'
+  return label + ' ' + Math.round(item.strokeWidth)
 }
