@@ -44,6 +44,9 @@ mod cli_grant;
 #[cfg(target_os = "macos")]
 #[path = "local_files.rs"]
 mod local_files;
+#[cfg(target_os = "macos")]
+#[path = "music.rs"]
+mod music;
 
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
@@ -1264,6 +1267,13 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        #[cfg(target_os = "macos")]
+        if action == "music" {
+            let session = v.cookies.clone();
+            drop(guard);
+            let active = || state.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|v| Arc::ptr_eq(&session, &v.cookies)));
+            return music::run(&app.path().home_dir()?, &profile, &args, active);
+        }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
             let files = v.files.clone();

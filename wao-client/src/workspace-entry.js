@@ -104,6 +104,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
   window.waoDesktop = host
   if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
     window.waoLocalFile = host.localFile
+    window.waoMusic = host.music
   }
   installTransport(http, host, network)
   void import('../../wao-web/src/main').then(async ({ mounted, firstRouteReady }) => {

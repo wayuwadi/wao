@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
@@ -31,6 +31,9 @@ const route = useRoute()
 const router = useRouter()
 const isMobile = useIsMobile()
 const localHost = desktopHost()
+const MusicPanel = defineAsyncComponent(() => import('./MusicPanel.vue'))
+const musicOpen = ref(false)
+watch(() => session.readOwner, () => { musicOpen.value = false }, { flush: 'sync' })
 const desktopToolbar = hasDesktopToolbar()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
@@ -224,6 +227,12 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
         </div>
       </div>
     </nav>
+    <button type="button" class="music-entry" :class="{ center: isCollapsed }" title="网易云音乐"
+      aria-label="网易云音乐" aria-haspopup="dialog" @click="musicOpen = true">
+      <WaoActionIcon icon="ri-netease-cloud-music-line" tone="accent" />
+      <span v-if="!isCollapsed" class="item-label">网易云音乐</span>
+    </button>
+    <MusicPanel v-if="musicOpen" :key="session.readOwner" @close="musicOpen = false" />
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
     <div class="user-row">
       <button
@@ -590,6 +599,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   gap: 2px;
   padding: 0 8px;
 }
+.music-entry,
 .item {
   display: flex;
   align-items: center;
@@ -611,6 +621,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     color 0.16s ease,
     transform 0.12s ease;
 }
+.music-entry.center,
 .item.center {
   justify-content: center;
 }
@@ -639,6 +650,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   color: inherit;
   font-size: 14px;
 }
+.music-entry:hover,
 .item:hover {
   background: var(--wao-nav-hover-bg);
   border-color: var(--wao-nav-hover-border);
@@ -866,6 +878,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   opacity: 0.55;
   cursor: default;
 }
+.music-entry { margin: 0 var(--wao-space-1) var(--wao-space-1); flex: none; }
 .user-row {
   border-top: 1px solid var(--wao-line);
   padding: 10px;
@@ -954,7 +967,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .search-row { padding: 8px 12px; }
   .kbd { display: none; }
   .menu { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  .item { min-height: 40px; }
+  .item, .music-entry { min-height: 40px; }
   .item:hover { background: var(--wao-bg-hover); border-color: transparent; box-shadow: none; }
   .item.active,
   .item.active:hover { background: var(--wao-primary-soft); border-color: var(--wao-primary-line); box-shadow: none; }
