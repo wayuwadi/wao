@@ -25,7 +25,7 @@ class LookupServiceTest {
     }
     @Test void retryIsPrivateAndDoesNotPayTwice() {
         when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
-                eq(DeepSeekPurpose.ASSISTANT))).thenReturn("{\"entry\":true,\"answer\":\"跟进\"}");
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn("{\"entry\":true,\"answer\":\"跟进\"}");
         when(book.record("a",id,"follow up","跟进")).thenThrow(new TransientDataAccessResourceException("busy"))
                 .thenReturn(new WordbookService.Word("id","follow up","跟进",1,false,1,null,null));
         assertTrue(ask("follow up",null).pending());
@@ -43,7 +43,7 @@ class LookupServiceTest {
 
     @Test void noSentenceOrQuestionIsStored() {
         when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
-                eq(DeepSeekPurpose.ASSISTANT))).thenReturn("明天发货。","例如","{\"entry\":false,\"answer\":\"明天发货\"}","invalid");
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn("明天发货。","例如","{\"entry\":false,\"answer\":\"明天发货\"}","invalid");
         ask("We ship tomorrow.",null);
         ask("ship","例子");
         ask("We ship tomorrow",null);

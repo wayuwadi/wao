@@ -29,7 +29,7 @@ class DeepSeekPolicyControllerTest {
 
     @Test void adminCanSavePolicy() {
         session("超级管理员");
-        var policy = new DeepSeekBudgetService.Policy(true, 10000000, true, false, false, false);
+        var policy = new DeepSeekBudgetService.Policy(true, 10000000, true, false, false, false, false, 1);
         controller.save(request, policy);
         verify(budget).save(policy);
     }

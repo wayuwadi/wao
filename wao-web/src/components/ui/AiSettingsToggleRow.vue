@@ -16,6 +16,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
       ><strong>{{ title }}</strong
       ><small>{{ description }}</small></span
     >
+    <slot />
     <span class="auto-toggle"
       ><input
         type="checkbox"

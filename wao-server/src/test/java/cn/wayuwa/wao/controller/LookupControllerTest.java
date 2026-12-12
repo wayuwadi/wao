@@ -29,7 +29,7 @@ class LookupControllerTest {
         when(accounts.defaultDocumentPolishAccount()).thenReturn(new AiRunAccountDto(
                 "1","deepseek","test","api_key","","fake","base","model",""));
         when(client.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
-                eq(DeepSeekPurpose.ASSISTANT))).thenReturn("{\"entry\":true,\"answer\":\"发布\"}");
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn("{\"entry\":true,\"answer\":\"发布\"}");
         var service = new LookupService(accounts,client,new ObjectMapper(),book);
         var mvc = MockMvcBuilders.standaloneSetup(new LookupController(session,service,book))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();

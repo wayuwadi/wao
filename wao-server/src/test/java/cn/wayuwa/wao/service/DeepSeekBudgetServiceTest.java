@@ -25,8 +25,8 @@ class DeepSeekBudgetServiceTest {
                 return super.queryForObject(sql, type);
             }
         };
-        jdbc.execute("CREATE TABLE deepseek_policy(id INT PRIMARY KEY,enabled BOOLEAN,daily_token_limit BIGINT,polish_enabled BOOLEAN,assistant_enabled BOOLEAN,tianren_enabled BOOLEAN,background_enabled BOOLEAN,updated_at TIMESTAMP)");
-        jdbc.execute("INSERT INTO deepseek_policy VALUES(1,TRUE,10000000,TRUE,FALSE,FALSE,FALSE,CURRENT_TIMESTAMP)");
+        jdbc.execute("CREATE TABLE deepseek_policy(id INT PRIMARY KEY,enabled BOOLEAN,daily_token_limit BIGINT,polish_enabled BOOLEAN,assistant_enabled BOOLEAN,tianren_enabled BOOLEAN,background_enabled BOOLEAN,updated_at TIMESTAMP,lookup_enabled BOOLEAN DEFAULT FALSE,revision BIGINT DEFAULT 1)");
+        jdbc.execute("INSERT INTO deepseek_policy VALUES(1,TRUE,10000000,TRUE,FALSE,FALSE,FALSE,CURRENT_TIMESTAMP,DEFAULT,DEFAULT)");
         jdbc.execute("CREATE TABLE deepseek_daily_usage(usage_day DATE,purpose VARCHAR(32),budget_tokens BIGINT DEFAULT 0,actual_tokens BIGINT DEFAULT 0,request_count BIGINT DEFAULT 0,PRIMARY KEY(usage_day,purpose))");
         budget = new DeepSeekBudgetService(jdbc, new DataSourceTransactionManager(source));
     }
@@ -40,8 +40,23 @@ class DeepSeekBudgetServiceTest {
         assertThat(DeepSeekPurpose.parse(null)).isEqualTo(DeepSeekPurpose.UNKNOWN);
     }
 
+    @Test void lookupUsesOnlyItsOwnSwitchAndSharesTheDailyLimit() {
+        var lookup = new DeepSeekBudgetService.Policy(true, 100, true, false, false, false, true, 1);
+        assertThat(budget.save(lookup).policy().revision()).isEqualTo(2);
+        assertThatThrownBy(() -> budget.reserve(DeepSeekPurpose.ASSISTANT, 1)).hasMessageContaining("未获准");
+        budget.settle(budget.reserve(DeepSeekPurpose.LOOKUP, 80), 60);
+        assertThat(budget.snapshot().usage()).containsExactly(new DeepSeekBudgetService.Usage("LOOKUP", 60, 60, 1));
+        assertThatThrownBy(() -> budget.reserve(DeepSeekPurpose.POLISH, 41)).hasMessageContaining("剩余额度不足");
+        budget.save(new DeepSeekBudgetService.Policy(true, 100, true, true, false, false, false, 2));
+        assertThatThrownBy(() -> budget.save(lookup)).isInstanceOf(cn.wayuwa.wao.common.ConflictException.class);
+        assertThatThrownBy(() -> budget.reserve(DeepSeekPurpose.LOOKUP, 1)).hasMessageContaining("尚未获准");
+        budget.reserve(DeepSeekPurpose.ASSISTANT, 40);
+        budget.save(new DeepSeekBudgetService.Policy(false, 200, true, true, false, false, true, 3));
+        assertThat(budget.allows(DeepSeekPurpose.LOOKUP)).isFalse();
+    }
+
     @Test void concurrentRequestsShareAtomicGlobalBudget() throws Exception {
-        budget.save(new DeepSeekBudgetService.Policy(true, 100, true, false, false, false));
+        budget.save(new DeepSeekBudgetService.Policy(true, 100, true, false, false, false, false, 1));
         var executor = Executors.newFixedThreadPool(8);
         try {
             var start = new CountDownLatch(1);
@@ -63,12 +78,12 @@ class DeepSeekBudgetServiceTest {
         var first = budget.reserve(DeepSeekPurpose.POLISH, 1000);
         budget.reserve(DeepSeekPurpose.POLISH, 1000); // 未知失败不退款
         budget.settle(first, 150);
-        var snapshot = budget.save(new DeepSeekBudgetService.Policy(false, 100, true, false, false, false));
+        var snapshot = budget.save(new DeepSeekBudgetService.Policy(false, 100, true, false, false, false, false, 1));
         assertThat(snapshot.usage().get(0).budgetTokens()).isEqualTo(1150);
         assertThat(snapshot.usage().get(0).actualTokens()).isEqualTo(150);
         assertThat(snapshot.usage().get(0).requestCount()).isEqualTo(2);
         assertThatThrownBy(() -> budget.reserve(DeepSeekPurpose.POLISH, 1)).hasMessageContaining("未获准");
-        budget.save(new DeepSeekBudgetService.Policy(true, 100, true, false, false, false));
+        budget.save(new DeepSeekBudgetService.Policy(true, 100, true, false, false, false, false, 2));
         assertThatThrownBy(() -> budget.reserve(DeepSeekPurpose.POLISH, 1)).hasMessageContaining("剩余额度不足");
     }
 

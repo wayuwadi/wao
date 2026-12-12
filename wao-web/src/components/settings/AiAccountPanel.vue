@@ -10,6 +10,10 @@ import {
   type AiAccount, type AiAccountForm, type AiAccountLoginStart,
 } from '@/api/aiAccount'
 
+defineProps<{ owner: string }>()
+const section = ref<'budget' | 'accounts'>('budget')
+const budgetDirty = ref(false)
+
 type OAuthProvider = 'claude' | 'codex'
 type FormMode = 'credentials' | 'custom' | 'deepseek' | 'model_gateway'
 type ProviderFilter = 'all' | AiAccount['provider'] | 'custom'
@@ -435,17 +439,24 @@ watch(() => true, load, { immediate: true })
 <template>
   <section class="account-page">
     <header class="page-head">
-      <div>
-        <div class="eyebrow">AI ACCESS</div>
-        <h1>AI 账号与 API</h1>
-        <p>集中管理并加密保存 AI 凭据。DeepSeek 与醒市网关默认仅用于润色，其他功能需在下方显式开启。执行能力仅使用服务端 API；历史账号配置仍保留。</p>
-      </div>
-      <button class="refresh-btn" :disabled="busy" @click="load">
-        <i :class="busy ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>{{ busy ? '读取中' : '刷新列表' }}
-      </button>
+      <h1>AI 账号</h1>
+      <nav aria-label="AI 账号设置">
+        <button :aria-pressed="section === 'budget'" @click="section = 'budget'">
+          <i class="ri-pie-chart-line" />额度管理<span v-if="budgetDirty" aria-label="有未保存的修改"></span>
+        </button>
+        <button :aria-pressed="section === 'accounts'" @click="section = 'accounts'">
+          <i class="ri-key-2-line" />模型账号
+        </button>
+      </nav>
     </header>
-
-    <DeepSeekPolicyPanel />
+    <DeepSeekPolicyPanel v-show="section === 'budget'" :key="owner" :owner="owner" @dirty="budgetDirty = $event" />
+    <div v-show="section === 'accounts'" class="accounts">
+      <div class="account-tools">
+        <p>管理模型连接和加密凭据。查词与润色共用最新启用的 DeepSeek 或醒市网关账号。</p>
+        <button class="refresh-btn" :disabled="busy" @click="load">
+          <i :class="busy ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>{{ busy ? '读取中' : '刷新列表' }}
+        </button>
+      </div>
 
     <div v-if="login" class="login-panel">
       <div class="login-icon"><i :class="loginProvider === 'codex' ? 'ri-openai-fill' : 'ri-claude-fill'"></i></div>
@@ -637,16 +648,21 @@ watch(() => true, load, { immediate: true })
         <div><button class="ghost" :disabled="deletingId !== null" @click="pendingDelete = null">取消</button><button class="danger-btn" :disabled="deletingId !== null" @click="remove(pendingDelete.id)">{{ deletingId ? '删除中…' : '确认删除' }}</button></div>
       </section>
     </div>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.account-page { display: flex; flex-direction: column; gap: 18px; color: var(--wao-text-1); }
-.page-head { display: flex; align-items: flex-start; gap: 24px; }
-.page-head > div { flex: 1; }
-.eyebrow, .editor-head span { color: var(--wao-primary-text); font-size: var(--wao-font-caption); font-weight: 800; letter-spacing: 1.4px; }
-.page-head h1 { margin: 4px 0 6px; font-size: 25px; letter-spacing: -.5px; }
-.page-head p { margin: 0; color: var(--wao-text-weak); font-size: var(--wao-font-caption); line-height: 1.7; }
+.account-page, .accounts { display: flex; flex-direction: column; gap: 16px; color: var(--wao-text); min-width: 0; }
+.account-page { max-width: 1000px; }
+.page-head, .account-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.page-head h1 { margin: 0; font-size: var(--wao-font-title); font-weight: 600; }
+.page-head nav { display: inline-flex; gap: 4px; padding: 4px; background: var(--wao-bg-sub-2); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); }
+.page-head nav button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; padding: 7px 13px; border-radius: var(--wao-radius-control); background: transparent; border: 1px solid transparent; color: var(--wao-text-3); font-size: var(--wao-font-body); }
+.page-head nav button[aria-pressed=true] { background: var(--wao-bg-card); color: var(--wao-primary-text); border-color: var(--wao-line); font-weight: 600; }
+.page-head nav span { width: 6px; height: 6px; border-radius: 50%; background: var(--wao-warning-strong); }
+.editor-head span { color: var(--wao-primary-text); font-size: var(--wao-font-caption); font-weight: 600; letter-spacing: 1.4px; }
+.account-tools p { margin: 0; flex: 1 1 300px; color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.6; }
 button { font: inherit; }
 .refresh-btn, .ghost, .primary, .deepseek-btn, .gateway-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 13px; border-radius: 9px; cursor: pointer; font-size: var(--wao-font-body); font-weight: 650; }
 .refresh-btn, .ghost { border: 1px solid var(--wao-line); background: var(--wao-bg-card); color: var(--wao-text-2); }
@@ -692,7 +708,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 input, select, textarea { border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); color: var(--wao-text-1); outline: none; font: inherit; }
 input:focus, select:focus, textarea:focus { border-color: var(--wao-primary); box-shadow: 0 0 0 3px rgba(79,98,211,.09); }
 .login-actions input { height: 34px; padding: 0 10px; font-size: var(--wao-font-body); }
-.manager-card, .editor-card { padding: 18px; border: 1px solid var(--wao-line); border-radius: 15px; background: var(--wao-bg-card); box-shadow: 0 8px 28px rgba(35,43,84,.055); }
+.manager-card, .editor-card { padding: 18px; border: 1px solid var(--wao-line); border-radius: 15px; background: var(--wao-bg-card); }
 .manager-head, .editor-head { display: flex; align-items: center; gap: 16px; }
 .manager-head > div:first-child { display: flex; align-items: center; gap: 7px; flex: 1; }
 .manager-head h2, .editor-head h2 { margin: 0; font-size: var(--wao-font-card-title); }
@@ -775,7 +791,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--wao-primary); bo
 .quota-empty { display: flex; align-items: flex-start; gap: 6px; margin-top: 10px; padding: 9px; border-radius: 9px; background: var(--wao-bg-card); color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.5; }
 .account-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--wao-bg-sub-2); }
 .card-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
-.card-buttons button, .close { display: grid; place-items: center; width: 29px; height: 29px; border: 1px solid var(--wao-line); border-radius: 8px; background: var(--wao-bg-hover-2); color: var(--wao-text-2); cursor: pointer; }
+.card-buttons button, .close { display: grid; place-items: center; width: 29px; height: 29px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-hover-2); color: var(--wao-text-2); cursor: pointer; }
 .card-buttons .text-action { display: inline-flex; width: auto; padding: 0 8px; gap: 5px; font-size: var(--wao-font-body); font-weight: 650; }
 .card-buttons .text-action.refresh-quota { border-color: var(--wao-primary-line); background: var(--wao-primary-tint); color: var(--wao-primary-text); }
 .card-buttons .delete { border-color: var(--wao-danger-line); background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
@@ -798,5 +814,5 @@ input:focus, select:focus, textarea:focus { border-color: var(--wao-primary); bo
 .spin { display: inline-block; animation: spin .9s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes details-in { from { opacity: 0; transform: translateY(-3px); } }
 @media (max-width: 920px) { .oauth-grid, .account-grid { grid-template-columns: 1fr; }.filters { grid-template-columns: 1fr; }.filter-tabs { overflow-x: auto; }.summary-row .secure { margin-left: 0; }.summary-row { flex-wrap: wrap; } }
-@media (max-width: 620px) { .page-head { flex-direction: column; }.refresh-btn { align-self: stretch; }.oauth-card { grid-template-columns: 38px 1fr; }.oauth-card > button { grid-column: 1 / -1; }.manager-head { align-items: stretch; flex-direction: column; }.manager-actions { display: grid; grid-template-columns: 1fr; }.login-actions { flex-wrap: wrap; }.login-actions input { flex-basis: 100%; }.account-form { grid-template-columns: 1fr; }.account-form .wide, .form-actions { grid-column: 1; }.account-foot { align-items: flex-end; }.switch-label { flex-direction: column; }.details-grid { grid-template-columns: 1fr; } }
+@media (max-width: 620px) { .page-head { align-items: flex-start; }.page-head nav { flex-wrap: wrap; }.refresh-btn { align-self: stretch; }.oauth-card { grid-template-columns: 38px 1fr; }.oauth-card > button { grid-column: 1 / -1; }.manager-head { align-items: stretch; flex-direction: column; }.manager-actions { display: grid; grid-template-columns: 1fr; }.login-actions { flex-wrap: wrap; }.login-actions input { flex-basis: 100%; }.account-form { grid-template-columns: 1fr; }.account-form .wide, .form-actions { grid-column: 1; }.account-foot { align-items: flex-end; }.switch-label { flex-direction: column; }.details-grid { grid-template-columns: 1fr; } }
 </style>

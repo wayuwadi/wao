@@ -90,10 +90,11 @@ describe('常用优先的设置分类', () => {
     await flushPromises()
   }
 
-  it('默认展示三个常用控件，管理与模型设置不抢占首页', () => {
+  it('默认展示四个常用控件，管理与模型设置不抢占首页', () => {
     expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('常用设置')
     expect(wrapper.findAll('.pref-name').map((row) => row.text())).toEqual([
       '主题',
+      '工作区底色',
       '安静陪伴',
       '庆祝动画',
     ])

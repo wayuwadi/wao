@@ -45,10 +45,32 @@ function account(patch: Partial<AiAccount> = {}): AiAccount {
   }
 }
 
+function mountPanel(attachTo?: HTMLElement) {
+  return mount(AiAccountPanel, {
+    attachTo,
+    props: { owner: 'example' },
+    global: { stubs: { DeepSeekPolicyPanel: true } },
+  })
+}
+
 describe('AiAccountPanel', () => {
+  it('默认展示额度管理，切换到模型账号时保留未保存提示', async () => {
+    fetchAiAccounts.mockResolvedValue([])
+    const wrapper = mountPanel(document.body)
+    await flushPromises()
+    const tabs = wrapper.findAll('nav button')
+    expect(tabs[0]!.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('.accounts').isVisible()).toBe(false)
+    wrapper.getComponent({ name: 'DeepSeekPolicyPanel' }).vm.$emit('dirty', true)
+    await tabs[1]!.trigger('click')
+    expect(wrapper.get('.accounts').isVisible()).toBe(true)
+    expect(tabs[0]!.find('[aria-label="有未保存的修改"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('仅提供服务端 API 添加，不再登录或导入 Runner 凭据', async () => {
     fetchAiAccounts.mockResolvedValue([])
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
     expect(wrapper.text()).not.toMatch(/使用 Codex 账号登录|使用 Claude 账号登录|导入凭据|添加自定义 API/)
     expect(wrapper.text()).toContain('添加 DeepSeek')
@@ -64,7 +86,7 @@ describe('AiAccountPanel', () => {
   it('把额度画成进度条并标出窗口与重置时间', async () => {
     fetchAiAccounts.mockResolvedValue([account()])
 
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     expect(wrapper.text()).toContain('七天额度')
@@ -86,7 +108,7 @@ describe('AiAccountPanel', () => {
         ],
       }),
     })])
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.findAll('button').find((button) => button.text().includes('查看额度'))!.trigger('click')
@@ -110,7 +132,7 @@ describe('AiAccountPanel', () => {
       id: 'aa-1', provider: 'claude', status: 'SYNCED', message: '已刷新',
       rawJson: null, syncedAt: '2026-07-28T13:00:00',
     })
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.findAll('button').find((button) => button.text().includes('刷新额度'))!.trigger('click')
@@ -131,7 +153,7 @@ describe('AiAccountPanel', () => {
         },
       }),
     })])
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.findAll('button').find((button) => button.text().includes('查看额度'))!.trigger('click')
@@ -150,7 +172,7 @@ describe('AiAccountPanel', () => {
       account({ quotaPercent: null, quotaStatus: 'NO_API', quotaMessage: 'Qoder 暂无公开的额度查询 API' }),
     ])
 
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     expect(wrapper.find('.quota-fill').exists()).toBe(false)
@@ -168,7 +190,7 @@ describe('AiAccountPanel', () => {
   it('DeepSeek 配置可选择官方模型并以密码框管理 Token', async () => {
     fetchAiAccounts.mockResolvedValue([])
     createAiAccount.mockResolvedValue({})
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.findAll('button').find((button) => button.text().includes('添加 DeepSeek'))!.trigger('click')
@@ -197,7 +219,7 @@ describe('AiAccountPanel', () => {
   it('模型网关固定可信地址、允许编辑模型且不会把 Token 写入草稿', async () => {
     fetchAiAccounts.mockResolvedValue([])
     createAiAccount.mockResolvedValue({})
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.findAll('button').find((button) => button.text().includes('添加模型网关'))!.trigger('click')
@@ -235,7 +257,7 @@ describe('AiAccountPanel', () => {
       model: 'deepseek-v4-flash', apiProtocol: 'chat_completions', quotaPercent: null,
     })])
     updateAiAccount.mockResolvedValue({})
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     await wrapper.find('button[title="编辑"]').trigger('click')
@@ -265,7 +287,7 @@ describe('AiAccountPanel', () => {
       }),
     ])
 
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     const cards = wrapper.findAll('.account-card')
@@ -294,7 +316,7 @@ describe('AiAccountPanel', () => {
       }),
     ])
 
-    const wrapper = mount(AiAccountPanel)
+    const wrapper = mountPanel()
     await flushPromises()
 
     const cards = wrapper.findAll('.account-card')

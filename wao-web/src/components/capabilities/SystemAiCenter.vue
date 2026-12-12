@@ -457,7 +457,7 @@ onBeforeUnmount(() => {
               >
                 {{ accountsOpen ? '收起账号管理' : '管理 AI 账号' }}
               </button>
-              <div v-if="accountsOpen" class="accounts"><AiAccountPanel :key="owner" /></div
+              <div v-if="accountsOpen" class="accounts"><AiAccountPanel v-if="session.readOwner" :key="session.readOwner" :owner="session.readOwner" /></div
             ></template>
             <div v-else class="empty">
               <i class="ri-code-box-line" aria-hidden="true" />

@@ -4,6 +4,8 @@ export interface DeepSeekPolicy {
   enabled: boolean
   dailyTokenLimit: number
   polishEnabled: boolean
+  lookupEnabled: boolean
+  revision: number
   assistantEnabled: boolean
   tianrenEnabled: boolean
   backgroundEnabled: boolean

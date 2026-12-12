@@ -480,7 +480,7 @@ async function bindFeishu() {
 
         <!-- 系统 · AI 账号 -->
         <template v-else-if="tab === 'ai-accounts'">
-          <AiAccountPanel />
+          <AiAccountPanel v-if="session.readOwner" :key="session.readOwner" :owner="session.readOwner" />
         </template>
 
         <!-- 个人资料 -->

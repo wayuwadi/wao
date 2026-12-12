@@ -1,0 +1,3 @@
+ALTER TABLE deepseek_policy
+    ADD COLUMN lookup_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN revision BIGINT NOT NULL DEFAULT 1;
