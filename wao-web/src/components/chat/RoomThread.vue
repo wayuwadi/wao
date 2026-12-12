@@ -570,8 +570,12 @@ function syncEditorSize() {
     multilineWrapped.value = true
   }
   el.style.height = `${Math.max(24, height)}px`
+  const viewport = el.parentElement
+  if (viewport && document.activeElement === el && el.selectionStart === el.value.length) {
+    viewport.scrollTop = viewport.scrollHeight
+  }
 }
-watch([draft, formatted, expanded, composeMultiline], () => void nextTick(syncEditorSize), { immediate: true })
+watch([draft, formatted, expanded, composeMultiline, customComposeHeight], () => void nextTick(syncEditorSize), { immediate: true })
 let composeResizeStartY = 0
 let composeResizeStartHeight = 0
 function moveComposeResize(event: PointerEvent) {
@@ -972,11 +976,18 @@ useSaveBeforeRefresh(async () => {
     await accessAttachmentDraft(draftKey, attachments.value)
   }
 })
+let pinnedTop: number | undefined
 function bottom() {
   const el = stream.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (el) {
+    el.scrollTop = el.scrollHeight
+    pinnedTop = el.scrollTop
+  }
   away.value = false
   newCount.value = 0
+}
+function followLatest() {
+  if (!away.value && !editing.value && pageEnd.value === undefined && !older.value) bottom()
 }
 function jumpToBottom() {
   bottom()
@@ -1097,6 +1108,11 @@ function resetIntent() {
 function scrolled() {
   const el = stream.value
   if (!el) return
+  // A queued scroll event can arrive after an image grows, before its load handler.
+  // Only a change in scroll position means the reader has moved away.
+  const stillPinned = el.scrollTop === pinnedTop
+  pinnedTop = undefined
+  if (stillPinned && el.scrollHeight - el.scrollTop - el.clientHeight > 4) followLatest()
   away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
   if (!away.value) newCount.value = 0
   if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
@@ -1450,13 +1466,19 @@ function send(urgent?: string[]) {
   mention.value = undefined
   failure.value = ''
   multilineWrapped.value = false
-  void nextTick(() => editor.value?.focus())
   if (!hasNewer.value && !away.value) {
     if (readingSurface(true)) engaged = true
     readPending = Math.max(readPending, lastLoaded.value)
     void flushRead()
-    void nextTick(bottom)
   }
+  // Sending always returns to the live page, including from a history window.
+  const leavingHistory = leaveHistory()
+  void nextTick(() => {
+    if (!active()) return
+    editor.value?.focus({ preventScroll: true })
+    bottom()
+    if (leavingHistory) void reload()
+  })
   return true
 }
 function keydown(e: KeyboardEvent) {
@@ -1915,11 +1937,18 @@ watch(
     if (['communication', 'communication-window'].includes(String(name)) && !props.focusMessage) void nextTick(openLatest)
   },
 )
-function openLatest() {
-  resetIntent()
-  const leavingHistoryPage = pageEnd.value !== undefined
+function leaveHistory() {
+  const paged = pageEnd.value !== undefined
+  ++jumpRequest
   advanceTo = 0
   pageEnd.value = undefined
+  away.value = false
+  newCount.value = 0
+  return paged
+}
+function openLatest() {
+  resetIntent()
+  const leavingHistoryPage = leaveHistory()
   bottom()
   autoReadVisible()
   if (leavingHistoryPage || hasNewer.value) void reload()
@@ -1962,7 +1991,12 @@ watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => 
   updateReadingLock()
   autoReadVisible()
 }, { flush: 'post' })
+let streamResize: ResizeObserver | undefined
 onMounted(() => {
+  if (stream.value && typeof ResizeObserver !== 'undefined') {
+    streamResize = new ResizeObserver(followLatest)
+    streamResize.observe(stream.value)
+  }
   void prepareChatEmoji()
   void focusComposer({ atEnd: true })
   updateReadingLock()
@@ -1979,6 +2013,7 @@ onMounted(() => {
   poll.start(!fresh)
 })
 onBeforeUnmount(() => {
+  streamResize?.disconnect()
   closeReactions()
   clearTimeout(highlightTimer)
   alive = false
@@ -2170,14 +2205,14 @@ onBeforeUnmount(() => {
                         :key="img.idx"
                         :source="img.source"
                         :name="img.fileName"
-                        @load="!hasNewer && !away && bottom()"
+                        @load="nextTick(followLatest)"
                       />
                     </div>
                     <ChatImage
                       v-else-if="seg.kind === 'images'"
                       :source="seg.items[0]!.source"
                       :name="seg.items[0]!.fileName"
-                      @load="!hasNewer && !away && bottom()"
+                      @load="nextTick(followLatest)"
                     />
                     <audio
                       v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
@@ -2295,25 +2330,25 @@ onBeforeUnmount(() => {
       <div v-if="dragging" class="im-drop-hint" aria-live="polite">
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
-      <div v-if="reply || pendingReplyNonce" class="im-quote-compose">
-        <div class="im-quote">
-          <img
-            v-if="quoteTarget && quoteTarget.seq > 0 && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(quoteTarget.seq)"
-            class="im-quote-thumb"
-            :src="quoteThumbSrc(quoteTarget.seq)"
-            alt=""
-          />
-          <span class="im-quote-content">
-            <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
-            <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
-          </span>
-        </div>
-        <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined; pendingReplyNonce = undefined">
-          <i class="ri-close-line" aria-hidden="true" />
-        </button>
-      </div>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><WaoActionIcon icon="ri-collapse-diagonal-line" /></button>
       <div class="im-compose-scroll" @click="focusComposeSurface" @paste.capture="pasteAttachment" @keydown.capture="keydown">
+        <div v-if="reply || pendingReplyNonce" class="im-quote-compose">
+          <div class="im-quote">
+            <img
+              v-if="quoteTarget && quoteTarget.seq > 0 && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(quoteTarget.seq)"
+              class="im-quote-thumb"
+              :src="quoteThumbSrc(quoteTarget.seq)"
+              alt=""
+            />
+            <span class="im-quote-content">
+              <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
+              <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
+            </span>
+          </div>
+          <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined; pendingReplyNonce = undefined">
+            <i class="ri-close-line" aria-hidden="true" />
+          </button>
+        </div>
         <div v-if="nonInlineAttachments.length" class="im-draft-attachments" role="list" aria-label="待发送附件">
           <div
             v-for="entry in nonInlineAttachments"

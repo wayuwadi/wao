@@ -467,6 +467,68 @@ describe('聊天发送与阅读', () => {
     expect(fetchMessages).toHaveBeenCalledTimes(3)
     expect(w.text()).not.toContain('同步 1 条未读消息')
   })
+  it('上翻后发送立即回到底部，回执到达时尊重发送后的再次上翻', async () => {
+    const ack = defer<number>()
+    const messages = vi.spyOn(api, 'messages').mockResolvedValue(page(1, 20))
+    const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
+    await start({ ...room, lastSeq: 20, readSeq: 20 })
+    const log = w.get<HTMLElement>('[role="log"]')
+    let top = 120
+    Object.defineProperties(log.element, {
+      scrollHeight: { get: () => log.find('article.own').exists() ? 1400 : 1000 },
+      clientHeight: { value: 200 },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => { top = Math.min(value, log.element.scrollHeight - 200) },
+      },
+    })
+    await log.trigger('scroll')
+    expect(w.text()).toContain('回到最新')
+    const input = w.get('[aria-label="发送消息"]')
+    await input.setValue('我的新消息')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(top).toBe(1200)
+    expect(w.text()).not.toContain('回到最新')
+
+    top = 350
+    await log.trigger('scroll')
+    const delivered = page(1, 21)
+    Object.assign(delivered.messages[20]!, { senderId: 'b', nonce: send.mock.calls[0]![1].nonce })
+    messages.mockResolvedValue(delivered)
+    ack.resolve(21)
+    await w.setProps({ room: { ...room, lastSeq: 21, readSeq: 21 } })
+    await flushPromises()
+    expect(w.find('[data-seq="21"]').exists()).toBe(true)
+    expect(top).toBe(350)
+  })
+
+  it('历史分页中发消息直接加载最新页，不用逐页继续阅读', async () => {
+    const messages = vi.spyOn(api, 'messages')
+      .mockResolvedValueOnce(page(1, 20))
+      .mockResolvedValueOnce(page(21, 80))
+      .mockResolvedValue(page(91, 150))
+    vi.spyOn(api, 'send').mockReturnValue(defer<number>().promise)
+    await start({ ...room, lastSeq: 20, readSeq: 20 })
+    const log = w.get('[role="log"]')
+    Object.defineProperties(log.element, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+      scrollTop: { value: 100, writable: true },
+    })
+    await log.trigger('scroll')
+    await w.setProps({ room: { ...room, lastSeq: 150, readSeq: 20 } })
+    await flushPromises()
+    expect(w.text()).toContain('继续阅读后续消息')
+    await w.get('[aria-label="发送消息"]').setValue('最新一条')
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    expect(messages).toHaveBeenLastCalledWith('r')
+    expect(w.find('[data-seq="150"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('继续阅读后续消息')
+    expect(w.text()).not.toContain('回到最新')
+  })
+
   it('发送确认与正文拉取之间不显示继续阅读按钮，原气泡保留', async () => {
     const updated = defer<api.Page>()
     vi.spyOn(api, 'messages').mockResolvedValueOnce(page(1, 1)).mockReturnValue(updated.promise)
@@ -695,6 +757,22 @@ describe('聊天发送与阅读', () => {
     expect(sentFiles[0]?.type).toBe('image/png')
     const preview = w.get('[data-outgoing="sending"] img')
     expect(preview.attributes('src')).toBe('blob:preview')
+    const log = w.get<HTMLElement>('[role="log"]')
+    let height = 600
+    let top = 0
+    Object.defineProperties(log.element, {
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 200 },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - 200) } },
+    })
+    await preview.trigger('load')
+    await flushPromises()
+    expect(top).toBe(400)
+    // 图片撑高后，前一次程序滚动的事件才到达。
+    height += 220
+    await log.trigger('scroll')
+    expect(top).toBe(620)
+    expect(w.text()).not.toContain('回到最新')
     expect(w.get('[data-outgoing="sending"]').text()).not.toContain('发送中')
     ack.resolve(7)
     await flushPromises()
@@ -1099,6 +1177,28 @@ describe('聊天发送与阅读', () => {
     await img.trigger('load')
     await flushPromises()
     expect(btn.classes()).not.toContain('is-loading')
+  })
+
+  it('长引用与正文共用滚动区，输入末尾跟随光标，编辑中段时不跳到底部', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
+    await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+    await w.get('[data-seq="1"] .im-quick-reply').trigger('click')
+    const viewport = w.get<HTMLElement>('.im-compose-scroll')
+    expect(viewport.find('.im-quote-compose').exists()).toBe(true)
+    expect(viewport.find('.im-compose-tools').exists()).toBe(false)
+    const input = viewport.get<HTMLTextAreaElement>('textarea')
+    Object.defineProperty(viewport.element, 'scrollHeight', { value: 720 })
+    Object.defineProperty(input.element, 'scrollHeight', { value: 650 })
+    input.element.focus()
+    await input.setValue('连续输入'.repeat(80))
+    await flushPromises()
+    expect(input.element.style.height).toBe('650px')
+    expect(viewport.element.scrollTop).toBe(720)
+    viewport.element.scrollTop = 50
+    input.element.setRangeText('修改', 5, 6, 'end')
+    await input.trigger('input')
+    await flushPromises()
+    expect(viewport.element.scrollTop).toBe(50)
   })
 
   it('聊天输入框支持单行纤薄态与多行稳态切换、发送拆分按钮激活、框外提示及顶缘拖拽调高', async () => {

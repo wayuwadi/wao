@@ -620,6 +620,7 @@
 }
 .im-quote-compose {
   display: flex;
+  flex: none;
   align-self: flex-start;
   align-items: flex-start;
   gap: var(--wao-space-1);
@@ -777,8 +778,7 @@
   cursor: text;
 }
 .im-compose.im-multiline:not(.im-expanded) .im-compose-scroll {
-  flex: 1;
-  min-height: 82px;
+  flex: 1 1 auto;
 }
 .im-compose[style*='height'] .im-compose-scroll {
   max-height: none;
@@ -921,6 +921,8 @@
   flex: 0 0 auto;
   padding: 2px 0;
   resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   min-height: 24px;
   line-height: 1.6;
   max-height: none;
