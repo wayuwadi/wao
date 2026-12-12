@@ -4,6 +4,10 @@ WAO 是一个用于工作和生活的浏览器系统，把任务、项目、小�
 
 唯一主仓库：[wayuwadi/wao](https://github.com/wayuwadi/wao)。维护者与社区贡献者在这里修改同一份源码，生产部署使用独立私有配置。
 
+## 让 Agent 帮你记小记和待办
+
+连接自己的 WAO 工作区后，可以直接说「把刚才讨论的方案存成 WAO 小记」或「在示例项目里建一条待办」。[wao-workspace 技能](.codex/skills/wao-workspace/SKILL.md)通过 MCP 或 CLI 在后台保存并核对结果。开发者可在仓库中使用，其他用户见[首次连接和安装](wao-cli/README.md#让-agent-使用-wao)。
+
 ## 在本地运行独立系统
 
 需要 JDK 17+、Maven 3.9+、Node.js 24.12+、Python 3.10+ 和 Docker Compose。以下命令创建独立数据库和随机密钥，不导入维护者的生产数据。

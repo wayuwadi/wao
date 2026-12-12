@@ -10,6 +10,22 @@
 
 默认连接 `http://localhost:9000/api/mcp/workspace`。连接线上 WAO 可将 `WAO_URL` 设为 `https://wao.wayuwa.cn/api/mcp/workspace`，也可对单次命令使用 `--url`。远程地址必须是 HTTPS，本机测试允许 HTTP。
 
+## 让 Agent 使用 WAO
+
+仓库内的 Agent 可按根目录 `AGENTS.md` 直接使用 [wao-workspace](../.codex/skills/wao-workspace/SKILL.md)。在其他项目中使用时，可将整个技能目录放入 Agent 的技能目录。Mac 上的 Codex 用户也可以在仓库根目录执行以下命令，链接随仓库更新，保留已有同名技能。
+
+```sh
+skills_dir="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills_dir"
+if [ ! -e "$skills_dir/wao-workspace" ] && [ ! -L "$skills_dir/wao-workspace" ]; then
+  ln -s "$PWD/.codex/skills/wao-workspace" "$skills_dir/wao-workspace"
+fi
+```
+
+新开会话即可使用。技能不包含凭据。已有工作区 MCP 的用户可直接使用对应操作。使用 CLI 时，让终端和 Agent 使用同一 `WAO_URL`，按上节完成一次 `wao auth login`，用 `wao auth status` 检查授权。未安装全局命令时，在仓库根目录将 `wao` 替换为 `node wao-cli/bin/wao.js`。
+
+在「能力中心 → 我的连接」按用途选择操作及资源范围。保存并核对小记需要 `create_note`、`get_document` 和小记知识库范围。创建并核对项目待办需要 `create_task`、`get_task` 和目标项目范围，按名称找项目可加 `list_projects`。无需为了保存小记授予项目写入权限。
+
 ## 开发服务授权与密码本
 
 在 WAO「能力中心 → 我的连接」创建 CLI 授权，按需勾选「密码本」下的查找和保存，并用 `wao auth login` 写入系统凭据库。取一个能区分服务、环境和账号用途的条目名。同名多账号用 `--account` 精确匹配。

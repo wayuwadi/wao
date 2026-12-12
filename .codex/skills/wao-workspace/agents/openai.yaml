@@ -1,0 +1,4 @@
+interface:
+  display_name: "WAO 工作区"
+  short_description: "通过已授权的 MCP 或 CLI 保存小记、记录待办和维护工作区内容"
+  default_prompt: "用 $wao-workspace 把这次讨论的结论保存为我的 WAO 小记，并核对保存结果。"
