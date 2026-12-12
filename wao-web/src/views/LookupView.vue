@@ -3,13 +3,16 @@ import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated } from 'v
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { openLookup } from '@/composables/lookup'
+import { useLookupVoice } from '@/composables/lookupVoice'
+import WaoCard from '@/components/ui/WaoCard.vue'
+import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 const session = useSessionStore()
 const draft = ref(''),
   target = ref<Language | ''>('')
 const search = ref(''),
-  sort = ref('recent'),
+  sort = ref<'recent' | 'frequent'>('recent'),
   state = ref('all'),
   page = ref(0)
 const rows = ref<Word[]>([]),
@@ -17,13 +20,43 @@ const rows = ref<Word[]>([]),
   saving = ref(''),
   error = ref(''),
   saveError = ref('')
-const removing = ref(''),
-  loaded = ref(false)
+const removing = ref<Word>()
+const loaded = ref(false)
 const owner = computed(() => session.readOwner)
+const editor = ref<HTMLTextAreaElement>()
+const { voice, pronounce } = useLookupVoice()
+const states = [
+  { value: 'all', label: '全部' },
+  { value: 'learning', label: '学习中' },
+  { value: 'done', label: '已掌握' },
+] as const
+const filtered = computed(() => !!search.value.trim() || state.value !== 'all')
+const overLimit = computed(() => draft.value.length > 4000)
+
+// 只拆出明确的词性和搭配标记，未识别的释义按原文展示。
+function definition(text: string) {
+  const part = text.match(
+    /^(?:adj|adv|n|v|vt|vi|prep|conj|pron|det|interj|num|phr)\.(?=\s|[\u3400-\u9fff])/i,
+  )?.[0]
+  const body = part ? text.slice(part.length).trimStart() : text
+  const at = body.search(/(?:常用)?搭配[：:]/)
+  return at > 0
+    ? { part, meaning: body.slice(0, at).trimEnd(), example: body.slice(at) }
+    : { part, meaning: body, example: '' }
+}
+const entries = computed(() => rows.value.map((word) => ({ word, ...definition(word.meaning) })))
+function clearDraft() {
+  draft.value = ''
+  editor.value?.focus()
+}
+function resetFilters() {
+  search.value = ''
+  state.value = 'all'
+}
 let generation = 0,
   timer: ReturnType<typeof setTimeout> | undefined
 function query() {
-  if (draft.value.length > 4000 || !owner.value) return
+  if (!draft.value.trim() || overLimit.value || !owner.value) return
   openLookup({ text: draft.value.trim(), target: target.value || undefined })
 }
 async function refresh() {
@@ -44,6 +77,11 @@ async function refresh() {
       page.value--
       return
     }
+    if (
+      removing.value &&
+      !words.some((w) => w.id === removing.value?.id && w.revision === removing.value.revision)
+    )
+      removing.value = undefined
     rows.value = words
     loaded.value = true
   } catch (e) {
@@ -64,7 +102,8 @@ async function change(word: Word, remove = false) {
       saveError.value = e instanceof Error ? e.message : '保存失败，请重试'
   } finally {
     if (owner.value === account) {
-      saving.value = removing.value = ''
+      saving.value = ''
+      removing.value = undefined
       void refresh()
     }
   }
@@ -74,14 +113,8 @@ watch(
   () => {
     generation++
     clearTimeout(timer)
-    draft.value =
-      target.value =
-      search.value =
-      saving.value =
-      removing.value =
-      error.value =
-      saveError.value =
-        ''
+    draft.value = target.value = search.value = saving.value = error.value = saveError.value = ''
+    removing.value = undefined
     rows.value = []
     page.value = 0
     loaded.value = loading.value = false
@@ -90,12 +123,16 @@ watch(
   { flush: 'sync' },
 )
 watch([search, state, sort], () => {
+  removing.value = undefined
   generation++
   page.value = 0
   clearTimeout(timer)
   timer = setTimeout(refresh, 220)
 })
-watch(page, refresh)
+watch(page, () => {
+  removing.value = undefined
+  void refresh()
+})
 onMounted(() => {
   void refresh()
   window.addEventListener('focus', refresh)
@@ -114,92 +151,215 @@ onBeforeUnmount(() => {
 <template>
   <main class="lookup-page">
     <div class="content">
-      <h1>查词</h1>
+      <header class="page-head">
+        <h1>查词</h1>
+        <span class="hint"
+          ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · 自动收录英文单词和短语</span
+        >
+      </header>
       <form class="query" @submit.prevent="query">
-        <textarea
-          v-model="draft"
-          rows="3"
-          placeholder="输入单词、短语或句子"
-          aria-label="查词或翻译"
-          @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), query())"
-        />
-        <div class="row">
-          <select v-model="target" aria-label="目标语言">
-            <option value="">中英自动互译</option>
-            <option value="ZH">译成中文</option>
-            <option value="EN">译成英语</option>
-          </select>
-          <span class="grow">{{ draft.length }} / 4000</span>
+        <div class="input-row">
+          <textarea
+            ref="editor"
+            v-model="draft"
+            rows="2"
+            placeholder="输入单词、短语或句子"
+            aria-label="查词或翻译"
+            :aria-invalid="overLimit"
+            aria-describedby="query-help"
+            spellcheck="false"
+            @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), query())"
+          />
+          <button
+            v-if="draft"
+            type="button"
+            class="icon-action clear"
+            title="清空输入"
+            aria-label="清空输入"
+            @click="clearDraft"
+          >
+            <i class="ri-close-line" aria-hidden="true" />
+          </button>
+        </div>
+        <div class="query-actions">
+          <label class="choice language">
+            <i class="ri-translate-2" aria-hidden="true" />
+            <select v-model="target" aria-label="目标语言">
+              <option value="">中英自动互译</option>
+              <option value="ZH">译成中文</option>
+              <option value="EN">译成英语</option>
+            </select>
+            <i class="ri-arrow-down-s-line" aria-hidden="true" />
+          </label>
+          <span id="query-help" class="query-help" :class="{ invalid: overLimit }">
+            <span v-if="overLimit" role="alert">超出 {{ draft.length - 4000 }} 字</span>
+            <span v-else-if="draft">{{ draft.length }} / 4000</span>
+            <span v-else class="keyboard">Shift + Enter 换行</span>
+          </span>
           <WaoButton
             type="submit"
             variant="primary"
-            :disabled="!draft.trim() || draft.length > 4000"
-            >查询</WaoButton
+            :disabled="!draft.trim() || overLimit || !owner"
           >
+            查询<i class="ri-corner-down-left-line" aria-hidden="true" />
+          </WaoButton>
         </div>
       </form>
-      <p class="hint">使用已配置的 AI 服务。查过的英文单词和短语自动收录，整句翻译不入本。</p>
-      <div class="row title">
-        <h2>我的单词本</h2>
-        <small class="grow"><i class="ri-lock-line" /> 仅自己可见</small>
-        <WaoButton variant="ghost" :loading="loading" @click="refresh">刷新</WaoButton>
-      </div>
-      <div class="row filters">
-        <input
-          v-model="search"
-          class="grow"
-          type="search"
-          maxlength="160"
-          aria-label="搜索单词或释义"
-          placeholder="搜索单词或释义"
-        />
-        <select v-model="state" aria-label="学习状态">
-          <option value="all">全部</option>
-          <option value="learning">学习中</option>
-          <option value="done">已掌握</option>
-        </select>
-        <select v-model="sort" aria-label="排序">
-          <option value="recent">最近查过</option>
-          <option value="hits">查询最多</option>
-        </select>
-      </div>
-      <p v-if="error || saveError" role="alert">{{ error || saveError }}</p>
-      <p v-if="!loaded && loading">正在读取单词本…</p>
-      <p class="empty" v-if="loaded && !loading && !error && !rows.length">
-        {{
-          search || state !== 'all'
-            ? '没有匹配的词条'
-            : '选中消息或文档里的英文，点「查词」就会收录到这里。'
-        }}
-      </p>
-      <article v-for="word in rows" :key="word.id" class="row entry">
-        <button class="grow term" @click="openLookup({ text: word.term, word })">
-          <strong>{{ word.term }}</strong
-          ><span>{{ word.meaning }}</span>
-          <small
-            >查过 {{ word.hits }} 次 · {{ word.lastSeen.replace('T', ' ').slice(0, 16) }}</small
+      <section class="book" aria-labelledby="wordbook-title">
+        <header class="book-head">
+          <h2 id="wordbook-title"><i class="ri-book-open-line" aria-hidden="true" />我的单词本</h2>
+          <span class="privacy"><i class="ri-lock-2-line" aria-hidden="true" />仅自己可见</span>
+          <WaoButton
+            variant="ghost"
+            class="refresh"
+            :loading="loading"
+            aria-label="刷新单词本"
+            @click="refresh"
           >
-        </button>
-        <template v-if="removing === word.id">
-          <WaoButton @click="removing = ''">取消</WaoButton>
-          <WaoButton variant="danger" :disabled="!!saving" @click="change(word, true)"
-            >确认移除</WaoButton
+            <i v-if="!loading" class="ri-refresh-line" aria-hidden="true" />刷新
+          </WaoButton>
+        </header>
+        <WaoCard class="book-panel">
+          <div class="toolbar">
+            <div class="states" role="group" aria-label="学习状态">
+              <button
+                v-for="item in states"
+                :key="item.value"
+                type="button"
+                :aria-pressed="state === item.value"
+                @click="state = item.value"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+            <label class="search">
+              <i class="ri-search-line" aria-hidden="true" />
+              <input
+                v-model="search"
+                type="search"
+                maxlength="160"
+                aria-label="搜索单词或释义"
+                placeholder="搜索单词或释义"
+              />
+            </label>
+            <label class="choice sort">
+              <i class="ri-sort-desc" aria-hidden="true" />
+              <select v-model="sort" aria-label="排序">
+                <option value="recent">最近查过</option>
+                <option value="frequent">查询最多</option>
+              </select>
+              <i class="ri-arrow-down-s-line" aria-hidden="true" />
+            </label>
+          </div>
+          <div v-if="error || saveError" role="alert" class="failure">
+            {{ error || saveError }}
+            <WaoButton v-if="error" variant="ghost" :loading="loading" @click="refresh"
+              >重试</WaoButton
+            >
+          </div>
+          <p v-if="!loaded && loading" role="status" class="initial">正在读取单词本…</p>
+          <WaoEmptyState
+            v-if="loaded && !loading && !error && !rows.length"
+            class="empty"
+            :icon="filtered ? 'ri-search-line' : 'ri-book-open-line'"
+            :title="filtered ? '没有匹配的词条' : '还没有收录单词'"
+            :description="
+              filtered
+                ? '试试其他关键词或学习状态'
+                : '在上方查词，或在消息和文档里选中英文后点击「查词」。'
+            "
           >
-        </template>
-        <template v-else>
-          <WaoButton :disabled="!!saving" :aria-pressed="word.mastered" @click="change(word)">{{
-            word.mastered ? '已掌握' : '标记掌握'
-          }}</WaoButton>
-          <WaoButton variant="ghost" :disabled="!!saving" @click="removing = word.id"
-            >移除</WaoButton
+            <template v-if="filtered" #actions
+              ><WaoButton variant="ghost" @click="resetFilters">清除筛选</WaoButton></template
+            >
+          </WaoEmptyState>
+          <article
+            v-for="{ word, part, meaning, example } in entries"
+            :key="word.id"
+            class="entry"
+            :aria-label="word.term"
           >
-        </template>
-      </article>
-      <div v-if="page || rows.length === 50" class="row">
-        <WaoButton :disabled="loading || !page" @click="page--">上一页</WaoButton>
-        第 {{ page + 1 }} 页
-        <WaoButton :disabled="loading || rows.length < 50" @click="page++">下一页</WaoButton>
-      </div>
+            <div class="headword">
+              <button
+                class="term"
+                type="button"
+                lang="en"
+                @click="openLookup({ text: word.term, word })"
+              >
+                {{ word.term }}
+              </button>
+              <button
+                v-if="voice"
+                type="button"
+                class="icon-action audio"
+                :aria-label="'朗读 ' + word.term"
+                title="朗读英文"
+                @click="pronounce(word.term)"
+              >
+                <i class="ri-volume-up-line" aria-hidden="true" />
+              </button>
+            </div>
+            <button class="definition" type="button" @click="openLookup({ text: word.term, word })">
+              <span v-if="part" class="part">{{ part }}</span
+              >{{ meaning }}<span v-if="example" class="example">{{ example }}</span>
+            </button>
+            <div class="metadata">
+              <span>查过 {{ word.hits }} 次</span>
+              <time
+                :datetime="word.lastSeen"
+                :title="word.lastSeen.replace('T', ' ').slice(0, 16)"
+                >{{ word.lastSeen.slice(0, 10) }}</time
+              >
+            </div>
+            <div class="entry-actions" @keydown.esc="removing = undefined">
+              <template v-if="removing?.id === word.id">
+                <WaoButton variant="ghost" :disabled="!!saving" @click="removing = undefined"
+                  >取消</WaoButton
+                >
+                <WaoButton
+                  variant="danger"
+                  :loading="saving === word.id"
+                  :disabled="!!saving"
+                  @click="change(word, true)"
+                  >确认移除</WaoButton
+                >
+              </template>
+              <template v-else>
+                <WaoButton
+                  class="mastery"
+                  :disabled="!!saving"
+                  :loading="saving === word.id"
+                  :aria-pressed="word.mastered"
+                  :title="word.mastered ? '改为学习中' : '标记掌握'"
+                  @click="change(word)"
+                >
+                  <i
+                    v-if="saving !== word.id"
+                    :class="word.mastered ? 'ri-checkbox-circle-fill' : 'ri-checkbox-circle-line'"
+                    aria-hidden="true"
+                  />
+                  {{ word.mastered ? '已掌握' : '标记掌握' }}
+                </WaoButton>
+                <button
+                  class="icon-action remove"
+                  type="button"
+                  :aria-label="'移除 ' + word.term"
+                  title="移除"
+                  :disabled="!!saving"
+                  @click="removing = word"
+                >
+                  <i class="ri-delete-bin-line" aria-hidden="true" />
+                </button>
+              </template>
+            </div>
+          </article>
+          <footer v-if="page || rows.length === 50" class="pages">
+            <WaoButton :disabled="loading || !page" @click="page--">上一页</WaoButton>
+            第 {{ page + 1 }} 页
+            <WaoButton :disabled="loading || rows.length < 50" @click="page++">下一页</WaoButton>
+          </footer>
+        </WaoCard>
+      </section>
     </div>
   </main>
 </template>
@@ -207,114 +367,482 @@ onBeforeUnmount(() => {
 .lookup-page {
   height: 100%;
   overflow: auto;
-  color: var(--wao-text);
+  container-type: inline-size;
   background: var(--wao-bg-page);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
 }
 .content {
-  max-width: 860px;
+  max-width: 1000px;
   margin: auto;
-  padding: clamp(16px, 4vw, 44px);
-  font-size: var(--wao-font-body);
+  padding: clamp(22px, 4cqi, 44px) clamp(16px, 4cqi, 40px) 72px;
+}
+h1,
+h2 {
+  margin: 0;
+  line-height: 1.4;
+  font-weight: 600;
 }
 h1 {
   font-size: var(--wao-font-title);
-  margin: 0 0 20px;
 }
-h2,
-strong {
+h2 {
   font-size: var(--wao-font-section);
-  margin: 0;
-}
-h1,
-h2,
-strong {
-  font-weight: 600;
-  line-height: 1.4;
-}
-.query {
-  padding: 14px;
-  border-radius: var(--wao-radius-card);
-  border: 1px solid var(--wao-line-control);
-}
-.query:focus-within {
-  border-color: var(--wao-primary);
-}
-.row {
-  display: flex;
-  flex-wrap: wrap;
   gap: 8px;
+}
+h2 i {
+  font-size: 1.15em;
+  color: var(--wao-primary-text);
+}
+i {
+  font-size: var(--wao-font-reading);
+  line-height: 1;
+  flex: none;
+}
+.page-head,
+.book-head,
+.query-actions,
+.choice,
+.states,
+.search,
+.toolbar,
+.entry-actions,
+.headword,
+.metadata,
+.pages,
+h2,
+.hint,
+.privacy,
+.failure {
+  display: flex;
   align-items: center;
 }
-.grow {
-  flex: 1;
-  min-width: 0;
+.page-head {
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
 }
-small,
 .hint,
-.query span,
-.empty {
-  font-size: var(--wao-font-help);
+.privacy,
+.query-help,
+.metadata,
+.pages {
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+  gap: 5px;
 }
-.query span {
-  text-align: right;
+.hint i,
+.privacy i {
+  font-size: var(--wao-font-body);
 }
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+.term,
+.definition,
+.states button,
+.icon-action,
 textarea,
 input,
-select,
-.term {
-  background: var(--wao-bg-card);
+select {
+  border: 0;
+  padding: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
   min-width: 0;
 }
-textarea,
-.term {
-  padding: 0;
-  border: none;
-  text-align: left;
+.query {
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  border-radius: var(--wao-radius-modal);
+  padding: 18px 20px 14px;
+  transition:
+    border-color 0.15s,
+    outline-color 0.15s;
+}
+.query:focus-within,
+.search:focus-within,
+.choice:focus-within {
+  border-color: var(--wao-primary);
+  outline: 3px solid var(--wao-primary-soft);
+}
+.input-row {
+  position: relative;
 }
 textarea {
+  display: block;
   width: 100%;
-  resize: vertical;
-  line-height: 1.7;
+  resize: none;
+  line-height: 1.65;
+  min-height: 4.3em;
+  max-height: 12em;
+  field-sizing: content;
+  padding-right: 32px;
   font-size: var(--wao-font-reading);
+  outline: none;
 }
-.title {
-  margin: 36px 0 12px;
+textarea::placeholder,
+input::placeholder {
+  color: var(--wao-text-weak);
 }
-select,
-input {
-  border: 1px solid var(--wao-line-control);
+.clear {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.query-actions {
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--wao-divider);
+}
+.query-help {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.query-actions .wao-button {
+  padding: 7px 20px;
+  min-height: 36px;
+  gap: 10px;
+  font-weight: 600;
+}
+.query-actions .wao-button i {
+  opacity: 0.8;
+}
+.choice,
+.search {
   border-radius: var(--wao-radius-control);
-  padding: 8px;
+  border: 1px solid var(--wao-line);
+  height: 34px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  background: var(--wao-bg-card);
 }
-.filters {
-  margin-bottom: 14px;
+.choice {
+  position: relative;
+  flex: none;
 }
-.filters input,
-.entry .term {
-  min-width: min(100%, 200px);
+.choice i {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
 }
-.entry {
-  border-top: 1px solid var(--wao-line);
-  padding: 16px 0;
+.choice i:last-child {
+  left: auto;
+  right: 8px;
 }
-.term {
+.choice select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  padding: 0 30px 0 32px;
   cursor: pointer;
-  display: grid;
-  gap: 5px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  outline: none;
 }
-.term:hover strong {
+.choice option {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+}
+.language {
+  background: var(--wao-primary-tint);
+  border-color: transparent;
+  color: var(--wao-primary-text);
+  font-weight: 500;
+}
+.choice:hover:not(:focus-within),
+.search:hover:not(:focus-within) {
+  border-color: var(--wao-line-strong);
+}
+.book {
+  margin-top: 32px;
+}
+.book-head {
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.refresh.wao-button {
+  min-height: 32px;
+  padding: 4px 8px;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+.refresh:hover {
+  background: var(--wao-bg-hover);
   color: var(--wao-primary-text);
 }
+.book-panel.wao-card {
+  padding: 0;
+}
+.toolbar {
+  padding: 0 20px;
+  gap: 12px;
+  border-bottom: 1px solid var(--wao-line);
+}
+.states {
+  gap: 24px;
+  margin-right: auto;
+}
+.states button {
+  min-height: 60px;
+  position: relative;
+  font-weight: 500;
+  color: var(--wao-text-3);
+}
+.states button[aria-pressed='true'],
+.states button:hover {
+  color: var(--wao-primary-text);
+}
+.states button[aria-pressed='true'] {
+  font-weight: 600;
+}
+.states button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--wao-primary);
+}
+.search {
+  flex: 0 1 248px;
+  min-width: 0;
+  padding: 0 10px;
+  gap: 7px;
+  color: var(--wao-text-3);
+}
+.search input {
+  width: 100%;
+  color: var(--wao-text);
+  outline: none;
+  appearance: none;
+}
+.entry {
+  display: grid;
+  grid-template-columns: minmax(155px, 23%) minmax(0, 1fr) 148px;
+  grid-template-areas: 'word meaning actions' 'meta meaning actions';
+  gap: 4px 24px;
+  align-items: center;
+  padding: 20px;
+}
+.entry + .entry {
+  border-top: 1px solid var(--wao-divider);
+}
+.headword {
+  grid-area: word;
+  gap: 6px;
+  align-self: end;
+}
+.term {
+  font-weight: 600;
+  font-size: var(--wao-font-reading);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.term:hover,
+.definition:hover {
+  color: var(--wao-primary-text);
+}
+.metadata {
+  grid-area: meta;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-self: start;
+  font-variant-numeric: tabular-nums;
+}
+time::before {
+  content: '·';
+  margin-right: 8px;
+}
+.definition {
+  grid-area: meaning;
+  text-align: left;
+  color: var(--wao-text);
+  white-space: pre-wrap;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.part {
+  display: inline-block;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-tint);
+  border-radius: var(--wao-radius-checkbox);
+  padding: 0 6px;
+  margin-right: 7px;
+  font-weight: 600;
+}
+.example {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.entry-actions {
+  grid-area: actions;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.entry-actions .wao-button {
+  min-height: 32px;
+  padding: 5px 10px;
+  gap: 5px;
+  font-size: var(--wao-font-help);
+}
+.mastery {
+  color: var(--wao-text-2);
+  border-color: var(--wao-line);
+}
+.mastery[aria-pressed='true'] {
+  color: var(--wao-success-strong);
+  border-color: transparent;
+  background: var(--wao-success-bg);
+}
+.icon-action {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--wao-radius-control);
+  width: 32px;
+  height: 32px;
+  color: var(--wao-text-3);
+}
+.audio {
+  width: 26px;
+  height: 26px;
+  color: var(--wao-primary-text);
+}
+.icon-action:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+}
+.remove:hover:not(:disabled) {
+  color: var(--wao-danger-strong);
+  background: var(--wao-danger-bg);
+}
+.initial,
 .empty {
-  padding: 36px 0;
+  color: var(--wao-text-3);
+  padding: 42px 16px;
   text-align: center;
 }
-[role='alert'] {
+.failure {
+  gap: 12px;
+  padding: 12px 20px;
+}
+.failure,
+.invalid {
   color: var(--wao-danger-strong);
+}
+.pages {
+  padding: 14px;
+  justify-content: center;
+  gap: 16px;
+  border-top: 1px solid var(--wao-line);
+}
+@container (max-width:800px) {
+  .entry {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'word actions' 'meaning meaning' 'meta meta';
+    gap: 8px 12px;
+    padding: 16px 18px;
+  }
+  .headword {
+    align-self: center;
+  }
+  .search {
+    flex-basis: 200px;
+  }
+  .states {
+    gap: 18px;
+  }
+}
+@container (max-width:620px) {
+  .toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px 8px;
+    padding: 0 14px 14px;
+  }
+  .states {
+    grid-column: 1/-1;
+    gap: 22px;
+  }
+  .states button {
+    min-height: 44px;
+  }
+  .search,
+  .sort {
+    height: 38px;
+  }
+  .query {
+    padding: 14px;
+  }
+  .query-actions {
+    gap: 6px;
+  }
+  .query-actions .wao-button {
+    padding: 7px 12px;
+    gap: 6px;
+  }
+  .keyboard {
+    display: none;
+  }
+  .entry {
+    padding: 14px;
+  }
+  .entry-actions .wao-button {
+    padding: 5px 8px;
+  }
+  .book {
+    margin-top: 24px;
+  }
+  .book-head {
+    gap: 8px;
+  }
+  .hint {
+    width: 100%;
+  }
+}
+@container (max-width:380px) {
+  .content {
+    padding-inline: 12px;
+  }
+  .query-actions {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .sort i:first-child {
+    display: none;
+  }
+  .sort select {
+    padding-left: 8px;
+  }
+  .query-help {
+    order: 1;
+  }
+  .query-help:not(:has(.keyboard)) {
+    flex-basis: 100%;
+    text-align: right;
+  }
+  .query-help:has(.keyboard) {
+    display: none;
+  }
+  .entry {
+    grid-template-columns: 1fr;
+    grid-template-areas: 'word' 'meaning' 'meta' 'actions';
+  }
+  .entry-actions {
+    justify-content: flex-start;
+  }
+  .refresh.wao-button {
+    padding-inline: 3px;
+  }
 }
 </style>

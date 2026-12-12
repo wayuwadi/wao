@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, shallowRef, onMounted, onBeforeUnmount } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
 import { defaultTarget, type LookupInput } from '@/composables/lookup'
+import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 const props = defineProps<{ input: LookupInput; confirm?: boolean; pinned: boolean }>()
@@ -17,26 +18,9 @@ const confirm = ref(props.confirm && !props.input.word)
 let requestId = crypto.randomUUID()
 let alive = true
 let switched = false
-const voice = shallowRef<SpeechSynthesisVoice>()
-function voices() {
-  voice.value = window.speechSynthesis
-    ?.getVoices()
-    .find((v) => v.localService && /^en[-_]/i.test(v.lang))
-}
-function pronounce() {
-  if (!voice.value) return
-  const speech = new SpeechSynthesisUtterance(props.input.text)
-  speech.voice = voice.value
-  speech.lang = voice.value.lang
-  window.speechSynthesis.speak(speech)
-}
-onBeforeUnmount(() => {
-  alive = false
-  window.speechSynthesis?.removeEventListener('voiceschanged', voices)
-})
+const { voice, pronounce } = useLookupVoice()
+onBeforeUnmount(() => { alive = false })
 onMounted(() => {
-  voices()
-  window.speechSynthesis?.addEventListener('voiceschanged', voices)
   const word = props.input.word
   if (word) result.value = { word, answer: word.meaning, pending: false }
   else if (!confirm.value) void run()
@@ -139,7 +123,7 @@ async function copy() {
           v-if="result.word && voice"
           aria-label="朗读英文"
           title="使用本机语音朗读"
-          @click="pronounce"
+          @click="pronounce(input.text)"
         >
           <i class="ri-volume-up-line" /> 朗读
         </button>
