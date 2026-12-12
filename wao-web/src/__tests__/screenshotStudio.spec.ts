@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { adjustInk, differenceMap, defaults, fitRatio } from '@/utils/screenshot/studio'
+import { inkWheelDelta, adjustInk, differenceMap, defaults, fitRatio } from '@/utils/screenshot/studio'
 import { formatPixelColor, hitsAnnotation, translateItem, scaleAnnotation } from '@/utils/screenshot/geometry'
 
 describe('工作室选区', () => {
@@ -38,6 +38,13 @@ it('实色遮挡盖住其后绘制的放大镜，编辑顺序保持不变', asyn
   const items = [{ ...shape, tool: 'cover' as const }, { ...shape, tool: 'zoom' as const }]
   expect(paintOrder(items).map(i => i.tool)).toEqual(['zoom', 'cover'])
   expect(items[0]?.tool).toBe('cover')
+})
+
+it('兼容 Mac 将 Shift 滚轮转成横向事件，普通横向触控板移动不改标注', () => {
+  const event = { deltaMode: 0, deltaX: -12, deltaY: 0, shiftKey: false }
+  expect(inkWheelDelta(event)).toBe(0)
+  expect(inkWheelDelta({ ...event, shiftKey: true })).toBe(-12)
+  expect(inkWheelDelta({ ...event, deltaMode: 1, deltaY: 1, shiftKey: true })).toBe(20)
 })
 
 it('滚轮对描边、字号、序号、整体缩放分别调节，达到边界不再增长', () => {

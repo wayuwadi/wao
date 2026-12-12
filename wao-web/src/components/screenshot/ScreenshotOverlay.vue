@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { adjustInk, inkSummary, bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
+import { inkWheelDelta, adjustInk, inkSummary, bindings, defaults, fitRatio, blankBoard, tools, preference, remember, type Command } from '@/utils/screenshot/studio'
 import { privacyAreas, privacyMarks, type PrivacyArea } from '@/utils/screenshot/privacy'
 import CaptureHistory from './CaptureHistory.vue'
 import CaptureCompare from './CaptureCompare.vue'
@@ -271,6 +271,8 @@ let wheelGroup = ''
 let wheelDelta = 0
 function adjustWheel(event: WheelEvent) {
   if (event.ctrlKey || event.metaKey || busy.value || panel.value || textDraft.value.open) return
+  const delta = inkWheelDelta(event)
+  if (!delta) return
   const point = localPoint(event)
   const hit = [...annotations.value].reverse().find(item => hitsAnnotation(item, point))
   const ids = selected.value.length ? selected.value : hit ? [hit.id] : []
@@ -278,7 +280,7 @@ function adjustWheel(event: WheelEvent) {
   const continuing = event.timeStamp - wheelAt < 420 && group === wheelGroup && annotations.value === wheelItems
   const first = event.timeStamp - wheelAt >= 420 || group !== wheelGroup
   if (first) wheelDelta = 0
-  wheelDelta += event.deltaMode ? Math.sign(event.deltaY) * 20 : event.deltaY
+  wheelDelta += delta
   wheelAt = event.timeStamp
   wheelGroup = group
   const next = first || Math.abs(wheelDelta) >= 8 ? -Math.sign(wheelDelta) : 0
@@ -304,8 +306,8 @@ function adjustWheel(event: WheelEvent) {
   wheelItems = annotations.value
 }
 function cycleSnap(event: WheelEvent) {
-  if (!event.deltaY) return
   if (selection.value) { adjustWheel(event); return }
+  if (!event.deltaY) return
   if (event.timeStamp - lastWheel < 90) return
   lastWheel = event.timeStamp
   const hit = lastElementHit.value

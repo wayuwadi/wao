@@ -54,6 +54,12 @@ export function blankBoard(width: number, height: number, transparent: boolean) 
   return canvas.toDataURL()
 }
 
+// macOS WebKit may remap Shift + vertical wheel into a horizontal delta.
+export function inkWheelDelta(event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'shiftKey'>) {
+  const delta = event.deltaY || (event.shiftKey ? event.deltaX : 0)
+  return event.deltaMode ? Math.sign(delta) * 20 : delta
+}
+
 export function adjustInk(item: AnnotationItem, delta: number, scaleObject = false): AnnotationItem {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
   if (scaleObject || item.tool === 'cover') return { ...item, zoom: clamp((item.zoom || 1) * Math.pow(1.1, delta), 0.2, 5) }
