@@ -47,11 +47,12 @@ async function captureWebDisplayFrame(): Promise<{ imageSrc: string; width: numb
 }
 
 export function useScreenshotCapture() {
-  async function captureForFile(filename = '截图.png', mode?: CaptureMode): Promise<File | null> {
+  async function captureForFile(filename = '截图.png', mode?: CaptureMode, acceptDraft?: (file: File) => string): Promise<File | null> {
+    if (window.waoCaptureChat && acceptDraft) return window.waoCaptureChat(filename, mode, acceptDraft)
     if (window.waoCaptureChat) return mode ? window.waoCaptureChat(filename, mode) : window.waoCaptureChat(filename)
     const host = desktopHost()
     if (host?.startScreenshot) {
-      return await host.startScreenshot({ target: 'return', filename, ...(mode ? { mode } : {}) })
+      return await host.startScreenshot({ target: 'return', filename, ...(acceptDraft ? { acceptDraft } : {}), ...(mode ? { mode } : {}) })
     }
     if (pendingResolve) {
       pendingResolve(null)

@@ -310,6 +310,7 @@ int wao_screenshot_capture_displays(char **out_json,
 
       [displayMeta addObject:@{
         @"index" : @(i),
+        @"displayId" : @(info.displayId),
         @"x" : @(info.x),
         @"y" : @(info.y),
         @"width" : @(info.width),

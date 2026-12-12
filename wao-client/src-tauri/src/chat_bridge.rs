@@ -275,8 +275,22 @@ fn handle_bridge_action(
     }
     if path == "/_wao_bridge/screenshot_start" {
         let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
-        return match screenshot::start_bridge_capture(app, label, args["mode"].as_str().unwrap_or("")) {
+        return match screenshot::start_bridge_capture(
+            app, label, args["mode"].as_str().unwrap_or(""), args["draft"] == true,
+        ) {
             Ok(id) => json_reply(200, json!({ "sessionId": id })),
+            Err(error) => text_reply(400, &error),
+        };
+    }
+    if path == "/_wao_bridge/screenshot_draft" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "截图会话无效");
+        };
+        return match screenshot::poll_draft(app, &format!("bridge-{label}"), &args) {
+            Ok(bytes) => tauri::http::Response::builder()
+                .header("Content-Type", "application/octet-stream")
+                .header("Cache-Control", "no-store")
+                .body(bytes).unwrap(),
             Err(error) => text_reply(400, &error),
         };
     }

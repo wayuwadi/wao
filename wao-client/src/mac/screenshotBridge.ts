@@ -10,7 +10,34 @@ function fileFromCapture(bytes: ArrayBuffer, filename: string) {
   });
 }
 
+type AcceptDraft = (file: File) => string;
+type Claim = { sessionId: string; ticket: string; error?: string };
+
+async function receiveDraft(
+  sessionId: string, filename: string, accept: AcceptDraft,
+  request: (args: Claim) => Promise<ArrayBuffer>,
+): Promise<null> {
+  for (;;) {
+    const ticket = crypto.randomUUID();
+    const bytes = await request({ sessionId, ticket });
+    if (bytes.byteLength === 1) return null;
+    if (!bytes.byteLength) {
+      await new Promise(resolve => window.setTimeout(resolve, 300));
+      continue;
+    }
+    let error: string;
+    try {
+      error = accept(fileFromCapture(bytes, filename));
+    } catch {
+      error = "未能加入聊天草稿，请重试或另存为";
+    }
+    await request({ sessionId, ticket, error });
+    if (!error) return null;
+  }
+}
+
 export interface ScreenshotStartOptions {
+  acceptDraft?: AcceptDraft;
   mode?: CaptureMode;
   target?: "free" | "return" | "reference" | "note";
   filename?: string;
@@ -37,50 +64,42 @@ export async function startDesktopScreenshot(
     return null;
   }
 
-  return await new Promise<File | null>((resolve, reject) => {
-    let settled = false;
-    const cleanups: Array<() => void> = [];
-    const finish = (cb: () => void) => {
-      if (settled) return;
-      settled = true;
-      while (cleanups.length) cleanups.pop()?.();
-      cb();
-    };
+  const filename = options.filename || `WAO截图-${Date.now()}.png`;
+  if (options.acceptDraft) {
+    const id = await invoke<string>("screenshot_start", {
+      args: { target: "draft", mode: options.mode, delayMs: options.delayMs ?? 0 },
+    });
+    return receiveDraft(id, filename, options.acceptDraft, args => invoke<ArrayBuffer>("screenshot_draft", { args }));
+  }
 
-    void Promise.all([
-      listen<{ resultId: string; action: string }>("screenshot-result", async (event) => {
-        if (event.payload?.action !== "return") return;
-        try {
-          const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
-            resultId: event.payload.resultId,
-          });
-          const file = fileFromCapture(buf, options.filename || `WAO截图-${Date.now()}.png`);
-          finish(() => resolve(file));
-        } catch (err) {
-          finish(() => reject(err));
-        }
-      }),
-      listen("screenshot-cancelled", () => {
-        finish(() => resolve(null));
-      }),
-      listen<string>("screenshot-error", (event) => {
-        finish(() => reject(new Error(event.payload || "截图失败")));
-      }),
-    ])
-      .then((unsubs) => {
-        if (settled) {
-          unsubs.forEach((u) => u());
-          return;
-        }
-        cleanups.push(...unsubs);
-        return invoke("screenshot_start", {
-          args: { target: "return", mode: options.mode, delayMs: options.delayMs ?? 0 },
-        });
-      })
-      .catch((err) => {
-        finish(() => reject(err));
-      });
-  });
+  // Only invocation errors belong to this caller. Tray errors are presented
+  // separately by Workspace. Events can race the start command's response.
+  type Result = { sessionId: string; resultId?: string; action?: string };
+  const pending: Result[] = [];
+  let sessionId: string | undefined;
+  let complete!: (result: Result) => void;
+  const result = new Promise<Result>(resolve => { complete = resolve; });
+  function receive(payload: Result) {
+    if (!sessionId) pending.push(payload);
+    else if (payload.sessionId === sessionId) complete(payload);
+  }
+  const cleanups: Array<() => void> = [];
+  try {
+    cleanups.push(await listen<Result>("screenshot-result", ({ payload }) => {
+      if (payload?.action === "return") receive(payload);
+    }));
+    cleanups.push(await listen<Result>("screenshot-cancelled", ({ payload }) => receive(payload)));
+    sessionId = await invoke<string>("screenshot_start", {
+      args: { target: "return", mode: options.mode, delayMs: options.delayMs ?? 0 },
+    });
+    pending.forEach(receive);
+    const { resultId } = await result;
+    if (!resultId) return null;
+    const buf = await invoke<ArrayBuffer>("screenshot_take_result", { resultId });
+    return fileFromCapture(buf, filename);
+  } finally {
+    cleanups.forEach(cleanup => cleanup());
+  }
 }
 
 export async function pinDesktopClipboard(): Promise<void> {
@@ -97,10 +116,17 @@ export async function openDesktopScreenshotPermissions(
   await invoke("screenshot_open_permission_settings", { kind });
 }
 
-export async function startBridgeChatScreenshot(filename: string, mode?: CaptureMode): Promise<File | null> {
-  const started = await fetch("/_wao_bridge/screenshot_start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+export async function startBridgeChatScreenshot(filename: string, mode?: CaptureMode, acceptDraft?: AcceptDraft): Promise<File | null> {
+  const started = await fetch("/_wao_bridge/screenshot_start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode, draft: acceptDraft ? true : undefined }) });
   if (!started.ok) throw new Error(await started.text() || "无法开始截图");
   const { sessionId } = await started.json() as { sessionId: string };
+  if (acceptDraft) return receiveDraft(sessionId, filename, acceptDraft, async args => {
+    const response = await fetch("/_wao_bridge/screenshot_draft", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args),
+    });
+    if (!response.ok) throw new Error(await response.text() || "无法确认聊天附件");
+    return response.arrayBuffer();
+  });
   for (;;) {
     const result = await fetch("/_wao_bridge/screenshot_result", {
       method: "POST",

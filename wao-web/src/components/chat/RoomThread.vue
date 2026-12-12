@@ -483,9 +483,19 @@ async function capture(mode?: CaptureMode) {
   await nextTick()
   captureHelp.value = ''
   try {
-    const file = await captureForFile(`${mode === 'gif' ? '聊天录屏' : '聊天截图'}-${Date.now()}.png`, mode)
-    if (file && active() && props.room.id === id) {
+    let attached = false
+    function acceptDraft(file: File) {
+      if (attached) return ''
+      if (!active() || props.room.id !== id || !props.visible) return '原会话已切换，请复制或另存为'
+      const reason = attachmentError(file)
+      if (reason) return reason + '，请清理附件后重试或另存为'
       attachFiles([file])
+      attached = true
+      return ''
+    }
+    const file = await captureForFile(`${mode === 'gif' ? '聊天录屏' : '聊天截图'}-${Date.now()}.png`, mode, acceptDraft)
+    if (file && active() && props.room.id === id) failure.value = acceptDraft(file)
+    if (attached) {
       await nextTick()
       if (active() && props.room.id === id) editor.value?.focus()
     }
@@ -1526,19 +1536,17 @@ function keydown(e: KeyboardEvent) {
   e.stopPropagation()
   void send()
 }
+function attachmentError(f: File) {
+  if (f.size > 20 * 1024 * 1024 || !f.size) return '附件须非空且不超过 20 MB'
+  if (attachments.value.length >= 20) return '单条消息最多添加 20 个附件'
+  const currentTotal = attachments.value.reduce((sum, item) => sum + item.file.size, 0)
+  return currentTotal + f.size > 60 * 1024 * 1024 ? '单条消息附件总大小不能超过 60 MB' : ''
+}
 function attach(f?: File) {
   if (!f) return
-  if (f.size > 20 * 1024 * 1024 || !f.size) {
-    failure.value = '附件须非空且不超过 20 MB'
-    return
-  }
-  if (attachments.value.length >= 20) {
-    failure.value = '单条消息最多添加 20 个附件'
-    return
-  }
-  const currentTotal = attachments.value.reduce((sum, item) => sum + item.file.size, 0)
-  if (currentTotal + f.size > 60 * 1024 * 1024) {
-    failure.value = '单条消息附件总大小不能超过 60 MB'
+  const reason = attachmentError(f)
+  if (reason) {
+    failure.value = reason
     return
   }
   const type = chatImageType(f.name, f.type)

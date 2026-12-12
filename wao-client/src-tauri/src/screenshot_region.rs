@@ -4,6 +4,30 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
+#[repr(C)]
+struct Display {
+    id: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
+pub(super) struct HiddenWindows {
+    pub(super) index: usize,
+    labels: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn check_layout(layout: &[Display]) -> Result<(), String> {
+    if unsafe { wao_layout_matches(layout.as_ptr(), layout.len()) } == 1 {
+        Ok(())
+    } else {
+        Err("显示器布局已变化，采集已暂停。请退出截图后重新框选".into())
+    }
+}
+
 pub(super) struct Capture {
     index: usize,
     handle: Arc<Mutex<Native>>,
@@ -11,10 +35,11 @@ pub(super) struct Capture {
 
 #[cfg(target_os = "macos")]
 extern "C" {
+    fn wao_layout_matches(displays: *const Display, count: usize) -> i32;
     fn wao_region_open(
         window: *mut std::ffi::c_void,
+        display_id: u32,
         dx: f64,
-        dy: f64,
         x: f64,
         y: f64,
         w: f64,
@@ -24,18 +49,18 @@ extern "C" {
         cursor: i32,
     ) -> usize;
     fn wao_region_read(handle: usize, finish: i32, bytes: *mut *mut u8, size: *mut usize) -> i32;
-    fn wao_region_release(handle: usize);
+    fn wao_region_release(handle: usize, restore: i32);
     fn wao_copy_gif(bytes: *const u8, size: usize) -> i32;
 }
 
 // Opaque retained Objective-C object, serialized by the capture mutex. AppKit
 // window operations run on the main queue, including destruction on lock.
-struct Native(usize);
+struct Native(usize, bool);
 impl Drop for Native {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         unsafe {
-            wao_region_release(self.0);
+            wao_region_release(self.0, self.1 as i32);
         }
     }
 }
@@ -84,8 +109,32 @@ fn run(
     }
     let state = app.state::<ScreenshotState>();
     let expired = "截图会话已结束";
+    if action == "back" {
+        return restore_windows(&app, &window, id, index);
+    }
+    let layout = {
+        let guard = state.0.lock().map_err(|_| expired)?;
+        let session = guard
+            .active
+            .as_ref()
+            .filter(|s| s.id == id)
+            .ok_or(expired)?;
+        session
+            .displays
+            .iter()
+            .map(|d| Display {
+                id: d.display_id,
+                x: d.x,
+                y: d.y,
+                width: d.width,
+                height: d.height,
+                scale: d.scale,
+            })
+            .collect::<Vec<_>>()
+    };
     if action == "begin" {
-        let (dx, dy, scale, [x, y, w, h]) = {
+        check_layout(&layout)?;
+        let (display_id, dx, scale, [x, y, w, h]) = {
             let guard = state.0.lock().map_err(|_| expired)?;
             let session = guard
                 .active
@@ -96,7 +145,7 @@ fn run(
                 return Err("当前已在采集".into());
             }
             let d = session.displays.get(index).ok_or(expired)?;
-            (d.x, d.y, d.scale, rect(&args, d.width, d.height)?)
+            (d.display_id, d.x, d.scale, rect(&args, d.width, d.height)?)
         };
         let gif = match args["mode"].as_str() {
             Some("gif") => true,
@@ -107,8 +156,8 @@ fn run(
         let raw = unsafe {
             wao_region_open(
                 win,
+                display_id,
                 dx,
-                dy,
                 x,
                 y,
                 w,
@@ -125,8 +174,17 @@ fn run(
         }
         let capture = Capture {
             index,
-            handle: Arc::new(Mutex::new(Native(raw))),
+            handle: Arc::new(Mutex::new(Native(raw, false))),
         };
+        let others: Vec<_> = app
+            .webview_windows()
+            .into_iter()
+            .filter(|(label, other)| {
+                label != window.label()
+                    && label.starts_with(&format!("screenshot-overlay-{id}-"))
+                    && other.is_visible().unwrap_or(false)
+            })
+            .collect();
         {
             let mut guard = state.0.lock().map_err(|_| expired)?;
             let session = guard
@@ -134,12 +192,14 @@ fn run(
                 .as_mut()
                 .filter(|s| s.id == id && s.region.is_none())
                 .ok_or(expired)?;
+            session.region_windows.get_or_insert_with(|| HiddenWindows {
+                index,
+                labels: others.iter().map(|(label, _)| label.clone()).collect(),
+            });
             session.region = Some(capture);
         }
-        for (label, other) in app.webview_windows() {
-            if label != window.label() && label.starts_with(&format!("screenshot-overlay-{id}-")) {
-                let _ = other.hide();
-            }
+        for (_, other) in others {
+            let _ = other.hide();
         }
         return Ok(vec![]);
     }
@@ -158,6 +218,7 @@ fn run(
     let mut error = None;
     match action {
         "frame" | "finish" => {
+            check_layout(&layout)?;
             let native = handle.lock().map_err(|_| expired)?;
             let (mut bytes, mut len) = (std::ptr::null_mut(), 0usize);
             let status = unsafe {
@@ -169,6 +230,8 @@ fn run(
                     libc::free(bytes.cast());
                 }
             }
+            drop(native);
+            check_layout(&layout)?;
             match status {
                 1 => {}
                 2 => result.push(1),
@@ -193,13 +256,65 @@ fn run(
             })
             .ok_or(expired)?;
         if action != "frame" {
+            handle.lock().map_err(|_| expired)?.1 = true;
             session.region = None;
         }
+    }
+    drop(handle);
+    if action == "discard" || (action == "finish" && error.is_some()) {
+        restore_windows(&app, &window, id, index)?;
     }
     if let Some(err) = error {
         return Err(err.into());
     }
     Ok(result)
+}
+
+fn take_hidden(
+    session: Option<&mut super::ActiveSession>,
+    id: &str,
+    index: usize,
+) -> Option<HiddenWindows> {
+    let session = session.filter(|s| s.id == id && s.region.is_none())?;
+    session
+        .region_windows
+        .as_ref()
+        .filter(|w| w.index == index)?;
+    session.region_windows.take()
+}
+
+// A successful finish still owns its preview. Restore peers only on failure
+// or explicit return to selection, never from Drop during cancellation/lock.
+#[cfg(target_os = "macos")]
+fn restore_windows(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    id: &str,
+    index: usize,
+) -> Result<Vec<u8>, String> {
+    let app = app.clone();
+    let window = window.clone();
+    let id = id.to_owned();
+    let main = app.clone();
+    app.run_on_main_thread(move || {
+        let state = main.state::<ScreenshotState>();
+        let hidden = {
+            let Ok(mut guard) = state.0.lock() else {
+                return;
+            };
+            take_hidden(guard.active.as_mut(), &id, index)
+        };
+        if let Some(hidden) = hidden {
+            for label in hidden.labels {
+                if let Some(peer) = main.get_webview_window(&label) {
+                    let _ = peer.show();
+                }
+            }
+            let _ = window.set_focus();
+        }
+    })
+    .map_err(|_| "无法恢复截图窗口")?;
+    Ok(vec![])
 }
 
 #[tauri::command]
@@ -223,6 +338,33 @@ pub async fn screenshot_region(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_original_owner_can_restore_its_hidden_peers_once() {
+        let mut session = super::super::ActiveSession {
+            id: "current".into(),
+            caller_label: "main".into(),
+            target_mode: "free".into(),
+            region: None,
+            delivery: None,
+            initial_mode: None,
+            displays: vec![],
+            region_windows: Some(HiddenWindows {
+                index: 1,
+                labels: vec!["original-peer".into()],
+            }),
+        };
+        assert!(take_hidden(None, "current", 1).is_none()); // cancelled or locked
+        assert!(take_hidden(Some(&mut session), "old", 1).is_none());
+        assert!(take_hidden(Some(&mut session), "current", 0).is_none());
+        assert_eq!(
+            take_hidden(Some(&mut session), "current", 1)
+                .unwrap()
+                .labels,
+            vec!["original-peer"]
+        );
+        assert!(take_hidden(Some(&mut session), "current", 1).is_none());
+    }
+
     #[test]
     fn crop_is_bounded_by_selected_display() {
         let mut a = json!({"rect":{"x":20,"y":10,"width":180,"height":70}});

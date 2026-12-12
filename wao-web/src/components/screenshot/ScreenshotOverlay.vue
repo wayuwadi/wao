@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import RegionCapture from './RegionCapture.vue'
 import CaptureIcon from './CaptureIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -102,6 +103,25 @@ const region = ref<InstanceType<typeof RegionCapture>>()
 const regionMode = ref<'gif' | 'scroll' | null>(null)
 let initialMode: ScreenshotSessionInfo['initialMode']
 const moreOpen = ref(false)
+const moreButton = ref<HTMLButtonElement>()
+const barViewport = reactive({ width: window.innerWidth, height: window.innerHeight })
+function resizeBar() {
+  barViewport.width = window.innerWidth
+  barViewport.height = window.innerHeight
+  moreOpen.value = false
+}
+const compact = computed(() => barViewport.width < 850)
+const narrow = computed(() => barViewport.width < 550)
+const foldedTools = computed(() => TOOLS.filter(({ id }) =>
+  (compact.value && ['ellipse', 'line', 'marker', 'step', 'blur'].includes(id)) ||
+  (narrow.value && ['arrow', 'mosaic'].includes(id))))
+const visibleTools = computed(() => TOOLS.filter(tool => !foldedTools.value.includes(tool)))
+const canRecord = computed(() => props.desktopBridge?.region && !props.editingPin && historyIndex.value < 0)
+function chooseTool(id: AnnotationTool) {
+  activeTool.value = id
+  selectedId.value = ''
+  moreOpen.value = false
+}
 const toolbar = ref<HTMLElement | null>(null)
 const manualPosition = ref<Point>()
 let grip: Point | undefined
@@ -272,13 +292,27 @@ const magnifierPos = computed(() =>
 
 const toolbarPos = computed(() => {
   if (!selection.value || drag.value.kind === 'create') return null
-  const bounds = historyIndex.value < 0 ? viewport : { width: window.innerWidth, height: window.innerHeight }
+  const bounds = barViewport
   const pos = manualPosition.value
   if (pos) return {
     x: Math.max(8, Math.min(pos.x, bounds.width - barSize.width - 8)),
     y: Math.max(8, Math.min(pos.y, bounds.height - barSize.height - 8)),
   }
   return placeToolbar(selection.value, bounds, barSize, 12)
+})
+
+const paletteStyle = computed(() => {
+  const pos = toolbarPos.value
+  if (!pos || !selection.value) return {}
+  const index = visibleTools.value.findIndex(tool => tool.id === activeTool.value)
+  const center = pos.x + (index < 0 ? barSize.width - 215 : 48 + index * 36)
+  const width = Math.min(barViewport.width - 20, activeTool.value === 'text' ? 465 : 340)
+  const space = barViewport.width < 470 ? 100 : 52
+  const above = pos.y < selection.value.y || pos.y + barSize.height + space > barViewport.height
+  return {
+    left: Math.max(10, Math.min(center - width / 2, barViewport.width - width - 10)) + 'px',
+    ...(above && pos.y >= space ? { bottom: barViewport.height - pos.y + 6 + 'px' } : { top: pos.y + barSize.height + 6 + 'px' }),
+  }
 })
 
 const activeHoverRect = computed(() => (selection.value ? null : hoverTarget.value))
@@ -895,7 +929,7 @@ async function openPermission(kind: 'screen' | 'accessibility') {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (regionMode.value) return
+  if (regionMode.value || (moreOpen.value && event.key === 'Escape')) return
   if (textDraft.value.open) {
     if (textDraft.value.composing || event.isComposing) return
     if (event.key === 'Escape') {
@@ -1001,6 +1035,7 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if (event.key === 'Enter' && selection.value) {
+    if (event.target instanceof Element && event.target.closest('button, input, select, textarea, [contenteditable]')) return
     event.preventDefault()
     const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
     void commitAction(mode === 'return' ? 'return' : 'copy')
@@ -1067,6 +1102,7 @@ watch(
 )
 
 onMounted(async () => {
+  window.addEventListener('resize', resizeBar)
   window.addEventListener('keydown', onKeydown, true)
   if (props.mode === 'web') {
     window.addEventListener('resize', updateWebViewportSize)
@@ -1108,6 +1144,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   disposed = true
   stopPin?.()
+  window.removeEventListener('resize', resizeBar)
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('resize', updateWebViewportSize)
   if (hitTimer) window.clearTimeout(hitTimer)
@@ -1197,30 +1234,30 @@ onBeforeUnmount(() => {
           @pointerdown.prevent="grab" @pointermove="moveBar" @lostpointercapture="grip = undefined">
           <CaptureIcon name="grip" />
         </button>
-        <template v-for="tool in TOOLS" :key="tool.id">
+        <template v-for="tool in visibleTools" :key="tool.id">
           <span v-if="tool.id === 'mosaic'" class="wao-shot-sep"></span>
           <button type="button" class="wao-shot-icon-btn" :class="{ active: activeTool === tool.id && tool.id !== 'select' }"
             :title="tool.label" :aria-label="tool.label" :aria-pressed="activeTool === tool.id"
-            @click="activeTool = tool.id; selectedId = ''; moreOpen = false">
+            @click="chooseTool(tool.id)">
             <CaptureIcon :name="tool.id" />
           </button>
         </template>
-        <button v-if="!editingPin" class="wao-shot-icon-btn" title="贴图到屏幕 (F3 / ⌘T)" aria-label="贴图"
+        <button v-if="!editingPin && !narrow" class="wao-shot-icon-btn" title="贴图到屏幕 (F3 / ⌘T)" aria-label="贴图"
           :disabled="busy" @click="commitAction('pin')"><CaptureIcon name="pin" /></button>
-        <button class="wao-shot-icon-btn" title="提取文字 (O)" aria-label="OCR 识别"
+        <button v-if="!narrow" class="wao-shot-icon-btn" title="提取文字 (O)" aria-label="OCR 识别"
           :disabled="busy" @click="runOcr"><CaptureIcon name="ocr" /></button>
-        <template v-if="desktopBridge?.region && !editingPin && historyIndex < 0">
+        <template v-if="canRecord && !compact">
           <button class="wao-shot-icon-btn" title="滚动截图 (L)" aria-label="滚动截图"
             :disabled="busy" @click="configure('scroll')"><CaptureIcon name="scroll" /></button>
           <button class="wao-shot-icon-btn" title="GIF 录屏 (G)" aria-label="GIF 录屏"
             :disabled="busy" @click="configure('gif')"><CaptureIcon name="gif" /></button>
         </template>
-        <button v-if="!editingPin" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
+        <button v-if="!editingPin || compact" ref="moreButton" class="wao-shot-icon-btn" title="更多操作" aria-label="更多操作"
           :aria-expanded="moreOpen" :class="{ active: moreOpen }" @click="moreOpen = !moreOpen"><CaptureIcon name="more" /></button>
         <span class="wao-shot-sep"></span>
         <button class="wao-shot-icon-btn" title="撤销 (⌘/Ctrl+Z)" aria-label="撤销"
           :disabled="!undoStack.length" @click="undo"><CaptureIcon name="undo" /></button>
-        <button class="wao-shot-icon-btn" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做"
+        <button v-if="!compact" class="wao-shot-icon-btn" title="重做 (⌘/Ctrl+Shift+Z)" aria-label="重做"
           :disabled="!redoStack.length" @click="redo"><CaptureIcon name="redo" /></button>
         <button v-if="!editingPin" class="wao-shot-icon-btn" title="保存到本地 (⌘/Ctrl+S)" aria-label="保存"
           :disabled="busy" @click="commitAction('save')"><CaptureIcon name="save" /></button>
@@ -1232,12 +1269,24 @@ onBeforeUnmount(() => {
           <CaptureIcon name="check" /><span>{{ returnActionLabel || '复制' }}</span>
         </button>
       </div>
-      <div v-if="moreOpen" class="wao-shot-bar-row sub extra">
-        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('reference')">存入参考图库</button>
-        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('task')">添加到任务草稿</button>
-        <button class="wao-shot-chip" :disabled="busy" @click="commitAction('note')">插入小记</button>
-      </div>
-      <div v-if="activeTool !== 'select' || selectedId" class="wao-shot-bar-row sub">
+      <WaoPopover v-if="moreOpen && moreButton" :anchor="moreButton" width="166px" class="shot-extra"
+        :above="toolbarPos.y < (selection?.y || 0)" aria-label="更多截图操作" @close="moreOpen = false">
+        <button v-for="tool in foldedTools" :key="tool.id" :aria-pressed="activeTool === tool.id"
+          @click="chooseTool(tool.id)"><CaptureIcon :name="tool.id" />{{ tool.label }}</button>
+        <button v-if="compact" :disabled="!redoStack.length" @click="redo(); moreOpen = false">重做</button>
+        <button v-if="narrow && !editingPin" :disabled="busy" @click="commitAction('pin')">贴图</button>
+        <button v-if="narrow" :disabled="busy" @click="moreOpen = false; runOcr()">提取文字</button>
+        <template v-if="canRecord && compact">
+          <button :disabled="busy" @click="moreOpen = false; configure('scroll')">滚动截图</button>
+          <button :disabled="busy" @click="moreOpen = false; configure('gif')">GIF 录屏</button>
+        </template>
+        <template v-if="!editingPin">
+          <button :disabled="busy" @click="commitAction('reference')">存入参考图库</button>
+          <button :disabled="busy" @click="commitAction('task')">添加到任务草稿</button>
+          <button :disabled="busy" @click="commitAction('note')">插入小记</button>
+        </template>
+      </WaoPopover>
+      <div v-if="!moreOpen && (activeTool !== 'select' || selectedId)" class="wao-shot-bar-row sub" :style="paletteStyle">
         <div class="wao-shot-group">
           <button
             v-for="sw in STROKE_WIDTHS"
@@ -1383,12 +1432,41 @@ onBeforeUnmount(() => {
 .wao-shot-bar-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
 }
+.wao-shot-bar-row > * { flex-shrink: 0; }
 .wao-shot-bar-row.sub {
-  padding-top: 4px;
-  border-top: 1px solid var(--wao-shot-hud-border);
+  position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 20px);
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--wao-bg-card);
+  border-radius: var(--wao-radius-control);
+  box-shadow: var(--wao-shadow-pop);
+}
+.shot-extra.wao-popover { z-index: 9530; }
+.shot-extra button {
+  display: flex;
+  gap: var(--wao-space-2);
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-shot-hud-text);
+  font: inherit;
+  cursor: pointer;
+}
+.shot-extra button:disabled { opacity: .4; }
+.shot-extra button:is(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--wao-shot-hud-hover); }
+@media (max-width: 400px) {
+  .wao-shot-bar-row:not(.sub) { gap: 1px; }
+  .wao-shot-toolbar .wao-shot-icon-btn { width: 26px; }
 }
 .wao-shot-group {
   display: inline-flex;
@@ -1433,7 +1511,7 @@ onBeforeUnmount(() => {
 }
 .wao-shot-icon-btn.confirm:hover { background: var(--wao-success-bg); }
 .confirm span { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; }
-.extra { justify-content: flex-end; }
+
 .wao-shot-icon-btn.danger:hover:not(:disabled) {
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);

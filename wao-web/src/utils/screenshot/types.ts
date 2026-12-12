@@ -139,7 +139,7 @@ export interface PinInfo {
 }
 
 export interface RegionRequest {
-  action: 'begin' | 'frame' | 'finish' | 'discard'
+  action: 'begin' | 'frame' | 'finish' | 'discard' | 'back'
   sessionId: string
   displayIndex: number
   mode?: 'scroll' | 'gif'

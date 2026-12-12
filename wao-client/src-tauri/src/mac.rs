@@ -1665,6 +1665,7 @@ pub fn run() {
             lookup::lookup_input,
             lookup::lookup_save_draft,
             screenshot::screenshot_start,
+            screenshot::screenshot_draft,
             screenshot::region::screenshot_region,
             screenshot::screenshot_history,
             screenshot::screenshot_manage,

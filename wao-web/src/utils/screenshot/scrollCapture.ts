@@ -1,59 +1,83 @@
-// Keep every vertical pixel. A narrow luminance strip is enough for comparing
-// candidate offsets, while the actual strips remain at the original resolution.
-const SAMPLES = 96
+// Compare full-resolution rows. ScreenCaptureKit can dither flat colors between frames.
+// Confirm the overlap with the original pixels before committing a strip.
+type Pixels = Uint8Array | Uint32Array
 const PIXEL_LIMIT = 16_000_000
 const HEIGHT_LIMIT = 16384
 
-function rowDifference(a: Uint8Array, b: Uint8Array, ay: number, by: number) {
-  let sum = 0
-  // Ignore the scrollbar and the edge of the selected window.
-  for (let x = 3; x < SAMPLES - 3; x++) {
-    sum += Math.min(50, Math.abs(a[ay * SAMPLES + x]! - b[by * SAMPLES + x]!))
-  }
-  return sum / (SAMPLES - 6)
+function difference(a: number, b: number) {
+  if (a === b) return 0
+  return Math.max(Math.abs((a & 255) - (b & 255)),
+    Math.abs(((a >> 8) & 255) - ((b >> 8) & 255)),
+    Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)))
 }
 
-export function findScrollOffset(previous: Uint8Array, next: Uint8Array): number | null {
-  const height = previous.length / SAMPLES
-  if (height < 32 || previous.length !== next.length || !Number.isInteger(height)) return null
+export function findScrollOffset(previous: Pixels, next: Pixels, width = 96): number | null {
+  const height = previous.length / width
+  if (width < 8 || height < 32 || previous.length !== next.length || !Number.isInteger(height)) return null
+  const margin = Math.min(16, Math.ceil(width / 32))
+  const tolerance = previous instanceof Uint32Array ? 7 : 0
   const changed: number[] = []
+  const anchor = new Uint32Array(height)
+  const right = new Uint32Array(height)
   for (let y = 0; y < height; y++) {
-    if (rowDifference(previous, next, y, y) > 1.4) changed.push(y)
+    let strongest = tolerance
+    for (let x = margin; x < width - margin; x++) {
+      const i = y * width + x
+      const delta = difference(previous[i]!, next[i]!)
+      if (delta > tolerance) right[y] = i
+      if (delta > strongest) {
+        anchor[y] = i
+        strongest = delta
+      }
+    }
+    if (strongest > tolerance) changed.push(y)
   }
-  if (changed.length < Math.max(5, height * 0.025)) return 0
-  const stride = Math.max(1, Math.floor(changed.length / 70))
-  const max = Math.floor(height * 0.8)
-  let best = -1
-  let score = Infinity
-  for (let offset = 1; offset <= max; offset++) {
+  if (!changed.length) return 0
+  // Rows unchanged at the same position include fixed headers and footers.
+  const top = changed[0]!
+  const bottom = changed[changed.length - 1]!
+  const max = Math.floor((bottom - top + 1) * 0.8)
+  const candidates: number[] = []
+  const stride = Math.max(1, Math.floor(changed.length / 100))
+  for (let shift = -max; shift <= max; shift++) {
+    if (!shift) continue
     let matches = 0
     let total = 0
-    let error = 0
-    for (let i = 0; i < changed.length; i += stride) {
-      const y = changed[i]!
-      if (y + offset >= height) break
-      const diff = rowDifference(previous, next, y + offset, y)
+    for (let k = 0; k < changed.length; k += stride) {
+      const y = changed[k]!
+      const source = y + shift
+      if (source < top || source > bottom) continue
       total++
-      if (diff <= 2) matches++
-      error += Math.min(diff, 7)
+      const i = anchor[y]!
+      const j = right[y]!
+      if (difference(previous[i + shift * width]!, next[i]!) <= tolerance &&
+          difference(previous[j + shift * width]!, next[j]!) <= tolerance) matches++
     }
-    if (total < Math.max(5, changed.length / stride * 0.15) || matches < total * 0.68) continue
-    // Prefer a longer overlap when repeated lines have equally good scores.
-    const cost = error / total + (offset / height) * 0.35
-    if (cost < score) { score = cost; best = offset }
+    if (total >= Math.max(3, changed.length / stride * 0.15) && matches >= total * 0.85) candidates.push(shift)
+    if (candidates.length > 64) return null
   }
-  if (best < 0 || score > 2.3) return null
-  // Reject unrelated pages, including a reversed scroll with matching blank rows.
-  let agreement = 0
-  let evidence = 0
-  for (const y of changed) {
-    if (y + best >= height) break
-    const before = rowDifference(previous, next, y, y)
-    const after = rowDifference(previous, next, y + best, y)
-    evidence++
-    if (after < before * 0.6 && after < 3) agreement++
-  }
-  return agreement >= Math.max(5, evidence * 0.62) ? best : null
+  const scores = candidates.map(shift => {
+    const start = Math.max(top, top - shift)
+    const end = Math.min(bottom, bottom - shift)
+    let different = 0
+    for (let y = start; y <= end; y++) {
+      if (different > (end - start + 1) * 0.1) break
+      for (let x = margin; x < width - margin; x++) {
+        if (difference(previous[(y + shift) * width + x]!, next[y * width + x]!) > tolerance) {
+          different++
+          break
+        }
+      }
+    }
+    return { shift, cost: different / (end - start + 1) }
+  }).sort((x, y) => x.cost - y.cost)
+  const best = scores[0]
+  if (!best || best.shift < 0 || best.cost > 0.08) return null
+  if (scores[1] && scores[1].cost - best.cost < 0.01) return null
+  // Only splice where both frames show moving content, outside fixed bars.
+  const cut = Math.floor((height - best.shift) / 2)
+  if (cut < top || cut + best.shift > bottom) return null
+  return best.shift
 }
 
 function canvas(width: number, height: number) {
@@ -65,22 +89,18 @@ function canvas(width: number, height: number) {
   return ctx
 }
 
-function sample(image: ImageBitmap) {
-  const ctx = canvas(SAMPLES, image.height)
-  ctx.drawImage(image, 0, 0, SAMPLES, image.height)
-  const data = ctx.getImageData(0, 0, SAMPLES, image.height).data
-  const luma = new Uint8Array(data.length / 4)
-  for (let i = 0; i < luma.length; i++) {
-    luma[i] = (data[4*i]! + 2*data[4*i+1]! + data[4*i+2]!) >> 2
-  }
+function pixels(image: ImageBitmap) {
+  const ctx = canvas(image.width, image.height)
+  ctx.drawImage(image, 0, 0)
+  const data = ctx.getImageData(0, 0, image.width, image.height).data
   ctx.canvas.width = 0
-  return luma
+  return new Uint32Array(data.buffer)
 }
 
 export class ScrollCapture {
   private strips: HTMLCanvasElement[] = []
   private last?: ImageBitmap
-  private signature?: Uint8Array
+  private signature?: Uint32Array
   private start = 0
   height = 0
   width = 0
@@ -92,9 +112,9 @@ export class ScrollCapture {
       const { width, height } = frame
       if (width * height > PIXEL_LIMIT) throw new Error('选区过大，请缩小后重试')
       if (this.last && (width !== this.width || height !== this.last.height)) throw new Error('屏幕尺寸已改变，请重新框选')
-      const signature = sample(frame)
+      const signature = pixels(frame)
       if (this.signature && this.last) {
-        const shift = findScrollOffset(this.signature, signature)
+        const shift = findScrollOffset(this.signature, signature, width)
         if (shift === null) return 'lost'
         if (!shift) return 'still'
         if (this.height + shift > HEIGHT_LIMIT || (this.height + shift) * width > PIXEL_LIMIT) return 'full'

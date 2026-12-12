@@ -170,7 +170,7 @@ describe('聊天发送与阅读', () => {
     expect(items.map(item => item.textContent?.trim())).toEqual(['提取文字', '滚动截图', 'GIF 录屏', '截图'])
     items.find(item => item.textContent?.trim() === label)!.click()
     await flushPromises()
-    expect(capture).toHaveBeenCalledWith(expect.any(String), mode)
+    expect(capture).toHaveBeenCalledWith(expect.any(String), mode, expect.any(Function))
     expect(document.querySelector('.im-capture-menu')).toBeNull()
     if (mode === 'gif') expect(w.find('img[alt="测试.gif"]').exists()).toBe(true)
     expect(send).not.toHaveBeenCalled()
@@ -215,6 +215,53 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(w.findAll('img[alt="聊天截图.png"]')).toHaveLength(1)
     expect(scissors.attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([[20, 1, '20 个附件'], [3, 20 * 1024 * 1024, '60 MB']] as const)(
+    '以插入时的草稿容量拒收，清理后可重试且只加入一次（%i 个附件）', async (count, size, reason) => {
+      vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+      const result = defer<File | null>()
+      const capture = vi.fn().mockReturnValue(result.promise)
+      vi.stubGlobal('waoCaptureChat', capture)
+      await start()
+      await w.get('button[aria-label="截图"]').trigger('click')
+      await flushPromises()
+      const accept = capture.mock.calls[0]![2] as (file: File) => string
+      const files = Array.from({ length: count }, (_, i) => {
+        const f = new File(['x'], i + '.txt', { type: 'text/plain' })
+        Object.defineProperty(f, 'size', { value: size })
+        return f
+      })
+      const drop = new Event('drop', { cancelable: true, bubbles: true })
+      Object.defineProperty(drop, 'dataTransfer', { value: { files } })
+      w.get('.im-compose').element.dispatchEvent(drop)
+      await flushPromises()
+      const gif = new File(['GIF89a'], '重试.gif', { type: 'image/gif' })
+      expect(accept(gif)).toContain(reason)
+      expect(w.find('img[alt="重试.gif"]').exists()).toBe(false)
+      await w.get('.im-draft-file .im-remove-image').trigger('click')
+      expect(accept(gif)).toBe('')
+      expect(accept(gif)).toBe('')
+      result.resolve(null)
+      await flushPromises()
+      expect(w.findAll('img[alt="重试.gif"]')).toHaveLength(1)
+    },
+  )
+
+  it('切换会话后拒收动图，让原预览保留可保存的结果', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const result = defer<File | null>()
+    const capture = vi.fn().mockReturnValue(result.promise)
+    vi.stubGlobal('waoCaptureChat', capture)
+    await start()
+    await w.get('button[aria-label="截图"]').trigger('click')
+    await flushPromises()
+    await w.setProps({ room: { ...room, id: 'next' } })
+    const accept = capture.mock.calls[0]![2] as (file: File) => string
+    expect(accept(new File(['GIF89a'], '旧.gif', { type: 'image/gif' }))).toContain('会话已切换')
+    result.resolve(null)
+    await flushPromises()
+    expect(w.find('img[alt="旧.gif"]').exists()).toBe(false)
   })
 
   it('会话变化后丢弃仍在等待的截图结果', async () => {

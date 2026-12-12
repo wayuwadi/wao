@@ -7,7 +7,7 @@ const session = { sessionId: 'test', displayIndex: 1, width: 1200, height: 900, 
 const rect = { x: 80, y: 100, width: 320, height: 190 }
 function setup(region: DesktopOverlayBridge['region']) {
   const bridge = { region, finish: vi.fn() } as unknown as DesktopOverlayBridge
-  const wrapper = mount(RegionCapture, { props: { mode: 'gif', rect, session, bridge } })
+  const wrapper = mount(RegionCapture, { attachTo: document.body, props: { mode: 'gif', rect, session, bridge } })
   return { wrapper, bridge }
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -28,6 +28,11 @@ it('finishes a capped recording once and keeps the preview after a failed delive
     expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'finish'])
     expect(region.mock.calls[0]![0]).toMatchObject({ rect, cursor: false, sessionId: 'test', displayIndex: 1 })
     expect(wrapper.get('.preview img').attributes('src')).toBe('blob:gif')
+    for (const button of wrapper.findAll('footer button')) {
+      const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      button.element.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(false)
+    }
     expect(bridge.finish).not.toHaveBeenCalled()
     vi.mocked(bridge.finish).mockRejectedValueOnce(new Error('无法保存'))
     await wrapper.get('footer .primary').trigger('click')
@@ -47,6 +52,12 @@ it('releases a running region after frame failure and allows another attempt', a
   })
   const { wrapper, bridge } = setup(region)
   try {
+    for (const control of wrapper.findAll('button, input')) {
+      const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      control.element.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(false)
+    }
+    expect(region).not.toHaveBeenCalled()
     await wrapper.get('.start').trigger('click')
     await flushPromises()
     expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'discard'])
@@ -67,7 +78,8 @@ it('cancels while a native frame is pending without saving or starting another f
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     release(new ArrayBuffer(0))
     await flushPromises()
-    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame', 'discard'])
+    // Whole-session cancellation owns cleanup. Do not restore peer overlays first.
+    expect(region.mock.calls.map(([arg]) => arg.action)).toEqual(['begin', 'frame'])
     expect(bridge.finish).not.toHaveBeenCalled()
     expect(wrapper.emitted('cancel')).toHaveLength(1)
   } finally { wrapper.unmount() }

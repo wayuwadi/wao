@@ -43,6 +43,7 @@ extern "C" {
 
 #[derive(Clone)]
 pub(crate) struct DisplayCapture {
+    pub display_id: u32,
     pub index: usize,
     pub x: f64,
     pub y: f64,
@@ -60,6 +61,8 @@ pub(crate) struct DisplayCapture {
 
 pub(crate) struct ActiveSession {
     region: Option<region::Capture>,
+    region_windows: Option<region::HiddenWindows>,
+    delivery: Option<DraftDelivery>,
     initial_mode: Option<String>,
     pub id: String,
     pub target_mode: String,
@@ -127,6 +130,101 @@ impl Inner {
     }
 }
 
+// Keep the overlay editable until its original chat confirms attachment.
+// Each attempt is claimed exactly once. Late acknowledgements cannot approve a retry.
+struct DraftDelivery {
+    image: Option<Vec<u8>>,
+    ticket: Option<String>,
+    reply: std::sync::mpsc::Sender<Result<(), String>>,
+}
+
+async fn deliver_draft(state: &ScreenshotState, id: &str, image: &[u8]) -> Result<(), String> {
+    if image.len() > 20 * 1024 * 1024 {
+        return Err("附件超过 20 MB，请保存到本地或缩小范围重试".into());
+    }
+    let (reply, receipt) = std::sync::mpsc::channel();
+    {
+        let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+        let session = guard
+            .active
+            .as_mut()
+            .filter(|s| s.id == id)
+            .ok_or("截图会话已结束")?;
+        session.delivery = Some(DraftDelivery {
+            image: Some(image.to_vec()),
+            ticket: None,
+            reply,
+        });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        receipt.recv_timeout(std::time::Duration::from_secs(8))
+    })
+    .await
+    .map_err(|_| "等待聊天确认时中断")?
+    .map_err(|_| "未收到原会话确认，请检查草稿或另存为")?
+}
+
+// Empty = pending, one byte = closed, otherwise the original PNG/GIF bytes.
+fn draft_request(
+    session: Option<&mut ActiveSession>,
+    owner: &str,
+    args: &Value,
+) -> Result<Vec<u8>, String> {
+    let Some(session) = session.filter(|s| {
+        s.id == args["sessionId"] && s.caller_label == owner && s.target_mode == "draft"
+    }) else {
+        return Ok(vec![0]);
+    };
+    let ticket = args["ticket"]
+        .as_str()
+        .filter(|t| !t.is_empty() && t.len() <= 64)
+        .ok_or("无效的插入请求")?;
+    if let Some(error) = args["error"].as_str() {
+        let delivery = session
+            .delivery
+            .as_ref()
+            .filter(|d| d.ticket.as_deref() == Some(ticket))
+            .ok_or("插入请求已过期")?;
+        let result = if error.is_empty() {
+            Ok(())
+        } else {
+            Err(error.to_string())
+        };
+        delivery.reply.send(result).map_err(|_| "插入请求已过期")?;
+        session.delivery = None;
+        return Ok(vec![]);
+    }
+    if let Some(delivery) = session.delivery.as_mut() {
+        if let Some(image) = delivery.image.take() {
+            delivery.ticket = Some(ticket.to_string());
+            return Ok(image);
+        }
+    }
+    Ok(vec![])
+}
+
+pub(super) fn poll_draft(
+    app: &tauri::AppHandle,
+    owner: &str,
+    args: &Value,
+) -> Result<Vec<u8>, String> {
+    let state = app.state::<ScreenshotState>();
+    let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
+    draft_request(guard.active.as_mut(), owner, args)
+}
+
+#[tauri::command]
+pub fn screenshot_draft(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    args: Value,
+) -> Result<tauri::ipc::Response, String> {
+    if !is_caller_label(window.label()) {
+        return Err("无权接收截图".into());
+    }
+    poll_draft(&app, window.label(), &args).map(tauri::ipc::Response::new)
+}
+
 #[cfg(target_os = "macos")]
 pub(super) enum BridgeScreenshot {
     Pending,
@@ -139,11 +237,12 @@ pub(super) fn start_bridge_capture(
     app: &tauri::AppHandle,
     label: &str,
     mode: &str,
+    draft: bool,
 ) -> Result<String, String> {
     start_capture_internal(
         app,
         format!("bridge-{label}"),
-        "return".into(),
+        if draft { "draft" } else { "return" }.into(),
         region::initial_mode(mode),
         0,
     )
@@ -292,6 +391,7 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
             }
             let png = std::slice::from_raw_parts(pngs_slice[i], lens_slice[i]).to_vec();
             out.push(DisplayCapture {
+                display_id: m["displayId"].as_u64().unwrap_or_default() as u32,
                 index: m["index"].as_u64().unwrap_or(i as u64) as usize,
                 x: m["x"].as_f64().unwrap_or(0.0),
                 y: m["y"].as_f64().unwrap_or(0.0),
@@ -320,6 +420,7 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
             .into_iter()
             .enumerate()
             .map(|(i, d)| DisplayCapture {
+                display_id: 0,
                 index: i,
                 x: d.x,
                 y: d.y,
@@ -700,7 +801,11 @@ pub(crate) fn start_capture_internal(
     let _starting = state.1.lock().map_err(|_| "截图状态锁定".to_owned())?;
     let (old, generation) = {
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定".to_owned())?;
-        if guard.active.as_ref().is_some_and(|s| s.region.is_some()) {
+        if guard
+            .active
+            .as_ref()
+            .is_some_and(|s| s.region.is_some() || s.region_windows.is_some())
+        {
             return Err("请先结束当前录屏或滚动截图".into());
         }
         if guard.saving.is_some() {
@@ -750,6 +855,8 @@ pub(crate) fn start_capture_internal(
         }
         guard.active = Some(ActiveSession {
             region: None,
+            region_windows: None,
+            delivery: None,
             initial_mode,
             id: session_id.clone(),
             target_mode,
@@ -1218,6 +1325,21 @@ pub(crate) fn trigger_from_tray(app: &tauri::AppHandle, action: &str) {
             _ => Ok(()),
         };
         if let Err(err) = res {
+            // Never bring the workspace into the recorded region to report a busy shortcut.
+            let label = handle
+                .state::<ScreenshotState>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|guard| {
+                    let session = guard.active.as_ref()?;
+                    let index = session.region_windows.as_ref()?.index;
+                    Some(format!("screenshot-overlay-{}-{index}", session.id))
+                });
+            if let Some(w) = label.and_then(|label| handle.get_webview_window(&label)) {
+                let _ = w.eval("window.dispatchEvent(new Event('wao-capture-busy'))");
+                return;
+            }
             if let Some(w) = handle.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -1307,7 +1429,7 @@ pub async fn screenshot_start(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     args: Option<Value>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<String, String> {
     if !is_caller_label(window.label()) {
         return Err("当前窗口无权发起截图".into());
     }
@@ -1317,7 +1439,7 @@ pub async fn screenshot_start(
     let initial_mode = region::initial_mode(opts["mode"].as_str().unwrap_or(""));
     let delay_ms = opts.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
     tauri::async_runtime::spawn_blocking(move || {
-        start_capture_internal(&app, caller, target_mode, initial_mode, delay_ms).map(|_| ())
+        start_capture_internal(&app, caller, target_mode, initial_mode, delay_ms)
     })
     .await
     .map_err(|_| "截图任务被取消".to_owned())?
@@ -1358,7 +1480,7 @@ pub fn screenshot_session(
     Ok(json!({
         "sessionId": session.id,
         "displayIndex": d.index,
-        "targetMode": session.target_mode,
+        "targetMode": if session.target_mode == "draft" { "return" } else { &session.target_mode },
         "initialMode": session.initial_mode,
         "historyCount": guard.history.len(),
         "x": d.x,
@@ -1534,13 +1656,18 @@ pub async fn screenshot_finish(
     let download = args["download"] == true;
     if action == "save" && !download {
         for (label, w) in app.webview_windows() {
-            if label.starts_with(&format!("screenshot-overlay-{session_id}-")) {
+            if label.starts_with(&format!("screenshot-overlay-{session_id}-"))
+                && w.is_visible().unwrap_or(false)
+            {
                 let _ = w.hide();
                 hidden.push(w);
             }
         }
     }
     let outcome: Result<bool, String> = match action.as_str() {
+        "return" if target_mode == "draft" => {
+            deliver_draft(&state, &session_id, &png).await.map(|_| true)
+        }
         "copy" if gif => region::copy_gif(&png).map(|_| true),
         "copy" => platform_copy_png(&png).map(|_| true),
         "save" if download => app
@@ -1583,13 +1710,17 @@ pub async fn screenshot_finish(
         .map(|_| true),
         _ => Ok(true),
     };
-    let bridge_return = action == "return" && caller_label.starts_with("bridge-");
+    let draft_return = action == "return" && target_mode == "draft";
+    let bridge_return = !draft_return && action == "return" && caller_label.starts_with("bridge-");
     {
         let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
         if guard.saving.as_ref() != Some(&session_id) {
             return Err("截图会话已结束".into());
         }
         guard.saving = None;
+        if let Some(session) = guard.active.as_mut() {
+            session.delivery = None;
+        }
         if action == "save" && download && args["checkpoint"] == true {
             // Keep every monitor's editable overlay until the install succeeds.
             outcome?;
@@ -1630,7 +1761,7 @@ pub async fn screenshot_finish(
             wao_screenshot_feedback();
         }
     }
-    if bridge_return {
+    if bridge_return || draft_return {
         focus_caller_window(&app, &caller_label);
         return Ok(json!({ "ok": true }));
     }
@@ -1665,6 +1796,7 @@ pub async fn screenshot_finish(
                     "screenshot-result",
                     json!({
                         "resultId": result_id,
+                        "sessionId": session_id,
                         "action": action,
                         "width": sw,
                         "height": sh,
@@ -2110,17 +2242,65 @@ mod tests {
     }
 
     #[test]
+    fn draft_delivery_is_bound_to_owner_session_and_attempt() {
+        let mut session = ActiveSession {
+            id: "session".into(),
+            caller_label: "bridge-test".into(),
+            target_mode: "draft".into(),
+            region: None,
+            region_windows: None,
+            initial_mode: None,
+            displays: vec![],
+            delivery: None,
+        };
+        for (ticket, error) in [("first", "附件总量超限"), ("retry", "")] {
+            let (reply, receipt) = std::sync::mpsc::channel();
+            session.delivery = Some(DraftDelivery {
+                image: Some(b"GIF89a".to_vec()),
+                ticket: None,
+                reply,
+            });
+            let args = json!({"sessionId":"session","ticket":ticket});
+            let mut request =
+                |owner: &str, args: &Value| draft_request(Some(&mut session), owner, args);
+            assert_eq!(request("other", &args).unwrap(), vec![0]);
+            assert_eq!(
+                request("bridge-test", &json!({"sessionId":"old"})).unwrap(),
+                vec![0]
+            );
+            assert_eq!(request("bridge-test", &args).unwrap(), b"GIF89a");
+            assert!(request("bridge-test", &args).unwrap().is_empty());
+            assert!(request(
+                "bridge-test",
+                &json!({"sessionId":"session","ticket":"late","error":""})
+            )
+            .is_err());
+            assert!(receipt.try_recv().is_err());
+            request(
+                "bridge-test",
+                &json!({"sessionId":"session","ticket":ticket,"error":error}),
+            )
+            .unwrap();
+            assert_eq!(receipt.try_recv().unwrap().is_ok(), error.is_empty());
+            assert!(session.delivery.is_none());
+        }
+    }
+
+    #[test]
     fn protocol_readers_return_stored_png_and_ignore_unknown_ids() {
         let state = ScreenshotState::default();
         {
             let mut guard = state.0.lock().unwrap();
             guard.active = Some(ActiveSession {
                 region: None,
+                region_windows: None,
+                delivery: None,
                 initial_mode: None,
                 id: "sess1".into(),
                 target_mode: "free".into(),
                 caller_label: "main".into(),
                 displays: vec![DisplayCapture {
+                    display_id: 1,
                     index: 0,
                     x: 0.0,
                     y: 0.0,

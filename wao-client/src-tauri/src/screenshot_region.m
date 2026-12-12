@@ -46,9 +46,49 @@ static NSData *wao_encode_gif(NSArray<NSData *> *frames, NSArray<NSNumber *> *ti
   return ok && out.length <= 40 * 1024 * 1024 ? out : nil;
 }
 
-void wao_region_release(void *ptr);
+typedef struct {
+  uint32_t displayId;
+  double x, y, width, height, scale;
+} WaoDisplay;
 
-void *wao_region_open(void *nsWindow, double dx, double dy, double x, double y,
+static BOOL wao_display_matches(WaoDisplay d, uint32_t displayId, CGRect bounds, double scale) {
+  return d.displayId && d.displayId == displayId && d.scale == scale &&
+      CGRectEqualToRect(bounds, CGRectMake(d.x, d.y, d.width, d.height));
+}
+
+int wao_layout_matches(const WaoDisplay *expected, size_t count) {
+  __block BOOL matches = NO;
+  wao_run_on_main_sync(^{
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (!count || count != screens.count) return;
+    for (size_t i = 0; i < count; i++) {
+      WaoDisplay d = expected[i];
+      if (!d.displayId || !CGDisplayIsActive(d.displayId)) return;
+      CGRect bounds = CGDisplayBounds(d.displayId);
+      BOOL found = NO;
+      for (NSScreen *screen in screens) {
+        uint32_t displayId = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        if (wao_display_matches(d, displayId, bounds, screen.backingScaleFactor)) { found = YES; break; }
+      }
+      if (!found) return;
+    }
+    matches = YES;
+  });
+  return matches;
+}
+
+static const NSUInteger WaoGifBudget = 48 * 1024 * 1024;
+static BOOL wao_append_frame(WaoRegion *region, NSData *data, NSNumber *now) {
+  if (region.stored >= WaoGifBudget || data.length > WaoGifBudget - region.stored) return NO;
+  [region.times addObject:now];
+  [region.frames addObject:data];
+  region.stored += data.length;
+  return YES;
+}
+
+void wao_region_release(void *ptr, int restore);
+
+void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, double y,
                       double w, double h, double scale, int gif, int cursor) {
   @autoreleasepool {
     if (@available(macOS 14.0, *)) {
@@ -113,8 +153,7 @@ void *wao_region_open(void *nsWindow, double dx, double dy, double x, double y,
         if (!content) break;
         display = nil;
         for (SCDisplay *d in content.displays) {
-          CGRect bounds = CGDisplayBounds(d.displayID);
-          if (fabs(bounds.origin.x-dx)<0.5 && fabs(bounds.origin.y-dy)<0.5) { display = d; break; }
+          if (d.displayID == displayId) { display = d; break; }
         }
         [excluded removeAllObjects];
         found = foundBorder = NO;
@@ -128,7 +167,7 @@ void *wao_region_open(void *nsWindow, double dx, double dy, double x, double y,
         if (found && foundBorder) break;
       }
       if (!display || !found || !foundBorder) {
-        wao_region_release((__bridge_retained void *)region);
+        wao_region_release((__bridge_retained void *)region, 1);
         return NULL;
       }
       region.filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
@@ -149,7 +188,7 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
         if (!data) return -3;
       } else {
         if (!CGPreflightScreenCaptureAccess()) return -2;
-        if (region.gif && (region.frames.count >= 200 || region.stored >= 48*1024*1024 ||
+        if (region.gif && (region.frames.count >= 200 || region.stored >= WaoGifBudget ||
             (region.times.count && NSProcessInfo.processInfo.systemUptime - region.times[0].doubleValue >= 20))) return 2;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         __block id image = nil;
@@ -163,10 +202,7 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
         data = wao_encode_cgimage_png((__bridge CGImageRef)image);
         if (!data.length) return -1;
         if (region.gif) {
-          [region.times addObject:now];
-          [region.frames addObject:data];
-          region.stored += data.length;
-          return 1;
+          return wao_append_frame(region, data, now) ? 1 : 2;
         }
       }
       *bytes = malloc(data.length);
@@ -179,13 +215,13 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
   }
 }
 
-void wao_region_release(void *ptr) {
+void wao_region_release(void *ptr, int restore) {
   WaoRegion *region = (__bridge_transfer WaoRegion *)ptr;
   dispatch_async(dispatch_get_main_queue(), ^{
     [region.border orderOut:nil];
     [region.border close];
     NSWindow *win = region.window;
-    if (win.visible) {
+    if (restore && win.visible) {
       [win setFrame:region.original display:YES];
       [win makeKeyAndOrderFront:nil];
     }

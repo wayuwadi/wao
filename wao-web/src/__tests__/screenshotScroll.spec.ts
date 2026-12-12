@@ -28,3 +28,36 @@ describe('scroll capture alignment', () => {
     expect(findScrollOffset(rows(0), new Uint8Array(96 * 420))).toBeNull()
   })
 })
+
+function list(start: number, numbered = true) {
+  return Uint8Array.from({ length: 96 * 480 }, (_, i) => {
+    const y = start + Math.floor(i / 96)
+    const row = Math.floor(y / 32)
+    const line = (y + 32) % 32
+    const x = i % 96
+    if (line > 19) return 255
+    if (numbered && x === 9 && line === 8) return row + 40
+    return (line * 7 + x) % 200
+  })
+}
+
+it.each([12, 32, 44, 76])('preserves a single distinguishing pixel per 32px row after %i px', shift => {
+  expect(findScrollOffset(list(0), list(shift))).toBe(shift)
+})
+it('rejects reverse, ambiguous repeated rows and scrolls without enough overlap', () => {
+  expect(findScrollOffset(list(0), list(-12))).toBeNull()
+  expect(findScrollOffset(list(0, false), list(12, false))).toBeNull()
+  expect(findScrollOffset(list(0), list(410))).toBeNull()
+})
+
+it('checks full RGB rows despite small frame-to-frame dithering', () => {
+  function image(start: number, jitter: number) {
+    return Uint32Array.from(list(start), (value, i) => {
+      const n = i % 96 === 9 && (Math.floor(i / 96) + start + 32) % 32 === 8 ? value * 11 % 190 : value
+      return 0xff000000 | (n << 16) | (n << 8) | (n ^ (i % 2 ? jitter : 0))
+    })
+  }
+  for (const jump of [12, 32, 44, 76]) expect(findScrollOffset(image(0, 0), image(jump, 3))).toBe(jump)
+  expect(findScrollOffset(image(0, 0), image(-12, 3))).toBeNull()
+  expect(findScrollOffset(image(0, 0), image(0, 3))).toBe(0)
+})

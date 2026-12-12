@@ -20,6 +20,13 @@ const status = ref('')
 const error = ref('')
 const preview = ref('')
 const busy = ref(false)
+const occupied = ref(false)
+let noticeTimer: number | undefined
+function showBusy() {
+  occupied.value = true
+  window.clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => { occupied.value = false }, 1800)
+}
 const tooLarge = ref(false)
 const pos = computed(() => {
   const { rect, session } = props
@@ -82,7 +89,8 @@ async function capture() {
         const state = await scroll.add(bytes)
         if (state === 'full') { limit = true; break }
         lost = state === 'lost'
-        status.value = lost ? '未接上，请向上回滚一点' : scroll.height + ' px  ·  在选区内缓慢向下滚动'
+        const hint = state === 'still' ? '画面未变，请缓慢向下滚动' : '在选区内缓慢向下滚动'
+        status.value = lost ? '未接上，请回到上次位置' : scroll.height + ' px  ·  ' + hint
       }
       if (stopped || cancelled || disposed) break
       const interval = gif ? 1000 / fps.value : 180
@@ -112,7 +120,8 @@ async function capture() {
   } catch (e) {
     error.value = String(e)
   } finally {
-    if (opened) await request('discard').catch(() => {})
+    if (opened && !cancelled && !disposed) await request('discard').catch(() => {})
+    if (!opened && !preview.value && !disposed && !cancelled) await request('back').catch(() => {})
     scroll.dispose()
     if (!disposed && !preview.value) {
       stage.value = 'setup'
@@ -159,7 +168,7 @@ defineExpose({
 function cancel() {
   if (busy.value || stage.value === 'finishing') return
   if (stage.value === 'live' || stage.value === 'opening') cancelled = true
-  else if (stage.value === 'setup') emit('back')
+  else if (stage.value === 'setup') void request('back').then(() => emit('back')).catch(e => { error.value = String(e) })
   else emit('cancel')
 }
 function retry() {
@@ -169,6 +178,7 @@ function retry() {
 }
 function keyboard(event: KeyboardEvent) {
   if (event.key !== 'Escape' && event.key !== 'Enter') return
+  if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('button, input, textarea, select, [contenteditable]')) return
   event.preventDefault()
   if (event.repeat || busy.value) return
   if (event.key === 'Escape') cancel()
@@ -176,9 +186,14 @@ function keyboard(event: KeyboardEvent) {
   else if (stage.value === 'live') stopped = true
   else if (stage.value === 'preview') void deliver(insert ? 'return' : 'copy')
 }
-onMounted(() => window.addEventListener('keydown', keyboard, true))
+onMounted(() => {
+  window.addEventListener('keydown', keyboard, true)
+  window.addEventListener('wao-capture-busy', showBusy)
+})
 onBeforeUnmount(() => {
   disposed = true
+  window.clearTimeout(noticeTimer)
+  window.removeEventListener('wao-capture-busy', showBusy)
   clearPreview()
   window.removeEventListener('keydown', keyboard, true)
 })
@@ -205,7 +220,7 @@ onBeforeUnmount(() => {
       <div class="media" :class="{ animation: gif }"><img :src="preview" :alt="gif ? 'GIF 录屏预览' : '滚动截图预览'"></div>
       <p v-if="error" role="alert">{{ error }}</p>
       <footer>
-        <span>{{ status }}</span>
+        <span>{{ occupied ? '请先完成当前采集' : status }}</span>
         <button :disabled="busy" @click="retry">{{ gif ? '重新录制' : '重新截图' }}</button>
         <button v-if="!gif" :disabled="busy" @click="deliver('pin')">贴图</button>
         <button :disabled="busy" @click="deliver('save', true)">存到下载</button>
@@ -216,7 +231,7 @@ onBeforeUnmount(() => {
       </footer>
     </section>
     <section v-else class="panel live">
-      <i :class="{ recording: gif }"></i><span>{{ status }}</span>
+      <i :class="{ recording: gif }"></i><span>{{ occupied ? '请先完成当前采集' : status }}</span>
       <button :disabled="stage === 'finishing'" @click="cancel">取消</button>
       <button class="primary" :disabled="stage !== 'live'" @click="stop">{{ gif ? '结束录制' : '完成' }}</button>
     </section>
