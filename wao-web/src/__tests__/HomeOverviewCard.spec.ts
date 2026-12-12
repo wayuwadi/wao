@@ -71,7 +71,27 @@ beforeEach(() => {
 })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
 
-describe('首页四等分信息卡片', () => {
+describe('首页概览卡片', () => {
+  it('额度浮层按首页可见空间调整，切换额度继续适配，关闭时停止测量', async () => {
+    const { wrapper } = setup()
+    await flushPromises()
+    const anchor = wrapper.get<HTMLElement>('.home-overview').element
+    const scene = anchor.parentElement!
+    scene.classList.add('home-rest-welcome', 'is-wao-time')
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 50, 320, 180))
+    const bounds = vi.spyOn(scene, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 500))
+    const room = () => anchor.style.getPropertyValue('--overview-room')
+    await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
+    expect(room()).toBe('438px')
+    await wrapper.get('[aria-controls="home-agy-details"]').trigger('click')
+    bounds.mockReturnValue(new DOMRect(0, 0, 360, 410))
+    window.dispatchEvent(new Event('resize'))
+    expect(room()).toBe('348px')
+    await wrapper.get('[aria-label="关闭 Agy 额度详情"]').trigger('click')
+    window.dispatchEvent(new Event('resize'))
+    expect(room()).toBe('')
+  })
+
   it('加载真实卦象、通用周剩余和官方重置时间，官方零张优先于手工值', async () => {
     const { wrapper } = setup()
     await flushPromises()

@@ -209,6 +209,26 @@ watch(owner, identity => {
   void load()
   void loadAgy()
 }, { immediate: true, flush: 'sync' })
+// The home scene clips its animation. Keep long details scrollable within the same bounds.
+watch(() => open.value || agyOpen.value, (visible, _, onCleanup) => {
+  const anchor = region.value
+  const scene = anchor?.closest('.home-rest-welcome')
+  if (!visible || !anchor || !scene) return
+  const measure = () => {
+    const room = Math.min(scene.getBoundingClientRect().bottom, window.innerHeight) - anchor.getBoundingClientRect().top
+    anchor.style.setProperty('--overview-room', Math.max(0, room - 12) + 'px')
+  }
+  measure()
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+  observer?.observe(scene)
+  observer?.observe(anchor)
+  window.addEventListener('resize', measure)
+  onCleanup(() => {
+    observer?.disconnect()
+    window.removeEventListener('resize', measure)
+    anchor.style.removeProperty('--overview-room')
+  })
+}, { flush: 'post' })
 async function showDetails(event: MouseEvent) {
   tianren.value?.close()
   agyOpen.value = false
@@ -347,7 +367,26 @@ onBeforeUnmount(() => {
 small { font-size: 10px; line-height: 1.4; color: var(--wao-text-3); overflow-wrap: anywhere; }
 .attention, .overview-attention { color: var(--wao-warning-text, var(--wao-primary-text)); }
 .overview-attention { font-size: 11px; margin: 5px 0 0; }
-.overview-details { position: absolute; top: calc(100% + 8px); left: 0; width: 100%; box-sizing: border-box; max-height: min(60dvh, 520px); overflow: auto; z-index: 80; border: 1px solid var(--wao-line-control); border-radius: 12px; padding: 16px; background: var(--wao-bg-card); color: var(--wao-text); box-shadow: 0 8px 30px #0002; overflow-wrap: anywhere; }
+.overview-details {
+  --room: var(--overview-room, 100dvh);
+  --offset: min(calc(100% + var(--wao-space-1)), max(0px, calc(var(--room) - 200px)));
+  position: absolute;
+  z-index: 1;
+  top: var(--offset);
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: min(60dvh, 520px, calc(var(--room) - var(--offset)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-card);
+  padding: var(--wao-space-2);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-pop);
+}
 .overview-details header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .overview-details button { border: 1px solid var(--wao-line-control); border-radius: 6px; padding: 5px 8px; background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; font-size: 12px; cursor: pointer; }
 .overview-details button:disabled { opacity: .6; cursor: default; }

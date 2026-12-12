@@ -212,7 +212,8 @@ function write(replay = false) { begin('writing', replay) }
 .home-rest-copy .entry-error { color:var(--wao-danger); }
 
 .home { height: 100%; min-width: 0; display: flex; }
-.home-day { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+/* Keep the header's popovers above the copy and animated companions. */
+.home-day { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .home-day-aside { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
 .wao-time-controls { display: inline-flex; align-items: center; gap: 6px; }
 .wao-time-trigger {
@@ -311,6 +312,9 @@ function write(replay = false) { begin('writing', replay) }
   --wao-primary-soft: var(--wao-time-accent-soft);
   --wao-primary-text: var(--wao-time-accent-bright);
   --wao-primary-line: var(--wao-time-border-strong);
+}
+.home-rest-welcome.is-wao-time .home-day :deep(.overview-details) {
+  background-color: var(--wao-time-bg);
 }
 .home-rest-welcome.is-wao-time .wao-time-signature > span {
   color: var(--wao-time-accent-bright);
