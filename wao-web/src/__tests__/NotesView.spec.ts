@@ -1983,39 +1983,26 @@ describe('小记集中记录空间', () => {
     wrapper.unmount()
   })
 
-  it('有未保存正文时按个人间隔提醒进入全屏，进入全屏后停止提醒', async () => {
-    const preferences = usePreferenceStore()
-    preferences.loaded = true
-    preferences.noteFullscreenReminder = { enabled: true, delayMinutes: 1 }
+  it('长时间写作不弹全屏提醒，手动切换全屏保留正文与草稿', async () => {
+    usePreferenceStore().loaded = true
     vi.useFakeTimers()
     const wrapper = mount(NoteComposer, { global: { stubs: { MarkdownEditor: Editor } } })
-    await wrapper.find('textarea').setValue('继续写下去的想法')
-    await vi.advanceTimersByTimeAsync(60_000)
-    await flushPromises()
-    expect(wrapper.find('.fullscreen-reminder').text()).toContain('来全屏专心创作')
-    expect(wrapper.classes()).toContain('reminder-active')
-    expect(wrapper.find('.composer-heading .fullscreen-toggle').attributes('aria-describedby'))
-      .toBe(wrapper.find('.fullscreen-reminder').attributes('id'))
-    await wrapper.findAll('.fullscreen-reminder button').find(button => button.text() === '稍后提醒')!.trigger('click')
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(false)
-    expect(wrapper.classes()).not.toContain('reminder-active')
-    await vi.advanceTimersByTimeAsync(60_000)
-    await flushPromises()
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(true)
-    await wrapper.find('[aria-label="关闭全屏提醒"]').trigger('click')
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(false)
-    await wrapper.find('textarea').setValue('继续写下去的想法，再补一行')
-    await vi.advanceTimersByTimeAsync(60_000)
-    await flushPromises()
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(true)
-    await wrapper.find('.fullscreen-reminder .reminder-enter').trigger('click')
-    expect(wrapper.classes()).toContain('fullscreen')
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(false)
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(wrapper.find('.fullscreen-reminder').exists()).toBe(false)
-    wrapper.unmount()
-    vi.useRealTimers()
+    try {
+      const body = '继续写下去的想法'
+      await wrapper.get('textarea').setValue(body)
+      await vi.advanceTimersByTimeAsync(16 * 60_000)
+      expect(wrapper.find('.fullscreen-reminder').exists()).toBe(false)
+      expect(wrapper.classes()).not.toContain('fullscreen')
+      await wrapper.get('[aria-label="全屏编辑"]').trigger('click')
+      expect(wrapper.classes()).toContain('fullscreen')
+      await wrapper.get('[aria-label="退出全屏"]').trigger('click')
+      expect(wrapper.classes()).not.toContain('fullscreen')
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe(body)
+      expect(readNoteDraft('wao-quick-note-draft-v1:wg')).toContain(body)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it.each([false, true])('小记选区通用待办保留正文与草稿，正确区分已保存来源：%s', async saved => {

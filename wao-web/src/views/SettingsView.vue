@@ -26,7 +26,6 @@ import {
   usePreferenceStore,
   type Celebration,
   type ControlStyle,
-  type NoteFullscreenReminderSettings,
   type WeekStart,
 } from '@/stores/preferences'
 import { useUiStore } from '@/stores/ui'
@@ -39,7 +38,6 @@ import ProjectNotificationSettingsPanel from '@/components/settings/ProjectNotif
 import { useTheme, type ThemeMode } from '@/composables/theme'
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS, SETTINGS_ENTRIES, isSettingsSection, settingsDestination, normalizeSettingsTab, settingsCategory } from '@/utils/settingsNavigation'
 import { desktopHost } from '@/utils/desktopHost'
-import { readReminderDraft, rememberReminderDraft } from '@/utils/settingsReminderDraft'
 
 const session = useSessionStore()
 const theme = useTheme()
@@ -171,11 +169,6 @@ function confirmCurrentSettings(): boolean {
       && !notificationSettingsPanel.value.confirmLeave()) return false
   if (tab.value === 'pet' && webPetPanel.value && !webPetPanel.value.confirmLeave()) return false
   if (tab.value === 'notes' && discoveryPanel.value && !discoveryPanel.value.confirmLeave()) return false
-  if (tab.value === 'notes' && noteReminderSaving.value) {
-    toast('小记提醒正在保存，请稍后再离开')
-    return false
-  }
-  if (tab.value === 'notes' && noteReminderDirty.value && !window.confirm('小记提醒还有未保存的修改，确认离开吗？')) return false
   return true
 }
 onUnmounted(removeWebhookRouteGuard)
@@ -229,14 +222,6 @@ const personalPreferenceSaving = ref<'weekStart' | 'celebration' | ''>('')
 const personalPreferenceError = ref('')
 const lastPersonalPreferenceAttempt = ref<{ key: 'weekStart' | 'celebration'; value: WeekStart | Celebration } | null>(null)
 
-const reminderDraft = readReminderDraft(session.currentUser.id)
-const noteReminderForm = reactive<NoteFullscreenReminderSettings>(reminderDraft ?? { ...preferences.noteFullscreenReminder })
-const noteReminderBaseline = ref({ ...preferences.noteFullscreenReminder })
-const noteReminderDirty = computed(() => noteReminderForm.enabled !== noteReminderBaseline.value.enabled
-  || noteReminderForm.delayMinutes !== noteReminderBaseline.value.delayMinutes)
-const noteReminderStorageError = ref('')
-const noteReminderSaving = ref(false)
-const noteReminderError = ref('')
 watch(
   [() => preferences.loaded, () => preferences.controlStyle],
   ([loaded, style]) => {
@@ -256,33 +241,8 @@ watch(
   { immediate: true },
 )
 
-watch(
-  [() => preferences.loaded, () => preferences.noteFullscreenReminder.enabled, () => preferences.noteFullscreenReminder.delayMinutes],
-  ([loaded, enabled, delayMinutes]) => {
-    if (!loaded) return
-    const keepDraft = noteReminderDirty.value
-    noteReminderBaseline.value = { enabled, delayMinutes }
-    if (noteReminderSaving.value || keepDraft) return
-    Object.assign(noteReminderForm, { enabled, delayMinutes })
-  },
-  { immediate: true },
-)
-
-watch([() => noteReminderForm.enabled, () => noteReminderForm.delayMinutes, noteReminderDirty], () => {
-  noteReminderStorageError.value = rememberReminderDraft(session.currentUser.id, noteReminderDirty.value ? { ...noteReminderForm } : null)
-    ? '' : '浏览器暂不能保留提醒草稿，刷新前请先保存。'
-})
-function protectReminderUnload(event: BeforeUnloadEvent) {
-  if (!noteReminderDirty.value) return
-  event.preventDefault()
-  event.returnValue = ''
-}
-window.addEventListener('beforeunload', protectReminderUnload)
-onUnmounted(() => window.removeEventListener('beforeunload', protectReminderUnload))
-
 async function reloadPreferences() {
   controlStyleError.value = ''
-  noteReminderError.value = ''
   personalPreferenceError.value = ''
   await preferences.load(true)
 }
@@ -334,20 +294,6 @@ async function saveControlStyle(style: ControlStyle) {
     controlStyleError.value = error instanceof Error ? error.message : '界面控件风格保存失败'
   } finally {
     controlStyleSaving.value = false
-  }
-}
-
-async function saveNoteReminderPreferences() {
-  if (noteReminderSaving.value) return
-  noteReminderSaving.value = true
-  noteReminderError.value = ''
-  try {
-    await preferences.setNoteFullscreenReminder({ ...noteReminderForm })
-    toast('小记全屏提醒设置已保存', 'ri-checkbox-circle-line')
-  } catch (error) {
-    noteReminderError.value = error instanceof Error ? error.message : '小记全屏提醒设置保存失败'
-  } finally {
-    noteReminderSaving.value = false
   }
 }
 
@@ -767,56 +713,6 @@ async function bindFeishu() {
         <template v-else-if="tab === 'notes'">
           <h1 class="s-h1">小记与 AI</h1>
           <div class="card note-ai-defaults-preferences"><h2 class="card-title">保存后的 AI 整理</h2><NoteAiSettingsForm ref="noteAi" progressive /></div>
-          <details data-field="note-reminder" class="settings-disclosure"><summary>编辑中的未保存提醒{{ noteReminderDirty ? ' · 待保存' : '' }}</summary>
-          <div class="card thin note-reminder-preferences">
-            <div class="card-row wrap">
-              <div>
-                <div class="card-title">小记全屏提醒</div>
-                <div class="pref-desc">编辑内容一段时间未保存时，轻声提示进入全屏；只在小记编辑器内显示。</div>
-              </div>
-              <span v-if="noteReminderSaving" class="connected"><span class="c-dot"></span>保存中…</span>
-              <span v-else-if="preferences.loaded && !preferences.loadError && !noteReminderError" class="connected"><span class="c-dot"></span>{{ noteReminderDirty ? '有未保存修改' : '已保存' }}</span>
-            </div>
-            <div v-if="preferences.loadError || noteReminderError" class="preference-error" role="alert">
-              <span>{{ noteReminderError || preferences.loadError }}</span>
-              <button type="button" class="btn-ghost sm" :disabled="preferences.loading || noteReminderSaving" @click="reloadPreferences">
-                {{ preferences.loading ? '重新读取中…' : '重新读取' }}
-              </button>
-              <button v-if="noteReminderError" type="button" class="btn-ghost sm" :disabled="noteReminderSaving || !noteReminderDirty" @click="saveNoteReminderPreferences">重试保存</button>
-            </div>
-            <div v-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></div>
-            <template v-else-if="!preferences.loadError">
-              <div class="pref-row">
-                <div class="pref-main">
-                  <div class="pref-name">启用未保存提醒</div>
-                  <div class="pref-desc">提醒会显示「进入全屏」「稍后提醒」和关闭操作。</div>
-                </div>
-                <button type="button" class="toggle" :class="{ on: noteReminderForm.enabled }" aria-label="启用小记全屏提醒" :aria-pressed="noteReminderForm.enabled" :disabled="noteReminderSaving" @click="noteReminderForm.enabled = !noteReminderForm.enabled"><span class="knob"></span></button>
-              </div>
-              <div class="pref-row">
-                <div class="pref-main">
-                  <div class="pref-name">提醒间隔</div>
-                  <div class="pref-desc">从最近一次编辑开始计时；保存后自动退出全屏。</div>
-                </div>
-                <select v-model.number="noteReminderForm.delayMinutes" class="value-select" aria-label="小记全屏提醒间隔" :disabled="noteReminderSaving || !noteReminderForm.enabled">
-                  <option :value="1">1 分钟</option>
-                  <option :value="2">2 分钟</option>
-                  <option :value="3">3 分钟</option>
-                  <option :value="5">5 分钟</option>
-                  <option :value="10">10 分钟</option>
-                  <option :value="15">15 分钟</option>
-                </select>
-              </div>
-              <div class="preference-actions">
-                <span>{{ noteReminderStorageError || '本组独立保存；未保存的草稿保留在此浏览器。' }}</span>
-                <button type="button" class="btn-primary" :disabled="noteReminderSaving || !noteReminderDirty" @click="saveNoteReminderPreferences">
-                  {{ noteReminderSaving ? '保存中…' : '保存提醒设置' }}
-                </button>
-              </div>
-            </template>
-          </div>
-
-          </details>
         </template>
         <KeepAlive><NoteDiscoveryPreference data-field="discovery" v-if="tab === 'notes'" :key="session.userId" ref="discoveryPanel" /></KeepAlive>
 
@@ -946,8 +842,6 @@ async function bindFeishu() {
 .identity .initial { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: var(--wao-radius-pill); color: var(--wao-primary-text); background: var(--wao-primary-soft); font-size: var(--wao-font-section); }
 .identity .edit-profile { color: var(--wao-primary-text); flex: none; font-size: var(--wao-font-body); }
 .settings-back { display: flex; align-items: center; gap: 6px; margin: 0 0 20px; padding: 0; border: 0; background: transparent; color: var(--wao-text-weak); cursor: pointer; font-size: var(--wao-font-caption); }
-.settings-disclosure { margin-top: 22px; }
-.settings-disclosure > summary { padding: 10px 0; font-size: var(--wao-font-help); color: var(--wao-text-3); cursor: pointer; }
 
 
 .card {
@@ -1109,7 +1003,6 @@ async function bindFeishu() {
 .preference-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 2px; color: var(--wao-danger); font-size: var(--wao-font-help); }
 .preference-loading { display: flex; align-items: center; gap: 7px; padding: 16px 0 2px; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .preference-loading i { animation: preference-spin 1s linear infinite; }
-.preference-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
 @keyframes preference-spin { to { transform: rotate(360deg); } }
 .toggle:disabled { opacity: .55; cursor: not-allowed; }
 .btn-ghost:disabled { opacity: .55; cursor: not-allowed; }
@@ -1597,9 +1490,7 @@ async function bindFeishu() {
   .theme-caption { gap: 2px; font-size: var(--wao-font-help); }
   .theme-preview { height: 48px; }
   .identity .edit-profile { display: none; }
-  .preference-actions { align-items: stretch; flex-direction: column; }
   .control-style-options { grid-template-columns: 1fr; }
-  .preference-actions .btn-primary { justify-content: center; }
 
   .scontent { padding: 16px 12px 28px; }
   .card { padding: 14px; }

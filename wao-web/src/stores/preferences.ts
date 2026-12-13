@@ -14,7 +14,6 @@ export type Celebration = '细腻纸屑' | '关闭'
 export type ControlStyle = 'system' | 'minimal' | 'detailed'
 const KEYS = { weekStart: 'week-start', celebration: 'celebration' } as const
 const DEFAULT_PROJECT_KEY = 'default-project'
-const NOTE_FULLSCREEN_REMINDER_KEY = 'note-fullscreen-reminder-v1'
 const NOTE_AI_DEFAULTS_KEY = 'note-ai-defaults-v1'
 const CONTROL_STYLE_KEY = 'control-style-v1'
 const PAGE_LAYOUT_KEY = 'page-layout-style-v1'
@@ -40,11 +39,6 @@ function writeLocalHomeWaoTime(ownerId: string, settings: HomeWaoTimeSettings) {
   }
 }
 
-export interface NoteFullscreenReminderSettings {
-  enabled: boolean
-  delayMinutes: 1 | 2 | 3 | 5 | 10 | 15
-}
-
 export interface NoteAiDefaults {
   title: boolean
   polish: boolean
@@ -54,29 +48,8 @@ export interface NoteAiDefaults {
   maxConcurrent: number
 }
 
-const DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS: NoteFullscreenReminderSettings = {
-  enabled: true,
-  delayMinutes: 1,
-}
-
 const DEFAULT_NOTE_AI_DEFAULTS: NoteAiDefaults = {
   title: true, polish: true, image: true, executionMode: 'parallel', maxConcurrent: 0,
-}
-
-const NOTE_REMINDER_DELAYS: NoteFullscreenReminderSettings['delayMinutes'][] = [1, 2, 3, 5, 10, 15]
-
-function parseNoteFullscreenReminderSettings(value: string): NoteFullscreenReminderSettings {
-  try {
-    const parsed = JSON.parse(value) as Partial<NoteFullscreenReminderSettings>
-    return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS.enabled,
-      delayMinutes: NOTE_REMINDER_DELAYS.includes(parsed.delayMinutes as NoteFullscreenReminderSettings['delayMinutes'])
-        ? parsed.delayMinutes as NoteFullscreenReminderSettings['delayMinutes']
-        : DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS.delayMinutes,
-    }
-  } catch {
-    return { ...DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS }
-  }
 }
 
 function parseNoteAiDefaults(value: string): NoteAiDefaults {
@@ -103,7 +76,6 @@ export const usePreferenceStore = defineStore('preferences', () => {
   const pageLayoutStyle = ref<PageLayoutStyle>('unified')
   const effectiveControlStyle = computed(() => controlStyle.value === 'detailed' ? 'detailed' : 'minimal')
   const compactControls = computed(() => effectiveControlStyle.value === 'minimal')
-  const noteFullscreenReminder = ref<NoteFullscreenReminderSettings>({ ...DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS })
   const noteAiDefaults = ref<NoteAiDefaults>({ ...DEFAULT_NOTE_AI_DEFAULTS })
   const memberId = ref('')
   const homeWaoTime = ref<HomeWaoTimeSettings>(readLocalHomeWaoTime(memberId.value))
@@ -127,7 +99,6 @@ export const usePreferenceStore = defineStore('preferences', () => {
     defaultProject.value = ''
     controlStyle.value = 'system'
     pageLayoutStyle.value = 'unified'
-    noteFullscreenReminder.value = { ...DEFAULT_NOTE_FULLSCREEN_REMINDER_SETTINGS }
     noteAiDefaults.value = { ...DEFAULT_NOTE_AI_DEFAULTS }
     homeWaoTime.value = readLocalHomeWaoTime(nextMemberId)
     loaded.value = false
@@ -143,12 +114,11 @@ export const usePreferenceStore = defineStore('preferences', () => {
     loading.value = true
     loadError.value = ''
     try {
-      const [savedWeekStart, savedCelebration, savedDefaultProject, savedControlStyle, savedNoteFullscreenReminder, savedNoteAiDefaults, savedPageLayout, savedHomeWaoTime] = await Promise.all([
+      const [savedWeekStart, savedCelebration, savedDefaultProject, savedControlStyle, savedNoteAiDefaults, savedPageLayout, savedHomeWaoTime] = await Promise.all([
         fetchPreference(KEYS.weekStart),
         fetchPreference(KEYS.celebration),
         fetchPreference(DEFAULT_PROJECT_KEY),
         fetchPreference(CONTROL_STYLE_KEY),
-        fetchPreference(NOTE_FULLSCREEN_REMINDER_KEY),
         fetchPreference(NOTE_AI_DEFAULTS_KEY),
         fetchPreference(PAGE_LAYOUT_KEY),
         fetchPreference(HOME_WAO_TIME_KEY),
@@ -159,7 +129,6 @@ export const usePreferenceStore = defineStore('preferences', () => {
       if (defaultProjectVersion === defaultProjectEditVersion) defaultProject.value = savedDefaultProject
       controlStyle.value = valid(savedControlStyle, ['system', 'minimal', 'detailed'], 'system')
       if (pageLayoutVersion === pageLayoutEditVersion) pageLayoutStyle.value = normalizePageLayoutStyle(savedPageLayout)
-      noteFullscreenReminder.value = parseNoteFullscreenReminderSettings(savedNoteFullscreenReminder)
       noteAiDefaults.value = parseNoteAiDefaults(savedNoteAiDefaults)
       if (homeWaoTimeVersion === homeWaoTimeEditVersion) {
         const resolved = parseHomeWaoTimeSettings(savedHomeWaoTime)
@@ -205,15 +174,6 @@ export const usePreferenceStore = defineStore('preferences', () => {
     if (owner !== memberId.value || editVersion !== pageLayoutEditVersion) return
     pageLayoutStyle.value = value
   }
-  async function setNoteFullscreenReminder(settings: NoteFullscreenReminderSettings) {
-    const normalized: NoteFullscreenReminderSettings = {
-      enabled: settings.enabled,
-      delayMinutes: NOTE_REMINDER_DELAYS.includes(settings.delayMinutes) ? settings.delayMinutes : 1,
-    }
-    await savePreference(NOTE_FULLSCREEN_REMINDER_KEY, JSON.stringify(normalized))
-    noteFullscreenReminder.value = normalized
-    loadError.value = ''
-  }
   async function setNoteAiDefaults(settings: NoteAiDefaults) {
     const normalized: NoteAiDefaults = {
       title: settings.title,
@@ -241,8 +201,8 @@ export const usePreferenceStore = defineStore('preferences', () => {
   }
   return {
     weekStart, celebration, defaultProject, controlStyle, effectiveControlStyle, compactControls, pageLayoutStyle,
-    noteFullscreenReminder, noteAiDefaults, homeWaoTime,
+    noteAiDefaults, homeWaoTime,
     loaded, loading, loadError,
-    prepareForMember, load, setWeekStart, setCelebration, setDefaultProject, setControlStyle, setPageLayoutStyle, setNoteFullscreenReminder, setNoteAiDefaults, setHomeWaoTime,
+    prepareForMember, load, setWeekStart, setCelebration, setDefaultProject, setControlStyle, setPageLayoutStyle, setNoteAiDefaults, setHomeWaoTime,
   }
 })

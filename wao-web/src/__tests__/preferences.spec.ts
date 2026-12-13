@@ -111,17 +111,12 @@ describe('成员级界面偏好', () => {
     expect(preferenceApi.fetchPreference).toHaveBeenCalledWith('control-style-v1')
   })
 
-  it('小记偏好提供默认值，并按成员保存提醒和 AI 默认能力', async () => {
+  it('小记偏好提供默认值，并按成员保存 AI 默认能力', async () => {
     const preferences = usePreferenceStore()
     await preferences.load()
 
-    expect(preferences.noteFullscreenReminder).toEqual({ enabled: true, delayMinutes: 1 })
+    expect(preferenceApi.fetchPreference).not.toHaveBeenCalledWith('note-fullscreen-reminder-v1')
     expect(preferences.noteAiDefaults).toEqual({ title: true, polish: true, image: true, executionMode: 'parallel', maxConcurrent: 0 })
-    await preferences.setNoteFullscreenReminder({ enabled: false, delayMinutes: 5 })
-    expect(preferenceApi.savePreference).toHaveBeenCalledWith(
-      'note-fullscreen-reminder-v1', JSON.stringify({ enabled: false, delayMinutes: 5 }),
-    )
-    expect(preferences.noteFullscreenReminder).toEqual({ enabled: false, delayMinutes: 5 })
     await preferences.setNoteAiDefaults({ title: false, polish: true, image: false, executionMode: 'serial', maxConcurrent: 4 })
     expect(preferenceApi.savePreference).toHaveBeenCalledWith(
       'note-ai-defaults-v1', JSON.stringify({ title: false, polish: true, image: false, executionMode: 'parallel', maxConcurrent: 0 }),
@@ -129,7 +124,6 @@ describe('成员级界面偏好', () => {
     expect(preferences.noteAiDefaults).toEqual({ title: false, polish: true, image: false, executionMode: 'parallel', maxConcurrent: 0 })
 
     preferences.prepareForMember('another-member')
-    expect(preferences.noteFullscreenReminder).toEqual({ enabled: true, delayMinutes: 1 })
     expect(preferences.noteAiDefaults).toEqual({ title: true, polish: true, image: true, executionMode: 'parallel', maxConcurrent: 0 })
   })
 
@@ -155,15 +149,6 @@ describe('成员级界面偏好', () => {
     })
   })
 
-
-  it('小记提醒偏好拒绝未知间隔并在读取失败值时回到安全默认', async () => {
-    preferenceApi.fetchPreference.mockImplementation((key: string) => Promise.resolve(
-      key === 'note-fullscreen-reminder-v1' ? JSON.stringify({ enabled: false, delayMinutes: 999 }) : '',
-    ))
-    const preferences = usePreferenceStore()
-    await preferences.load()
-    expect(preferences.noteFullscreenReminder).toEqual({ enabled: false, delayMinutes: 1 })
-  })
 
   it('读取并保存跨设备控件风格', async () => {
     preferenceApi.fetchPreference.mockImplementation((key: string) => Promise.resolve(

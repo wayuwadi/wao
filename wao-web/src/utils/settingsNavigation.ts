@@ -80,7 +80,6 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['celebration', 'appearance', '庆祝动画', '纸屑 完成任务 创建项目'],
   ['week-start', 'calendar', '每周起始日', '一周开始 星期一 星期日 周一 周日 本周 周起始日'],
   ['home-dates', 'reminders', '首页日期提醒', '首页轻提醒 生日 纪念日 二十四节气 日历'],
-  ['note-reminder', 'notes', '小记全屏提醒', '未保存提醒 提醒间隔'],
   ['discovery', 'notes', '小记顺手发现', '自动发现 小记发现'],
   ['display', 'notes', '显示与图片', '系统文章颜色'],
   ['note-capabilities', 'notes', '小记 AI 能力', '自动整理 模型 思考深度 标签'],

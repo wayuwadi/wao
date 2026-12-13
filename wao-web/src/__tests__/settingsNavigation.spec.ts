@@ -124,20 +124,20 @@ describe('设置连续分区与独立表单', () => {
     await input.setValue('全屏提醒')
     await input.trigger('keydown', { key: 'Enter' })
     await flushPromises()
-    expect(wrapper.get<HTMLDetailsElement>('[data-field="note-reminder"]').element.open).toBe(true)
+    expect(router.currentRoute.value.query.tab).toBe('calendar')
   })
 
   it('离开被取消时保留搜索和未保存表单', async () => {
-    await notes()
-    await wrapper.get('[aria-label="小记全屏提醒间隔"]').setValue(5)
+    await flushPromises()
+    await wrapper.get('[aria-label="首页轻提醒"]').setValue(false)
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const input = wrapper.get<HTMLInputElement>('[aria-label="查找设置"]')
-    await input.setValue('夜间模式')
+    await input.setValue('查词与翻译')
     await input.trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(confirm).toHaveBeenCalledOnce()
-    expect(input.element.value).toBe('夜间模式')
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe('5')
+    expect(input.element.value).toBe('查词与翻译')
+    expect(wrapper.get<HTMLInputElement>('[aria-label="首页轻提醒"]').element.checked).toBe(false)
   })
 
   it('连续分区切换保留首页提醒表单，切到独立面板检查未保存状态', async () => {
@@ -239,67 +239,13 @@ describe('设置连续分区与独立表单', () => {
     expect(router.currentRoute.value.path).toBe('/capabilities')
   })
 
-  it('提醒干净表单随最新配置刷新，未保存草稿不被刷新覆盖', async () => {
+  it('小记 AI 设置独立保存', async () => {
     await notes()
-    const preferences = usePreferenceStore()
-    preferences.noteFullscreenReminder = { enabled: true, delayMinutes: 3 }
-    await flushPromises()
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe(
-      '3',
-    )
-    await wrapper.get('[aria-label="小记全屏提醒间隔"]').setValue(5)
-    preferences.noteFullscreenReminder = { enabled: false, delayMinutes: 10 }
-    await flushPromises()
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe(
-      '5',
-    )
-    expect(wrapper.get('.note-reminder-preferences').text()).toContain('有未保存修改')
-  })
-
-  it('AI 与提醒独立保存，失败保留提醒草稿并可重试', async () => {
-    await notes()
-    const reminder = wrapper.get('[aria-label="小记全屏提醒间隔"]')
-    await reminder.setValue(5)
     const ai = wrapper.get('.note-ai-settings-form')
     await ai.get('[aria-label="保存后润色标题"]').setValue(true)
     await ai.get('footer button.primary').trigger('click')
     await flushPromises()
     expect(saveNoteAiSettings).toHaveBeenCalledOnce()
-    expect(api.savePreference).not.toHaveBeenCalled()
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe(
-      '5',
-    )
-    api.savePreference.mockRejectedValueOnce(new Error('网络不可用'))
-    await wrapper.get('.note-reminder-preferences .preference-actions button').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('.note-reminder-preferences').text()).toContain('网络不可用')
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe(
-      '5',
-    )
-    await wrapper
-      .findAll('.note-reminder-preferences button')
-      .find((button) => button.text() === '重试保存')!
-      .trigger('click')
-    await flushPromises()
-    expect(usePreferenceStore().noteFullscreenReminder.delayMinutes).toBe(5)
-    expect(wrapper.get('.note-reminder-preferences').text()).toContain('已保存')
-  })
-
-  it('提醒草稿取消离开后保留，重建页面可恢复而不在进入时误确认', async () => {
-    await notes()
-    await wrapper.get('[aria-label="小记全屏提醒间隔"]').setValue(5)
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    await router.push('/other')
-    expect(router.currentRoute.value.path).toBe('/settings')
-    expect(confirm).toHaveBeenCalledOnce()
-    wrapper.unmount()
-    confirm.mockClear()
-    wrapper = mount(SettingsView, { global: { plugins: [router] } })
-    await flushPromises()
-    expect(wrapper.get<HTMLSelectElement>('[aria-label="小记全屏提醒间隔"]').element.value).toBe(
-      '5',
-    )
-    expect(confirm).not.toHaveBeenCalled()
     expect(api.savePreference).not.toHaveBeenCalled()
   })
 
@@ -317,27 +263,5 @@ describe('设置连续分区与独立表单', () => {
     await notes()
     expect(wrapper.get<HTMLInputElement>('.note-ai-settings-form input').element.checked).toBe(true)
     expect(saveNoteAiSettings).not.toHaveBeenCalled()
-  })
-
-  it('浏览器无法保留提醒草稿时明确提示，保存过程中阻止离开', async () => {
-    await notes()
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('存储受限')
-    })
-    await wrapper.get('[aria-label="小记全屏提醒间隔"]').setValue(3)
-    expect(wrapper.get('.note-reminder-preferences').text()).toContain('浏览器暂不能保留提醒草稿')
-    let resolveSave!: () => void
-    api.savePreference.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSave = resolve
-        }),
-    )
-    await wrapper.get('.note-reminder-preferences .preference-actions button').trigger('click')
-    await router.push('/other')
-    expect(router.currentRoute.value.path).toBe('/settings')
-    resolveSave()
-    await flushPromises()
-    expect(usePreferenceStore().noteFullscreenReminder.delayMinutes).toBe(3)
   })
 })
