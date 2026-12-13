@@ -1,0 +1,148 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+// The original Tauri window stays hidden. A nonactivating panel can take keyboard
+// focus over another app's full-screen Space without activating the WAO workspace.
+@interface WAONotePanel : NSPanel <NSWindowDelegate>
+@property(nonatomic, strong) NSButton *pin;
+@property(nonatomic, weak) WKWebView *editor;
+@property(nonatomic) BOOL presenting;
+- (void)present;
+- (void)dismiss;
+@end
+
+static NSRect noteFrame(NSRect frame, NSRect screen) {
+    if (NSIsEmptyRect(frame)) {
+        frame = NSMakeRect(NSMidX(screen) - 300, NSMidY(screen) - 165, 600, 330);
+    }
+    frame.size.width = MIN(screen.size.width, MAX(360, frame.size.width));
+    frame.size.height = MIN(screen.size.height, MAX(220, frame.size.height));
+    frame.origin.x = MAX(NSMinX(screen), MIN(frame.origin.x, NSMaxX(screen) - frame.size.width));
+    frame.origin.y = MAX(NSMinY(screen), MIN(frame.origin.y, NSMaxY(screen) - frame.size.height));
+    return frame;
+}
+
+static NSString *frameKey(NSScreen *screen) {
+    return [@"WAOQuickNoteFrame-" stringByAppendingString:[screen.deviceDescription[@"NSScreenNumber"] stringValue]];
+}
+
+@implementation WAONotePanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+
+- (instancetype)initWithEditor:(WKWebView *)editor {
+    self = [super initWithContentRect:NSMakeRect(0, 0, 600, 300)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                  NSWindowStyleMaskResizable | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    if (!self) return nil;
+    self.releasedWhenClosed = NO;
+    self.hidesOnDeactivate = NO;
+    self.floatingPanel = YES;
+    self.level = NSFloatingWindowLevel;
+    self.minSize = NSMakeSize(360, 220);
+    NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    if (@available(macOS 13.0, *)) behavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
+    self.collectionBehavior = behavior;
+    self.title = @"快速小记";
+    self.delegate = self;
+    self.editor = editor;
+    [editor removeFromSuperview];
+    self.contentView = editor;
+    editor.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.pin = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"pin" accessibilityDescription:@"置顶"]
+                                target:self action:@selector(togglePin:)];
+    self.pin.bordered = NO;
+    [self.pin setButtonType:NSButtonTypePushOnPushOff];
+    self.pin.alternateImage = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"取消置顶"];
+    self.pin.frame = NSMakeRect(0, 0, 36, 24);
+    self.pin.toolTip = @"置顶，切换应用时保留小记";
+    NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
+    accessory.layoutAttribute = NSLayoutAttributeRight;
+    accessory.view = self.pin;
+    [self addTitlebarAccessoryViewController:accessory];
+    return self;
+}
+
+- (void)togglePin:(NSButton *)sender {
+    sender.toolTip = sender.state ? @"取消置顶" : @"置顶，切换应用时保留小记";
+    [self focusEditor];
+}
+
+- (void)focusEditor {
+    [self makeFirstResponder:self.editor];
+    [self.editor evaluateJavaScript:@"window.dispatchEvent(new Event('wao-note-focus'));void 0" completionHandler:nil];
+}
+
+- (void)present {
+    if (!self.visible) {
+        NSScreen *screen = NSScreen.mainScreen;
+        for (NSScreen *candidate in NSScreen.screens) {
+            if (NSPointInRect(NSEvent.mouseLocation, candidate.frame)) { screen = candidate; break; }
+        }
+        if (!screen) return;
+        self.presenting = YES;
+        NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:frameKey(screen)];
+        [self setFrame:noteFrame(saved ? NSRectFromString(saved) : NSZeroRect, screen.visibleFrame) display:YES];
+        self.presenting = NO;
+    }
+    [self makeKeyAndOrderFront:nil];
+    [self focusEditor];
+}
+
+- (void)rememberFrame {
+    if (!self.presenting && self.visible && self.screen)
+        [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(self.frame) forKey:frameKey(self.screen)];
+}
+- (void)windowDidMove:(NSNotification *)notification { [self rememberFrame]; }
+- (void)windowDidEndLiveResize:(NSNotification *)notification { [self rememberFrame]; }
+- (void)dismiss {
+    [self rememberFrame];
+    [self orderOut:nil];
+    self.pin.state = NSControlStateValueOff;
+    self.pin.toolTip = @"置顶，切换应用时保留小记";
+    [self.editor evaluateJavaScript:@"window.dispatchEvent(new Event('wao-note-hide'));void 0" completionHandler:nil];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if ((event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask) == NSEventModifierFlagCommand &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"w"]) {
+        [self dismiss];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+- (BOOL)windowShouldClose:(NSWindow *)window { [self dismiss]; return NO; }
+- (void)windowDidResignKey:(NSNotification *)notification {
+    // Allow a file picker sheet to attach before deciding to dismiss.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.visible && !self.keyWindow && !self.pin.state && !self.attachedSheet &&
+            ![NSApp.keyWindow isKindOfClass:NSSavePanel.class]) [self dismiss];
+    });
+}
+@end
+
+void wao_note_panel(void *view, const char *action) {
+    static WAONotePanel *panel;
+    WKWebView *editor = (__bridge WKWebView *)view;
+    if (!strcmp(action, "ready")) {
+        if (panel.editor != editor) {
+            [panel orderOut:nil];
+            panel = [[WAONotePanel alloc] initWithEditor:editor];
+        }
+        [panel present];
+    } else if (panel.editor == editor) {
+        if (!strcmp(action, "dispose")) {
+            [panel orderOut:nil];
+            panel.contentView = nil;
+            panel = nil;
+        } else if (!strcmp(action, "toggle")) {
+            if (panel.visible && !panel.pin.state) [panel dismiss];
+            else [panel present];
+        } else if (!strcmp(action, "saved") && panel.pin.state) {
+            if (panel.keyWindow) [panel focusEditor];
+        } else {
+            [panel dismiss];
+        }
+    }
+}

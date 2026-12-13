@@ -10,6 +10,7 @@ import { useSessionStore } from '../../wao-web/src/stores/session'
 import { invoke } from '@tauri-apps/api/core'
 import { http } from '../../wao-web/src/api/http'
 import axios from "../../wao-web/node_modules/axios/index.js"
+import { serveQuickNote } from '../../wao-web/src/components/notes/quickNoteBridge'
 import Workspace from './mac/Workspace.vue'
 import { installTransport, prepareDesktopUpload } from './mac/transport'
 import {
@@ -100,7 +101,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     if (!isBridgeChat) protectPeer()
   })
 } else {
-  const host = createApp(Workspace).mount(document.body.appendChild(document.createElement('div')))
+  const host = createApp(Workspace, { serveQuickNote }).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
   if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
     window.waoLocalFile = host.localFile

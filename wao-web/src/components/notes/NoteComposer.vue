@@ -29,16 +29,17 @@ import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 import { captureCompanionTicket, respondWithCompanion } from '@/composables/quietCompanions'
 import type { Doc, FileItem, RichDocContent } from '@/types'
 import { hasSketchInk, type NoteSketchDraft } from '@/utils/noteSketch'
+import type { QuickNoteBridge } from './quickNoteBridge'
 import type { NoteSubmission } from '@/api/dayWorkspace'
 
-const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name: string]; 'draft-change': [draft: NoteDraftSnapshot | null]; 'saving-change': [saving: boolean]; 'fullscreen-change': [fullscreen: boolean]; 'exit-cancelled': []; 'image-reference': [index: number] }>()
 const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('div', { 'aria-busy': 'true', class: 'wao-read-placeholder' }) }),
 })
-const noteEditor = ref<{ finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
+const noteEditor = ref<{ chooseImage?: () => void; chooseAttachment?: () => void; finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -142,7 +143,7 @@ async function createTag() {
   tagError.value = ''
   try {
     if (!data.apiLive) throw new Error('服务尚未连接，请稍后重试')
-    const saved = await apiCreateNoteTag(name)
+    const saved = await (props.quickBridge?.createTag(name) ?? apiCreateNoteTag(name))
     if (!tags.value.includes(saved)) tags.value = [...tags.value, saved]
     recordTagUse(saved)
     emit('tag-created', saved)
@@ -263,6 +264,19 @@ function editorKeys(event: KeyboardEvent) {
   if (event.key === 'Escape' && tagSuggestionsOpen.value) { event.preventDefault(); tagSuggestionsOpen.value = false; return }
   if (event.key === 'Escape' && tagCreateOpen.value) { event.preventDefault(); event.stopPropagation(); tagCreateOpen.value = false; return }
   if (event.key === 'Escape' && noteEditor.value?.dismissTransientUi?.()) { event.preventDefault(); event.stopPropagation(); return }
+  if (props.quickBridge && !event.isComposing) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      emit('close')
+      return
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) void save(true)
+      return
+    }
+  }
   if (event.key === 'Escape' && (props.note || fullscreen.value)) {
     event.preventDefault(); event.stopPropagation()
     if (!saving.value && !creatingTag.value && !tagManaging.value) void requestExit()
@@ -554,14 +568,15 @@ async function save(explicit = false) {
     const polishOption = polishChanged.value ? { autoPolishDisabled: notePolishDisabled.value } : {}
     const savedAsOriginal = !polishEnabled.value
     let savedId: string | null
-    if (props.submitNote && !submitted.companionMessageId) {
+    const submitNote = props.quickBridge?.save ?? props.submitNote
+    if (submitNote && !submitted.companionMessageId) {
       const aiDefaults = preferences.noteAiDefaults
-      const submitNote = props.submitNote
       const saved = await createWithAvailableId(docId => submitNote({ docId, title: submitted.title, content: rich, tags: submitted.tags,
         ...(submitted.sourceInputIds.length ? { sourceInputIds: submitted.sourceInputIds } : {}),
         autoTitle: aiDefaults.title && !submitted.title.trim(), autoImage: aiDefaults.image, autoPolish: aiDefaults.polish,
         ...polishOption, ...(submitted.identitySelection.mode === 'default' ? {} : { identitySelection: submitted.identitySelection }) }))
-      data.applyRemoteDoc(saved)
+      // The detached composer already persisted through the workspace store.
+      if (!props.quickBridge) data.applyRemoteDoc(saved)
       savedId = saved.id
     } else if (props.note) {
       if (data.docPending(props.note.id)) throw new Error('这篇小记在文档页还有未保存编辑，请先完成保存')
@@ -686,7 +701,11 @@ function insertImageFiles(files: File[]) {
   noteEditor.value.insertImages(files)
   return true
 }
-defineExpose({ save, dirty, appendPlainText, requestExit, focusImageReference, insertImageFiles })
+function flushDraft() {
+  draftWriter.flush()
+  return !draftError.value && !saving.value && !finishingUploads.value && !creatingTag.value && !noteEditor.value?.hasNoteUploads?.()
+}
+defineExpose({ save, dirty, flushDraft, appendPlainText, requestExit, focusImageReference, insertImageFiles })
 useSaveBeforeRefresh(async () => {
   if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
   if (saving.value || finishingUploads.value) throw new Error('小记正在保存，请完成后再刷新')
@@ -699,7 +718,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
   try {
     if (!data.apiLive) throw new Error('服务尚未连接，请稍后重试上传')
     if (file.size > data.MAX_IMAGE_BYTES) throw new Error('图片超过 10MB，请选择较小的图片')
-    const image = await data.uploadImage(file, '小记', { requirePersisted: true, throwOnError: true })
+    const image = await (props.quickBridge?.uploadImage(file) ?? data.uploadImage(file, '小记', { requirePersisted: true, throwOnError: true }))
     if (!image) throw new Error('图片上传失败，请重试')
     uploadError.value = ''
     done(image.url, image.name)
@@ -713,7 +732,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
   try {
     if (!data.apiLive) throw new Error('服务尚未连接，请稍后重试上传')
     if (file.size > data.MAX_FILE_BYTES) throw new Error('文件超过 200MB，请选择较小的文件')
-    const item = await data.uploadFile(file, undefined, true)
+    const item = await (props.quickBridge?.uploadFile(file) ?? data.uploadFile(file, undefined, true))
     if (!item) throw new Error('文件上传失败，请重试')
     done(item)
   } catch (cause) {
@@ -724,8 +743,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 </script>
 
 <template>
-  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'reminder-active': fullscreenReminderVisible && !fullscreen, 'has-image-rail': !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
-    <div v-if="!inline" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" :aria-describedby="fullscreenReminderVisible && !fullscreen ? fullscreenReminderId : undefined" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'reminder-active': fullscreenReminderVisible && !fullscreen, 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
+    <div v-if="!inline && !quickBridge" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" :aria-describedby="fullscreenReminderVisible && !fullscreen ? fullscreenReminderId : undefined" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
     <NoteSketchDialog v-if="sketchOpen && sketch" :draft="sketch" :storage-error="draftError" :insertion-error="error" @change="sketch = $event" @insert="insertSketch" @close="closeSketch" />
     <div v-if="fullscreenReminderVisible && !fullscreen" :id="fullscreenReminderId" class="fullscreen-reminder" role="status" aria-live="polite">
       <i class="ri-focus-3-line" aria-hidden="true"></i>
@@ -741,21 +760,26 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
       <NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" />
     </div>
     <div class="editor-space" @keydown.capture.exact="onComposerEditorKeydown" @keydown.capture.shift.exact="onComposerEditorKeydown" @keydown.ctrl.enter.prevent="save(true)" @keydown.meta.enter.prevent="save(true)">
-      <NoteTagContextMenu ref="tagMenu" :choices="choices" :disabled="saving || creatingTag" @saving-change="tagManaging = $event" />
+      <NoteTagContextMenu v-if="!quickBridge" ref="tagMenu" :choices="choices" :disabled="saving || creatingTag" @saving-change="tagManaging = $event" />
       <div class="composer-editor-layout"><div class="composer-editor-main">
-      <MarkdownEditor retry-note-uploads :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 polishable link-controls image-controls image-context-controls selection-image preview-images note-media-copy
-        :image-references="contained || imageMode === 'references'" :active-image-reference="activeImage" @image-reference="locateDraftImage"
+      <MarkdownEditor retry-note-uploads :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 :polishable="!quickBridge" link-controls image-controls image-context-controls selection-image preview-images note-media-copy
+        :image-references="!quickBridge && (contained || imageMode === 'references')" :active-image-reference="activeImage" @image-reference="locateDraftImage"
         :article-image-key="`note:${session.currentUser.id}:${id}`"
         :article-image-generation="false" :article-image-upload="false"
-        :note-ai-origin="{ stableId: id, docId: note?.id, sourceRev: baseRev, title: generatedTitle, blocks: note?.blocks ?? [], links: note?.links ?? [] }" note-title-on-image @ai-applied="appliedAiInputs = [...new Set([...appliedAiInputs, $event])]" @generated-title="generatedTitle = $event"
+        :note-ai-origin="quickBridge ? undefined : { stableId: id, docId: note?.id, sourceRev: baseRev, title: generatedTitle, blocks: note?.blocks ?? [], links: note?.links ?? [] }" note-title-on-image @ai-applied="appliedAiInputs = [...new Set([...appliedAiInputs, $event])]" @generated-title="generatedTitle = $event"
         hide-character-count @character-count="characterCount = $event" :autofocus="autofocus" :focus-request="loading ? 0 : focusRequest" :initial-position="initialPosition" :initial-viewport-top="initialViewportTop" :menu-z-index="fullscreen || contained ? 2200 : compact ? 1200 : 1000"
-        :task-source="taskSource" @task-opened="fullscreen = false"
-        :readonly="saving" :min-height="compact ? 200 : note ? 320 : 360" :placeholder="focusRequest ? '先写一句，就很好。想法、点子、提示词、想建设的功能……' : '想法、灵感、工作备忘…随手记在这里，也可以粘贴图片'"
+        :task-source="quickBridge ? undefined : taskSource" @task-opened="fullscreen = false"
+        :readonly="saving" :min-height="quickBridge ? 0 : compact ? 200 : note ? 320 : 360" :placeholder="quickBridge ? '写点什么，或粘贴图片、拖入文件…' : focusRequest ? '先写一句，就很好。想法、点子、提示词、想建设的功能……' : '想法、灵感、工作备忘…随手记在这里，也可以粘贴图片'"
         @content-change="content = $event" @upload-image="uploadImage" @upload-file="uploadFile">
 
       </MarkdownEditor>
-      </div><NoteReadingImages v-if="!contained && imageMode === 'references' && draftImages.length" ref="imagesPanel" class="composer-images" :images="draftImages" :active="activeImage" :editable="!saving && !loading" @rename="renameDraftImage" @return="returnToDraftImage" @fullscreen="openDraftImage" /></div>
-      <NoteComposerTags v-if="!inline" add-button v-model="newTag" :choices="quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)" />
+      </div><NoteReadingImages v-if="!quickBridge && !contained && imageMode === 'references' && draftImages.length" ref="imagesPanel" class="composer-images" :images="draftImages" :active="activeImage" :editable="!saving && !loading" @rename="renameDraftImage" @return="returnToDraftImage" @fullscreen="openDraftImage" /></div>
+      <NoteComposerTags v-if="!inline" add-button v-model="newTag" :choices="quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
+        <template v-if="quickBridge">
+          <button class="quick-insert" type="button" title="插入图片" aria-label="插入图片" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseImage?.()"><i class="ri-image-line" /></button>
+          <button class="quick-insert" type="button" title="添加附件" aria-label="添加附件" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseAttachment?.()"><i class="ri-attachment-2" /></button>
+        </template>
+      </NoteComposerTags>
     </div>
     <Teleport to="body"><div v-if="imagePreview" class="composer-image-lightbox" role="dialog" aria-modal="true" :aria-label="imagePreview.alt || '小记图片预览'" @click.self="closeDraftImage" @keydown="imagePreviewKeys"><button ref="imageClose" type="button" aria-label="关闭图片预览" @click="closeDraftImage"><i class="ri-close-line" aria-hidden="true"></i></button><img :src="imagePreview.src" :alt="imagePreview.alt" /><NoteImageNavigator :images="galleryImages" :index="galleryIndex" @change="changeGallery" /></div></Teleport>
     <Teleport to="body">
@@ -781,7 +805,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
         <WaoButton v-if="note" class="composer-close" variant="ghost" :disabled="saving" @click="contained ? requestExit() : emit('close')">
           {{ contained ? '退出编辑' : '收起编辑' }}
         </WaoButton>
-        <DigitalIdentitySettings v-else-if="!companionMessageId" v-model="identitySelection" execution="save" :disabled="loading || saving" />
+        <DigitalIdentitySettings v-else-if="!quickBridge && !companionMessageId" v-model="identitySelection" execution="save" :disabled="loading || saving" />
         <div class="note-save-options">
           <label v-if="ownNote" class="note-polish" :title="polishHint">
             <input type="checkbox" role="switch" aria-label="自动润色正文" :checked="polishEnabled" :disabled="loading || saving || !accountPolishEnabled"
@@ -792,7 +816,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
           </label>
           <WaoButton class="save-note" variant="primary" title="Ctrl / ⌘ + Enter 保存" aria-keyshortcuts="Control+Enter Meta+Enter"
             :aria-busy="saving || undefined" :disabled="!canSave || finishingUploads" @click="save(true)">
-            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : '记下来了' }}
+            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : '记下来了' }}
           </WaoButton>
         </div>
       </div>

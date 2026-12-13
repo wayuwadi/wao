@@ -572,3 +572,32 @@ it("升级确认列出实际工具，取消保留现场，确认后等工具保�
     peer.close();
   }
 });
+
+it("快速小记复用解锁会话的小窗，不唤醒主窗口，锁定后释放连接", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  const tokens: string[] = [];
+  const close = vi.fn();
+  const serveQuickNote = vi.fn(() => close);
+  remote.mockImplementation(async (cmd, { action, args }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "quick_note") tokens.push(args.token);
+    if (action === "update_windows") return [];
+  });
+  const view = mount(Workspace, { props: { serveQuickNote } });
+  try {
+    const host = view.vm as unknown as Host;
+    await host.open({ profile: "local" });
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+    for (let i = 0; i < 2; i++) {
+      trigger({ event: "quick", id: i, payload: "note" });
+      await flushPromises();
+    }
+    expect(serveQuickNote).toHaveBeenCalledTimes(1);
+    expect(tokens).toEqual([expect.any(String), tokens[0]]);
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+    await host.lock();
+    expect(close).toHaveBeenCalledOnce();
+  } finally { view.unmount(); }
+});

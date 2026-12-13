@@ -179,30 +179,31 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let chat = label.starts_with("chat-");
     let dictionary = label.starts_with("lookup-");
     let lookup_request = (chat || dictionary) && lookup::allowed(req.method().as_str(), dest.path());
-    if label != "main" && !lookup_request && !(chat && !dest.path().contains('%') && (
-        (req.method() == "GET" && dest.path() == "/api/auth/session")
-        || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
-    )) {
-        return Ok(error(403, "此窗口仅用于消息"));
-    }
     let state = app.state::<State>();
-    if req.method() == "GET"
-        && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
-    {
-        if let Some(v) = state.lock().map_err(|_| "工作区锁定")?.as_ref() {
-            if v.client.is_none() {
+    let note = label.starts_with("quick-note-");
+    let session = {
+        let guard = state.lock().map_err(|_| "工作区锁定")?;
+        // Check the owner and read any offline bytes under the same vault lock.
+        let note_image = note && guard.as_ref().is_some_and(|v|
+            quick_note::permits_image(label, &v.profile, req.method().as_str(), dest.path()));
+        if label != "main" && !note_image && !lookup_request && !(chat && !dest.path().contains('%') && (
+            (req.method() == "GET" && dest.path() == "/api/auth/session")
+            || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
+        )) {
+            return Ok(error(403, "此窗口无权访问该资源"));
+        }
+        if req.method() == "GET"
+            && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
+        {
+            if let Some(v) = guard.as_ref().filter(|v| v.client.is_none()) {
                 if let Some(asset) = cached_asset(&v.db, dest.path())? {
                     return Ok(asset);
                 }
             }
         }
-    }
-    let Some((profile, client)) = state
-        .lock()
-        .map_err(|_| "工作区锁定")?
-        .as_ref()
-        .and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c)))
-    else {
+        guard.as_ref().and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c)))
+    };
+    let Some((profile, client)) = session else {
         return Ok(if dest.path() == "/api/auth/session" {
             error(401, "请登录")
         } else {
@@ -366,7 +367,7 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
 
 pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     #[cfg(feature = "live-dev")]
-    if label == "main" || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
+    if label == "main" || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
     }
     #[cfg(not(feature = "live-dev"))]
@@ -478,7 +479,7 @@ pub(super) fn serve(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let response = if path.starts_with("/api/") {
-            if main || label.starts_with("lookup-") || label.starts_with("chat-") {
+            if main || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") {
                 forward(&app, &label, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
             } else {
                 error(403, "无权访问此资源")

@@ -6,7 +6,22 @@ import { invoke } from '@tauri-apps/api/core'
 
 const params = new URLSearchParams(location.search)
 
-if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('lookup-')) {
+if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
+  const label = getCurrentWindow().label
+  const control = action => invoke('quick_note_control', { action })
+  // Even a failed load must acknowledge lock and update requests.
+  let flushDraft = async () => true
+  protectUiWindow(label, () => flushDraft())
+  void import('../../wao-web/src/components/notes/quickNoteEntry').then(({ mountQuickNote }) =>
+    mountQuickNote(label.slice(-36), control, save => { flushDraft = save })
+  ).catch(async () => {
+    const retry = document.createElement('button')
+    retry.textContent = '暂时无法打开小记，点击重试'
+    retry.onclick = () => location.reload()
+    document.getElementById('app').replaceChildren(retry)
+    await control('ready')
+  })
+} else if (params.has('lookupWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('lookup-')) {
   void (async () => {
     const [, , { default: LookupWindow }] = await Promise.all([
       import('../../wao-web/src/styles/tokens.css'),

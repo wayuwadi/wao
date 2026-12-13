@@ -24,6 +24,9 @@ mod ui_update;
 #[path = "lookup.rs"]
 mod lookup;
 
+#[path = "quick_note.rs"]
+mod quick_note;
+
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
@@ -83,6 +86,11 @@ extern "C" {
 
 fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        if action == "note" {
+            let _ = window.emit("quick", action);
+            return;
+        }
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -1066,6 +1074,11 @@ async fn workspace(
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         #[cfg(target_os = "macos")]
+        if action == "quick_note" {
+            quick_note::toggle(&app, &profile, args["token"].as_str().unwrap_or_default())?;
+            return Ok(Value::Null);
+        }
+        #[cfg(target_os = "macos")]
         if action == "lookup_toolbar" {
             let guard = state.lock().map_err(|_| "工作区已锁定")?;
             let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("账号已切换")?;
@@ -1210,6 +1223,7 @@ async fn workspace(
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
+            quick_note::clear(&app);
             lookup::clear(&app);
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
@@ -1350,6 +1364,7 @@ async fn workspace(
             }
             // Close tools only after the verified installer has succeeded.
             screenshot::lock_cleanup(&app);
+            quick_note::clear(&app);
             lookup::clear(&app);
             return Ok(Value::Null);
         }
@@ -1402,6 +1417,7 @@ async fn workspace(
             saved_login::pause(&root)?;
             *guard = None;
             drop(guard);
+            quick_note::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {
@@ -1687,7 +1703,7 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_filter(|label| !label.starts_with("quick-note-")).build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -1695,6 +1711,7 @@ pub fn run() {
             workspace,
             workspace_snapshot,
             screenshot::screenshot_preferences,
+            quick_note::quick_note_control,
             lookup::lookup_input,
             lookup::lookup_save_draft,
             screenshot::screenshot_start,

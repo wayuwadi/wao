@@ -6,6 +6,7 @@ const emit = defineEmits<{ toggle: [tag: string]; create: []; 'toggle-create': [
 
 <template>
   <div class="fullscreen-quick-tags composer-tags" role="group" aria-label="快捷标签">
+    <slot />
     <i class="ri-price-tag-3-line" aria-hidden="true"></i>
     <button v-for="tag in choices" :key="tag" type="button" :class="{ selected: selected.includes(tag), 'tag-chip': selected.includes(tag) }" :aria-pressed="selected.includes(tag)" :aria-label="`${selected.includes(tag) ? '移除' : '添加'}标签 ${tag}`" :disabled="saving || creating || (!selected.includes(tag) && selected.length >= 20)" @contextmenu="emit('menu', $event, tag)" @keydown="emit('menu', $event, tag)" @mousedown.prevent @click="emit('toggle', tag)"><span class="quick-tag-hash" aria-hidden="true">#</span>{{ tag }}<i v-if="selected.includes(tag)" class="ri-check-line" aria-hidden="true"></i></button>
     <button v-if="addButton" class="add-tag" type="button" :disabled="saving || creating" :aria-label="createOpen ? '收起新增标签' : '新增标签'" :title="createOpen ? '收起新增标签' : '新增标签'" @click="emit('toggle-create')"><i :class="createOpen ? 'ri-close-line' : 'ri-add-line'"></i></button>

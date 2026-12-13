@@ -61,6 +61,13 @@ type Session = {
   lastServer?: string;
   serverEnabled?: string;
 };
+const props = defineProps<{ serveQuickNote?: (token: string) => () => void }>()
+let quickNote: { token: string; close: () => void } | undefined
+let openingNote = false
+function releaseQuickNote() {
+  quickNote?.close()
+  quickNote = undefined
+}
 const windows = /Windows/.test(navigator.userAgent);
 
 const session = ref<Session>(),
@@ -448,6 +455,7 @@ async function open(args: object) {
 
     updater.reset();
     communicationBadge.value = { count: 0 };
+    releaseQuickNote();
     session.value = s;
     if (!windows && s.online && localStorage.getItem("lookup-bar:" + s.profile) === "1")
       void call("lookup_toolbar", { enabled: true }).catch(fail);
@@ -504,8 +512,15 @@ async function lock() {
   await writes;
   if (failure.value || saving.value || busy.value)
     throw Error(failure.value || "请等待保存完成");
-  generation++;
-  await call("lock");
+  const lockWorkspace = () => {
+    generation++
+    return call("lock")
+  }
+  if (quickNote) {
+    const labels = await call<string[]>("update_windows")
+    await withSavedWindows(labels.filter(label => label.startsWith("quick-note-")), lockWorkspace)
+    releaseQuickNote()
+  } else await lockWorkspace()
   updater.reset();
   communicationBadge.value = { count: 0 };
   session.value = undefined;
@@ -1034,6 +1049,26 @@ async function quick(kind: string) {
     catch (e) { error.value = String(e); }
     return;
   }
+  if (kind === "note" && !windows && session.value && props.serveQuickNote) {
+    if (updating.value || openingNote) return
+    openingNote = true
+    try {
+      if (!quickNote) {
+        const token = crypto.randomUUID()
+        quickNote = { token, close: props.serveQuickNote(token) }
+      }
+      await call("quick_note", { token: quickNote.token })
+      return
+    } catch (cause) {
+      // A UI-only update can reach an older host before its native upgrade.
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      if (reason !== "未知操作") {
+        error.value = reason
+        return
+      }
+      releaseQuickNote()
+    } finally { openingNote = false }
+  }
   if (kind === "lookup") {
     if (windows || !session.value || updating.value) return;
     try {
@@ -1185,6 +1220,7 @@ function openSettings(event: KeyboardEvent) {
 }
 const cleanups: (() => void)[] = [];
 onBeforeUnmount(() => {
+  releaseQuickNote()
   if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
   window.removeEventListener("keydown", openSettings, true);

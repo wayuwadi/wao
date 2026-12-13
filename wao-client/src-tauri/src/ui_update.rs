@@ -423,8 +423,10 @@ pub(super) fn command(
                 .sequence;
             drop(state);
             watch_trial(app.clone(), ui, seq);
-            for window in windows.values() {
-                window.reload()?;
+            // The old workspace channel ends here. Recreate from the flushed draft on demand.
+            super::quick_note::clear(app);
+            for (label, window) in &windows {
+                if !label.starts_with("quick-note-") { window.reload()?; }
             }
             Ok(Value::Null)
         }
