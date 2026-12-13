@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, ref } from 'vue'
 
 const model = defineModel<string>({ required: true })
@@ -41,7 +42,7 @@ function choose(icon: string) {
     <button class="icon-trigger" type="button" :title="`选择图标（当前 ${model}）`" @click="open = !open">
       <i :class="model || 'ri-apps-line'"></i>
     </button>
-    <div v-if="open" class="icon-popover" @keydown.esc="open = false">
+    <div v-dialog-focus v-if="open" class="icon-popover" @keydown.esc="open = false">
       <label><i class="ri-search-line"></i><input v-model="query" autofocus placeholder="搜索图标名称" /></label>
       <div class="icon-grid">
         <button

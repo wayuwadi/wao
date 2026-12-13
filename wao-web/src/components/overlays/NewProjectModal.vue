@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -86,7 +87,7 @@ onBeforeUnmount(() => projectLayout.clearCreateGroupTarget())
 
 <template>
   <div class="mask" @click="requestClose"></div>
-  <div class="modal" :inert="saving"><p v-if="error || draftError" role="alert">{{ error || draftError }}</p>
+  <div v-dialog-focus class="modal" :inert="saving"><p v-if="error || draftError" role="alert">{{ error || draftError }}</p>
     <div class="head">
       <div class="title">新建清单</div>
       <span class="head-tip">将相关任务放在同一份清单</span>

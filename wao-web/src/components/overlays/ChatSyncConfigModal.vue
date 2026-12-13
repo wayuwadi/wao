@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 /** 飞书任务收集配置；聊天归档已退役，保留共用凭据与群成员设置。 */
 import { onMounted, ref } from 'vue'
 import FeishuApiUsagePanel from '@/components/FeishuApiUsagePanel.vue'
@@ -180,7 +181,7 @@ async function save() {
 
 <template>
   <div class="mask" @click="emit('close')"></div>
-  <div class="modal">
+  <div v-dialog-focus tabindex="-1" :aria-busy="loading" class="modal">
     <div class="head">
       <div class="title">飞书任务收集</div>
       <span class="head-tip">只收集 @机器人 的任务，不同步聊天记录</span>

@@ -6,6 +6,7 @@ import DataLoadStatus from '@/components/ui/DataLoadStatus.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import { vDialogFocus } from '@/utils/dialogFocus'
 import type { DataDomain, DataLoadState } from '@/stores/data'
 import { DATA_DOMAIN_LABELS } from '@/utils/pageDataDomains'
 
@@ -13,6 +14,45 @@ enableAutoUnmount(afterEach)
 afterEach(() => { document.body.innerHTML = '' })
 
 describe('确认操作的可恢复反馈', () => {
+  it('已聚焦的入口打开弹窗后优先聚焦指定输入框，关闭恢复入口', async () => {
+    const trigger = document.body.appendChild(document.createElement('button'))
+    trigger.focus()
+    const w = mount(SettingsDialogShell, { props: { title: '创建' }, attachTo: document.body,
+      slots: { default: '<input><textarea autofocus>草稿</textarea>' } })
+    await flushPromises()
+    expect(document.activeElement).toBe(document.querySelector('textarea'))
+    expect((document.activeElement as HTMLTextAreaElement).value).toBe('草稿')
+    w.unmount()
+    expect(document.activeElement).toBe(trigger)
+  })
+  it('自动跳过非输入控件、禁用、隐藏、只读及内层弹窗', async () => {
+    mount(SettingsDialogShell, { props: { title: '选择' }, attachTo: document.body,
+      slots: { default: `<button>关闭</button><input type="checkbox"><input type="file">
+        <input readonly><input inert><fieldset disabled><input autofocus></fieldset>
+        <div style="display:none"><input></div><div role="dialog"><input></div>
+        <input type="search"><textarea></textarea>` } })
+    await flushPromises()
+    expect(document.activeElement).toBe(document.querySelector('input[type="search"]'))
+  })
+  it.each([true, false])('表单异步就绪时仅在用户未主动操作时聚焦，用户已操作 %s', async (interacted) => {
+    mount(SettingsDialogShell, { props: { title: '搜索' }, attachTo: document.body,
+      slots: { default: '<input disabled>' } })
+    await flushPromises()
+    const field = document.querySelector('input')!
+    const close = document.querySelector<HTMLButtonElement>('.dialog-close')!
+    if (interacted) close.focus()
+    field.disabled = false
+    await flushPromises()
+    expect(document.activeElement).toBe(interacted ? close : field)
+  })
+  it('独立表单和内嵌设置不抢走已有的输入焦点', async () => {
+    const w = mount(defineComponent({
+      directives: { dialogFocus: vDialogFocus }, components: { SettingsDialogShell },
+      template: '<div v-dialog-focus><input type="search"></div><SettingsDialogShell title="内嵌" embedded><input /></SettingsDialogShell>',
+    }), { attachTo: document.body })
+    await flushPromises()
+    expect(document.activeElement).toBe(w.get('[type="search"]').element)
+  })
   it('标题默认完整换行，按需限行仍保留完整的名称与读屏文本', async () => {
     const title = '很长的资源名称'.repeat(35)
     const wrapper = mount(SettingsDialogShell, { props: { title }, attachTo: document.body })

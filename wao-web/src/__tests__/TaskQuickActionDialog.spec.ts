@@ -7,6 +7,17 @@ enableAutoUnmount(afterEach)
 beforeEach(()=>{localStorage.clear();setActivePinia(createPinia())})
 const stubs={SettingsDialogShell:{template:'<div><slot /></div>'}}
 describe('任务快捷操作',()=>{
+ it('输入过程中父任务出现版本冲突，保留标题并阻止新增',async()=>{
+  const data=seedDataStore(),task=data.tasks[0]!
+  const add=vi.spyOn(data,'addSub')
+  const w=mount(TaskQuickActionDialog,{props:{taskId:task.id,mode:'child'},global:{stubs}})
+  await w.get('input').setValue('尚未提交的标题')
+  data.taskConflicts[task.id]=true
+  await w.get('form').trigger('submit')
+  expect(add).not.toHaveBeenCalled()
+  expect(w.get('input').element.value).toBe('尚未提交的标题')
+  expect(w.get('[role=alert]').text()).toContain('版本冲突')
+ })
  it('子任务优先级写回子项，不改父任务',async()=>{
   const data=seedDataStore(),task=data.tasks[0]!;task.subs=[{id:'child',text:'子项',done:false}]
   const update=vi.spyOn(data,'updateSub'),patch=vi.spyOn(data,'patchTask'),flush=vi.spyOn(data,'flushTask').mockResolvedValue(undefined)

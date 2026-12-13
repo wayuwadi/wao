@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -264,7 +265,7 @@ onMounted(load)
     </section>
 
     <div v-if="editorOpen" class="editor-mask" @click.self="closeEditor">
-      <section class="editor" role="dialog" aria-modal="true" aria-labelledby="memory-editor-title">
+      <section v-dialog-focus class="editor" role="dialog" aria-modal="true" aria-labelledby="memory-editor-title">
         <header><div><h2 id="memory-editor-title">{{ editingId ? '编辑工程记忆' : '新增工程记忆' }}</h2><p>保存后由项目授权成员共享。</p></div><button aria-label="关闭" @click="closeEditor"><i class="ri-close-line"></i></button></header>
         <label>分类<select v-model="form.category"><option v-for="item in categories" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
         <label>标题<input v-model="form.title" maxlength="200" placeholder="一句话说明可复用经验" /></label>

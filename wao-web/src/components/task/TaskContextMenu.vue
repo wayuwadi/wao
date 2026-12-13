@@ -185,7 +185,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
   {id:'clear-date',label:'清除日期',icon:'ri-calendar-close-line',quickGroup:'日期',disabled:disabled||!task.due,run:()=>setDate('')},
   ...(['P0','P1','P2','P3'] as Priority[]).map(pr=>({id:pr,label:`${pr} · ${PROJECT_PRIORITY_LABELS[pr]}`,icon:pr==='P3'?'ri-flag-line':'ri-flag-fill',color:PROJECT_PRIORITY_COLORS[pr],quickGroup:'优先级',checked:task.pr===pr,disabled,run:async()=>{await run(()=>actions.priority(task.id,pr))}})),
   ...(extra.filter(item=>item.id==='add-child')),
-  ...(!extra.some(item=>item.id==='add-child')?[{id:'add-child',label:'添加子任务',icon:'ri-node-tree',disabled,run:()=>{quick.value={...ref,mode:'child' as const}}}]:[]),
+  ...(!extra.some(item=>item.id==='add-child')?[{id:'add-child',label:'添加子任务',icon:'ri-node-tree',disabled:disabled||abandoned||!!data.taskConflicts[ref.taskId],run:()=>edit(task,'child')}]:[]),
   {id:'pin',label:pins.has(task.id)?'取消置顶':'置顶',icon:'ri-pushpin-line',disabled,run:async()=>{await run(()=>pins.toggle(task.id))}},
   ...(pins.error?[{id:'retry-pin',label:'重试同步置顶',icon:'ri-refresh-line',run:async()=>{await run(async()=>{await pins.retry();if(pins.error)throw new Error(pins.error)})}}]:[]),
   {id:'abandon',label:abandoned?'重新开始':'放弃',icon:abandoned?'ri-restart-line':'ri-close-circle-line',disabled:disabled||note||task.status==='已完成',run:()=>abandoned?menuAction('restore'):dialog('abandon')},
@@ -208,10 +208,12 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
  for(const item of items) if(note && ['today','tomorrow','week','date','clear-date','P0','P1','P2','P3','add-child','focus'].includes(item.id))item.disabled=true
  return menu.value?.openAt(event,`任务：${task.title||'未命名任务'}`,items,event.type==='click'?event.currentTarget as HTMLElement:undefined)
 }
-function edit(task:Task,field:'date'|'priority'|'tags'|'move') {
+function edit(task:Task,field:'date'|'priority'|'tags'|'move'|'child') {
  if(saving.value||actions.busy(task.id))return
- target.value=task;source.value=actions.source(task.id)
- if(field==='priority'||field==='tags')quick.value={...source.value,mode:field}
+ const {taskId,subId}=actions.source(task.id)
+ if(field==='child'&&(task.workItemType==='note'||task.status==='已放弃'||data.taskConflicts[taskId]))return
+ target.value=task;source.value={taskId,subId}
+ if(field==='priority'||field==='tags'||field==='child')quick.value={...source.value,mode:field}
  else dialog(field)
 }
 defineExpose({openAt,close,edit})

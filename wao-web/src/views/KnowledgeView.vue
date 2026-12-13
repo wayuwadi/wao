@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import KnowledgeIconPicker from '@/components/knowledge/KnowledgeIconPicker.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
@@ -344,7 +345,7 @@ useOverlayDismiss(() => newKbOpen.value, closeNewKb)
     <!-- 知识库设置弹层 -->
     <template v-if="cfgKb">
       <div class="modal-mask" @click="closeCfg()"></div>
-      <div class="modal" role="dialog" aria-modal="true">
+      <div v-dialog-focus class="modal" role="dialog" aria-modal="true">
         <div class="modal-head">
           <div class="modal-icon" :style="{ background: isColoredKnowledgeIcon(cfgKb.icon) ? 'transparent' : cfgKb.color }"><i :class="cfgKb.icon"></i></div>
           <div class="modal-title">知识库设置</div>

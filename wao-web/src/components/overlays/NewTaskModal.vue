@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -128,13 +129,6 @@ watch([tags, title, project, owner, workItemType, pr, due, desc, scheduleMode, s
 
 onBeforeUnmount(() => { createGeneration++; if (draftTimer) clearTimeout(draftTimer); ui.taskComposerLocked = false })
 
-/**
- * 打开就把光标放进标题框。
- *
- * <p>手机上这一下最值钱：录任务的第一件事一定是敲标题，少一次点击就少一次「点歪了点到别处」，
- * 键盘也跟着直接弹出来。已经有草稿标题时不抢焦点，免得手一抖把恢复出来的内容顶掉。
- */
-const titleInput = ref<HTMLInputElement | null>(null)
 const descriptionEditor = ref<{ insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
 const pendingShot = ref<File>()
 function acceptScreenshot(event: Event) {
@@ -163,9 +157,6 @@ function insertPendingShot() {
 }
 onMounted(() => window.addEventListener('wao-task-screenshot', acceptScreenshot))
 onBeforeUnmount(() => window.removeEventListener('wao-task-screenshot', acceptScreenshot))
-onMounted(() => {
-  if (!title.value) nextTick(() => titleInput.value?.focus())
-})
 
 /**
  * 编辑器里粘贴 / 插入的图片：存进图床，再把地址回传给编辑器内联到光标处，
@@ -273,7 +264,7 @@ useOverlayDismiss(() => true, requestClose)
 </script>
 
 <template>
-  <div class="modal task quick-task-popover" role="dialog" :aria-label="source ? '添加到待办' : '新建任务'">
+  <div v-dialog-focus class="modal task quick-task-popover" role="dialog" :aria-label="source ? '添加到待办' : '新建任务'">
     <div class="head">
       <div class="title">{{ source ? '添加到待办' : '新建任务' }}</div>
       <div class="spacer"></div>
@@ -281,7 +272,6 @@ useOverlayDismiss(() => true, requestClose)
     </div>
     <div class="modal-body">
     <input
-      ref="titleInput"
       v-model="title"
       class="title-input"
       enterkeyhint="done"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { freezeNoteAiInput, retainNoteAiResult, type NoteAiOrigin, type NoteSourceContent } from '@/api/noteOriginals'
 import { editorSearchRanges, type EditorSearchRange } from '@/utils/contentSearch'
 import { replaceEditorSearchRanges } from '@/utils/editorSearchReplace'
@@ -3234,7 +3235,7 @@ onBeforeUnmount(() => {
       <NoteImageNavigator :images="galleryImages" :index="galleryIndex" @change="changeGallery" />
     </div>
     <div v-if="linkDialog" class="link-editor-popover" :style="{ left: `${linkDialog.x}px`, top: `${linkDialog.y}px`, zIndex: menuZIndex + 1 }" @keydown.esc.stop.prevent="linkDialog = null; editor?.commands.focus()">
-      <form class="link-dialog" role="dialog" aria-labelledby="link-dialog-title" @submit.prevent="saveLink">
+      <form v-dialog-focus class="link-dialog" role="dialog" aria-labelledby="link-dialog-title" @submit.prevent="saveLink">
         <header>
           <div>
             <small>文档超链接</small>

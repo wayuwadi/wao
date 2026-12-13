@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   createSharedChatReview,
@@ -181,7 +182,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
 <template>
   <Teleport to="body">
     <div v-if="open" class="review-mask" @click.self="emit('update:open', false)">
-      <section class="review-panel" role="dialog" aria-modal="true" aria-labelledby="chat-review-title">
+      <section v-dialog-focus class="review-panel" role="dialog" aria-modal="true" aria-labelledby="chat-review-title">
         <header class="panel-head">
           <div><span><i class="ri-chat-history-line"></i></span><div><h2 id="chat-review-title">聊天复盘</h2><p>选择当前共享聊天的真实消息，报告自动托管并沉淀知识库。</p></div></div>
           <button type="button" aria-label="关闭" @click="emit('update:open', false)"><i class="ri-close-line"></i></button>

@@ -32,6 +32,15 @@ function setup(error = false, realEditor = false, attach = false, visible = ref(
   return { data, wrapper }
 }
 describe('项目清单详情', () => {
+  it('点击行内加号打开已收起的详情，直接聚焦对应子任务输入框', async () => {
+    const { wrapper } = setup(false, false, true)
+    await wrapper.get('[aria-label="收起任务详情"]').trigger('click')
+    await wrapper.get('[aria-label="为 子任务 添加子任务"]').trigger('click')
+    await flushPromises()
+    const input = wrapper.get('[aria-label="子任务名称"]')
+    expect(input.isVisible()).toBe(true)
+    expect(document.activeElement).toBe(input.element)
+  })
   it('真实编辑器在收起、全屏和页签隐藏后保留同一个实例与评论草稿', async () => {
     const visible = ref(true)
     const { wrapper } = setup(false, true, true, visible)

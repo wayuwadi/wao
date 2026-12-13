@@ -172,7 +172,16 @@ async function openAuth() {
   await nextTick()
   if (disposed || !opened.value) return
   dialog.value?.showModal()
-  if (desktop?.savedLogin) await loadSavedLogin()
+  if (desktop?.savedLogin) {
+    await loadSavedLogin()
+    await nextTick()
+    if (disposed || !opened.value) return
+    const active = document.activeElement
+    if (active === document.body || active === dialog.value || active?.matches('input[type="email"]')) {
+      const selector = email.value && !canReuse.value ? 'input[autocomplete="current-password"]' : 'input[type="email"]'
+      dialog.value?.querySelector<HTMLInputElement>(selector)?.focus()
+    }
+  }
   if (isInFeishu()) await tryInApp()
   else if (method.value === 'feishu' && !authorizationFirst.value) await loadQr()
 }
@@ -196,6 +205,9 @@ async function switchMethod(next: 'feishu' | 'email') {
   error.value = ''
   if (next === 'feishu' && !authorizationFirst.value) {
     await loadQr()
+  } else if (next === 'email') {
+    await nextTick()
+    dialog.value?.querySelector<HTMLInputElement>('input[type="email"]')?.focus()
   }
 }
 async function authorizeFeishu() {
@@ -445,6 +457,7 @@ onBeforeUnmount(() => {
               :id="id"
               v-model.trim="email"
               type="email"
+              autofocus
               autocomplete="username"
               :disabled="working"
               required

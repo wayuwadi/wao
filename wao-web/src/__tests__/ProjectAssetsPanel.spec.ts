@@ -361,7 +361,7 @@ describe('ProjectAssetsPanel', () => {
     await flushPromises()
     const dialog = wrapper.get('[role="dialog"][aria-label="修改 WAO 显示名称"]')
     expect(dialog.attributes('aria-modal')).toBe('true')
-    expect(document.activeElement).toBe(dialog.element)
+    expect(document.activeElement).toBe(dialog.get('input[autofocus]').element)
     const close = wrapper.get('.dialog-close')
     const save = wrapper.get('.html-dialog .primary')
     ;(save.element as HTMLButtonElement).focus()

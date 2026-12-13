@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useTabsStore } from '@/stores/tabs'
@@ -260,7 +261,7 @@ function mCloseUnpinned() {
   <template v-if="menu.open">
     <div class="menu-mask" @click="closeMenu" @contextmenu.prevent="closeMenu"></div>
     <div class="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }">
-      <form v-if="renaming" class="rename-form" @submit.prevent="mSaveRename">
+      <form v-dialog-focus v-if="renaming" class="rename-form" @submit.prevent="mSaveRename">
         <label for="tab-rename-input">重命名页签</label>
         <input id="tab-rename-input" v-model="renameDraft" maxlength="24" autofocus />
         <div>

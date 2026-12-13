@@ -34,6 +34,7 @@ import { searchProjectTasks } from '@/utils/projectTaskSearch'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import AddSubtaskButton from './AddSubtaskButton.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import TaskDocuments from '@/components/task/TaskDocuments.vue'
@@ -617,6 +618,7 @@ watch(saveState, state => {
 })
 async function startChild(id: string) {
   if (childBlocked.value || !props.contextItems.some(t => t.id === id)) return
+  detailCollapsed.value = false
   const member = useSessionStore().userId
   if (selectedId.value !== id) await selectChild(id)
   if (member !== useSessionStore().userId || selectedId.value !== id) return
@@ -778,6 +780,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <TaskSchedulePopover v-else-if="!timeline && displayDate(task) && task.workItemType!=='note' && !actions.isSub(task.id)" :task="task" :day="today" :compact-label="relativeDate(task)" />
         <div class="row-actions">
           <button v-if="data.taskSaveState(actions.sourceId(task.id)) === 'error'" class="row-status-retry" :title="data.taskSaveError(actions.sourceId(task.id))" :aria-label="`重试保存 ${task.title}`" @click.stop="data.flushTask(actions.sourceId(task.id))">未保存 · 重试</button>
+          <AddSubtaskButton v-if="!selectionMode && task.workItemType !== 'note' && task.status !== '已放弃'"
+            :title="task.title" :disabled="!!childBlocked || actions.busy(task.id) || !!data.taskConflicts[actions.sourceId(task.id)]"
+            @add="popupDetail ? contextMenu?.edit(task, 'child') : startChild(task.id)" />
           <button class="row-more" :aria-label="`任务操作 ${task.title}`" @click="openChecklistMenu($event,task.id)"><i class="ri-more-line" /></button>
         </div>
       </div>

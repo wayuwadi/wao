@@ -553,7 +553,7 @@ const detailLabels = ref('')
           <div class="section-heading">
             <small>DIALOGS</small>
             <h1>把当前这一件事说清楚。</h1>
-            <p>使用公共外壳，首次渲染到位。窄屏全屏，保留焦点和关闭后的返回。</p>
+            <p>表单打开后可直接输入，优先聚焦指定字段或首个可编辑文本框。窄屏全屏，关闭后焦点返回原入口。</p>
           </div>
           <section class="reference-section">
             <h2>按内容选择弹窗</h2>

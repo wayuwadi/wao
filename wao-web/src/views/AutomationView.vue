@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, onMounted, ref } from 'vue'
 import { automationResult } from '@/utils/automationResult'
 import { useDataStore } from '@/stores/data'
@@ -508,7 +509,7 @@ onMounted(() => {
     <!-- 新建自动化弹层 -->
     <template v-if="newOpen">
       <div class="modal-mask" @click="newOpen = false"></div>
-      <div class="modal">
+      <div v-dialog-focus class="modal">
         <div class="modal-head">
           <div class="modal-title">新建自动化</div>
           <div class="spacer"></div>

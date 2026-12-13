@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
@@ -448,7 +449,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     <!-- 新建分组弹层 -->
     <template v-if="newGroupOpen">
       <div class="modal-mask" @click="closeNewGroup"></div>
-      <div class="modal narrow" role="dialog" aria-modal="true"><p v-if="groupError" role="alert">{{ groupError }}</p>
+      <div v-dialog-focus class="modal narrow" role="dialog" aria-modal="true"><p v-if="groupError" role="alert">{{ groupError }}</p>
         <div class="modal-head">
           <div class="modal-title">新建分组</div>
           <div class="spacer"></div>

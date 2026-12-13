@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
+import { focusDialog } from '@/utils/dialogFocus'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ anchor: HTMLElement; width: string; above?: boolean; alignStart?: boolean }>()
@@ -42,13 +43,14 @@ function position(event?: Event) {
   el.style.visibility = 'visible'
 }
 let frame = 0
+let stopWaiting: (() => void) | undefined
 let resize: ResizeObserver | undefined
 let visibility: IntersectionObserver | undefined
 onMounted(() => {
   const el = panel.value!
   if (native && el.isConnected) el.showPopover()
   position()
-  el.focus({ preventScroll: true })
+  stopWaiting = focusDialog(el, isTopmost)
   if (typeof ResizeObserver !== 'undefined') {
     resize = new ResizeObserver(() => {
       cancelAnimationFrame(frame)
@@ -69,6 +71,7 @@ onMounted(() => {
 })
 onDeactivated(() => emit('close'))
 onBeforeUnmount(() => {
+  stopWaiting?.()
   cancelAnimationFrame(frame)
   resize?.disconnect()
   visibility?.disconnect()

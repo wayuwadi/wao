@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
+import { availableInDialog, focusDialog } from '@/utils/dialogFocus'
 const props = withDefaults(
   defineProps<{
     title: string
@@ -37,12 +38,7 @@ function trap(event: KeyboardEvent) {
       'a[href], button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), [contenteditable="true"], [tabindex]',
     ) ?? []),
   ].filter((item) => {
-    if (item.tabIndex < 0 || item.matches(':disabled') || item.closest('[hidden], [inert]')) return false
-    for (let node: HTMLElement | null = item; node && node !== dialog.value; node = node.parentElement) {
-      const style = getComputedStyle(node)
-      if (style.display === 'none' || style.visibility === 'hidden') return false
-    }
-    return true
+    return item.tabIndex >= 0 && availableInDialog(item, dialog.value!)
   }).sort((a, b) => {
     const aOrder = a.tabIndex > 0 ? a.tabIndex : Infinity
     const bOrder = b.tabIndex > 0 ? b.tabIndex : Infinity
@@ -65,15 +61,17 @@ function trap(event: KeyboardEvent) {
     first?.focus()
   }
 }
+let stopWaiting: (() => void) | undefined
 onMounted(async () => {
   if (props.embedded) return
   await nextTick()
-  if (dismiss.isTopmost() && !dialog.value?.contains(document.activeElement)) {
-    dialog.value?.focus({ preventScroll: true })
-  }
+  if (dialog.value) stopWaiting = focusDialog(dialog.value, dismiss.isTopmost)
 })
 onBeforeUnmount(() => {
-  if (!props.embedded && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  stopWaiting?.()
+  if (!props.embedded && trigger?.isConnected && (dialog.value?.contains(document.activeElement) || document.activeElement === document.body)) {
+    trigger.focus({ preventScroll: true })
+  }
 })
 </script>
 <template>

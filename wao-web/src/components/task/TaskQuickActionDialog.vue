@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useInputComposition } from '@/composables/inputComposition'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -10,6 +11,7 @@ import type { Priority } from '@/types'
 const props=defineProps<{taskId:string;subId?:string;mode:'tags'|'child'|'priority'}>()
 const emit=defineEmits<{close:[]}>()
 const data=useDataStore(), session=useSessionStore()
+const composition=useInputComposition()
 const text=ref(''), pendingId=ref(''), saving=ref(false), error=ref('')
 const priority=ref<Priority | ''>('P2')
 const key=computed(()=>`wao-quick-child:${session.userId}:${props.taskId}:${props.subId??''}`)
@@ -20,12 +22,13 @@ watch(()=>[key.value,props.mode],()=>{
 },{immediate:true})
 function protect(){try{localStorage.setItem(key.value,JSON.stringify({text:text.value,id:pendingId.value}))}catch{error.value='本机草稿无法保存，请保持窗口打开'}}
 async function save(){
- if(saving.value)return
+ if(saving.value || composition.active())return
  const previousPriority=props.subId?data.subById(props.taskId,props.subId)?.pr:data.taskById(props.taskId)?.pr
  saving.value=true;error.value=''
  try{
   if(!data.taskById(props.taskId)||(props.subId&&!data.subById(props.taskId,props.subId)))throw new Error('任务已不存在，请重新打开')
   if(props.mode==='child'){
+   if(data.taskConflicts[props.taskId])throw new Error('任务有版本冲突，请先处理冲突后再添加，草稿已保留')
    if(!text.value.trim())return
    if(!pendingId.value)pendingId.value=data.addSub(props.taskId,text.value.trim(),props.subId)||''
    if(!pendingId.value)throw new Error('未能添加子任务')
@@ -47,7 +50,8 @@ async function save(){
   <div class="quick-action">
    <TaskLabelEditor v-if="mode==='tags'" :task-id="taskId" :sub-id="subId" auto-open inline @done="emit('close')" />
    <form v-else @submit.prevent="save">
-    <input v-if="mode==='child'" v-model="text" aria-label="子任务标题" placeholder="输入子任务标题" :disabled="saving||!!pendingId" autofocus @input="protect" />
+    <input v-if="mode==='child'" v-model="text" aria-label="子任务标题" placeholder="输入子任务标题" :disabled="saving||!!pendingId" autofocus @input="protect"
+      @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" />
     <label v-else>优先级<select v-model="priority" aria-label="优先级" :disabled="saving"><option v-if="subId" value="">跟随父任务</option><option value="P0">P0 · 最高</option><option value="P1">P1 · 高</option><option value="P2">P2 · 中</option><option value="P3">P3 · 低</option></select></label>
     <p v-if="error" role="alert">{{error}}</p>
     <footer><WaoButton type="button" :disabled="saving" @click="emit('close')">取消</WaoButton><WaoButton type="submit" :disabled="saving||(mode==='child'&&!text.trim())">{{saving?'保存中…':pendingId?'重试保存':'保存'}}</WaoButton></footer>

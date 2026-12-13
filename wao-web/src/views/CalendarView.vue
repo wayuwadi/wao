@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vDialogFocus } from '@/utils/dialogFocus'
 import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
 import CountdownsView from '@/views/CountdownsView.vue'
@@ -1538,7 +1539,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
     <!-- 日历提醒事项维护浮层 -->
     <template v-if="showImportantDates">
       <div class="cd-mask" @click="closeImportantDateManager"></div>
-      <div class="important-date-modal" role="dialog" aria-modal="true" aria-labelledby="important-date-title">
+      <div v-dialog-focus class="important-date-modal" role="dialog" aria-modal="true" aria-labelledby="important-date-title">
         <div class="cd-head">
           <button v-if="importantDateEditorOpen" class="important-date-back" type="button" :disabled="importantDateSaving" @click="backToImportantDateList">
             <i class="ri-arrow-left-line"></i><span>返回</span>

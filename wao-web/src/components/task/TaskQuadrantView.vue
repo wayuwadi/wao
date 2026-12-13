@@ -26,6 +26,7 @@ import { useDeco } from '@/composables/deco'
 import { useSettle } from '@/composables/completion'
 import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
 import SaveHint from '@/components/ui/SaveHint.vue'
+import AddSubtaskButton from './AddSubtaskButton.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
 import type { Priority, Task } from '@/types'
 import { isTaskFinished } from '@/utils/projectCompletion'
@@ -216,6 +217,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId">
                 <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               </TaskCommentPreview>
+              <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
+                :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
               <TaskFollowUpLabel :task="task" :today="today"
                 :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
@@ -312,7 +315,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-actions { display: flex; gap: 2px; margin-left: auto; }
 .quadrant-actions button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-card-title); }
 .quadrant-actions button:hover { background: var(--wao-bg-hover); color: var(--quadrant-color); }
-.quadrant-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 7px; scrollbar-width: thin; }
+.quadrant-list { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 7px; scrollbar-width: thin; }
 .quadrant-task { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); }
 .quadrant-task:last-child { border-bottom-color: transparent; }
 .quadrant-task:hover { background: var(--wao-bg-hover); }
@@ -341,6 +344,16 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-save button { color: var(--wao-danger-strong); font-size: var(--wao-font-body); }
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
+@container (max-width: 360px) {
+  .quadrant-task-body :deep(.follow-up) { max-width: 60px; overflow: hidden; text-overflow: ellipsis; }
+  .quadrant-task-body > .save-hint, .quadrant-meta { display: none; }
+}
+@container (max-width: 235px) {
+  .quadrant-task { flex-wrap: wrap; justify-content: flex-end; }
+  .quadrant-task-body { display: contents; }
+  .quadrant-title { flex-basis: calc(100% - 56px); }
+  .quadrant-task-body :deep(.follow-up) { max-width: min(60px, 100% - 78px); }
+}
 @media (max-width: 760px) {
   .quadrant-view { min-height: 0; }
   .quadrants { gap: 7px; }
