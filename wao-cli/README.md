@@ -1,6 +1,6 @@
 # WAO CLI
 
-`wao` 使用现有工作区 MCP；托管 HTML 与 Pet ZIP 使用同一工作区令牌的专用 HTTP 接口。MCP 命令权限取自当前令牌的 `tools/list`，Pet 每次先检查对应操作快照。需要 Node.js 22+。
+`wao` 使用现有工作区 MCP；托管 HTML 与 Pet ZIP 使用工作区令牌调用专用 HTTP 接口。MCP 命令权限取自当前令牌的 `tools/list`，Pet 每次先检查对应操作快照。需要 Node.js 22+。
 
 ## 安装与连接
 
@@ -17,6 +17,23 @@ wao auth status
 首次通过 Touch ID 或系统密码确认账号及范围即可。App 直接保存设备令牌，CLI 回读身份和可用操作。授权后可关闭 App 继续使用。连接名为「Mac · 小记与待办」，可在「能力中心 → 我的连接」吊销。仅执行 `wao auth logout` 会移除当前本机凭据，服务端连接仍然存在。
 
 这份连接只允许查询成员身份、列出可见项目、查询及创建项目待办、回读任务、查询及创建小记和读取小记正文。若已配置令牌，先核对现有授权，自动签发不会覆盖它。签发结果不明时先查状态和能力中心，避免重复。开发者可显式使用 `--mac-dev` 通过联网的 WAO 开发版申请同一线上 CLI 凭据，两版不互相代用登录会话。
+
+### Mac 发布 HTML 页面
+
+CLI 0.10.0 配合支持页面授权的 WAO Mac，可以单独申请发布连接。已有小记与待办连接时无需退出。首次授权需要 App 联网登录并解锁，核对系统提示中的账号和公开发布用途后，用 Touch ID 或系统密码确认。
+
+```sh
+export WAO_URL=https://wao.wayuwa.cn/api/mcp/workspace
+wao auth login --mac --scope pages
+wao pages status --output json
+wao pages publish --file dist/index.html --title "交流资料" --slug demo-talk
+```
+
+也可直接给 `pages publish` 加 `--mac`，在同一条命令中申请或复用长期授权，然后确认本次公开。开发版用 `--mac-dev`。单独加 `--yes` 只确认本次公开，不会触发签发。使用 `--output json` 时成功结果包含公网地址和匿名核验结果。超时或核验失败先核对页面，避免重复创建。
+
+「Mac · 发布 HTML 页面」只允许读取身份与权限、公开新建页面，项目须对本人可见。令牌保存在官方地址的独立钥匙串项。页面命令优先使用显式 `WAO_TOKEN`，其次是该专用项，最后才用通用工作区凭据。设置了 `WAO_TOKEN` 时不能同时申请 Mac 签发。普通 `auth status` 查看通用连接，`pages status [--project-id ID]` 只检查页面授权，`auth status --scope pages` 检查未指定项目的发布权限。
+
+专用项失效时先在「能力中心 → 我的连接」核对或吊销，`wao auth logout --scope pages` 只移除本机页面凭据，之后可重新申请。普通登出不会删除它。仅需在聊天中查看、交互或下载 HTML 时，无需页面发布授权。
 
 ### 手动连接与其他实例
 
@@ -136,7 +153,7 @@ wao tools call list_open_tasks --input '{"limit":5}'
 
 列表默认以表格显示；分页对象显示 `items`、总数量、偏移及是否还有下一页，`--output json` 保留原始分页对象，适合管道和脚本。错误写入标准错误并返回非零退出码。CLI 不自动重试写入；如遇超时，应先查询 WAO 当前状态。`wao --version` 查看 CLI 版本，`wao doctor` 或 `wao auth status` 查询连接、当前可用工具与授权入口；只有快照授权了 `get_workspace_info` 才会读取成员身份、权限和服务版本。旧服未提供或当前令牌未授权身份工具时明确提示身份不可查询，连接检测仍可成功，不探测未授权工具。
 
-`wao pages publish` 会把单文件 HTML 公开发布到 WAO，并在完成后匿名访问公网链接，逐字节核对托管内容。能力中心 CLI/MCP 新授权必须选入“发布 HTML 页面”；项目归属还要在令牌授权范围内且对成员可见。命令会在发布前展示文件、标题、后缀、项目和公网地址并要求输入 `yes`；脚本可传 `--yes` 明确授权。CLI 不自动重试创建请求，遇到超时或核验失败时先检查已返回的链接，避免重复创建。
+`wao pages publish` 会把单文件 HTML 公开发布到 WAO，并在完成后匿名访问公网链接，逐字节核对托管内容。手动创建 CLI/MCP 连接时须选入“发布 HTML 页面”。限定了项目范围的令牌须传入范围内且成员可见的 `--project-id`。命令会在发布前展示文件、标题、后缀、项目和公网地址并要求输入 `yes`；脚本可传 `--yes` 明确授权。CLI 不自动重试创建请求，遇到超时或核验失败时先检查已返回的链接，避免重复创建。
 
 ## Pet 命令（0.3.0）
 

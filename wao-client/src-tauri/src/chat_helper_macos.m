@@ -360,7 +360,7 @@ static BOOL IsDigitsOnly(NSString *value) {
 
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)userContentController;
-    if (![message.name isEqualToString:@"waoChatBridge"] || ![message.body isKindOfClass:[NSDictionary class]]) {
+    if (!message.frameInfo.mainFrame || ![message.name isEqualToString:@"waoChatBridge"] || ![message.body isKindOfClass:[NSDictionary class]]) {
         return;
     }
     NSDictionary *dict = (NSDictionary *)message.body;
@@ -373,6 +373,18 @@ static BOOL IsDigitsOnly(NSString *value) {
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     (void)webView;
     NSURL *url = navigationAction.request.URL;
+    if (navigationAction.targetFrame && !navigationAction.targetFrame.mainFrame) {
+        BOOL localPreview = [url.absoluteString hasPrefix:@"about:srcdoc"] ||
+            [url.absoluteString isEqualToString:@"about:blank"] ||
+            ([url.scheme.lowercaseString isEqualToString:kScheme] && [url.host isEqualToString:@"localhost"] &&
+             [url.path isEqualToString:@"/_wao/chat-html-frame"] && navigationAction.sourceFrame.mainFrame);
+        decisionHandler(localPreview ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+        return;
+    }
+    if ((navigationAction.sourceFrame && !navigationAction.sourceFrame.mainFrame) || [url.path isEqualToString:@"/_wao/chat-html-frame"]) {
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
     if ([url.scheme.lowercaseString isEqualToString:kScheme]) {
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
@@ -388,7 +400,7 @@ static BOOL IsDigitsOnly(NSString *value) {
     (void)configuration;
     (void)windowFeatures;
     NSURL *url = navigationAction.request.URL;
-    if (url && ([url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"])) {
+    if (navigationAction.sourceFrame.mainFrame && url && ([url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"])) {
         [[NSWorkspace sharedWorkspace] openURL:url];
     }
     return nil;

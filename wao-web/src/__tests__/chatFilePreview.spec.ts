@@ -33,6 +33,14 @@ describe('聊天附件预览', () => {
     expect(await loadChatDocumentPreview(pptx, 'pptx')).toMatchObject({ text: expect.stringContaining('次页内容') })
   })
 
+  it('单文件 HTML 保留 2 MB 后的内容，按附件上限拒绝超大文件', async () => {
+    expect(chatFileKind('页面.HTM', 'application/octet-stream')).toBe('html')
+    expect(chatFileKind('页面', 'text/html; charset=utf-8')).toBe('html')
+    const source = '<body>' + 'a'.repeat(2 * 1024 * 1024) + '<p>最后一页</p></body>'
+    expect(await loadChatDocumentPreview(new Blob([source]), 'html')).toEqual({ kind: 'html', text: source })
+    await expect(loadChatDocumentPreview(new Blob([new Uint8Array(20 * 1024 * 1024 + 1)]), 'html')).rejects.toThrow('20 MB')
+  })
+
   it('大文档只显示预览范围，损坏和不支持的文件仍走原件下载入口', async () => {
     const file = new Blob(['a'.repeat(2 * 1024 * 1024 + 10)])
     const preview = await loadChatDocumentPreview(file, 'text')

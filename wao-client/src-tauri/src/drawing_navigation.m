@@ -29,7 +29,7 @@
         }
     }
     if (!target || !self.original ||
-        ([url.path isEqualToString:@"/_wao/drawing-frame"] && target.mainFrame)) {
+        (([url.path isEqualToString:@"/_wao/drawing-frame"] || [url.path isEqualToString:@"/_wao/chat-html-frame"]) && target.mainFrame)) {
         decide(WKNavigationActionPolicyCancel);
         return;
     }

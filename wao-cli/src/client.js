@@ -32,6 +32,13 @@ export function endpoint(value = process.env.WAO_URL || DEFAULT_URL) {
   return url.toString()
 }
 
+function publishDenied(projectId) {
+  const message = projectId
+    ? '当前工作区令牌没有发布 HTML 页面权限或指定项目不在授权范围内。'
+    : '当前工作区令牌没有发布 HTML 页面权限或需要指定授权项目，请检查「我的连接」。'
+  return Object.assign(new Error(message), { code: 'PUBLISH_DENIED' })
+}
+
 export function createClient({ url = endpoint(), token, fetchImpl = fetch } = {}) {
   if (!token) throw new Error('未找到工作区令牌。运行 wao auth login，或设置 WAO_TOKEN')
   url = endpoint(url)
@@ -94,7 +101,7 @@ export function createClient({ url = endpoint(), token, fetchImpl = fetch } = {}
         throw new Error('无法检查 WAO 页面发布权限：' + error.message)
       }
       if (response.status === 401) throw new Error('工作区令牌无效或已吊销；请重新登录')
-      if (response.status === 403) throw new Error('当前工作区令牌没有发布 HTML 页面权限；请在能力中心“我的连接”的 CLI/MCP 新授权中选择发布 HTML 页面')
+      if (response.status === 403) throw publishDenied(projectId)
       if (!response.ok) throw new Error('WAO 权限检查返回 HTTP ' + response.status)
       let body
       try { body = await response.json() } catch { throw new Error('WAO 权限检查返回的不是 JSON') }
@@ -123,7 +130,7 @@ export function createClient({ url = endpoint(), token, fetchImpl = fetch } = {}
         throw new Error('无法连接 WAO 托管页服务：' + error.message)
       }
       if (response.status === 401) throw new Error('工作区令牌无效或已吊销；请重新登录')
-      if (response.status === 403) throw new Error('当前工作区令牌没有发布 HTML 页面权限；请在能力中心“我的连接”的 CLI/MCP 新授权中选择发布 HTML 页面')
+      if (response.status === 403) throw publishDenied(projectId)
       if (!response.ok) throw new Error('WAO 托管页服务返回 HTTP ' + response.status)
       let body
       try { body = await response.json() } catch { throw new Error('WAO 托管页服务返回的不是 JSON') }

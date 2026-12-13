@@ -25,27 +25,58 @@ const ACTIONS: [&str; 8] = [
     "create_note",
 ];
 const REQUEST: &[u8; 11] = b"wao-cli-v1\n";
+const PAGES_REQUEST: &[u8; 11] = b"wao-web-v1\n";
+const PAGES_ACTIONS: [&str; 2] = ["get_workspace_info", "publish_html"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Grant {
+    Workspace,
+    Pages,
+}
+
+impl Grant {
+    fn account(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace-mac-v1",
+            Self::Pages => "workspace-mac-pages-v1",
+        }
+    }
+
+    fn policy(self) -> Value {
+        match self {
+            Self::Workspace => {
+                json!({"name":"Mac · 小记与待办", "clientType":"CLI", "permissions": ACTIONS,
+                "projectIds": null, "knowledgeBaseIds":["kb-notes"]})
+            }
+            Self::Pages => {
+                json!({"name":"Mac · 发布 HTML 页面", "clientType":"CLI", "permissions": PAGES_ACTIONS,
+                "projectIds": null, "knowledgeBaseIds": null})
+            }
+        }
+    }
+}
+
 const SERVICE: &str = "cn.wayuwa.wao.cli";
-const ACCOUNT: &str = "workspace-mac-v1";
 
 extern "C" {
-    fn wao_confirm_cli_grant(member: *const libc::c_char) -> i32;
+    fn wao_confirm_cli_grant(member: *const libc::c_char, pages: i32) -> i32;
 }
 
-fn policy() -> Value {
-    json!({"name":"Mac · 小记与待办", "clientType":"CLI", "permissions": ACTIONS,
-           "projectIds": null, "knowledgeBaseIds":["kb-notes"]})
-}
-
-fn valid_grant(token: &Value, secret: &str) -> bool {
+fn valid_grant(grant: Grant, token: &Value, secret: &str) -> bool {
+    let policy = grant.policy();
+    let expected: &[&str] = match grant {
+        Grant::Workspace => &ACTIONS,
+        Grant::Pages => &PAGES_ACTIONS,
+    };
     let actions = token["permissions"].as_array();
     token["clientType"] == "CLI"
         && token["permissionMode"] == "granular"
-        && token["canPublishHostedPage"] == false
+        && token["canPublishHostedPage"] == (grant == Grant::Pages)
+        && token["canWrite"] == (grant == Grant::Workspace)
         && token["projectIds"].is_null()
-        && token["knowledgeBaseIds"] == json!(["kb-notes"])
+        && token["knowledgeBaseIds"] == policy["knowledgeBaseIds"]
         && actions.is_some_and(|items| {
-            items.len() == ACTIONS.len() && ACTIONS.iter().all(|a| items.iter().any(|v| v == a))
+            items.len() == expected.len() && expected.iter().all(|a| items.iter().any(|v| v == a))
         })
         && secret.strip_prefix("wao_workspace_").is_some_and(|v| {
             v.len() == 43
@@ -63,17 +94,18 @@ fn security(action: &str, account: &str) -> Command {
     cmd
 }
 
-fn empty_slot() -> bool {
-    [ACCOUNT, "workspace-token"].iter().all(|account| {
+fn empty_slot(grant: Grant) -> bool {
+    let missing = |account: &str| {
         security("find-generic-password", account)
             .status()
             .is_ok_and(|s| s.code() == Some(44))
-    })
+    };
+    missing(grant.account()) && (grant == Grant::Pages || missing("workspace-token"))
 }
 
 // Use the same Keychain writer as the CLI, with no -U so concurrent enrollment cannot replace an item.
-fn add_credential(secret: &str) -> Result<()> {
-    let mut child = security("add-generic-password", ACCOUNT)
+fn add_credential(grant: Grant, secret: &str) -> Result<()> {
+    let mut child = security("add-generic-password", grant.account())
         .arg("-w")
         .stdin(Stdio::piped())
         .spawn()?;
@@ -102,7 +134,7 @@ fn revoke(client: &Client, token: &Value) -> bool {
         .is_ok_and(|v| v["code"] == 0)
 }
 
-fn issue(state: &State, stream: &UnixStream) -> &'static str {
+fn issue(state: &State, stream: &UnixStream, grant: Grant) -> &'static str {
     let Some((client, session, name)) = state.lock().ok().and_then(|lock| {
         let v = lock.as_ref()?;
         let info: Value = serde_json::from_str(&super::read(&v.db, "identity").ok()??).ok()?;
@@ -116,7 +148,7 @@ fn issue(state: &State, stream: &UnixStream) -> &'static str {
     }) else {
         return "locked";
     };
-    if !empty_slot() {
+    if !empty_slot(grant) {
         return "exists";
     }
     let active = || {
@@ -126,15 +158,22 @@ fn issue(state: &State, stream: &UnixStream) -> &'static str {
         })
     };
     enroll(
-        || unsafe { wao_confirm_cli_grant(name.as_ptr()) == 1 },
+        grant,
+        || unsafe { wao_confirm_cli_grant(name.as_ptr(), i32::from(grant == Grant::Pages)) == 1 },
         || active() && connected(stream),
-        || request(&client, "workspace-mcp/tokens", &policy()),
-        |secret| empty_slot() && active() && connected(stream) && add_credential(secret).is_ok(),
+        || request(&client, "workspace-mcp/tokens", &grant.policy()),
+        |secret| {
+            empty_slot(grant)
+                && active()
+                && connected(stream)
+                && add_credential(grant, secret).is_ok()
+        },
         |token| revoke(&client, token),
     )
 }
 
 fn enroll(
+    grant: Grant,
     confirm: impl FnOnce() -> bool,
     active: impl Fn() -> bool,
     create: impl FnOnce() -> Result<Value>,
@@ -150,7 +189,7 @@ fn enroll(
     let Ok(data) = create() else { return "failed" };
     let token = &data["token"];
     let secret = data["secret"].as_str().unwrap_or_default();
-    if valid_grant(token, secret) && active() && save(secret) {
+    if valid_grant(grant, token, secret) && active() && save(secret) {
         return "ok";
     }
     if rollback(token) {
@@ -171,12 +210,20 @@ fn connected(stream: &UnixStream) -> bool {
     unsafe { libc::poll(&mut fd, 1, 0) == 0 }
 }
 
-fn serve(mut stream: UnixStream, action: impl FnOnce(&UnixStream) -> &'static str) -> Result<()> {
+fn serve(
+    mut stream: UnixStream,
+    action: impl FnOnce(&UnixStream, Grant) -> &'static str,
+) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut request = [0; REQUEST.len()];
     stream.read_exact(&mut request)?;
-    if &request == REQUEST && connected(&stream) {
-        let result = action(&stream);
+    let grant = match &request {
+        REQUEST => Grant::Workspace,
+        PAGES_REQUEST => Grant::Pages,
+        _ => return Ok(()),
+    };
+    if connected(&stream) {
+        let result = action(&stream, grant);
         stream.write_all(result.as_bytes())?;
     }
     Ok(())
@@ -212,13 +259,13 @@ pub(super) fn start(home: &Path, state: State) -> Result<()> {
         .spawn(move || {
             let mut last = None;
             for socket in listener.incoming().flatten() {
-                let _ = serve(socket, |peer| {
+                let _ = serve(socket, |peer, grant| {
                     if last
                         .is_some_and(|t: std::time::Instant| t.elapsed() < Duration::from_secs(5))
                     {
                         return "busy";
                     }
-                    let result = issue(&state, peer);
+                    let result = issue(&state, peer, grant);
                     last = Some(std::time::Instant::now());
                     result
                 });
@@ -232,12 +279,13 @@ mod tests {
     use super::*;
     #[test]
     fn exact_scope_only() {
-        let mut token = policy();
+        let mut token = Grant::Workspace.policy();
+        token["canWrite"] = json!(true);
         token["permissionMode"] = json!("granular");
         token["canPublishHostedPage"] = json!(false);
         let secret = format!("wao_workspace_{}", "x".repeat(43));
-        assert!(valid_grant(&token, &secret));
-        assert!(!valid_grant(&token, "bad"));
+        assert!(valid_grant(Grant::Workspace, &token, &secret));
+        assert!(!valid_grant(Grant::Workspace, &token, "bad"));
         for (key, value) in [
             ("clientType", json!("MCP")),
             ("knowledgeBaseIds", Value::Null),
@@ -247,10 +295,46 @@ mod tests {
         ] {
             let mut changed = token.clone();
             changed[key] = value;
-            assert!(!valid_grant(&changed, &secret));
+            assert!(!valid_grant(Grant::Workspace, &changed, &secret));
         }
         token["permissions"][0] = json!("vault_lookup");
-        assert!(!valid_grant(&token, &secret));
+        assert!(!valid_grant(Grant::Workspace, &token, &secret));
+    }
+
+    #[test]
+    fn pages_grant_is_independent_and_cannot_acquire_other_operations() {
+        let mut token = Grant::Pages.policy();
+        token["permissionMode"] = json!("granular");
+        token["canWrite"] = json!(false);
+        token["canPublishHostedPage"] = json!(true);
+        let secret = format!("wao_workspace_{}", "x".repeat(43));
+        assert_ne!(Grant::Workspace.account(), Grant::Pages.account());
+        assert!(valid_grant(Grant::Pages, &token, &secret));
+        assert!(!valid_grant(Grant::Workspace, &token, &secret));
+        for (key, value) in [
+            ("canWrite", json!(true)),
+            ("canPublishHostedPage", json!(false)),
+            (
+                "permissions",
+                json!(["get_workspace_info", "publish_html", "create_note"]),
+            ),
+            ("permissions", json!(["publish_html", "publish_html"])),
+            ("knowledgeBaseIds", json!(["kb-notes"])),
+        ] {
+            let mut changed = token.clone();
+            changed[key] = value;
+            assert!(!valid_grant(Grant::Pages, &changed, &secret));
+        }
+        let (mut peer, server) = UnixStream::pair().unwrap();
+        peer.write_all(PAGES_REQUEST).unwrap();
+        serve(server, |_, grant| {
+            assert_eq!(grant, Grant::Pages);
+            "ok"
+        })
+        .unwrap();
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, "ok");
     }
 
     #[test]
@@ -259,15 +343,30 @@ mod tests {
         let no_save = |_: &str| panic!("should not store");
         let no_revoke = |_: &Value| panic!("should not revoke");
         assert_eq!(
-            enroll(|| false, || true, never, no_save, no_revoke),
+            enroll(
+                Grant::Workspace,
+                || false,
+                || true,
+                never,
+                no_save,
+                no_revoke
+            ),
             "cancelled"
         );
         assert_eq!(
-            enroll(|| true, || false, never, no_save, no_revoke),
+            enroll(
+                Grant::Workspace,
+                || true,
+                || false,
+                never,
+                no_save,
+                no_revoke
+            ),
             "changed"
         );
         let create = || {
-            let mut token = policy();
+            let mut token = Grant::Workspace.policy();
+            token["canWrite"] = json!(true);
             token["permissionMode"] = json!("granular");
             token["canPublishHostedPage"] = json!(false);
             token["id"] = json!("fixture");
@@ -276,18 +375,49 @@ mod tests {
         let rollback = |v: &Value| v["id"] == "fixture";
         let active = std::cell::Cell::new(true);
         assert_eq!(
-            enroll(|| true, || active.replace(false), create, no_save, rollback),
+            enroll(
+                Grant::Workspace,
+                || true,
+                || active.replace(false),
+                create,
+                no_save,
+                rollback
+            ),
             "revoked"
         );
         assert_eq!(
-            enroll(|| true, || true, create, |_| false, rollback),
+            enroll(
+                Grant::Workspace,
+                || true,
+                || true,
+                create,
+                |_| false,
+                rollback
+            ),
             "revoked"
         );
         assert_eq!(
-            enroll(|| true, || true, create, |_| false, |_| false),
+            enroll(
+                Grant::Workspace,
+                || true,
+                || true,
+                create,
+                |_| false,
+                |_| false
+            ),
             "failed"
         );
-        assert_eq!(enroll(|| true, || true, create, |_| true, no_revoke), "ok");
+        assert_eq!(
+            enroll(
+                Grant::Workspace,
+                || true,
+                || true,
+                create,
+                |_| true,
+                no_revoke
+            ),
+            "ok"
+        );
     }
 
     #[test]
@@ -295,13 +425,13 @@ mod tests {
         for bytes in [b"invalid-v1\n".as_slice(), b"wao-cli-v1\nother"] {
             let (mut peer, server) = UnixStream::pair().unwrap();
             peer.write_all(bytes).unwrap();
-            serve(server, |_| panic!("unexpected grant")).unwrap();
+            serve(server, |_, _| panic!("unexpected grant")).unwrap();
         }
         let (mut peer, server) = UnixStream::pair().unwrap();
         peer.write_all(REQUEST).unwrap();
         drop(peer);
         // A disconnected socket may fail before read_exact on macOS.
-        let _ = serve(server, |_| panic!("peer closed"));
+        let _ = serve(server, |_, _| panic!("peer closed"));
     }
 
     #[test]
@@ -317,8 +447,8 @@ mod tests {
         assert_eq!(path.parent().unwrap().metadata().unwrap().mode() & 0o077, 0);
         let mut peer = UnixStream::connect(&path).unwrap();
         peer.write_all(REQUEST).unwrap();
-        serve(listener.accept().unwrap().0, |s| {
-            issue(&State::default(), s)
+        serve(listener.accept().unwrap().0, |s, grant| {
+            issue(&State::default(), s, grant)
         })
         .unwrap();
         let mut answer = String::new();

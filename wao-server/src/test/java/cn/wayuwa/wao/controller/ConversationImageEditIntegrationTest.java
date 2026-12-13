@@ -57,6 +57,15 @@ class ConversationImageEditIntegrationTest {
         mvc.perform(get("/api/conversations/r/files/1/1")).andExpect(content().bytes(second.getBytes()));
         mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true"))
                 .andExpect(header().string("Cache-Control", "no-store")).andExpect(content().bytes(second.getBytes()));
+        byte[] html = ("<!doctype html><title>会议资料</title>" + "x".repeat(3 * 1024 * 1024))
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        sql.update("UPDATE im_message SET file_name=?, media_type='application/octet-stream' WHERE seq=1",
+                "交流实践分享.html");
+        sql.update("UPDATE im_attachment SET payload=? WHERE seq=1", html);
+        mvc.perform(get("/api/conversations/r/files/1").accept("application/octet-stream"))
+                .andExpect(status().isOk()).andExpect(content().bytes(html))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment")));
         when(current.id(any())).thenReturn("outsider");
         assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1").param("preview", "true")))
                 .hasRootCauseInstanceOf(NotFoundException.class);

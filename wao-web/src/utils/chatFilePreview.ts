@@ -1,26 +1,27 @@
 import { unzipSync } from 'fflate'
 
-const textExtensions = /^(?:txt|log|mjs|cjs|jsonc|scss|bash|zsh|csv|tsv|jsonl?|xml|ya?ml|toml|ini|sql|html?|css|js|jsx|ts|tsx|vue|py|java|kt|c|h|cpp|cs|go|rs|rb|sh|ps1|conf|properties|diff|patch)$/
+const textExtensions = /^(?:txt|log|mjs|cjs|jsonc|scss|bash|zsh|csv|tsv|jsonl?|xml|ya?ml|toml|ini|sql|css|js|jsx|ts|tsx|vue|py|java|kt|c|h|cpp|cs|go|rs|rb|sh|ps1|conf|properties|diff|patch)$/
 const maxPreviewBytes = 2 * 1024 * 1024
 const maxPackageBytes = 8 * 1024 * 1024
 
-type FileKind = 'markdown' | 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'other'
+type FileKind = 'html' | 'markdown' | 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'other'
 export type ChatDocumentPreview = {
   kind: 'markdown' | 'text' | 'docx' | 'xlsx' | 'pptx'
   text: string
   truncated: boolean
-} | { kind: 'pdf'; bytes: ArrayBuffer }
+} | { kind: 'html'; text: string } | { kind: 'pdf'; bytes: ArrayBuffer }
 
 export function chatFileExtension(name: string) {
   return /\.([a-z0-9]{1,12})$/i.exec(name)?.[1]?.toLowerCase() ?? ''
 }
 
 export function isReadableText(name: string) {
-  return ['markdown','text'].includes(chatFileKind(name,''))
+  return ['markdown','text','html'].includes(chatFileKind(name,''))
 }
 
 export function chatFileKind(name: string, mediaType: string): FileKind {
   const ext = chatFileExtension(name)
+  if (ext === 'html' || ext === 'htm' || /^text\/html(?:;|$)/i.test(mediaType)) return 'html'
   if (ext === 'md' || ext === 'markdown' || mediaType === 'text/markdown') return 'markdown'
   if (ext === 'pdf' || mediaType === 'application/pdf') return 'pdf'
   if (ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext
@@ -111,6 +112,12 @@ async function previewOffice(file: Blob, kind: 'docx' | 'xlsx' | 'pptx'): Promis
 }
 
 export async function loadChatDocumentPreview(file: Blob, kind: Exclude<FileKind, 'other'>): Promise<ChatDocumentPreview> {
+  if (kind === 'html') {
+    if (file.size > 20 * 1024 * 1024) throw new Error('网页超过 20 MB，请下载原文件查看。')
+    const text = decodeText(new Uint8Array(await file.arrayBuffer()))
+    if (!text.trim()) throw new Error('网页内容为空。')
+    return { kind, text }
+  }
   if (kind === 'pdf') return { kind, bytes: await file.arrayBuffer() }
   if (kind === 'docx' || kind === 'xlsx' || kind === 'pptx') {
     try { return await previewOffice(file, kind) }

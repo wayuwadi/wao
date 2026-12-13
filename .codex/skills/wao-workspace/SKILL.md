@@ -13,7 +13,8 @@ description: 当用户要在 WAO 账号里保存小记、记待办、补进展�
 2. 没有合适的 MCP 时用 `wao`。未加入 PATH 时可在 WAO 仓库根目录用 `node wao-cli/bin/wao.js` 代替，无需安装依赖。技能若链接自仓库，可从 SKILL.md 的真实路径找到仓库。使用已配置的 `WAO_URL` 或用户指定的工作区地址。官方线上实例为 `https://wao.wayuwa.cn/api/mcp/workspace`，未配置时 CLI 默认指向本机测试服务。核对目标后再连接，不跨实例试令牌。
 3. 首次使用或连接变化时运行 `wao auth status --output json`，查看端点、可用工具和可见身份。未授权身份查询不代表未登录。目标账号或实例有歧义时才询问。需要了解某个参数时用 `wao tools describe 工具名 --output json`。已授权但无专用命令的工具可用 `wao tools call 工具名 --input-file -` 从标准输入读 JSON。
 4. **Mac 首次连接**　用户授权建立本机长期连接且目标为官方线上 WAO 时，若尚无令牌，执行 `wao auth login --mac`。已登录的 WAO Mac 请求一次系统身份验证，自动签发并存入钥匙串。仅含身份、项目列表、小记和可见项目待办的查询、创建与回读。后续对同一线上地址执行 `wao auth status` 核对成员和操作，再接续原请求。登录取消或结果不明就停止签发，不循环弹窗。日常写入请求本身不授权创建长期连接。
-5. 连接不可用时区分未登录、缺操作或资源范围、服务未提供和网络错误。保留草稿，明确哪些尚未写入。其他平台或自定义权限由本人在目标 WAO「能力中心 → 我的连接」选择操作与范围，配置工作区 MCP 或在本人终端用 `wao auth login` 隐藏输入。不要在聊天里索要令牌，也不要自动扩权。
+5. **公开 HTML 页面**　仅在用户明确要求公开发布时，使用 `wao pages status --output json` 核对目标与权限，有指定项目时附 `--project-id ID`。HTML 走专用 HTTP 接口，不能依据 MCP 工具数断定缺权。用户同意建立长期发布连接且使用官方 Mac 时，CLI 0.10.0 起可直接执行 `wao auth login --mac --scope pages`，由本人完成系统验证，独立存入钥匙串，无需粘贴令牌。也可给发布命令加 `--mac` 一次完成。不要退出小记连接。取消、凭据失效或结果不明时停止并说明，不能换账号重试。
+6. 连接不可用时区分未登录、缺操作或资源范围、服务未提供和网络错误。保留草稿，明确哪些尚未写入。其他平台或自定义权限由本人在目标 WAO「能力中心 → 我的连接」选择操作与范围，配置工作区 MCP 或在本人终端用 `wao auth login` 隐藏输入。不要在聊天里索要令牌，也不要自动扩权。
 
 日常业务操作全程在后台完成。不要打开或操控应用和浏览器、模拟键鼠、读写剪贴板、提取会话或直写数据库。若用户另有界面验收要求，单独按验收范围处理。
 
@@ -21,6 +22,7 @@ description: 当用户要在 WAO 账号里保存小记、记待办、补进展�
 
 | 目标 | 工作区 MCP | CLI |
 | --- | --- | --- |
+| 公开单文件 HTML | 无，使用 CLI | `wao pages publish --file FILE.html --title "标题" --slug public-name --output json`，明确同意本次公开后才加 `--yes` |
 | 本人小记 | `create_note`、`get_document` | `wao notes create --title "标题" --file - --output json`、`wao notes get ID --output json` |
 | 项目待办 | `list_projects`、`create_task`、`get_task` | `wao projects list`、`wao tasks create --project-id ID --title "标题" --output json`、`wao tasks get ID --output json` |
 | 知识库文档 | `get_knowledge_base`、`create_document`、`get_document` | `wao knowledge get KB`、`wao documents create --kb-id KB --folder-id DIR --title "标题" --file - --output json`、`wao documents get ID` |
@@ -32,6 +34,8 @@ description: 当用户要在 WAO 账号里保存小记、记待办、补进展�
 - 用户要修改已有内容时先读最新版本，按工具要求传 `expected_rev` 或 `expected_edit_version` 等条件。保留未要求改动的内容，遇到并发冲突先比较差异，不能直接换版本覆盖。
 
 ## 核验与恢复
+
+- 发布 HTML 后核对返回的公网链接和匿名内容验证结果。页面已创建但核验失败时保留链接，不重复发布。聊天附件的预览、下载和会话内分享不需要公开发布。
 
 - 写入前，MCP 创建小记时如支持 `document_id`，为本次操作生成并保留一个去掉横线的小写 UUID。日操作保留 `operation_id`。CLI 会按实时契约生成相应标识并记录回执，回执可能含私有正文。
 - 成功后按返回 ID 回读，核对标题、正文或关键字段与归属。简短报告结果和可用的私有入口。只有写权限时说明已收到什么回执、哪些未能回读。

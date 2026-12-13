@@ -4,8 +4,8 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
 import { createClient, endpoint, hostedPageUrl } from './client.js'
-import { getToken, normalizeWorkspaceToken, readToken, removeToken, storeToken } from './auth.js'
-import { loginMac, MAC_ENDPOINT } from './mac-login.js'
+import { macPagesToken, getToken, normalizeWorkspaceToken, readToken, removeToken, storeToken } from './auth.js'
+import { loginMac, pagesConnection, MAC_ENDPOINT } from './mac-login.js'
 import { COMMANDS } from './commands.js'
 import { readUtf8, exportDocument } from './content.js'
 import { runPets, confirmPetShare } from './pets.js'
@@ -31,6 +31,8 @@ const HELP = `WAO 工作区 CLI
 认证：
   wao auth login                 安全输入令牌，存入 Windows DPAPI 或 macOS 钥匙串
   wao auth login --mac           通过已登录的 WAO Mac 签发小记与待办连接，首次需系统验证
+  wao auth login --mac --scope pages  独立签发或复用 HTML 公开发布授权，可显式改用 --mac-dev
+  wao auth logout --scope pages  仅移除 Mac 页面发布凭据
   wao auth login --token-stdin   从标准输入读取令牌（不会出现在命令参数中）
   wao auth status                检查令牌及可用工具数
   wao auth revoke-self           吊销这次安全输入的工作区令牌
@@ -58,7 +60,8 @@ const HELP = `WAO 工作区 CLI
   wao daily record --business-date yyyy-MM-dd --file article.md [--document-id ID]
   wao daily operation OPERATION_ID
   wao folders create | rename
-  wao pages publish --file index.html --title 标题 --slug public-name [--project-id ID] [--yes]
+  wao pages status [--project-id ID]  只检查发布权限，不签发、不上传（也可用 auth status --scope pages）
+  wao pages publish [--mac | --mac-dev] --file index.html --title 标题 --slug public-name [--project-id ID] [--yes]
   wao pets list
   wao pets upload --file PET.zip --source 素材来源 [--license ALL-RIGHTS-RESERVED]
   wao pets share ID [--yes] | unshare ID
@@ -93,7 +96,7 @@ const HELP = `WAO 工作区 CLI
   wao pets share PET_ID --yes
 
 托管页发布：只接受 UTF-8 单文件 HTML，最大 10 MB；会公开生成公网链接。
-每次交互发布前均需确认；自动化须显式添加 --yes。请在能力中心“我的连接”CLI/MCP 新授权中选择发布 HTML。
+每次交互发布前均需确认；自动化须显式添加 --yes。--mac 允许首次申请长期发布授权，--yes 只确认本次公开。
 
 配置：WAO_TOKEN（优先于本机安全凭据）；WAO_URL（默认 http://localhost:9000/api/mcp/workspace）。
       --url 可指定本次地址，仅 HTTPS 和本机 HTTP；--output json 提供脚本可读结果。
@@ -130,8 +133,14 @@ const HOSTED_PAGE_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/
 function parseHostedPageFlags(words) {
   const flags = new Map()
   let confirm = false
+  let mac
   for (let index = 0; index < words.length; index++) {
     const word = words[index]
+    if (word === '--mac' || word === '--mac-dev') {
+      if (mac) throw new Error('只能指定一次 --mac 或 --mac-dev')
+      mac = word
+      continue
+    }
     if (word === '--yes') {
       if (confirm) throw new Error('重复选项 --yes')
       confirm = true
@@ -148,7 +157,7 @@ function parseHostedPageFlags(words) {
   for (const name of ['file', 'title', 'slug']) {
     if (!flags.has(name)) throw new Error('缺少必填选项 --' + name)
   }
-  return { flags, confirm }
+  return { flags, confirm, mac }
 }
 
 async function prepareHostedHtml(flags) {
@@ -178,6 +187,7 @@ async function confirmHostedHtml(details, publicUrl, stdin, stdout) {
   if (!stdin.isTTY) throw new Error('公开发布需要交互确认；在确认文件、标题和链接后，可在自动化场景使用 --yes')
   stdout.write([
     '即将公开发布一个 WAO 托管 HTML 页面：',
+    ...(details.member ? ['  账号：' + safeTerminalText(details.member.name || details.member.id)] : []),
     '  标题：' + safeTerminalText(details.title),
     '  链接后缀：' + details.slug,
     '  文件：' + safeTerminalText(details.fileName) + '（' + details.html.length + ' 字节）',
@@ -395,13 +405,25 @@ async function prepareReceipt(toolName, args, receiptFile, receiptDirectory, std
 
 export async function run(argv, { stdout = process.stdout, stderr = process.stderr, stdin = process.stdin,
   tokenProvider, clientFactory = createClient, tokenStore = storeToken,
+  pagesTokenProvider = macPagesToken, requestMac, platform = process.platform, env = process.env,
+  tokenRemover = removeToken,
   confirmHostedPage = confirmHostedHtml, confirmShare = confirmPetShare, receiptDirectory = defaultReceiptDirectory(),
   memoryTokenProvider = (url) => deviceWorkspaceToken('agent-memory', url, tokenProvider),
   memoryTokenStore = (url, token) => storeDeviceGrant('agent-memory', url, token) } = {}) {
   const { rest, globals } = removeGlobalOptions(argv)
   const path = rest.slice(0, 2).join(' ')
   const macLogin = path === 'auth login' && ['--mac', '--mac-dev'].includes(rest[2])
-  if (macLogin && !globals.url && !process.env.WAO_URL) globals.url = MAC_ENDPOINT
+  const pageScope = rest.length === 4 && rest[2] === '--scope' && rest[3] === 'pages'
+  const pagesStatus = path === 'auth status' && pageScope
+  const pagesLogin = macLogin && rest.length === 5 && rest[3] === '--scope' && rest[4] === 'pages'
+  const publication = path === 'pages publish' && !rest.includes('--help') && !rest.includes('-h')
+    ? parseHostedPageFlags(rest.slice(2)) : null
+  if (rest[0] === 'pages' && (rest.length === 1 || rest.includes('--help') || rest.includes('-h'))) {
+    stdout.write(HELP.split('\n').filter(line => /wao pages |--scope pages|托管页发布|--yes 只确认/.test(line)).join('\n') + '\n')
+    return
+  }
+  const macOnly = macLogin || publication?.mac || (path === 'auth logout' && pageScope)
+  if (macOnly && !globals.url && !env.WAO_URL) globals.url = MAC_ENDPOINT
   tokenProvider ??= () => getToken({ url: endpoint(globals.url) })
   if (rest.length === 1 && (rest[0] === '--version' || rest[0] === '-v')) { stdout.write(VERSION + '\n'); return }
   if (!rest.length || rest[0] === 'help' || rest[0] === '--help' || rest[0] === '-h') {
@@ -460,7 +482,26 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     throw new Error(help)
   }
   const url = endpoint(globals.url)
-  if (path === 'auth logout') { await removeToken({ url }); stdout.write('已移除本机安全凭据库中的 WAO 令牌。\n'); return }
+  if (path === 'auth logout') {
+    if (rest.length !== 2 && !pageScope) throw new Error('用法：wao auth logout [--scope pages]')
+    if (pageScope && (platform !== 'darwin' || url !== MAC_ENDPOINT)) throw new Error('页面专用凭据仅用于 Mac 官方工作区。')
+    await tokenRemover({ url, pages: pageScope })
+    stdout.write(pageScope ? '已移除本机页面发布凭据，服务端连接仍有效。\n' : '已移除本机安全凭据库中的 WAO 令牌。\n')
+    return
+  }
+  const connectPages = (mac, projectId) => pagesConnection({ url, mac, projectId, tokenProvider,
+    pagesTokenProvider, clientFactory, request: requestMac, platform, env })
+  if (pagesLogin || pagesStatus || path === 'pages status') {
+    const { flags, positional } = parseFlags(pagesLogin || pagesStatus ? [] : rest.slice(2))
+    const projectId = flags.get('project-id')
+    if (positional.length || [...flags.keys()].some(name => name !== 'project-id') || (projectId !== undefined && !projectId.trim())) {
+      throw new Error('用法：wao pages status [--project-id ID]')
+    }
+    const { status } = await connectPages(pagesLogin ? rest[2] : undefined, projectId)
+    stdout.write(globals.output === 'json' ? JSON.stringify(status) + '\n'
+      : '已验证 HTML 页面发布权限（' + (status.member?.name || status.member?.id || '工作区令牌') + '）。\n')
+    return
+  }
   if (path === 'memories authorize') {
     const help = '用法：wao memories authorize [--token-stdin]，在 macOS 钥匙串保存本工作区的 Agent 记忆专用令牌。'
     if (rest[2] === '--help' && rest.length === 3) { stdout.write(help + '\n'); return }
@@ -498,9 +539,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return
   }
   if (path === 'auth login') {
-    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin' && !macLogin)) throw new Error('用法：wao auth login [--token-stdin | --mac | --mac-dev]')
+    if (rest.length > 3 || (rest[2] && rest[2] !== '--token-stdin' && !macLogin)) throw new Error('用法：wao auth login [--token-stdin | --mac | --mac-dev] [--scope pages]')
     if (macLogin) {
-      const result = await loginMac({ url, dev: rest[2] === '--mac-dev', tokenProvider, clientFactory })
+      const result = await loginMac({ url, dev: rest[2] === '--mac-dev', tokenProvider, clientFactory, request: requestMac, platform })
       stdout.write(globals.output === 'json' ? JSON.stringify(result) + '\n'
         : `已验证 ${result.member.name || result.member.id} 的小记与待办连接，${result.toolCount} 项操作。\n`)
       return
@@ -526,25 +567,34 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     stdout.write('WAO 已吊销本次输入的令牌。\n')
     return
   }
-  if (path === 'pages publish') {
-    const { flags, confirm } = parseHostedPageFlags(rest.slice(2))
+  if (publication) {
+    const { flags, confirm, mac } = publication
     const details = await prepareHostedHtml(flags)
-    const token = await tokenProvider()
-    const client = clientFactory({ url, token })
-    await client.checkHostedPagePermission(details.projectId)
+    if (mac && !confirm && !stdin.isTTY && confirmHostedPage === confirmHostedHtml) {
+      throw new Error('非交互发布需要 --yes，请先确认内容可公开。仅签发请用 wao auth login --mac --scope pages。')
+    }
+    const { client, status } = await connectPages(mac, details.projectId)
+    if (status.member) details.member = status.member
     const expectedUrl = new URL('/api/pages/' + encodeURIComponent(details.slug), new URL(url).origin).toString()
-    if (!confirm) await confirmHostedPage(details, expectedUrl, stdin, stdout)
+    if (!confirm) await confirmHostedPage(details, expectedUrl, stdin, globals.output === 'json' ? stderr : stdout)
     const page = await client.publishHostedPage(details)
     let publicUrl
-    try { publicUrl = hostedPageUrl(url, page).toString() }
+    try {
+      if (page.slug !== details.slug) throw new Error('返回的页面后缀与请求不一致。')
+      publicUrl = hostedPageUrl(url, page).toString()
+    }
     catch (error) {
       throw new Error('页面已提交，但 WAO 返回的链接无法核验；请先检查 WAO 页面列表，不要直接重试。' + error.message)
     }
-    stdout.write('页面已创建：' + publicUrl + '\n')
+    if (globals.output !== 'json') stdout.write('页面已创建：' + publicUrl + '\n')
     const verification = await client.verifyHostedPage(page, details.html)
     if (!verification.ok) {
       throw new Error('页面已创建，但匿名核验未通过（HTTP ' + verification.status + '）：' +
         verification.message + '。请先检查此链接，不要直接重试：' + publicUrl)
+    }
+    if (globals.output === 'json') {
+      stdout.write(JSON.stringify({ url: publicUrl, slug: page.slug, verification }) + '\n')
+      return
     }
     stdout.write('匿名访问核验通过（HTTP ' + verification.status + '），公网 HTML 与本地文件一致，共 ' +
       verification.bytes + ' 字节。\n')

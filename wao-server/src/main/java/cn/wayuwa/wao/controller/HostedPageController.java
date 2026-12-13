@@ -56,7 +56,7 @@ public class HostedPageController {
             @RequestParam(required = false) String projectId,
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             HttpServletRequest request) {
-        String memberId = createMember(authorization, request);
+        String memberId = createMember(authorization, projectId, request);
         if (projectId != null) projects.requireAccess(projectId, memberId);
         return ApiResponse.ok(pages.create(html, slug, title, icon, memberId, projectId));
     }
@@ -65,19 +65,19 @@ public class HostedPageController {
     public ApiResponse<Boolean> publishAccess(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestParam(required = false) String projectId) {
-        AuthenticatedToken token = requireHostedPagePublisher(authorization);
+        AuthenticatedToken token = requireHostedPagePublisher(authorization, projectId);
         if (projectId != null) projects.requireAccess(projectId, token.memberId());
         return ApiResponse.ok(true);
     }
 
-    private String createMember(String authorization, HttpServletRequest request) {
-        if (authorization != null) return requireHostedPagePublisher(authorization).memberId();
+    private String createMember(String authorization, String projectId, HttpServletRequest request) {
+        if (authorization != null) return requireHostedPagePublisher(authorization, projectId).memberId();
         String memberId = currentMember.id(request);
         if (memberId == null || memberId.isBlank()) throw new UnauthorizedException("登录已过期，请重新登录");
         return memberId;
     }
 
-    private AuthenticatedToken requireHostedPagePublisher(String authorization) {
+    private AuthenticatedToken requireHostedPagePublisher(String authorization, String projectId) {
         if (authorization == null || authorization.length() < 8
                 || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             throw new UnauthorizedException("工作区令牌无效或已吊销");
@@ -86,6 +86,9 @@ public class HostedPageController {
         if (token == null) throw new UnauthorizedException("工作区令牌无效或已吊销");
         if (!token.permits("publish_html")) {
             throw new ForbiddenException("此工作区令牌未获 HTML 页面发布权限，请重新生成并开启该权限");
+        }
+        if (!token.permitsProject(projectId)) {
+            throw new ForbiddenException("请指定连接授权范围内的项目");
         }
         return token;
     }

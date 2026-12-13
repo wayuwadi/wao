@@ -54,22 +54,8 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
         }
         (vault.cookies.clone(), vault.root.clone())
     };
-    // Reuse the normal session proxy and the server's membership and recall checks.
-    let reply = forward(app, label, Request::get(path).body(Vec::new())?)?;
-    if matches!(reply.status().as_u16(), 403 | 404) {
-        return Err("文件已撤回或访问权限已变化".into());
-    }
-    if !reply.status().is_success() {
-        return Err("文件下载失败，请检查网络后重试".into());
-    }
-    if !state
-        .lock()
-        .map_err(|_| "工作区已锁定")?
-        .as_ref()
-        .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies))
-    {
-        return Err("账号已切换".into());
-    }
+    // Ask for a destination immediately. The user may keep the panel open for
+    // a while, so check membership and recall after they choose a file.
     let Some(destination) = rfd::FileDialog::new()
         .set_file_name(if name.is_empty() { "聊天附件" } else { name })
         .save_file()
@@ -83,11 +69,28 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     {
         return Err("不能覆盖工作区".into());
     }
+    if !state.lock().map_err(|_| "工作区已锁定")?.as_ref()
+        .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+        return Err("账号已切换".into());
+    }
+    // Reuse the normal session proxy and the server's membership and recall checks.
+    let reply = forward(app, label, Request::get(path).body(Vec::new())?)?;
+    if matches!(reply.status().as_u16(), 403 | 404) {
+        return Err("文件已撤回或访问权限已变化".into());
+    }
+    if reply.status().as_u16() != 200 || reply.body().is_empty()
+        || !reply.headers().contains_key("content-disposition")
+    {
+        return Err("未取得附件原件，请检查登录和网络后重试".into());
+    }
     let guard = state.lock().map_err(|_| "工作区已锁定")?;
     if !guard.as_ref().is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
         return Err("账号已切换".into());
     }
-    fs::write(destination, reply.body())?;
+    // Replace the selected file atomically without following a destination symlink.
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+    std::io::Write::write_all(&mut temp, reply.body())?;
+    temp.persist(destination)?;
     Ok(true)
 }
 
@@ -262,6 +265,9 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let asset = req.method() == "GET"
         && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
     let asset_path = req.uri().path().to_owned();
+    if req.method() == "GET" && chat_file_path(&path) {
+        remote = remote.timeout(Duration::from_secs(120));
+    }
     let response = match remote.body(req.into_body()).send() {
         Ok(response) => response,
         Err(e) => {
@@ -366,6 +372,17 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
 }
 
 pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
+    if path == "/_wao/chat-html-frame" && (label == "main" || label.starts_with("chat-")) && req.method() == "GET" {
+        // Unlike drawing embeds, chat attachments may never load remote frames.
+        return Response::builder()
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .header("Content-Security-Policy", concat!(
+                "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; ",
+                "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:"))
+            .body(include_bytes!("drawing-frame.html").to_vec())
+            .unwrap();
+    }
     #[cfg(feature = "live-dev")]
     if label == "main" || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));

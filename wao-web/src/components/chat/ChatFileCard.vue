@@ -10,7 +10,7 @@ const open = ref(false)
 const url = computed(() => typeof props.source === 'string' ? props.source : undefined)
 const kind = computed(() => chatFileKind(props.name, props.mediaType))
 const icon = computed(() => ({
-  markdown: 'ri-markdown-line', pdf: 'ri-file-pdf-2-line', docx: 'ri-file-word-line',
+  html: 'ri-html5-line', markdown: 'ri-markdown-line', pdf: 'ri-file-pdf-2-line', docx: 'ri-file-word-line',
   xlsx: 'ri-file-excel-line', pptx: 'ri-file-ppt-line', text: 'ri-file-text-line', other: 'ri-file-line',
 })[kind.value])
 const meta = computed(() => {
@@ -26,7 +26,7 @@ watch(() => props.source, () => { open.value = false })
       <i :class="icon" aria-hidden="true" />
       <span class="chat-file-info">
         <span class="chat-file-name" :title="name">{{ name }}</span>
-        <small>{{ meta }}</small>
+        <small>{{ meta }}{{ kind === 'html' ? ' · 查看网页' : '' }}</small>
       </span>
     </button>
     <ChatFileDownload v-if="url" :url="url" :name="name" class="chat-file-download" title="下载" v-slot="{ saving }">

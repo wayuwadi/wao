@@ -64,6 +64,8 @@
 
 `PATCH /api/files/{id}` 接收 `{displayName, expectedDisplayName?}`。浏览器改名提交编辑开始时的原始 `displayName`：显式 `null` 匹配未设置名称，字符串按精确字节比较。名字已被其他客户端修改时返回 409，草稿保留并可读取最新名称；重复保存相同目标名称幂等。省略 `expectedDisplayName` 保持已有接口行为，删除的文件返回 404。
 
+`GET /api/hosted-pages/publish-access` 和 `POST /api/hosted-pages` 使用工作区 Bearer 令牌时都要求 `publish_html`。限定项目的连接必须提供范围内的 `projectId`，缺失或越界返回 403。指定项目还要核对成员可见性。Mac 页面连接复用成员会话的 `POST /api/workspace-mcp/tokens` 签发，显式申请 `get_workspace_info` 和 `publish_html`。工作区 MCP 不增加发布工具，旧令牌权限不变。
+
 `PUT /api/hosted-pages/{id}` 和 `PUT /api/hosted-pages/{id}/content` 的 multipart 新增可选 `expectedRevision`，取编辑开始时读取的非负整数版本；SQL 在写入时原子比较版本，过时返回 HTTP 409 / `code: 40900`，已删除返回 404。省略字段兼容旧调用。新建和迁移前已有页面版本为 0，每次编辑、正文替换及 AI 报告写入均原子加 1；列表和写入响应携带当前版本。只替换正文保留最新标题、后缀、图标和归属；未上传 HTML/icon 的编辑也不会写回旧正文。时间字段不承担并发校验。V208 仅新增 `hosted_page.revision BIGINT NOT NULL DEFAULT 0`，保留已有页面和正文。
 
 `GET /api/images/{id}/preview` 对 PNG/JPEG/BMP 按需生成最长边 768px 的派生图，保留透明和 EXIF 方向；原文件不改写。进程缓存最多 24MiB、256 项，单项不超过 1MiB；命中缓存前仍验证访问权限和记录存在。GIF/WebP/SVG 保持原格式；未知或损坏的历史图片沿用原始读取兜底。私有图片及预览响应保持 `private, no-store`，公开图片沿用一小时缓存。图片正文、公开小记图片别名和托管网页图标响应通过 CSP 沙箱禁止主动脚本和外部资源加载。
@@ -286,7 +288,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | PATCH /{id} | pinned、muted 为个人设置。群主及群管理员修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
 | GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。按时间正序排列，引用遵守同一可见边界 |
 | POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
-| GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。默认返回原件。聊天气泡可附加 `?preview=true`，对超过 96 KiB 的 JPEG、PNG 尝试返回长边至多 768 像素的缩略图，仅在体积减小时采用，其他情况返回原件。预览和原件均检查成员权限及撤回状态。未写入组织文件库 |
+| GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。默认返回原件。聊天气泡可附加 `?preview=true`，对超过 96 KiB 的 JPEG、PNG 尝试返回长边至多 768 像素的缩略图，仅在体积减小时采用，其他情况返回原件。预览和原件均检查成员权限及撤回状态。HTML 仍按二进制附件下载，客户端在隔离框内预览，默认禁用脚本，用户可对可信文件启用内嵌脚本。不会创建托管页或写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
 | PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应。成功返回后客户端可更新对应消息与引用，无需重读整页 |
 | POST /{id}/messages/{seq}/images | 原作者以 multipart 提交 revision、body、richBody 和一个或多个 file（PNG、JPEG、GIF 或 WebP）。原附件编号不变，新图片从原附件总数起按上传顺序连续编号，每张在正文中引用一次。含原附件最多 20 个、共 60 MB，单图最多 20 MB。正文和图片同事务保存，版本或编号冲突返回 409。仅限成员会话 |

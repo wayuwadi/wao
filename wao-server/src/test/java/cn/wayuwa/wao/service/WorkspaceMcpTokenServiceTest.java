@@ -10,6 +10,8 @@ import static org.mockito.Mockito.when;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.WorkspaceMcpTokenEntity;
 import cn.wayuwa.wao.mapper.WorkspaceMcpTokenMapper;
+import cn.wayuwa.wao.dto.CreateWorkspaceMcpTokenRequest;
+import java.util.List;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -62,6 +64,22 @@ class WorkspaceMcpTokenServiceTest {
         var authenticated = tokens.authenticate(created.secret());
         assertThat(authenticated.canWrite()).isFalse();
         assertThat(authenticated.canPublishHostedPage()).isTrue();
+    }
+
+    @Test
+    void pagesConnectionGrantsOnlyIdentityAndHttpPublishing() {
+        var actions = List.of("get_workspace_info", "publish_html");
+        var created = tokens.create("example", new CreateWorkspaceMcpTokenRequest(
+                "Mac · 发布 HTML 页面", null, null, actions, null, null, "CLI"));
+        var captured = ArgumentCaptor.forClass(WorkspaceMcpTokenEntity.class);
+        verify(mapper).insert(captured.capture());
+        when(mapper.selectOne(any())).thenReturn(captured.getValue());
+        var authenticated = tokens.authenticate(created.secret());
+        assertThat(created.token().permissionMode()).isEqualTo("granular");
+        assertThat(created.token().permissions()).containsExactlyElementsOf(actions);
+        assertThat(authenticated.canWrite()).isFalse();
+        assertThat(authenticated.canPublishHostedPage()).isTrue();
+        assertThat(WorkspaceCapabilityPolicy.ALL.stream().filter(authenticated::permits)).containsExactlyElementsOf(actions);
     }
 
     @Test

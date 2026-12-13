@@ -25,10 +25,11 @@ int wao_unlock(void) {
     return confirm_owner(@"解锁此 Mac 上的 WAO 资料", DISPATCH_TIME_FOREVER);
 }
 
-int wao_confirm_cli_grant(const char *member) {
+int wao_confirm_cli_grant(const char *member, int pages) {
     @autoreleasepool {
         NSString *reason = [NSString stringWithFormat:
-            @"允许本机 CLI 长期查询和创建小记及可见项目待办，读取身份和项目列表（账号 %@）",
+            pages ? @"允许本机 CLI 长期读取账号身份并公开发布 HTML 页面，可归属到可见项目（账号 %@）"
+                  : @"允许本机 CLI 长期查询和创建小记及可见项目待办，读取身份和项目列表（账号 %@）",
             [NSString stringWithUTF8String:member]];
         return confirm_owner(reason, dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC));
     }

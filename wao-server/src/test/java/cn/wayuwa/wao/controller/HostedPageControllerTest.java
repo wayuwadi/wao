@@ -10,6 +10,8 @@ import cn.wayuwa.wao.dto.HostedPageDto;
 import cn.wayuwa.wao.service.HostedPageService;
 import cn.wayuwa.wao.service.ProjectService;
 import cn.wayuwa.wao.service.WorkspaceMcpTokenService;
+import cn.wayuwa.wao.service.WorkspaceCapabilityPolicy;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -77,6 +79,27 @@ class HostedPageControllerTest {
         assertThatThrownBy(() -> controller.publishAccess("Bearer publish-token", "private"))
                 .hasMessageContaining("项目不可见");
         verify(pages, never()).create(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test void projectScopedPublisherMustSpecifyAnAllowedProjectOnBothRequests() {
+        var pages = mock(HostedPageService.class);
+        var projects = mock(ProjectService.class);
+        var tokens = mock(WorkspaceMcpTokenService.class);
+        var controller = new HostedPageController(pages, mock(CurrentMember.class), projects, tokens);
+        var policy = new WorkspaceCapabilityPolicy(List.of("get_workspace_info", "publish_html"), List.of("p1"), null);
+        when(tokens.authenticate("scoped")).thenReturn(
+                new WorkspaceMcpTokenService.AuthenticatedToken("t", "member", false, true, policy));
+        var html = new MockMultipartFile("html", "demo.html", "text/html", "<html/>".getBytes());
+        for (String outside : new String[]{null, "p2"}) {
+            assertThatThrownBy(() -> controller.publishAccess("Bearer scoped", outside)).hasMessageContaining("授权范围");
+            assertThatThrownBy(() -> controller.create(html, "demo", "Demo", null, outside, "Bearer scoped",
+                    new MockHttpServletRequest())).hasMessageContaining("授权范围");
+        }
+        verifyNoInteractions(projects, pages);
+        assertThat(controller.publishAccess("Bearer scoped", "p1").data()).isTrue();
+        controller.create(html, "demo", "Demo", null, "p1", "Bearer scoped", new MockHttpServletRequest());
+        verify(projects, times(2)).requireAccess("p1", "member");
+        verify(pages).create(html, "demo", "Demo", null, "member", "p1");
     }
 
     @Test void browserSessionCanStillCreateHtmlWithoutWorkspaceBearer() {

@@ -49,7 +49,7 @@ public record WorkspaceCapabilityPolicy(List<String> permissions, List<String> p
     /** 是否允许指定操作；未知操作始终拒绝。 */
     public boolean permits(String operation) { return permissions.contains(operation); }
     /** 是否在项目范围内；业务成员可见性仍需额外检查。 */
-    public boolean permitsProject(String id) { return projectIds == null || projectIds.contains(id); }
+    public boolean permitsProject(String id) { return projectIds == null || (id != null && projectIds.contains(id)); }
     /** 是否在知识库范围内；业务成员可见性仍需额外检查。 */
     public boolean permitsKnowledgeBase(String id) { return knowledgeBaseIds == null || knowledgeBaseIds.contains(id); }
     /** 用于兼容非敏感元数据的写操作标记，不能代替逐项检查。 */

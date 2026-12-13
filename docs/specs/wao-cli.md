@@ -2,9 +2,13 @@
 
 ## Mac 自动签发
 
+CLI 0.10.0 增加 `auth login --mac --scope pages` 和 `pages publish --mac`。开发版使用 `--mac-dev`。App 只接受两个固定请求，原协议保留，页面请求单独确认「Mac · 发布 HTML 页面」，只含 `get_workspace_info` 和 `publish_html`，项目沿用成员可见范围。旧令牌不扩权。专用钥匙串项只在官方地址的页面命令中使用，不会被普通登录或登出覆盖。显式环境令牌优先。CLI 核对身份、完整操作集合和 HTTP 发布预检。缺少预检权限、取消、失效或网络失败时停止，不切换凭据重试。
+
+`pages status [--project-id ID]` 和 `auth status --scope pages` 只检查权限，`auth logout --scope pages` 只移除该本机凭据。发布前的 `--yes` 仅针对单次公开操作。聊天 HTML 的预览和原件下载只用当前会话，不向 CLI、工作区 MCP 或匿名链接提供消息附件。见 [页面授权](../../wao-cli/README.md#mac-发布-html-页面)。
+
 `wao auth login --mac` 通过当前用户私有目录内的 Unix 套接字请求运行中的 WAO Mac 使用已解锁的线上会话。协议只传固定申请和状态码。开发版使用独立套接字，须显式指定 `--mac-dev`。系统身份验证只用于这一次签发。服务端仍通过成员会话的 `POST /api/workspace-mcp/tokens` 签发，没有开放新的 HTTP 或 MCP 操作，已有设备令牌不能签发新令牌或自行扩权。
 
-设备名称固定为「Mac · 小记与待办」，仅申请 `get_workspace_info`、`list_projects`、`list_tasks`、`get_task`、`create_task`、`list_notes`、`get_document`、`create_note`。知识库限制为 `kb-notes`，项目沿用成员可见范围。App 检查授权快照和会话，凭据仅添加至官方地址对应的独立钥匙串项。签发后如检查或保存失败，尝试吊销刚签发的连接。结果不明不自动重试。CLI 验证实际工具集及成员。见 [Mac 自动签发](../../wao-cli/README.md#mac-自动签发)。
+默认连接为「Mac · 小记与待办」，仅申请 `get_workspace_info`、`list_projects`、`list_tasks`、`get_task`、`create_task`、`list_notes`、`get_document`、`create_note`。知识库限制为 `kb-notes`，项目沿用成员可见范围。App 检查授权快照和会话，凭据仅添加至官方地址对应的独立钥匙串项。签发后如检查或保存失败，尝试吊销刚签发的连接。结果不明不自动重试。CLI 验证实际工具集及成员。见 [Mac 自动签发](../../wao-cli/README.md#mac-自动签发)。
 
 [查词与个人单词本](../api.md#查词与个人单词本)仅供登录账号交互使用。CLI 未新增查词、翻译和词本命令，已有令牌不获得读取或修改个人单词本、消耗查词额度的权限。
 
@@ -40,7 +44,7 @@ MySQL 只读 MCP 使用 `wao connections mysql authorize` 和 `wao connections m
 
 在终端和脚本中使用 `wao` 操作已获授权的 WAO 业务能力，并让 Codex 等 AI 可通过标准命令调用。首版直接使用工作区 MCP；认证与权限由服务端设备令牌决定，CLI 不绕过业务服务，也不因为新增 HTTP API 就自动开放新能力。
 
-CLI 支持通过独立授权的现有托管页 API 发布一个公开 HTML 页面；命令、确认交互、文件校验与匿名内容核验见 [当前架构](../architecture.md)。此能力不映射为 MCP 工具，也不授予列表、修改或删除页面的权限。
+CLI 支持通过独立授权的现有托管页 API 发布一个公开 HTML 页面；命令、确认交互、文件校验与匿名内容核验见 [CLI 使用说明](../../wao-cli/README.md#mac-发布-html-页面)。此能力不映射为 MCP 工具，也不授予列表、修改或删除页面的权限。
 
 普通文件业务上限调整为 200MB 只改变既有浏览器文件上传与系统管理员设置；工作区 MCP 令牌没有系统设置写权限，本次不新增 CLI 命令。未来需要脚本化配置时，先设计独立的管理员授权及审计。
 
@@ -93,7 +97,7 @@ CLI 支持通过独立授权的现有托管页 API 发布一个公开 HTML 页�
 | 日读取与排程 | `get_todo_day`、`list_todo_days`、`schedule_task` | `todo day DATE`、`todo days --from DATE --to DATE`、`tasks schedule ID`；需对应操作快照授权，due 与执行安排保持分离 |
 | 原子日小记与回执 | `record_daily_note`、`get_daily_operation` | `daily record`、`daily operation OPERATION_ID`；操作标识在调用前保存 |
 | 文件夹写入 | `create_folder`、`rename_folder` | `folders create`、`folders rename` |
-| 托管页公开发布 | 独立托管页 API（非 MCP 工具） | `pages publish`（仅新建，不提供列表、修改、删除） |
+| 托管页公开发布 | 独立托管页 API（非 MCP 工具） | `pages status`、`pages publish`（仅新建，不提供列表、修改、删除） |
 
 ## 后续能力同步
 

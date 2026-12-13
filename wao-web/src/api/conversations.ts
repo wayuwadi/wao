@@ -181,8 +181,21 @@ export async function readConversationFile(url: string, signal: AbortSignal): Pr
   if (!/^\/api\/conversations\/[A-Za-z0-9_-]+\/files\/\d+(?:\/\d+)?$/.test(url)) {
     throw new Error('附件地址无效')
   }
-  const response = await http.get<Blob>(url, { responseType: 'blob', signal, timeout: 60_000 })
-  return response.data
+  try {
+    const response = await http.get<Blob>(url, {
+      responseType: 'blob', signal, timeout: 120_000, headers: { Accept: '*/*' },
+    })
+    if (response.status !== 200 || !response.data.size || !/^attachment(?:;|$)/i.test(response.headers['content-disposition'] || '')) {
+      throw new Error('未取得附件原件，请检查登录后重试。')
+    }
+    return response.data
+  } catch (error) {
+    const failure = error as { status?: number; response?: { status?: number } }
+    const status = failure.response?.status ?? failure.status
+    if (status === 403 || status === 404) throw new Error('附件已撤回或你已无权访问。')
+    if (status === 401) throw new Error('登录已过期，请重新登录后再试。')
+    throw error
+  }
 }
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))

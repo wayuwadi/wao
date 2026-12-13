@@ -3,6 +3,8 @@ import type { ExcalidrawEmbeddableElement } from '@excalidraw/excalidraw/element
 import type { AppState } from '@excalidraw/excalidraw/types'
 import { isDesktopWorkspace } from './desktopWorkspace'
 import { desktopHost } from './desktopHost'
+import { htmlDocument } from './htmlDocument'
+export { htmlDocument } from './htmlDocument'
 
 export function desktopDrawingFrame() {
   return Boolean(desktopHost()) && (
@@ -53,17 +55,6 @@ export function persistedEmbed<T extends ExcalidrawEmbeddableElement>(element: T
   const customData = { ...element.customData }
   delete customData.waoHtml
   return { ...element, customData }
-}
-
-export function htmlDocument(source: string, interactive: boolean, hash: string) {
-  const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src " +
-    (interactive ? "'unsafe-inline'" : "'none'")
-  // Set the fragment before page scripts run. Never interpolate raw input into a script.
-  const anchor = interactive && hash
-    ? `<script>location.hash=${JSON.stringify(hash).replace(/</g, '\\u003c')};document.addEventListener('DOMContentLoaded',()=>document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView())</script>`
-    : ''
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer">` +
-    anchor + source.replace(/^\s*<!doctype html\s*>/i, '')
 }
 
 // srcdoc inherits the desktop shell's script policy. The desktop frame has a

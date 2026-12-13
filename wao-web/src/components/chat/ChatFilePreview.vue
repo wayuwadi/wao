@@ -6,6 +6,7 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import FileReader from '@/components/reader/FileReader.vue'
 import { chatFileKind, loadChatDocumentPreview, type ChatDocumentPreview } from '@/utils/chatFilePreview'
 import { formatResourceBytes } from '@/utils/resourceLibrary'
+import ChatHtmlPreview from './ChatHtmlPreview.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 
 const ChatPdfPreview = defineAsyncComponent(() => import('./ChatPdfPreview.vue'))
@@ -13,6 +14,7 @@ const props = defineProps<{ name: string; kind: ReturnType<typeof chatFileKind>;
 defineEmits<{ close: [] }>()
 const content = ref<ChatDocumentPreview>()
 const loading = ref(false)
+const expanded = ref(false)
 const error = ref('')
 const size = ref<number>()
 const url = computed(() => typeof props.source === 'string' ? props.source : undefined)
@@ -20,6 +22,7 @@ let request: AbortController | undefined
 
 async function load() {
   request?.abort()
+  expanded.value = false
   content.value = undefined
   size.value = typeof props.source === 'string' ? undefined : props.source.size
   error.value = ''
@@ -44,12 +47,12 @@ async function load() {
     if (request === controller) loading.value = false
   }
 }
-watch(() => props.source, load, { immediate: true })
+watch([() => props.source, () => props.kind], load, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
-  <SettingsDialogShell :title="name" :title-max-lines="2" width="980px" appearance="compact" @close="$emit('close')">
+  <SettingsDialogShell :title="name" :title-max-lines="2" :width="expanded ? '100%' : '980px'" :height="expanded ? '100%' : undefined" appearance="compact" @close="$emit('close')">
     <div class="attachment-preview" :aria-busy="loading">
       <div v-if="loading" class="preview-state" role="status">正在读取文件…</div>
       <div v-else-if="error" class="preview-state" role="alert">
@@ -60,6 +63,7 @@ onBeforeUnmount(() => request?.abort())
         <i class="ri-file-line" aria-hidden="true" />
         <span>{{ url ? '此格式可下载后打开。' : '此格式将在发送后提供原文件下载。' }}</span>
       </div>
+      <ChatHtmlPreview v-else-if="content?.kind === 'html'" :source="content.text" :name="name" v-model:expanded="expanded" />
       <ChatPdfPreview v-else-if="content?.kind === 'pdf'" :bytes="content.bytes" />
       <template v-else-if="content">
         <p v-if="content.kind === 'docx' || content.kind === 'xlsx' || content.kind === 'pptx'" class="preview-note">
