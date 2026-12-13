@@ -704,6 +704,7 @@ const detailLabels = ref('')
             <WaoButton @click="showConfirmExample">演示删除确认与失败重试</WaoButton>
             <p>分页在窄屏显示当前页、上一页和下一页，保留页码跳转；触屏操作区至少 44px。</p>
             <WaoPagination v-model:page="examplePage" :page-count="24" :total="240" aria-label="示例分页" />
+            <p>搜索“周一”或“提示词”，用上下键选择，按回车查看定位目标，按 Esc 清除。</p>
             <SettingsSearch current-tab="demo" @navigate="feedback = `演示找到设置入口：${$event}，没有离开本页。`" />
             <p role="status">{{ feedback }}</p>
           </WaoCard>

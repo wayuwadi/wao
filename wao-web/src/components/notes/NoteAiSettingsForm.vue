@@ -56,6 +56,10 @@ const items = [
   { id: 'thinkingImagePrompt', label: '思考图样式', icon: 'ri-palette-line' },
   { id: 'execution', label: '执行安排', icon: 'ri-list-check-2' },
 ]
+function selectSection(id: string) {
+  if (items.some(item => item.id === id)) active.value = id as Section
+}
+defineExpose({ selectSection })
 const promptLabels = {
   titlePrompt: '标题提示词',
   polishPrompt: '正文润色提示词',
@@ -303,7 +307,7 @@ onBeforeUnmount(() => {
       :items="navigationItems"
       :active="active"
       :scope-note="'小记 AI 保存组\n配图提示词与文档共用'"
-      @update:active="active = $event as Section"
+      @update:active="selectSection"
     >
       <template #engine
         ><AIModelFields

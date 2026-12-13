@@ -196,7 +196,7 @@ it('设置搜索能找到每周起始日，中文取消候选不清词，清除�
   const wrapper = mount(SettingsSearch, { attachTo: document.body, props: { currentTab: 'common' } })
   const input = wrapper.get<HTMLInputElement>('input')
   await input.setValue('每周')
-  expect(wrapper.text()).toContain('外观与陪伴')
+  expect(wrapper.text()).toContain('日历')
   await input.trigger('keydown', { key: 'Escape', isComposing: true })
   await input.trigger('keydown', { key: 'Escape', keyCode: 229 })
   expect(input.element.value).toBe('每周')

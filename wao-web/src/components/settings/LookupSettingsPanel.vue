@@ -107,7 +107,7 @@ onBeforeUnmount(() => {
   <section class="lookup-settings">
     <h1>查词与翻译</h1>
     <p>设置即时生效。收录的词条归当前账号，在登录的设备间同步。</p>
-    <h2>划词工具条</h2>
+    <h2 data-field="lookup-keys">划词工具条</h2>
     <WaoCard class="group">
       <AiSettingsToggleRow
         title="在 WAO 中划词"
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
       <p v-else class="detail">跨应用划词和全局快捷键请在 WAO Mac 版中设置。</p>
     </WaoCard>
     <p v-if="error" role="alert">{{ error }}</p>
-    <h2>自动收录到我的单词本</h2>
+    <h2 data-field="collection">自动收录到我的单词本</h2>
     <WaoCard class="group">
       <AiSettingsToggleRow
         v-for="[key, label, description, icon] in rows"

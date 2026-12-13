@@ -69,7 +69,7 @@ declare global {
       taskRecord(account: string, key: string, value?: string): Promise<string | null>
       last: string
       status: string
-      details(): void
+      details(section?: string): void
       update: {
         kind?: 'ui'; phase: string; version: string; notes: string; message: string
         buildStage?: BuildStage; buildStartedAt?: number

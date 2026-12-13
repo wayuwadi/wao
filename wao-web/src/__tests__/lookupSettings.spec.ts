@@ -9,7 +9,7 @@ afterEach(() => {
   localStorage.clear()
 })
 it('网页版独立设置单词和短语自动收录，按账号隔离', async () => {
-  expect(settingsCategory('lookup')).toBe('common')
+  expect(settingsCategory('lookup')).toBe('lookup')
   expect(searchSettings('划词')[0]?.id).toBe('lookup')
   const panel = mount(LookupSettingsPanel, { props: { owner: 'a' } })
   expect(panel.text()).toContain('WAO Mac 版')

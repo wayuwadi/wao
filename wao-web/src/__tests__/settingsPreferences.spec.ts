@@ -35,7 +35,7 @@ describe('设置页成员偏好', () => {
     expect(wrapper.text()).not.toContain('音乐播放器')
     expect(wrapper.text()).not.toContain('显示播放器入口')
     expect(wrapper.find('.note-reminder-preferences').exists()).toBe(false)
-    expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('外观与陪伴')
+    expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('通用')
     await wrapper.findAll('.snav-item').find(button => button.text() === '小记与 AI')!.trigger('click')
     await flushPromises()
     expect(wrapper.find('.note-reminder-preferences').exists()).toBe(true)

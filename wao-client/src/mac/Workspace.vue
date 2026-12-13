@@ -1302,10 +1302,21 @@ const status = computed(
               : message.value || "正在连接"),
 );
 const online = computed(() => !!session.value?.online);
-async function details() {
+async function details(section?: string) {
   settings.value = true;
   await nextTick();
-  popup.value?.showModal();
+  const dialog = popup.value;
+  if (!dialog) return;
+  dialog.showModal();
+  const target = Array.from(dialog.querySelectorAll<HTMLElement>("[data-mac-setting]"))
+    .find(item => item.dataset.macSetting === section);
+  if (!target) {
+    dialog.scrollTop = 0;
+    return;
+  }
+  target.focus({ preventScroll: true });
+  const header = dialog.querySelector("header");
+  dialog.scrollTop += target.getBoundingClientRect().top - (header?.getBoundingClientRect().bottom ?? dialog.getBoundingClientRect().top) - 12;
 }
 async function leave() {
   try {
@@ -1586,7 +1597,7 @@ defineExpose({
           >
         </div>
       </details>
-      <h3>桌面偏好</h3>
+      <h3 data-mac-setting="mac-startup" tabindex="-1">桌面偏好</h3>
       <label
         ><input
           type="checkbox"
@@ -1599,7 +1610,7 @@ defineExpose({
         />
         登录系统时启动 WAO</label
       >
-      <h3>快捷键</h3>
+      <h3 data-mac-setting="mac-keys" tabindex="-1">快捷键</h3>
       <p>在 WAO 内按 {{ windows ? "Ctrl" : "⌘" }} , 打开设置。</p>
       <p>解锁后可在其他应用中使用。留空并应用可停用对应快捷键。</p>
       <p v-if="windows">CommandOrControl 表示 Ctrl。</p>
@@ -1612,7 +1623,7 @@ defineExpose({
       <p v-if="!windows">划词翻译默认关闭。可填 CommandOrControl+Alt+L，应用后在其他应用选中文字按 ⌘⌥L，核对选区后按回车查询。首次读取需要辅助功能权限，无法读取时可粘贴。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
-      <h3>截图与贴图</h3>
+      <h3 data-mac-setting="mac-capture" tabindex="-1">截图与贴图</h3>
       <template v-if="screenshotPerms?.platform === 'macos'">
         <p>
           录屏权限：{{ screenshotPerms.screen ? "已授权" : "未授权（截图前需开启）" }} ·
@@ -1676,7 +1687,7 @@ defineExpose({
         <p v-if="screenshotStatusMsg" role="status">{{ screenshotStatusMsg }}</p>
       </template>
       <p v-else>本机截图、窗口/控件吸附、贴图与系统离线 OCR 已就绪。</p>
-      <h3>版本更新</h3>
+      <h3 data-mac-setting="mac-update" tabindex="-1">版本更新</h3>
       <p v-if="installedVersion">安装包版本 {{ installedVersion }}</p>
       <p v-if="ui">界面版本 UI {{ ui.version }}</p>
       <p v-if="ui?.pending" role="status">界面更新已就绪 · UI {{ ui.pending }}</p>
@@ -1698,7 +1709,7 @@ defineExpose({
         @click="updater.check(true); checkUi(true)"
         >检查更新</WaoButton
       >
-      <h3>加密备份</h3>
+      <h3 data-mac-setting="mac-backup" tabindex="-1">加密备份</h3>
       <p>请先单独保管恢复密钥。换电脑恢复时需要它。</p>
       <WaoButton
         @click="
@@ -1860,6 +1871,10 @@ defineExpose({
   background: rgb(21 28 50 / 25%);
 }
 header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--wao-bg);
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -10,7 +10,7 @@ import PageLayoutPreference from '@/components/settings/PageLayoutPreference.vue
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import NoteAiSettingsForm from '@/components/notes/NoteAiSettingsForm.vue'
-import { computed, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { companionQuiet, setCompanionQuiet } from '@/composables/quietCompanions'
@@ -37,7 +37,8 @@ import NotificationSettingsPanel from '@/components/settings/NotificationSetting
 import TianrenNotificationSettingsPanel from '@/components/settings/TianrenNotificationSettingsPanel.vue'
 import ProjectNotificationSettingsPanel from '@/components/settings/ProjectNotificationSettingsPanel.vue'
 import { useTheme, type ThemeMode } from '@/composables/theme'
-import { SETTINGS_CATEGORIES, SETTINGS_ENTRIES, normalizeSettingsTab, settingsCategory } from '@/utils/settingsNavigation'
+import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS, SETTINGS_ENTRIES, isSettingsSection, settingsDestination, normalizeSettingsTab, settingsCategory } from '@/utils/settingsNavigation'
+import { desktopHost } from '@/utils/desktopHost'
 import { readReminderDraft, rememberReminderDraft } from '@/utils/settingsReminderDraft'
 
 const session = useSessionStore()
@@ -53,43 +54,118 @@ const discoveryPanel = ref<{ confirmLeave: () => boolean } | null>(null)
 const agentMemoryPanel = ref<{ confirmLeave: () => boolean } | null>(null)
 const homeDateSettings = ref<{ confirmLeave: () => boolean } | null>(null)
 
-const tab = ref(normalizeSettingsTab(route.query.tab, route.hash))
+const desktop = desktopHost()
+const hasDesktopSettings = !!desktop?.details
+const categories = SETTINGS_CATEGORIES.filter(item => hasDesktopSettings || item.id !== 'desktop')
+const sections = SETTINGS_SECTIONS.filter(item => hasDesktopSettings || item.id !== 'desktop')
+function resolveTab(value: unknown, hash: string) {
+  const id = normalizeSettingsTab(value, hash)
+  return id === 'desktop' && !hasDesktopSettings ? 'personal' : id
+}
+const tab = ref(resolveTab(route.query.tab, route.hash))
 const category = computed(() => settingsCategory(tab.value))
 const categoryInfo = computed(() => SETTINGS_CATEGORIES.find(item => item.id === category.value)!)
-const categoryEntries = computed(() => SETTINGS_ENTRIES[tab.value as keyof typeof SETTINGS_ENTRIES] ?? [])
-const isDetail = computed(() => tab.value !== category.value)
+const overview = computed(() => isSettingsSection(tab.value))
+const pane = ref<HTMLElement>()
+const noteAi = ref<InstanceType<typeof NoteAiSettingsForm>>()
+let positionedAt: number | undefined
+const search = ref<InstanceType<typeof SettingsSearch>>()
+const visibleSection = ref(category.value)
+const activeItem = computed(() => overview.value ? visibleSection.value : category.value)
 let skipWebhookRouteGuardOnce = false
 
-function selectTab(next: string) {
+function locate(target?: string) {
+  const container = pane.value
+  if (!container) return
+  visibleSection.value = category.value
+  const section = container.querySelector<HTMLElement>('[data-section="' + tab.value + '"]')
+  let field = target ? container.querySelector<HTMLElement>('[data-field="' + target + '"]') : null
+  if (target && !field && tab.value === 'notes') {
+    noteAi.value?.selectSection(target === 'note-capabilities' ? 'capabilities' : target)
+    field = container.querySelector('.note-ai-defaults-preferences')
+  }
+  if (field instanceof HTMLDetailsElement) field.open = true
+  // 靠近分区开头的设置保留标题和上下文。
+  const nearHeading = section && field && field.getBoundingClientRect().top - section.getBoundingClientRect().top < 110
+  const element = nearHeading ? section : field ?? section
+  container.scrollTop = element
+    ? container.scrollTop + element.getBoundingClientRect().top - container.getBoundingClientRect().top - 24
+    : 0
+  positionedAt = container.scrollTop
+  if (field) {
+    field.tabIndex = -1
+    field.focus({ preventScroll: true })
+    if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      field.animate?.([{ backgroundColor: 'var(--wao-primary-soft)' }, { backgroundColor: 'transparent' }], { duration: 1500 })
+    }
+  }
+}
+
+function syncSection() {
+  const container = pane.value
+  if (!overview.value || !container?.clientHeight) return
+  // 页面末端可能有多个分区同时可见，保留点击选择，直到用户再次滚动。
+  if (positionedAt === container.scrollTop) return
+  positionedAt = undefined
+  const threshold = container.getBoundingClientRect().top + 40
+  const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 1
+  const elements = Array.from(container.querySelectorAll<HTMLElement>('[data-section]'))
+  const current = atBottom ? elements[elements.length - 1] : elements.reverse().find(item => item.getBoundingClientRect().top <= threshold)
+  if (current?.dataset.section) visibleSection.value = current.dataset.section
+}
+
+watch(activeItem, () => {
+  pane.value?.parentElement?.querySelector<HTMLElement>('.snav-item.on')?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
+
+onMounted(() => locate())
+watch(tab, () => locate(), { flush: 'post' })
+
+async function selectTab(id: string) {
+  if (id.startsWith('mac-') && desktop?.details) {
+    search.value?.reset()
+    desktop.details(id)
+    return
+  }
+  const { tab: next, target } = settingsDestination(id)
   if (next === 'capabilities') { void router.push('/capabilities'); return }
   if (next === 'jenkins') { window.open(DEVOPS_LINKS.find(link => link.id === 'wao-jenkins')!.url, '_blank', 'noopener,noreferrer'); return }
   if (next === 'webhook') {
     void router.push({ path: '/capabilities', query: { area: 'bots' } })
     return
   }
-  if (next === tab.value) return
-  // 路由守卫只检查当前面板；导航成功后由 query watcher 切换内容。
-  void router.replace({ query: { ...route.query, tab: next === 'common' ? undefined : next }, hash: '' })
+  if (next !== tab.value || route.hash) {
+    const failure = await router.replace({ query: { ...route.query, tab: next === 'personal' ? undefined : next }, hash: '' })
+    await nextTick()
+    if (failure || tab.value !== next) return
+  }
+  search.value?.reset()
+  await nextTick()
+  locate(target)
 }
 
-watch(
-  () => [route.query.tab, route.hash] as const,
-  ([value, hash]) => {
-    tab.value = normalizeSettingsTab(value, hash)
-    if (tab.value === 'webhook') void router.replace({ path: '/capabilities', query: { area: 'bots' } })
-  },
-)
+async function selectMobile(event: Event) {
+  const select = event.target as HTMLSelectElement
+  await selectTab(select.value)
+  select.value = activeItem.value
+}
 
-const removeWebhookRouteGuard = router.beforeEach(() => {
+watch(() => [route.query.tab, route.hash] as const, ([value, hash]) => {
+  tab.value = resolveTab(value, hash)
+})
+
+const removeWebhookRouteGuard = router.beforeEach((to, from) => {
   if (skipWebhookRouteGuardOnce) {
     skipWebhookRouteGuardOnce = false
     return true
   }
+  // 同一连续页面内的定位不会卸载表单，离开页面或切换编辑器时才检查草稿。
+  if (to.path === from.path && overview.value && isSettingsSection(resolveTab(to.query.tab, to.hash))) return true
   return confirmCurrentSettings()
 })
 function confirmCurrentSettings(): boolean {
   if (tab.value === 'agent-memories' && agentMemoryPanel.value && !agentMemoryPanel.value.confirmLeave()) return false
-  if (['common','appearance'].includes(tab.value) && homeDateSettings.value && !homeDateSettings.value.confirmLeave()) return false
+  if (overview.value && homeDateSettings.value && !homeDateSettings.value.confirmLeave()) return false
   if (tab.value === 'tianren-notifications' && tianrenNotificationPanel.value && !tianrenNotificationPanel.value.confirmLeave()) return false
   if (tab.value === 'notification-policy' && notificationSettingsPanel.value
       && !notificationSettingsPanel.value.confirmLeave()) return false
@@ -371,33 +447,27 @@ async function bindFeishu() {
 </script>
 
 <template>
-  <div class="settings wao-page-frame">
-    <!-- 左侧分类 -->
+  <div class="settings wao-page-frame bounded-workspace">
     <nav class="snav" aria-label="设置分类">
-      <div class="snav-title">设置<span>让 WAO 更顺手</span></div>
-      <SettingsSearch :current-tab="tab" @navigate="selectTab" />
+      <h1 class="snav-title">设置</h1>
+      <SettingsSearch ref="search" :desktop="hasDesktopSettings" :current-tab="tab" @navigate="selectTab" />
+      <select class="mobile-directory value-select" aria-label="选择设置分类" :value="activeItem"
+        @change="selectMobile">
+        <option v-for="item in categories" :key="item.id" :value="item.id">{{ item.label }}</option>
+      </select>
       <div class="snav-items">
-        <template v-for="(item, index) in SETTINGS_CATEGORIES" :key="item.id">
-          <div v-if="index === 5" class="snav-divider">更多</div>
-          <button type="button" class="snav-item" :class="{ on: category === item.id }" :aria-current="category === item.id ? 'page' : undefined" @click="selectTab(item.id)"><i :class="item.icon"></i>{{ item.label }}</button>
-        </template>
+        <button v-for="item in categories" :key="item.id" type="button" class="snav-item"
+          :class="{ on: activeItem === item.id, divider: item.id === 'lookup' || item.id === 'about' }"
+          :aria-current="activeItem === item.id ? 'page' : undefined" @click="selectTab(item.id)">
+          <i :class="item.icon" aria-hidden="true"></i>{{ item.label }}
+        </button>
       </div>
-      <div class="snav-foot">
-        <button class="logout" @click="logout"><i class="ri-logout-box-r-line"></i>退出登录</button>
-      </div>
+      <button type="button" class="logout" @click="logout"><i class="ri-logout-box-r-line"></i>退出登录</button>
     </nav>
 
-    <!-- 右侧内容 -->
-    <div class="spane">
-      <div class="scontent" :class="{ 'navigation-wide': tab === 'navigation', 'content-wide': ['members', 'navigation', 'ai-accounts'].includes(tab) }">
-        <button v-if="isDetail" class="settings-back" @click="selectTab(category)"><i class="ri-arrow-left-line"></i>返回{{ categoryInfo.label }}</button>
-        <template v-if="categoryEntries.length && tab !== 'appearance' && tab !== 'common'">
-          <h1 class="s-h1">{{ categoryInfo.label }}</h1><p class="s-intro">{{ categoryInfo.description }}</p>
-          <p v-if="tab === 'management'" class="settings-scope">编辑权限与影响范围在各项设置中展示。</p>
-          <div class="card settings-entry-list">
-            <button v-for="entry in categoryEntries" :key="entry[0]" class="settings-entry" @click="selectTab(entry[0])"><i class="entry-icon" :class="entry[3]"></i><span><strong>{{ entry[1] }}</strong><small>{{ entry[2] }}</small></span><i class="ri-arrow-right-s-line"></i></button>
-          </div>
-        </template>
+    <div ref="pane" class="spane" @scroll.passive="syncSection">
+      <div class="scontent" :class="{ 'content-wide': overview || ['members', 'ai-accounts'].includes(tab) }">
+        <button v-if="tab !== category" class="settings-back" @click="selectTab(category)"><i class="ri-arrow-left-line"></i>返回{{ categoryInfo.label }}</button>
         <!-- 组织与成员 -->
         <template v-if="tab === 'about'">
           <WaoAboutPanel />
@@ -514,7 +584,7 @@ async function bindFeishu() {
         <!-- 账号与登录 -->
         <template v-else-if="tab === 'account'">
           <div class="s-h1">账号与登录</div>
-          <MacAccountPanel :key="session.userId" />
+          <MacAccountPanel data-field="backup" :key="session.userId" />
           <div class="card">
             <div class="card-title">已绑定的登录方式</div>
             <div v-for="identity in identities" :key="identity.provider" class="mem-row">
@@ -530,12 +600,12 @@ async function bindFeishu() {
               <button v-if="!hasIdentity('feishu')" class="btn-ghost" @click="bindFeishu"><i class="ri-feishu-line"></i>绑定飞书</button>
             </div>
           </div>
-          <div class="card">
+          <div class="card" data-field="reactions">
             <div class="card-title">飞书个人表情</div>
             <div class="hint">让提醒上的「做到了 / 没做到」以你本人的表情回复显示。首次使用需本人授权，不会另发群消息。</div>
             <a class="btn-ghost" href="/api/auth/feishu/reactions">授权个人表情</a>
           </div>
-          <div class="card">
+          <div class="card" data-field="credentials">
             <div class="card-title">设置邮箱与密码</div>
             <form class="credential-form" @submit.prevent="saveEmailCredential">
               <input v-model.trim="accountForm.email" type="email" autocomplete="email" required placeholder="登录邮箱" />
@@ -551,132 +621,153 @@ async function bindFeishu() {
           <WebPetSettingsPanel :key="session.userId" ref="webPetPanel" />
         </template>
 
-        <template v-else-if="['common', 'appearance'].includes(tab)">
-          <h1 class="s-h1">{{ tab === 'common' ? '把 WAO 调成你的习惯' : '外观与陪伴' }}</h1>
-          <p class="s-intro">{{ categoryInfo.description }}</p>
-          <h2 class="section-label">随手调整</h2>
-          <PageLayoutPreference :key="session.userId" />
-          <div class="card thin personal-preferences">
-            <div class="pref-row">
-              <div class="pref-main">
-                <div class="pref-name">主题</div>
-                <div class="pref-desc">明亮 / 深色 / 跟随系统</div>
-              </div>
-              <select class="value-select" aria-label="主题" :value="theme.mode.value" @change="theme.setTheme(($event.target as HTMLSelectElement).value as ThemeMode)"><option v-for="(label, value) in THEME_LABELS" :key="value" :value="value">{{ label }}</option></select>
-            </div>
-            <div class="pref-row">
-              <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label></div>
-              <select id="surface-theme" v-model="theme.surface.value" class="value-select"><option value="mist">雾蓝灰</option><option value="neutral">中性灰</option></select>
-            </div>
-            <div class="pref-row">
-              <div class="pref-main"><div class="pref-name">安静陪伴</div><div class="pref-desc">暂停伙伴动作和主动回应，保留操作结果提示。本次浏览器会话生效。</div></div>
-              <button class="value-btn" type="button" role="switch" aria-label="安静陪伴" :aria-checked="companionQuiet" @click="setCompanionQuiet(!companionQuiet)">{{ companionQuiet ? '已开启' : '偶尔回应' }}</button>
-            </div>
-            <div class="pref-row">
-              <div class="pref-main">
-                <div class="pref-name">庆祝动画</div>
-                <div class="pref-desc">创建任务 / 项目、完成任务时的全屏反馈；开启后保存时立即预览。</div>
-              </div>
-              <select
-                v-model="personalPreferenceForm.celebration"
-                class="value-select"
-                aria-label="庆祝动画"
-                :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
-                @change="savePersonalPreference('celebration', personalPreferenceForm.celebration)"
-              >
-                <option value="细腻纸屑">细腻纸屑</option>
-                <option value="关闭">关闭</option>
-              </select>
-              <span v-if="personalPreferenceSaving === 'celebration'" class="row-saving">保存中…</span>
-            </div>
-            <div v-if="personalPreferenceError" class="preference-error personal-preference-save-error" role="alert">
-              <span>{{ personalPreferenceError }}，已保留原有设置。</span>
-              <button type="button" class="btn-ghost sm" @click="retryPersonalPreference">重试保存</button>
-            </div>
-
-            <div v-if="preferences.loadError" class="preference-error" role="alert"><span>{{ preferences.loadError }}</span><button class="btn-ghost" :disabled="preferences.loading" @click="reloadPreferences">重新读取</button></div>
-            <p v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></p>
-            <p v-else class="hint">{{ personalPreferenceSaving ? '保存中…' : '主题和安静陪伴即时应用；庆祝动画跨设备保存。' }}</p>
-          </div>
-          <HomeDateReminderSettings :key="session.userId" ref="homeDateSettings" />
-          <div v-if="tab === 'common'" class="settings-shortcuts">
-            <button class="settings-shortcut" @click="selectTab('lookup')"><i class="ri-translate-2"></i><span>查词与翻译<small>划词、快捷键与自动收录 →</small></span></button>
-            <button class="settings-shortcut" @click="selectTab('notes')"><i class="ri-quill-pen-line"></i><span>小记怎么帮我？<small>提醒与 AI 整理 →</small></span></button>
-            <button class="settings-shortcut" @click="selectTab('reminders')"><i class="ri-notification-3-line"></i><span>调整通知<small>按提醒来源设置 →</small></span></button>
-          </div>
-          <template v-else>
-            <button class="settings-entry companion-entry" @click="selectTab('pet')"><i class="entry-icon ri-bear-smile-line"></i><span><strong>伙伴设置</strong><small>外观与互动</small></span><i class="ri-arrow-right-s-line"></i></button>
-            <details class="settings-disclosure"><summary>更多外观设置</summary>
-          <div class="card thin control-style-preferences">
-            <div class="card-row wrap">
-              <div>
-                <div class="card-title">界面控件风格</div>
-                <div class="pref-desc">按当前成员跨设备保存，不会改变功能和已选数据。</div>
-              </div>
-              <span v-if="controlStyleSaving" class="connected"><span class="c-dot"></span>保存中…</span>
-              <span v-else-if="preferences.loaded && !preferences.loadError && !controlStyleError" class="connected"><span class="c-dot"></span>已保存</span>
-            </div>
-            <div v-if="preferences.loadError" class="preference-error" role="alert">
-              <span>{{ preferences.loadError }}</span>
-              <button type="button" class="btn-ghost sm" :disabled="preferences.loading" @click="reloadPreferences">
-                {{ preferences.loading ? '重新读取中…' : '重新读取' }}
+        <template v-else-if="overview">
+          <section v-for="section in sections" :key="section.id" class="settings-section"
+            :data-section="section.id" :aria-label="section.label">
+            <h2 class="s-h1">{{ section.label }}</h2>
+            <template v-if="section.id === 'personal'">
+              <button class="settings-entry identity" aria-label="编辑个人资料" @click="selectTab('profile')">
+                <span class="initial">{{ session.currentUser.initial }}</span>
+                <span><strong>{{ session.currentUser.name }}</strong><small>{{ emailIdentity?.email || session.org.name }}</small></span>
+                <span class="edit-profile">编辑个人资料</span><i class="ri-arrow-right-s-line"></i>
               </button>
-            </div>
-            <div v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></div>
-            <template v-else>
-              <div class="control-style-options" role="radiogroup" aria-label="界面控件风格">
-                <button
-                  v-for="option in CONTROL_STYLE_OPTIONS"
-                  :key="option.value"
-                  type="button"
-                  role="radio"
-                  :aria-checked="controlStyleForm === option.value"
-                  :class="{ on: controlStyleForm === option.value }"
-                  :disabled="controlStyleSaving"
-                  @click="saveControlStyle(option.value)"
-                >
-                  <i :class="controlStyleForm === option.value ? 'ri-radio-button-line' : 'ri-checkbox-blank-circle-line'"></i>
-                  <span><b>{{ option.name }}</b><small>{{ option.desc }}</small></span>
-                </button>
+            </template>
+            <template v-else-if="section.id === 'common'">
+              <div data-field="theme">
+                <h3 class="pref-name">主题模式</h3>
+                <div class="theme-options" role="group" aria-label="主题模式">
+                  <button v-for="(label, mode) in THEME_LABELS" :key="mode" type="button" :aria-pressed="theme.mode.value === mode"
+                    @click="theme.setTheme(mode)">
+                    <span class="theme-preview" aria-hidden="true">
+                      <span v-if="mode !== 'dark'" data-wao-theme="light"></span>
+                      <span v-if="mode !== 'light'" data-wao-theme="dark"></span>
+                    </span>
+                    <span class="theme-caption"><i aria-hidden="true" :class="theme.mode.value === mode ? 'ri-radio-button-line' : 'ri-checkbox-blank-circle-line'"></i>{{ label }}</span>
+                  </button>
+                </div>
               </div>
-              <div v-if="controlStyleError" class="preference-error control-style-save-error" role="alert">
-                <span>{{ controlStyleError }}，已保留原有风格。</span>
-                <button type="button" class="btn-ghost sm" @click="saveControlStyle(lastControlStyleAttempt)">重试保存</button>
+              <div class="pref-row" data-field="surface">
+                <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label><div class="pref-desc">主题与底色在当前设备上立即生效。</div></div>
+                <select id="surface-theme" v-model="theme.surface.value" class="value-select"><option value="mist">雾蓝灰</option><option value="neutral">中性灰</option></select>
+              </div>
+              <PageLayoutPreference :key="session.userId" data-field="layout" />
+              <div class="control-style-preferences" data-field="controls">
+                <div class="card-row wrap">
+                  <div>
+                    <div class="card-title">界面控件风格</div>
+                    <div class="pref-desc">按当前成员跨设备保存，不会改变功能和已选数据。</div>
+                  </div>
+                  <span v-if="controlStyleSaving" class="connected"><span class="c-dot"></span>保存中…</span>
+                  <span v-else-if="preferences.loaded && !preferences.loadError && !controlStyleError" class="connected"><span class="c-dot"></span>已保存</span>
+                </div>
+                <div v-if="preferences.loadError" class="preference-error" role="alert">
+                  <span>{{ preferences.loadError }}</span>
+                  <button type="button" class="btn-ghost sm" :disabled="preferences.loading" @click="reloadPreferences">
+                    {{ preferences.loading ? '重新读取中…' : '重新读取' }}
+                  </button>
+                </div>
+                <div v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></div>
+                <template v-else>
+                  <div class="control-style-options" role="radiogroup" aria-label="界面控件风格">
+                    <button
+                      v-for="option in CONTROL_STYLE_OPTIONS"
+                      :key="option.value"
+                      type="button"
+                      role="radio"
+                      :aria-checked="controlStyleForm === option.value"
+                      :class="{ on: controlStyleForm === option.value }"
+                      :disabled="controlStyleSaving"
+                      @click="saveControlStyle(option.value)"
+                    >
+                      <i :class="controlStyleForm === option.value ? 'ri-radio-button-line' : 'ri-checkbox-blank-circle-line'"></i>
+                      <span><b>{{ option.name }}</b><small>{{ option.desc }}</small></span>
+                    </button>
+                  </div>
+                  <div v-if="controlStyleError" class="preference-error control-style-save-error" role="alert">
+                    <span>{{ controlStyleError }}，已保留原有风格。</span>
+                    <button type="button" class="btn-ghost sm" @click="saveControlStyle(lastControlStyleAttempt)">重试保存</button>
+                  </div>
+                </template>
+              </div>
+
+              <p class="pref-desc language-boundary">界面当前仅提供完整的简体中文版本。</p>
+            </template>
+            <template v-else-if="section.id === 'appearance'">
+              <div class="pref-row" data-field="quiet">
+                <div class="pref-main"><div class="pref-name">安静陪伴</div><div class="pref-desc">本次会话暂停伙伴动作和主动回应，保留操作结果提示。</div></div>
+                <button class="value-btn" type="button" role="switch" aria-label="安静陪伴" :aria-checked="companionQuiet" @click="setCompanionQuiet(!companionQuiet)">{{ companionQuiet ? '已开启' : '已关闭' }}</button>
+              </div>
+              <div class="pref-row" data-field="celebration">
+                <div class="pref-main">
+                  <div class="pref-name">庆祝动画</div>
+                  <div class="pref-desc">创建任务或项目、完成任务时播放。跨设备保存，开启后立即预览。</div>
+                </div>
+                <select
+                  v-model="personalPreferenceForm.celebration"
+                  class="value-select"
+                  aria-label="庆祝动画"
+                  :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
+                  @change="savePersonalPreference('celebration', personalPreferenceForm.celebration)"
+                >
+                  <option value="细腻纸屑">细腻纸屑</option>
+                  <option value="关闭">关闭</option>
+                </select>
+                <span v-if="personalPreferenceSaving === 'celebration'" class="row-saving">保存中…</span>
               </div>
             </template>
-          </div>
+            <template v-else-if="section.id === 'calendar'">
+              <div class="pref-row" data-field="week-start">
+                <div class="pref-main">
+                  <div class="pref-name">每周起始日</div>
+                  <div class="pref-desc">按当前成员跨设备保存，立即影响日历与「本周」分组。</div>
+                </div>
+                <select
+                  v-model="personalPreferenceForm.weekStart"
+                  class="value-select"
+                  aria-label="每周起始日"
+                  :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
+                  @change="savePersonalPreference('weekStart', personalPreferenceForm.weekStart)"
+                >
+                  <option value="周一">周一</option>
+                  <option value="周日">周日</option>
+                </select>
+                <span v-if="personalPreferenceSaving === 'weekStart'" class="row-saving">保存中…</span>
+              </div>
+            </template>
+            <template v-else-if="section.id === 'shortcuts'">
+              <div class="pref-row">
+                <div class="pref-main"><div class="pref-name">快捷键列表</div><div class="pref-desc">查看记录、搜索和页面操作的快捷方式。</div></div>
+                <button class="value-btn" type="button" @click="ui.toggleHelp()">查看快捷键</button>
+              </div>
+              <button v-if="hasDesktopSettings" class="settings-entry" @click="selectTab('mac-keys')">
+                <i class="entry-icon ri-mac-line"></i><span><strong>全局快捷键</strong><small>修改 Mac 截图、贴图和快速记录等快捷键</small></span><i class="ri-arrow-right-s-line"></i>
+              </button>
+              <button class="settings-entry" @click="selectTab('lookup-keys')">
+                <i class="entry-icon ri-translate-2"></i><span><strong>划词快捷键</strong><small>在 Mac 版设置全局查词快捷键</small></span><i class="ri-arrow-right-s-line"></i>
+              </button>
+            </template>
+            <template v-if="section.id === 'appearance' || section.id === 'calendar'">
+              <div v-if="personalPreferenceError && section.id === (lastPersonalPreferenceAttempt?.key === 'weekStart' ? 'calendar' : 'appearance')" class="preference-error personal-preference-save-error" role="alert">
+                <span>{{ personalPreferenceError }}，已保留原有设置。</span>
+                <button type="button" class="btn-ghost sm" @click="retryPersonalPreference">重试保存</button>
+              </div>
 
-              <div class="card thin">
-            <div class="pref-row">
-              <div class="pref-main">
-                <div class="pref-name">每周起始日</div>
-                <div class="pref-desc">按当前成员跨设备保存，立即影响日历与「本周」分组。</div>
-              </div>
-              <select
-                v-model="personalPreferenceForm.weekStart"
-                class="value-select"
-                aria-label="每周起始日"
-                :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
-                @change="savePersonalPreference('weekStart', personalPreferenceForm.weekStart)"
-              >
-                <option value="周一">周一</option>
-                <option value="周日">周日</option>
-              </select>
-              <span v-if="personalPreferenceSaving === 'weekStart'" class="row-saving">保存中…</span>
-            </div>
-            <div class="pref-row">
-              <div class="pref-main"><div class="pref-name">快捷键</div><div class="pref-desc">查看记录、搜索和页面操作的快捷方式。</div></div>
-              <button class="value-btn" type="button" @click="ui.toggleHelp()">查看快捷键</button>
-            </div>
-                <div class="hint language-boundary">界面当前仅提供完整的简体中文版本。</div>
-              </div>
-            </details>
-          </template>
+              <div v-if="preferences.loadError" class="preference-error" role="alert"><span>{{ preferences.loadError }}</span><button class="btn-ghost" :disabled="preferences.loading" @click="reloadPreferences">重新读取</button></div>
+              <p v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></p>
+            </template>
+            <button v-for="entry in SETTINGS_ENTRIES[section.id]" :key="entry[0]" class="settings-entry" @click="selectTab(entry[0])">
+              <i class="entry-icon" :class="entry[3]"></i><span><strong>{{ entry[1] }}</strong><small>{{ entry[2] }}</small></span>
+              <i :class="entry[0] === 'jenkins' ? 'ri-external-link-line' : 'ri-arrow-right-s-line'"></i>
+            </button>
+            <button v-if="section.id === 'personal'" type="button" class="mobile-logout" @click="logout">退出登录</button>
+            <HomeDateReminderSettings v-if="section.id === 'reminders'" :key="session.userId" data-field="home-dates"
+              :ref="el => homeDateSettings = el as InstanceType<typeof HomeDateReminderSettings> | null" />
+          </section>
         </template>
         <template v-else-if="tab === 'notes'">
-          <h1 class="s-h1">小记与 AI</h1><p class="s-intro">{{ categoryInfo.description }}</p>
-          <div class="card note-ai-defaults-preferences"><h2 class="card-title">保存后的 AI 整理</h2><NoteAiSettingsForm progressive /></div>
-          <details class="settings-disclosure"><summary>编辑中的未保存提醒{{ noteReminderDirty ? ' · 待保存' : '' }}</summary>
+          <h1 class="s-h1">小记与 AI</h1>
+          <div class="card note-ai-defaults-preferences"><h2 class="card-title">保存后的 AI 整理</h2><NoteAiSettingsForm ref="noteAi" progressive /></div>
+          <details data-field="note-reminder" class="settings-disclosure"><summary>编辑中的未保存提醒{{ noteReminderDirty ? ' · 待保存' : '' }}</summary>
           <div class="card thin note-reminder-preferences">
             <div class="card-row wrap">
               <div>
@@ -727,7 +818,7 @@ async function bindFeishu() {
 
           </details>
         </template>
-        <KeepAlive><NoteDiscoveryPreference v-if="tab === 'notes'" :key="session.userId" ref="discoveryPanel" /></KeepAlive>
+        <KeepAlive><NoteDiscoveryPreference data-field="discovery" v-if="tab === 'notes'" :key="session.userId" ref="discoveryPanel" /></KeepAlive>
 
       </div>
     </div>
@@ -745,51 +836,38 @@ async function bindFeishu() {
   flex: 1;
 }
 .snav {
-  width: 184px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-2);
+  width: clamp(208px, 17%, 248px);
   flex-shrink: 0;
   border-right: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
-  overflow-y: auto;
-  padding: 16px 10px;
+  padding: var(--wao-space-2);
 }
-.snav-title {
-  padding: 0 10px 10px;
-  font-size: var(--wao-font-card-title);
-  font-weight: 700;
-}
-.snav-title span { display: block; margin-top: 5px; font-size: var(--wao-font-body); font-weight: 400; color: var(--wao-text-3); }
-.snav-divider { padding: 20px 10px 6px; color: var(--wao-text-3); font-size: var(--wao-font-body); }
-.snav-group {
+.snav-title { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); margin: 0 var(--wao-space-1); }
+.snav-items { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 2px; overflow: auto; }
+.snav-item, .logout {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 10px 5px;
-  font-size: var(--wao-font-body);
-  color: var(--wao-text-3);
-  letter-spacing: 1.5px;
-}
-.snav-group i {
-  font-size: 13px;
-}
-.snav-items {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.snav-item {
-  display: flex;
-  align-items: center;
-  min-height: 39px;
-  padding: 8px 10px;
-  gap: 9px;
+  gap: 12px;
+  padding: var(--wao-space-1) 12px;
+  min-height: 42px;
+  flex: none;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   background: transparent;
   color: var(--wao-text-2);
   font-size: var(--wao-font-body);
   cursor: pointer;
   text-align: left;
 }
+.snav-item > i, .logout > i { font-size: var(--wao-font-section); }
+.snav-item.divider { margin-top: var(--wao-space-2); position: relative; }
+.snav-item.divider::before { content: ''; position: absolute; inset: -9px var(--wao-space-1) auto; border-top: 1px solid var(--wao-divider); }
+.snav:has(.settings-search-results) .snav-items { display: none; }
+.snav:has(.settings-search-results) .settings-search { min-height: 0; overflow-y: auto; flex: 1; }
+.mobile-directory, .mobile-logout { display: none; }
 .snav-item:hover {
   background: var(--wao-bg-hover-2);
 }
@@ -798,38 +876,11 @@ async function bindFeishu() {
   color: var(--wao-primary-text);
   font-weight: 600;
 }
-.snav-foot {
-  margin-top: 14px;
-  border-top: 1px solid var(--wao-divider);
-  padding-top: 10px;
-}
-.logout {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 31px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 7px;
-  background: none;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-body);
-  cursor: pointer;
-}
 .logout:hover {
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
 }
-.logout i {
-  font-size: 14px;
-}
-
-.spane {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-}
+.spane { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; background: var(--wao-bg-page); }
 .scontent {
   padding: 30px 32px 48px;
   max-width: 1000px;
@@ -845,24 +896,60 @@ async function bindFeishu() {
   line-height: var(--wao-line-heading);
 }
 .s-intro { margin: 8px 0 24px; color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.7; }
-.section-label { margin: var(--wao-space-3) 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading); color: var(--wao-text); }
-.settings-shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 22px; }
-.settings-shortcut { display: flex; gap: 12px; align-items: center; padding: 18px; text-align: left; background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line); border-radius: 12px; cursor: pointer; }
-.settings-shortcut > i { font-size: 20px; color: var(--wao-primary-text); }
-.settings-shortcut small, .settings-entry small { display: block; margin-top: 5px; font-size: var(--wao-font-caption); color: var(--wao-text-3); line-height: 1.5; }
-.settings-shortcut:hover, .settings-entry:hover { background: var(--wao-primary-soft); }
-.settings-shortcut span { min-width: 0; font-size: var(--wao-font-help); }
-.settings-entry-list { padding: 0 18px; }
-.settings-entry { width: 100%; min-width: 0; display: flex; align-items: center; gap: 14px; border: 0; border-bottom: 1px solid var(--wao-line); padding: 18px 0; background: transparent; color: var(--wao-text); cursor: pointer; text-align: left; }
-.settings-entry:last-child { border-bottom: 0; }
-.settings-entry > span { flex: 1; min-width: 0; }
+.settings-section { padding-bottom: var(--wao-space-3); }
+.settings-section + .settings-section { padding-top: var(--wao-space-3); border-top: 1px solid var(--wao-line); }
+.settings-section .s-h1 { margin-bottom: var(--wao-space-2); }
+.settings-section .pref-name { margin: 0; }
+.settings-section .pref-row { border: none; }
+.settings-section .page-layout-preference, .settings-section .home-reminder-settings {
+  background: transparent;
+  padding: 0;
+  margin: var(--wao-space-2) 0 var(--wao-space-3);
+  border: 0;
+}
+.settings-section .control-style-preferences { margin-block: var(--wao-space-3); }
+.control-style-preferences .card-row { justify-content: space-between; }
+.settings-section .language-boundary { margin: 0; }
+.settings-section .home-reminder-settings { margin-bottom: 0; padding-top: var(--wao-space-2); border-top: 1px solid var(--wao-divider); }
+.theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--wao-space-2); margin: 12px 0; max-width: 650px; }
+.theme-options button {
+  min-width: 0;
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+.theme-options button:hover, .theme-options button[aria-pressed=true] { border-color: var(--wao-primary); }
+.theme-options button[aria-pressed=true] { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+.theme-caption { display: flex; justify-content: center; gap: var(--wao-space-1); align-items: center; min-height: 36px; }
+.theme-preview { height: 70px; display: flex; border-bottom: 1px solid var(--wao-line); }
+.theme-preview > span { position: relative; flex: 1; background: var(--wao-bg-page); }
+.theme-preview > span::before, .theme-preview > span::after {
+  content: '';
+  position: absolute;
+  inset: 22% 32% 58% 12%;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-hover-2);
+}
+.theme-preview > span::after { inset: 54% 12% 20% 28%; background: var(--wao-primary-soft); }
+.settings-entry { width: 100%; min-width: 0; display: flex; align-items: center; gap: 12px; border: none; padding: 12px var(--wao-space-1); border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); cursor: pointer; text-align: left; }
+.settings-entry:hover { background: var(--wao-bg-hover); }
+.settings-entry > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings-entry strong { font-size: var(--wao-font-body); font-weight: 600; }
-.entry-icon { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border-radius: 11px; background: var(--wao-primary-soft); color: var(--wao-primary-text); font-size: 18px; }
+.settings-entry small { display: block; margin-top: 4px; font-size: var(--wao-font-help); color: var(--wao-text-3); line-height: 1.5; }
+.entry-icon { color: var(--wao-text-2); font-size: var(--wao-font-section); }
+.identity .initial { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: var(--wao-radius-pill); color: var(--wao-primary-text); background: var(--wao-primary-soft); font-size: var(--wao-font-section); }
+.identity .edit-profile { color: var(--wao-primary-text); flex: none; font-size: var(--wao-font-body); }
 .settings-back { display: flex; align-items: center; gap: 6px; margin: 0 0 20px; padding: 0; border: 0; background: transparent; color: var(--wao-text-weak); cursor: pointer; font-size: var(--wao-font-caption); }
 .settings-disclosure { margin-top: 22px; }
 .settings-disclosure > summary { padding: 10px 0; font-size: var(--wao-font-help); color: var(--wao-text-3); cursor: pointer; }
-.settings-scope { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.companion-entry { margin-top: 16px; }
+
+
 .card {
   margin-top: 14px;
   background: var(--wao-bg-card);
@@ -1498,20 +1585,25 @@ async function bindFeishu() {
 }
 
 @container app-main (max-width: 760px) {
-  .settings { display: block; height: auto; min-height: 100%; }
-  .snav { width: 100%; height: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--wao-line); overflow-x: auto; overflow-y: hidden; }
-  .snav-title, .snav-divider, .snav-group, .snav-foot { display: none; }
-  .snav-items { flex-direction: row; flex-wrap: wrap; gap: 4px; }
-  .snav-item { min-height: 34px; padding: 6px 9px; white-space: nowrap; }
+  .settings { flex-direction: column; }
+  .snav { position: relative; width: 100%; padding: var(--wao-space-1); flex-direction: row; gap: var(--wao-space-1); border-right: 0; border-bottom: 1px solid var(--wao-line); }
+  .snav-title, .snav-items, .logout { display: none; }
+  .settings-search { flex: 1; }
+  .snav:has(.settings-search-results) .settings-search { position: static; overflow: visible; }
+  .snav :deep(.settings-search-results) { position: absolute; z-index: 2; inset: 100% 0 auto; max-height: 65dvh; background: var(--wao-bg-card); margin: 0; padding: var(--wao-space-1); box-shadow: var(--wao-shadow-pop); }
+  .snav .mobile-directory { display: block; width: 44%; height: var(--wao-control-height); }
+  .mobile-logout { display: block; color: var(--wao-text-3); background: transparent; border: none; min-height: 44px; }
+  .theme-options { gap: var(--wao-space-1); }
+  .theme-caption { gap: 2px; font-size: var(--wao-font-help); }
+  .theme-preview { height: 48px; }
+  .identity .edit-profile { display: none; }
   .preference-actions { align-items: stretch; flex-direction: column; }
   .control-style-options { grid-template-columns: 1fr; }
   .preference-actions .btn-primary { justify-content: center; }
-  .spane { overflow: visible; }
+
   .scontent { padding: 16px 12px 28px; }
   .card { padding: 14px; }
   .s-h1 { font-size: var(--wao-font-title);  font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading);}
-  .settings-shortcuts { gap: 8px; }
-  .settings-shortcut { padding: 13px 10px; gap: 7px; }
   .pref-row { flex-wrap: wrap; }
   .pref-main { flex-basis: 55%; }
   .value-select { min-width: 94px; max-width: 100%; }

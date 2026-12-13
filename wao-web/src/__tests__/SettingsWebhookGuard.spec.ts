@@ -120,7 +120,7 @@ describe('设置页 Webhook 草稿路由保护', () => {
     for (const tab of ['network-outage', 'version', 'wao-ai-capabilities']) {
       await router.replace('/settings?tab=' + tab)
       await flushPromises()
-      expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('管理与连接')
+      expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('组织与成员')
       expect(wrapper.text()).toContain('组织与成员')
       expect(wrapper.find('.version-settings').exists()).toBe(false)
       expect(wrapper.find('.wao-ai-capabilities').exists()).toBe(false)
@@ -150,7 +150,7 @@ describe('设置页 Webhook 草稿路由保护', () => {
     window.confirm = vi.fn<(message?: string) => boolean>(() => false)
     const navigationEntry = wrapper
       .findAll('.snav-item')
-      .find((button) => button.text() === '个人与账号')
+      .find((button) => button.text() === '账号与安全')
     await navigationEntry!.trigger('click')
     await flushPromises()
 
@@ -174,7 +174,7 @@ describe('设置页 Webhook 草稿路由保护', () => {
     expect(wrapper.text()).toContain('已恢复未保存的宠物设置')
     await wrapper
       .findAll('.snav-item')
-      .find((button) => button.text() === '外观与陪伴')!
+      .find((button) => button.text() === '伙伴与动效')!
       .trigger('click')
     await flushPromises()
     expect(window.confirm).toHaveBeenCalledOnce()

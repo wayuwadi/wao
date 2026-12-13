@@ -88,6 +88,25 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
   view.unmount();
 });
 
+it("设置直达 Mac 对应分区，普通入口仍从顶部打开", async () => {
+  remote.mockImplementation(async (cmd, { action }) => {
+    if (action === "open") return { profile: "local", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+  });
+  const view = mount(Workspace, { attachTo: document.body });
+  await view.vm.open({ profile: "local" });
+  const popup = view.findAll("dialog").find(item => !item.attributes("aria-label"))!.element;
+  Object.assign(popup, { showModal: vi.fn(), close: vi.fn() });
+  for (const id of ["mac-startup", "mac-keys", "mac-capture", "mac-update", "mac-backup"]) {
+    await view.vm.details(id);
+    expect(document.activeElement?.getAttribute("data-mac-setting")).toBe(id);
+  }
+  popup.scrollTop = 150;
+  await view.vm.details();
+  expect(popup.scrollTop).toBe(0);
+  view.unmount();
+});
+
 it("独立空间重开四象限偏好，不把失败的线上请求伪装成空数据", async () => {
   const { installTransport } = await import("./transport");
   const axios = (await import("../../../wao-web/node_modules/axios/index.js"))
