@@ -1,6 +1,9 @@
 #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
 import Foundation
 import Testing
+#if os(iOS)
+import AVFAudio
+#endif
 @testable import WAO
 
 @Suite(.serialized) struct WorkspaceTests {
@@ -41,6 +44,82 @@ import Testing
         #expect(data.contains(draft.nonce))
         #expect(data.contains("name=\"reply\"\r\n\r\n1"))
     }
+
+    @Test func reactionsSyncAndUndo() async throws {
+        let api = makeClient()
+        var timeline = Timeline()
+        let response = Reaction(seq: 2, memberId: "demo", emoji: "❤️")
+        try await api.react("chat", seq: 2, emoji: response.emoji, active: true)
+        #expect(FixtureProtocol.lastRequest?.httpMethod == "PUT")
+        timeline.merge(try await api.messages("chat"))
+        #expect(timeline.reactions[2]?.contains(response) == true)
+        try await api.react("chat", seq: 2, emoji: response.emoji, active: false)
+        timeline.merge(try await api.messages("chat"))
+        #expect(timeline.reactions[2]?.map(\.memberId) == ["peer"])
+    }
+
+    @Test func multiPhotoAndVoice() async throws {
+        let api = makeClient()
+        var draft = ChatDraft(text: "📷")
+        draft.photos = [Data([1,2]), Data([3,4])]
+        _ = try await api.post(draft, to: "chat")
+        let body = String(decoding: FixtureProtocol.lastBody, as: UTF8.self)
+        #expect(body.components(separatedBy: "Content-Type: image/jpeg").count == 3)
+        let page = #"{"messages":[{"seq":1,"senderId":"peer","author":"同事","body":"","createdAt":"2026-11-19","revision":1,"recalled":false,"fileName":"one.jpg","mediaType":"image/jpeg"}],"attachments":[{"seq":1,"idx":1,"fileName":"two.jpg","mediaType":"image/jpeg"}]}"#
+        var timeline = Timeline()
+        timeline.merge(try JSONDecoder().decode(MessagePage.self, from: Data(page.utf8)))
+        #expect(timeline.files[1]?.map(\.fileName) == ["one.jpg", "two.jpg"])
+        let old = try JSONDecoder().decode(ChatDraft.self, from: Data(#"{"text":"","nonce":"old","photo":"AQI="}"#.utf8))
+        #expect(old.photos == [Data([1,2])])
+        let clip = ChatDraft(voice: Data([1,2,3]), voiceSeconds: 4)
+        #expect(clip.canSend && !clip.isEmpty)
+        #expect(try JSONDecoder().decode(ChatDraft.self, from: JSONEncoder().encode(clip)) == clip)
+        _ = try await api.post(clip, to: "chat")
+        let audio = String(decoding: FixtureProtocol.lastBody, as: UTF8.self)
+        #expect(audio.contains("voice-4s.m4a") && audio.contains("audio/mp4") && audio.contains(clip.nonce))
+    }
+
+    #if os(iOS)
+    @Test func workspaceEmojiMarkup() async throws {
+        let api = makeClient()
+        let draft = ChatDraft(text: "<收到> [赞] & [OK]")
+        _ = try await api.post(draft, to: "chat")
+        let payload = try #require(JSONSerialization.jsonObject(with: FixtureProtocol.lastBody) as? [String: Any])
+        let html = try #require(payload["richBody"] as? String)
+        #expect(html.contains("data-chat-emoji=\"THUMBSUP\""))
+        #expect(html.contains("&lt;收到&gt;") && html.contains("&amp;"))
+        #expect(ChatEmoji.parts(draft.text, rich: html).compactMap { $0.1?.key } == ["THUMBSUP", "OK"])
+        #expect(ChatEmoji.byKey["THUMBSUP"]?.image != nil)
+        #expect(ChatEmoji.byToken.count == ChatEmoji.items.count)
+        let tone = try #require(ChatEmoji.byKey["DarkWavingHand"])
+        let sent = ChatEmoji.outgoing(tone.draftToken)
+        #expect(sent.text == "[挥手]")
+        #expect(ChatEmoji.parts(sent.text, rich: sent.html).first?.1?.key == tone.key)
+        #expect(ChatEmoji.outgoing("普通消息[未知表情]").html == nil)
+    }
+
+    @MainActor @Test func voicePreviewWithSyntheticSilence() async throws {
+        // Exercise the actual iOS AAC codec and player without accessing the microphone.
+        let url = URL.temporaryDirectory.appending(path: String.requestID + ".m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: ChatAudio.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24000))
+            buffer.frameLength = 24000
+            buffer.floatChannelData?[0].update(repeating: 0, count: 24000)
+            try file.write(from: buffer)
+        }
+        let clip = try Data(contentsOf: url)
+        let audio = ChatAudio()
+        defer { audio.stop() }
+        try audio.play(clip, id: "draft")
+        #expect(audio.playing == "draft")
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(audio.progress > 0)
+        audio.stop()
+        #expect(audio.playing == nil && audio.progress == 0)
+    }
+    #endif
 
     @Test func noteScopeReplayAndConflict() async throws {
         let api = makeClient()

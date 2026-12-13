@@ -1,3 +1,4 @@
+#if DEBUG && targetEnvironment(simulator)
 import XCTest
 
 @MainActor
@@ -48,6 +49,8 @@ final class WAOFlowTests: XCTestCase {
     func testDraftRecoveryAndCreation() {
         let app = launch()
         tap(app.tabBars.buttons["小记"])
+        XCTAssertTrue(app.buttons["note-sample"].waitForExistence(timeout: 5))
+        snapshot("NoteFeed")
         tap(app.buttons["newNote"])
         let body = app.textViews["noteBody"]
         tap(body)
@@ -63,6 +66,42 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["saveNote"])
         XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
         snapshot("Notes")
+    }
+
+    func testReactionAndEmojiMessage() {
+        let app = launch()
+        tap(app.buttons["群聊"])
+        XCTAssertFalse(app.buttons["room-chat"].exists)
+        tap(app.buttons["私聊"])
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["react-3"])
+        tap(app.buttons["emoji-THUMBSUP"])
+        let badge = app.buttons["reaction-3-fs|THUMBSUP|赞"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 6))
+        tap(app.buttons["emojiPicker"])
+        tap(app.buttons["emoji-OK"])
+        snapshot("WAOEmoji")
+        tap(app.buttons["emoji-THUMBSUP"])
+        snapshot("EmojiPanel")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["[OK][赞]"].waitForExistence(timeout: 6))
+        tap(badge)
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 6))
+    }
+
+    func testQuickNoteWithTagAndList() {
+        let app = launch()
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["阅读"])
+        tap(app.buttons["quickNote"])
+        XCTAssertEqual(app.textFields["noteTags"].value as? String, "阅读")
+        tap(app.buttons["appendTodo"])
+        let body = app.textViews["noteBody"]
+        XCTAssertTrue((body.value as? String)?.contains("☐") == true)
+        body.typeText("Book")
+        snapshot("QuickNote")
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
     }
 
     func testConcurrentEditSavesCopy() {
@@ -99,3 +138,4 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts[edited ?? ""].exists)
     }
 }
+#endif

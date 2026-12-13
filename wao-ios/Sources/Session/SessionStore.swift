@@ -60,6 +60,7 @@ final class Workspace: ObservableObject {
     let api: APIClient
     let me: String
     let drafts: DraftStore
+    @Published var recentEmoji: [ChatEmoji] = []
     @Published var inbox = Inbox(rooms: [], people: [])
     @Published var notes: [Note] = []
     @Published var inboxError: String?

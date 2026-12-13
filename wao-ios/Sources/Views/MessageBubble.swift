@@ -6,7 +6,27 @@ struct MessageBubble: View {
     let mine: Bool
     let room: String
     let files: [Attachment]
+    let reactions: [Reaction]
+    let showReactions: () -> Void
+    let toggle: (String) -> Void
     let reply: () -> Void
+    @EnvironmentObject private var space: Workspace
+
+    private var groups: [[Reaction]] {
+        var seen = Set<String>()
+        return reactions.compactMap { response in
+            guard seen.insert(response.emoji).inserted else { return nil }
+            return reactions.filter { $0.emoji == response.emoji }
+        }
+    }
+
+    private func names(_ group: [Reaction]) -> String {
+        let first = group.prefix(2).map { value in
+            value.memberId == space.me ? "我" :
+                space.inbox.people.first { $0.roomId == room && $0.memberId == value.memberId }?.name ?? "成员"
+        }.joined(separator: "、")
+        return group.count > 2 ? first + "等 \(group.count) 人" : first
+    }
 
     var body: some View {
         if message.recalled {
@@ -14,11 +34,17 @@ struct MessageBubble: View {
         } else {
             HStack(alignment: .top, spacing: 8) {
                 if mine { Spacer(minLength: 52) }
-                else { Avatar(name: message.author, size: 34) }
+                else {
+                    let person = space.inbox.people.first { $0.roomId == room && $0.memberId == message.senderId }
+                    Avatar(name: message.author, size: 34, source: message.senderId, version: person?.avatarVersion)
+                }
                 VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if !mine { Text(message.author).fontWeight(.medium) }
                         Text(message.createdAt.shortTime)
+                        Button(action: showReactions) {
+                            Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)
+                        }.accessibilityLabel("表情回应").accessibilityIdentifier("react-" + String(message.seq))
                     }.font(.caption).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 8) {
                         if let quote = message.quote ?? message.quoteFileName {
@@ -27,7 +53,7 @@ struct MessageBubble: View {
                                 .padding(.leading, 8)
                                 .overlay(alignment: .leading) { Capsule().fill(Color.wao.opacity(0.5)).frame(width: 3) }
                         }
-                        if !message.body.isEmpty { Text(verbatim: message.body).lineSpacing(3) }
+                        if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
                         ForEach(files) { file in
                             FileView(file: file, room: room)
                         }
@@ -36,12 +62,38 @@ struct MessageBubble: View {
                     .background(mine ? Color.wao.opacity(0.14) : Color(.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .contextMenu {
+                        Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
                         Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
                         if !message.body.isEmpty {
                             Button { UIPasteboard.general.string = message.body } label: {
                                 Label("复制文字", systemImage: "doc.on.doc")
                             }
                         }
+                    }
+                    if !groups.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(groups, id: \.self) { group in
+                                    if let first = group.first {
+                                        let own = group.contains { $0.memberId == space.me }
+                                        Button { toggle(first.emoji) } label: {
+                                            HStack(spacing: 5) {
+                                                if first.emoji.hasPrefix("fs|"),
+                                                   let key = first.emoji.split(separator: "|").dropFirst().first,
+                                                   let image = ChatEmoji.byKey[String(key)]?.image {
+                                                    Image(uiImage: image).accessibilityLabel(first.label)
+                                                } else { Text(first.label) }
+                                                Text(names(group)).font(.caption).lineLimit(1)
+                                            }.padding(.horizontal, 9).frame(minHeight: 32)
+                                             .foregroundStyle(own ? Color.wao : Color.primary)
+                                             .background(own ? Color.wao.opacity(0.12) : Color(.secondarySystemGroupedBackground), in: Capsule())
+                                             .overlay(Capsule().stroke(own ? Color.wao.opacity(0.38) : Color.clear))
+                                        }.accessibilityIdentifier("reaction-\(message.seq)-\(first.emoji)")
+                                    }
+                                }
+                            }
+                        }.defaultScrollAnchor(mine ? .trailing : .leading)
+                         .frame(maxWidth: 248)
                     }
                 }
                 if !mine { Spacer(minLength: 38) }
@@ -52,7 +104,15 @@ struct MessageBubble: View {
 
 private struct FileView: View {
     @EnvironmentObject var space: Workspace
+    @EnvironmentObject var audio: ChatAudio
     let file: Attachment
+    private var audioID: String { "\(room)-\(file.seq)-\(file.idx)" }
+    private var isVoice: Bool { file.mediaType?.hasPrefix("audio/") == true }
+    private var durationLabel: String {
+        guard file.fileName.hasPrefix("voice-"), file.fileName.hasSuffix("s.m4a"),
+              let seconds = Int(file.fileName.dropFirst(6).dropLast(5)) else { return "语音" }
+        return "\(seconds)″"
+    }
     let room: String
     @State private var image: UIImage?
     @State private var loading = false
@@ -61,14 +121,19 @@ private struct FileView: View {
     @State private var temporaryDirectory: URL?
 
     var body: some View {
-        Button { Task { await fetch(previewing: true) } } label: {
-            if let image {
+        Button {
+            if audio.playing == audioID { audio.stop() }
+            else { Task { await fetch(previewing: true) } }
+        } label: {
+            if isVoice && !loading {
+                VoiceLabel(title: durationLabel, playing: audio.playing == audioID, progress: audio.progress)
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
             } else if loading { ProgressView() }
             else { Label(file.fileName, systemImage: "doc").lineLimit(2) }
         }
-        .disabled(loading).accessibilityLabel("查看 " + file.fileName)
+        .disabled(loading || audio.recording).accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : "查看 " + file.fileName)
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { cleanup() } }
         .onDisappear { if preview == nil { cleanup() } }
@@ -91,6 +156,11 @@ private struct FileView: View {
         do {
             let data = try await space.api.file(room, attachment: file)
             try Task.checkCancellation()
+            if isVoice && previewing {
+                guard !audio.recording else { return }
+                do { try audio.play(data, id: audioID); return }
+                catch { problem = "此格式请用系统预览或在 Mac 上播放" }
+            }
             if previewing {
                 let directory = URL.temporaryDirectory.appending(path: String.requestID)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -6,3 +6,5 @@ build/
 Sources/Assets.xcassets/Mark.imageset/Mark.png
 .build/
 .swiftpm/
+Sources/Assets.xcassets/ChatAtlas.imageset/default-emoji.png
+Sources/Assets.xcassets/ChatIndex.dataset/index.json

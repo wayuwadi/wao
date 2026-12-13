@@ -19,6 +19,7 @@ final class FixtureProtocol: URLProtocol {
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ]
     static var lastRequest: URLRequest?
+    private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var failNextSave = ProcessInfo.processInfo.arguments.contains("-failFirstSave")
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -69,7 +70,7 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
-            return (200, ["messages":messages,"attachments":[]])
+            return (200, ["messages":messages,"attachments":[], "reactions":reactions])
         case ("POST", "/api/conversations/chat/messages"):
             if let old = messages.first(where: { $0["nonce"] as? String == json["nonce"] as? String }) {
                 return (200, old["seq"]!)
@@ -84,6 +85,17 @@ final class FixtureProtocol: URLProtocol {
         default: break
         }
         if method == "PUT" && path.contains("/read/") { return (200, NSNull()) }
+        if method == "PUT", path.hasSuffix("/reaction"),
+           let seq = Int(path.split(separator: "/").dropLast().last ?? ""),
+           let url = lastRequest?.url,
+           let query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems,
+           let emoji = query.first(where: { $0.name == "emoji" })?.value {
+            reactions.removeAll { $0["seq"] as? Int == seq && $0["memberId"] as? String == "demo" && $0["emoji"] as? String == emoji }
+            if query.first(where: { $0.name == "active" })?.value == "true" {
+                reactions.append(["seq":seq, "memberId":"demo", "emoji":emoji])
+            }
+            return (200, NSNull())
+        }
         if path.hasPrefix("/api/docs/"), let id = path.split(separator: "/").last.map(String.init) {
             let old = notes.first { $0["id"] as? String == id }
             if method == "GET", let old { return (200, old) }

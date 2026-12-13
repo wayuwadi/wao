@@ -7,3 +7,5 @@ mkdir -p build
 sed 's/<svg /<svg width="1024" height="1024" /' ../wao-web/public/brand/wao-soft-loop-v4.svg > build/mark.svg
 sips -s format png build/mark.svg --out build/mark.png >/dev/null
 swift scripts/icon.swift build/mark.png "$assets/AppIcon.appiconset/AppIcon.png"
+cp ../wao-web/src/assets/chat-emoji/default-emoji.png "$assets/ChatAtlas.imageset/"
+cp ../wao-web/src/assets/chat-emoji/index.json "$assets/ChatIndex.dataset/"

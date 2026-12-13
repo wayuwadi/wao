@@ -16,63 +16,84 @@ struct NotesView: View {
                 .contains { $0.localizedCaseInsensitiveContains(search) })
         }
     }
+    private func compose() {
+        draft = NoteDraft(labels: tag ?? "")
+    }
+
     var body: some View {
-        List {
-            if let error = space.notesError { LoadProblem(message: error, retry: space.refreshNotes) }
-            if let error = space.draftError { ErrorBanner(message: error) }
-            if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
-            if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
-                Section("本机草稿") {
-                    ForEach(space.localNotes) { item in
-                        Button { draft = item } label: {
-                            Label(item.draftHeading, systemImage: "pencil.line")
-                                .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }.accessibilityIdentifier("localDraft")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if let error = space.notesError { LoadProblem(message: error, retry: space.refreshNotes) }
+                if let error = space.draftError { ErrorBanner(message: error) }
+                if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
+                if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("本机草稿").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        ForEach(space.localNotes) { item in
+                            Button { draft = item } label: {
+                                Label(item.draftHeading, systemImage: "pencil.line")
+                                    .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }.accessibilityIdentifier("localDraft")
+                        }
                     }
                 }
-            }
-            if !tags.isEmpty || tag != nil {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        chip(nil)
-                        ForEach(tags, id: \.self) { chip($0) }
-                    }
-                }.listRowSeparator(.hidden)
-            }
-            if notes.isEmpty && space.notesError == nil {
-                if space.loadedNotes {
-                    ContentUnavailableView(search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
-                        systemImage: "note.text", description: Text(search.isEmpty && tag == nil ? "点右上角的笔，开始记录。" : "试试其他关键词或标签。"))
-                        .listRowSeparator(.hidden)
-                } else { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden) }
-            }
-            ForEach(notes) { note in
-                NavigationLink {
-                    NoteReader(id: note.id)
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(note.heading).font(.headline).lineLimit(2)
-                        if note.text != note.heading {
-                            Text(verbatim: note.text).font(.subheadline).lineSpacing(3)
-                                .foregroundStyle(.secondary).lineLimit(3)
-                        }
+                if search.isEmpty {
+                    Button(action: compose) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.and.pencil").foregroundStyle(Color.wao).font(.title3)
+                            Text("记下此刻的想法…").foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: "arrow.up.right").foregroundStyle(.tertiary).font(.footnote)
+                        }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    }.accessibilityIdentifier("newNote")
+                }
+                if !tags.isEmpty || tag != nil {
+                    ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
-                            Text((note.updated ?? "").shortTime).foregroundStyle(.secondary)
-                            Text((note.tags ?? []).map { "#" + $0 }.joined(separator: "  "))
-                                .foregroundStyle(Color.wao).lineLimit(1)
-                        }.font(.caption)
-                    }.padding(.vertical, 8)
-                }.accessibilityIdentifier("note-" + note.id)
-            }
+                            chip(nil)
+                            ForEach(tags, id: \.self) { chip($0) }
+                        }
+                    }
+                }
+                if notes.isEmpty && space.notesError == nil {
+                    if space.loadedNotes {
+                        ContentUnavailableView(search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
+                            systemImage: "note.text", description: Text(search.isEmpty && tag == nil ? "点上方输入框，开始记录。" : "试试其他关键词或标签。"))
+
+                    } else { ProgressView().frame(maxWidth: .infinity) }
+                }
+                ForEach(notes) { note in
+                    NavigationLink { NoteReader(id: note.id) } label: {
+                        NoteCard(note: note)
+                    }.buttonStyle(.plain).accessibilityIdentifier("note-" + note.id)
+                    .contextMenu {
+                        Button { UIPasteboard.general.string = note.text } label: {
+                            Label("复制正文", systemImage: "doc.on.doc")
+                        }
+                        Button { draft = NoteDraft.editing(note).copy } label: {
+                            Label("另存文字副本", systemImage: "plus.square.on.square")
+                        }
+                    }
+                }
+            }.padding(.horizontal, 16).padding(.bottom, 88)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("小记")
-        .listStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            Button(action: compose) {
+                Image(systemName: "plus").font(.title2.weight(.semibold))
+                    .frame(width: 54, height: 54).foregroundStyle(.white)
+                    .background(Color.wao.gradient, in: Circle()).shadow(color: Color.wao.opacity(0.23), radius: 8, y: 4)
+            }.accessibilityLabel("写小记").accessibilityIdentifier("quickNote").padding(20)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { AccountMenu() }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { draft = NoteDraft() } label: { Label("写小记", systemImage: "square.and.pencil") }
-                    .accessibilityIdentifier("newNote")
+                if space.loadedNotes {
+                    Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
             }
         }
         .searchable(text: $search, prompt: "搜索标题、正文或标签")
@@ -100,6 +121,38 @@ struct NotesView: View {
                 .foregroundStyle(tag == value ? Color.wao : .secondary)
                 .background(tag == value ? Color.wao.opacity(0.12) : Color(.secondarySystemBackground), in: Capsule())
         }.buttonStyle(.plain)
+    }
+}
+
+private struct NoteCard: View {
+    let note: Note
+
+    private var timestamp: String {
+        let date = note.updated ?? note.created ?? ""
+        return String(date.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(timestamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
+            }
+            if let title = note.title?.trimmed, !title.isEmpty, !note.text.trimmed.hasPrefix(title) {
+                Text(title).font(.headline).lineLimit(2)
+            }
+            if !note.text.isEmpty {
+                Text(verbatim: note.text).font(.body).lineSpacing(5).lineLimit(9)
+                    .multilineTextAlignment(.leading)
+            }
+            if let tags = note.tags, !tags.isEmpty {
+                Text(tags.map { "#" + $0 }.joined(separator: "   "))
+                    .font(.subheadline).foregroundStyle(Color.wao).lineLimit(2)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+         .padding(18)
+         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
 }
 

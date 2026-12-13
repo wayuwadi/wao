@@ -5,11 +5,34 @@ struct InboxView: View {
     @State private var path: [Conversation] = []
     @State private var creating = false
     @State private var search = ""
-    @State private var onlyUnread = false
+    private enum Filter: String, CaseIterable {
+        case all = "全部", unread = "未读", direct = "私聊", groups = "群聊"
+        func includes(_ room: Room) -> Bool {
+            switch self {
+            case .all: return true
+            case .unread: return room.unread > 0 || room.manualUnread == true
+            case .direct: return room.direct
+            case .groups: return !room.direct
+            }
+        }
+    }
+    @State private var filter = Filter.all
+    private var filters: some View {
+        HStack(spacing: 4) {
+            ForEach(Filter.allCases, id: \.self) { option in
+                Button { filter = option } label: {
+                    Text(option.rawValue).font(.subheadline.weight(filter == option ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .foregroundStyle(filter == option ? Color.wao : Color.secondary)
+                        .background(filter == option ? Color.wao.opacity(0.11) : Color.clear, in: Capsule())
+                }
+            }
+        }.padding(.horizontal, 15).padding(.vertical, 5).background(.background)
+    }
 
     private var rooms: [Room] {
         space.inbox.rooms.filter { room in
-            (!onlyUnread || room.unread > 0 || room.manualUnread == true) &&
+            filter.includes(room) &&
             (search.isEmpty || space.inbox.title(for: room, me: space.me).localizedCaseInsensitiveContains(search)
                 || room.preview?.localizedCaseInsensitiveContains(search) == true)
         }
@@ -21,9 +44,12 @@ struct InboxView: View {
                 if let error = space.inboxError { LoadProblem(message: error, retry: space.refreshInbox) }
                 ForEach(rooms) { room in
                     let name = space.inbox.title(for: room, me: space.me)
-                    NavigationLink(value: Conversation(id: room.id, name: name, direct: room.direct)) {
+                    let peer = space.inbox.people.first { $0.roomId == room.id && $0.memberId != space.me }
+                    Button { path.append(Conversation(id: room.id, name: name, direct: room.direct)) } label: {
                         HStack(spacing: 14) {
-                            Avatar(name: name, group: !room.direct)
+                            Avatar(name: name, group: !room.direct,
+                                   source: room.direct ? peer?.memberId : room.id,
+                                   version: room.direct ? peer?.avatarVersion : room.avatarVersion)
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 5) {
                                     Text(name).font(.headline).lineLimit(1)
@@ -33,7 +59,7 @@ struct InboxView: View {
                                     Text(room.updatedAt.shortTime).font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack {
-                                    Text(room.preview?.trimmed.isEmpty == false ? room.preview! : "暂无消息")
+                                    Text(room.previewText)
                                         .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
                                     Spacer()
                                     if room.unread > 0 {
@@ -44,8 +70,9 @@ struct InboxView: View {
                                     } else if room.manualUnread == true { Circle().fill(Color.wao).frame(width: 9) }
                                 }
                             }
-                        }.padding(.vertical, 5)
-                    }.accessibilityIdentifier("room-" + room.id)
+                        }.padding(.vertical, 5).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("room-" + room.id)
+                     .listRowBackground(room.pinned ? Color.wao.opacity(0.045) : Color(.systemBackground))
                 }
             }
             .listStyle(.plain)
@@ -54,20 +81,18 @@ struct InboxView: View {
                     if !space.loadedInbox { ProgressView() }
                     else if !search.isEmpty { ContentUnavailableView.search(text: search) }
                     else {
-                        ContentUnavailableView(onlyUnread ? "已读完所有消息" : "还没有对话",
+                        ContentUnavailableView(filter == .unread ? "已读完所有消息" : "还没有对话",
                                                systemImage: "bubble.left.and.bubble.right",
-                                               description: Text(onlyUnread ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
+                                               description: Text(filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
                     }
                 }
             }
-            .navigationTitle(onlyUnread ? "未读消息" : "消息")
+            .safeAreaInset(edge: .top, spacing: 0) { filters }
+            .navigationTitle("消息")
             .searchable(text: $search, prompt: "搜索会话或最近消息")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { AccountMenu() }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { onlyUnread.toggle() } label: {
-                        Label("只看未读", systemImage: onlyUnread ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    }
                     Button { creating = true } label: { Label("发起聊天", systemImage: "square.and.pencil") }
                         .accessibilityIdentifier("startChat")
                 }

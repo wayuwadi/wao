@@ -60,6 +60,10 @@ struct Avatar: View {
     let name: String
     var group = false
     var size: CGFloat = 46
+    var source: String?
+    var version: Int?
+    @EnvironmentObject private var space: Workspace
+    @State private var image: UIImage?
     var color: Color {
         let palette: [Color] = [.wao, .teal, .purple, .indigo, .blue, .orange]
         return palette[name.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
@@ -67,11 +71,20 @@ struct Avatar: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.36).fill(color.opacity(0.14))
-            if group { Image(systemName: "person.2.fill") }
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else if group { Image(systemName: "person.2.fill") }
             else { Text(String(name.prefix(1))).fontWeight(.semibold) }
         }
         .font(.headline).foregroundStyle(color).frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.36))
         .accessibilityHidden(true)
+        .task(id: "\(source ?? "")-\(version ?? 0)") {
+            image = nil
+            guard let source, let version, version > 0,
+                  let data = try? await space.api.avatar(source, group: group, version: version),
+                  !Task.isCancelled else { return }
+            image = UIImage(data: data)
+        }
     }
 }
 

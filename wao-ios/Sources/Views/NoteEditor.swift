@@ -4,6 +4,8 @@ struct NoteEditor: View {
     @EnvironmentObject var space: Workspace
     @Environment(\.dismiss) var dismiss
     @State private var draft: NoteDraft
+    @State private var showTitle = false
+    @State private var showTags = false
     @State private var saving = false
     @State private var stored = false
     @State private var failedToStore = false
@@ -20,15 +22,18 @@ struct NoteEditor: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("标题（选填）", text: $draft.title)
-                    .font(.title2.bold()).accessibilityIdentifier("noteTitle")
-                HStack {
-                    Image(systemName: "tag").foregroundStyle(Color.wao)
-                    TextField("添加标签，用逗号分隔", text: $draft.labels)
-                        .font(.subheadline).accessibilityIdentifier("noteTags")
+            VStack(alignment: .leading, spacing: 9) {
+                if showTitle || !draft.title.isEmpty {
+                    TextField("标题（选填）", text: $draft.title)
+                        .font(.title2.bold()).accessibilityIdentifier("noteTitle")
                 }
-                Divider()
+                if showTags || !draft.labels.isEmpty {
+                    HStack {
+                        Image(systemName: "number").foregroundStyle(Color.wao)
+                        TextField("添加标签，用逗号分隔", text: $draft.labels)
+                            .font(.subheadline).accessibilityIdentifier("noteTags")
+                    }
+                }
                 TextEditor(text: $draft.text).font(.body).lineSpacing(5)
                     .focused($focused).accessibilityIdentifier("noteBody")
                     .overlay(alignment: .topLeading) {
@@ -47,6 +52,21 @@ struct NoteEditor: View {
                 if failedToStore {
                     ErrorBanner(message: "无法保存到本机。请先复制文字或重试保存。")
                 }
+                Divider()
+                HStack {
+                    Button { showTitle = true } label: { Image(systemName: "textformat").frame(width: 42, height: 38) }
+                        .accessibilityLabel("添加标题")
+                    Button { showTags = true } label: { Image(systemName: "number").frame(width: 42, height: 38) }
+                        .accessibilityLabel("添加标签")
+                    Button { appendLine("• ") } label: { Image(systemName: "list.bullet").frame(width: 42, height: 38) }
+                        .accessibilityLabel("添加列表项")
+                    Button { appendLine("☐ ") } label: { Image(systemName: "checklist").frame(width: 42, height: 38) }
+                        .accessibilityLabel("添加待办行").accessibilityIdentifier("appendTodo")
+                    Spacer()
+                    Button { focused.toggle() } label: {
+                        Image(systemName: focused ? "keyboard.chevron.compact.down" : "keyboard").frame(width: 42, height: 38)
+                    }.accessibilityLabel(focused ? "收起键盘" : "继续输入")
+                }.font(.title3)
                 if draft.revision == nil || conflict {
                     Label("新小记会同步到工作区，可能通知群成员。", systemImage: "person.2")
                         .font(.caption).foregroundStyle(.secondary)
@@ -89,6 +109,12 @@ struct NoteEditor: View {
                 }
             }
         }
+    }
+
+    private func appendLine(_ prefix: String) {
+        if !draft.text.isEmpty && !draft.text.hasSuffix("\n") { draft.text += "\n" }
+        draft.text += prefix
+        focused = true
     }
 
     private func persist() -> Bool {

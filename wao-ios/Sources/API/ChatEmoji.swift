@@ -1,0 +1,76 @@
+import Foundation
+#if os(iOS)
+import UIKit
+#endif
+
+struct ChatEmoji: Decodable, Identifiable {
+    let key, label: String
+    let x, y, width, height: Int
+    var id: String { key }
+    var token: String { "[" + label + "]" }
+    private static let tones = [("Mediumlight","中浅"), ("Mediumdark","中深"), ("Medium","中等"), ("Dark","深"), ("Light","浅")]
+    var draftToken: String {
+        guard let tone = Self.tones.first(where: { key.hasPrefix($0.0) }),
+              Self.byKey[String(key.dropFirst(tone.0.count))]?.label == label else { return token }
+        return "[\(label)·\(tone.1)肤色]"
+    }
+    var reaction: String { "fs|" + key + "|" + label }
+
+    private struct Manifest: Decodable { let items: [ChatEmoji] }
+    static let items: [ChatEmoji] = {
+        #if os(iOS)
+        if let data = NSDataAsset(name: "ChatIndex")?.data,
+           let parsed = try? JSONDecoder().decode(Manifest.self, from: data) {
+            return parsed.items
+        }
+        #endif
+        return []
+    }()
+    static let byKey = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0) })
+    static let byToken = Dictionary(items.map { ($0.draftToken, $0) }, uniquingKeysWith: { first, _ in first })
+    private static let pattern = try! NSRegularExpression(pattern: #"\[[^\[\]\r\n]{1,48}\]"#)
+    private static let keyPattern = try! NSRegularExpression(pattern: #"data-chat-emoji="([A-Za-z0-9_-]{1,64})""#)
+
+    // Read only known sprite keys. Never render arbitrary HTML received from chat.
+    static func parts(_ body: String, rich: String? = nil) -> [(String, ChatEmoji?)] {
+        guard body.contains("[") else { return [(body,nil)] }
+        let html = rich ?? ""
+        let keys = keyPattern.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap {
+            Range($0.range(at: 1), in: html).flatMap { byKey[String(html[$0])] }
+        }
+        var cursor = body.startIndex, position = 0
+        var result: [(String, ChatEmoji?)] = []
+        for match in pattern.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+            guard let range = Range(match.range, in: body) else { continue }
+            let token = String(body[range])
+            guard var item = byToken[token] else { continue }
+            if position < keys.count && keys[position].token == token {
+                item = keys[position]
+                position += 1
+            }
+            if cursor < range.lowerBound { result.append((String(body[cursor..<range.lowerBound]),nil)) }
+            result.append((token, item))
+            cursor = range.upperBound
+        }
+        if cursor < body.endIndex { result.append((String(body[cursor...]),nil)) }
+        return result
+    }
+
+    static func outgoing(_ body: String) -> (text: String, html: String?) {
+        let spans = parts(body)
+        guard spans.contains(where: { $0.1 != nil }) else { return (body, nil) }
+        func escape(_ value: String) -> String {
+            value.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "\n", with: "<br>")
+        }
+        let plain = spans.map { $0.1?.token ?? $0.0 }.joined()
+        let html = "<p>" + spans.map { text, item in
+            guard let item else { return escape(text) }
+            return "<span data-chat-emoji=\"\(escape(item.key))\" aria-label=\"\(escape(item.label))\">\(escape(item.token))</span>"
+        }.joined() + "</p>"
+        return (plain, html.utf16.count <= 96000 ? html : nil)
+    }
+}

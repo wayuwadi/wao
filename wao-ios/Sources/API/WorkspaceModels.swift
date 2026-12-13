@@ -19,6 +19,7 @@ struct Inbox: Decodable {
     let people: [Person]
     struct Person: Decodable {
         let roomId, memberId, name: String
+        let avatarVersion: Int?
     }
     func title(for room: Room, me: String) -> String {
         if room.direct, let peer = people.first(where: { $0.roomId == room.id && $0.memberId != me }) {
@@ -34,6 +35,13 @@ struct Room: Identifiable, Decodable {
     let unread, lastSeq, readSeq: Int
     let preview: String?
     let manualUnread: Bool?
+    let avatarVersion: Int?
+    var previewText: String {
+        guard let value = preview?.trimmed, !value.isEmpty else { return "暂无消息" }
+        if value.hasPrefix("voice-") && value.hasSuffix("s.m4a") { return "[语音]" }
+        if value.hasPrefix("语音-") && ["m4a","webm","ogg","mp4","mpeg"].contains((value as NSString).pathExtension) { return "[语音]" }
+        return value
+    }
 }
 
 struct Conversation: Hashable, Identifiable {
@@ -44,6 +52,7 @@ struct Conversation: Hashable, Identifiable {
 struct Message: Identifiable, Decodable {
     let seq: Int
     let senderId, author, body, createdAt: String
+    let richBody: String?
     let quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce: String?
     let recalled: Bool
     let revision: Int
@@ -56,30 +65,52 @@ struct Attachment: Identifiable, Decodable {
     let mediaType: String?
     var id: Int { idx }
 }
+struct Reaction: Decodable, Hashable {
+    let seq: Int
+    let memberId, emoji: String
+    var label: String {
+        emoji.hasPrefix("fs|") ? String(emoji.split(separator: "|").last ?? "表情") : emoji
+    }
+}
+
 struct MessagePage: Decodable {
+    let reactions: [Reaction]?
     let messages: [Message]
     let attachments: [Attachment]?
 }
 struct Timeline {
     private(set) var messages: [Message] = []
     private(set) var files: [Int: [Attachment]] = [:]
+    private(set) var reactions: [Int: [Reaction]] = [:]
     var hasEarlier = false
+
+    mutating func setReaction(_ value: Reaction, active: Bool) {
+        guard messages.contains(where: { $0.seq == value.seq && !$0.recalled }) else { return }
+        reactions[value.seq, default: []].removeAll { $0 == value }
+        if active { reactions[value.seq, default: []].append(value) }
+    }
     mutating func merge(_ page: MessagePage, earlier: Bool = false) {
+        let responses = Dictionary(grouping: page.reactions ?? [], by: \.seq)
         let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
         if earlier || messages.isEmpty { hasEarlier = page.messages.count == 60 }
         // Reconnect after a long gap: don't splice two disjoint pages together.
         if !earlier, let first = page.messages.first, let last = messages.last, first.seq > last.seq + 1 {
             messages = []
             files = [:]
+            reactions = [:]
             hasEarlier = true
         }
         var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
         for message in page.messages {
             if let old = byID[message.seq], old.revision > message.revision { continue }
             byID[message.seq] = message
-            files[message.seq] = message.recalled ? [] : grouped[message.seq] ?? message.fileName.map {
-                [Attachment(seq: message.seq, idx: 0, fileName: $0, mediaType: message.mediaType)]
-            } ?? []
+            reactions[message.seq] = message.recalled ? [] : responses[message.seq] ?? []
+            // WAO returns the first file on the message, and subsequent files separately.
+            var attachments = grouped[message.seq] ?? []
+            if let name = message.fileName, !attachments.contains(where: { $0.idx == 0 }) {
+                attachments.insert(Attachment(seq: message.seq, idx: 0, fileName: name, mediaType: message.mediaType), at: 0)
+            }
+            files[message.seq] = message.recalled ? [] : attachments
         }
         messages = byID.values.sorted { $0.seq < $1.seq }
     }
@@ -91,8 +122,18 @@ struct ChatDraft: Codable, Equatable {
     var reply: Int?
     var quote: String?
     var photo: Data?
-    var isEmpty: Bool { text.isEmpty && photo == nil && reply == nil }
-    var canSend: Bool { !text.trimmed.isEmpty || photo != nil }
+    var additionalPhotos: [Data]?
+    var voice: Data?
+    var voiceSeconds: Int?
+    var photos: [Data] {
+        get { [photo].compactMap { $0 } + (additionalPhotos ?? []) }
+        set {
+            photo = newValue.first
+            additionalPhotos = newValue.count > 1 ? Array(newValue.dropFirst()) : nil
+        }
+    }
+    var isEmpty: Bool { text.isEmpty && photos.isEmpty && reply == nil && voice == nil }
+    var canSend: Bool { !text.trimmed.isEmpty || !photos.isEmpty || voice != nil }
     mutating func revise() { nonce = .requestID }
 }
 

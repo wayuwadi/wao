@@ -130,17 +130,31 @@ actor APIClient {
     func read(_ room: String, through seq: Int) async throws {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
     }
+    func react(_ room: String, seq: Int, emoji: String, active: Bool) async throws {
+        guard let encoded = emoji.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+            throw APIError.invalidConfiguration
+        }
+        _ = try await send("/api/conversations/\(room)/messages/\(seq)/reaction?emoji=\(encoded)&active=\(active)",
+                           method: .put, as: EmptyResponse.self)
+    }
+    func avatar(_ id: String, group: Bool, version: Int) async throws -> Data {
+        guard let key = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics), id != ".", id != ".."
+        else { throw APIError.invalidConfiguration }
+        let path = group ? "\(key)/profile/avatar" : "avatars/\(key)"
+        return try await load("/api/conversations/\(path)?v=\(version)", method: .get)
+    }
     func file(_ room: String, attachment: Attachment) async throws -> Data {
         let suffix = attachment.idx == 0 ? "" : "/\(attachment.idx)"
         return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix, method: .get)
     }
 
     func post(_ draft: ChatDraft, to room: String) async throws -> Int {
-        struct Outgoing: Encodable { let nonce, body: String; let reply: Int? }
+        struct Outgoing: Encodable { let nonce, body: String; let reply: Int?; let richBody: String? }
+        let (text, markup) = ChatEmoji.outgoing(draft.text)
         let path = "/api/conversations/\(room)"
-        guard let photo = draft.photo else {
+        guard !draft.photos.isEmpty || draft.voice != nil else {
             return try await send(path + "/messages", method: .post,
-                                  body: Outgoing(nonce: draft.nonce, body: draft.text, reply: draft.reply))
+                                  body: Outgoing(nonce: draft.nonce, body: text, reply: draft.reply, richBody: markup))
         }
         let boundary = UUID().uuidString
         var data = Data()
@@ -149,11 +163,21 @@ actor APIClient {
             add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
         }
         field("nonce", draft.nonce)
-        field("body", draft.text)
+        field("body", text)
+        if let markup { field("richBody", markup) }
         if let reply = draft.reply { field("reply", String(reply)) }
-        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
-        data.append(photo)
-        add("\r\n--\(boundary)--\r\n")
+        func file(_ bytes: Data, name: String, mime: String) {
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: \(mime)\r\n\r\n")
+            data.append(bytes)
+            add("\r\n")
+        }
+        for (index, jpeg) in draft.photos.enumerated() {
+            file(jpeg, name: index == 0 ? "photo.jpg" : "photo-\(index + 1).jpg", mime: "image/jpeg")
+        }
+        if let voice = draft.voice {
+            file(voice, name: "voice-\(draft.voiceSeconds ?? 0)s.m4a", mime: "audio/mp4")
+        }
+        add("--\(boundary)--\r\n")
         return try decode(await load(path + "/files", method: .post, payload: data,
                                      contentType: "multipart/form-data; boundary=\(boundary)"), as: Int.self)
     }

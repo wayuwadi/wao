@@ -15,7 +15,16 @@ struct ConversationView: View {
     @State private var error: String?
     @State private var sendError: String?
     @State private var storageError: String?
-    @State private var picker: PhotosPickerItem?
+    @State private var picker: [PhotosPickerItem] = []
+    @StateObject private var audio = ChatAudio()
+    @State private var emojis = false
+    @State private var voiceMode = false
+    @State private var requesting = false
+    @State private var cancelling = false
+    @State private var pressed = false
+    @State private var reactionTarget: Message?
+    @State private var reacting = false
+    @State private var reactionRevision = 0
     @State private var preparing = false
     @State private var atEnd = false
     @State private var scrollID: Int?
@@ -30,7 +39,21 @@ struct ConversationView: View {
             history
             if let sendError { ErrorBanner(message: sendError) }
             if let storageError { ErrorBanner(message: storageError) }
+            if let problem = audio.problem {
+                Button { audio.problem = nil } label: { ErrorBanner(message: problem + "  ×") }
+            }
             composer
+        }
+        .environmentObject(audio)
+        .sheet(item: $reactionTarget) { message in
+            VStack(spacing: 14) {
+                Text(message.summary).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
+                EmojiPanel(selected: Set((timeline.reactions[message.seq] ?? []).filter { $0.memberId == space.me }.map(\.emoji)), responding: true) { emoji in
+                    reactionTarget = nil
+                    Task { await react(to: message, emoji: emoji) }
+                }
+            }.padding(.top, 26).padding(.horizontal, 10)
+             .presentationDetents([.medium]).presentationDragIndicator(.visible)
         }
         .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
         .background(Color(.systemGroupedBackground))
@@ -47,20 +70,22 @@ struct ConversationView: View {
         }
         .onAppear { visible = true }
         .onDisappear {
+            audio.stop()
             if !sending { persist() }
             visible = false
             Task { await space.refreshInbox() }
         }
         .task(id: draft.nonce) {
-            if draft.photo != nil {
+            if draft.photo != nil || draft.voice != nil {
                 do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
             }
             if !Task.isCancelled && !draft.isEmpty { persist() }
         }
         .onChange(of: draft.isEmpty) { if draft.isEmpty && !sending { persist() } }
-        .onChange(of: phase) { if phase != .active { persist() } }
+        .onChange(of: phase) { if phase != .active { audio.stop(); pressed = false; persist() } }
         .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
-        .task(id: picker) { if let picker { await preparePhoto(picker) } }
+        .task(id: picker) { if !picker.isEmpty { await preparePhotos(picker) } }
+        .onChange(of: focused) { if focused { emojis = false; voiceMode = false } }
     }
 
     private var history: some View {
@@ -73,7 +98,11 @@ struct ConversationView: View {
                     }
                     ForEach(timeline.messages) { message in
                         MessageBubble(message: message, mine: message.senderId == space.me,
-                                      room: chat.id, files: timeline.files[message.seq] ?? []) {
+                                      room: chat.id, files: timeline.files[message.seq] ?? [],
+                                      reactions: timeline.reactions[message.seq] ?? [],
+                                      showReactions: { focused = false; emojis = false; reactionTarget = message },
+                                      toggle: { emoji in Task { await react(to: message, emoji: emoji) } }) {
+                            guard !sending, !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
                             draft.revise()
@@ -87,6 +116,7 @@ struct ConversationView: View {
                 }.padding(.horizontal, 16).padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { focused = false; emojis = false }
             .defaultScrollAnchor(.bottom)
             .overlay {
                 if timeline.messages.isEmpty && error == nil {
@@ -118,35 +148,162 @@ struct ConversationView: View {
                     Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote)
                 }
             }
-            if let data = draft.photo, let image = UIImage(data: data) {
-                HStack {
-                    Image(uiImage: image).resizable().scaledToFit().frame(height: 68).clipShape(RoundedRectangle(cornerRadius: 8))
-                    Button("移除图片") { draft.photo = nil; draft.revise() }.font(.footnote)
-                    Spacer()
-                }
+            if !draft.photos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(Array(draft.photos.enumerated()), id: \.offset) { index, bytes in
+                            if let image = UIImage(data: bytes) {
+                                Image(uiImage: image).resizable().scaledToFill().frame(width: 72, height: 72)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .overlay(alignment: .topTrailing) {
+                                        Button {
+                                            draft.photos.remove(at: index)
+                                            draft.revise()
+                                        } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                            .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
+                                        .accessibilityLabel("移除图片 \(index + 1)")
+                                    }
+                            }
+                        }
+                    }
+                }.disabled(preparing)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $picker, matching: .images) {
-                    if preparing { ProgressView() }
-                    else { Image(systemName: "photo").font(.title2).frame(width: 40, height: 44) }
-                }.accessibilityLabel("选择照片").disabled(preparing)
-                TextField("发消息", text: Binding(get: { draft.text }, set: {
-                    if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
-                }), axis: .vertical)
-                    .focused($focused).lineLimit(1...5).padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-                    .accessibilityIdentifier("message")
-                Button {
-                    Task { await send() }
-                } label: {
-                    if sending { ProgressView().frame(width: 44, height: 44) }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 44, height: 44) }
-                }
-                .accessibilityLabel("发送").accessibilityIdentifier("send").disabled(!draft.canSend || preparing)
+            if let voice = draft.voice {
+                HStack {
+                    Button {
+                        if audio.playing == "draft" { audio.stop() }
+                        else {
+                            do { try audio.play(voice, id: "draft") }
+                            catch { audio.problem = "无法试听，请重新录制" }
+                        }
+                    } label: {
+                        VoiceLabel(title: "试听 \(draft.voiceSeconds ?? 0)″", playing: audio.playing == "draft", progress: audio.progress)
+                    }
+                    Spacer()
+                    Button("移除语音") {
+                        audio.stop()
+                        draft.voice = nil
+                        draft.voiceSeconds = nil
+                        draft.revise()
+                    }.font(.footnote)
+                }.padding(.horizontal, 8)
+            }
+            inputBar
+            if emojis {
+                EmojiPanel(backspace: {
+                    guard !draft.text.isEmpty else { return }
+                    if draft.text.last == "]", let start = draft.text.lastIndex(of: "["),
+                       ChatEmoji.byToken[String(draft.text[start...])] != nil {
+                        draft.text.removeSubrange(start...)
+                    } else { draft.text.removeLast() }
+                    draft.revise()
+                }) { emoji in
+                    draft.text += emoji
+                    draft.revise()
+                    sendError = nil
+                }.frame(height: 252)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8).background(.background)
         .disabled(sending || restoring)
+    }
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            Button {
+                if voiceMode { voiceMode = false; focused = true }
+                else {
+                    requesting = true
+                    focused = false
+                    emojis = false
+                    Task {
+                        let allowed = await audio.permission()
+                        requesting = false
+                        if visible && allowed { voiceMode = true }
+                    }
+                }
+            } label: {
+                Image(systemName: voiceMode ? "keyboard" : "mic").font(.title2).frame(width: 40, height: 44)
+            }.disabled(requesting || draft.voice != nil || !draft.photos.isEmpty || preparing || pressed)
+             .accessibilityLabel(voiceMode ? "切换键盘" : "语音消息").accessibilityIdentifier("voiceMode")
+            if voiceMode {
+                recordPad
+            } else {
+                TextField("发消息", text: Binding(get: { draft.text }, set: {
+                    if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
+                }), axis: .vertical)
+                    .focused($focused).lineLimit(1...5).padding(.horizontal, 12).padding(.vertical, 11)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 17))
+                    .accessibilityIdentifier("message")
+                Button {
+                    emojis.toggle()
+                    focused = !emojis
+                    if atEnd { jump += 1 }
+                } label: {
+                    Image(systemName: emojis ? "keyboard" : "face.smiling").font(.title2).frame(width: 40, height: 44)
+                }.accessibilityLabel("表情").accessibilityIdentifier("emojiPicker")
+                PhotosPicker(selection: $picker, maxSelectionCount: max(1, 9 - draft.photos.count),
+                             selectionBehavior: .ordered, matching: .images) {
+                    if preparing { ProgressView().frame(width: 40, height: 44) }
+                    else { Image(systemName: "photo").font(.title2).frame(width: 40, height: 44) }
+                }.accessibilityLabel("选择照片").disabled(preparing || draft.photos.count >= 9 || draft.voice != nil)
+                if draft.canSend || sending {
+                    Button { Task { await send() } } label: {
+                        if sending { ProgressView().frame(width: 42, height: 44) }
+                        else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 42, height: 44) }
+                    }.accessibilityLabel("发送").accessibilityIdentifier("send").disabled(preparing || !picker.isEmpty)
+                }
+            }
+        }
+    }
+
+    private var recordPad: some View {
+        Text(audio.recording ? (cancelling ? "松开取消" : "正在录音 \(audio.elapsed)″ · 上滑取消") : "按住说话")
+            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(cancelling ? Color.red : Color.wao)
+            .background((cancelling ? Color.red : Color.wao).opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                if !pressed {
+                    pressed = true
+                    audio.begin { finishRecording() }
+                }
+                cancelling = value.translation.height < -48
+            }.onEnded { value in
+                cancelling = value.translation.height < -48
+                finishRecording()
+            })
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                if audio.recording { finishRecording() }
+                else { audio.begin { finishRecording() } }
+            }
+    }
+
+    private func finishRecording() {
+        defer { pressed = false; cancelling = false }
+        if cancelling { audio.stop(); return }
+        if let (data, seconds) = audio.finish() {
+            draft.voice = data
+            draft.voiceSeconds = seconds
+            draft.revise()
+            voiceMode = false
+            persist()
+        }
+    }
+
+    private func react(to message: Message, emoji: String) async {
+        guard !reacting else { return }
+        let value = Reaction(seq: message.seq, memberId: space.me, emoji: emoji)
+        let active = !(timeline.reactions[message.seq] ?? []).contains(value)
+        reacting = true
+        defer { reacting = false }
+        do {
+            try await space.api.react(chat.id, seq: message.seq, emoji: emoji, active: active)
+            reactionRevision += 1
+            timeline.setReaction(value, active: active)
+            sendError = nil
+        } catch { sendError = "回应失败：" + error.localizedDescription }
     }
 
     private func persist() {
@@ -155,20 +312,30 @@ struct ConversationView: View {
         catch { storageError = "草稿写入失败，请勿离开此页" }
     }
 
-    private func preparePhoto(_ item: PhotosPickerItem) async {
+    private func preparePhotos(_ items: [PhotosPickerItem]) async {
         preparing = true
-        defer { preparing = false; picker = nil }
+        defer { preparing = false; picker = [] }
         do {
-            guard let raw = try await item.loadTransferable(type: Data.self),
-                  let image = UIImage(data: raw),
-                  let resized = await image.byPreparingThumbnail(ofSize: CGSize(width: 2400, height: 2400)),
-                  let jpeg = resized.jpegData(compressionQuality: 0.86), jpeg.count <= 20 * 1024 * 1024 else {
-                throw APIError.server("无法读取图片或图片过大")
+            var images = draft.photos
+            for item in items {
+                try Task.checkCancellation()
+                guard let raw = try await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: raw),
+                      let resized = await image.byPreparingThumbnail(ofSize: CGSize(width: 2400, height: 2400)),
+                      let jpeg = resized.jpegData(compressionQuality: 0.86), jpeg.count <= 20 * 1024 * 1024 else {
+                    throw APIError.server("无法读取图片或图片过大")
+                }
+                images.append(jpeg)
+                guard images.reduce(0, { $0 + $1.count }) <= 60 * 1024 * 1024 else {
+                    throw APIError.server("图片合计超过 60 MB，请分批选择")
+                }
             }
             try Task.checkCancellation()
-            draft.photo = jpeg
+            draft.photos = images
             draft.revise()
-        } catch { if !Task.isCancelled { sendError = "图片处理失败，请重新选择" } }
+            sendError = nil
+            persist()
+        } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
     }
 
     private func send() async {
@@ -177,6 +344,7 @@ struct ConversationView: View {
             sendError = "消息超过 12,000 字，请分段发送"
             return
         }
+        audio.stop()
         sending = true
         sendError = nil
         persist()
@@ -198,11 +366,13 @@ struct ConversationView: View {
         guard !loading else { return }
         loading = true
         defer { loading = false }
+        let revision = reactionRevision
         let first = timeline.messages.first?.seq
         let latest = timeline.messages.last?.seq
         do {
             let page = try await space.api.messages(chat.id, before: earlier ? first : nil)
             try Task.checkCancellation()
+            guard revision == reactionRevision else { return }
             timeline.merge(page, earlier: earlier)
             if !sending, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
                 draft = ChatDraft()
