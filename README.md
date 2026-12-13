@@ -54,11 +54,12 @@ python scripts/local-dev.py web
 | `wao-gateway` | API 网关 |
 | `wao-game` | 浏览器放松与练习内容 |
 | `wao-cli` | 工作区命令行工具 |
+| [`wao-ios`](wao-ios/README.md) | iPhone 原生试用版，提供消息和小记 |
 | `agent-server` / `agent-web` | 可选内容工作台 |
 | `deploy` | 部署工具和兼容资源接口 |
 | `docs` | 当前有效的说明与规范 |
 
-Mac 版复用网页业务界面，在 `wao-client` 独立构建。Windows 桌面版停止构建。历史 iOS、Android 客户端与旧远程页面外壳保留用于追溯。网页版可独立使用。
+Mac 版与 iPhone 版由同一个 Git 仓库管理。Mac 版复用网页业务界面，在 `wao-client` 独立构建。iPhone 版的日常入口是 `wao-ios/WAO.xcodeproj`，首次检出按[手机版开发说明](wao-ios/README.md#从仓库构建)生成工程。Windows 桌面版停止构建。旧版混合客户端、Android 客户端和远程页面外壳保留用于追溯。网页版可独立使用。
 
 ## 开发与部署
 

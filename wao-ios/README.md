@@ -1,5 +1,52 @@
-# wao-ios
+# WAO · iPhone 试用版
 
-历史客户端源码保留用于追溯，当前不开发、构建或发布新客户端。使用浏览器版本即可。
+打开 WAO 后使用与 Mac 相同的邮箱和密码登录。底部只有「消息」和「小记」。首版面向 iOS 17 及以上的 iPhone，竖屏，使用系统明暗主题。左上角头像可查看版本和退出登录。
 
-当前运行方式、开发约定和版本历史见 [根 README](../README.md)。
+## 在自己的 iPhone 上签名运行
+
+如已拿到 Xcode 工程压缩包，解压后直接打开 WAO.xcodeproj。仓库检出则先按下方步骤生成工程。
+
+1. 在 Mac 上打开 Xcode，完成首次启动，安装 iOS 支持。在 Xcode → Settings → Accounts 添加自己的 Apple 账号。
+2. 用数据线连接并解锁 iPhone，按提示信任这台 Mac。配对后，按 Apple 提示在 iPhone「设置 → 隐私与安全性 → 开发者模式」开启并确认重启。
+3. 在 Xcode 左侧点 WAO 工程，选 TARGETS → WAO → Signing & Capabilities。勾选 Automatically manage signing，Team 选自己的团队或 Personal Team。如果标识已被占用，改成自己唯一的 Bundle Identifier，后续更新沿用同一标识和团队。
+4. 顶部选择 WAO 和自己的 iPhone 16 Pro，按 ⌘R。首次安装时按系统提示信任自己的开发者身份。使用个人免费团队时，描述文件有效期通常为 7 天，到期重新构建安装。升级时保留原应用以保存本机草稿。
+
+如果使用导出的工程包且希望先生成 IPA，可在完成 Xcode 首次启动后双击工程内的「生成未签名IPA.command」，也可在工程目录运行 `bash scripts/build-iphone.sh package`。脚本使用压缩包中现成的工程和图标，在本地生成设备版 IPA 和校验文件，不要求安装 XcodeGen。
+
+通过自有签名工具安装时，选择 WAO-iPhone-0.2.0-unsigned.ipa，使用自己的开发证书和包含该设备的有效描述文件重新签名后安装。未签名包无法在手机上直接打开。请勿将账号、私钥、描述文件或个人数据上传到陌生签名网站。
+
+参见 Apple 的[个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account)、[开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)和[运行到设备](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)。
+
+## 功能与边界
+
+**保存前请注意**，列表只筛选本人小记。保存或另存为新小记时会同步到工作区，其他有权限的成员可以查看，新建还可能触发飞书群通知。仅关闭编辑器会保留本机草稿。
+
+- 消息支持查看现有私聊和群聊，按联系人发起会话，筛选未读，加载历史，发送文字和单张照片，查看图片及附件。长按消息可复制或回复。照片用系统选择器选取，发送前转换为 JPEG。消息在前台定期刷新，暂不提供后台推送、语音视频通话。
+- 小记默认展示本人内容，支持按标题、正文和标签搜索，按标签筛选。点右上角写小记，标题可留空，标签用逗号分隔。保存后可在同账号的 Mac 和网页查看。下拉刷新列表。已有富文本显示文字投影，复杂排版仅可另存文字副本，保留原文。
+- 草稿按账号与成员分开写入应用容器，启用 iOS 文件保护，排除系统备份。未发送的文字和所选照片在原对话中恢复，小记草稿在列表顶部。退出登录保留草稿，卸载应用会丢失本机草稿。联网登录和保存需要能访问 WAO 服务。应用不保存明文密码，登录状态由 WAO 会话 Cookie 管理。
+- 发送失败后可按原内容重试，沿用发送编号。小记创建重试沿用文档编号，修改使用原版本号。发生版本冲突时可关闭并保留本地草稿，或另存为新小记。不要把「草稿已存本机」当作已同步。
+- 默认服务为 https://wao.wayuwa.cn 。使用现有成员接口，不需要工作区令牌。正式连接下的发消息、已读和保存会影响真实工作区。仅使用有权限的账号，测试请选专用会话和虚构内容。
+
+## 从仓库构建
+
+日常开发直接打开当前 WAO 仓库的 `wao-ios/WAO.xcodeproj`。下载目录的压缩包仅供独立签名和交付，其中的修改不会同步回 Git。与 Mac 端共用同一份 Git 历史，提交 Swift 源码、测试、脚本与 `project.yml`，本地生成的工程、签名和构建产物不入库。
+
+在 Xcode 顶部选中 WAO 和 iOS Simulators 下的 iPhone 16 Pro，按 ⌘R 运行应用，按 ⌘U 运行自动化测试。模拟器运行不需要签名。若设备列表没有这个型号，可从 Window → Devices and Simulators → Simulators 添加。
+
+安装完整 Xcode、iOS SDK 和 XcodeGen。进入 wao-ios 目录后执行以下命令。图标来自同仓库的 WAO 品牌资源。
+
+```sh
+bash scripts/prepare-app-icon.sh
+xcodegen generate
+open WAO.xcodeproj
+```
+
+手动选择的签名团队仅在生成工程中生效，重新生成工程前请记下自己的团队和标识。运行以下命令测试与构建无签名的 arm64 设备包。
+
+```sh
+swift test
+bash scripts/build-iphone.sh test
+bash scripts/build-iphone.sh package
+```
+
+模拟器默认选 iPhone 16 Pro。可通过 WAO_IOS_DESTINATION 传入其他可用模拟器目标。界面测试仅在 Debug 模拟器注入本机虚构数据，不会向真实成员发消息。设备产物和 SHA-256 校验文件在 build/ 中。构建不上传到任何发布渠道，不包含个人签名。

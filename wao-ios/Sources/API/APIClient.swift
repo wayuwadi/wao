@@ -1,154 +1,187 @@
 import Foundation
 
 enum HTTPMethod: String {
-    case get = "GET"
-    case post = "POST"
-    case patch = "PATCH"
+    case get = "GET", post = "POST", patch = "PATCH", put = "PUT"
 }
 
 enum APIError: LocalizedError, Equatable {
-    case invalidConfiguration
-    case invalidResponse
-    case unauthorized
+    case invalidConfiguration, invalidResponse, unauthorized, conflict
     case server(String)
-    case transport(String)
-
     var errorDescription: String? {
         switch self {
-        case .invalidConfiguration:
-            return "服务器地址配置无效"
-        case .invalidResponse:
-            return "服务器返回了无法识别的数据"
-        case .unauthorized:
-            return "登录已过期，请重新登录"
-        case .server(let message), .transport(let message):
-            return message
+        case .invalidConfiguration: return "请求地址无效"
+        case .invalidResponse: return "无法读取返回内容，请刷新重试"
+        case .unauthorized: return "登录已过期，请重新登录"
+        case .conflict: return "小记已在别处更新。可保留草稿或另存为新小记。"
+        case .server(let message): return message
         }
     }
 }
 
-struct APIEnvelope<Value: Decodable>: Decodable {
+private struct Envelope<T: Decodable>: Decodable {
     let code: Int
-    let message: String
-    let data: Value
+    let message: String?
+    let data: T?
 }
-
 struct EmptyResponse: Decodable {}
+
+// Never forward a login body or an attachment to a redirect destination.
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
 
 actor APIClient {
     static let shared = APIClient()
-
-    let baseURL: URL
+    private let baseURL: URL
     private let session: URLSession
-    private let decoder = JSONDecoder()
-    private let encoder = JSONEncoder()
+    private let guardRedirect = NoRedirect()
+    private var closed = false
+    private var onExpired: (@MainActor () -> Void)?
 
-    init(baseURL: URL? = AppConfiguration.apiBaseURL, session: URLSession? = nil) {
-        self.baseURL = baseURL ?? URL(string: "https://wao.wayuwa.cn")!
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.default
-            configuration.httpCookieStorage = .shared
-            configuration.httpCookieAcceptPolicy = .always
-            configuration.httpShouldSetCookies = true
-            configuration.waitsForConnectivity = true
-            configuration.timeoutIntervalForRequest = 30
-            self.session = URLSession(configuration: configuration)
+    init(baseURL: URL = URL(string: "https://wao.wayuwa.cn")!, session: URLSession? = nil) {
+        self.baseURL = baseURL
+        if let session { self.session = session; return }
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 60
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") {
+            config.protocolClasses = [FixtureProtocol.self]
+            config.httpCookieStorage = nil
         }
+        #endif
+        self.session = URLSession(configuration: config)
     }
 
-    func get<Value: Decodable>(_ path: String, as type: Value.Type = Value.self) async throws -> Value {
-        try await request(path, method: .get, as: type)
+    func whenExpired(_ callback: @escaping @MainActor () -> Void) { onExpired = callback }
+
+    func invalidate() {
+        guard !closed else { return }
+        closed = true
+        session.invalidateAndCancel()
+        onExpired = nil
+        let jar = session.configuration.httpCookieStorage
+        jar?.cookies(for: baseURL)?.forEach { jar?.deleteCookie($0) }
     }
 
-    func send<Body: Encodable, Value: Decodable>(
-        _ path: String,
-        method: HTTPMethod,
-        body: Body,
-        as type: Value.Type = Value.self
-    ) async throws -> Value {
-        try await request(path, method: method, body: body, as: type)
-    }
-
-    func send<Value: Decodable>(
-        _ path: String,
-        method: HTTPMethod,
-        as type: Value.Type = Value.self
-    ) async throws -> Value {
-        try await request(path, method: method, as: type)
-    }
-
-    private func request<Value: Decodable>(
-        _ path: String,
-        method: HTTPMethod,
-        body: (any Encodable)? = nil,
-        as type: Value.Type
-    ) async throws -> Value {
-        guard let url = URL(string: path, relativeTo: baseURL) else {
-            throw APIError.invalidConfiguration
-        }
-        var request = URLRequest(url: url)
+    private func load(_ path: String, method: HTTPMethod, payload: Data? = nil,
+                      contentType: String = "application/json") async throws -> Data {
+        guard !closed else { throw CancellationError() }
+        guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL),
+              url.host == baseURL.host, url.scheme == "https" else { throw APIError.invalidConfiguration }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method.rawValue
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try encoder.encode(AnyEncodable(body))
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw APIError.transport(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-        if http.statusCode == 401 {
+        request.httpBody = payload
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if payload != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        let (data, response) = try await session.data(for: request, delegate: guardRedirect)
+        guard !closed else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        if http.statusCode == 401 && !path.hasPrefix("/api/auth/") {
+            let callback = onExpired
+            invalidate()
+            await callback?()
             throw APIError.unauthorized
         }
+        if http.statusCode == 409 && path.hasPrefix("/api/docs/") { throw APIError.conflict }
         guard (200..<300).contains(http.statusCode) else {
-            let failure = try? decoder.decode(APIFailureEnvelope.self, from: data)
+            if http.statusCode == 401 && path == "/api/auth/session" { throw APIError.unauthorized }
+            let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
             throw APIError.server(failure?.message ?? "请求失败（HTTP \(http.statusCode)）")
         }
-        do {
-            let envelope = try decoder.decode(APIEnvelope<Value>.self, from: data)
-            guard envelope.code == 0 else {
-                throw APIError.server(envelope.message)
-            }
-            return envelope.data
-        } catch let error as APIError {
-            throw error
-        } catch {
+        return data
+    }
+
+    private func decode<Value: Decodable>(_ raw: Data, as type: Value.Type) throws -> Value {
+        guard let result = try? JSONDecoder().decode(Envelope<Value>.self, from: raw) else {
             throw APIError.invalidResponse
         }
-    }
-}
-
-private struct APIFailureEnvelope: Decodable {
-    let message: String
-}
-
-private struct AnyEncodable: Encodable {
-    private let encodeValue: (Encoder) throws -> Void
-
-    init(_ value: any Encodable) {
-        encodeValue = value.encode
+        guard result.code == 0 else { throw APIError.server(result.message ?? "操作失败") }
+        if let value = result.data { return value }
+        if let empty = EmptyResponse() as? Value { return empty }
+        throw APIError.invalidResponse
     }
 
-    func encode(to encoder: Encoder) throws {
-        try encodeValue(encoder)
+    func get<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
+        try decode(await load(path, method: .get), as: type)
     }
-}
+    func send<T: Decodable>(_ path: String, method: HTTPMethod, body: (any Encodable)? = nil,
+                            as type: T.Type = T.self) async throws -> T {
+        let data = try body.map { try JSONEncoder().encode($0) }
+        return try decode(await load(path, method: method, payload: data), as: type)
+    }
 
-enum AppConfiguration {
-    static var apiBaseURL: URL? {
-        guard let raw = Bundle.main.object(forInfoDictionaryKey: "WAO_API_BASE_URL") as? String else {
-            return nil
+    func openChat(_ people: [String], title: String, nonce: String) async throws -> String {
+        struct Start: Encodable {
+            let members: [String]
+            let title, nonce: String
+            let group: Bool
         }
-        return URL(string: raw)
+        return try await send("/api/conversations", method: .post,
+                              body: Start(members: people, title: title, nonce: nonce, group: people.count > 1))
+    }
+    func messages(_ room: String, before: Int? = nil) async throws -> MessagePage {
+        try await get("/api/conversations/\(room)/messages" + (before.map { "?before=\($0)" } ?? ""))
+    }
+    func read(_ room: String, through seq: Int) async throws {
+        _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
+    }
+    func file(_ room: String, attachment: Attachment) async throws -> Data {
+        let suffix = attachment.idx == 0 ? "" : "/\(attachment.idx)"
+        return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix, method: .get)
+    }
+
+    func post(_ draft: ChatDraft, to room: String) async throws -> Int {
+        struct Outgoing: Encodable { let nonce, body: String; let reply: Int? }
+        let path = "/api/conversations/\(room)"
+        guard let photo = draft.photo else {
+            return try await send(path + "/messages", method: .post,
+                                  body: Outgoing(nonce: draft.nonce, body: draft.text, reply: draft.reply))
+        }
+        let boundary = UUID().uuidString
+        var data = Data()
+        func add(_ string: String) { data.append(contentsOf: string.utf8) }
+        func field(_ name: String, _ value: String) {
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        field("nonce", draft.nonce)
+        field("body", draft.text)
+        if let reply = draft.reply { field("reply", String(reply)) }
+        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+        data.append(photo)
+        add("\r\n--\(boundary)--\r\n")
+        return try decode(await load(path + "/files", method: .post, payload: data,
+                                     contentType: "multipart/form-data; boundary=\(boundary)"), as: Int.self)
+    }
+
+    func notes(member: String) async throws -> [Note] {
+        let catalog: [Note] = try await get("/api/docs/catalog")
+        return catalog.filter { $0.kbId == "kb-notes" && $0.author == member }
+            .sorted { ($0.updated ?? "") > ($1.updated ?? "") }
+    }
+
+    func save(_ draft: NoteDraft) async throws -> Note {
+        let write = NoteWrite(draft)
+        let create = draft.revision == nil
+        let path = create ? "/api/docs/notes/" : "/api/docs/"
+        let saved: Note
+        do {
+            saved = try await send(path + draft.id, method: create ? .put : .patch, body: write)
+        } catch APIError.conflict {
+            // The previous PATCH may have committed before its reply was lost.
+            guard !create, let remote = try? await get("/api/docs/" + draft.id, as: Note.self),
+                  remote.text == draft.text, remote.title == write.title,
+                  remote.tags ?? [] == write.tags else { throw APIError.conflict }
+            saved = remote
+        } catch APIError.server(let message) where create && message.contains("id 已被占用") {
+            throw APIError.conflict
+        }
+        guard saved.id == draft.id, saved.kbId == "kb-notes", saved.rev != nil else { throw APIError.invalidResponse }
+        if create && saved.text != draft.text { throw APIError.conflict }
+        return saved
     }
 }

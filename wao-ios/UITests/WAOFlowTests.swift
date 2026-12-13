@@ -1,0 +1,101 @@
+import XCTest
+
+@MainActor
+final class WAOFlowTests: XCTestCase {
+    private func launch(_ options: String...) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + options
+        app.launch()
+        return app
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: 8), file: file, line: line)
+        element.tap()
+    }
+
+    private func snapshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testLoginStartChatAndSend() {
+        let app = launch("-login")
+        tap(app.textFields["email"])
+        app.textFields["email"].typeText("test@example.com")
+        tap(app.secureTextFields["password"])
+        app.secureTextFields["password"].typeText("fictional")
+        tap(app.buttons["login"])
+        XCTAssertTrue(app.buttons["startChat"].waitForExistence(timeout: 8))
+        // iOS may offer to save the fixture password after the login view closes.
+        let later = app.buttons.matching(NSPredicate(format: "label IN %@", ["以后", "稍后", "Not Now"])).firstMatch
+        if later.waitForExistence(timeout: 3) { later.tap() }
+        snapshot("Inbox")
+        tap(app.buttons["startChat"])
+        tap(app.buttons["contact-peer"])
+        tap(app.buttons["openChat"])
+        let composer = app.descendants(matching: .any)["message"].firstMatch
+        tap(composer)
+        composer.typeText("See you tomorrow")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["See you tomorrow"].waitForExistence(timeout: 8))
+        snapshot("Thread")
+    }
+
+    func testDraftRecoveryAndCreation() {
+        let app = launch()
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["newNote"])
+        let body = app.textViews["noteBody"]
+        tap(body)
+        let token = "Test-" + String(UUID().uuidString.prefix(6))
+        body.typeText(token)
+        tap(app.buttons["closeNote"])
+        XCTAssertTrue(app.buttons["localDraft"].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["localDraft"].firstMatch)
+        XCTAssertEqual(app.textViews["noteBody"].value as? String, token)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
+        snapshot("Notes")
+    }
+
+    func testConcurrentEditSavesCopy() {
+        let app = launch("-conflict")
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["note-sample"])
+        tap(app.buttons["editNote"])
+        let editor = app.textViews["noteBody"]
+        tap(editor)
+        editor.typeText(" revised")
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.buttons["saveCopy"].waitForExistence(timeout: 6))
+        snapshot("Conflict")
+        tap(app.buttons["saveCopy"])
+        XCTAssertTrue(app.buttons["editNote"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["沿河走到老书店，顺路买一束花。"].exists)
+    }
+
+    func testEditSurvivesSaveFailure() {
+        let app = launch("-failFirstSave")
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["note-t2"])
+        tap(app.buttons["editNote"])
+        let editor = app.textViews["noteBody"]
+        tap(editor)
+        editor.typeText(" added")
+        let edited = editor.value as? String
+        XCTAssertTrue(edited?.contains("added") == true)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.staticTexts["操作失败"].waitForExistence(timeout: 6))
+        XCTAssertEqual(editor.value as? String, edited)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.buttons["editNote"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[edited ?? ""].exists)
+    }
+}

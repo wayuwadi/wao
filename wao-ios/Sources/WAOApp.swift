@@ -16,6 +16,7 @@ struct WAOApp: App {
                     RootView(session: session, profile: profile)
                 }
             }
+            .tint(Color.wao)
             .task {
                 await session.restore()
             }

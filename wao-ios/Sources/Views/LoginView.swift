@@ -1,52 +1,58 @@
 import SwiftUI
 
+extension Color {
+    static let wao = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 132/255, green: 150/255, blue: 1, alpha: 1)
+            : UIColor(red: 67/255, green: 88/255, blue: 214/255, alpha: 1)
+    })
+}
+
 struct LoginView: View {
     @ObservedObject var session: SessionStore
     @State private var email = ""
     @State private var password = ""
+    @FocusState private var editingPassword: Bool
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("邮箱", text: $email)
-                        .textContentType(.username)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: $password)
-                        .textContentType(.password)
-                } header: {
-                    Text("登录 WAO")
-                } footer: {
-                    Text("原生客户端直接连接 WAO 真实接口，不保存明文密码。首期使用已绑定的邮箱密码登录。")
-                }
-
-                if let message = session.errorMessage {
-                    Section {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image("Mark").resizable().frame(width: 68, height: 68).padding(.leading, -6)
+                        Text("登录 WAO").font(.largeTitle.bold())
+                        Text("继续对话，随手记下灵感。").foregroundStyle(.secondary)
                     }
-                }
-
-                Section {
-                    Button {
-                        Task { await session.login(email: email, password: password) }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if session.isSubmitting {
-                                ProgressView()
-                            } else {
-                                Text("登录")
-                            }
-                            Spacer()
-                        }
+                    VStack(spacing: 12) {
+                        TextField("邮箱", text: $email)
+                            .textContentType(.username).keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.next).onSubmit { editingPassword = true }
+                            .accessibilityIdentifier("email")
+                            .padding().background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        SecureField("密码", text: $password)
+                            .textContentType(.password).focused($editingPassword)
+                            .submitLabel(.go).onSubmit(login).accessibilityIdentifier("password")
+                            .padding().background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                     }
-                    .disabled(session.isSubmitting || email.isEmpty || password.isEmpty)
+                    if let message = session.errorMessage { ErrorBanner(message: message) }
+                    Button(action: login) {
+                        Group {
+                            if session.isSubmitting { ProgressView() }
+                            else { Text("登录").fontWeight(.semibold) }
+                        }.frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("login")
+                    .disabled(session.isSubmitting || email.trimmed.isEmpty || password.isEmpty)
+                    Label("使用与 Mac 相同的 WAO 账号", systemImage: "lock.shield")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
                 }
-            }
-            .navigationTitle("WAO")
+                .padding(28).frame(maxWidth: 480).frame(minHeight: bounds.size.height)
+            }.scrollDismissesKeyboard(.interactively)
         }
+    }
+    private func login() {
+        Task { await session.login(email: email, password: password) }
     }
 }

@@ -1,0 +1,110 @@
+#if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+import Foundation
+
+// Isolated transport for simulator interaction tests. No pass-through to real accounts.
+final class FixtureProtocol: URLProtocol {
+    private typealias Object = [String: Any]
+    private static let lock = NSLock()
+    private static var notes: [Object] = [
+        ["id":"sample", "title":"周末散步路线", "updated":"2026-11-19T10:30:00", "author":"demo",
+         "kbId":"kb-notes", "rev":2, "tags":["生活","周末"], "blocks":[["p":"沿河走到老书店，顺路买一束花。"]]],
+        ["id":"t2", "title":"读书会提纲", "updated":"2026-11-18T20:34:00", "author":"demo",
+         "kbId":"kb-notes", "rev":1, "tags":["阅读"], "blocks":[["p":"从最近喜欢的一句话开始，聊聊它改变了什么。"]]],
+        ["id":"other", "title":"其他人的记录", "author":"another", "kbId":"kb-notes"],
+        ["id":"kb", "title":"知识库资料", "author":"demo", "kbId":"work"]
+    ]
+    private static var messages: [Object] = [
+        ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
+        ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。","createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
+        ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
+    ]
+    static var lastRequest: URLRequest?
+    static var lastBody = Data()
+    private static var failNextSave = ProcessInfo.processInfo.arguments.contains("-failFirstSave")
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        Self.lastRequest = request
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(buffer, count: count)
+            }
+        }
+        Self.lastBody = body
+        let json = (try? JSONSerialization.jsonObject(with: body)) as? Object ?? [:]
+        let (status, data) = Self.route(request.url!.path, request.httpMethod!, json)
+        let envelope: Object = ["code":status == 200 ? 0 : status, "data":data, "message":status == 200 ? "success" : "操作失败"]
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type":"application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: envelope))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private static func route(_ path: String, _ method: String, _ json: Object) -> (Int, Any) {
+        let member: Object = ["id":"demo","name":"阿林","initial":"林","color":"#4358d6","role":"成员"]
+        let profile: Object = ["accountId":"fixture", "member":member]
+        let room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
+                            "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
+        let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
+                             "direct":false,"pinned":false,"muted":false,"readSeq":3,"unread":0,"preview":"提纲已经整理好了。"]
+        let person = ["memberId":"peer","roomId":"chat","name":"小雨"]
+        switch (method, path) {
+        case ("GET", "/api/auth/session"):
+            return ProcessInfo.processInfo.arguments.contains("-login") ? (401, NSNull()) : (200, profile)
+        case ("POST", "/api/auth/email/login"): return (200, profile)
+        case ("POST", "/api/auth/logout"): return (200, NSNull())
+        case ("GET", "/api/conversations"): return (200, ["rooms":[room,group],"people":[person]] as Object)
+        case ("GET", "/api/conversations/contacts"):
+            return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
+        case ("POST", "/api/conversations"): return (200, "chat")
+        case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            return (200, ["messages":messages,"attachments":[]])
+        case ("POST", "/api/conversations/chat/messages"):
+            if let old = messages.first(where: { $0["nonce"] as? String == json["nonce"] as? String }) {
+                return (200, old["seq"]!)
+            }
+            guard let text = json["body"] as? String, let nonce = json["nonce"] as? String else { return (400, NSNull()) }
+            messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,
+                             "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
+            return (200, messages.count)
+        case ("POST", "/api/conversations/chat/files"): return (200, 42)
+        case ("GET", "/api/docs/catalog"): return (200, notes)
+        case (_, "/api/expired"): return (401, NSNull())
+        default: break
+        }
+        if method == "PUT" && path.contains("/read/") { return (200, NSNull()) }
+        if path.hasPrefix("/api/docs/"), let id = path.split(separator: "/").last.map(String.init) {
+            let old = notes.first { $0["id"] as? String == id }
+            if method == "GET", let old { return (200, old) }
+            if failNextSave {
+                failNextSave = false
+                return (503, NSNull())
+            }
+            if method == "PUT", let old { return (200, old) }
+            if method == "PATCH" && (old?["rev"] as? Int != json["expectedRev"] as? Int ||
+                ProcessInfo.processInfo.arguments.contains("-conflict")) { return (409, NSNull()) }
+            var saved = json
+            saved["id"] = id
+            saved["author"] = "demo"
+            saved["kbId"] = "kb-notes"
+            saved["rev"] = (old?["rev"] as? Int ?? 0) + 1
+            saved["updated"] = "2026-11-20T10:45:00"
+            notes.removeAll { $0["id"] as? String == id }
+            notes.insert(saved, at: 0)
+            return (200, saved)
+        }
+        return (404, NSNull())
+    }
+}
+#endif

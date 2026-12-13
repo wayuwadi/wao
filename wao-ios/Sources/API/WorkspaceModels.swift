@@ -1,0 +1,182 @@
+import Foundation
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    static var requestID: String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
+    var shortTime: String {
+        let parts = split(whereSeparator: { $0 == "T" || $0 == " " })
+        guard parts.count > 1, parts[0].count == 10 else { return self }
+        let day = String(parts[0])
+        if day == Date.now.ISO8601Format(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) {
+            return String(parts[1].prefix(5))
+        }
+        return String(day.suffix(5)).replacingOccurrences(of: "-", with: "/")
+    }
+}
+
+struct Inbox: Decodable {
+    let rooms: [Room]
+    let people: [Person]
+    struct Person: Decodable {
+        let roomId, memberId, name: String
+    }
+    func title(for room: Room, me: String) -> String {
+        if room.direct, let peer = people.first(where: { $0.roomId == room.id && $0.memberId != me }) {
+            return peer.name
+        }
+        return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
+    }
+}
+
+struct Room: Identifiable, Decodable {
+    let id, title, updatedAt: String
+    let direct, pinned, muted: Bool
+    let unread, lastSeq, readSeq: Int
+    let preview: String?
+    let manualUnread: Bool?
+}
+
+struct Conversation: Hashable, Identifiable {
+    let id, name: String
+    let direct: Bool
+}
+
+struct Message: Identifiable, Decodable {
+    let seq: Int
+    let senderId, author, body, createdAt: String
+    let quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce: String?
+    let recalled: Bool
+    let revision: Int
+    var id: Int { seq }
+    var summary: String { recalled ? "消息已撤回" : (body.isEmpty ? fileName ?? "附件" : body) }
+}
+struct Attachment: Identifiable, Decodable {
+    let seq, idx: Int
+    let fileName: String
+    let mediaType: String?
+    var id: Int { idx }
+}
+struct MessagePage: Decodable {
+    let messages: [Message]
+    let attachments: [Attachment]?
+}
+struct Timeline {
+    private(set) var messages: [Message] = []
+    private(set) var files: [Int: [Attachment]] = [:]
+    var hasEarlier = false
+    mutating func merge(_ page: MessagePage, earlier: Bool = false) {
+        let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
+        if earlier || messages.isEmpty { hasEarlier = page.messages.count == 60 }
+        // Reconnect after a long gap: don't splice two disjoint pages together.
+        if !earlier, let first = page.messages.first, let last = messages.last, first.seq > last.seq + 1 {
+            messages = []
+            files = [:]
+            hasEarlier = true
+        }
+        var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
+        for message in page.messages {
+            if let old = byID[message.seq], old.revision > message.revision { continue }
+            byID[message.seq] = message
+            files[message.seq] = message.recalled ? [] : grouped[message.seq] ?? message.fileName.map {
+                [Attachment(seq: message.seq, idx: 0, fileName: $0, mediaType: message.mediaType)]
+            } ?? []
+        }
+        messages = byID.values.sorted { $0.seq < $1.seq }
+    }
+}
+
+struct ChatDraft: Codable, Equatable {
+    var text = ""
+    var nonce = String.requestID
+    var reply: Int?
+    var quote: String?
+    var photo: Data?
+    var isEmpty: Bool { text.isEmpty && photo == nil && reply == nil }
+    var canSend: Bool { !text.trimmed.isEmpty || photo != nil }
+    mutating func revise() { nonce = .requestID }
+}
+
+struct Note: Decodable, Identifiable {
+    let id: String
+    let title, author, updated, created, kbId: String?
+    let rev: Int?
+    let tags: [String]?
+    let content: Content?
+    let blocks: [Block]?
+    let bodyLoaded: Bool?
+    struct Block: Codable {
+        var p, h, call: String?
+        var ul, q: [String]?
+        var body: String { [h, p, call, ul?.joined(separator: "\n"), q?.joined(separator: "\n")].compactMap { $0 }.joined(separator: "\n") }
+    }
+    struct Content: Decodable {
+        let markdown: String?
+        let document: Node?
+        struct Node: Decodable {
+            let type: String?
+            let content: [Node]?
+            let marks: [Mark]?
+            struct Mark: Decodable {}
+            var simple: Bool {
+                ["doc","paragraph","text","hardBreak"].contains(type ?? "") &&
+                (marks ?? []).isEmpty && (content ?? []).allSatisfy(\.simple)
+            }
+        }
+    }
+    var text: String {
+        if let value = content?.markdown, !value.isEmpty { return value }
+        return blocks?.map(\.body).joined(separator: "\n") ?? ""
+    }
+    var heading: String { title?.trimmed.isEmpty == false ? title! : String(text.prefix(32)) }
+    var plain: Bool {
+        if let document = content?.document { return document.simple && content?.markdown?.isEmpty == false }
+        if content?.markdown != nil { return true }
+        return (blocks ?? []).allSatisfy { $0.h == nil && $0.ul == nil && $0.q == nil && $0.call == nil }
+    }
+    func editable(by member: String) -> Bool {
+        kbId == "kb-notes" && author == member && rev != nil && bodyLoaded != false && plain
+    }
+}
+
+struct NoteDraft: Codable, Equatable, Identifiable {
+    var id = String.requestID
+    var title = ""
+    var text = ""
+    var labels = ""
+    var revision: Int?
+    var tags: [String] {
+        var seen = Set<String>()
+        return labels.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+            .map(\.trimmed).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+    var isEmpty: Bool { title.isEmpty && text.isEmpty && labels.isEmpty }
+    var draftHeading: String {
+        if !title.trimmed.isEmpty { return title.trimmed }
+        if !text.trimmed.isEmpty { return String(text.trimmed.prefix(60)) }
+        return tags.first.map { "#" + $0 } ?? "未命名草稿"
+    }
+    var copy: NoteDraft { NoteDraft(title: title, text: text, labels: labels) }
+    static func editing(_ note: Note) -> NoteDraft {
+        NoteDraft(id: note.id, title: note.title ?? "", text: note.text,
+                  labels: (note.tags ?? []).joined(separator: "，"), revision: note.rev)
+    }
+}
+
+struct NoteWrite: Encodable {
+    let title: String
+    let tags: [String]
+    let expectedRev: Int?
+    let blocks: [Note.Block]
+    struct Content: Encodable {
+        let version = 1
+        let markdown: String
+    }
+    let content: Content
+    init(_ draft: NoteDraft) {
+        title = draft.title.trimmed
+        tags = draft.tags
+        expectedRev = draft.revision
+        blocks = [Note.Block(p: draft.text)]
+        content = Content(markdown: draft.text)
+    }
+}

@@ -1,10 +1,9 @@
 #!/bin/sh
 set -eu
-
-repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-source_icon="$repo_root/wao-web/public/apple-touch-icon.png"
-target_dir="$repo_root/wao-ios/Sources/Assets.xcassets/AppIcon.appiconset"
-
-test -f "$source_icon"
-mkdir -p "$target_dir"
-sips --resampleHeightWidth 1024 1024 "$source_icon" --out "$target_dir/AppIcon.png" >/dev/null
+cd "$(dirname "$0")/.."
+assets=Sources/Assets.xcassets
+cp ../wao-web/public/brand/wao-soft-loop-512-v4.png "$assets/Mark.imageset/Mark.png"
+mkdir -p build
+sed 's/<svg /<svg width="1024" height="1024" /' ../wao-web/public/brand/wao-soft-loop-v4.svg > build/mark.svg
+sips -s format png build/mark.svg --out build/mark.png >/dev/null
+swift scripts/icon.swift build/mark.png "$assets/AppIcon.appiconset/AppIcon.png"
