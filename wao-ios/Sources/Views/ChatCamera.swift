@@ -43,11 +43,25 @@ struct ChatCamera: UIViewControllerRepresentable {
         }
     }
 
-    static func jpeg(_ image: UIImage) async throws -> Data {
-        guard let resized = await image.byPreparingThumbnail(ofSize: CGSize(width: 2400, height: 2400)),
-              let jpeg = resized.jpegData(compressionQuality: 0.86), jpeg.count <= 20 * 1024 * 1024 else {
-            throw APIError.server("无法读取图片或图片过大")
+    // Use ImageIO for library images so a 48 MP source is never drawn at full size.
+    nonisolated static func jpeg(_ bytes: Data) async throws -> Data {
+        let image = try await ChatPictures.decode(bytes, edge: 1920)
+        return try encode(image)
+    }
+
+    nonisolated static func jpeg(_ image: UIImage) async throws -> Data {
+        guard let resized = await image.byPreparingThumbnail(ofSize: CGSize(width: 1920, height: 1920)) else {
+            throw APIError.server("无法读取图片")
         }
+        return try encode(resized)
+    }
+
+    nonisolated private static func encode(_ image: UIImage) throws -> Data {
+        guard var jpeg = image.jpegData(compressionQuality: 0.79) else { throw APIError.invalidResponse }
+        if jpeg.count > 900 * 1024, let smaller = image.jpegData(compressionQuality: 0.66) {
+            jpeg = smaller
+        }
+        guard jpeg.count <= 20 * 1024 * 1024 else { throw APIError.server("图片过大") }
         return jpeg
     }
 }

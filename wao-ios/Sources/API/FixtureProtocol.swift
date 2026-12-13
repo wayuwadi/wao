@@ -28,6 +28,8 @@ final class FixtureProtocol: URLProtocol {
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ]
+    private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
+    private static var sentPhoto: ChatDraft?
     static var lastRequest: URLRequest?
     private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
@@ -41,7 +43,8 @@ final class FixtureProtocol: URLProtocol {
         defer { Self.lock.unlock() }
         Self.lastRequest = request
         #if os(iOS)
-        if let url = request.url, ["/api/images/mark/preview", "/api/images/mark/raw",
+        if let url = request.url, ["/api/conversations/chat/files/3/1", "/api/conversations/avatars/peer",
+                                  "/api/images/mark/preview", "/api/images/mark/raw",
                                   "/api/images/colors/preview", "/api/images/colors/raw"].contains(url.path),
            let image = UIImage(named: "Mark") {
             let example = url.path.contains("/colors/") ? image.withRenderingMode(.alwaysTemplate).withTintColor(.systemTeal, renderingMode: .alwaysOriginal) : image
@@ -82,9 +85,19 @@ final class FixtureProtocol: URLProtocol {
                             "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
         let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
                              "direct":false,"pinned":false,"muted":false,"readSeq":3,"unread":0,"preview":"提纲已经整理好了。"]
-        let person = ["memberId":"peer","roomId":"chat","name":"小雨"]
+        var person: Object = ["memberId":"peer","roomId":"chat","name":"小雨"]
+        if chatPhotos { person["avatarVersion"] = 1 }
         switch (method, path) {
         case ("GET", "/api/auth/session"):
+            #if os(iOS)
+            if chatPhotos, let jpeg = UIImage(named: "Mark")?.jpegData(compressionQuality: 0.8) {
+                let fixture = AuthSession(accountId: "fixture-photos", member: Member(id: "demo", name: "阿林", initial: "林", color: "", role: "成员"))
+                let draft = ChatDraft(text: "照片测试", photo: jpeg)
+                try! DraftStore(profile: fixture).store(draft, in: "chat")
+                sentPhoto = draft
+                return (200, ["accountId":fixture.accountId, "member":member] as Object)
+            }
+            #endif
             return ProcessInfo.processInfo.arguments.contains("-login") ? (401, NSNull()) : (200, profile)
         case ("POST", "/api/auth/email/login"): return (200, profile)
         case ("POST", "/api/auth/logout"): return (200, NSNull())
@@ -93,7 +106,8 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
-            return (200, ["messages":messages,"attachments":[], "reactions":reactions])
+            let attachments: [Object] = chatPhotos ? [["seq":3, "idx":1, "fileName":"sample.png", "mediaType":"image/png"]] : []
+            return (200, ["messages":messages,"attachments":attachments, "reactions":reactions])
         case ("POST", "/api/conversations/chat/messages"):
             if let old = messages.first(where: { $0["nonce"] as? String == json["nonce"] as? String }) {
                 return (200, old["seq"]!)
@@ -102,7 +116,15 @@ final class FixtureProtocol: URLProtocol {
             messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,"quote":"",
                              "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
             return (200, messages.count)
-        case ("POST", "/api/conversations/chat/files"): return (200, 42)
+        case ("POST", "/api/conversations/chat/files"):
+            if chatPhotos, let draft = sentPhoto {
+                // No GET fixture for this file. Its bubble must render from the local upload.
+                messages.append(["seq":4,"senderId":"demo","author":"阿林","body":draft.text,"nonce":draft.nonce,
+                                 "fileName":"photo.jpg","mediaType":"image/jpeg","createdAt":"2026-11-19T09:41:00",
+                                 "revision":0,"recalled":false])
+                return (200, 4)
+            }
+            return (200, 42)
         case ("GET", "/api/docs/catalog"):
             return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)

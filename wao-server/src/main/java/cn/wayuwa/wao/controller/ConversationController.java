@@ -3,6 +3,8 @@ package cn.wayuwa.wao.controller;
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.*;
 import cn.wayuwa.wao.mapper.ConversationMapper.Bot;
+import cn.wayuwa.wao.mapper.ConversationMapper.Binary;
+import cn.wayuwa.wao.service.ResourceImagePreview;
 import cn.wayuwa.wao.mapper.ConversationMapper.Message;
 import cn.wayuwa.wao.service.AiAssistantService;
 import cn.wayuwa.wao.mapper.CallMapper;
@@ -241,17 +243,28 @@ public class ConversationController {
     }
 
     @GetMapping("/{id}/files/{seq}")
-    public ResponseEntity<byte[]> download(HttpServletRequest request, @PathVariable String id, @PathVariable long seq) {
-        return downloadResponse(service.file(actor(request), id, seq, 0));
+    public ResponseEntity<byte[]> download(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @RequestParam(defaultValue = "false") boolean preview) {
+        return downloadResponse(service.file(actor(request), id, seq, 0), preview);
     }
 
     @GetMapping("/{id}/files/{seq}/{idx}")
     public ResponseEntity<byte[]> downloadExtra(
-            HttpServletRequest request, @PathVariable String id, @PathVariable long seq, @PathVariable int idx) {
-        return downloadResponse(service.file(actor(request), id, seq, idx));
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq, @PathVariable int idx,
+            @RequestParam(defaultValue = "false") boolean preview) {
+        return downloadResponse(service.file(actor(request), id, seq, idx), preview);
     }
 
-    private ResponseEntity<byte[]> downloadResponse(cn.wayuwa.wao.mapper.ConversationMapper.Binary file) {
+    private ResponseEntity<byte[]> downloadResponse(Binary file, boolean preview) {
+        // Generate only after the membership/recall check, outside the database transaction.
+        if (preview && file.payload().length > 96 * 1024
+                && ("image/jpeg".equals(file.mediaType()) || "image/png".equals(file.mediaType()))) {
+            var result = ResourceImagePreview.create(file.mediaType(), file.payload());
+            if (result.content().length < file.payload().length) {
+                String name = "image/png".equals(result.contentType()) ? "preview.png" : "preview.jpg";
+                file = new Binary(name, result.contentType(), result.content());
+            }
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

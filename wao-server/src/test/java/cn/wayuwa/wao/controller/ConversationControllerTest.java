@@ -60,7 +60,28 @@ class ConversationControllerTest {
         verify(rooms).send(eq("me"), eq("r"), argThat(s -> "nonce-1234".equals(s.nonce()) && List.of("recipient").equals(s.urgentRecipients())), argThat((java.util.List<ConversationService.Upload> list) -> list.size() == 2));
 
         when(rooms.file("me", "r", 9L, 1)).thenReturn(new cn.wayuwa.wao.mapper.ConversationMapper.Binary("b.png", "image/png", new byte[]{2}));
-        var dl = controller.downloadExtra(request, "r", 9L, 1);
+        var dl = controller.downloadExtra(request, "r", 9L, 1, false);
         assertThat(dl.getBody()).containsExactly(2);
+    }
+
+    @Test void thumbnailsUseMemberCheckedBytesAndLeaveDownloadsIntact() throws Exception {
+        var image = new java.awt.image.BufferedImage(1800, 1200, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var pixels = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();
+        var random = new java.util.Random(42);
+        for (int i = 0; i < pixels.length; i++) pixels[i] = random.nextInt();
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "jpeg", out);
+        var original = out.toByteArray();
+        var file = new cn.wayuwa.wao.mapper.ConversationMapper.Binary("photo.jpg", "image/jpeg", original);
+        when(current.id(request)).thenReturn("me");
+        when(rooms.file("me", "r", 9L, 0)).thenReturn(file).thenThrow(new NotFoundException("已撤回"));
+        when(rooms.file("me", "r", 9L, 1)).thenReturn(file);
+        var preview = controller.download(request, "r", 9L, true);
+        assertThat(preview.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(preview.getBody().length).isLessThan(original.length);
+        assertThat(javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(preview.getBody())).getWidth()).isEqualTo(768);
+        assertThatThrownBy(() -> controller.download(request, "r", 9L, true)).isInstanceOf(NotFoundException.class);
+        assertThat(controller.downloadExtra(request, "r", 9L, 1, true).getBody()).isEqualTo(preview.getBody());
+        assertThat(controller.downloadExtra(request, "r", 9L, 1, false).getBody()).isEqualTo(original);
     }
 }

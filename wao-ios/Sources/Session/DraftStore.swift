@@ -41,7 +41,12 @@ struct DraftStore {
     }
     // A user can leave a conversation and start the next draft before the prior send returns.
     func acknowledge(_ nonce: String, in room: String) throws {
-        guard try chat(room).nonce == nonce else { return }
+        // Do not decode all the Base64 attachments again on the send acknowledgement.
+        struct Identity: Decodable { let nonce: String }
+        let path = file("chat-" + room)
+        guard FileManager.default.fileExists(atPath: path.path),
+              try JSONDecoder().decode(Identity.self, from: Data(contentsOf: path, options: .mappedIfSafe)).nonce == nonce
+        else { return }
         try remove("chat-" + room)
     }
     func store(_ draft: NoteDraft) throws {

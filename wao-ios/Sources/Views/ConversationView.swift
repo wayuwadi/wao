@@ -11,6 +11,11 @@ struct ConversationView: View {
     @State private var ready = false
     @State private var loading = false
     @State private var sending = false
+    @State private var uploadPercent = 0
+    @State private var confirmedPhoto: Int?
+    @State private var lastStoredNonce: String?
+    @State private var refreshRequested = false
+    @StateObject private var pictures = ChatPictures()
     @State private var restoring = true
     @State private var visible = false
     @State private var error: String?
@@ -46,9 +51,20 @@ struct ConversationView: View {
             if let problem = audio.problem {
                 Button { audio.problem = nil } label: { ErrorBanner(message: problem + "  ×") }
             }
+            if sending && (draft.photo != nil || draft.voice != nil) {
+                HStack {
+                    ProgressView(value: Double(uploadPercent), total: 100)
+                    Text(uploadPercent == 100 ? "等待服务器确认" : "上传中 \(uploadPercent)%")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }.padding(.horizontal, 6)
+            } else if let confirmedPhoto, confirmedPhoto > (timeline.messages.last?.seq ?? 0), error == nil {
+                Label("照片已发送，正在同步会话", systemImage: "checkmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             composer
         }
         .environmentObject(audio)
+        .environmentObject(pictures)
         .fullScreenCover(isPresented: $showCamera, onDismiss: {
             guard let image = capture else { return }
             capture = nil
@@ -86,6 +102,7 @@ struct ConversationView: View {
         .onAppear { visible = true }
         .onDisappear {
             audio.stop()
+            pictures.cancelPending()
             if !sending { persist() }
             visible = false
             Task { await space.refreshInbox() }
@@ -167,18 +184,15 @@ struct ConversationView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(Array(draft.photos.enumerated()), id: \.offset) { index, bytes in
-                            if let image = UIImage(data: bytes) {
-                                Image(uiImage: image).resizable().scaledToFill().frame(width: 72, height: 72)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    .overlay(alignment: .topTrailing) {
-                                        Button {
-                                            draft.photos.remove(at: index)
-                                            draft.revise()
-                                        } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
-                                            .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
-                                        .accessibilityLabel("移除图片 \(index + 1)")
-                                    }
-                            }
+                            DraftPhoto(bytes: bytes)
+                                .overlay(alignment: .topTrailing) {
+                                    Button {
+                                        draft.photos.remove(at: index)
+                                        draft.revise()
+                                    } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
+                                    .accessibilityLabel("移除图片 \(index + 1)")
+                                }
                         }
                     }
                 }.disabled(preparing)
@@ -326,9 +340,12 @@ struct ConversationView: View {
     }
 
     private func persist() {
-        guard visible, !restoring else { return }
-        do { try space.drafts.store(draft, in: chat.id); storageError = nil }
-        catch { storageError = "草稿写入失败，请勿离开此页" }
+        guard visible, !restoring, lastStoredNonce != draft.nonce else { return }
+        do {
+            try space.drafts.store(draft, in: chat.id)
+            lastStoredNonce = draft.nonce
+            storageError = nil
+        } catch { storageError = "草稿写入失败，请勿离开此页" }
     }
 
     private var mediaDisabled: Bool {
@@ -360,10 +377,10 @@ struct ConversationView: View {
             if let capture { images.append(try await ChatCamera.jpeg(capture)) }
             for item in items {
                 try Task.checkCancellation()
-                guard let raw = try await item.loadTransferable(type: Data.self), let image = UIImage(data: raw) else {
+                guard let raw = try await item.loadTransferable(type: Data.self) else {
                     throw APIError.server("无法读取图片")
                 }
-                images.append(try await ChatCamera.jpeg(image))
+                images.append(try await ChatCamera.jpeg(raw))
                 try draft.validatePhotos(images)
             }
             try Task.checkCancellation()
@@ -380,27 +397,49 @@ struct ConversationView: View {
             return
         }
         audio.stop()
+        let outbound = draft
         sending = true
+        uploadPercent = 0
         sendError = nil
         persist()
-        defer { sending = false }
+        let photos = Task { await pictures.prepareSent(outbound.photos, nonce: outbound.nonce) }
         do {
-            let outbound = draft
-            let sent = try await space.api.post(outbound, to: chat.id)
+            let sent = try await space.api.post(outbound, to: chat.id) { percent in
+                Task { @MainActor in
+                    if sending && draft.nonce == outbound.nonce { uploadPercent = max(uploadPercent, percent) }
+                }
+            }
             do { try space.drafts.acknowledge(outbound.nonce, in: chat.id) }
             catch { storageError = "已发送，但本地草稿暂未清理" }
-            guard visible, draft.nonce == outbound.nonce else { return }
+            guard draft.nonce == outbound.nonce else { return }
+            // The POST receipt is authoritative. Never keep the composer locked behind GETs.
+            if outbound.photo != nil { confirmedPhoto = sent }
             draft = ChatDraft()
-            if sent > (timeline.messages.last?.seq ?? 0) { await refresh() }
+            sending = false
+            guard visible else { return }
             jump += 1
-            await space.refreshInbox()
-        } catch { sendError = error.localizedDescription + "。发送未确认，可再次点发送。" }
+            if sent > (timeline.messages.last?.seq ?? 0) {
+                if loading { refreshRequested = true }
+                else { await refresh() }
+            }
+        } catch {
+            photos.cancel()
+            guard draft.nonce == outbound.nonce else { return }
+            sending = false
+            sendError = error.localizedDescription + "。发送未确认，可再次点发送。"
+        }
     }
 
     private func refresh(earlier: Bool = false) async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            if refreshRequested {
+                refreshRequested = false
+                if visible { Task { await refresh() } }
+            }
+        }
         let revision = reactionRevision
         let first = timeline.messages.first?.seq
         let latest = timeline.messages.last?.seq
@@ -409,7 +448,9 @@ struct ConversationView: View {
             try Task.checkCancellation()
             guard revision == reactionRevision else { return }
             timeline.merge(page, earlier: earlier)
-            if !sending, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
+            if let confirmedPhoto, confirmedPhoto <= (timeline.messages.last?.seq ?? 0) { self.confirmedPhoto = nil }
+            if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
+                sending = false
                 draft = ChatDraft()
                 sendError = nil
             }

@@ -13,14 +13,14 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 /** 有界解码资源库缩略图；只生成派生内容，不改写原图。 */
-final class ResourceImagePreview {
+public final class ResourceImagePreview {
     private static final int MAX_EDGE = 768;
     private static final long MAX_SOURCE_PIXELS = 100_000_000L;
     private static final Set<String> RASTER_TYPES = Set.of("image/png", "image/jpeg", "image/bmp");
 
     private ResourceImagePreview() { }
 
-    static ImageService.Preview create(String type, byte[] original) {
+    public static ImageService.Preview create(String type, byte[] original) {
         return create(type, original, MAX_EDGE);
     }
 

@@ -109,6 +109,69 @@ import UIKit
     }
 
     #if os(iOS)
+    @MainActor @Test func chatPictureReuseAndRevision() async throws {
+        let source = try #require(UIImage(named: "Mark")?.pngData())
+        let cache = ChatPictures()
+        var requests = 0
+        func avatar(_ version: Int) async throws -> UIImage {
+            try await cache.load("peer-\(version)", edge: 144) {
+                requests += 1
+                try await Task.sleep(for: .milliseconds(150))
+                return source
+            }
+        }
+        let rows = (0..<24).map { _ in Task { try await avatar(1) } }
+        let first = try await rows[0].value
+        for row in rows { #expect(try await row.value === first) }
+        #expect(try await avatar(1) === first)
+        #expect(requests == 1 && first.size.width <= 144)
+        _ = try await avatar(2)
+        #expect(requests == 2)
+        let otherSession = ChatPictures()
+        #expect(otherSession.cached("peer-1") == nil)
+        await cache.prepareSent([source, source], nonce: "sample")
+        for idx in 0...1 {
+            let preview = try await cache.load("sent/sample/\(idx)", edge: 720) { throw APIError.invalidResponse }
+            #expect(preview.size.width > 0)
+        }
+        do {
+            _ = try await cache.load("failed", edge: 720) { throw URLError(.timedOut) }
+            Issue.record("意外缓存了失败的图片")
+        } catch { #expect((error as? URLError)?.code == .timedOut) }
+        _ = try await cache.load("failed", edge: 720) { source }
+    }
+
+    @MainActor @Test func photoTransferSizeAndPreviewPath() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 4032, height: 3024), format: format).image { renderer in
+            for y in stride(from: 0, to: 3024, by: 24) {
+                for x in stride(from: 0, to: 4032, by: 24) {
+                    UIColor(hue: CGFloat((x * 31 + y) % 997) / 997, saturation: 0.6, brightness: 0.8, alpha: 1).setFill()
+                    renderer.fill(CGRect(x: x, y: y, width: 24, height: 24))
+                }
+            }
+        }
+        let bytes = try #require(source.jpegData(compressionQuality: 0.96))
+        let previous = await UIImage(data: bytes)?.byPreparingThumbnail(ofSize: CGSize(width: 2400, height: 2400))
+        let baseline = try #require(previous?.jpegData(compressionQuality: 0.86))
+        let smaller = try await ChatCamera.jpeg(bytes)
+        let result = try #require(UIImage(data: smaller))
+        print("聊天测试图 4032×3024，优化前后 JPEG 字节数", baseline.count, smaller.count)
+        #expect(result.size.width == 1920 && result.size.height == 1440)
+        #expect(smaller.count < baseline.count)
+        let api = makeClient()
+        let attachment = Attachment(seq: 3, idx: 1, fileName: "test.jpg", mediaType: "image/jpeg")
+        _ = try await api.file("chat", attachment: attachment, preview: true)
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/conversations/chat/files/3/1")
+        #expect(FixtureProtocol.lastRequest?.url?.query == "preview=true")
+        _ = try await api.file("chat", attachment: attachment)
+        #expect(FixtureProtocol.lastRequest?.url?.query == nil)
+        let receipt = try await api.post(ChatDraft(photo: smaller), to: "chat", progress: { _ in })
+        #expect(receipt == 42)
+    }
+
     @Test func workspaceEmojiMarkup() async throws {
         let api = makeClient()
         let draft = ChatDraft(text: "<收到> [赞] & [OK]")

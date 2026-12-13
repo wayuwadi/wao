@@ -23,6 +23,22 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testReceivedAndSentPhotos() {
+        let app = launch("-chatPhotos")
+        tap(app.buttons["room-chat"])
+        let incoming = app.buttons["查看 sample.png"]
+        XCTAssertTrue(incoming.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["移除图片 1"].exists)
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.buttons["查看 photo.jpg"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["照片测试"].waitForExistence(timeout: 5))
+        XCTAssertEqual(incoming.value as? String ?? "", "")
+        XCTAssertEqual(app.buttons["查看 photo.jpg"].value as? String ?? "", "")
+        XCTAssertFalse(app.staticTexts["附件加载失败，点按重试"].exists)
+        XCTAssertTrue(app.buttons["photos"].isEnabled)
+        snapshot("ChatPhotos")
+    }
+
     func testBuildNotice() {
         let app = launch("-nextBuild")
         tap(app.buttons["account"])

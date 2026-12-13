@@ -27,6 +27,20 @@ struct EmptyResponse: Decodable {}
 
 // Never forward a login body or an attachment to a redirect destination.
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    typealias Progress = @Sendable (Int) -> Void
+    private let progress: Progress?
+
+    init(progress: Progress? = nil) { self.progress = progress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard let progress, totalBytesExpectedToSend > 0 else { return }
+        let percent = min(100, totalBytesSent * 100 / totalBytesExpectedToSend)
+        if percent > (totalBytesSent - bytesSent) * 100 / totalBytesExpectedToSend {
+            progress(Int(percent))
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -69,16 +83,21 @@ actor APIClient {
     }
 
     private func load(_ path: String, method: HTTPMethod, payload: Data? = nil,
-                      contentType: String = "application/json") async throws -> Data {
+                      contentType: String = "application/json", progress: NoRedirect.Progress? = nil) async throws -> Data {
         guard !closed else { throw CancellationError() }
         guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL),
               url.host == baseURL.host, url.scheme == "https" else { throw APIError.invalidConfiguration }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method.rawValue
-        request.httpBody = payload
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if payload != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
-        let (data, response) = try await session.data(for: request, delegate: guardRedirect)
+        let data: Data, response: URLResponse
+        if let payload, let progress {
+            (data, response) = try await session.upload(for: request, from: payload, delegate: NoRedirect(progress: progress))
+        } else {
+            request.httpBody = payload
+            (data, response) = try await session.data(for: request, delegate: guardRedirect)
+        }
         guard !closed else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         if http.statusCode == 401 && !path.hasPrefix("/api/auth/") {
@@ -147,12 +166,12 @@ actor APIClient {
         try await load("/api/images/\(image.key)/" + (original ? "raw" : "preview"), method: .get)
     }
 
-    func file(_ room: String, attachment: Attachment) async throws -> Data {
+    func file(_ room: String, attachment: Attachment, preview: Bool = false) async throws -> Data {
         let suffix = attachment.idx == 0 ? "" : "/\(attachment.idx)"
-        return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix, method: .get)
+        return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix + (preview ? "?preview=true" : ""), method: .get)
     }
 
-    func post(_ draft: ChatDraft, to room: String) async throws -> Int {
+    func post(_ draft: ChatDraft, to room: String, progress: (@Sendable (Int) -> Void)? = nil) async throws -> Int {
         struct Outgoing: Encodable { let nonce, body: String; let reply: Int?; let richBody: String? }
         let (text, markup) = ChatEmoji.outgoing(draft.text)
         let path = "/api/conversations/\(room)"
@@ -162,6 +181,7 @@ actor APIClient {
         }
         let boundary = UUID().uuidString
         var data = Data()
+        data.reserveCapacity(draft.photos.reduce(draft.voice?.count ?? 0) { $0 + $1.count } + 4096)
         func add(_ string: String) { data.append(contentsOf: string.utf8) }
         func field(_ name: String, _ value: String) {
             add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
@@ -183,7 +203,7 @@ actor APIClient {
         }
         add("--\(boundary)--\r\n")
         return try decode(await load(path + "/files", method: .post, payload: data,
-                                     contentType: "multipart/form-data; boundary=\(boundary)"), as: Int.self)
+                                     contentType: "multipart/form-data; boundary=\(boundary)", progress: progress), as: Int.self)
     }
 
     func notes(member: String) async throws -> [Note] {

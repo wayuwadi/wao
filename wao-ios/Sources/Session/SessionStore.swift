@@ -60,6 +60,9 @@ final class Workspace: ObservableObject {
     let api: APIClient
     let me: String
     let drafts: DraftStore
+    #if os(iOS)
+    let avatars = ChatPictures(megabytes: 6)
+    #endif
     @Published var recentEmoji: [ChatEmoji] = []
     @Published var inbox = Inbox(rooms: [], people: [])
     @Published var notes: [Note] = []

@@ -2,6 +2,7 @@ package cn.wayuwa.wao.controller;
 
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.ConflictException;
+import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.service.ConversationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,5 +55,14 @@ class ConversationImageEditIntegrationTest {
         when(current.id(any())).thenReturn("b");
         mvc.perform(get("/api/conversations/r/files/1")).andExpect(content().bytes(first.getBytes()));
         mvc.perform(get("/api/conversations/r/files/1/1")).andExpect(content().bytes(second.getBytes()));
+        mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true"))
+                .andExpect(header().string("Cache-Control", "no-store")).andExpect(content().bytes(second.getBytes()));
+        when(current.id(any())).thenReturn("outsider");
+        assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1").param("preview", "true")))
+                .hasRootCauseInstanceOf(NotFoundException.class);
+        when(current.id(any())).thenReturn("b");
+        sql.update("UPDATE im_message SET recalled=true WHERE room_id='r' AND seq=1");
+        assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true")))
+                .hasRootCauseInstanceOf(NotFoundException.class);
     }
 }

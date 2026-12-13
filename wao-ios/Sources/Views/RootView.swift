@@ -87,6 +87,7 @@ struct Avatar: View {
     var version: Int?
     @EnvironmentObject private var space: Workspace
     @State private var image: UIImage?
+    private var key: String { "\(group)-\(version ?? 0)-\(source ?? "")" }
     var color: Color {
         let palette: [Color] = [.wao, .teal, .purple, .indigo, .blue, .orange]
         return palette[name.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
@@ -94,19 +95,27 @@ struct Avatar: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.36).fill(color.opacity(0.14))
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            if let image = space.avatars.cached(key) ?? image { Image(uiImage: image).resizable().scaledToFill() }
             else if group { Image(systemName: "person.2.fill") }
             else { Text(String(name.prefix(1))).fontWeight(.semibold) }
         }
         .font(.headline).foregroundStyle(color).frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.36))
         .accessibilityHidden(true)
-        .task(id: "\(source ?? "")-\(version ?? 0)") {
-            image = nil
-            guard let source, let version, version > 0,
-                  let data = try? await space.api.avatar(source, group: group, version: version),
-                  !Task.isCancelled else { return }
-            image = UIImage(data: data)
+        .task(id: key) {
+            guard let source, let version, version > 0 else { image = nil; return }
+            let api = space.api
+            for attempt in 0...1 {
+                do {
+                    if attempt == 1 { try await Task.sleep(for: .seconds(1)) }
+                    let result = try await space.avatars.load(key, edge: 144) {
+                        try await api.avatar(source, group: group, version: version)
+                    }
+                    if !Task.isCancelled { image = result }
+                    return
+                } catch is URLError where !Task.isCancelled { continue }
+                catch { return }
+            }
         }
     }
 }

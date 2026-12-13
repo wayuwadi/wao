@@ -55,7 +55,8 @@ struct MessageBubble: View {
                         }
                         if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
                         ForEach(files) { file in
-                            FileView(file: file, room: room)
+                            FileView(file: file, room: room, nonce: message.nonce)
+                                .id("\(file.idx)-\(message.revision)")
                         }
                     }
                     .padding(.horizontal, 13).padding(.vertical, 10)
@@ -114,6 +115,13 @@ private struct FileView: View {
         return "\(seconds)″"
     }
     let room: String
+    let nonce: String?
+    @EnvironmentObject private var pictures: ChatPictures
+    private var imageKey: String {
+        if let nonce { return "sent/\(nonce)/\(file.idx)" }
+        return "received/\(file.seq)/\(file.idx)"
+    }
+    private var isImage: Bool { file.mediaType?.hasPrefix("image/") == true }
     @State private var image: UIImage?
     @State private var loading = false
     @State private var problem: String?
@@ -123,24 +131,39 @@ private struct FileView: View {
     var body: some View {
         Button {
             if audio.playing == audioID { audio.stop() }
-            else { Task { await fetch(previewing: true) } }
+            else { Task { await fetch(previewing: !isImage || image != nil) } }
         } label: {
             if isVoice && !loading {
                 VoiceLabel(title: durationLabel, playing: audio.playing == audioID, progress: audio.progress)
-            } else if let image {
+            } else if let image = image ?? pictures.cached(imageKey) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
+            } else if isImage {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10).fill(.secondary.opacity(0.08))
+                    if problem != nil { Label("重新加载", systemImage: "arrow.clockwise") }
+                    else { ProgressView("加载图片").font(.caption) }
+                }.frame(width: 174, height: 112)
             } else if loading { ProgressView() }
             else { Label(file.fileName, systemImage: "doc").lineLimit(2) }
         }
-        .disabled(loading || audio.recording).accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : "查看 " + file.fileName)
+        .disabled(loading || audio.recording)
+        .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : "查看 " + file.fileName)
+        .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { cleanup() } }
-        .onDisappear { if preview == nil { cleanup() } }
-        .task {
-            if file.mediaType?.hasPrefix("image/") == true, image == nil { await fetch(previewing: false) }
+        .onDisappear {
+            image = nil
+            if preview == nil { cleanup() }
         }
-        if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
+        .task {
+            guard isImage, image == nil else { return }
+            if let cached = pictures.cached(imageKey) { image = cached; return }
+            // Avoid starting downloads for cells skipped during a fast scroll.
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            await fetch(previewing: false)
+        }
+        if let problem, !isImage || image != nil { Text(problem).font(.caption).foregroundStyle(.secondary) }
     }
 
     private func cleanup() {
@@ -154,25 +177,30 @@ private struct FileView: View {
         problem = nil
         defer { loading = false }
         do {
+            if !previewing {
+                let api = space.api
+                let result = try await pictures.load(imageKey, edge: 720) {
+                    try await api.file(room, attachment: file, preview: true)
+                }
+                try Task.checkCancellation()
+                image = result
+                return
+            }
             let data = try await space.api.file(room, attachment: file)
             try Task.checkCancellation()
-            if isVoice && previewing {
+            if isVoice {
                 guard !audio.recording else { return }
                 do { try audio.play(data, id: audioID); return }
                 catch { problem = "此格式请用系统预览或在 Mac 上播放" }
             }
-            if previewing {
-                let directory = URL.temporaryDirectory.appending(path: String.requestID)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                temporaryDirectory = directory
-                let ext = (file.fileName as NSString).pathExtension
-                let url = directory.appending(path: "WAO").appendingPathExtension(
-                    ext.range(of: "^[a-zA-Z0-9]{1,10}$", options: .regularExpression) == nil ? "bin" : ext)
-                try data.write(to: url, options: [.atomic, .completeFileProtection])
-                preview = url
-            } else {
-                image = await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 660, height: 720))
-            }
+            let directory = URL.temporaryDirectory.appending(path: String.requestID)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            temporaryDirectory = directory
+            let ext = (file.fileName as NSString).pathExtension
+            let url = directory.appending(path: "WAO").appendingPathExtension(
+                ext.range(of: "^[a-zA-Z0-9]{1,10}$", options: .regularExpression) == nil ? "bin" : ext)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            preview = url
         } catch {
             cleanup()
             if !Task.isCancelled { problem = "附件加载失败，点按重试" }

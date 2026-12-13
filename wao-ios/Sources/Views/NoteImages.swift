@@ -1,5 +1,4 @@
 import SwiftUI
-import ImageIO
 
 struct NoteImageStrip: View {
     let images: [NoteImage]
@@ -121,25 +120,11 @@ private struct NotePicture<Content: View>: View {
             do {
                 let data = try await space.api.noteImage(item, original: original)
                 try Task.checkCancellation()
-                let result = try await Self.decode(data, maxPixels: original ? 4096 : 1024)
+                let result = try await ChatPictures.decode(data, edge: original ? 4096 : 1024)
                 try Task.checkCancellation()
                 image = result
             } catch { if !Task.isCancelled { failed = true } }
         }
-    }
-
-    // Decode off the main actor, bounding memory even when the server returns a large original.
-    nonisolated private static func decode(_ data: Data, maxPixels: Int) async throws -> UIImage {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-            kCGImageSourceShouldCacheImmediately: true
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { throw APIError.invalidResponse }
-        return UIImage(cgImage: image)
     }
 }
 
