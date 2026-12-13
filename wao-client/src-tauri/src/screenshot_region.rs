@@ -319,7 +319,7 @@ fn restore_windows(
         if let Some(hidden) = hidden {
             for label in hidden.labels {
                 if let Some(peer) = main.get_webview_window(&label) {
-                    let _ = peer.show();
+                    super::show_overlay(&peer);
                 }
             }
             let _ = window.set_focus();

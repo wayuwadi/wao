@@ -6,8 +6,41 @@
 #include <assert.h>
 #import <CoreImage/CoreImage.h>
 
-int main(void) {
+// Run with --overlay from a separate full-screen Space. The test only
+// creates empty windows. It never reads the screen or injects input.
+static void testOverlay(void) {
+  [NSApplication sharedApplication];
+  CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+  assert(NSScreen.screens.count);
+  for (NSScreen *screen in NSScreen.screens) {
+    NSRect frame = screen.frame;
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 64, 64)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    win.releasedWhenClosed = NO;
+    win.ignoresMouseEvents = YES;
+    void *ptr = (__bridge void *)win;
+    assert(wao_screenshot_configure_overlay_window(ptr, NSMinX(frame), top - NSMaxY(frame)));
+    wao_screenshot_show_overlay(ptr);
+    NSWindow *anchor = win.parentWindow;
+    assert([anchor isKindOfClass:NSPanel.class] && anchor.ignoresMouseEvents);
+    assert(anchor.styleMask & NSWindowStyleMaskNonactivatingPanel);
+    assert(win.visible && win.onActiveSpace && NSEqualRects(win.frame, frame));
+    [win orderOut:nil];
+    assert(!win.visible);
+    wao_screenshot_show_overlay(ptr);
+    assert(win.visible && win.onActiveSpace && win.parentWindow == anchor);
+    [win close];
+    assert(!anchor.visible && !win.parentWindow);
+  }
+  puts("overlay placement, restore and cleanup OK");
+}
+
+int main(int argc, char **argv) {
   @autoreleasepool {
+    if (argc == 2 && !strcmp(argv[1], "--overlay")) {
+      testOverlay();
+      return 0;
+    }
     CIFilter *qr = [CIFilter filterWithName:@"CIQRCodeGenerator"];
     [qr setValue:[@"WAO-QA-42" dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
     CIImage *image = [qr.outputImage imageByApplyingTransform:CGAffineTransformMakeScale(12,12)];

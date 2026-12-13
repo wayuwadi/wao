@@ -622,13 +622,21 @@ int wao_screenshot_read_clipboard(uint8_t **out_png, size_t *out_len, char **out
   }
 }
 
+static char waoOverlayTrackerKey;
 // WebKit only delivers hover events to the key window on some macOS
 // versions. Track the overlay's own visible area, never other apps or keys.
 @interface WaoOverlayTracker : NSObject
+@property(nonatomic, strong) NSPanel *anchor;
 @property(nonatomic, weak) NSWindow *window;
 @end
 
 @implementation WaoOverlayTracker
+- (void)ownerClosing:(NSNotification *)note {
+  NSWindow *win = note.object;
+  if (win.parentWindow == self.anchor) [self.anchor removeChildWindow:win];
+  [self.anchor close];
+  self.anchor = nil;
+}
 - (void)mouseEntered:(NSEvent *)event {
   NSWindow *win = self.window;
   if (win.visible && !win.keyWindow && NSEvent.pressedMouseButtons == 0 && NSApp.active) {
@@ -656,22 +664,23 @@ void wao_upgrade_prompt(void *ns_window, int show) {
   });
 }
 
-void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y) {
-  if (!ns_window) return;
+int wao_screenshot_configure_overlay_window(void *ns_window, double x, double y) {
+  if (!ns_window) return 0;
+  __block BOOL ready = NO;
   wao_run_on_main_sync(^{
     NSWindow *win = (__bridge NSWindow *)ns_window;
     [win setLevel:NSMainMenuWindowLevel + 2];
-    [win setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
-                               NSWindowCollectionBehaviorFullScreenAuxiliary |
-                               NSWindowCollectionBehaviorStationary];
+    NSWindowCollectionBehavior behavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
+    if (@available(macOS 13.0, *)) behavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
+    win.collectionBehavior = behavior;
     [win setHasShadow:NO];
     [win setOpaque:NO];
     [win setBackgroundColor:[NSColor clearColor]];
     [win setAcceptsMouseMovedEvents:YES];
-    static char trackerKey;
     WaoOverlayTracker *tracker = [[WaoOverlayTracker alloc] init];
     tracker.window = win;
-    objc_setAssociatedObject(win, &trackerKey, tracker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(win, &waoOverlayTrackerKey, tracker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
         owner:tracker userInfo:nil];
@@ -683,9 +692,46 @@ void wao_screenshot_configure_overlay_window(void *ns_window, double x, double y
       NSRect frame = screen.frame;
       if (fabs(NSMinX(frame) - x) < 0.5 && fabs(primaryHeight - NSMaxY(frame) - y) < 0.5) {
         [win setFrame:frame display:NO];
+        // A regular Tauri window can remain on WAO's desktop even with
+        // FullScreenAuxiliary. A nonactivating panel can enter another app's
+        // full-screen Space. Its child keeps the original WKWebView and input.
+        NSRect center = NSMakeRect(NSMidX(frame), NSMidY(frame), 1, 1);
+        NSPanel *anchor = [[NSPanel alloc] initWithContentRect:center
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        anchor.releasedWhenClosed = NO;
+        anchor.opaque = NO;
+        anchor.backgroundColor = NSColor.clearColor;
+        anchor.hidesOnDeactivate = NO;
+        anchor.ignoresMouseEvents = YES;
+        anchor.hasShadow = NO;
+        anchor.collectionBehavior = behavior;
+        anchor.level = win.level;
+        anchor.animationBehavior = NSWindowAnimationBehaviorNone;
+        tracker.anchor = anchor;
+        [NSNotificationCenter.defaultCenter addObserver:tracker selector:@selector(ownerClosing:)
+            name:NSWindowWillCloseNotification object:win];
+        ready = anchor != nil;
         break;
       }
     }
+  });
+  return ready;
+}
+
+void wao_screenshot_show_overlay(void *ns_window) {
+  if (!ns_window) return;
+  wao_run_on_main_sync(^{
+    NSWindow *win = (__bridge NSWindow *)ns_window;
+    WaoOverlayTracker *tracker = objc_getAssociatedObject(win, &waoOverlayTrackerKey);
+    NSPanel *anchor = tracker.anchor;
+    if (!anchor) return;
+    // Hiding for F5, a save dialog or a recording can detach the child
+    // from its Space. Restore the relationship before making it key.
+    if (win.parentWindow == anchor) [anchor removeChildWindow:win];
+    [anchor orderFrontRegardless];
+    [anchor addChildWindow:win ordered:NSWindowAbove];
+    [win makeKeyAndOrderFront:nil];
   });
 }
 

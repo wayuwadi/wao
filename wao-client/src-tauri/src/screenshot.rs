@@ -36,7 +36,8 @@ extern "C" {
         out_len: *mut usize,
         out_text: *mut *mut std::ffi::c_char,
     ) -> i32;
-    fn wao_screenshot_configure_overlay_window(ns_window: *mut std::ffi::c_void, x: f64, y: f64);
+    fn wao_screenshot_configure_overlay_window(ns_window: *mut std::ffi::c_void, x: f64, y: f64) -> i32;
+    fn wao_screenshot_show_overlay(ns_window: *mut std::ffi::c_void);
     fn wao_screenshot_configure_pin_window(
         ns_window: *mut std::ffi::c_void,
         all_spaces: i32,
@@ -602,17 +603,30 @@ fn platform_read_clipboard() -> std::result::Result<ClipboardPayload, String> {
     }
 }
 
-fn configure_overlay_native(w: &tauri::WebviewWindow, x: f64, y: f64) {
+fn configure_overlay_native(w: &tauri::WebviewWindow, x: f64, y: f64) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        w.ns_window().is_ok_and(|ns| unsafe {
+            wao_screenshot_configure_overlay_window(ns, x, y) == 1
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        if let Ok(hwnd) = w.hwnd() {
+            super::windows_screenshot::configure_overlay_window(hwnd.0 as isize);
+        }
+        true
+    }
+}
+
+fn show_overlay(w: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
-        unsafe { wao_screenshot_configure_overlay_window(ns, x, y) };
+        unsafe { wao_screenshot_show_overlay(ns) };
     }
-    #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        super::windows_screenshot::configure_overlay_window(hwnd.0 as isize);
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = w;
+    #[cfg(not(target_os = "macos"))]
+    let _ = w.show();
 }
 
 fn configure_pin_native(w: &tauri::WebviewWindow, all_spaces: bool, always_on_top: bool) {
@@ -919,7 +933,15 @@ pub(crate) fn start_capture_internal(
         };
         let _ = win.set_position(LogicalPosition::new(x, y));
         let _ = win.set_size(LogicalSize::new(w, h));
-        configure_overlay_native(&win, x, y);
+        if !configure_overlay_native(&win, x, y) {
+            if let Ok(mut guard) = state.0.lock() {
+                if guard.active.as_ref().is_some_and(|s| s.id == session_id) {
+                    guard.active = None;
+                }
+            }
+            close_overlay_windows(app, Some(&session_id));
+            return Err("无法在当前显示器打开截图，请重新截图".into());
+        }
         if !state
             .0
             .lock()
@@ -928,7 +950,7 @@ pub(crate) fn start_capture_internal(
             close_overlay_windows(app, Some(&session_id));
             return Err("截图已取消".into());
         }
-        let _ = win.show();
+        show_overlay(&win);
         // These WebViews are created unfocused so preloading won't take over
         // another app. Making the NSWindow key alone doesn't focus WKWebView.
         let _ = win.as_ref().set_focus();
@@ -1696,7 +1718,7 @@ pub async fn screenshot_refresh(
     if !valid() {
         return Err("截图已取消".into());
     }
-    let _ = window.show();
+    show_overlay(&window);
     let _ = window.set_focus();
     let mut displays = result.map_err(|_| "刷新中断")??;
     let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
@@ -2057,7 +2079,7 @@ pub async fn screenshot_finish(
     }
     if !matches!(outcome, Ok(true)) {
         for w in hidden {
-            let _ = w.show();
+            show_overlay(&w);
         }
         let _ = window.set_focus();
         return outcome.map(|_| json!({"ok": false}));
