@@ -25,6 +25,30 @@ import UIKit
         #expect(PhoneBuild(version: "https://example.org", build: "5") == nil)
     }
 
+    @Test func onlineBuildIsBoundToChannel() async throws {
+        let key = String(repeating: "a", count: 32)
+        let address = "https://test.example/ios/" + key
+        for invalid in ["http://test.example/", "https://login@test.example/", "https://test.example/../",
+                        "https://test.example/%2f/", "https://test.example/?x="] {
+            #expect(PhoneChannel(invalid + key) == nil)
+        }
+        let channel = try #require(PhoneChannel(address))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureProtocol.self]
+        let item = try await channel.latest(bundle: Bundle.main.bundleIdentifier ?? "test", configuration: config)
+        #expect(item.build.number == 90)
+        #expect(item.install.absoluteString == "itms-services://?action=download-manifest&url=" + address + "/90/manifest.plist")
+        #expect(item.page.absoluteString == address + "/90/index.html")
+        #expect(FixtureProtocol.lastRequest?.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(FixtureProtocol.lastRequest?.value(forHTTPHeaderField: "Authorization") == nil)
+        let record = Data(#"{"bundle":"test","version":"1.0.0","build":"7","size":100,"notes":"","expires":100,"url":"https://wrong.example"}"#.utf8)
+        let past = Date(timeIntervalSince1970: 1)
+        #expect(throws: APIError.self) { try channel.parse(record, bundle: "other", now: past) }
+        #expect(throws: APIError.self) { try channel.parse(record, bundle: "test") }
+        let release = try channel.parse(record, bundle: "test", now: past)
+        #expect(release.page.absoluteString == address + "/7/index.html")
+    }
+
     @Test func inboxAndContacts() async throws {
         let api = makeClient()
         let inbox: Inbox = try await api.get("/api/conversations")

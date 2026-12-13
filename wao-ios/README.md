@@ -13,7 +13,7 @@
 
 如果使用导出的工程包且希望先生成 IPA，可在完成 Xcode 首次启动后双击工程内的「生成未签名IPA.command」，也可在工程目录运行 `bash scripts/build-iphone.sh package`。脚本使用压缩包中现成的工程和图标，在本地生成设备版 IPA 和校验文件，不要求安装 XcodeGen。
 
-通过自有签名工具安装时，选择 WAO-iPhone-0.4.1-unsigned.ipa，使用自己的开发证书和包含该设备的有效描述文件重新签名后安装。未签名包无法在手机上直接打开。请勿将账号、私钥、描述文件或个人数据上传到陌生签名网站。
+通过自有签名工具安装时，选择 WAO-iPhone-0.4.2-unsigned.ipa，使用自己的开发证书和包含该设备的有效描述文件重新签名后安装。未签名包无法在手机上直接打开。请勿将账号、私钥、描述文件或个人数据上传到陌生签名网站。
 
 参见 Apple 的[个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account)、[开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)和[运行到设备](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)。
 
@@ -63,7 +63,7 @@ bash scripts/build-iphone.sh package
 2. 双击仓库 `wao-ios/更新 iPhone 开发版.command`。首次会打开本机签名工程，选 WAO → Signing & Capabilities → Team，选择个人团队，保留自动签名和开发版标识。保存。此工程只用于保存签名设置，日常开发继续在仓库里进行。
 3. 再次双击同一文件，选择设备编号。两台一起安装可输入 `1 2`。脚本从这台 Mac 的本地 main 提取已提交的源码，按设备由 Xcode 签名，校验版本和描述文件后安装，并显示到期时间。免费个人团队的描述文件有效期 7 天，重复安装时以 Xcode 实际签发的到期时间为准。到期后仍可从 Mac 重装，无法从过期的 App 内启动续签。
 
-**按版本提示更新**
+**局域网版本提示**
 
 在仓库根目录执行以下命令，启用当前 Mac 登录后的局域网版本提示。Mac 每 30 秒检查本机 main 的 `wao-ios/project.yml`，通过 Bonjour 公布版本号和构建号。同一局域网中的其他人也能看到这两个数字。服务不监听安装请求，不共享 IPA、源代码、会话或手机标识。可将最后一个参数换成 `status` 查看状态、`disable` 停止；脚本升级后重新运行 `enable`。
 
@@ -74,3 +74,38 @@ bash scripts/build-iphone.sh package
 登录 WAO 后允许「本地网络」。应用回到前台时及在前台每 90 秒检查，发现新版时头像上出现升级箭头。点头像 → 版本与更新，可手动检查或关闭自动检查。找不到 Mac 时确认 Mac 已唤醒、处于同一局域网、允许 Bonjour 和本地网络权限。检测只提供提示，安装仍由用户在 Mac 上选择设备。改用不同签名团队不能继承另一应用的私有数据。
 
 每次交付可测试版本，在 `project.yml` 递增 `CURRENT_PROJECT_VERSION`，按需调整三段式 `MARKETING_VERSION`，通过测试后提交到本机 main。仅构建号增加且版本号不回退时提示升级。普通代码提交不会逐条触发提示。此流程不需要推送远端或部署生产服务。
+
+## 蜂窝网络与跨局域网更新
+
+0.4.2 起支持私有 HTTPS 更新目录。首次用原有签名方式安装含此功能的版本，保留原应用、应用标识、签名团队和 App ID 前缀。登录后点头像 → 版本与更新，粘贴发布工具生成的完整私有更新地址，核对域名后启用。每台手机配置一次，地址留在受保护的本机文件中，退出账号仍保留，可随时切回局域网清除。在线检查使用独立连接，不发送登录 Cookie，也不从局域网读取安装地址。
+
+开启自动检查后，WAO 回到前台时和在前台每 90 秒检查一次，也可点「立即检查」。允许 WAO、浏览器及系统使用蜂窝数据。新版本出现时点头像 → 发现新版 → 立即更新，按 iOS 提示确认安装。如系统没有打开安装提示，可在 Safari 打开安装页。请先保存编辑。不会静默安装或在后台推送。客户端只提示应用标识相同、构建号增加、版本未回退、声明有效期未过的包。最终由 iOS 校验签名与设备资格。
+
+**准备更新包**
+
+每个原生版本都需要签名，私有 OTA 下载完整 IPA。请使用有权使用的签名身份。P12 文件和密码只在自己的设备上处理。描述文件必须包含目标 iPhone，多台设备在同一描述文件中才可共用一个安装包。若两份文件各自只含一台设备，请分开准备两个不同的 HTTPS 基础目录。证书或描述文件失效后，可能需要通过 Safari 打开已重新签名版本的安装页。
+
+在仓库根目录执行以下命令。示例域名需替换为获准发布的 HTTPS 静态文件目录。若旧版签名时改过应用标识，需保留该标识并传入相同的 `--bundle`。省略 `--base` 时仅检查文件，不构建或发布。
+
+```bash
+# 查看登记设备总数和描述文件期限，无需私钥
+python3 wao-ios/scripts/iphone_ota.py --profile ~/Downloads/WAO.mobileprovision
+
+# 方式一，使用轻松签导出的已签名 IPA，不需要把 P12 导入 Mac
+python3 wao-ios/scripts/iphone_ota.py --ipa ~/Downloads/WAO-signed.ipa \
+  --base https://updates.example.com/ios --notes '优化聊天图片加载'
+
+# 方式二，P12 已导入登录钥匙串。按与官方远端一致的本机 main 构建并签名
+python3 wao-ios/scripts/iphone_ota.py --profile ~/Downloads/WAO.mobileprovision \
+  --base https://updates.example.com/ios --notes '优化聊天图片加载'
+
+/usr/bin/python3 -B wao-ios/scripts/test_iphone_ota.py
+```
+
+**部署与回退**
+
+工具只在本机生成文件。按团队、App ID 和基础目录隔离渠道。保留 `~/Library/Application Support/WAO-iPhone/OTA`，下次同一渠道复用原地址。每次发版递增 `project.yml` 中的构建号，执行上述选定的命令。只将对应 `site/` 下的内容放在获准发布的 HTTPS 静态目录，先上传构建号子目录，核对 IPA、安装页、图标和清单可用后最后原子替换 `latest.json`。向测试者私下提供 `site` 同级 `address.txt` 的内容。旧版本也可用 Safari 直接打开该地址下的 `构建号/index.html` 安装，再配置更新地址。
+
+- 手机和系统安装服务必须能直接读取这些文件，使用受信任的 HTTPS 证书，不跳转、不依赖网页登录。JSON 返回 `application/json` 并禁用缓存，plist 返回 `text/xml`，IPA 返回 `application/octet-stream`。
+- 随机地址相当于持有即可下载的链接，安装包内有包含设备标识的描述文件。仅向获准测试者提供，关闭目录索引和含完整路径的访问日志，限制访问并在泄露时撤下旧目录、更换渠道。不要上传私钥、独立的描述文件、私有配置、源码或工作目录。
+- 保留旧清单和包。撤回时恢复上一份 `latest.json`，停用问题包。已安装新版的设备要用更高构建号签发修复版。线上核验需用登记过的真机关闭 Wi-Fi，检查更新、确认覆盖安装并核对版本与草稿。

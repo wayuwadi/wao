@@ -26,7 +26,7 @@ private struct Envelope<T: Decodable>: Decodable {
 struct EmptyResponse: Decodable {}
 
 // Never forward a login body or an attachment to a redirect destination.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     typealias Progress = @Sendable (Int) -> Void
     private let progress: Progress?
 

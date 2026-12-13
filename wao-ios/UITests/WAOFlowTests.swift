@@ -46,7 +46,20 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["可用版本"].waitForExistence(timeout: 6))
         tap(app.buttons["checkUpdate"])
         XCTAssertTrue(app.staticTexts["发现新版本"].exists)
+        XCTAssertFalse(app.buttons["installUpdate"].exists)
         snapshot("Updates")
+    }
+
+    func testOnlineUpdate() {
+        let app = launch("-onlineUpdate")
+        tap(app.buttons["account"])
+        tap(app.buttons["showUpdates"])
+        XCTAssertTrue(app.buttons["installUpdate"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["优化聊天图片加载"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["在线更新"].firstMatch.value as? String, "test.example")
+        tap(app.buttons["checkUpdate"])
+        XCTAssertTrue(app.buttons["installUpdate"].waitForExistence(timeout: 5))
+        snapshot("OnlineUpdate")
     }
 
     func testCompactInboxAndCameraFallback() {

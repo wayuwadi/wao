@@ -1,22 +1,81 @@
 import Network
 import SwiftUI
 
-// Discovery is advisory. A network peer cannot supply URLs, code or install commands.
+// Only a locally configured HTTPS channel may offer installation. Bonjour is advisory.
 @MainActor
 final class PhoneUpdates: ObservableObject {
     @Published private(set) var offered: PhoneBuild?
     @Published private(set) var checking = false
     @Published private(set) var status = "尚未检查"
+    @Published private(set) var release: PhoneChannel.Release?
+    @Published private(set) var channel: PhoneChannel?
+    private var online: Task<Void, Never>?
+    private static let directory = URL.applicationSupportDirectory.appending(path: "WAOUpdates")
+    private static var file: URL { directory.appending(path: "channel") }
     private var found = false
     private var browser: NWBrowser?
     private var timeout: Task<Void, Never>?
     let current = PhoneBuild.installed
+
+    init() {
+        if let saved = try? String(contentsOf: Self.file, encoding: .utf8) {
+            channel = PhoneChannel(saved)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") {
+            channel = ProcessInfo.processInfo.arguments.contains("-onlineUpdate")
+                ? PhoneChannel("https://test.example/0123456789abcdef0123456789abcdef") : nil
+        }
+        #endif
+    }
+
+    func configure(_ next: PhoneChannel?) throws {
+        if let next {
+            var directory = Self.directory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+            try Data(next.root.absoluteString.utf8).write(to: Self.file, options: [.atomic, .completeFileProtection])
+        } else if FileManager.default.fileExists(atPath: Self.file.path) {
+            try FileManager.default.removeItem(at: Self.file)
+        }
+        stop()
+        offered = nil
+        release = nil
+        channel = next
+        check()
+    }
 
     func check() {
         stop()
         guard let current else { status = "无法识别当前构建号"; return }
         checking = true
         found = false
+        if let channel {
+            status = "正在检查在线更新…"
+            online = Task {
+                let config = URLSessionConfiguration.ephemeral
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-fixture") { config.protocolClasses = [FixtureProtocol.self] }
+                #endif
+                do {
+                    let item = try await channel.latest(bundle: Bundle.main.bundleIdentifier ?? "", configuration: config)
+                    guard !Task.isCancelled else { return }
+                    receive(item.build, installed: current)
+                    release = offered == nil ? nil : item
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    release = nil
+                    offered = nil
+                    if case APIError.server(let message) = error { status = message }
+                    else { status = "无法检查在线更新，请确认网络、更新地址和安装包标识。" }
+                }
+                checking = false
+                online = nil
+            }
+            return
+        }
         status = "正在查找开发 Mac…"
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-fixture") {
@@ -55,11 +114,15 @@ final class PhoneUpdates: ObservableObject {
     }
 
     func stop() {
+        online?.cancel()
+        online = nil
         timeout?.cancel()
         timeout = nil
         browser?.cancel()
         browser = nil
-        if checking && !found {
+        if checking && channel != nil {
+            status = "已停止检查"
+        } else if checking && !found {
             status = "未找到开发 Mac，请检查同一 Wi-Fi 和本地网络权限。"
             offered = nil
         }
@@ -72,6 +135,18 @@ struct UpdateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("autoCheckPhoneBuild") private var automatic = true
 
+    @State private var address = ""
+    @State private var configError: String?
+    @Environment(\.openURL) private var openURL
+
+    private func configure(_ channel: PhoneChannel?) {
+        do {
+            try updates.configure(channel)
+            address = ""
+            configError = nil
+        } catch { configError = "保存失败，请解锁手机后重试。" }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -79,6 +154,17 @@ struct UpdateSheet: View {
                     LabeledContent("当前版本", value: updates.current?.label ?? "未知")
                     if let next = updates.offered {
                         LabeledContent("可用版本", value: next.label).foregroundStyle(Color.wao)
+                    }
+                    if let release = updates.release {
+                        LabeledContent("安装包", value: ByteCountFormatter.string(fromByteCount: Int64(release.size), countStyle: .file))
+                        if !release.notes.isEmpty { Text(release.notes) }
+                        Button("立即更新") {
+                            openURL(release.install) { accepted in
+                                if !accepted { openURL(release.page) }
+                            }
+                        }.disabled(updates.checking).accessibilityIdentifier("installUpdate")
+                        Link("在浏览器中安装", destination: release.page)
+                        Text("请先保存编辑。按系统提示确认安装，完成后重新打开 WAO。").font(.footnote).foregroundStyle(.secondary)
                     }
                     Toggle("自动检查更新", isOn: $automatic)
                     Button { updates.check() } label: {
@@ -89,9 +175,30 @@ struct UpdateSheet: View {
                         }
                     }.disabled(updates.checking).accessibilityIdentifier("checkUpdate")
                 } footer: { Text(updates.status) }
-                Section("开发版安装和续签") {
-                    Text("让 iPhone 和开发 Mac 连接同一 Wi-Fi。在 Mac 上打开「更新 iPhone 开发版」，选择这台手机。")
-                    Text("首次安装需配对并启用开发者模式。使用免费个人团队时，每 7 天需要重新签名安装。请保留原应用。")
+                Section {
+                    if let host = updates.channel?.root.host {
+                        LabeledContent("在线更新") { Text(verbatim: host) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("在线更新").accessibilityValue(Text(verbatim: host))
+                        Button("切换回局域网", role: .destructive) { configure(nil) }
+                    } else {
+                        SecureField("粘贴私有更新地址", text: $address)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        if let next = PhoneChannel(address) {
+                            Button("启用在线更新 · " + (next.root.host ?? "")) { configure(next) }
+                        } else if !address.isEmpty {
+                            Text("请粘贴完整的 HTTPS 更新目录地址。").foregroundStyle(.secondary)
+                        }
+                    }
+                    if let configError { Text(configError).foregroundStyle(.red) }
+                } footer: {
+                    Text("支持蜂窝网络。只使用自己信任的发布地址。每台 iPhone 都需包含在更新包的描述文件中。")
+                }
+                if updates.channel == nil {
+                    Section("局域网开发版安装和续签") {
+                        Text("让 iPhone 和开发 Mac 连接同一 Wi-Fi。在 Mac 上打开「更新 iPhone 开发版」，选择这台手机。")
+                        Text("首次安装需配对并启用开发者模式。使用免费个人团队时，每 7 天需要重新签名安装。请保留原应用。")
+                    }
                 }
             }
             .navigationTitle("版本与更新").navigationBarTitleDisplayMode(.inline)

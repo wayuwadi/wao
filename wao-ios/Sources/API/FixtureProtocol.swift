@@ -42,6 +42,16 @@ final class FixtureProtocol: URLProtocol {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         Self.lastRequest = request
+        if let url = request.url, url.lastPathComponent == "latest.json" {
+            let item: Object = ["version":"0.9.0", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
+                                "notes":"优化聊天图片加载", "size":1654321, "expires":4102444800]
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type":"application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: item))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         #if os(iOS)
         if let url = request.url, ["/api/conversations/chat/files/3/1", "/api/conversations/avatars/peer",
                                   "/api/images/mark/preview", "/api/images/mark/raw",
