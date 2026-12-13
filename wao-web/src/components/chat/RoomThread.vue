@@ -2510,7 +2510,7 @@ onBeforeUnmount(() => {
             <i class="ri-arrow-up-s-line" aria-hidden="true"></i>
           </button>
         </span>
-        <WaoPopover v-if="captureMenu && captureAnchor" :anchor="captureAnchor" width="124px" above class="im-capture-menu"
+        <WaoPopover v-if="captureMenu && captureAnchor" :anchor="captureAnchor" width="max-content" above class="im-capture-menu"
           aria-label="截图方式" @close="captureMenu = false">
           <button v-for="option in captureModes" :key="option.label" type="button" @click="capture(option.mode)">
             <i :class="option.icon" aria-hidden="true"></i>{{ option.label }}
