@@ -7,6 +7,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 it.each([
   ['/api/images', { source: '小记' }],
+  ['/api/reference-images', {}],
   ['/api/tasks/task-1/comments/images', {}],
   ['/api/conversations/room/files', { nonce: 'retry-id', body: '图文', reply: '7' }],
 ] as const)('桌面代理收到完整图片、文件名和所有字段 %s', async (path, fields) => {

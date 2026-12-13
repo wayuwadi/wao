@@ -354,6 +354,7 @@ export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
   const path = config.url ?? "";
   if (config.method !== "post" || !(config.data instanceof FormData) ||
       !(path === "/api/images" ||
+        path === "/api/reference-images" ||
         /^\/api\/conversations\/[^/]+\/files$/.test(path) ||
         /^\/api\/tasks\/[^/]+\/comments\/images$/.test(path))) return;
   const form = new Response(config.data);
