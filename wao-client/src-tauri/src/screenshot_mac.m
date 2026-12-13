@@ -759,7 +759,7 @@ void wao_screenshot_feedback(void) {
 
 // Called from a blocking worker. Keep the main run loop free while macOS
 // connects the out-of-process save panel and waits for the user's decision.
-char *wao_screenshot_save_path(const char *name, const char *directory, int gif) {
+char *wao_screenshot_save_path(const char *name, const char *directory, int gif, void *overlay) {
   @autoreleasepool {
     if (NSThread.isMainThread) return NULL;
     __block char *result = NULL;
@@ -771,10 +771,24 @@ char *wao_screenshot_save_path(const char *name, const char *directory, int gif)
       if (*directory) panel.directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:directory] isDirectory:YES];
       panel.allowedContentTypes = @[gif == 2 ? UTTypeMPEG4Movie : gif ? UTTypeGIF : UTTypePNG];
       panel.canCreateDirectories = YES;
-      [panel beginWithCompletionHandler:^(NSModalResponse response) {
+      void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
         if (response == NSModalResponseOK) result = wao_strdup_nsstring(panel.URL.path);
         dispatch_semaphore_signal(done);
-      }];
+      };
+      if (!overlay) {
+        [panel beginWithCompletionHandler:finish];
+        return;
+      }
+      // A standalone save panel can switch to WAO's desktop. Resolve the
+      // original overlay on the main thread in case it closed during dispatch.
+      for (NSWindow *win in NSApp.windows) {
+        if ((__bridge void *)win == overlay && win.visible &&
+            objc_getAssociatedObject(win, &waoOverlayTrackerKey)) {
+          [panel beginSheetModalForWindow:win completionHandler:finish];
+          return;
+        }
+      }
+      finish(NSModalResponseCancel);
     });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     return result;

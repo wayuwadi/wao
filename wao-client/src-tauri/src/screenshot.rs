@@ -1413,7 +1413,12 @@ fn save_download(dir: &std::path::Path, bytes: &[u8], gif: bool) -> Result<(), S
     Ok(())
 }
 
-fn save_path(prefs: Preferences, fallback: &str, format: i32) -> Option<std::path::PathBuf> {
+fn save_path(
+    prefs: Preferences,
+    fallback: &str,
+    format: i32,
+    overlay: Option<&tauri::WebviewWindow>,
+) -> Option<std::path::PathBuf> {
     let prefix = if prefs.prefix.is_empty() {
         fallback
     } else {
@@ -1438,8 +1443,13 @@ fn save_path(prefs: Preferences, fallback: &str, format: i32) -> Option<std::pat
                 name: *const c_char,
                 directory: *const c_char,
                 gif: i32,
+                overlay: *mut std::ffi::c_void,
             ) -> *mut c_char;
         }
+        let owner = match overlay {
+            Some(window) => window.ns_window().ok()?,
+            None => std::ptr::null_mut(),
+        };
         let filename = CString::new(name).ok()?;
         let dir = CString::new(directory.unwrap_or_default().to_string_lossy().as_bytes()).ok()?;
         unsafe {
@@ -1447,6 +1457,7 @@ fn save_path(prefs: Preferences, fallback: &str, format: i32) -> Option<std::pat
                 filename.as_ptr(),
                 dir.as_ptr(),
                 format,
+                owner,
             ))
             .map(Into::into)
         }
@@ -1946,6 +1957,10 @@ pub async fn screenshot_finish(
     let download = args["download"] == true || quick;
     if action == "save" && !download {
         for (label, w) in app.webview_windows() {
+            // The macOS save sheet needs a visible parent on the original Space.
+            if cfg!(target_os = "macos") && label == window.label() {
+                continue;
+            }
             if label.starts_with(&format!("screenshot-overlay-{session_id}-"))
                 && w.is_visible().unwrap_or(false)
             {
@@ -1985,6 +2000,7 @@ pub async fn screenshot_finish(
             .map(|_| true),
         "save" => {
             let prefs = preferences(&app);
+            let owner = window.clone();
             match tauri::async_runtime::spawn_blocking(move || {
                 save_path(
                     prefs,
@@ -1994,6 +2010,7 @@ pub async fn screenshot_finish(
                         "WAO截图"
                     },
                     if movie { 2 } else { gif as i32 },
+                    Some(&owner),
                 )
             })
             .await
@@ -2346,7 +2363,7 @@ pub async fn screenshot_pin_action(
             let prefs = preferences(&app);
             let saved = tauri::async_runtime::spawn_blocking(
                 move || -> std::result::Result<bool, String> {
-                    let Some(path) = save_path(prefs, "WAO贴图", region::is_gif(&png) as i32)
+                    let Some(path) = save_path(prefs, "WAO贴图", region::is_gif(&png) as i32, None)
                     else {
                         return Ok(false);
                     };
