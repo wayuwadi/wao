@@ -8,18 +8,20 @@ function parseVersion(version) {
   return [Number(major), Number(minor), Number(patch), alpha === undefined ? Infinity : Number(alpha)]
 }
 
+export function newerVersion(version, installed) {
+  const current = parseVersion(installed)
+  const next = parseVersion(version)
+  const difference = next.findIndex((part, index) => part !== current[index])
+  return difference !== -1 && next[difference] > current[difference]
+}
+
 export function mainVersion(base, sequence, installed) {
   if (!/^[1-9]\d*$/.test(sequence ?? '')) throw Error('无法确定 main 的构建序号')
   const [major, minor, patch, alpha] = parseVersion(base)
   const version = `${major}.${minor}.${alpha === Infinity ? patch + 1 : patch}-alpha.${sequence}`
 
-  if (installed !== undefined) {
-    const current = parseVersion(installed)
-    const next = parseVersion(version)
-    const difference = next.findIndex((part, index) => part !== current[index])
-    if (difference === -1 || next[difference] < current[difference]) {
-      throw Error(`main 构建版本 ${version} 需要高于本机已安装版本 ${installed}`)
-    }
+  if (installed !== undefined && !newerVersion(version, installed)) {
+    throw Error(`main 构建版本 ${version} 需要高于本机已安装版本 ${installed}`)
   }
   return version
 }

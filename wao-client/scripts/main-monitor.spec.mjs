@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { monitor } from './main-monitor.mjs'
-import { cleanUpdateFiles } from './mac-update-files.mjs'
+import { cleanUpdateFiles, packageStamp } from './mac-update-files.mjs'
 
 function fixture({ onTestFinished }) {
   const root = mkdtempSync(join(tmpdir(), 'wao-monitor-'))
@@ -25,44 +25,93 @@ function fixture({ onTestFinished }) {
       default: throw Error(command)
     }
   })
-  return { root, git, read, write, request, remote, exists }
+  const local = { installed: '2.0.0-alpha.104', stamp: () => 'signed-v1' }
+  const run = build => monitor(root, git, build, local)
+  return { root, git, read, write, request, remote, exists, local, run }
 }
 
-it('定时检查不合并不构建，重复检查相同提交只查询远程指针', ctx => {
-  const { root, git, read, request, exists } = fixture(ctx)
+it('首次检测就提前准备，不生成重启请求，已就绪时不会重复构建', ctx => {
+  const { git, read, exists, run, local } = fixture(ctx)
   const build = vi.fn()
-  monitor(root, git, build)
-  monitor(root, git, build)
+  run(build)
+  run(build)
   expect(read('available.json')).toMatchObject({ version: '2.0.0-alpha.105', changes: ['新功能', '修复缺陷'] })
   expect(git.mock.calls.filter(([command]) => command === 'fetch')).toHaveLength(1)
-  expect(git.mock.calls.some(([command]) => command === 'merge')).toBe(false)
+  expect(git.mock.calls.filter(([command]) => command === 'merge')).toHaveLength(1)
+  expect(build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: 'a'.repeat(40) }), '')
+  for (const path of ['request', 'progress.json', 'result.json']) expect(exists(path)).toBe(false)
+  local.stamp = () => 'replaced'
+  run(build)
+  expect(build).toHaveBeenCalledTimes(2)
+})
+it('已安装相同或更高版本时不会重建，更新到新提交时自动跟进', ctx => {
+  const { local, remote, run } = fixture(ctx)
+  const build = vi.fn()
+  local.installed = '2.0.0-alpha.106'
+  run(build)
+  local.installed = '2.0.0-alpha.105'
+  run(build)
   expect(build).not.toHaveBeenCalled()
-  expect(exists('progress.json')).toBe(false)
-  request()
-  monitor(root, git, build)
-  expect(read('progress.json')).toEqual({ id: 'e'.repeat(64), stage: 'sync' })
-  expect(build).toHaveBeenCalledWith(expect.objectContaining({ commit: 'a'.repeat(40) }), 'e'.repeat(64))
-  expect(exists('request')).toBe(false)
-  expect(read('result.json').commit).toBe('a'.repeat(40))
-  monitor(root, git, build)
+  remote.commit = 'b'.repeat(40)
+  run(build)
   expect(build).toHaveBeenCalledOnce()
 })
+it('后台准备期间点击升级，复用同一构建并只向点击的请求报告结果', ctx => {
+  const { run, request, read, exists, remote } = fixture(ctx)
+  const build = vi.fn(request)
+  run(build)
+  expect(read('result.json')).toEqual({ id: 'e'.repeat(64), commit: remote.commit })
+  expect(exists('request')).toBe(false)
+  run(build)
+  expect(build).toHaveBeenCalledOnce()
+})
+it('预构建失败后主动点击可立即重试，同一版本只写一次结果', ctx => {
+  const { run, read, request, exists } = fixture(ctx)
+  const build = vi.fn().mockImplementationOnce(() => { throw Error('失败') })
+  expect(() => run(build)).toThrow()
+  expect(read('available.json').failedAt).toBeGreaterThan(0)
+  expect(exists('result.json')).toBe(false)
+  run(build)
+  expect(build).toHaveBeenCalledOnce()
+  request()
+  run(build)
+  expect(read('progress.json')).toEqual({ id: 'e'.repeat(64), stage: 'sync' })
+  expect(read('available.json').failedAt).toBeUndefined()
+  expect(exists('request')).toBe(false)
+  expect(read('result.json').commit).toBe('a'.repeat(40))
+})
+it('上次结果已经写入时回收遗留请求，避免把后续点击关联到旧包', ctx => {
+  const { request, write, exists, read, run } = fixture(ctx)
+  request()
+  const last = { id: 'e'.repeat(64), commit: 'd'.repeat(40) }
+  write('result.json', JSON.stringify(last))
+  run(vi.fn())
+  expect(exists('request')).toBe(false)
+  expect(read('result.json')).toEqual(last)
+})
+it('不在有本地修改的目录中自动构建', ctx => {
+  const { run, git } = fixture(ctx)
+  const build = vi.fn()
+  git.mockReturnValueOnce('https://github.com/wayuwadi/wao.git').mockReturnValueOnce('main').mockReturnValueOnce(' M file')
+  expect(() => run(build)).toThrow()
+  expect(build).not.toHaveBeenCalled()
+})
 it('打包时 main 前进只重试一次，结果与本次请求和实际提交对应', ctx => {
-  const { root, git, read, request, remote } = fixture(ctx)
+  const { run, read, request, remote } = fixture(ctx)
   request()
   const build = vi.fn().mockImplementationOnce(() => { remote.commit = 'b'.repeat(40); throw Error('已更新') })
-  monitor(root, git, build)
+  run(build)
   expect(build).toHaveBeenCalledTimes(2)
   expect(read('result.json')).toEqual({ id: 'e'.repeat(64), commit: remote.commit })
   expect(read('available.json').version).toBe('2.0.0-alpha.106')
 })
 it('失败任务报告原因且不会每分钟反复打包', ctx => {
-  const { root, git, read, request } = fixture(ctx)
+  const { run, read, request } = fixture(ctx)
   request()
   const build = vi.fn(() => { throw Error('打包失败') })
-  expect(() => monitor(root, git, build)).toThrow()
+  expect(() => run(build)).toThrow()
   expect(read('result.json').error).toContain('构建失败')
-  monitor(root, git, build)
+  run(build)
   expect(build).toHaveBeenCalledOnce()
 })
 it.skipIf(process.platform !== 'darwin')('只回收已安装的更新与遗留临时包，保留回退包、签名与非更新文件', ctx => {
@@ -72,12 +121,19 @@ it.skipIf(process.platform !== 'darwin')('只回收已安装的更新与遗留�
   const keep = ['previous.zip', 'signing.pem', 'history.zip', 'latest.json']
   for (const name of [...keep, 'pending-42.zip', 'latest-42.tmp', 'update.zip']) write(name, 'test')
   write('latest.json', JSON.stringify({payload:JSON.stringify({commit:'b'.repeat(40)})}))
+  expect(packageStamp(root)).toBeTruthy()
   installed('a'.repeat(40))
   cleanUpdateFiles(root, plist)
   expect(exists('pending-42.zip')).toBe(false)
   expect(exists('latest-42.tmp')).toBe(false)
   expect(exists('update.zip')).toBe(true)
   installed('b'.repeat(40))
+  cleanUpdateFiles(root, plist)
+  expect(exists('update.zip')).toBe(false)
+  expect(packageStamp(root)).toBeUndefined()
+  write('Info.plist', `<?xml version="1.0"?><plist version="1.0"><dict><key>WAOMainCommit</key><string>${'d'.repeat(40)}</string><key>CFBundleShortVersionString</key><string>2.0.0-alpha.107</string></dict></plist>`)
+  write('update.zip', 'outdated')
+  write('latest.json', JSON.stringify({payload:JSON.stringify({commit:'c'.repeat(40),version:'2.0.0-alpha.106'})}))
   cleanUpdateFiles(root, plist)
   expect(exists('update.zip')).toBe(false)
   for (const name of keep) expect(exists(name)).toBe(true)

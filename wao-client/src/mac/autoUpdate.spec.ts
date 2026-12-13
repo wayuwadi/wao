@@ -190,7 +190,7 @@ const mainTip = {
   version: "2.0.0-alpha.25", current: "2.0.0-alpha.23",
   behind: 2, changes: ["优化小记工具", "修复聊天滚动"], needsBuild: true,
 };
-it("只报告落后版本，点击一次后后台构建，验签成功才等待保存、安装与重启", async () => {
+it("更新包仍在准备时，点击加入构建，验签成功才等待保存、安装与重启", async () => {
   const opts = setup();
   let finish!: (v: {version: string}) => void;
   const buildMain = vi.fn(() => new Promise<{version:string}>(resolve => { finish = resolve }));
@@ -296,6 +296,7 @@ it("构建阶段来自本次请求，重试重新计时，退出后忽略迟到�
   const first = u.restart();
   expect(u.state.buildStage).toBe("prepare");
   expect(u.state.buildStartedAt).toBeGreaterThan(0);
+  await Promise.resolve();
   notify("waiting");
   expect(u.state.message).toContain("等待已有构建");
   notify("package");
@@ -304,6 +305,7 @@ it("构建阶段来自本次请求，重试重新计时，退出后忽略迟到�
   await first;
   expect(u.state.phase).toBe("available");
   const retry = u.restart();
+  await Promise.resolve();
   expect(u.state.buildStage).toBe("prepare");
   u.reset();
   notify("verify");
@@ -311,4 +313,32 @@ it("构建阶段来自本次请求，重试重新计时，退出后忽略迟到�
   await retry;
   expect(u.state).toMatchObject({ phase: "idle", buildStartedAt: 0, buildStage: "prepare" });
   expect(opts.install).not.toHaveBeenCalled();
+});
+
+it("后台刚就绪时点击复查本机签名包，离线也无需再次请求构建", async () => {
+  const opts = setup();
+  const prepareLocal = vi.fn().mockResolvedValueOnce(mainTip).mockResolvedValue({...mainTip, needsBuild:false});
+  const buildMain = vi.fn();
+  const u = autoUpdate({ ...opts, online: () => false, prepareLocal, buildMain });
+  await u.check();
+  expect(u.state.phase).toBe("available");
+  expect(opts.save).not.toHaveBeenCalled();
+  await u.restart();
+  expect(buildMain).not.toHaveBeenCalled();
+  expect(opts.install).toHaveBeenCalledExactlyOnceWith(mainTip.version);
+  expect(relaunch).toHaveBeenCalledOnce();
+});
+it("后台失败提示重试，恢复就绪后不主动保存或重启", async () => {
+  const opts = setup();
+  const prepareLocal = vi.fn().mockResolvedValueOnce(mainTip)
+    .mockResolvedValueOnce({...mainTip, preparationFailed:true})
+    .mockResolvedValue({...mainTip, needsBuild:false});
+  const u = autoUpdate({ ...opts, prepareLocal });
+  await u.check();
+  await u.check(true);
+  expect(u.state.problem).toContain("重试");
+  await u.check(true);
+  expect(u.state).toMatchObject({ phase:"ready", problem:"" });
+  expect(opts.save).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
 });

@@ -11,6 +11,8 @@ pub(super) struct Tip {
     commit: String,
     version: String,
     changes: Vec<String>,
+    #[serde(rename = "failedAt")]
+    failed_at: Option<u64>,
 }
 
 fn sequence(version: &Version) -> Option<usize> {
@@ -28,7 +30,8 @@ impl Tip {
         Some(json!({
             "version": self.version, "current": current.to_string(),
             "behind": behind, "changes": changes, "commit": self.commit,
-            "needsBuild": ready != Some(&self.commit)
+            "needsBuild": ready != Some(&self.commit),
+            "preparationFailed": self.failed_at.is_some() && ready != Some(&self.commit)
         }))
     }
 }
@@ -192,6 +195,7 @@ mod tests {
     fn compares_running_version_and_only_shows_missing_changes() {
         let tip = Tip {
             commit: "a".repeat(40),
+            failed_at: Some(123),
             version: "2.0.0-alpha.100".into(),
             changes: vec!["new".into(), "older".into(), "already installed".into()],
         };
@@ -200,6 +204,11 @@ mod tests {
         assert_eq!(result["behind"], 2);
         assert_eq!(result["changes"], json!(["new", "older"]));
         assert_eq!(result["needsBuild"], true);
+        assert_eq!(result["preparationFailed"], true);
+        assert_eq!(
+            tip.display(&current, Some(&tip.commit)).unwrap()["preparationFailed"],
+            false
+        );
         assert_eq!(
             tip.display(&current, Some(&tip.commit)).unwrap()["needsBuild"],
             false

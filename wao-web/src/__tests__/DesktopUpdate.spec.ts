@@ -77,7 +77,7 @@ it('可在按下升级前查看版本差距和更新列表，构建中不重复�
   const view = mount(DesktopUpdate, { props: { host, compact: true } })
   view.getComponent({ name:'Popover' }).vm.$emit('open-change', true)
   await view.vm.$nextTick()
-  expect(view.text()).toContain('落后 2 个版本')
+  expect(view.text()).toContain('后台准备中 · 落后 2 个版本')
   expect(view.findAll('li').map(item => item.text())).toEqual(update.changes)
   expect(restartUpdate).not.toHaveBeenCalled()
   await view.get('button').trigger('click')
@@ -129,4 +129,20 @@ it('构建时显示实际阶段和累计时间，提示收起后重开不会重�
   expect(restartUpdate).toHaveBeenCalledOnce()
   view.unmount()
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('后台准备好后展示可直接重启，不会主动安装', async () => {
+  const restartUpdate = vi.fn()
+  const update = { phase: 'available', current: '2.0.0-alpha.10', version: '2.0.0-alpha.12', behind: 2, notes: '', message: '' }
+  const host = { update, restartUpdate } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
+  await view.setProps({ host: { ...host, update: { ...host.update, phase: 'ready' } } })
+  view.getComponent({ name: 'Popover' }).vm.$emit('open-change', true)
+  await view.vm.$nextTick()
+  expect(view.text()).toContain('更新已就绪')
+  expect(view.get('button').attributes('aria-label')).toContain('重启并升级')
+  expect(restartUpdate).not.toHaveBeenCalled()
+  await view.get('button').trigger('click')
+  expect(restartUpdate).toHaveBeenCalledOnce()
+  view.unmount()
 })

@@ -32,7 +32,7 @@ const action = computed(() => {
 const label = computed(() => building.value
   ? `${stage.value.title}，查看升级进度`
   : update.value.behind
-  ? `${action.value}到 ${update.value.version}，落后 ${update.value.behind} 个版本，构建完成后自动保存并重启`
+  ? `${action.value}到 ${update.value.version}，落后 ${update.value.behind} 个版本${available.value ? '，就绪后自动保存并重启' : '，更新包已就绪'}`
   : `${action.value}到 ${update.value.version}`)
 function start() {
   if (building.value) {
@@ -93,14 +93,14 @@ onBeforeUnmount(() => clearTimeout(timer))
       </div>
       <div v-else class="update-tip" role="status">
         <template v-if="update.behind">
-          <strong>发现更新 · 落后 {{ update.behind }} 个版本</strong>
+          <strong>{{ available ? (update.problem ? '准备未完成' : '后台准备中') : '更新已就绪' }} · 落后 {{ update.behind }} 个版本</strong>
           <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
           <ul v-if="update.changes?.length" aria-label="最近更新" tabindex="0">
             <li v-for="(change, index) in update.changes" :key="index">{{ change }}</li>
           </ul>
           <div v-if="update.behind > (update.changes?.length || 0)" class="update-versions">仅列出最近 {{ update.changes?.length }} 项</div>
-          <p v-if="available">点击后在后台构建，完成后自动保存并重启。</p>
-          <p v-else>更新包已就绪，点击后保存并重启。</p>
+          <p v-if="available">可继续使用 WAO。现在点击升级，将在更新包就绪后自动保存并重启。</p>
+          <p v-else>点击后保存当前工作并重启，无需等待构建。</p>
         </template>
         <template v-else>
           <strong>{{ action }}到 {{ update.version }}</strong>

@@ -25,7 +25,7 @@ export const updateInterval = 60_000;
 
 type Release = {
   version: string; notes?: string; current?: string; behind?: number;
-  changes?: string[]; needsBuild?: boolean;
+  changes?: string[]; needsBuild?: boolean; preparationFailed?: boolean;
 };
 const emptyDetails = { buildStartedAt: 0, buildStage: "prepare" as BuildStage, current: "", behind: 0, changes: [] as string[], problem: "" };
 export function autoUpdate(options: {
@@ -53,10 +53,11 @@ export function autoUpdate(options: {
   let pending: Promise<void> | undefined;
   let installed = false;
   let needsBuild = false;
+  let preparationFailed = false;
   function reset() {
     epoch++;
     next = nextLocal = 0;
-    checking = installed = needsBuild = false;
+    checking = installed = needsBuild = preparationFailed = false;
     Object.assign(state, {
       ...emptyDetails,
       step: "wait",
@@ -105,7 +106,7 @@ export function autoUpdate(options: {
         next = Date.now() + updateInterval;
       }
       if (ready && (!release || (release.version === state.version &&
-          !!release.needsBuild === needsBuild))) return;
+          !!release.needsBuild === needsBuild && !!release.preparationFailed === preparationFailed))) return;
       if (!release && localFailed) {
         state.phase = "error";
         state.message = "本机更新未通过校验，请重新准备更新包。当前版本可继续使用。";
@@ -113,6 +114,7 @@ export function autoUpdate(options: {
       }
       if (!release && !remote && !manual) return;
       needsBuild = !!release?.needsBuild;
+      preparationFailed = !!release?.preparationFailed;
       state.current = release?.current || "";
       state.behind = release?.behind || 0;
       state.changes = release?.changes || [];
@@ -122,7 +124,8 @@ export function autoUpdate(options: {
       if (active()) return;
       if (release?.needsBuild) {
         state.phase = "available";
-        state.message = `落后 main ${state.behind} 个版本 · ${state.version}`;
+        state.problem = release.preparationFailed ? "后台准备失败，稍后会自动重试，也可以点击重试。" : "";
+        state.message = state.problem || `正在后台准备 ${state.version}，就绪后可一键升级。`;
         return;
       }
       state.phase = release ? "ready" : "idle";
@@ -160,11 +163,15 @@ export function autoUpdate(options: {
       try {
         if (checking) await pending;
         if (run !== epoch) return;
-        const built = await options.buildMain?.(report);
+        // The agent may have finished since the last poll. Reuse verified local bytes even offline.
+        const local = needsBuild ? await options.prepareLocal?.() : null;
+        if (run !== epoch) return;
+        const built = !needsBuild ? { version: state.version, notes: state.notes }
+          : local?.version === state.version && !local.needsBuild ? local : await options.buildMain?.(report);
         if (run !== epoch) return;
         if (!built?.version || built.needsBuild) throw Error();
         if (built.version !== state.version) Object.assign(state, emptyDetails);
-        needsBuild = false;
+        needsBuild = preparationFailed = false;
         state.version = built.version;
         state.notes = built.notes || "";
       } catch (error) {

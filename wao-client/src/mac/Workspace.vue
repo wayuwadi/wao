@@ -1735,7 +1735,7 @@ defineExpose({
         <summary>落后 {{ updater.state.behind }} 个版本 · 最近更新</summary>
         <ul><li v-for="(change, index) in updater.state.changes" :key="index">{{ change }}</li></ul>
       </details>
-      <WaoButton v-if="updater.state.phase === 'available'" :disabled="applyingUi" @click="updater.restart">构建并自动重启升级</WaoButton>
+      <WaoButton v-if="updater.state.phase === 'available'" :disabled="applyingUi" @click="updater.restart">{{ updater.state.problem ? '重试升级' : '就绪后重启升级' }}</WaoButton>
       <WaoButton v-else-if="updater.state.phase === 'ready'" :disabled="applyingUi" @click="updater.restart">重启并升级</WaoButton>
       <WaoButton
         v-else

@@ -7,10 +7,13 @@ mode=${1:-local}
 unset WAO_LOCAL_UPDATE_PIN WAO_MAIN_COMMIT
 # Report only stages for the active LaunchAgent request, never manual packages.
 report_stage() {
-  [[ "$mode" == main-update && "${WAO_MAIN_REQUEST_ID:-}" =~ ^[a-f0-9]{64}$ ]] || return 0
-  local root="$HOME/Library/Application Support/WAO-Main-Build" tmp
+  [[ "$mode" == main-update && "${WAO_MAC_SYNC_DEPS:-}" == 1 ]] || return 0
+  local root="$HOME/Library/Application Support/WAO-Main-Build" tmp id="${WAO_MAIN_REQUEST_ID:-}"
+  # The user may have clicked while this package was being prepared.
+  if [[ -z "$id" && -f "$root/request" ]]; then id=$(cat "$root/request") || return 0; fi
+  [[ "$id" =~ ^[a-f0-9]{64}$ ]] || return 0
   tmp=$(mktemp "$root/progress.XXXXXX") || return 0
-  if ! printf '{"id":"%s","stage":"%s"}\n' "$WAO_MAIN_REQUEST_ID" "$1" > "$tmp" ||
+  if ! printf '{"id":"%s","stage":"%s"}\n' "$id" "$1" > "$tmp" ||
      ! mv -f "$tmp" "$root/progress.json"; then
     rm -f "$tmp" || true
   fi
@@ -127,6 +130,7 @@ if [[ "$mode" == main-update ]]; then
   [[ "$version" == "$requested_version" ]] || { echo 'Mac 应用包版本与 main 构建版本不符' >&2; exit 1; }
   verify_main
   node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}" "$commit"
+  node scripts/local-mac-update.mjs ready "$version" "$commit"
   echo "Mac 应用包：$PWD/$app"
   exit 0
 fi

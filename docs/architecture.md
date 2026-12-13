@@ -11,8 +11,8 @@ flowchart LR
   Server --> Database[(MySQL)]
   Server --> External[用户配置的外部服务]
   Main[公开 main] --> Monitor[各 Mac 检查版本和提交摘要]
-  Monitor -->|用户点击升级| MacBuild[独立检出构建与签名]
-  MacBuild --> Mac
+  Monitor -->|发现新版本| MacBuild[独立检出后台构建与验签]
+  MacBuild -->|用户点击升级| Mac
   Main --> Publisher[按需授权的生产发布]
   Publisher --> Artifacts[独立版本制品]
   Artifacts --> Runtime[既有运行协调器]
