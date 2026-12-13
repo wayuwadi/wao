@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import AVFoundation
 
 struct ConversationView: View {
     let chat: Conversation
@@ -16,6 +17,9 @@ struct ConversationView: View {
     @State private var sendError: String?
     @State private var storageError: String?
     @State private var picker: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var cameraProblem: CameraProblem?
+    @State private var capture: UIImage?
     @StateObject private var audio = ChatAudio()
     @State private var emojis = false
     @State private var voiceMode = false
@@ -45,6 +49,17 @@ struct ConversationView: View {
             composer
         }
         .environmentObject(audio)
+        .fullScreenCover(isPresented: $showCamera, onDismiss: {
+            guard let image = capture else { return }
+            capture = nil
+            Task { await preparePhotos([], capture: image) }
+        }) {
+            ChatCamera { image in
+                capture = image
+                showCamera = false
+            }.ignoresSafeArea()
+        }
+        .alert(item: $cameraProblem) { $0.alert }
         .sheet(item: $reactionTarget) { message in
             VStack(spacing: 14) {
                 Text(message.summary).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
@@ -242,11 +257,15 @@ struct ConversationView: View {
                 } label: {
                     Image(systemName: emojis ? "keyboard" : "face.smiling").font(.title2).frame(width: 40, height: 44)
                 }.accessibilityLabel("表情").accessibilityIdentifier("emojiPicker")
+                Button { Task { await openCamera() } } label: {
+                    Image(systemName: "camera").font(.title2).frame(width: 40, height: 44)
+                }.accessibilityLabel("拍照").accessibilityIdentifier("camera")
+                 .disabled(mediaDisabled)
                 PhotosPicker(selection: $picker, maxSelectionCount: max(1, 9 - draft.photos.count),
                              selectionBehavior: .ordered, matching: .images) {
                     if preparing { ProgressView().frame(width: 40, height: 44) }
                     else { Image(systemName: "photo").font(.title2).frame(width: 40, height: 44) }
-                }.accessibilityLabel("选择照片").disabled(preparing || draft.photos.count >= 9 || draft.voice != nil)
+                }.accessibilityLabel("选择照片").accessibilityIdentifier("photos").disabled(mediaDisabled)
                 if draft.canSend || sending {
                     Button { Task { await send() } } label: {
                         if sending { ProgressView().frame(width: 42, height: 44) }
@@ -312,34 +331,50 @@ struct ConversationView: View {
         catch { storageError = "草稿写入失败，请勿离开此页" }
     }
 
-    private func preparePhotos(_ items: [PhotosPickerItem]) async {
+    private var mediaDisabled: Bool {
+        preparing || requesting || !picker.isEmpty || draft.photos.count >= 9 || draft.voice != nil
+    }
+
+    private func openCamera() async {
+        guard !mediaDisabled, !sending else { return }
+        focused = false
+        emojis = false
+        audio.stop()
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            cameraProblem = .unavailable
+            return
+        }
+        requesting = true
+        defer { requesting = false }
+        let allowed = await AVCaptureDevice.requestAccess(for: .video)
+        guard visible, !sending else { return }
+        guard allowed else { cameraProblem = .denied; return }
+        showCamera = true
+    }
+
+    private func preparePhotos(_ items: [PhotosPickerItem], capture: UIImage? = nil) async {
         preparing = true
         defer { preparing = false; picker = [] }
         do {
-            var images = draft.photos
+            var images: [Data] = []
+            if let capture { images.append(try await ChatCamera.jpeg(capture)) }
             for item in items {
                 try Task.checkCancellation()
-                guard let raw = try await item.loadTransferable(type: Data.self),
-                      let image = UIImage(data: raw),
-                      let resized = await image.byPreparingThumbnail(ofSize: CGSize(width: 2400, height: 2400)),
-                      let jpeg = resized.jpegData(compressionQuality: 0.86), jpeg.count <= 20 * 1024 * 1024 else {
-                    throw APIError.server("无法读取图片或图片过大")
+                guard let raw = try await item.loadTransferable(type: Data.self), let image = UIImage(data: raw) else {
+                    throw APIError.server("无法读取图片")
                 }
-                images.append(jpeg)
-                guard images.reduce(0, { $0 + $1.count }) <= 60 * 1024 * 1024 else {
-                    throw APIError.server("图片合计超过 60 MB，请分批选择")
-                }
+                images.append(try await ChatCamera.jpeg(image))
+                try draft.validatePhotos(images)
             }
             try Task.checkCancellation()
-            draft.photos = images
-            draft.revise()
+            try draft.appendPhotos(images)
             sendError = nil
             persist()
         } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
     }
 
     private func send() async {
-        guard draft.canSend, !sending else { return }
+        guard draft.canSend, !sending, !preparing, !requesting, picker.isEmpty else { return }
         guard draft.text.trimmed.utf16.count <= 12000 else {
             sendError = "消息超过 12,000 字，请分段发送"
             return

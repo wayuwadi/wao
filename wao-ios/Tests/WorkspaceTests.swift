@@ -3,6 +3,7 @@ import Foundation
 import Testing
 #if os(iOS)
 import AVFAudio
+import UIKit
 #endif
 @testable import WAO
 
@@ -183,6 +184,52 @@ import AVFAudio
         model.merge(try page(100, 1))
         #expect(model.messages.count == 1 && model.hasEarlier)
     }
+
+    @Test func noteImagesAndTextOrder() async throws {
+        let api = makeClient()
+        let note: Note = try await api.get("/api/docs/illustrated")
+        let rendered = note.renderedBody
+        #expect(rendered.images.map(\.key) == ["mark", "colors"])
+        #expect(rendered.parts == [.image(0), .text("把标志和配色放在一起，看看它们搭不搭。"), .image(1)])
+        #expect(!rendered.summary.contains("/api/images"))
+        #expect(NoteDraft.editing(note).text.contains("wao-image-size:50%xauto"))
+        let source = "🌲前文![图](https://wao.wayuwa.cn/api/images/example-1/preview?v=2)后文"
+        #expect(NoteBody(source).parts == [.text("🌲前文"), .image(0), .text("后文")])
+        for path in ["https://other.example/api/images/mark/raw", "/api/images/../raw",
+                     "/api/images/a%2Fb/raw", "/api/auth/session", "//other.example/preview"] {
+            #expect(NoteImage(source: path, alt: nil) == nil)
+        }
+        let rich = #"{"id":"a","content":{"markdown":"说明","document":{"type":"doc","content":[{"type":"image","attrs":{"src":"/api/images/one/raw","alt":"图"}}]}}}"#
+        let original = try JSONDecoder().decode(Note.self, from: Data(rich.utf8))
+        #expect(original.renderedBody.images.map(\.key) == ["one"])
+        #expect(!original.plain)
+        #expect(NoteBody("![图](/api/images/one/raw)", document: original.content?.document).images.count == 1)
+    }
+
+    #if os(iOS)
+    @MainActor @Test func cameraReturnsPhotoToDraft() async throws {
+        let image = try #require(UIImage(named: "Mark"))
+        var selection: UIImage?
+        let camera = ChatCamera { selection = $0 }.makeCoordinator()
+        let picker = UIImagePickerController()
+        camera.imagePickerController(picker, didFinishPickingMediaWithInfo: [.originalImage: image])
+        let jpeg = try await ChatCamera.jpeg(try #require(selection))
+        #expect(jpeg.starts(with: [0xff, 0xd8]))
+        camera.imagePickerControllerDidCancel(picker)
+        #expect(selection == nil)
+        var draft = ChatDraft(text: "一起看", reply: 1, photo: Data([1]))
+        let initial = draft.nonce
+        try draft.appendPhotos([jpeg])
+        #expect(draft.photos == [Data([1]), jpeg])
+        #expect(draft.nonce != initial && draft.text == "一起看" && draft.reply == 1)
+        let previous = draft
+        #expect(throws: APIError.self) { try draft.appendPhotos(Array(repeating: jpeg, count: 8)) }
+        #expect(previous == draft)
+        let api = makeClient()
+        _ = try await api.post(draft, to: "chat")
+        #expect(FixtureProtocol.lastBody.range(of: jpeg) != nil)
+    }
+    #endif
 
     @Test func richContentProtection() throws {
         let raw = #"{"id":"a","author":"demo","kbId":"kb-notes","rev":3,"content":{"markdown":"hello","document":{"type":"doc","content":[{"type":"image"}]}}}"#

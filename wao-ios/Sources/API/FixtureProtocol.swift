@@ -1,5 +1,8 @@
 #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 // Isolated transport for simulator interaction tests. No pass-through to real accounts.
 final class FixtureProtocol: URLProtocol {
@@ -13,6 +16,10 @@ final class FixtureProtocol: URLProtocol {
         ["id":"other", "title":"其他人的记录", "author":"another", "kbId":"kb-notes"],
         ["id":"kb", "title":"知识库资料", "author":"demo", "kbId":"work"]
     ]
+    private static let illustrated: Object = [
+        "id":"illustrated", "title":"周末设计笔记", "updated":"2026-11-21T09:30:00", "author":"demo",
+        "kbId":"kb-notes", "rev":1, "tags":["设计"],
+        "content":["markdown":"![标志](/api/images/mark/raw \"wao-image-size:50%xauto\")\n\n把标志和配色放在一起，看看它们搭不搭。\n\n![配色](/api/images/colors/raw)"]]
     private static var messages: [Object] = [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
@@ -33,6 +40,19 @@ final class FixtureProtocol: URLProtocol {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         Self.lastRequest = request
+        #if os(iOS)
+        if let url = request.url, ["/api/images/mark/preview", "/api/images/mark/raw",
+                                  "/api/images/colors/preview", "/api/images/colors/raw"].contains(url.path),
+           let image = UIImage(named: "Mark") {
+            let example = url.path.contains("/colors/") ? image.withRenderingMode(.alwaysTemplate).withTintColor(.systemTeal, renderingMode: .alwaysOriginal) : image
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type":"image/png"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: example.pngData()!)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        #endif
         var body = request.httpBody ?? Data()
         if let stream = request.httpBodyStream {
             stream.open()
@@ -83,7 +103,9 @@ final class FixtureProtocol: URLProtocol {
                              "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
             return (200, messages.count)
         case ("POST", "/api/conversations/chat/files"): return (200, 42)
-        case ("GET", "/api/docs/catalog"): return (200, notes)
+        case ("GET", "/api/docs/catalog"):
+            return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
+        case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
         }

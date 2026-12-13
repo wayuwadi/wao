@@ -23,6 +23,48 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testCompactInboxAndCameraFallback() {
+        let app = launch()
+        let compose = app.buttons["startChat"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 8))
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertLessThan(search.frame.minY - compose.frame.maxY, 28)
+        snapshot("CompactInbox")
+        tap(app.buttons["room-chat"])
+        XCTAssertTrue(app.buttons["photos"].isEnabled)
+        snapshot("ChatTools")
+        tap(app.buttons["camera"])
+        XCTAssertTrue(app.alerts["相机不可用"].waitForExistence(timeout: 5))
+        tap(app.buttons["知道了"])
+        XCTAssertTrue(app.buttons["photos"].isEnabled)
+    }
+
+    func testNoteImageGallery() {
+        let app = launch("-illustratedNotes")
+        tap(app.tabBars.buttons["小记"])
+        let first = app.buttons["noteImage-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'wao-image-size'")).firstMatch.exists)
+        snapshot("ImageFeed")
+        tap(app.buttons["noteImage-1"])
+        let original = app.descendants(matching: .any)["originalImage"].firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["2 / 2"].exists)
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        snapshot("ImagePreview")
+        original.doubleTap()
+        tap(app.buttons["closePreview"])
+        tap(app.buttons["note-illustrated"])
+        XCTAssertTrue(app.buttons["editNote"].waitForExistence(timeout: 5))
+        snapshot("ImageReader")
+        tap(first)
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        tap(app.buttons["closePreview"])
+    }
+
     func testLoginStartChatAndSend() {
         let app = launch("-login")
         tap(app.textFields["email"])

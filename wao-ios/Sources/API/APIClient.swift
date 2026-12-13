@@ -143,6 +143,10 @@ actor APIClient {
         let path = group ? "\(key)/profile/avatar" : "avatars/\(key)"
         return try await load("/api/conversations/\(path)?v=\(version)", method: .get)
     }
+    func noteImage(_ image: NoteImage, original: Bool) async throws -> Data {
+        try await load("/api/images/\(image.key)/" + (original ? "raw" : "preview"), method: .get)
+    }
+
     func file(_ room: String, attachment: Attachment) async throws -> Data {
         let suffix = attachment.idx == 0 ? "" : "/\(attachment.idx)"
         return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix, method: .get)

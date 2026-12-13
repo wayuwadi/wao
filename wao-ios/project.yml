@@ -22,6 +22,7 @@ targets:
         PRODUCT_NAME: WAO
         MARKETING_VERSION: 0.3.0
         CURRENT_PROJECT_VERSION: 3
+        INFOPLIST_KEY_NSCameraUsageDescription: 拍摄照片并添加到聊天草稿，点发送后才会上传。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制你主动发送的聊天语音，确认发送后才会上传。
         INFOPLIST_KEY_CFBundleDisplayName: WAO
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity

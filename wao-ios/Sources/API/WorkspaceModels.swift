@@ -143,6 +143,22 @@ struct ChatDraft: Codable, Equatable {
     var isEmpty: Bool { text.isEmpty && photos.isEmpty && reply == nil && voice == nil }
     var canSend: Bool { !text.trimmed.isEmpty || !photos.isEmpty || voice != nil }
     mutating func revise() { nonce = .requestID }
+
+    func validatePhotos(_ additions: [Data]) throws {
+        guard voice == nil else { throw APIError.server("请先移除语音") }
+        guard photos.count + additions.count <= 9 else {
+            throw APIError.server("每条消息最多添加 9 张图片")
+        }
+        guard (photos + additions).reduce(0, { $0 + $1.count }) <= 60 * 1024 * 1024 else {
+            throw APIError.server("图片合计超过 60 MB，请分批选择")
+        }
+    }
+
+    mutating func appendPhotos(_ additions: [Data]) throws {
+        try validatePhotos(additions)
+        photos += additions
+        revise()
+    }
 }
 
 struct Note: Decodable, Identifiable {
@@ -165,6 +181,16 @@ struct Note: Decodable, Identifiable {
             let type: String?
             let content: [Node]?
             let marks: [Mark]?
+            let attrs: Attributes?
+            struct Attributes: Decodable {
+                let src, alt: String?
+                private enum CodingKeys: CodingKey { case src, alt }
+                init(from decoder: Decoder) throws {
+                    let values = try? decoder.container(keyedBy: CodingKeys.self)
+                    src = try? values?.decode(String.self, forKey: .src)
+                    alt = try? values?.decode(String.self, forKey: .alt)
+                }
+            }
             struct Mark: Decodable {}
             var simple: Bool {
                 ["doc","paragraph","text","hardBreak"].contains(type ?? "") &&
@@ -176,7 +202,13 @@ struct Note: Decodable, Identifiable {
         if let value = content?.markdown, !value.isEmpty { return value }
         return blocks?.map(\.body).joined(separator: "\n") ?? ""
     }
-    var heading: String { title?.trimmed.isEmpty == false ? title! : String(text.prefix(32)) }
+    var heading: String {
+        if let title = title?.trimmed, !title.isEmpty { return title }
+        let body = renderedBody
+        if !body.summary.trimmed.isEmpty { return String(body.summary.trimmed.prefix(32)) }
+        if let alt = body.images.first?.alt, !alt.isEmpty { return alt }
+        return body.images.isEmpty ? "未命名小记" : "图片小记"
+    }
     var plain: Bool {
         if let document = content?.document { return document.simple && content?.markdown?.isEmpty == false }
         if content?.markdown != nil { return true }

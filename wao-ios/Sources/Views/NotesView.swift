@@ -64,10 +64,7 @@ struct NotesView: View {
                     } else { ProgressView().frame(maxWidth: .infinity) }
                 }
                 ForEach(notes) { note in
-                    NavigationLink { NoteReader(id: note.id) } label: {
-                        NoteCard(note: note)
-                    }.buttonStyle(.plain).accessibilityIdentifier("note-" + note.id)
-                    .contextMenu {
+                    NoteCard(note: note).contextMenu {
                         Button { UIPasteboard.general.string = note.text } label: {
                             Label("复制正文", systemImage: "doc.on.doc")
                         }
@@ -133,23 +130,29 @@ private struct NoteCard: View {
     }
 
     var body: some View {
+        let content = note.renderedBody
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(timestamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                Spacer()
-                if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
-            }
-            if let title = note.title?.trimmed, !title.isEmpty, !note.text.trimmed.hasPrefix(title) {
-                Text(title).font(.headline).lineLimit(2)
-            }
-            if !note.text.isEmpty {
-                Text(verbatim: note.text).font(.body).lineSpacing(5).lineLimit(9)
-                    .multilineTextAlignment(.leading)
-            }
-            if let tags = note.tags, !tags.isEmpty {
-                Text(tags.map { "#" + $0 }.joined(separator: "   "))
-                    .font(.subheadline).foregroundStyle(Color.wao).lineLimit(2)
-            }
+            NavigationLink { NoteReader(id: note.id) } label: {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text(timestamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                        if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
+                    }
+                    if let title = note.title?.trimmed, !title.isEmpty, !content.summary.trimmed.hasPrefix(title) {
+                        Text(title).font(.headline).lineLimit(2)
+                    }
+                    if !content.summary.isEmpty {
+                        Text(verbatim: content.summary).font(.body).lineSpacing(5).lineLimit(9)
+                            .multilineTextAlignment(.leading)
+                    }
+                    if let tags = note.tags, !tags.isEmpty {
+                        Text(tags.map { "#" + $0 }.joined(separator: "   "))
+                            .font(.subheadline).foregroundStyle(Color.wao).lineLimit(2)
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("note-" + note.id)
+            if !content.images.isEmpty { NoteImageStrip(images: content.images) }
         }.frame(maxWidth: .infinity, alignment: .leading)
          .padding(18)
          .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -167,7 +170,7 @@ private struct NoteReader: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 if let problem { LoadProblem(message: problem, retry: reload) }
                 if let note {
                     Text(note.heading).font(.title2.bold())
@@ -175,9 +178,17 @@ private struct NoteReader: View {
                         .compactMap { $0 }.joined(separator: "  "))
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    Text(verbatim: note.text).font(.body).lineSpacing(6).textSelection(.enabled)
+                    let content = note.renderedBody
+                    ForEach(content.parts.indices, id: \.self) { index in
+                        switch content.parts[index] {
+                        case .text(let text):
+                            Text(verbatim: text).font(.body).lineSpacing(6).textSelection(.enabled)
+                        case .image(let position):
+                            NoteImageButton(images: content.images, index: position)
+                        }
+                    }
                     if !note.plain {
-                        Label("此处显示文字版。可另存文字副本，完整排版请在 Mac 上查看。", systemImage: "info.circle")
+                        Label("可另存文字副本，完整排版请在 Mac 上查看。", systemImage: "info.circle")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else if problem == nil { ProgressView() }

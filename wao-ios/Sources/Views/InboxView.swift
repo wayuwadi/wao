@@ -89,7 +89,8 @@ struct InboxView: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) { filters }
             .navigationTitle("消息")
-            .searchable(text: $search, prompt: "搜索会话或最近消息")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或最近消息")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { AccountMenu() }
                 ToolbarItemGroup(placement: .topBarTrailing) {
