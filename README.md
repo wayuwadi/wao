@@ -59,7 +59,7 @@ python scripts/local-dev.py web
 | `deploy` | 部署工具和兼容资源接口 |
 | `docs` | 当前有效的说明与规范 |
 
-Mac 版与 iPhone 版由同一个 Git 仓库管理。Mac 版复用网页业务界面，在 `wao-client` 独立构建。iPhone 版的日常入口是 `wao-ios/WAO.xcodeproj`，首次检出按[手机版开发说明](wao-ios/README.md#从仓库构建)生成工程。Windows 桌面版停止构建。旧版混合客户端、Android 客户端和远程页面外壳保留用于追溯。网页版可独立使用。
+Mac 版与 iPhone 版由同一个 Git 仓库管理。Mac 版复用网页业务界面，在 `wao-client` 独立构建。iPhone 版的日常入口是 `wao-ios/WAO.xcodeproj`，首次检出按[手机版开发说明](wao-ios/README.md#从仓库构建)生成工程。Windows 桌面版停止构建。旧版 iOS 和 Android 混合客户端源码可通过 Git 历史中的 `wao-mobile/` 查看。旧远程页面外壳保留用于追溯。网页版可独立使用。
 
 ## 开发与部署
 
