@@ -77,9 +77,13 @@ public class ConversationService {
         return db.contacts().stream().filter(m -> !m.id().equals(me)).toList();
     }
 
-    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion, List<UrgentNotice> urgent) {
+    public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
+                        List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember) {
+        public Inbox withPresence(Map<String, Boolean> online) {
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online);
+        }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null, List.of());
+            this(rooms, people, calls, null, List.of(), Map.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
@@ -134,7 +138,7 @@ public class ConversationService {
                     person.clientPlatform(),
                     outdated);
         }).toList();
-        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me));
+        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of());
     }
 
     @Transactional(readOnly = true)

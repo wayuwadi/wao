@@ -30,6 +30,7 @@ final class FixtureProtocol: URLProtocol {
     ]
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
+    private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
     private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
@@ -95,7 +96,7 @@ final class FixtureProtocol: URLProtocol {
                             "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
         let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
                              "direct":false,"pinned":false,"muted":false,"readSeq":3,"unread":0,"preview":"提纲已经整理好了。"]
-        var person: Object = ["memberId":"peer","roomId":"chat","name":"小雨"]
+        var person: Object = ["memberId":"peer","roomId":"chat","name":"小雨","joinedSeq":0,"readSeq":2]
         if chatPhotos { person["avatarVersion"] = 1 }
         switch (method, path) {
         case ("GET", "/api/auth/session"):
@@ -111,7 +112,13 @@ final class FixtureProtocol: URLProtocol {
             return ProcessInfo.processInfo.arguments.contains("-login") ? (401, NSNull()) : (200, profile)
         case ("POST", "/api/auth/email/login"): return (200, profile)
         case ("POST", "/api/auth/logout"): return (200, NSNull())
-        case ("GET", "/api/conversations"): return (200, ["rooms":[room,group],"people":[person]] as Object)
+        case ("GET", "/api/conversations"):
+            if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
+            var result: Object = ["rooms":[room,group],"people":[person]]
+            if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {
+                result["onlineByMember"] = ["peer": !ProcessInfo.processInfo.arguments.contains("-peerOffline")]
+            }
+            return (200, result)
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
@@ -123,6 +130,9 @@ final class FixtureProtocol: URLProtocol {
                 return (200, old["seq"]!)
             }
             guard let text = json["body"] as? String, let nonce = json["nonce"] as? String else { return (400, NSNull()) }
+            if ProcessInfo.processInfo.arguments.contains("-peerReads") {
+                simulatedReadAt = Date.now.addingTimeInterval(4)
+            }
             messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,"quote":"",
                              "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
             return (200, messages.count)

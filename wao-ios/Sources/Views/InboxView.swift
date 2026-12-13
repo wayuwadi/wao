@@ -50,6 +50,15 @@ struct InboxView: View {
                             Avatar(name: name, group: !room.direct,
                                    source: room.direct ? peer?.memberId : room.id,
                                    version: room.direct ? peer?.avatarVersion : room.avatarVersion)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if room.direct, let peer, space.inboxError == nil,
+                                       let online = space.inbox.onlineByMember?[peer.memberId] {
+                                        Circle().fill(online ? Color.green : Color.gray)
+                                            .frame(width: 12, height: 12)
+                                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                                            .accessibilityLabel(online ? "在线" : "离线")
+                                    }
+                                }
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 5) {
                                     Text(name).font(.headline).lineLimit(1)

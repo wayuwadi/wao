@@ -4,6 +4,7 @@ import QuickLook
 struct MessageBubble: View {
     let message: Message
     let mine: Bool
+    let receipt: ChatStatus.Receipt?
     let room: String
     let files: [Attachment]
     let reactions: [Reaction]
@@ -41,6 +42,12 @@ struct MessageBubble: View {
                 VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if !mine { Text(message.author).fontWeight(.medium) }
+                        if let receipt {
+                            Text(receipt.label)
+                                .fontWeight(receipt.unread > 0 ? .medium : .regular)
+                                .foregroundStyle(receipt.unread > 0 ? Color.wao : Color.secondary)
+                                .accessibilityIdentifier("receipt-\(message.seq)")
+                        }
                         Text(message.createdAt.shortTime)
                         Button(action: showReactions) {
                             Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)

@@ -42,6 +42,10 @@ struct ConversationView: View {
     @State private var jump = 0
     @FocusState private var focused: Bool
 
+    private var status: ChatStatus {
+        ChatStatus(chat, inbox: space.inbox, me: space.me)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let error { LoadProblem(message: error) { await refresh() }.padding(.horizontal) }
@@ -87,6 +91,24 @@ struct ConversationView: View {
              .presentationDetents([.medium]).presentationDragIndicator(.visible)
         }
         .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if chat.direct {
+                ToolbarItem(placement: .principal) {
+                    let online = space.inboxError == nil ? status.online : nil
+                    VStack(spacing: 1) {
+                        Text(chat.name).font(.headline).lineLimit(1)
+                        HStack(spacing: 4) {
+                            if let online {
+                                Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                            }
+                            Text(online.map { $0 ? "在线" : "离线" } ?? "状态未知")
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("peerPresence")
+                        }
+                    }
+                }
+            }
+        }
         .background(Color(.systemGroupedBackground))
         .task(id: phase) {
             guard phase == .active else { return }
@@ -121,7 +143,8 @@ struct ConversationView: View {
     }
 
     private var history: some View {
-        ScrollViewReader { proxy in
+        let current = status
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
                     if timeline.hasEarlier {
@@ -130,6 +153,7 @@ struct ConversationView: View {
                     }
                     ForEach(timeline.messages) { message in
                         MessageBubble(message: message, mine: message.senderId == space.me,
+                                      receipt: message.senderId == space.me ? current.receipt(for: message.seq) : nil,
                                       room: chat.id, files: timeline.files[message.seq] ?? [],
                                       reactions: timeline.reactions[message.seq] ?? [],
                                       showReactions: { focused = false; emojis = false; reactionTarget = message },

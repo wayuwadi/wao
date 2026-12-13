@@ -6,6 +6,7 @@ import cn.wayuwa.wao.controller.ConversationController.Selection;
 import cn.wayuwa.wao.mapper.ConversationMapper.Message;
 import cn.wayuwa.wao.service.AiAssistantService;
 import cn.wayuwa.wao.service.ConversationCallService;
+import cn.wayuwa.wao.service.ConversationPresence;
 import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.Page;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,12 +20,23 @@ class ConversationControllerTest {
     private final AiAssistantService ai = mock(AiAssistantService.class);
     private final ConversationService rooms = mock(ConversationService.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
+    private final ConversationPresence presence = mock(ConversationPresence.class);
     private final ConversationController controller =
-            new ConversationController(rooms, current, ai, mock(ConversationCallService.class));
+            new ConversationController(rooms, current, ai, mock(ConversationCallService.class), presence);
     private final Selection selection = new Selection(3, List.of(2L));
 
     private Message message(long seq, String body, boolean recalled) {
         return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null, null, null, null, null, false, false);
+    }
+
+    @Test void onlyAuthenticatedInboxRequestsUpdatePresence() {
+        assertThatThrownBy(() -> controller.list(request)).isInstanceOf(UnauthorizedException.class);
+        verifyNoInteractions(presence);
+        when(current.id(request)).thenReturn("me");
+        var inbox = new ConversationService.Inbox(List.of(), List.of(), List.of());
+        when(rooms.inbox("me")).thenReturn(inbox);
+        when(presence.refresh("me", inbox)).thenReturn(java.util.Map.of("peer", true));
+        assertThat(controller.list(request).data().onlineByMember()).containsEntry("peer", true);
     }
 
     @Test void missingIdentityOrMembershipCannotSummarize() {

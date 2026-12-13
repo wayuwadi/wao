@@ -39,7 +39,7 @@ class ConversationImageEditIntegrationTest {
         sql.execute("INSERT INTO im_message(room_id,seq,sender_id,revision,recalled,body) VALUES('r',1,'a',0,false,'文字')");
         var current = mock(CurrentMember.class);
         when(current.id(any())).thenReturn("a");
-        var mvc = MockMvcBuilders.standaloneSetup(new ConversationController(service,current,null,null)).build();
+        var mvc = MockMvcBuilders.standaloneSetup(new ConversationController(service,current,null,null,null)).build();
         String url = "/api/conversations/r/messages/1/images";
         String original = "<span data-chat-attachment=\"0\"></span>";
         String edited = "<span data-chat-attachment=\"1\"></span>文字" + original;

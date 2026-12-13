@@ -17,15 +17,50 @@ extension String {
 struct Inbox: Decodable {
     let rooms: [Room]
     let people: [Person]
+    var onlineByMember: [String: Bool]?
     struct Person: Decodable {
         let roomId, memberId, name: String
         let avatarVersion: Int?
+        let joinedSeq, readSeq: Int?
     }
     func title(for room: Room, me: String) -> String {
         if room.direct, let peer = people.first(where: { $0.roomId == room.id && $0.memberId != me }) {
             return peer.name
         }
         return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
+    }
+}
+
+struct ChatStatus {
+    let direct: Bool
+    let peers: [Inbox.Person]
+    let online: Bool?
+
+    init(_ chat: Conversation, inbox: Inbox, me: String) {
+        direct = chat.direct
+        peers = inbox.people.filter { $0.roomId == chat.id && $0.memberId != me }
+        online = chat.direct && peers.count == 1 ? inbox.onlineByMember?[peers[0].memberId] : nil
+    }
+
+    struct Receipt: Equatable {
+        let label: String
+        let unread: Int
+    }
+
+    // 与网页端一致，只计算发送时已经加入会话的其他成员。
+    func receipt(for seq: Int) -> Receipt? {
+        var total = 0, unread = 0
+        for peer in peers {
+            guard let joined = peer.joinedSeq else { return nil }
+            if joined >= seq { continue }
+            guard let read = peer.readSeq else { return nil }
+            total += 1
+            if read < seq { unread += 1 }
+        }
+        guard total > 0 else { return nil }
+        let label = direct ? (unread == 0 ? "已读" : "未读")
+                           : (unread == 0 ? "全部已读" : "\(unread) 人未读")
+        return Receipt(label: label, unread: unread)
     }
 }
 

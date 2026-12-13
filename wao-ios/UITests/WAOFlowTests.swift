@@ -23,6 +23,36 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testReadReceiptsAndPresence() {
+        let app = launch("-peerReads")
+        tap(app.buttons["room-chat"])
+        XCTAssertTrue(app.staticTexts["peerPresence"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["peerPresence"].label, "在线")
+        XCTAssertTrue(app.staticTexts["receipt-2"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["receipt-2"].label, "已读")
+        XCTAssertFalse(app.staticTexts["receipt-3"].exists)
+        let composer = app.descendants(matching: .any)["message"].firstMatch
+        tap(composer)
+        composer.typeText("Hello")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["receipt-4"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["receipt-4"].label, "未读")
+        snapshot("Receipts")
+        let read = NSPredicate(format: "identifier == %@ AND label == %@", "receipt-4", "已读")
+        XCTAssertTrue(app.staticTexts.matching(read).firstMatch.waitForExistence(timeout: 16))
+    }
+
+    func testOfflineAndLegacyPresence() {
+        for (option, expected) in [("-peerOffline", "离线"), ("-legacyInbox", "状态未知")] {
+            let app = launch(option)
+            tap(app.buttons["room-chat"])
+            XCTAssertTrue(app.staticTexts["peerPresence"].waitForExistence(timeout: 6))
+            XCTAssertEqual(app.staticTexts["peerPresence"].label, expected)
+            XCTAssertTrue(app.staticTexts["receipt-2"].waitForExistence(timeout: 6))
+            app.terminate()
+        }
+    }
+
     func testReceivedAndSentPhotos() {
         let app = launch("-chatPhotos")
         tap(app.buttons["room-chat"])

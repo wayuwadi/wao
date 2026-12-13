@@ -61,6 +61,36 @@ import UIKit
         #expect(payload?["members"] as? [String] == ["p1", "p2"])
     }
 
+    @Test func receiptsFollowMemberCursors() throws {
+        let people = """
+        [
+          {"roomId":"r","memberId":"me","name":"甲","joinedSeq":0,"readSeq":0},
+          {"roomId":"r","memberId":"b","name":"乙","joinedSeq":0,"readSeq":4},
+          {"roomId":"r","memberId":"c","name":"丙","joinedSeq":2,"readSeq":2},
+          {"roomId":"other","memberId":"d","name":"丁","joinedSeq":0,"readSeq":0}
+        ]
+        """
+        let members = try JSONDecoder().decode([Inbox.Person].self, from: Data(people.utf8))
+        let chat = Conversation(id: "r", name: "示例", direct: false)
+        let group = ChatStatus(chat, inbox: Inbox(rooms: [], people: members), me: "me")
+        #expect(group.receipt(for: 2)?.label == "全部已读")
+        #expect(group.receipt(for: 3)?.label == "1 人未读")
+        #expect(group.receipt(for: 5)?.label == "2 人未读")
+        #expect(group.online == nil)
+        let direct = Conversation(id: "r", name: "乙", direct: true)
+        var inbox = Inbox(rooms: [], people: [members[1]])
+        let before = ChatStatus(direct, inbox: inbox, me: "me")
+        #expect(before.receipt(for: 4)?.label == "已读")
+        #expect(before.receipt(for: 5)?.label == "未读")
+        #expect(before.online == nil)
+        inbox.onlineByMember = ["b":true]
+        #expect(ChatStatus(direct, inbox: inbox, me: "me").online == true)
+        let legacy = try JSONDecoder().decode(Inbox.self, from: Data(
+            #"{"rooms":[],"people":[{"roomId":"r","memberId":"b","name":"乙"}]}"#.utf8))
+        #expect(ChatStatus(direct, inbox: legacy, me: "me").receipt(for: 4) == nil)
+        #expect(ChatStatus(direct, inbox: Inbox(rooms: [], people: [members[2]]), me: "me").receipt(for: 2) == nil)
+    }
+
     @Test func quotePreviewRequiresContent() async throws {
         let page = try await makeClient().messages("chat")
         #expect(page.messages[0].quotePreview == nil)

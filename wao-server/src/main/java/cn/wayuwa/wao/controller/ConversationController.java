@@ -9,6 +9,7 @@ import cn.wayuwa.wao.mapper.ConversationMapper.Message;
 import cn.wayuwa.wao.service.AiAssistantService;
 import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.service.ConversationCallService;
+import cn.wayuwa.wao.service.ConversationPresence;
 import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.*;
 import cn.wayuwa.wao.service.TaskService;
@@ -24,6 +25,7 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/conversations")
 public class ConversationController {
     private final ConversationService service;
+    private final ConversationPresence presence;
     private final CurrentMember current;
     private final AiAssistantService ai;
     private final ConversationCallService calls;
@@ -31,7 +33,8 @@ public class ConversationController {
     private TaskService tasks;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
-                                  ConversationCallService calls) {
+                                  ConversationCallService calls, ConversationPresence presence) {
+        this.presence = presence;
         this.calls = calls;
         this.service = service;
         this.current = current;
@@ -79,7 +82,9 @@ public class ConversationController {
 
     @GetMapping
     public ApiResponse<Inbox> list(HttpServletRequest request) {
-        return ApiResponse.ok(service.inbox(actor(request)));
+        String me = actor(request);
+        Inbox inbox = service.inbox(me);
+        return ApiResponse.ok(inbox.withPresence(presence.refresh(me, inbox)));
     }
 
     @GetMapping("/filters/{group}")
