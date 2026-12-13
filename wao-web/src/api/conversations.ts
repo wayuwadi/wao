@@ -184,10 +184,16 @@ export async function readConversationFile(url: string, signal: AbortSignal): Pr
 }
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
-export const change = (id: string, m: Message, body: string, recall = false, richBody?: string) =>
-  data<void>(
-    http.patch(path + '/' + id + '/messages/' + m.seq, { body, richBody, recall, revision: m.revision }),
-  )
+export function change(id: string, m: Message, body: string, recall = false, richBody?: string, images: File[] = []) {
+  const url = path + '/' + id + '/messages/' + m.seq
+  if (!images.length) return data<void>(http.patch(url, { body, richBody, recall, revision: m.revision }))
+  const form = new FormData()
+  form.append('revision', String(m.revision))
+  form.append('body', body)
+  form.append('richBody', richBody || '')
+  images.forEach(file => form.append('file', file))
+  return data<void>(http.post(url + '/images', form, { timeout: 120000 }))
+}
 export const react = (id: string, seq: number, emoji: string, active = true) =>
   data<void>(
     http.put(path + '/' + id + '/messages/' + seq + '/reaction', null, {

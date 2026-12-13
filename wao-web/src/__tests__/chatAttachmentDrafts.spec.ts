@@ -29,3 +29,22 @@ it('附件草稿以普通对象落盘，短暂中断后重试且保持清空操�
     sessionStorage.clear()
   }
 })
+
+it('WebKit 拒绝存储文件对象时，用原始字节恢复图片及文件信息', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+    throw new DOMException('Blob 存储失败', 'UnknownError')
+  })
+  try {
+    const file = new File(['abc'], '测试.png', { type: 'image/png', lastModified: 12 })
+    await accessAttachmentDraft('room.edit.1', [{ key: 'new', file, inline: true }])
+    const [restored] = await accessAttachmentDraft('room.edit.1')
+    expect(restored).toMatchObject({ key: 'new', inline: true })
+    expect(restored?.file).toMatchObject({ name: '测试.png', type: 'image/png', lastModified: 12, size: 3 })
+    expect(await restored?.file.text()).toBe('abc')
+  } finally {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+  }
+})

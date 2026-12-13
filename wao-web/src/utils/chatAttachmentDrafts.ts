@@ -41,6 +41,9 @@ function normalizeDrafts(raw: unknown): StoredAttachmentDraft[] {
   for (const item of raw) {
     if (item instanceof File) {
       result.push({ key: crypto.randomUUID(), file: item, inline: false })
+    } else if (ArrayBuffer.isView(item?.bytes) && typeof item.name === 'string' && typeof item.key === 'string') {
+      const file = new File([item.bytes], item.name, { type: item.type, lastModified: item.lastModified })
+      result.push({ key: item.key, inline: !!item.inline, file })
     } else if (
       item &&
       typeof item === 'object' &&
@@ -55,14 +58,18 @@ function normalizeDrafts(raw: unknown): StoredAttachmentDraft[] {
   return result
 }
 
-async function runTransaction(key: string, entries?: StoredAttachmentDraft[]) {
+async function runTransaction(key: string, entries?: StoredAttachmentDraft[], asBytes = false) {
+  // Some WebKit stores reject Blob/File values. Read bytes before opening a short-lived transaction.
+  const records = asBytes && entries ? await Promise.all(entries.map(async ({ key, inline, file }) => ({
+    key, inline, name: file.name, type: file.type, lastModified: file.lastModified, bytes: new Uint8Array(await file.arrayBuffer()),
+  }))) : entries
   const db = await open()
   return new Promise<StoredAttachmentDraft[]>((resolve, reject) => {
     const tx = db.transaction('drafts', entries ? 'readwrite' : 'readonly')
     const store = tx.objectStore('drafts')
     const request = entries
       ? entries.length
-        ? store.put(entries.map(({ key, file, inline }) => ({ key, file, inline })), key)
+        ? store.put(records, key)
         : store.delete(key)
       : store.get(key)
     tx.oncomplete = () => resolve(entries || normalizeDrafts(request.result))
@@ -75,7 +82,10 @@ async function runWithRetry(key: string, entries?: StoredAttachmentDraft[]) {
     try {
       return await runTransaction(key, entries)
     } catch (error) {
-      if (!(error instanceof DOMException) || !retryable.has(error.name)) throw error
+      if (!(error instanceof DOMException)) throw error
+      if (entries?.length && (error.name === 'UnknownError' || error.name === 'DataCloneError'))
+        return runTransaction(key, entries, true)
+      if (!retryable.has(error.name)) throw error
       await new Promise(resolve => setTimeout(resolve, delay))
     }
   }

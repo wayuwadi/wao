@@ -52,6 +52,13 @@ function pushHtml(segments: MessageSegment[], html: string) {
   }
 }
 
+export function savedImageIndices(html?: string | null): number[] {
+  if (!html?.includes('data-chat-attachment=')) return []
+  const root = document.createElement('div')
+  root.innerHTML = safeChatHtml(html)
+  return Array.from(root.querySelectorAll('span[data-chat-attachment]'), el => Number(el.getAttribute('data-chat-attachment')))
+}
+
 export function draftAttachmentKeys(html: string): Set<string> {
   const keys = new Set<string>()
   if (!html || !html.includes('data-chat-attachment-key')) return keys
@@ -68,6 +75,7 @@ export function serializeRichAttachments(
   html: string,
   imageMap: Map<string, File>,
   extraFiles: File[] = [],
+  firstIndex = 0,
 ): { html: string; files: File[] } {
   const files: File[] = []
   if (!html) {
@@ -83,7 +91,7 @@ export function serializeRichAttachments(
       el.remove()
       return
     }
-    const idx = files.length
+    const idx = firstIndex + files.length
     files.push(file)
     el.removeAttribute('data-chat-attachment-key')
     el.setAttribute('data-chat-attachment', String(idx))

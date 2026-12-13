@@ -301,6 +301,11 @@ defineExpose({
       .insertContent({ type: 'chatEmoji', attrs: { key: emoji.key, label: emoji.label } })
       .run()
   },
+  restoreImages(indices: number[]) {
+    editor.value?.chain().focus('end').insertContent(indices.map(index => ({
+      type: 'chatImage', attrs: { index },
+    }))).run()
+  },
   insertImage(attachmentKey: string, name: string) {
     const ed = editor.value
     if (ed?.chain().focus().insertContent({ type: 'chatImage', attrs: { attachmentKey, name } }).run()) {

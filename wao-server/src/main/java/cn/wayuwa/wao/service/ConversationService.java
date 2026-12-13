@@ -526,20 +526,49 @@ public class ConversationService {
     }
 
     public void change(String me, String room, long seq, Change input) {
+        change(me, room, seq, input, List.of());
+    }
+
+    public void change(String me, String room, long seq, Change input, List<Upload> images) {
+        if (input.recall() && !images.isEmpty()) throw new BadRequestException("撤回时不能添加图片");
         visible(access(me, room, true), seq);
         if (!input.recall() && db.taskCommentSource(room, seq) != null)
             throw new BadRequestException("请到原任务编辑评论");
         String text = input.recall() ? "" : clean(input.body(), 12000);
         String html = input.recall() ? "" : clean(input.richBody(), 96000);
+        int first = 0;
         if (!input.recall()) {
-            var original = inlineIndices(db.ownRichBody(room, seq, me));
-            if (!original.equals(inlineIndices(html)))
-                throw new ConflictException("编辑图文消息时需保留原图片，请核对后重试");
-            if (text.isBlank() && original.isEmpty()) throw new BadRequestException("消息不能为空");
+            var expected = new ArrayList<>(inlineIndices(db.ownRichBody(room, seq, me)));
+            if (!images.isEmpty()) {
+                AttachmentUsage usage = db.attachmentUsage(room, seq);
+                first = usage.fileCount();
+                if (first + images.size() > 20) throw new BadRequestException("单条消息最多添加 20 个附件");
+                long total = usage.totalBytes();
+                for (int i = 0; i < images.size(); i++) {
+                    Upload image = images.get(i);
+                    if (!image.type().startsWith("image/")) throw new BadRequestException("仅支持 PNG、JPEG、GIF 和 WebP 图片");
+                    total += image.bytes().length;
+                    expected.add(String.valueOf(first + i));
+                }
+                if (total > 60L * 1024 * 1024) throw new BadRequestException("单条消息附件总大小不能超过 60 MB");
+                Collections.sort(expected);
+            }
+            if (!expected.equals(inlineIndices(html)))
+                throw new ConflictException("图片与原消息或上传内容不匹配，请核对后重试");
+            if (text.isBlank() && expected.isEmpty()) throw new BadRequestException("消息不能为空");
         }
         if (db.change(room, seq, me, input.revision(), text, input.recall()) != 1)
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
         if (!html.isEmpty()) db.setRichBody(room, seq, html);
+        for (int i = 0; i < images.size(); i++) {
+            Upload image = images.get(i);
+            if (first + i == 0) {
+                db.setPrimaryFile(room, seq, image.name(), image.type());
+                db.attach(room, seq, image.bytes());
+            } else {
+                db.attachExtra(room, seq, first + i, image.name(), image.type(), image.bytes());
+            }
+        }
         if (input.recall()) {
             db.dropMessageAttachments(room, seq);
             db.clearReactions(room, seq, null);

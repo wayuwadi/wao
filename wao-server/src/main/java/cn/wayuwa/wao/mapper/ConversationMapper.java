@@ -242,6 +242,20 @@ public interface ConversationMapper {
     @Update("UPDATE im_room SET last_seq=#{seq},updated_at=NOW(6) WHERE id=#{room}")
     void advance(String room, long seq);
 
+    record AttachmentUsage(int fileCount, long totalBytes) {}
+
+    @Select("""
+        SELECT COUNT(*) AS file_count, COALESCE(SUM(bytes_used),0) AS total_bytes FROM (
+          SELECT OCTET_LENGTH(payload) AS bytes_used FROM im_attachment WHERE room_id=#{room} AND seq=#{seq}
+          UNION ALL
+          SELECT OCTET_LENGTH(payload) FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq}
+        ) files
+        """)
+    AttachmentUsage attachmentUsage(String room, long seq);
+
+    @Update("UPDATE im_message SET file_name=#{name},media_type=#{type} WHERE room_id=#{room} AND seq=#{seq}")
+    void setPrimaryFile(String room, long seq, String name, String type);
+
     @Insert("INSERT INTO im_attachment(room_id,seq,payload) VALUES(#{room},#{seq},#{bytes})")
     void attach(String room, long seq, byte[] bytes);
 
@@ -269,8 +283,8 @@ public interface ConversationMapper {
 
     @Update("""
         UPDATE im_message SET body=#{body},rich_body=NULL,revision=revision+1,recalled=#{recall},
-          file_name=IF(#{recall},NULL,file_name),media_type=IF(#{recall},NULL,media_type),
-          reply_seq=IF(#{recall},NULL,reply_seq)
+          file_name=CASE WHEN #{recall} THEN NULL ELSE file_name END,media_type=CASE WHEN #{recall} THEN NULL ELSE media_type END,
+          reply_seq=CASE WHEN #{recall} THEN NULL ELSE reply_seq END
         WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND revision=#{revision}
         """)
     int change(String room, long seq, String me, int revision, String body, boolean recall);

@@ -207,6 +207,19 @@ public class ConversationController {
             @RequestParam(required = false) String richBody,
             @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
         String me = actor(request);
+        List<Upload> uploads = readUploads(files);
+        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody, urgentRecipients), uploads));
+    }
+
+    @PostMapping("/{id}/messages/{seq}/images")
+    public ApiResponse<Void> addImages(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @RequestParam int revision, @RequestParam(defaultValue = "") String body,
+            @RequestParam String richBody, @RequestParam("file") List<MultipartFile> files) throws IOException {
+        service.change(actor(request), id, seq, new Change(revision, body, false, richBody), readUploads(files));
+        return ApiResponse.ok(null);
+    }
+
+    private static List<Upload> readUploads(List<MultipartFile> files) throws IOException {
         if (files == null || files.isEmpty() || files.size() > 20)
             throw new BadRequestException("请上传 1 至 20 个附件");
         long totalSize = 0;
@@ -224,7 +237,7 @@ public class ConversationController {
                     "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             uploads.add(new Upload(name, type, file.getBytes()));
         }
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody, urgentRecipients), uploads));
+        return uploads;
     }
 
     @GetMapping("/{id}/files/{seq}")

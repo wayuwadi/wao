@@ -116,6 +116,48 @@ class ConversationServiceTest {
         verify(db).acknowledgeUrgent("r", 4, "b");
     }
 
+    @Test void editingAppendsImagesOnlyAfterRevisionCheckAndKeepsOriginalFileUrls() {
+        var image = new Upload("a.png", "image/png", new byte[]{1});
+        var extra = new Upload("b.png", "image/png", new byte[]{2});
+        String first = "<span data-chat-attachment=\"0\"></span>";
+        String next = "<span data-chat-attachment=\"1\"></span>";
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
+        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(0,0));
+        var edit = new Change(0,"正文",false,first);
+        assertThatThrownBy(() -> service.change("a","r",1,edit,List.of(image))).isInstanceOf(ConflictException.class);
+        verify(db,never()).attach(anyString(),anyLong(),any());
+        when(db.change("r",1,"a",0,"正文",false)).thenReturn(1);
+        service.change("a","r",1,edit,List.of(image));
+        verify(db).setPrimaryFile("r",1,"a.png","image/png");
+        verify(db).attach("r",1,image.bytes());
+        when(db.ownRichBody("r",1,"a")).thenReturn(first);
+        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(1,1));
+        when(db.change("r",1,"a",1,"正文",false)).thenReturn(1);
+        service.change("a","r",1,new Change(1,"正文",false,next+first),List.of(extra));
+        verify(db).attachExtra("r",1,1,"b.png","image/png",extra.bytes());
+        verify(db).setRichBody("r",1,next+first);
+        verify(db,never()).dropMessageAttachments("r",1);
+    }
+
+    @Test void editingValidatesExistingFilesAndRejectsLostOrInventedIndices() {
+        var images = List.of(new Upload("a.png", "image/png", new byte[]{1}));
+        String first = "<span data-chat-attachment=\"0\"></span>";
+        when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
+        when(db.ownRichBody("r",1,"a")).thenReturn(first);
+        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(1,1));
+        for (String html : List.of(first, first+first, first.replace("0","1"), first+first.replace("0","2"))) {
+            assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,html),images))
+                    .isInstanceOf(ConflictException.class);
+        }
+        for (var usage : List.of(new ConversationMapper.AttachmentUsage(20,20),
+                new ConversationMapper.AttachmentUsage(3,60L*1024*1024))) {
+            when(db.attachmentUsage("r",1)).thenReturn(usage);
+            assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,first),images))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        verify(db,never()).change(anyString(),anyLong(),anyString(),anyInt(),anyString(),anyBoolean());
+    }
+
     @Test void editingTextBetweenImagesKeepsTheirPositionsAndRejectsLegacyPlainEdits() {
         String original = "<p><span data-chat-attachment=\"0\"></span>中间<span data-chat-attachment=\"1\"></span></p>";
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));

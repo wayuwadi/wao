@@ -277,6 +277,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。聊天预览和下载共用该接口，预览在客户端读取附件正文。未写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
 | PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody 并保留原图片索引。版本冲突或缺失原图片索引返回 409。撤回清除全部附件和回应。成功返回后客户端可更新对应消息与引用，无需重读整页 |
+| POST /{id}/messages/{seq}/images | 原作者以 multipart 提交 revision、body、richBody 和一个或多个 file（PNG、JPEG、GIF 或 WebP）。原附件编号不变，新图片从原附件总数起按上传顺序连续编号，每张在正文中引用一次。含原附件最多 20 个、共 60 MB，单图最多 20 MB。正文和图片同事务保存，版本或编号冲突返回 409。仅限成员会话 |
 | PUT /{id}/messages/{seq}/reaction | emoji 与可选 active（默认 true）查询参数；同一成员可同时添加多个不同表情，active=false 取消单个，emoji 为空时清空该成员在这条消息的全部回应 |
 | POST /{id}/summary | 传 through 和 sequences。显式选择同一页内可读文字，最多 24000 字符，委托已配置的只读 AI，返回前校验消息是否仍可见并未变更。保存小记另走原小记接口 |
 | POST /{id}/call?video=true 或 false | 需用户主动开启设备。返回当前设备 endpoint 和可选的 ICE 服务器，房间最多 8 个端点 |

@@ -9,6 +9,7 @@ it.each([
   ['/api/images', { source: '小记' }],
   ['/api/reference-images', {}],
   ['/api/tasks/task-1/comments/images', {}],
+  ['/api/conversations/room/messages/2/images', { revision: '1', body: '修改', richBody: '<p>修改</p>' }],
   ['/api/conversations/room/files', { nonce: 'retry-id', body: '图文', reply: '7' }],
 ] as const)('桌面代理收到完整图片、文件名和所有字段 %s', async (path, fields) => {
   vi.stubGlobal('navigator', { onLine: true })

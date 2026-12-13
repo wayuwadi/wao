@@ -47,6 +47,7 @@ import { chatImageType } from '@/utils/chatImage'
 import {
   buildMessageSegments,
   draftAttachmentKeys,
+  savedImageIndices,
   serializeRichAttachments,
   type MessageSegment,
   type NormalizedAttachment,
@@ -202,6 +203,14 @@ const drawer = ref(''),
   reply = ref<number>()
 const editSaving = ref(false)
 const editError = ref('')
+const editImages = ref(new Map<string, File>())
+const editKeys = computed(() => draftAttachmentKeys(editHtml.value || ''))
+const existingFiles = computed(() => editing.value
+  ? Number(!!editing.value.fileName) + pageAttachments.value.filter(file => file.seq === editing.value?.seq).length
+  : 0)
+const originalImages = computed(() => savedImageIndices(editing.value?.richBody))
+const keptImages = computed(() => savedImageIndices(editHtml.value))
+const missingOriginals = computed(() => originalImages.value.filter(idx => !keptImages.value.includes(idx)))
 const editChanged = computed(() => !!editing.value && (
   editText.value !== editing.value.body || editHtml.value !== (editing.value.richBody || undefined)
 ))
@@ -210,12 +219,15 @@ const editBlocker = computed(() => {
   const latest = rows.value.find(message => message.seq === editing.value?.seq)
   if (latest && (latest.recalled || latest.revision !== editing.value.revision))
     return '这条消息已更新，请复制当前修改，取消后重新打开编辑。'
+  if (keptImages.value.length + missingOriginals.value.length > originalImages.value.length)
+    return '图片引用重复或无效，请移除后重新添加。'
+  if ([...editKeys.value].some(key => !editImages.value.has(key))) return '新增图片无法读取，请移除后重新添加。'
   if (editText.value.length > 12000 || (editHtml.value?.length ?? 0) > 96000)
     return '消息过长，请缩短后再保存。'
   return ''
 })
 const canSaveEdit = computed(() => editChanged.value && !editBlocker.value &&
-  (!!editText.value.trim() || !!editHtml.value?.includes('data-chat-attachment=')))
+  !missingOriginals.value.length && (!!editText.value.trim() || keptImages.value.length > 0 || editKeys.value.size > 0))
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
@@ -875,7 +887,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m, pending) })
-    if (m.body && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'note') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+    if ((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'note') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
@@ -890,27 +902,46 @@ const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不�
 async function beginMessageEdit(message: im.Message) {
   if (editing.value) return
   closeReactions()
-  editing.value = message
+  const key = `${draftKey}.edit.${message.seq}`
+  editImages.value = new Map()
   editText.value = message.body
   editHtml.value = message.richBody || undefined
   editError.value = ''
   try {
-    const draft = JSON.parse(sessionStorage.getItem(`${draftKey}.edit.${message.seq}`) || 'null')
+    const draft = JSON.parse(sessionStorage.getItem(key) || 'null')
     if (Number.isSafeInteger(draft?.revision) && typeof draft.text === 'string') {
-      editing.value = { ...message, revision: draft.revision }
+      message = { ...message, revision: draft.revision }
+      if (typeof draft.html === 'string' && draftAttachmentKeys(draft.html).size && typeof indexedDB !== 'undefined') {
+        const files = await accessAttachmentDraft(key).catch(() => [])
+        if (!active() || editing.value) return
+        editImages.value = new Map(files.map(entry => [entry.key, entry.file]))
+      }
       editText.value = draft.text
       editHtml.value = typeof draft.html === 'string' ? draft.html : undefined
     }
   } catch { /* A damaged local draft does not prevent editing the original. */ }
+  editing.value = message
   await nextTick()
   stream.value?.querySelector('.im-inline-editor')?.scrollIntoView({ block: 'nearest' })
 }
 function changeMessageEdit(text: string, html?: string) {
   if (!editing.value) return
+  const previous = editKeys.value
   editText.value = text
   editHtml.value = html
   editError.value = ''
   const key = `${draftKey}.edit.${editing.value.seq}`
+  if (previous.size !== editKeys.value.size || [...previous].some(k => !editKeys.value.has(k))) {
+    const entries: StoredAttachmentDraft[] = []
+    for (const k of editKeys.value) {
+      const file = editImages.value.get(k)
+      if (file) entries.push({ key: k, file, inline: true })
+    }
+    const message = editing.value
+    void accessAttachmentDraft(key, entries).catch(() => {
+      if (editing.value === message && entries.length) editError.value = '图片草稿未能写入本机，请先保存再离开。'
+    })
+  }
   try {
     if (editChanged.value) sessionStorage.setItem(key, JSON.stringify({ text, html, revision: editing.value.revision }))
     else sessionStorage.removeItem(key)
@@ -922,6 +953,9 @@ async function finishMessageEdit() {
   const seq = editing.value?.seq
   try { if (seq !== undefined) sessionStorage.removeItem(`${draftKey}.edit.${seq}`) }
   catch { /* The message change or cancellation still takes effect. */ }
+  if (seq !== undefined && typeof indexedDB !== 'undefined')
+    void accessAttachmentDraft(`${draftKey}.edit.${seq}`, []).catch(() => {})
+  editImages.value = new Map()
   editing.value = undefined
   editError.value = ''
   await nextTick()
@@ -930,14 +964,23 @@ async function finishMessageEdit() {
 async function saveMessageEdit() {
   const message = editing.value
   if (!message || !canSaveEdit.value || editSaving.value) return
-  const text = editText.value.trim(), html = editHtml.value
+  const text = editText.value.trim(), first = existingFiles.value
+  const { html, files } = editKeys.value.size
+    ? serializeRichAttachments(editHtml.value || '', editImages.value, [], first)
+    : { html: editHtml.value, files: [] }
   editSaving.value = true
   editError.value = ''
   try {
-    await im.change(id, message, text, false, html)
+    await im.change(id, message, text, false, html, files)
     if (!active()) return
+    if (files.length && rows.value.some(row => row.seq === message.seq && row.revision === message.revision)) {
+      files.forEach((file, i) => {
+        if (first + i > 0) pageAttachments.value.push({ seq: message.seq, idx: first + i, fileName: file.name, mediaType: file.type })
+      })
+    }
+    const primary = !first && files[0] ? { fileName: files[0].name, mediaType: files[0].type } : {}
     rows.value = rows.value.map(row => row.seq === message.seq && row.revision === message.revision
-      ? { ...row, body: text, richBody: html, revision: row.revision + 1 }
+      ? { ...row, ...primary, body: text, richBody: html, revision: row.revision + 1 }
       : row)
     await Promise.allSettled([finishMessageEdit(), store.refresh(), reload()])
   } catch (error) {
@@ -2259,6 +2302,8 @@ onBeforeUnmount(() => {
               :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
               :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
               :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
+              :images="editImages" :missing-originals="missingOriginals" :existing-count="existingFiles + editKeys.size"
+              @add-image="(key, file) => editImages.set(key, file)" @invalid="editError = $event"
               @change="changeMessageEdit"
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
             <template v-else>
