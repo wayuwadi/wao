@@ -14,8 +14,11 @@ final class FixtureProtocol: URLProtocol {
         ["id":"kb", "title":"知识库资料", "author":"demo", "kbId":"work"]
     ]
     private static var messages: [Object] = [
-        ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
-        ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。","createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
+        ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
+         "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
+        ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
+         "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
+         "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ]
     static var lastRequest: URLRequest?
@@ -76,7 +79,7 @@ final class FixtureProtocol: URLProtocol {
                 return (200, old["seq"]!)
             }
             guard let text = json["body"] as? String, let nonce = json["nonce"] as? String else { return (400, NSNull()) }
-            messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,
+            messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,"quote":"",
                              "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
             return (200, messages.count)
         case ("POST", "/api/conversations/chat/files"): return (200, 42)

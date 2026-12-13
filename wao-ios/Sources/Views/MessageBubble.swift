@@ -47,8 +47,8 @@ struct MessageBubble: View {
                         }.accessibilityLabel("表情回应").accessibilityIdentifier("react-" + String(message.seq))
                     }.font(.caption).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 8) {
-                        if let quote = message.quote ?? message.quoteFileName {
-                            Text([message.quoteAuthor, quote].compactMap { $0 }.joined(separator: " · "))
+                        if let quote = message.quotePreview {
+                            Text(quote)
                                 .font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                                 .padding(.leading, 8)
                                 .overlay(alignment: .leading) { Capsule().fill(Color.wao.opacity(0.5)).frame(width: 3) }

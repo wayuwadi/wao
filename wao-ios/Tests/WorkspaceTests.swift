@@ -25,6 +25,23 @@ import AVFAudio
         #expect(payload?["members"] as? [String] == ["p1", "p2"])
     }
 
+    @Test func quotePreviewRequiresContent() async throws {
+        let page = try await makeClient().messages("chat")
+        #expect(page.messages[0].quotePreview == nil)
+        #expect(page.messages[1].quotePreview == "小雨 · 上次说的那家书店，这周末去吗？")
+        #expect(page.messages[2].quotePreview == nil)
+
+        func preview(_ quote: String?, file: String?, author: String?) -> String? {
+            Message(seq: 4, senderId: "demo", author: "阿林", body: "收到", createdAt: "", richBody: nil,
+                    quote: quote, quoteAuthor: author, quoteFileName: file, fileName: nil, mediaType: nil,
+                    nonce: nil, recalled: false, revision: 1).quotePreview
+        }
+        #expect(preview(" \n", file: " ", author: "小雨") == nil)
+        #expect(preview("", file: "书单.pdf", author: "小雨") == "小雨 · 书单.pdf")
+        #expect(preview("[图片]", file: "photo.jpg", author: " ") == "[图片]")
+        #expect(preview("消息已撤回", file: nil, author: nil) == "消息已撤回")
+    }
+
     @Test func retryReadAndPhoto() async throws {
         let api = makeClient()
         var draft = ChatDraft(text: "示例消息", reply: 1)

@@ -58,6 +58,14 @@ struct Message: Identifiable, Decodable {
     let revision: Int
     var id: Int { seq }
     var summary: String { recalled ? "消息已撤回" : (body.isEmpty ? fileName ?? "附件" : body) }
+    var quotePreview: String? {
+        // 普通消息的 quote 可能是空字符串。
+        guard let content = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
+            return nil
+        }
+        guard let author = quoteAuthor?.trimmed, !author.isEmpty else { return content }
+        return "\(author) · \(content)"
+    }
 }
 struct Attachment: Identifiable, Decodable {
     let seq, idx: Int
