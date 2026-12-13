@@ -14,6 +14,17 @@ import UIKit
         return APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
     }
 
+    @Test func buildNumbersOnlyAdvance() throws {
+        let current = try #require(PhoneBuild(version: "0.4.0", build: "4"))
+        #expect(PhoneBuild(version: "0.4.0", build: "5")?.isNewer(than: current) == true)
+        #expect(PhoneBuild(version: "0.10.0", build: "10")?.isNewer(than: current) == true)
+        #expect(!current.isNewer(than: current))
+        #expect(PhoneBuild(version: "0.3.0", build: "99")?.isNewer(than: current) == false)
+        #expect(PhoneBuild(version: "0.4.1", build: "3")?.isNewer(than: current) == false)
+        #expect(PhoneBuild(version: "0.4.1", build: "-1") == nil)
+        #expect(PhoneBuild(version: "https://example.org", build: "5") == nil)
+    }
+
     @Test func inboxAndContacts() async throws {
         let api = makeClient()
         let inbox: Inbox = try await api.get("/api/conversations")

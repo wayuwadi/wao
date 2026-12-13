@@ -6,7 +6,7 @@ xcodegen generate
 stage=$(mktemp -d "$PWD/build/project.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/WAO/WAO.xcodeproj"
-cp -R Sources Tests UITests README.md "$stage/WAO/"
+cp -R Sources Tests UITests Info.plist README.md "$stage/WAO/"
 mkdir "$stage/WAO/scripts"
 cp scripts/build-iphone.sh "$stage/WAO/scripts/"
 cp scripts/package.command "$stage/WAO/生成未签名IPA.command"

@@ -23,6 +23,16 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testBuildNotice() {
+        let app = launch("-nextBuild")
+        tap(app.buttons["account"])
+        tap(app.buttons["showUpdates"])
+        XCTAssertTrue(app.staticTexts["可用版本"].waitForExistence(timeout: 6))
+        tap(app.buttons["checkUpdate"])
+        XCTAssertTrue(app.staticTexts["发现新版本"].exists)
+        snapshot("Updates")
+    }
+
     func testCompactInboxAndCameraFallback() {
         let app = launch()
         let compose = app.buttons["startChat"]

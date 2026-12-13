@@ -6,6 +6,8 @@ struct RootView: View {
     @StateObject private var workspace: Workspace
     @Environment(\.scenePhase) private var phase
     @State private var tab = 0
+    @StateObject private var updates = PhoneUpdates()
+    @AppStorage("autoCheckPhoneBuild") private var automatic = true
 
     init(session: SessionStore, profile: AuthSession) {
         self.session = session
@@ -24,6 +26,15 @@ struct RootView: View {
         }
         .environmentObject(workspace)
         .environmentObject(session)
+        .environmentObject(updates)
+        .task(id: automatic && phase == .active) {
+            guard automatic && phase == .active else { updates.stop(); return }
+            while !Task.isCancelled {
+                updates.check()
+                try? await Task.sleep(for: .seconds(90))
+            }
+        }
+        .onDisappear { updates.stop() }
         .task(id: phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
@@ -37,17 +48,29 @@ struct RootView: View {
 struct AccountMenu: View {
     @EnvironmentObject var session: SessionStore
     @State private var confirm = false
+    @State private var versionSheet = false
+    @EnvironmentObject private var updates: PhoneUpdates
     var body: some View {
         if case .signedIn(let profile) = session.state {
             Menu {
                 Text(profile.member.name)
-                Text("WAO · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+                Button { versionSheet = true } label: {
+                    Label(updates.offered.map { "发现新版 " + $0.version } ?? "版本与更新", systemImage: "arrow.up.circle")
+                }.accessibilityIdentifier("showUpdates")
                 Button("退出登录", role: .destructive) { confirm = true }
             } label: {
                 Text(profile.member.initial.isEmpty ? String(profile.member.name.prefix(1)) : profile.member.initial)
                     .font(.subheadline.bold()).foregroundStyle(Color.wao)
                     .frame(width: 30, height: 30).background(Color.wao.opacity(0.12), in: Circle())
+                    .overlay(alignment: .topTrailing) {
+                        if updates.offered != nil {
+                            Image(systemName: "arrow.up.circle.fill").font(.caption.bold())
+                                .symbolRenderingMode(.palette).foregroundStyle(.white, Color.wao)
+                                .offset(x: 3, y: -3)
+                        }
+                    }
             }
+            .sheet(isPresented: $versionSheet) { UpdateSheet() }
             .accessibilityLabel("账号").accessibilityIdentifier("account")
             .confirmationDialog("退出后，草稿将保留在本机，重新登录此账号后可继续编辑。", isPresented: $confirm, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) { Task { await session.logout() } }

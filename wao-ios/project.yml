@@ -20,8 +20,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: WAO
-        MARKETING_VERSION: 0.3.0
-        CURRENT_PROJECT_VERSION: 3
+        INFOPLIST_FILE: Info.plist
+        MARKETING_VERSION: 0.4.0
+        CURRENT_PROJECT_VERSION: 4
         INFOPLIST_KEY_NSCameraUsageDescription: 拍摄照片并添加到聊天草稿，点发送后才会上传。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制你主动发送的聊天语音，确认发送后才会上传。
         INFOPLIST_KEY_CFBundleDisplayName: WAO

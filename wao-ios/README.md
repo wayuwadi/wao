@@ -13,7 +13,7 @@
 
 如果使用导出的工程包且希望先生成 IPA，可在完成 Xcode 首次启动后双击工程内的「生成未签名IPA.command」，也可在工程目录运行 `bash scripts/build-iphone.sh package`。脚本使用压缩包中现成的工程和图标，在本地生成设备版 IPA 和校验文件，不要求安装 XcodeGen。
 
-通过自有签名工具安装时，选择 WAO-iPhone-0.3.0-unsigned.ipa，使用自己的开发证书和包含该设备的有效描述文件重新签名后安装。未签名包无法在手机上直接打开。请勿将账号、私钥、描述文件或个人数据上传到陌生签名网站。
+通过自有签名工具安装时，选择 WAO-iPhone-0.4.0-unsigned.ipa，使用自己的开发证书和包含该设备的有效描述文件重新签名后安装。未签名包无法在手机上直接打开。请勿将账号、私钥、描述文件或个人数据上传到陌生签名网站。
 
 参见 Apple 的[个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account)、[开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)和[运行到设备](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)。
 
@@ -54,3 +54,23 @@ bash scripts/build-iphone.sh package
 ```
 
 模拟器默认选 iPhone 16 Pro。可通过 WAO_IOS_DESTINATION 传入其他可用模拟器目标。界面测试仅在 Debug 模拟器注入本机虚构数据，不会向真实成员发消息。设备产物和 SHA-256 校验文件在 build/ 中。构建不上传到任何发布渠道，不包含个人签名。
+
+## 两台 iPhone 免费开发测试
+
+本机开发版使用独立标识和名称「WAO 开发版」。它与原有签名工具安装的 WAO 分开保存登录和草稿。第一次需要重新登录，无需卸载旧版。更新前先保存编辑。不要删除本机的 `~/Library/Application Support/WAO-iPhone`，其中保留开发版标识和签名工程。
+
+1. 在 Mac 的 Xcode → Settings → Apple Accounts 登录自己的 Apple 账号。两台 iPhone 首次分别连接并信任 Mac，开启开发者模式。完成配对后，Xcode 能通过同一 Wi-Fi 连接时可无线安装。
+2. 双击仓库 `wao-ios/更新 iPhone 开发版.command`。首次会打开本机签名工程，选 WAO → Signing & Capabilities → Team，选择个人团队，保留自动签名和开发版标识。保存。此工程只用于保存签名设置，日常开发继续在仓库里进行。
+3. 再次双击同一文件，选择设备编号。两台一起安装可输入 `1 2`。脚本从这台 Mac 的本地 main 提取已提交的源码，按设备由 Xcode 签名，校验版本和描述文件后安装，并显示到期时间。免费个人团队的描述文件有效期 7 天，重复安装时以 Xcode 实际签发的到期时间为准。到期后仍可从 Mac 重装，无法从过期的 App 内启动续签。
+
+**按版本提示更新**
+
+在仓库根目录执行以下命令，启用当前 Mac 登录后的局域网版本提示。Mac 每 30 秒检查本机 main 的 `wao-ios/project.yml`，通过 Bonjour 公布版本号和构建号。同一局域网中的其他人也能看到这两个数字。服务不监听安装请求，不共享 IPA、源代码、会话或手机标识。可将最后一个参数换成 `status` 查看状态、`disable` 停止；脚本升级后重新运行 `enable`。
+
+```sh
+/usr/bin/python3 wao-ios/scripts/iphone-development.py enable
+```
+
+登录 WAO 后允许「本地网络」。应用回到前台时及在前台每 90 秒检查，发现新版时头像上出现升级箭头。点头像 → 版本与更新，可手动检查或关闭自动检查。找不到 Mac 时确认 Mac 已唤醒、处于同一局域网、允许 Bonjour 和本地网络权限。检测只提供提示，安装仍由用户在 Mac 上选择设备。改用不同签名团队不能继承另一应用的私有数据。
+
+每次交付可测试版本，在 `project.yml` 递增 `CURRENT_PROJECT_VERSION`，按需调整三段式 `MARKETING_VERSION`，通过测试后提交到本机 main。仅构建号增加且版本号不回退时提示升级。普通代码提交不会逐条触发提示。此流程不需要推送远端或部署生产服务。
