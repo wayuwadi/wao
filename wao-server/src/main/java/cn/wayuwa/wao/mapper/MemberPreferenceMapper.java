@@ -10,6 +10,14 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface MemberPreferenceMapper {
 
+    @Select("""
+        <script>SELECT member_id AS memberId, pref_value AS prefValue FROM member_preference
+        WHERE pref_key = #{key} AND member_id IN
+        <foreach collection="members" item="member" open="(" separator="," close=")">#{member}</foreach>
+        </script>
+        """)
+    List<MemberPreferenceEntity> findForMembers(@Param("key") String key, @Param("members") List<String> members);
+
     /** 按成员主键分页扫描已保存的偏好，不包含已删除成员。 */
     @Select("SELECT p.member_id FROM member_preference p JOIN member m ON m.id = p.member_id "
             + "WHERE p.pref_key = #{key} AND p.member_id > #{afterId} ORDER BY p.member_id LIMIT 50")

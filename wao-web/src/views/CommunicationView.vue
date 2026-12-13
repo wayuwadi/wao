@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useConversations, initialRoom } from '@/stores/conversations'
+import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
 import { avatarUrl, filteredRooms, configure, organizeRoom, createRoom, type Room } from '@/api/conversations'
@@ -102,12 +103,13 @@ function targetMessage(roomId: string) {
 }
 const focusMessage = computed(() => targetMessage(active.value))
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
+const directPeer = (r: Room) => people(r.id).find(p => p.memberId !== me.value)
 const directAvatar = (r: Room) => {
-  const p = r.direct && people(r.id).find(p => p.memberId !== me.value)
+  const p = r.direct && directPeer(r)
   return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
 }
 const name = (r: Room) =>
-  r.direct ? people(r.id).find((p) => p.memberId !== me.value)?.name || '私聊' : r.title
+  r.direct ? directPeer(r)?.name || '私聊' : r.title
 const shown = computed(() =>
   store.visibleRooms.filter(
     (r) =>
@@ -479,6 +481,7 @@ onBeforeUnmount(() => {
           >
             <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
               <ChatAvatarImage :src="directAvatar(r)">{{ name(r).slice(0, 1) }}</ChatAvatarImage>
+              <PresenceBadge dot :state="store.presenceFor(directPeer(r)?.memberId)" />
             </span>
             <span class="im-grow"
               ><b class="im-clip">{{ name(r) }} <i v-if="r.flagged" class="ri-flag-line" /> <small v-if="r.label">{{ r.label }}</small></b

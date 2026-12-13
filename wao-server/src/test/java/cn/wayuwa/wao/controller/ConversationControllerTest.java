@@ -35,7 +35,7 @@ class ConversationControllerTest {
         when(current.id(request)).thenReturn("me");
         var inbox = new ConversationService.Inbox(List.of(), List.of(), List.of());
         when(rooms.inbox("me")).thenReturn(inbox);
-        when(presence.refresh("me", inbox)).thenReturn(java.util.Map.of("peer", true));
+        when(presence.refresh("me", inbox)).thenReturn(java.util.Map.of("peer", ConversationPresence.Activity.COMPUTER));
         assertThat(controller.list(request).data().onlineByMember()).containsEntry("peer", true);
     }
 

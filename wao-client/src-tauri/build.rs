@@ -5,6 +5,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/lookup_mac.m");
         println!("cargo:rerun-if-changed=src/quick_note_mac.m");
         println!("cargo:rustc-link-lib=framework=Carbon");
+        println!("cargo:rerun-if-changed=src/presence_mac.m");
         println!("cargo:rerun-if-changed=src/unlock.m");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rerun-if-changed=src/drawing_navigation.m");
@@ -30,6 +31,7 @@ fn main() {
         cc::Build::new()
             .file("src/task_alarm.m")
             .file("src/unlock.m")
+            .file("src/presence_mac.m")
             .file("src/lookup_mac.m")
             .file("src/quick_note_mac.m")
             .file("src/drawing_navigation.m")

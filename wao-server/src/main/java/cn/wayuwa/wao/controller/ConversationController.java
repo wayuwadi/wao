@@ -47,8 +47,7 @@ public class ConversationController {
     }
 
     private String actor(HttpServletRequest request) {
-        String id = current.id(request);
-        if (id == null) throw new UnauthorizedException("请先登录");
+        String id = authenticatedMember(request);
         String version = request.getHeader("X-WAO-Client-Version");
         if (version != null && !version.isBlank()) {
             try {
@@ -58,6 +57,29 @@ public class ConversationController {
             }
         }
         return id;
+    }
+
+    private String authenticatedMember(HttpServletRequest request) {
+        String me = current.id(request);
+        if (me == null) throw new UnauthorizedException("请先登录");
+        return me;
+    }
+
+    @GetMapping("/presence")
+    public ApiResponse<ConversationPresence.Policy> presencePolicy(HttpServletRequest request) {
+        return ApiResponse.ok(presence.policy(authenticatedMember(request)));
+    }
+
+    @PostMapping("/presence")
+    public ApiResponse<ConversationPresence.Policy> heartbeat(HttpServletRequest request,
+            @RequestBody ConversationPresence.Heartbeat beat) {
+        return ApiResponse.ok(presence.heartbeat(authenticatedMember(request), beat));
+    }
+
+    @PutMapping("/presence")
+    public ApiResponse<ConversationPresence.Policy> sharePresence(HttpServletRequest request,
+            @RequestBody ConversationPresence.Change change) {
+        return ApiResponse.ok(presence.save(authenticatedMember(request), change));
     }
 
     @GetMapping("/avatar")

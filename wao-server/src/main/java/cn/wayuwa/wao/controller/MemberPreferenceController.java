@@ -46,6 +46,8 @@ public class MemberPreferenceController {
     public ApiResponse<Void> put(@PathVariable String key, @RequestBody Map<String, String> body,
             HttpServletRequest http) {
         String value = body.get("value");
+        if (cn.wayuwa.wao.service.ConversationPresence.KEY.equals(key))
+            throw new BadRequestException("请使用在线状态设置接口，以保护跨设备修改");
         if (key.startsWith(SmartListVisibilityController.PREFIX)) {
             throw new BadRequestException("请使用智能清单显示设置接口，以保护跨设备修改");
         }

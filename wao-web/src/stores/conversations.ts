@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
+import type { Activity } from '@/api/presence'
 import { useSessionStore } from './session'
 import { toast } from '@/composables/toast'
 import {
@@ -541,7 +542,22 @@ export const useConversations = defineStore('conversations', () => {
     await Promise.all(workers)
   }
 
+  // Presence is only valid on a fresh network snapshot, never an offline inbox.
+  const presenceFresh = ref(false)
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  function expirePresence() {
+    clearTimeout(expiry)
+    presenceFresh.value = false
+  }
+  function presenceFor(id?: string): Activity | undefined {
+    if (!id || !presenceFresh.value || error.value) return
+    const online = state.value.onlineByMember?.[id]
+    return state.value.activityByMember?.[id] ??
+      (typeof online === 'boolean' ? (online ? 'ONLINE' : 'OFFLINE') : undefined)
+  }
+
   function clearRooms() {
+    expirePresence()
     recent.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
@@ -770,6 +786,9 @@ export const useConversations = defineStore('conversations', () => {
         }
       }
       state.value = value
+      clearTimeout(expiry)
+      presenceFresh.value = true
+      expiry = setTimeout(expirePresence, 60_000)
       ready.value = true
       error.value = ''
       if (scope && scope === currentScope()) {
@@ -883,6 +902,7 @@ export const useConversations = defineStore('conversations', () => {
 
   return {
     state,
+    presenceFor,
     ready,
     error,
     refresh,

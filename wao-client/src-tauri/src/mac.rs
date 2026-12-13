@@ -1014,6 +1014,20 @@ fn workspace_bytes(db: &Connection) -> Result<Vec<u8>> {
 }
 
 #[tauri::command]
+fn desktop_idle_seconds(window: tauri::WebviewWindow) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    if window.label() == "main" {
+        extern "C" {
+            fn wao_desktop_idle_seconds() -> i32;
+        }
+        // -1 is a locked or sleeping display. Unavailable readings use WAO activity only.
+        let idle = unsafe { wao_desktop_idle_seconds() };
+        return (idle >= -1).then_some(idle);
+    }
+    None
+}
+
+#[tauri::command]
 async fn workspace_snapshot(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, State>,
@@ -1710,6 +1724,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             workspace,
             workspace_snapshot,
+            desktop_idle_seconds,
             screenshot::screenshot_preferences,
             quick_note::quick_note_control,
             lookup::lookup_input,

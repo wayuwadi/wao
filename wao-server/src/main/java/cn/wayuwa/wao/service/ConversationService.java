@@ -78,12 +78,15 @@ public class ConversationService {
     }
 
     public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
-                        List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember) {
-        public Inbox withPresence(Map<String, Boolean> online) {
-            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online);
+                        List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
+                        Map<String, ConversationPresence.Activity> activityByMember) {
+        public Inbox withPresence(Map<String, ConversationPresence.Activity> activity) {
+            Map<String, Boolean> online = new HashMap<>();
+            activity.forEach((id, state) -> online.put(id, state != ConversationPresence.Activity.OFFLINE));
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, activity);
         }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null, List.of(), Map.of());
+            this(rooms, people, calls, null, List.of(), Map.of(), Map.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
@@ -138,7 +141,7 @@ public class ConversationService {
                     person.clientPlatform(),
                     outdated);
         }).toList();
-        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of());
+        return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
     }
 
     @Transactional(readOnly = true)

@@ -69,6 +69,7 @@ export function settingsCategory(tab: string): string {
 
 // 只索引公开文案和同义词，不读取设置值、凭据或用户草稿。
 const fields: Array<[id: string, tab: Category | 'account', label: string, keywords: string]> = [
+  ['presence', 'personal', '在线状态', '隐私 电脑活跃 空闲 离开 隐藏 离线'],
   ['credentials', 'account', '设置邮箱与密码', '修改密码 登录密码 更换邮箱'],
   ['backup', 'account', '同步与服务器备份', '双人知识库 同步与备份'],
   ['reactions', 'account', '飞书个人表情', '表情授权'],

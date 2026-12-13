@@ -7,6 +7,9 @@ import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
 import NoteDiscoveryPreference from '@/components/notes/NoteDiscoveryPreference.vue'
 import PageLayoutPreference from '@/components/settings/PageLayoutPreference.vue'
+import PresenceBadge from '@/components/chat/PresenceBadge.vue'
+import { usePresence } from '@/stores/presence'
+import type { PresenceMode } from '@/api/presence'
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import NoteAiSettingsForm from '@/components/notes/NoteAiSettingsForm.vue'
@@ -39,6 +42,7 @@ import { useTheme, type ThemeMode } from '@/composables/theme'
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS, SETTINGS_ENTRIES, isSettingsSection, settingsDestination, normalizeSettingsTab, settingsCategory } from '@/utils/settingsNavigation'
 import { desktopHost } from '@/utils/desktopHost'
 
+const presence = usePresence()
 const session = useSessionStore()
 const theme = useTheme()
 const preferences = usePreferenceStore()
@@ -577,6 +581,24 @@ async function bindFeishu() {
                 <span><strong>{{ session.currentUser.name }}</strong><small>{{ emailIdentity?.email || session.org.name }}</small></span>
                 <span class="edit-profile">编辑个人资料</span><i class="ri-arrow-right-s-line"></i>
               </button>
+              <div v-if="session.account?.accountId !== 'local'" data-field="presence" class="pref-row presence-settings">
+                <div class="pref-main">
+                  <label class="pref-name" for="presence-mode">在线状态</label>
+                  <PresenceBadge v-if="presence.policy?.mode !== 'HIDDEN'" :state="presence.current" />
+                  <div class="pref-desc">仅已有私聊的对方可见。电脑活跃依据 Mac 最近的操作判断，不共享按键内容和应用名称。</div>
+                  <div v-if="presence.error" class="preference-error" role="alert">{{ presence.error }}
+                    <button type="button" class="btn-ghost sm" @click="presence.retry">重新读取</button>
+                  </div>
+                </div>
+                <select id="presence-mode" class="value-select" :disabled="!presence.policy || presence.saving"
+                  :value="presence.policy?.mode ?? ''" @change="presence.save(($event.target as HTMLSelectElement).value as PresenceMode)">
+                  <option v-if="!presence.policy" value="">{{ presence.error ? '暂不可用' : '读取中…' }}</option>
+                  <option value="FULL">WAO 和电脑活跃状态</option>
+                  <option value="WAO">仅 WAO 活跃状态</option>
+                  <option value="ONLINE">仅在线或离线</option>
+                  <option value="HIDDEN">隐藏状态</option>
+                </select>
+              </div>
             </template>
             <template v-else-if="section.id === 'common'">
               <div data-field="theme">
@@ -795,6 +817,9 @@ async function bindFeishu() {
 .settings-section { padding-bottom: var(--wao-space-3); }
 .settings-section + .settings-section { padding-top: var(--wao-space-3); border-top: 1px solid var(--wao-line); }
 .settings-section .s-h1 { margin-bottom: var(--wao-space-2); }
+.presence-settings { flex-wrap: wrap; }
+.presence-settings .pref-main { flex: 1 1 240px; }
+.presence-settings .im-presence { margin-left: var(--wao-space-2); }
 .settings-section .pref-name { margin: 0; }
 .settings-section .pref-row { border: none; }
 .settings-section .page-layout-preference, .settings-section .home-reminder-settings {

@@ -5,6 +5,7 @@ import * as im from '@/api/conversations'
 import type { Member } from '@/types'
 import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
+import PresenceBadge from './PresenceBadge.vue'
 import { roomReadTarget, useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -14,7 +15,7 @@ import { copyText } from '@/utils/clipboard'
 import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
-import RoomCall from './RoomCall.vue'
+import { useRoomCall } from '@/stores/roomCall'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { openLookup } from '@/composables/lookup'
@@ -527,7 +528,7 @@ function extras(event: MouseEvent) {
   toolActions(event,'添加',[
     { id:'image',label:'发送图片',icon:'ri-image-line',run:() => pick('image/*') },
     { id:'file',label:'发送文件',icon:'ri-attachment-line',run:() => pick('') },
-    { id:'voice',label:'录制语音',icon:'ri-mic-line',disabled:waiting.value || !!attachments.value.length,run:voice },
+    { id:'voice',label:'录制语音',icon:'ri-mic-line',disabled:!!calls.active || waiting.value || !!attachments.value.length,run:voice },
   ])
 }
 const forwarding = ref<im.Message>(),
@@ -583,8 +584,12 @@ let alive = true,
   request = 0,
   readTo = props.room.readSeq,
   searchId = 0
-const call = ref<'audio' | 'video'>(),
-  offer = computed(() => store.state.calls.find((c) => c.roomId === id))
+const calls = useRoomCall()
+const call = computed(() => !!calls.active && !calls.mini)
+const offer = computed(() => store.state.calls.find((c) => c.roomId === id))
+function startCall(video: boolean) {
+  calls.open({ id, title: props.title, people: props.people, video })
+}
 const recording = ref(false),
   waiting = ref(false),
   elapsed = ref(0)
@@ -620,7 +625,8 @@ function syncEditorSize() {
   }
   el.style.height = 'auto'
   const height = el.scrollHeight
-  if (!multilineWrapped.value && height > 34) {
+  // A wrapping placeholder shrinks when the toolbar moves below it. Never let it cycle layouts.
+  if (draft.value && !multilineWrapped.value && height > 34) {
     multilineWrapped.value = true
   }
   el.style.height = `${Math.max(24, height)}px`
@@ -676,7 +682,7 @@ async function voice() {
     stopVoice()
     return
   }
-  if (waiting.value || attachments.value.length) return
+  if (calls.active || waiting.value || attachments.value.length) return
   waiting.value = true
   failure.value = ''
   let voiceStream: MediaStream | undefined
@@ -724,7 +730,6 @@ async function voice() {
 }
 function leaveMedia() {
   stopVoice(true)
-  call.value = undefined
 }
 watch(
   () => router.currentRoute.value.name,
@@ -2201,6 +2206,7 @@ onBeforeUnmount(() => {
             v-if="peer.clientOutdated"
             type="button"
             class="im-peer-version im-peer-version-outdated"
+            :aria-label="`v${peer.clientVersion} · 未升级`"
             :title="peerVersionTooltip"
             @click.stop="prefillUpgradeReminder"
           >
@@ -2211,20 +2217,21 @@ onBeforeUnmount(() => {
             v{{ peer.clientVersion }}
           </span>
         </template>
+        <PresenceBadge v-if="peer" :state="store.presenceFor(peer.memberId)" />
       </div>
       <button
         class="im-icon im-wide"
         aria-label="语音通话"
-        :disabled="recording || waiting"
-        @click="call = 'audio'"
+        :disabled="recording || waiting || !!calls.active"
+        @click="startCall(false)"
       >
         <WaoActionIcon icon="ri-phone-line" tone="success" />
       </button>
       <button
         class="im-icon im-wide"
         aria-label="视频通话"
-        :disabled="recording || waiting"
-        @click="call = 'video'"
+        :disabled="recording || waiting || !!calls.active"
+        @click="startCall(true)"
       >
         <WaoActionIcon icon="ri-video-on-line" tone="success" />
       </button>
@@ -2239,7 +2246,7 @@ onBeforeUnmount(() => {
       </button>
     </header>
     <GroupConversationTabs v-if="!room.direct" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
-    <button v-if="offer && !call" class="im-more" @click="call = offer.video ? 'video' : 'audio'">
+    <button v-if="offer && !calls.active" class="im-more" :disabled="recording || waiting" @click="startCall(offer.video)">
       {{ offer.count }} 人正在通话 · 加入{{ offer.video ? '视频' : '语音' }}
     </button>
     <div
@@ -2727,11 +2734,4 @@ onBeforeUnmount(() => {
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
-  <RoomCall
-    v-if="call"
-    :id="id"
-    :video="call === 'video'"
-    :people="people"
-    @close="call = undefined"
-  />
 </template>

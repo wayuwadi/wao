@@ -38,6 +38,8 @@ export interface Participant {
   clientOutdated?: boolean
 }
 export interface Inbox {
+  onlineByMember?: Record<string, boolean>
+  activityByMember?: Record<string, import('./presence').Activity>
   rooms: Room[]
   people: Participant[]
   calls: Ring[]

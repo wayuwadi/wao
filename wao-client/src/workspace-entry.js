@@ -105,6 +105,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
   window.waoDesktop = host
   if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
     window.waoLocalFile = host.localFile
+    window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
   installTransport(http, host, network)
   void import('../../wao-web/src/main').then(async ({ mounted, firstRouteReady }) => {
