@@ -51,13 +51,14 @@ static NSString *frameKey(NSScreen *screen) {
     [editor removeFromSuperview];
     self.contentView = editor;
     editor.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    self.pin = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"pin" accessibilityDescription:@"置顶"]
-                                target:self action:@selector(togglePin:)];
+    self.pin = [NSButton buttonWithTitle:@"" target:self action:@selector(togglePin:)];
     self.pin.bordered = NO;
     [self.pin setButtonType:NSButtonTypePushOnPushOff];
-    self.pin.alternateImage = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"取消置顶"];
-    self.pin.frame = NSMakeRect(0, 0, 36, 24);
-    self.pin.toolTip = @"置顶，切换应用时保留小记";
+    self.pin.imagePosition = NSImageLeading;
+    self.pin.alignment = NSTextAlignmentLeft;
+    self.pin.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightSemibold];
+    self.pin.frame = NSMakeRect(0, 0, 72, 24);
+    [self updatePinAppearance];
     NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
     accessory.layoutAttribute = NSLayoutAttributeRight;
     accessory.view = self.pin;
@@ -65,8 +66,17 @@ static NSString *frameKey(NSScreen *screen) {
     return self;
 }
 
+- (void)updatePinAppearance {
+    BOOL pinned = self.pin.state == NSControlStateValueOn;
+    self.pin.title = pinned ? @"已置顶" : @"置顶";
+    self.pin.image = [NSImage imageWithSystemSymbolName:pinned ? @"pin.fill" : @"pin" accessibilityDescription:nil];
+    self.pin.contentTintColor = pinned ? NSColor.systemBlueColor : NSColor.secondaryLabelColor;
+    self.pin.toolTip = pinned ? @"取消置顶" : @"置顶，切换应用时保留小记";
+    self.pin.accessibilityLabel = pinned ? @"已置顶，点击取消置顶" : @"置顶快速小记";
+}
+
 - (void)togglePin:(NSButton *)sender {
-    sender.toolTip = sender.state ? @"取消置顶" : @"置顶，切换应用时保留小记";
+    [self updatePinAppearance];
     [self focusEditor];
 }
 
@@ -101,7 +111,7 @@ static NSString *frameKey(NSScreen *screen) {
     [self rememberFrame];
     [self orderOut:nil];
     self.pin.state = NSControlStateValueOff;
-    self.pin.toolTip = @"置顶，切换应用时保留小记";
+    [self updatePinAppearance];
     [self.editor evaluateJavaScript:@"window.dispatchEvent(new Event('wao-note-hide'));void 0" completionHandler:nil];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
