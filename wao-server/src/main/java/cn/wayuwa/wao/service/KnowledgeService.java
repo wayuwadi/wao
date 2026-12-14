@@ -82,8 +82,12 @@ public class KnowledgeService {
 
     private List<DocEntity> visibleDocs(List<DocEntity> docs) {
         if (access == null || access.systemCall()) return docs;
-        Map<String, Boolean> libraries = new java.util.HashMap<>();
-        return docs.stream().filter(doc -> libraries.computeIfAbsent(doc.getKbId(), access::visible)).toList();
+        var visible = access.documentFilter();
+        return docs.stream().filter(doc -> visible.test(doc.getKbId(), doc.getAuthorId())).toList();
+    }
+
+    private void requireEditableDirectory(KbEntity kb) {
+        if (KnowledgeAccessService.isNotes(kb)) throw new NotFoundException("小记目录不可修改");
     }
 
     private void checkTrashAccess(String type, String id) {
@@ -91,11 +95,12 @@ public class KnowledgeService {
         String kbId = switch (type) {
             case "kb" -> id;
             case "folder" -> { var f = folderMapper.selectById(id); yield f == null ? null : f.getKbId(); }
-            case "doc" -> { var d = docMapper.selectById(id); yield d == null ? null : d.getKbId(); }
+            case "doc" -> { var d = docMapper.selectById(id); access.requireDocument(d); yield d.getKbId(); }
             default -> null;
         };
         access.require(kbId);
         KbEntity kb = kbMapper.selectById(kbId);
+        if (!"doc".equals(type)) requireEditableDirectory(kb);
         if ("kb".equals(type) || (kb != null && kb.getDeletedAt() != null)) access.requireOwner(kb);
     }
     @org.springframework.beans.factory.annotation.Autowired
@@ -112,12 +117,8 @@ public class KnowledgeService {
     private NoteOriginalService noteOriginal;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private NoteAssetPrivacyService noteAssetPrivacy;
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
-    private cn.wayuwa.wao.auth.CurrentMember noteMember;
     private String noteActor() {
-        if(NoteAiManagedService.actor()!=null)return NoteAiManagedService.actor();
-        var attrs=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
-        return noteMember != null && attrs instanceof org.springframework.web.context.request.ServletRequestAttributes request ? noteMember.id(request.getRequest()) : null;
+        return access == null ? NoteAiManagedService.actor() : access.actor();
     }
     private DocDto noteSaved(DocDto doc,String actor,String title,CreateNoteRequest selection) {
         return noteSaved(doc,actor,title,selection,false);
@@ -178,14 +179,11 @@ public class KnowledgeService {
     private final DocTemplateMapper templateMapper;
     private final MemberMapper memberMapper;
     private final ObjectMapper json;
-    private final FeishuTaskNotifier taskNotifier;
     private final FeishuChatArchiveVersionService archiveVersions;
-
-    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(KnowledgeService.class);
 
     public KnowledgeService(KbGroupMapper groupMapper, KbMapper kbMapper, KbFolderMapper folderMapper,
             DocMapper docMapper, DocTemplateMapper templateMapper, MemberMapper memberMapper, ObjectMapper json,
-            FeishuTaskNotifier taskNotifier, FeishuChatArchiveVersionService archiveVersions) {
+            FeishuChatArchiveVersionService archiveVersions) {
         this.groupMapper = groupMapper;
         this.kbMapper = kbMapper;
         this.folderMapper = folderMapper;
@@ -193,7 +191,6 @@ public class KnowledgeService {
         this.templateMapper = templateMapper;
         this.memberMapper = memberMapper;
         this.json = json;
-        this.taskNotifier = taskNotifier;
         this.archiveVersions = archiveVersions;
     }
 
@@ -249,12 +246,12 @@ public class KnowledgeService {
         List<KbEntity> kbs = kbMapper.selectList(aliveKbs().orderByAsc(KbEntity::getOrd));
         List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().orderByAsc(KbFolderEntity::getOrd));
         List<DocEntity> docs = docMapper.selectList(new QueryWrapper<DocEntity>()
-                .select("id", "folder_id")
+                .select("id", "folder_id", "kb_id", "author_id")
                 .isNull("deleted_at")
                 .isNull("archived_at")
                 .orderByAsc("ord"));
 
-        Map<String, List<String>> docIdsByFolder = docIdsByFolder(docs);
+        Map<String, List<String>> docIdsByFolder = docIdsByFolder(visibleDocs(docs));
         Map<String, List<KbFolderEntity>> foldersByKb = folders.stream()
                 .collect(Collectors.groupingBy(KbFolderEntity::getKbId));
 
@@ -267,9 +264,9 @@ public class KnowledgeService {
         KbEntity kb = requireKb(id);
         List<KbFolderEntity> folders = folderMapper.selectList(
                 aliveFolders().eq(KbFolderEntity::getKbId, id).orderByAsc(KbFolderEntity::getOrd));
-        List<DocEntity> docs = docMapper.selectList(activeDocs().select(DocEntity::getId, DocEntity::getFolderId)
+        List<DocEntity> docs = docMapper.selectList(activeDocs().select(DocEntity::getId, DocEntity::getFolderId, DocEntity::getKbId, DocEntity::getAuthorId)
                 .eq(DocEntity::getKbId, id).orderByAsc(DocEntity::getOrd));
-        return toDto(kb, folders, docIdsByFolder(docs));
+        return toDto(kb, folders, docIdsByFolder(visibleDocs(docs)));
     }
 
     /** 返回数据库中真实的项目关联，供跨成员入口校验历史知识库可见性。 */
@@ -359,7 +356,7 @@ public class KnowledgeService {
     public void deleteKb(String id, String memberId) {
         KbEntity kb = requireKb(id);
         if (access != null) access.requireOwner(kb);
-        if (Boolean.TRUE.equals(kb.getNotes())) {
+        if (KnowledgeAccessService.isNotes(kb)) {
             throw new BadRequestException("小记知识库是「新建小记」的默认落点，不能删除");
         }
         LocalDateTime now = LocalDateTime.now();
@@ -380,7 +377,7 @@ public class KnowledgeService {
 
     /** 在指定知识库下新建文件夹。 */
     public FolderDto createFolder(String kbId, CreateFolderRequest req) {
-        requireKb(kbId);
+        requireEditableDirectory(requireKb(kbId));
         Long count = folderMapper.selectCount(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
         KbFolderEntity e = new KbFolderEntity();
         e.setId("f" + System.currentTimeMillis());
@@ -401,7 +398,7 @@ public class KnowledgeService {
      */
     @Transactional
     public KbFolderEntity ensureAutoFolder(String kbId, String name) {
-        lockAliveKb(kbId);
+        requireEditableDirectory(lockAliveKb(kbId));
         KbFolderEntity existing = folderMapper.selectOne(aliveFolders()
                 .eq(KbFolderEntity::getKbId, kbId).eq(KbFolderEntity::getName, name));
         if (existing != null) {
@@ -420,6 +417,7 @@ public class KnowledgeService {
 
     /** 重命名文件夹。 */
     public FolderDto renameFolder(String kbId, String folderId, PatchFolderRequest req) {
+        requireEditableDirectory(requireKb(kbId));
         KbFolderEntity e = requireFolder(kbId, folderId);
         if (req.name() != null && !req.name().isBlank()) {
             e.setName(req.name().trim());
@@ -440,6 +438,7 @@ public class KnowledgeService {
      */
     @Transactional
     public void deleteFolder(String kbId, String folderId, String memberId) {
+        requireEditableDirectory(requireKb(kbId));
         kbMapper.selectByIdForUpdate(kbId);
         KbFolderEntity folder = requireFolder(kbId, folderId);
         List<KbFolderEntity> liveFolders = folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
@@ -497,9 +496,11 @@ public class KnowledgeService {
                 DocEntity::getUpdatedLabel, DocEntity::getCreatedAt, DocEntity::getUpdatedAt,
                 DocEntity::getRev, DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId));
         List<String> noteKbIds = kbMapper.selectList(aliveKbs()).stream()
-                .filter(kb -> Boolean.TRUE.equals(kb.getNotes())).map(KbEntity::getId).toList();
+                .filter(KnowledgeAccessService::isNotes).map(KbEntity::getId).toList();
+        var noteQuery = activeDocs();
+        if (access != null && !access.systemCall()) noteQuery.eq(DocEntity::getAuthorId, access.actor());
         Map<String, DocEntity> notes = !loadNotes || noteKbIds.isEmpty() ? Map.of()
-                : docMapper.selectList(activeDocs().in(DocEntity::getKbId, noteKbIds)).stream()
+                : docMapper.selectList(noteQuery.in(DocEntity::getKbId, noteKbIds)).stream()
                     .collect(Collectors.toMap(DocEntity::getId, doc -> doc));
         return visibleDocs(entries).stream().map(entry -> {
             DocEntity note = notes.get(entry.getId());
@@ -511,14 +512,14 @@ public class KnowledgeService {
     /** 归档目录只读元数据；打开单篇时仍通过详情接口校验权限并读取完整正文与反向链接。 */
     public List<DocDto> listArchivedDocCatalog(String kbId) {
         requireKb(kbId);
-        return docMapper.selectList(aliveDocs()
+        return visibleDocs(docMapper.selectList(aliveDocs()
                 .eq(DocEntity::getKbId, kbId).isNotNull(DocEntity::getArchivedAt)
                 .select(DocEntity::getId, DocEntity::getKbId, DocEntity::getFolderId, DocEntity::getTitle,
                         DocEntity::getAuthorId, DocEntity::getAuto, DocEntity::getSystemGenerated,
                         DocEntity::getCreatedLabel, DocEntity::getUpdatedLabel,
                         DocEntity::getCreatedAt, DocEntity::getUpdatedAt, DocEntity::getRev,
                         DocEntity::getTagsJson, DocEntity::getLinksJson, DocEntity::getPageType, DocEntity::getDrawingId)
-                .orderByDesc(DocEntity::getArchivedAt)).stream().map(this::toCatalogDto).toList();
+                .orderByDesc(DocEntity::getArchivedAt))).stream().map(this::toCatalogDto).toList();
     }
 
     private DocDto toCatalogDto(DocEntity entry) {
@@ -553,13 +554,17 @@ public class KnowledgeService {
                 .orderByDesc(DocEntity::getArchivedAt));
         List<DocEntity> retained = visibleDocs(docMapper.selectList(aliveDocs()));
         Map<String, List<BacklinkDto>> backlinks = backlinkIndex(retained);
-        return archived.stream().map(doc -> toDtoWithBacklinks(doc,
+        return visibleDocs(archived).stream().map(doc -> toDtoWithBacklinks(doc,
                 backlinks.getOrDefault(doc.getId(), List.of()))).toList();
     }
 
     /** 仅查询未删除文档的当前版本，供高频心跳判断是否需要读取正文。 */
     public int getDocRevision(String id) {
-        if (access != null && !access.systemCall()) access.require(docMapper.selectAliveKbId(id));
+        if (access != null && !access.systemCall()) {
+            DocEntity doc = docMapper.selectAliveAccess(id);
+            access.requireDocument(doc);
+            return rev(doc);
+        }
         Integer revision = docMapper.selectAliveRevision(id);
         if (revision == null) throw new NotFoundException("文档不存在：" + id);
         return revision;
@@ -842,6 +847,7 @@ public class KnowledgeService {
     @Transactional
     public void reorderDocs(String kbId, ReorderDocsRequest request) {
         KbEntity orderingKb = requireKb(kbId);
+        requireEditableDirectory(orderingKb);
         if (!directoryOverrides(orderingKb).isEmpty()) throw new ConflictException("此知识库已使用多级目录，请刷新并通过目录节点移动");
         if (request == null || request.folders() == null) {
             throw new BadRequestException("文档顺序不能为空");
@@ -915,15 +921,15 @@ public class KnowledgeService {
             throw new BadRequestException("小记文档 id 不合法");
         }
         List<String> tags = req.tags() == null ? null : NoteTagService.normalize(req.tags());
-        String resolvedAuthor = blankOr(author, "wg");
-        if(noteAiManaged!=null&&author!=null)noteAiManaged.lockActor(author);
+        if (!StringUtils.hasText(author)) throw new ForbiddenException("小记需要成员身份");
+        if (noteAiManaged != null) noteAiManaged.lockActor(author);
         DocEntity existing = docMapper.selectById(id);
         if (existing != null) {
             if (existing.getDeletedAt() != null || !NOTES_KB_ID.equals(existing.getKbId())
-                    || !Objects.equals(resolvedAuthor, existing.getAuthorId())) {
+                    || !Objects.equals(author, existing.getAuthorId())) {
                 throw new BadRequestException("小记文档 id 已被占用");
             }
-            Boolean replay = noteOriginal == null ? null : noteOriginal.matchesCreation(resolvedAuthor,id,req);
+            Boolean replay = noteOriginal == null ? null : noteOriginal.matchesCreation(author,id,req);
             if (replay != null) {
                 if (!replay) throw new BadRequestException("小记文档 id 已被占用");
                 return toDto(existing);
@@ -953,35 +959,11 @@ public class KnowledgeService {
         DocDto doc = insertDoc(id, kb.getId(), folder.getId(), blankOr(req.title(), titleFrom(content, blocks)),
                 author, blocks, content, List.of(), tags, Boolean.TRUE.equals(req.systemGenerated()),
                 Boolean.TRUE.equals(req.autoPolishDisabled()));
-        if (noteOriginal != null) noteOriginal.recordCreation(resolvedAuthor,id,req);
-        announceNote(kb.getId(), doc, author);
+        if (noteOriginal != null) noteOriginal.recordCreation(author,id,req);
         return noteSaved(doc,author,req.title(),req,true);
     }
 
-    /** 新建小记后同步到飞书群；通知失败只记日志，不影响创建结果。 */
-    private void announceNote(String kbId, DocDto doc, String author) {
-        Runnable notification = () -> {
-        try {
-            MemberEntity member = author == null || author.isBlank() ? null : memberMapper.selectById(author);
-            taskNotifier.notifyNoteCreated(kbId, doc.id(), doc.title(),
-                    doc.systemGenerated() ? "系统" : member == null ? author : member.getName());
-        } catch (RuntimeException ex) {
-            LOG.warn("新建小记的飞书通知发送失败：{}", ex.getMessage());
-        }
-        };
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCommit() { notification.run(); }
-                    });
-        } else notification.run();
-    }
-
-    /**
-     * 小记知识库里属于某个作者的文件夹（以成员名命名），不存在就新建。
-     *
-     * <p>用成员名而不是 member id 命名，是因为这个文件夹名要直接展示给用户看。
-     */
+    /** 保留历史存储目录，实际授权始终使用每篇小记的作者。 */
     private KbFolderEntity authorFolder(String kbId, String author) {
         MemberEntity member = author == null || author.isBlank() ? null : memberMapper.selectById(author);
         if (member == null || member.getName() == null || member.getName().isBlank()) {
@@ -1336,7 +1318,7 @@ public class KnowledgeService {
      */
     @Transactional
     public DocDto upsertAutoDoc(String kbId, String folderId, String title, List<DocBlockDto> blocks) {
-        lockAliveKb(kbId);
+        requireEditableDirectory(lockAliveKb(kbId));
         KbFolderEntity folder = requireFolder(kbId, folderId);
         DocEntity existing = docMapper.selectList(aliveDocs()
                         .eq(DocEntity::getFolderId, folder.getId()).eq(DocEntity::getTitle, title))
@@ -1379,7 +1361,7 @@ public class KnowledgeService {
     @Transactional
     public DocDto upsertAutoDoc(String kbId, String folderId, String title,
             List<DocBlockDto> blocks, String syncScope, LocalDate syncDate, long syncVersion) {
-        lockAliveKb(kbId);
+        requireEditableDirectory(lockAliveKb(kbId));
         KbFolderEntity folder = requireFolder(kbId, folderId);
         DocEntity existing = docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
                         .eq(DocEntity::getKbId, kbId)
@@ -1656,7 +1638,7 @@ public class KnowledgeService {
         if (e == null || e.getDeletedAt() != null) {
             throw new NotFoundException("文档不存在：" + id);
         }
-        if (access != null) access.require(e.getKbId());
+        if (access != null) access.requireDocument(e);
         return e;
     }
 
@@ -1693,16 +1675,20 @@ public class KnowledgeService {
         for (KbFolderEntity f : folderMapper.selectList(new LambdaQueryWrapper<KbFolderEntity>()
                 .isNotNull(KbFolderEntity::getDeletedAt).ne(KbFolderEntity::getCascadeDel, true))) {
             KbEntity kb = kbById.get(f.getKbId());
-            if (access != null && !access.visible(kb)) continue;
+            if (access != null && (!access.visible(kb) || KnowledgeAccessService.isNotes(kb))) continue;
             out.add(new TrashEntryDto("folder", f.getId(), f.getName(),
                     "文件夹 · " + (kb == null ? "已删除的知识库" : kb.getName()),
                     iso(f.getDeletedAt()), null, iso(expiry(f.getDeletedAt()))));
         }
+        boolean scoped = access != null && !access.systemCall();
+        String viewer = scoped ? access.actor() : null;
         for (DocEntity d : docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                .select(DocEntity::getId, DocEntity::getTitle, DocEntity::getAuthorId, DocEntity::getKbId,
+                        DocEntity::getFolderId, DocEntity::getDeletedAt, DocEntity::getDeletedBy)
                 .isNotNull(DocEntity::getDeletedAt).ne(DocEntity::getCascadeDel, true))) {
             KbEntity kb = kbById.get(d.getKbId());
-            if (access != null && !access.visible(kb)) continue;
-            KbFolderEntity f = folderById.get(d.getFolderId());
+            if (scoped && !access.documentVisible(kb, d.getAuthorId(), viewer)) continue;
+            KbFolderEntity f = KnowledgeAccessService.isNotes(kb) ? null : folderById.get(d.getFolderId());
             String parent = (kb == null ? "已删除的知识库" : kb.getName()) + (f == null ? "" : " / " + f.getName());
             out.add(new TrashEntryDto("doc", d.getId(), blankOr(d.getTitle(), "未命名文档"), "文档 · " + parent,
                     iso(d.getDeletedAt()), d.getDeletedBy(), iso(expiry(d.getDeletedAt()))));
@@ -1861,7 +1847,13 @@ public class KnowledgeService {
     }
 
     private LambdaQueryWrapper<DocEntity> aliveDocs() {
-        return new LambdaQueryWrapper<DocEntity>().isNull(DocEntity::getDeletedAt);
+        var query = new LambdaQueryWrapper<DocEntity>().isNull(DocEntity::getDeletedAt);
+        // 同时在查询侧限制系统小记，避免目录、全文和反链批量加载其他人的记录。
+        if (access != null && !access.systemCall()) {
+            String member = access.actor();
+            query.and(q -> q.ne(DocEntity::getKbId, NOTES_KB_ID).or().eq(DocEntity::getAuthorId, member));
+        }
+        return query;
     }
 
     /** 日常使用的文档：既没有删除，也没有被用户归档。 */
@@ -1920,7 +1912,7 @@ public class KnowledgeService {
     /** 原子移动分组或文档，保留整个子树，串行校验当前父级并拒绝循环与跨库引用。 */
     @Transactional
     public KbDto moveDirectoryNode(String kbId, cn.wayuwa.wao.dto.MoveKnowledgeNodeRequest request) {
-        requireKb(kbId);
+        requireEditableDirectory(requireKb(kbId));
         KbEntity kb = kbMapper.selectByIdForUpdate(kbId);
         if (kb == null || kb.getDeletedAt() != null) throw new NotFoundException("知识库不存在");
         List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, kbId));
@@ -1979,12 +1971,15 @@ public class KnowledgeService {
     }
 
     private KbDto toDto(KbEntity kb, List<KbFolderEntity> folders, Map<String, List<String>> docIdsByFolder) {
+        boolean personal = KnowledgeAccessService.isNotes(kb) && access != null && !access.systemCall();
         List<FolderDto> folderDtos = folders.stream()
-                .map(f -> new FolderDto(f.getId(), f.getName(), docIdsByFolder.getOrDefault(f.getId(), List.of())))
+                .filter(f -> !personal || docIdsByFolder.containsKey(f.getId()))
+                .map(f -> new FolderDto(f.getId(), personal ? "小记" : f.getName(), docIdsByFolder.getOrDefault(f.getId(), List.of())))
                 .toList();
         return new KbDto(kb.getId(), kb.getName(), kb.getIcon(), kb.getColor(), null,
                 kb.getAuto(), kb.getDescription(), folderDtos, kb.getGroupId(), kb.getPerm(),
-                Boolean.TRUE.equals(kb.getNotes()), directoryOverrides(kb), directoryOrder(kb), kb.getOwnerId());
+                Boolean.TRUE.equals(kb.getNotes()), personal ? Map.of() : directoryOverrides(kb),
+                personal ? List.of() : directoryOrder(kb), kb.getOwnerId());
     }
 
     private DocDto toDto(DocEntity e) {

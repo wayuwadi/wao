@@ -302,28 +302,6 @@ public class FeishuTaskNotifier {
     }
 
     /**
-     * 新建小记后在群里说一声。
-     *
-     * @param kbId       小记所在知识库 id
-     * @param docId      小记文档 id
-     * @param title      小记标题
-     * @param authorName 作者名字；推导不出来时可为空
-     * @return 是否真的发出去了
-     */
-    public boolean notifyNoteCreated(String kbId, String docId, String title, String authorName) {
-        if (!notificationSettings.allows(policy -> policy.taskActivity())) return false;
-        List<List<String>> fields = new ArrayList<>();
-        fields.add(List.of("小记", blank(title, docId)));
-        if (StringUtils.hasText(authorName)) {
-            fields.add(List.of("作者", authorName));
-        }
-        return notifier.notifyCard(new FeishuWebhookNotifier.Card(
-                "新建了小记", "grey", fields,
-                "一条新的小记已经写好，点开看看。",
-                "查看小记", links.open("/kb/" + kbId + "?doc=" + docId)));
-    }
-
-    /**
      * 群聊 AI 洞察报告：把分析出的想法、聚类、方案用漫画卡片推到群里。
      *
      * <p>这是漫画风格卡片的主要入口之一：头大图、大字标题、醒目标签，

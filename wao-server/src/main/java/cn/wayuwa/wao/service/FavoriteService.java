@@ -128,7 +128,7 @@ public class FavoriteService {
             }
             case "doc" -> {
                 DocEntity d = docMapper.selectById(row.getTargetId());
-                if (d == null || d.getDeletedAt() != null || (knowledgeAccess != null && !knowledgeAccess.visible(d.getKbId(), row.getMemberId()))) {
+                if (d == null || d.getDeletedAt() != null || (knowledgeAccess != null && !knowledgeAccess.documentVisible(d, row.getMemberId()))) {
                     return null;
                 }
                 String title = d.getTitle() == null || d.getTitle().isBlank() ? "未命名文档" : d.getTitle();

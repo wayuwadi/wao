@@ -278,7 +278,7 @@ public class LocalNoteAiService {
             if (result.png() != null) {
                 boolean thinking=noteAssets!=null&&noteAssets.thinkingImageRun(run.getId());
                 var stored = images.store(result.png(), "image/png", thinking?"思考图.png":"文章总览图.png", (thinking?"小记思考图 · ":"文章总览图 · ") + run.getId());
-                if(thinking)noteAssets.privateUpload("images",stored.id());
+                if (noteAssets != null) noteAssets.personalUpload("images", stored.id(), run.getMemberId());
                 storedImageId = stored.id(); response = stored.url();
             }
             // 只有明确返回 CAS 失败才清理孤儿；数据库提交结果未知时不能删除可能已被引用的图片。

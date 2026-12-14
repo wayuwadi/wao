@@ -42,7 +42,9 @@ import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
 import ChatFileCard from './ChatFileCard.vue'
 import ChatMessageCard from './ChatMessageCard.vue'
 import ChatLinkCard from './ChatLinkCard.vue'
-import ChatNoteCard from './ChatNoteCard.vue'
+import ChatSnapshotCard from './ChatSnapshotCard.vue'
+import ChatShareDialog from './ChatShareDialog.vue'
+import { sourceForChatLink, type ChatSnapshot, type ShareSource } from '@/utils/chatSnapshot'
 import { chatFileKind } from '@/utils/chatFilePreview'
 import { chatImageType, takeChatFiles } from '@/utils/chatImage'
 import {
@@ -904,7 +906,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (mine(m)) {
     items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
       disabled: !recipients.value.length, run: () => openUrgent(m, pending) })
-    if ((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'note') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
+    if ((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
       disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
       disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
@@ -1538,7 +1540,18 @@ function removeNonInlineAttachment(key: string) {
   attachments.value = attachments.value.filter((a) => a.key !== key)
 }
 
-function send(urgent?: string[]) {
+const sharing = ref<{ source: ShareSource; urgent?: string[] }>()
+watch([draft, richBody, subject, attachments, () => props.visible, () => props.room.id], () => {
+  sharing.value = undefined
+}, { flush: 'sync' })
+
+function confirmShare(copy: ChatSnapshot | 'link') {
+  const pending = sharing.value
+  sharing.value = undefined
+  if (pending && active() && props.visible && props.room.id === id) send(pending.urgent, copy)
+}
+
+function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   if (recording.value || waiting.value || (!subject.value.trim() && !draft.value.trim() && !attachments.value.length)) return
   if (pendingReplyNonce.value) {
     const target = outgoing.value.find((e) => e.draft.nonce === pendingReplyNonce.value)
@@ -1581,11 +1594,20 @@ function send(urgent?: string[]) {
       (bodyHtml || '<p>' + escaped(draft.value).replace(/\n/g, '<br>') + '</p>')
     : bodyHtml
   if (text.length > 12000 || html.length > 96000) { failure.value = '消息过长，请分段发送'; return }
+  if (!confirmed && !files.length && !subject.value.trim()) {
+    const source = sourceForChatLink(text, html ? safeChatHtml(html) : '')
+    if (source) {
+      sharing.value = { source, urgent }
+      return true
+    }
+  }
+  const copy = confirmed && confirmed !== 'link' ? confirmed : undefined
+  if (copy) files = [copy.file]
   outbox.enqueue(
     props.room,
     {
-      body: text,
-      richBody: html || undefined,
+      body: copy?.body ?? text,
+      richBody: copy ? undefined : html || undefined,
       nonce: token.value,
       reply: reply.value,
       ...(urgent?.length && { urgentRecipients: urgent }),
@@ -2341,7 +2363,7 @@ onBeforeUnmount(() => {
                       <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
                     </ChatMessageCard>
                     <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" />
-                    <ChatNoteCard v-else-if="seg.kind === 'note'" :note="seg.note" :item="seg.item" :mine="mine(m)" />
+                    <ChatSnapshotCard v-else-if="seg.kind === 'snapshot'" :card="seg.card" :item="seg.item" :mine="mine(m)" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage
                         v-for="img in seg.items"
@@ -2584,6 +2606,7 @@ onBeforeUnmount(() => {
     </footer>
     <div v-if="composeMultiline && !expanded" class="im-compose-hint" aria-hidden="true">{{ composeHintText }}</div>
     </div>
+    <ChatShareDialog v-if="sharing" :source="sharing.source" :room-title="title" @close="sharing = undefined" @confirm="confirmShare" />
     <ChatImageViewer v-if="previewSource" :initial="previewSource" :images="photos" :older="hasOlder" :newer="hasNewer"
       :load-page="loadPhotoPage" @close="previewSource = undefined" @locate="locatePhoto" />
     <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"

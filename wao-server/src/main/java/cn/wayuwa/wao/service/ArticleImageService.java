@@ -101,7 +101,7 @@ public class ArticleImageService {
         validatePng(bytes);
         boolean thinking=noteAssets!=null&&noteAssets.thinkingImageRun(runId);
         ImageItemDto image = images.store(bytes, "image/png", thinking?"思考图.png":"文章总览图.png", (thinking?"小记思考图 · ":"文章总览图 · ") + runId);
-        if(thinking)noteAssets.privateUpload("images",image.id());
+        if (noteAssets != null) noteAssets.personalUpload("images", image.id(), run.getMemberId());
         if (runs.attachArticleImage(runId, runnerId, claimToken, image.url()) != 1) {
             images.delete(image.id());
             throw new BadRequestException("图片任务已经由其他节点处理，请重试");

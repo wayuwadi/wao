@@ -52,9 +52,9 @@ public class WorkspaceMcpOperations {
         tool(tools, "list_members", "列出组织成员的编号与姓名", true, "");
         tool(tools, "list_tasks", "分页查找任务及已完成历史；from/to 按截止日期", true,
                 "keyword:s project_id:s mine_only:b status:s owner:s from:s to:s offset:i limit:i");
-        tool(tools, "list_notes", "分页查找小记，默认本人；tags 为全部匹配；from/to 按创建日期", true,
-                "keyword:s tags:a mine_only:b include_system:b from:s to:s offset:i limit:i");
-        tool(tools, "list_note_tags", "读取共享小记标签字典", true, "");
+        tool(tools, "list_notes", "分页查找本人的小记；tags 为全部匹配；from/to 按创建日期", true,
+                "keyword:s tags:a include_system:b from:s to:s offset:i limit:i");
+        tool(tools, "list_note_tags", "读取本人的小记标签字典", true, "");
         tool(tools, "list_doc_templates", "读取本人的文档模板", true, "");
         tool(tools, "list_archived_documents", "分页读取指定知识库的归档文档", true, "kb_id:s! offset:i limit:i");
         tool(tools, "search_workspace", "全文检索可见任务与当前文档，返回片段及业务链接", true,
@@ -247,7 +247,7 @@ public class WorkspaceMcpOperations {
             throw new BadRequestException("目标项目没有这个任务分组");
     }
 
-    /** 同步有效标签到共享字典；和调用方业务事务一并提交。 */
+    /** 同步有效标签到本人字典；和调用方业务事务一并提交。 */
     public void ensureTags(List<String> values) {
         if (values != null) NoteTagService.normalize(values).forEach(tags::create);
     }
@@ -422,7 +422,7 @@ public class WorkspaceMcpOperations {
         Predicate<String> dates = range(a);
         List<DocDto> selected = knowledge.listDocCatalog().stream()
                 .filter(d -> KnowledgeService.NOTES_KB_ID.equals(d.kbId()))
-                .filter(d -> !bool(a, "mine_only", true) || member.equals(d.author()))
+                .filter(d -> member.equals(d.author()))
                 .filter(d -> bool(a, "include_system", true) || !d.systemGenerated())
                 .filter(d -> dates.test(d.created()))
                 .filter(d -> selectedTags == null || nn(d.tags()).containsAll(selectedTags))

@@ -40,7 +40,7 @@ class NoteAiManagedServiceTest {
   when(text.submit(any(),any(),any(),any(),any(),any(),any())).thenReturn(new TextPolishJobService.Result("job", "QUEUED", "等待", null, null, null));
   managed=new NoteAiManagedService(db,new ObjectMapper(),settings,provider,text,image,mock(NotePolishVersionService.class));
   noteTags=mock(NoteTagService.class);
-  when(noteTags.list()).thenReturn(List.of());
+  when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
   org.springframework.test.util.ReflectionTestUtils.setField(managed,"noteTags",noteTags);
  }
  DocDto doc(String body,String title,int rev){return new DocDto("n",title,"m",null,null,false,List.of(),List.of(),new RichDocContentDto(1,null,body),List.of(),"kb-notes",null,rev);}
@@ -284,8 +284,8 @@ class NoteAiManagedServiceTest {
  }
  @Test void tagsContinueOnServerMergeManualChoicesAndRejectUnknownAndDeletedNames(){
   values.put(NoteAiSettingsService.DEFAULTS,"{\"thinking\":false,\"title\":false,\"image\":false,\"polish\":false}");
-  when(noteTags.list()).thenReturn(List.of("提示词","已删除"));
-  when(noteTags.lockExisting()).thenReturn(List.of("提示词","手选"));
+  when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("提示词","已删除"));
+  when(noteTags.lockExisting(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("提示词","手选"));
   var initial=doc("常用提示词整理与复用","首行",1);
   var current=new DocDto("n","新标题","m",null,null,false,List.of(),List.of(),initial.content(),List.of(),"kb-notes",null,2,List.of("手选"));
   when(knowledge.getDoc("n")).thenReturn(current);
@@ -304,8 +304,8 @@ class NoteAiManagedServiceTest {
   var initial=doc("常用提示词","标题",1);when(knowledge.getDoc("n")).thenReturn(initial);
   tx.executeWithoutResult(t->managed.saved(initial,"m","",null));
   assertThat(managed.status("n","m").tags()).isEqualTo("SKIPPED");
-  when(noteTags.list()).thenReturn(List.of("工作"));
-  when(noteTags.lockExisting()).thenReturn(List.of("工作"));
+  when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("工作"));
+  when(noteTags.lockExisting(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("工作"));
   when(text.submit(any(),any(),eq("NOTE_TAGS"),any(),any(),any(),any(),anyList())).thenReturn(new TextPolishJobService.Result("tag-job","QUEUED","等待",null,null,null));
   tx.executeWithoutResult(t->managed.manual("m","n","tags",1,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
   tx.executeWithoutResult(t->managed.advance("n"));

@@ -15,7 +15,7 @@ class MacPairPreflightTest {
   new ResourceDatabasePopulator(new ClassPathResource("db/migration/V220__mac_sync.sql")).execute(db.getDataSource());
   db.execute("create table kb(id varchar primary key, name varchar,icon varchar,color varchar,project_id varchar,auto boolean,description varchar,group_id varchar,perm varchar,owner_id varchar,ord int,notes boolean,deleted_at timestamp,deleted_by varchar,directory_json varchar)");
   db.execute("create table kb_folder(id varchar primary key,kb_id varchar,name varchar,ord int,deleted_at timestamp,cascade_del boolean)");
-  db.execute("create table doc(id varchar primary key,kb_id varchar,folder_id varchar,ord int,deleted_at timestamp,archived_at timestamp)");
+  db.execute("create table doc(id varchar primary key,author_id varchar,kb_id varchar,folder_id varchar,ord int,deleted_at timestamp,archived_at timestamp)");
   var item=new MacSync.Item("kb","local-123","Probe","",null,null,null,null,null,false,null);
   var saved=write(item,null,"a");
   var base=list("first").get(0);

@@ -39,7 +39,7 @@ class ArticleImageServiceTest {
         when(images.store(any(),eq("image/png"),eq("思考图.png"),eq("小记思考图 · ac1"))).thenReturn(new ImageItemDto("thought","思考图.png","1KB","今天","小记","/api/images/thought/raw","",""));
         when(runs.attachArticleImage("ac1","linux2","claim","/api/images/thought/raw")).thenReturn(1);
         assertThat(service.upload("token","ac1","claim",new MockMultipartFile("image","valid.png","image/png",png()))).isEqualTo("/api/images/thought/raw");
-        verify(privacy).privateUpload("images","thought");
+        verify(privacy).personalUpload("images", "thought", "me");
     }
 
     @Test

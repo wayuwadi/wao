@@ -15,11 +15,17 @@ public class NoteAssetPrivacyService {
     /** A login alone does not grant access to a private knowledge-base attachment. */
     public boolean canRead(String type, String id) {
         if (knowledgeAccess == null || knowledgeAccess.systemCall()) return true;
-        var references = jdbc.queryForList("SELECT kb_id, deleted_at FROM doc WHERE LOCATE(?, CONCAT_WS('',content_markdown,content_json,blocks_json)) > 0",
+        var references = jdbc.queryForList("SELECT kb_id, author_id, deleted_at FROM doc WHERE LOCATE(?, CONCAT_WS('',content_markdown,content_json,blocks_json)) > 0",
                 "/api/" + type + "/" + id + "/");
-        if (references.isEmpty()) return true;
+        if (references.isEmpty()) {
+            var owners = jdbc.queryForList("SELECT member_id FROM member_note_asset WHERE asset_type=? AND asset_id=?",
+                    String.class, type, id);
+            String member = knowledgeAccess.actor();
+            return owners.isEmpty() || (member != null && !member.isBlank() && owners.contains(member));
+        }
+        var visible = knowledgeAccess.documentFilter();
         return references.stream().anyMatch(row -> row.get("deleted_at") == null
-                && knowledgeAccess.visible((String) row.get("kb_id")));
+                && visible.test((String) row.get("kb_id"), (String) row.get("author_id")));
     }
 
     public void requireRead(String type, String id) {
@@ -40,15 +46,24 @@ public class NoteAssetPrivacyService {
         if (knowledgeAccess == null || knowledgeAccess.systemCall()) return java.util.Set.of();
         var referenced = new java.util.HashSet<String>();
         var allowed = new java.util.HashSet<String>();
-        var libraries = new java.util.HashMap<String, Boolean>();
-        for (var row : jdbc.queryForList("SELECT kb_id,deleted_at,CONCAT_WS('',content_markdown,content_json,blocks_json) AS body FROM doc")) {
+        var canSee = knowledgeAccess.documentFilter();
+        for (var row : jdbc.queryForList("SELECT kb_id,author_id,deleted_at,CONCAT_WS('',content_markdown,content_json,blocks_json) AS body FROM doc")) {
             var matcher = ASSET.matcher(String.valueOf(row.get("body")));
-            boolean visible = row.get("deleted_at") == null && libraries.computeIfAbsent((String) row.get("kb_id"), knowledgeAccess::visible);
+            boolean visible = row.get("deleted_at") == null && canSee.test((String) row.get("kb_id"), (String) row.get("author_id"));
             while (matcher.find()) if (type.equals(matcher.group(1))) {
                 referenced.add(matcher.group(2));
                 if (visible) allowed.add(matcher.group(2));
             }
         }
+        String member = knowledgeAccess.actor();
+        var orphaned = new java.util.HashSet<String>();
+        for (var row : jdbc.queryForList("SELECT asset_id, member_id FROM member_note_asset WHERE asset_type=?", type)) {
+            String id = (String) row.get("asset_id");
+            if (referenced.contains(id)) continue;
+            orphaned.add(id);
+            if (member != null && !member.isBlank() && member.equals(row.get("member_id"))) allowed.add(id);
+        }
+        referenced.addAll(orphaned);
         referenced.removeAll(allowed);
         return referenced;
     }
@@ -64,8 +79,14 @@ public class NoteAssetPrivacyService {
 
     /** 保存小记时将正文中的图片及附件标为私有。 */
     public void saved(DocDto doc) {
-        var matcher=ASSET.matcher(json.valueToTree(doc).toString());
-        while(matcher.find()) mark(matcher.group(1),matcher.group(2));
+        var matcher = ASSET.matcher(json.valueToTree(java.util.Arrays.asList(doc.content(), doc.blocks())).toString());
+        var checked = new java.util.HashSet<String>();
+        while (matcher.find()) {
+            String type = matcher.group(1), id = matcher.group(2);
+            if (!checked.add(type + ":" + id)) continue;
+            if (KnowledgeService.NOTES_KB_ID.equals(doc.kbId())) personalUpload(type, id, doc.author());
+            else mark(type, id);
+        }
     }
 
     /** 判断素材是否源自小记；数据库异常直接失败，不回落到匿名公开。 */
@@ -84,6 +105,13 @@ public class NoteAssetPrivacyService {
     private void mark(String type,String id) { jdbc.update("INSERT IGNORE INTO private_note_asset(asset_type,asset_id) VALUES (?,?)",type,id); }
     /** 上传私人小记附件时立即标记，保存正文之前也不允许匿名读取。 */
     public void privateUpload(String type,String id) { if(!type.equals("images")&&!type.equals("files"))throw new IllegalArgumentException("素材类型无效");mark(type,id); }
+    /** 尚未保存到文档或已移除引用的素材不能退回到全员可读。 */
+    public void personalUpload(String type, String id, String member) {
+        privateUpload(type, id);
+        jdbc.update("INSERT IGNORE INTO member_note_asset(asset_type,asset_id,member_id) VALUES (?,?,?)",
+                type, id, member == null ? "" : member);
+    }
+
     /** 移入回收站时撤销所有分享；恢复小记不会恢复旧的公开权限。 */
     public void deleted(String docId) { jdbc.update("UPDATE note_public_share SET revoked_at=COALESCE(revoked_at,UTC_TIMESTAMP(6)) WHERE doc_id=?",docId); }
 }

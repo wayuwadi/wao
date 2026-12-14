@@ -16,7 +16,7 @@ wao auth status
 
 首次通过 Touch ID 或系统密码确认账号及范围即可。App 直接保存设备令牌，CLI 回读身份和可用操作。授权后可关闭 App 继续使用。连接名为「Mac · 小记与待办」，可在「能力中心 → 我的连接」吊销。仅执行 `wao auth logout` 会移除当前本机凭据，服务端连接仍然存在。
 
-这份连接只允许查询成员身份、列出可见项目、查询及创建项目待办、回读任务、查询及创建小记和读取小记正文。若已配置令牌，先核对现有授权，自动签发不会覆盖它。签发结果不明时先查状态和能力中心，避免重复。开发者可显式使用 `--mac-dev` 通过联网的 WAO 开发版申请同一线上 CLI 凭据，两版不互相代用登录会话。
+这份连接只允许查询成员身份、列出可见项目、查询及创建项目待办、回读任务、查询及创建本人小记和读取本人小记正文。若已配置令牌，先核对现有授权，自动签发不会覆盖它。签发结果不明时先查状态和能力中心，避免重复。开发者可显式使用 `--mac-dev` 通过联网的 WAO 开发版申请同一线上 CLI 凭据，两版不互相代用登录会话。
 
 ### Mac 发布 HTML 页面
 
@@ -148,6 +148,8 @@ wao documents get DOCUMENT_ID --output json
 wao documents update DOCUMENT_ID --input-file update.json
 wao tools call list_open_tasks --input '{"limit":5}'
 ```
+
+小记和标签仅限令牌所属成员，`notes list` 无需指定作者。聊天分享不会给 CLI 增加原件或聊天附件权限。
 
 常用子命令覆盖工作区项目、任务、子任务、知识库、文档、小记、标签、模板、检索及日安排，详见 `wao help`。参数名直接取自服务端实时工具 schema，例如 `project_id` 对应 `--project-id`。`wao tools describe NAME` 和业务命令的 `--help` 展示当前令牌可见的字段、类型和必填条件；尚未部署或无权使用的工具明确拒绝。复杂参数使用 `--input-file`，`--input-file -` 从标准输入读取 JSON 对象。工具新增后，可先用 `wao tools list` 和 `wao tools call NAME --input-file payload.json` 调用，再为常用操作增加子命令。
 

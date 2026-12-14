@@ -5,7 +5,7 @@
 - [capability-center](capability-center.md)
 - [markdown-codex-thread-links-2026-10-14](markdown-codex-thread-links-2026-10-14.md)
 - [notes-direct-polish-2026-10-11](notes-direct-polish-2026-10-11.md)
-- [小记默认作者与记录区宽度](notes-default-authors-and-writing-width-2026-10-11.md)
+- [个人小记与记录区宽度](notes-default-authors-and-writing-width-2026-10-11.md)
 - [notes-thinking-image-2026-10-13](notes-thinking-image-2026-10-13.md)
 - [小记图文整理](notes-visual-recap-2026-10-28.md)
 - [小记阅读、保存反馈与性能](notes-experience-2026-10-29.md)

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
+import type { ShareSource } from '@/utils/chatSnapshot'
 import TaskAlarmButton from './TaskAlarmButton.vue'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { useTaskEditorUpload } from '@/composables/taskEditorUpload'
@@ -718,6 +720,8 @@ function removeSubImage(idx: number) {
 // ---- 分享链接 ----
 
 /** 分享时是否过滤掉已完成的子任务（只对主任务链接有意义）。 */
+const chatSource = ref<ShareSource>()
+watch([() => ui.openTaskId, openSubId], () => { chatSource.value = undefined })
 const shareOpenOnly = ref(false)
 const shareDoneCount = computed(() => (task.value?.subs ?? []).filter((s) => s.done).length)
 
@@ -1151,6 +1155,10 @@ async function uploadAttachment(event: Event) {
                 <em>过滤掉已完成的 {{ shareDoneCount }} 条{{ AI_RUN_ENABLED && dispatchedSubIds.size ? `和已单独派给 AI 的 ${dispatchedSubIds.size} 条` : '' }}，避免重复派工</em>
               </span>
             </label>
+            <button class="share-item" @click="chatSource = { kind: 'task', id: task.id, subId: openSubId ?? undefined, openOnly: shareOpenOnly }; menu = null">
+              <i class="ri-chat-forward-line"></i>
+              <span class="share-main"><b>分享到聊天</b><em>会话成员可以直接阅读所选范围的文字副本</em></span>
+            </button>
             <button class="share-item" @click="copyShare('page')">
               <i class="ri-external-link-line"></i>
               <span class="share-main"><b>复制分享页链接</b><em>公开只读页面，给人看</em></span>
@@ -1699,6 +1707,7 @@ async function uploadAttachment(event: Event) {
       @retry-pages="data.refreshHostedPages"
       @close="relationOpen = false"
     />
+    <ChatShareDialog v-if="chatSource" :source="chatSource" @close="chatSource = undefined" />
     <TaskNlCommandDialog
       v-if="aiUpdateOpen"
       mode="UPDATE"

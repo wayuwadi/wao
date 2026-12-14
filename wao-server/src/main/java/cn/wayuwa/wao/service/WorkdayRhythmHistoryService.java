@@ -209,7 +209,7 @@ public class WorkdayRhythmHistoryService {
                         value.getCompletedOnTime())).toList();
         DocEntity document = rhythmDay == null || !StringUtils.hasText(rhythmDay.getDocumentId())
                 ? null : docs.selectById(rhythmDay.getDocumentId());
-        if (document != null && knowledgeAccess != null && !knowledgeAccess.visible(document.getKbId(), rhythmDay.getMemberId())) document = null;
+        if (document != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(document, rhythmDay.getMemberId())) document = null;
         return new WorkdayRhythmHistoryDayDto(date, day.path("workdayActive").asBoolean(false),
                 List.copyOf(focus), List.copyOf(focusCompleted), List.of(), energyItems, checklistDto, document == null ? null : document.getId(),
                 document == null ? null : document.getKbId(), document == null ? null : document.getTitle());
@@ -223,7 +223,7 @@ public class WorkdayRhythmHistoryService {
                         value.getCompletedOnTime())).toList();
         DocEntity document = rhythmDay == null || !StringUtils.hasText(rhythmDay.getDocumentId())
                 ? null : docs.selectById(rhythmDay.getDocumentId());
-        if (document != null && knowledgeAccess != null && !knowledgeAccess.visible(document.getKbId(), rhythmDay.getMemberId())) document = null;
+        if (document != null && knowledgeAccess != null && !knowledgeAccess.documentVisible(document, rhythmDay.getMemberId())) document = null;
         boolean workdayActive = rhythmDay != null && rhythmDay.getWorkdayOverride() != null
                 ? rhythmDay.getWorkdayOverride()
                 : checklist.stream().anyMatch(value -> "WORK".equals(value.getCategory()));

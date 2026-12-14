@@ -214,6 +214,12 @@ export const useDataStore = defineStore('data', () => {
     for (const id of Object.keys(docs)) if (!visible.has(docs[id]!.kbId ?? '')) delete docs[id]
     archivedDocIds.value = Object.fromEntries(Object.entries(archivedDocIds.value).filter(([id]) => visible.has(id)))
   }
+  // 兼容旧服务端目录和桌面预览，避免将他人小记放进全局搜索或正文缓存。
+  function canCacheDoc(doc: Doc) {
+    if (doc.kbId !== 'kb-notes' && !(doc.kbId && kbById(doc.kbId)?.notes)) return true
+    const member = useSessionStore().userId
+    return !!member && doc.author === member
+  }
   function hasDocumentContainer(doc: Doc) {
     if (!doc.kbId) return true
     const kb = kbById(doc.kbId)
@@ -928,6 +934,7 @@ export const useDataStore = defineStore('data', () => {
    * 也不能把用户刚敲的半句话吞掉。
    */
   function applyRemoteDoc(doc: Doc): boolean {
+    if (!canCacheDoc(doc)) return false
     if (!docs[doc.id] && docLifecycleVersions[doc.id]) return false
     if (docPending(doc.id) || (doc.rev ?? 1) < (docs[doc.id]?.rev ?? 1)) return false
     const override = docEdits.value[doc.id]
@@ -1233,7 +1240,9 @@ export const useDataStore = defineStore('data', () => {
     const blocks = legacyProjection(content)
     if (!blocks.length && !content.document?.content?.length && !title.trim()) return null
     if (apiLive.value) {
+      const generation = docMemberGeneration
       const d = await apiCreateNote(noteId ?? uid('d'), { title, blocks, content, ...(tags ? { tags } : {}), ...(ai ?? {}) })
+      if (generation !== docMemberGeneration || !canCacheDoc(d)) return null
       docs[d.id] = d
       const kb = kbs.value.find((k) => k.id === d.kbId) ?? notesKb()
       const folder = noteFolderOf(kb, d.folderId)
@@ -1480,7 +1489,7 @@ export const useDataStore = defineStore('data', () => {
       const inTree = new Set(kbs.value.flatMap(kb => kb.folders.flatMap(folder => folder.docs)))
       const next = new Set<string>()
       for (const doc of list) {
-        if ((lifecycles[doc.id] ?? 0) !== (docLifecycleVersions[doc.id] ?? 0)) continue
+        if (!canCacheDoc(doc) || (lifecycles[doc.id] ?? 0) !== (docLifecycleVersions[doc.id] ?? 0)) continue
         if (catalogVersion !== knowledgeCatalogVersion && !hasDocumentContainer(doc)) continue
         // A restore completed while this request was in flight must remain in the live tree.
         if (inTree.has(doc.id) && !initialTree.has(doc.id)) continue
@@ -1523,7 +1532,8 @@ export const useDataStore = defineStore('data', () => {
     delete docLoadErrors[id]
     const request = fetchDoc(id).then((remote) => {
       if (generation !== docMemberGeneration || lifecycle !== (docLifecycleVersions[id] ?? 0)) return false
-      if (catalogVersion !== knowledgeCatalogVersion && !hasDocumentContainer(remote)) {
+      if (!canCacheDoc(remote) || (catalogVersion !== knowledgeCatalogVersion && !hasDocumentContainer(remote))) {
+        delete docs[id]
         docLoadErrors[id] = '文档已删除或不可访问'
         return false
       }
@@ -1599,7 +1609,7 @@ export const useDataStore = defineStore('data', () => {
     if (loadStates.docs === 'idle') {
       const preview = localPreview('notes')
       for (const note of preview?.notes ?? []) {
-        if (!docs[note.id] && !docPending(note.id)) docs[note.id] = note
+        if (canCacheDoc(note) && !docs[note.id] && !docPending(note.id)) docs[note.id] = note
       }
     }
     const lifecycles = { ...docLifecycleVersions }
@@ -1609,7 +1619,7 @@ export const useDataStore = defineStore('data', () => {
     const request = fetchDocs()
       .then((list) => {
         if (generation !== docMemberGeneration) return false
-        const authorized = list.filter(doc =>
+        const authorized = list.filter(doc => canCacheDoc(doc) &&
           (lifecycles[doc.id] ?? 0) === (docLifecycleVersions[doc.id] ?? 0) &&
           (catalogVersion === knowledgeCatalogVersion || hasDocumentContainer(doc)))
         replaceDocs(authorized, requested)

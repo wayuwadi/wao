@@ -230,7 +230,10 @@ public class AiAssistantAssetService {
 
     private void addKnowledgeSources(List<Source> out, Filter filter, Map<String, KbEntity> knowledgeBases) {
         String chatKbId = settings.get(SettingService.CHAT_SYNC_KB_ID, "");
+        boolean scoped = knowledgeAccess != null && !knowledgeAccess.systemCall();
+        String member = scoped ? knowledgeAccess.actor() : null;
         List<DocEntity> docs = docMapper.selectList(new LambdaQueryWrapper<DocEntity>()
+                .and(scoped, q -> q.ne(DocEntity::getKbId, KnowledgeService.NOTES_KB_ID).or().eq(DocEntity::getAuthorId, member))
                 .ne(StringUtils.hasText(chatKbId), DocEntity::getKbId, chatKbId)
                 .isNull(DocEntity::getDeletedAt)
                 .isNull(DocEntity::getArchivedAt)
@@ -243,7 +246,8 @@ public class AiAssistantAssetService {
                 .collect(java.util.stream.Collectors.toSet());
         for (DocEntity doc : docs) {
             KbEntity kb = knowledgeBases.get(doc.getKbId());
-            if (kb == null || (!filter.projectIds().isEmpty() && !linkedDocs.contains(doc.getId()))) {
+            if (kb == null || (scoped && !knowledgeAccess.documentVisible(kb, doc.getAuthorId(), member))
+                    || (!filter.projectIds().isEmpty() && !linkedDocs.contains(doc.getId()))) {
                 continue;
             }
             String content = plainText(doc);
@@ -292,7 +296,7 @@ public class AiAssistantAssetService {
     }
 
     private List<DocEntity> chatDocuments(String kbId, LocalDate dateFrom, LocalDate dateTo, int limit) {
-        if (!StringUtils.hasText(kbId)) return List.of();
+        if (!StringUtils.hasText(kbId) || KnowledgeService.NOTES_KB_ID.equals(kbId)) return List.of();
         if (knowledgeAccess != null && !knowledgeAccess.visible(kbId)) return List.of();
         QueryWrapper<DocEntity> query = new QueryWrapper<DocEntity>()
                 .select("id", "kb_id", "title", "blocks_json", "updated_at")
@@ -307,7 +311,7 @@ public class AiAssistantAssetService {
     }
 
     private LocalDate chatBoundary(String kbId, boolean earliest) {
-        if (!StringUtils.hasText(kbId)) return null;
+        if (!StringUtils.hasText(kbId) || KnowledgeService.NOTES_KB_ID.equals(kbId)) return null;
         if (knowledgeAccess != null && !knowledgeAccess.visible(kbId)) return null;
         QueryWrapper<DocEntity> query = new QueryWrapper<DocEntity>()
                 .select("title")

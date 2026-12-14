@@ -59,7 +59,7 @@ describe('标签右键管理', () => {
     const wrapper = mount(NoteTagContextMenu, { props: { choices: ['旧标签'] } })
     await open(wrapper); await choose('修改标签'); await rename('新名字'); await submit()
     expect(form().textContent).toContain('暂时离线'); expect(form().querySelector('input')?.value).toBe('新名字')
-    expect(localStorage.getItem('wao-note-tag-change-v1')).toBeNull()
+    expect(localStorage.getItem('wao-note-tag-change-v2:me')).toBeNull()
     await submit(); expect(apiMergeNoteTag).toHaveBeenCalledTimes(2); expect(form()).toBeNull(); wrapper.unmount()
   })
   it('保存中阻止重复提交及取消，删除只调用标签接口', async () => {

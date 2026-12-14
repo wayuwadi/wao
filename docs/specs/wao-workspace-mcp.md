@@ -53,7 +53,9 @@ WAO 设置 → 管理与连接 → WAO CLI 与 MCP（`/settings?tab=workspace-mc
 
 CLI：`wao subtasks status SUB_ID --task-id TASK_ID --status 待验证 --expected-subtask-version VERSION`。部署后必须先通过实时 tools/list 确认新工具可见；不得在旧服务尚未部署时猜测调用。
 
-## 小记最新正文
+## 个人小记与最新正文
+
+`list_notes` 固定查询令牌成员本人的小记，移除 `mine_only` 参数。系统来源开关仅在本人范围内生效。`list_note_tags`、知识库目录、文档读写、归档和全文检索遵守相同边界。普通库沿用原协作权限。聊天副本通过成员会话读取，不新增 MCP 工具或令牌授权。
 
 浏览器最新正文交互见 `notes-single-latest-content.md`。后台润色以源正文与文档版本条件写回；浏览器保存触发的自动续跑不新增工作区工具，不改变令牌可见能力、文档写入权限或冲突语义。
 

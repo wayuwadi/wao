@@ -2,16 +2,16 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import NoteChatDialog from '@/components/notes/NoteChatDialog.vue'
-import ChatNoteCard from '@/components/chat/ChatNoteCard.vue'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
+import ChatSnapshotCard from '@/components/chat/ChatSnapshotCard.vue'
 import { useSessionStore } from '@/stores/session'
-import { fetchDoc } from '@/api/board'
+import { apiGetTask, apiShareTask, fetchDoc } from '@/api/board'
 import * as im from '@/api/conversations'
 import { buildMessageSegments } from '@/utils/chatMessageSegments'
-import { noteSnapshot } from '@/utils/chatNote'
+import { documentSnapshot, loadChatSnapshot, sourceForChatLink } from '@/utils/chatSnapshot'
 import type { Doc } from '@/types'
 
-vi.mock('@/api/board', async original => ({ ...await original<object>(), fetchDoc: vi.fn() }))
+vi.mock('@/api/board', async original => ({ ...await original<object>(), fetchDoc: vi.fn(), apiGetTask: vi.fn(), apiShareTask: vi.fn() }))
 vi.mock('@/api/conversations', async original => ({
   ...await original<object>(), contacts: vi.fn(), inbox: vi.fn(), createRoom: vi.fn(), send: vi.fn(),
   readConversationFile: vi.fn(),
@@ -28,7 +28,7 @@ const saved: Doc = {
   content: { version: 1, document: null, markdown: '**正文**\n\n![配图](/private/image)' },
 }
 async function open() {
-  const wrapper = mount(NoteChatDialog, { props: { noteId: saved.id }, global })
+  const wrapper = mount(ChatShareDialog, { props: { source: { kind: 'note', id: saved.id } }, global })
   await flushPromises()
   return wrapper
 }
@@ -91,23 +91,23 @@ describe('从小记分享到成员会话', () => {
     vi.mocked(fetchDoc).mockResolvedValueOnce({ ...saved, author: 'other' })
     await open()
     expect(body().get('[role=alert]').text()).toContain('自己')
-    expect(() => noteSnapshot({ ...saved, bodyLoaded: false })).toThrow()
-    expect(() => noteSnapshot({ ...saved, content: null })).toThrow()
-    expect(noteSnapshot(saved).text).toBe('正文')
+    expect(() => documentSnapshot({ ...saved, bodyLoaded: false })).toThrow()
+    expect(() => documentSnapshot({ ...saved, content: null })).toThrow()
+    expect(documentSnapshot(saved).text).toBe('正文')
     expect(im.send).not.toHaveBeenCalled()
   })
 
   it('只有对应的文字和单个附件构成卡片，预览使用会话附件，作者可重新定位', async () => {
-    const { body: text, file } = noteSnapshot(saved)
+    const { body: text, file } = documentSnapshot(saved)
     const item = { idx: 0, fileName: file.name, source: im.fileUrl('d', 7), mediaType: 'application/octet-stream' }
     const parts = (attachments: typeof item[]) => buildMessageSegments({ body: text, attachments })
     expect(parts([])[0]?.kind).toBe('text')
     expect(parts([{ ...item, fileName: 'wao-note-v1-../x.txt' }])[0]?.kind).toBe('file')
     expect(parts([item, { ...item, idx: 1 }])).toHaveLength(3)
     const segment = parts([item])[0]
-    if (segment?.kind !== 'note') throw new Error('未生成卡片')
+    if (segment?.kind !== 'snapshot') throw new Error('未生成卡片')
     vi.mocked(im.readConversationFile).mockRejectedValue(new Error('附件不可用'))
-    const wrapper = mount(ChatNoteCard, { props: { ...segment, mine: false }, global })
+    const wrapper = mount(ChatSnapshotCard, { props: { ...segment, mine: false }, global })
     expect(im.readConversationFile).not.toHaveBeenCalled()
     await wrapper.get('button').trigger('click')
     await vi.waitFor(() => expect(body().text()).toContain('附件不可用'))
@@ -118,5 +118,60 @@ describe('从小记分享到成员会话', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/notes')
     expect(router.currentRoute.value.query.note).toBe(saved.id)
+  })
+})
+
+describe('聊天中的只读文字副本', () => {
+  const task = {
+    id: 't1', title: '主任务', desc: '主任务说明', status: '进行中', comments: ['内部评论'],
+    subs: [{ id: 's1', text: '已完成项', done: true }, { id: 's2', text: '待办项', desc: '**交付说明**', done: false }],
+  }
+
+  it('分享子任务只提取选中项，主任务按选择过滤，不携带评论', async () => {
+    vi.mocked(apiGetTask).mockResolvedValue(task as never)
+    vi.mocked(apiShareTask).mockResolvedValue({ ...task, subs: [task.subs[1]] } as never)
+    const sub = await loadChatSnapshot({ kind: 'task', id: 't1', subId: 's2' }, 'me')
+    expect(sub.title).toBe('待办项')
+    expect(sub.text).toBe('未完成\n交付说明')
+    const filtered = await loadChatSnapshot({ kind: 'task', id: 't1', openOnly: true }, 'me')
+    expect(apiShareTask).toHaveBeenCalledWith('t1', true)
+    expect(filtered.text).toContain('主任务说明')
+    expect(filtered.text).toContain('待办项')
+    expect(filtered.text).not.toMatch(/已完成项|内部评论/)
+    await expect(loadChatSnapshot({ kind: 'task', id: 't1', subId: 'missing' }, 'me')).rejects.toThrow()
+  })
+
+  it('只识别单独发送的同站原件和任务链接，保留限时分享和混排原文', () => {
+    const parse = (path: string) => sourceForChatLink(location.origin + path, '')
+    expect(parse('/notes?note=n1')).toEqual({ kind: 'note', id: 'n1' })
+    expect(parse('/kb/k1?doc=d1')).toEqual({ kind: 'document', id: 'd1' })
+    expect(parse('/s/t/t1?openOnly=true')).toMatchObject({ kind: 'task', id: 't1', openOnly: true })
+    expect(parse('/todo?task=t1&sub=s2')).toMatchObject({ id: 't1', subId: 's2' })
+    expect(parse('/s/n/test-token')).toBeUndefined()
+    expect(parse('/notes?note=n1 更多文字')).toBeUndefined()
+    expect(sourceForChatLink('https://example.org/notes?note=n1', '')).toBeUndefined()
+  })
+
+  it.each(['task', 'document', 'note'] as const)('收件人预览 %s 只请求会话附件，不需要访问原件', async kind => {
+    vi.mocked(apiGetTask).mockResolvedValue(task as never)
+    vi.mocked(fetchDoc).mockResolvedValue(kind === 'document' ? { ...saved, author: 'coauthor', kbId: 'k1' } : saved)
+    const copy = await loadChatSnapshot({ kind, id: kind === 'task' ? 't1' : saved.id }, 'me')
+    const source = im.fileUrl('d', 8)
+    const [segment] = buildMessageSegments({ body: copy.body,
+      attachments: [{ idx: 0, fileName: copy.file.name, source, mediaType: 'text/plain' }] })
+    if (segment?.kind !== 'snapshot') throw new Error('未生成副本卡片')
+    useSessionStore().accept({ member: { id: 'recipient' } } as never)
+    vi.clearAllMocks()
+    const bytes = new TextEncoder().encode('分享给会话的正文')
+    vi.mocked(im.readConversationFile).mockResolvedValue({
+      size: bytes.length, slice: () => ({ arrayBuffer: async () => bytes.buffer }),
+    } as Blob)
+    const wrapper = mount(ChatSnapshotCard, { props: { ...segment, mine: false }, global })
+    await wrapper.get('button').trigger('click')
+    await vi.waitFor(() => expect(body().text()).toContain('分享给会话的正文'))
+    expect(im.readConversationFile).toHaveBeenCalledWith(source, expect.any(AbortSignal))
+    expect(fetchDoc).not.toHaveBeenCalled()
+    expect(apiGetTask).not.toHaveBeenCalled()
+    expect(button('定位原小记')).toBeUndefined()
   })
 })

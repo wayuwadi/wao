@@ -97,9 +97,12 @@ public class ProjectActivityService {
         List<DocEntity> docs = docIds.isEmpty() ? List.of() : docMapper.selectList(new QueryWrapper<DocEntity>()
                 .select("id", "kb_id", "title", "author_id", "created_at")
                 .in("id", docIds).isNull("deleted_at").isNull("archived_at"));
+        var visible = knowledgeAccess == null ? null : knowledgeAccess.documentFilter();
+        List<DocEntity> allowedDocs = docs.stream()
+                .filter(doc -> visible == null || visible.test(doc.getKbId(), doc.getAuthorId())).toList();
         Map<String, List<DocEntity>> docsByProject = new HashMap<>();
         docIdsByProject.forEach((projectId, linkedIds) -> docsByProject.put(projectId,
-                docs.stream().filter(doc -> knowledgeAccess == null || knowledgeAccess.visible(doc.getKbId())).filter(doc -> linkedIds.contains(doc.getId())).toList()));
+                allowedDocs.stream().filter(doc -> linkedIds.contains(doc.getId())).toList()));
 
         Map<String, List<Activity>> out = new HashMap<>();
         for (ProjectEntity p : projects) {

@@ -76,7 +76,6 @@ class KnowledgeServiceTest {
         var inserted = ArgumentCaptor.forClass(DocEntity.class);
         verify(docMapper).insert(inserted.capture());
         assertThat(inserted.getValue().getSystemGenerated()).isTrue();
-        verify(taskNotifier).notifyNoteCreated("kb-notes", "system-story", "系统功能介绍", "系统");
     }
 
     @Test
@@ -170,10 +169,9 @@ class KnowledgeServiceTest {
     private final DocMapper docMapper = mock(DocMapper.class);
     private final DocTemplateMapper templateMapper = mock(DocTemplateMapper.class);
     private final MemberMapper memberMapper = mock(MemberMapper.class);
-    private final FeishuTaskNotifier taskNotifier = mock(FeishuTaskNotifier.class);
     private final FeishuChatArchiveVersionService archiveVersions = mock(FeishuChatArchiveVersionService.class);
     private final KnowledgeService service = new KnowledgeService(groupMapper, kbMapper, folderMapper, docMapper,
-            templateMapper, memberMapper, new ObjectMapper(), taskNotifier, archiveVersions);
+            templateMapper, memberMapper, new ObjectMapper(), archiveVersions);
 
     private MemberEntity member(String id, String name) {
         MemberEntity m = new MemberEntity();
@@ -211,7 +209,7 @@ class KnowledgeServiceTest {
     }
 
     @Test
-    void listKbsReadsOnlyDocumentIdentityAndFolderOrder() {
+    void listKbsReadsIdentityAccessAndFolderOrderWithoutBodies() {
         KbEntity kb = kb("k1");
         KbFolderEntity folder = folder("f1", kb.getId());
         DocEntity doc = doc("d1", kb.getId(), folder.getId());
@@ -226,7 +224,7 @@ class KnowledgeServiceTest {
         ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<DocEntity>> query =
                 ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.class);
         verify(docMapper).selectList(query.capture());
-        assertThat(query.getValue().getSqlSelect()).isEqualTo("id,folder_id");
+        assertThat(query.getValue().getSqlSelect()).isEqualTo("id,folder_id,kb_id,author_id");
         assertThat(query.getValue().getCustomSqlSegment()).contains("archived_at IS NULL");
     }
 
@@ -1115,7 +1113,7 @@ class KnowledgeServiceTest {
         when(docMapper.selectList(any())).thenReturn(List.of(first, source));
         CountingObjectMapper json = new CountingObjectMapper();
         KnowledgeService measured = new KnowledgeService(groupMapper, kbMapper, folderMapper, docMapper,
-                templateMapper, memberMapper, json, taskNotifier, archiveVersions);
+                templateMapper, memberMapper, json, archiveVersions);
 
         List<DocDto> docs = measured.listDocs();
 
@@ -1533,18 +1531,10 @@ class KnowledgeServiceTest {
     }
 
     @Test
-    void createNoteFallsBackToTheSharedFolderWhenTheAuthorIsUnknown() {
-        KbEntity notes = kb("kb-notes");
-        notes.setNotes(true);
-        KbFolderEntity shared = folder("kb-notes-f", "kb-notes");
-        when(kbMapper.selectList(any())).thenReturn(List.of(notes));
-        when(folderMapper.selectList(any())).thenReturn(List.of(shared));
-        when(docMapper.selectCount(any())).thenReturn(0L);
-        when(docMapper.selectList(any())).thenReturn(List.of());
-
-        DocDto dto = service.createNote(new CreateNoteRequest("随手一记", List.of()), null);
-
-        assertThat(dto.folderId()).isEqualTo("kb-notes-f");
+    void createNoteRejectsMissingMemberInsteadOfAssigningDefaultAuthor() {
+        assertThatThrownBy(() -> service.createNote(new CreateNoteRequest("随手一记", List.of()), null))
+                .isInstanceOf(cn.wayuwa.wao.common.ForbiddenException.class);
+        verify(docMapper, never()).insert(any(DocEntity.class));
     }
 
     @Test
@@ -1564,7 +1554,7 @@ class KnowledgeServiceTest {
     }
 
     @Test
-    void createNoteWithStableIdDoesNotInsertOrNotifyTwiceOnRetry() throws Exception {
+    void createNoteWithStableIdDoesNotInsertTwiceOnRetry() throws Exception {
         String id = "0123456789abcdef0123456789abcdef";
         DocEntity existing = doc(id, KnowledgeService.NOTES_KB_ID, "kb-notes-wg");
         existing.setAuthorId("wg");
@@ -1580,7 +1570,6 @@ class KnowledgeServiceTest {
         verify(docMapper, never()).insert(any(DocEntity.class));
         verify(docMapper, never()).updateById(any(DocEntity.class));
         verify(docMapper, never()).updateContentSnapshot(any());
-        verify(taskNotifier, never()).notifyNoteCreated(any(), any(), any(), any());
     }
 
     @Test
@@ -1613,17 +1602,16 @@ class KnowledgeServiceTest {
     }
 
     @Test
-    void firstCreationRecordsReceiptBeforeNotifyingOrSchedulingAi() {
+    void firstCreationRecordsReceiptBeforeSchedulingAi() {
         when(kbMapper.selectById("kb-notes")).thenReturn(kb("kb-notes"));
         when(folderMapper.selectList(any())).thenReturn(List.of(folder("f", "kb-notes")));
         var originals = mock(NoteOriginalService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "noteOriginal", originals);
         var request = new CreateNoteRequest("第一篇", List.of());
         service.createNote("new-note", request, "wg");
-        var order = org.mockito.Mockito.inOrder(docMapper, originals, taskNotifier);
+        var order = org.mockito.Mockito.inOrder(docMapper, originals);
         order.verify(docMapper).insert(any(DocEntity.class));
         order.verify(originals).recordCreation("wg", "new-note", request);
-        order.verify(taskNotifier).notifyNoteCreated(any(), any(), any(), any());
         order.verify(originals).saved(any(), eq("wg"), eq(true), eq("第一篇"));
     }
 
@@ -1646,11 +1634,10 @@ class KnowledgeServiceTest {
         assertThat(existing.getRev()).isEqualTo(1);
         verify(docMapper, never()).updateContentSnapshot(any());
         verify(docMapper, never()).insert(any(DocEntity.class));
-        verify(taskNotifier, never()).notifyNoteCreated(any(), any(), any(), any());
     }
 
     @Test
-    void createOnlyRetryKeepsLaterCloudContentRevisionAndDoesNotNotify() {
+    void createOnlyRetryKeepsLaterCloudContentRevision() {
         String id = "m-mobile-create-only";
         DocEntity existing = doc(id, KnowledgeService.NOTES_KB_ID, "kb-notes-wg");
         existing.setAuthorId("wg"); existing.setTitle("电脑整理后的标题");
@@ -1664,7 +1651,6 @@ class KnowledgeServiceTest {
         assertThat(dto.rev()).isEqualTo(9);
         verify(docMapper, never()).updateContentSnapshot(any());
         verify(docMapper, never()).insert(any(DocEntity.class));
-        verify(taskNotifier, never()).notifyNoteCreated(any(), any(), any(), any());
     }
 
     @Test

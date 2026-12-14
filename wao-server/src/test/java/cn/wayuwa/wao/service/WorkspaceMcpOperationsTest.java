@@ -32,7 +32,9 @@ class WorkspaceMcpOperationsTest {
         DocDto personal = note("personal", "m1", "个人", List.of());
         DocDto generated = new DocDto("system", "系统介绍", "m1", personal.created(), personal.updated(), false,
                 List.of(), personal.blocks(), null, List.of(), "kb-notes", "f", 4, List.of(), true, true);
-        when(knowledge.listDocCatalog()).thenReturn(List.of(generated, personal));
+        when(knowledge.listDocCatalog()).thenReturn(List.of(generated, personal, note("foreign", "m2", "私人", List.of())));
+        assertThatThrownBy(() -> tools.call("list_notes", json.readTree("{\"mine_only\":false}"), writer))
+                .isInstanceOf(cn.wayuwa.wao.common.BadRequestException.class);
         var all = json.valueToTree(tools.call("list_notes", json.readTree("{}"), writer));
         assertThat(all.path("total").asInt()).isEqualTo(2);
         var filtered = json.valueToTree(tools.call("list_notes", json.readTree("{\"include_system\":false,\"limit\":1}"), writer));
@@ -79,7 +81,7 @@ class WorkspaceMcpOperationsTest {
     }
 
     @Test void rejectsUnknownFieldsWrongTypesAndMissingScheduleKeysBeforeMutation() throws Exception {
-        assertThatThrownBy(() -> tools.call("list_notes", json.readTree("{\"mine_only\":\"false\"}"), writer)).hasMessageContaining("类型");
+        assertThatThrownBy(() -> tools.call("list_notes", json.readTree("{\"include_system\":\"false\"}"), writer)).hasMessageContaining("类型");
         assertThatThrownBy(() -> tools.call("create_note", json.readTree("{\"auto_polish\":true}"), writer)).hasMessageContaining("不支持字段");
         var dailyWriter = token(true, true);
         assertThatThrownBy(() -> tools.call("schedule_task", json.readTree("""

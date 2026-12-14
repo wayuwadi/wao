@@ -38,6 +38,24 @@ describe('知识库和归档刷新边界', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('全局目录、归档和单篇缓存只接受本人小记，保留协作库其他作者的文档', async () => {
+    login('a')
+    const data = useDataStore()
+    data.apiLive = true
+    const myNote = { ...doc('myNote'), kbId: 'kb-notes' }
+    const other = { ...doc('other'), author: 'b', kbId: 'kb-notes', systemGenerated: true }
+    const shared = { ...doc('shared'), author: 'b' }
+    api.fetchDocs.mockResolvedValue([myNote, other, shared])
+    api.fetchDoc.mockResolvedValue(other)
+    api.fetchArchivedDocs.mockResolvedValue([other])
+    await data.refreshDocs()
+    expect(Object.keys(data.docs).sort()).toEqual(['myNote', 'shared'])
+    expect(await data.ensureDocLoaded('other')).toBe(false)
+    expect(data.applyRemoteDoc(other)).toBe(false)
+    await data.refreshArchivedDocs('kb-notes')
+    expect(data.docs.other).toBeUndefined()
+  })
+
   it('知识库刷新复用在途请求；账号切换后忽略旧响应，不能清理新账号请求', async () => {
     login('a', 'same-member')
     const data = useDataStore()

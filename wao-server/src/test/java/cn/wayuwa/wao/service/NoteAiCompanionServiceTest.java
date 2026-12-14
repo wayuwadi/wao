@@ -36,7 +36,7 @@ class NoteAiCompanionServiceTest {
         db.execute("CREATE TABLE note_ai_stage_attempt(id CHAR(32),member_id VARCHAR(32),doc_id VARCHAR(32),state VARCHAR(16),reason_code VARCHAR(32),message VARCHAR(500))");
         try(var c=ds.getConnection()){ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V184__note_ai_companion.sql"));}
         settings=new NoteAiSettingsService(db,mock(MemberPreferenceMapper.class),json);knowledge=mock(KnowledgeService.class);var provider=mock(ObjectProvider.class);when(provider.getObject()).thenReturn(knowledge);
-        var local=mock(ObjectProvider.class);when(local.getObject()).thenReturn(mock(LocalNoteAiService.class));var tags=mock(NoteTagService.class);when(tags.lockExisting()).thenReturn(List.of("思考","提示词"));
+        var local=mock(ObjectProvider.class);when(local.getObject()).thenReturn(mock(LocalNoteAiService.class));var tags=mock(NoteTagService.class);when(tags.lockExisting(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("思考","提示词"));
         service=new NoteAiCompanionService(db,json,settings,provider,local,mock(AiAssistantConversationService.class),mock(AiAssistantRunMapper.class),tags);
         current=doc("原稿中的数字是 75%，不是 70%。","手动标题",1);when(knowledge.getDoc("n")).thenAnswer(c->current);
         when(knowledge.updateDerivedNote(eq("n"),any())).thenAnswer(c->{PatchDocRequest p=c.getArgument(1);current=new DocDto("n",p.title()==null?current.title():p.title(),"m",null,null,false,List.of(),List.of(),p.content()==null?current.content():p.content(),List.of(),"kb-notes",null,current.rev()+1,p.tags()==null?current.tags():p.tags());return current;});

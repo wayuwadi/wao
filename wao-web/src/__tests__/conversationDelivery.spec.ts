@@ -10,6 +10,7 @@ import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
+import * as board from '@/api/board'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ currentRoute: ref({ name: 'communication' }) }),
@@ -84,6 +85,36 @@ describe('聊天发送与阅读', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+  it.each(['发送副本', '只发链接'])('单独的文档链接可先关闭保留草稿，再选择%s', async choice => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockReturnValue(defer<number>().promise)
+    vi.spyOn(board, 'fetchDoc').mockResolvedValue({
+      id: 'd1', kbId: 'k1', title: '示例', author: 'other', blocks: [],
+      content: { version: 1, document: null, markdown: '已保存正文' },
+    } as never)
+    await start(room, document.body)
+    const link = location.origin + '/kb/k1?doc=d1'
+    const input = w.get<HTMLTextAreaElement>('[aria-label="发送消息"]')
+    const action = (label: string) => Array.from(document.querySelectorAll('[role=dialog] button')).find(b => b.textContent?.trim() === label) as HTMLButtonElement
+    await input.setValue(link)
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('已保存正文')
+    action('关闭').click()
+    await flushPromises()
+    expect(input.element.value).toBe(link)
+    expect(send).not.toHaveBeenCalled()
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    action(choice).click()
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    const [target, draft, files] = send.mock.calls[0]!
+    expect(target).toBe('r')
+    expect(draft.body).toBe(choice === '发送副本' ? '[文档] 示例\n已保存正文' : link)
+    expect([files ?? []].flat().map(file => file.name)).toEqual(choice === '发送副本' ? ['wao-document-v1-d1.txt'] : [])
+  })
+
   it('只在打开提醒时读取评论，点击跳转才选择来源', async () => {
     const source = { taskId: 'task-1', subId: 'sub-1', commentId: 'comment-1', title: '测试子任务', status: '待办', text: '请验收' }
     const read = vi.spyOn(api, 'taskCommentPreview').mockResolvedValue(source)

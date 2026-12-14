@@ -52,6 +52,7 @@ function open(event: MouseEvent | KeyboardEvent, tag: string) {
 }
 async function submit() {
   if (saving.value || props.disabled) return
+  const member = useSessionStore().userId
   const target = mode.value === 'delete' ? null : name.value.trim()
   if (target !== null && (!target || target.length > 32 || /[\u0000-\u001f\u007f]/.test(target))) { error.value = '请输入 1–32 个字符的标签名称，不含换行'; return }
   if (target === source.value) { close(); return }
@@ -61,8 +62,8 @@ async function submit() {
     if (target === null) await apiDeleteNoteTag(source.value)
     else await apiMergeNoteTag(source.value, target)
     const change = { source: source.value, target }
-    const cacheSaved = replaceCachedNoteTags(useSessionStore().currentUser.id, change)
-    publishNoteTagChange(change)
+    const cacheSaved = replaceCachedNoteTags(member, change)
+    publishNoteTagChange(change, member)
     if (!cacheSaved) toast('标签已修改，部分浏览器草稿标签未同步；请保留输入并检查浏览器存储。', 'ri-error-warning-line')
     saving.value = false; close()
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '标签修改失败，请重试' }

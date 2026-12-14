@@ -285,7 +285,7 @@ public class LifeReviewService {
                         .orderByDesc(DocEntity::getTitle)
                         .last("LIMIT 500")) : List.of();
         for (DocEntity doc : chatDocs) {
-            if (knowledgeAccess != null && !knowledgeAccess.visible(doc.getKbId(), memberId)) continue;
+            if (knowledgeAccess != null && !knowledgeAccess.documentVisible(doc, memberId)) continue;
             String content = plainText(doc);
             if (!StringUtils.hasText(content)) continue;
             LocalDate date = chatDate(doc.getTitle());

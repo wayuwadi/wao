@@ -100,7 +100,7 @@ class PerformanceBaselineReadOnlyTest {
                     report.put("dataShape", dataShape(connection));
                     var dashboard = new DashboardService(session.getMapper(AiTaskRunMapper.class), session.getMapper(TaskMapper.class),
                             session.getMapper(AiRunnerNodeMapper.class), session.getMapper(AiQuotaSnapshotMapper.class));
-                    var knowledge = new KnowledgeService(null, null, null, session.getMapper(DocMapper.class), null, null, json, null, null);
+                    var knowledge = new KnowledgeService(null, null, null, session.getMapper(DocMapper.class), null, null, json, null);
                     phase = "dashboard-summary";
                     scenarios.add(ReadOnlyPerformanceSupport.measure(phase, dashboard::summary, counter, json, warmups, repetitions));
                     phase = "ai-trend-30d";

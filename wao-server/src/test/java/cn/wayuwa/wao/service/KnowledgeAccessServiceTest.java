@@ -24,7 +24,7 @@ class KnowledgeAccessServiceTest {
     final KnowledgeAccessService access = new KnowledgeAccessService(kbs, mock(CurrentMember.class));
     final KnowledgeService knowledge = new KnowledgeService(mock(KbGroupMapper.class), kbs, folders,
             docs, mock(DocTemplateMapper.class), mock(MemberMapper.class), new ObjectMapper(),
-            mock(FeishuTaskNotifier.class), mock(FeishuChatArchiveVersionService.class));
+            mock(FeishuChatArchiveVersionService.class));
 
     KnowledgeAccessServiceTest() {
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
@@ -67,7 +67,7 @@ class KnowledgeAccessServiceTest {
         when(kbs.selectList(any())).thenReturn(List.of(kb));
         when(folders.selectList(any())).thenReturn(List.of());
         when(docs.selectList(any())).thenReturn(List.of(doc)); when(docs.selectById("secret")).thenReturn(doc);
-        when(docs.selectAliveKbId("secret")).thenReturn(kb.getId());
+        when(docs.selectAliveAccess("secret")).thenReturn(doc);
         KnowledgeAccessService.asMember("other", () -> {
             assertThat(knowledge.listKbs()).isEmpty(); assertThat(knowledge.listDocs()).isEmpty();
             assertThat(knowledge.listDocCatalog()).isEmpty(); assertThat(knowledge.listTrash()).isEmpty();
@@ -112,5 +112,70 @@ class KnowledgeAccessServiceTest {
             });
             assertThat(access.actor()).isNull();
         } finally { RequestContextHolder.resetRequestAttributes(); }
+    }
+
+    @Test void personalNotesAreFilteredPerDocumentIncludingSystemArticlesAndOldSharedFolders() {
+        KbEntity notes = new KbEntity();
+        notes.setId("kb-notes"); notes.setNotes(true); notes.setPerm("成员可编辑");
+        notes.setDirectoryJson("{\"d:foreign\":\"f:old\"}");
+        when(kbs.selectById("kb-notes")).thenReturn(notes);
+        when(kbs.selectList(any())).thenReturn(List.of(notes));
+        var folder = new cn.wayuwa.wao.domain.KbFolderEntity();
+        folder.setId("old"); folder.setKbId("kb-notes"); folder.setName("历史成员");
+        when(folders.selectList(any())).thenReturn(List.of(folder));
+        when(folders.selectById("old")).thenReturn(folder);
+        DocEntity mine = new DocEntity(), foreign = new DocEntity();
+        mine.setId("mine"); mine.setAuthorId("a"); foreign.setId("foreign"); foreign.setAuthorId("b");
+        for (var doc : List.of(mine, foreign)) {
+            doc.setKbId("kb-notes"); doc.setFolderId("old"); doc.setSystemGenerated(true);
+            doc.setTitle(doc.getId()); doc.setRev(2);
+            when(docs.selectById(doc.getId())).thenReturn(doc);
+            when(docs.selectAliveAccess(doc.getId())).thenReturn(doc);
+        }
+        when(docs.selectList(any())).thenReturn(List.of(foreign, mine));
+        when(docs.selectBacklinkSources("mine")).thenReturn(List.of(foreign));
+        KnowledgeAccessService.asMember("a", () -> {
+            assertThat(knowledge.listDocs()).extracting(DocDto::id).containsExactly("mine");
+            assertThat(knowledge.listDocCatalog()).extracting(DocDto::id).containsExactly("mine");
+            assertThat(knowledge.listArchivedDocs("kb-notes")).extracting(DocDto::id).containsExactly("mine");
+            assertThat(knowledge.listArchivedDocCatalog("kb-notes")).extracting(DocDto::id).containsExactly("mine");
+            assertThat(knowledge.getDoc("mine").backlinks()).isEmpty();
+            for (var kb : List.of(knowledge.getKb("kb-notes"), knowledge.listKbs().get(0))) {
+                assertThat(kb.folders()).containsExactly(new FolderDto("old", "小记", List.of("mine")));
+                assertThat(kb.directory()).isEmpty();
+            }
+            assertThatThrownBy(() -> knowledge.getDoc("foreign")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.getDocRevision("foreign")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.updateDoc("foreign", new PatchDocRequest("改写", null, null, null, null, 2)))
+                    .isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.deleteDoc("foreign", "a")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.archiveDoc("foreign", "a")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.unarchiveDoc("foreign")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.deleteFolder("kb-notes", "old", "a")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.moveDirectoryNode("kb-notes", null)).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.reorderDocs("kb-notes", null)).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.purge("folder", "old")).isInstanceOf(NotFoundException.class);
+            return null;
+        });
+        assertThat(KnowledgeAccessService.asMember("b", knowledge::listDocs)).extracting(DocDto::id).containsExactly("foreign");
+        assertThat(KnowledgeAccessService.asMember(null, knowledge::listDocs)).isEmpty();
+        mine.setDeletedAt(java.time.LocalDateTime.now()); foreign.setDeletedAt(mine.getDeletedAt());
+        when(kbs.selectList(any())).thenReturn(List.of(notes), List.of());
+        KnowledgeAccessService.asMember("a", () -> {
+            assertThat(knowledge.listTrash()).extracting(TrashEntryDto::id).containsExactly("mine");
+            assertThatThrownBy(() -> knowledge.restore("doc", "foreign")).isInstanceOf(NotFoundException.class);
+            assertThatThrownBy(() -> knowledge.purge("doc", "foreign")).isInstanceOf(NotFoundException.class);
+            return null;
+        });
+        verify(docs, never()).deleteById("foreign");
+    }
+
+    @Test void collaboratorsCanStillAccessAnOrdinaryDocumentByAnotherAuthor() {
+        KbEntity kb = library(); kb.setPerm("双人:editor");
+        DocEntity doc = new DocEntity(); doc.setKbId(kb.getId()); doc.setAuthorId("owner");
+        assertThat(access.documentVisible(doc, "editor")).isTrue();
+        assertThat(access.documentVisible(doc, "other")).isFalse();
+        kb.setPerm("仅自己");
+        assertThat(access.documentVisible(doc, "editor")).isFalse();
     }
 }

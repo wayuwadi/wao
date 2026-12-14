@@ -1,8 +1,9 @@
 import { onBeforeUnmount } from 'vue'
+import { useSessionStore } from '@/stores/session'
 
 export interface NoteTagChange { source: string; target: string | null }
 const eventName = 'wao-note-tag-change'
-const storageKey = 'wao-note-tag-change-v1'
+const storageKey = (member: string) => `wao-note-tag-change-v2:${member}`
 
 export function replaceTagNames(tags: string[], change: NoteTagChange) {
   return [...new Set(tags.flatMap(tag => tag === change.source ? change.target === null ? [] : [change.target] : [tag]))]
@@ -33,19 +34,21 @@ export function replaceCachedNoteTags(member: string, change: NoteTagChange, sto
   return saved
 }
 
-export function publishNoteTagChange(change: NoteTagChange) {
+export function publishNoteTagChange(change: NoteTagChange, member = useSessionStore().userId) {
+  if (!member || member !== useSessionStore().userId) return
   window.dispatchEvent(new CustomEvent(eventName, { detail: change }))
-  try { localStorage.setItem(storageKey, JSON.stringify({ ...change, id: crypto.randomUUID() })) } catch { /* 当前页仍同步。 */ }
+  try { localStorage.setItem(storageKey(member), JSON.stringify({ ...change, id: crypto.randomUUID() })) } catch { /* 当前页仍同步。 */ }
 }
 
 export function useNoteTagChanges(callback: (change: NoteTagChange) => void) {
+  const session = useSessionStore()
   function receive(change: NoteTagChange) {
     if (!change || typeof change.source !== 'string' || !(change.target === null || typeof change.target === 'string')) return
     callback(change)
   }
   const custom = (event: Event) => receive((event as CustomEvent<NoteTagChange>).detail)
   const storage = (event: StorageEvent) => {
-    if (event.key !== storageKey || !event.newValue) return
+    if (!session.userId || event.key !== storageKey(session.userId) || !event.newValue) return
     try { receive(JSON.parse(event.newValue)) } catch { /* 非法通知不影响编辑。 */ }
   }
   window.addEventListener(eventName, custom)

@@ -62,13 +62,18 @@ describe('任务真实数据加载', () => {
 
   it('Mac 在远端目录返回前展示本机小记，随后移除远端已删除项', async () => {
     useSessionStore().accept({ accountId: 'a', member: { id: 'm', name: 'm', initial: 'm', role: '', color: '' }, identities: [], createdAt: '' })
-    const previewRows = vi.fn(() => ({ notes: [{ id: 'n', title: '本机', kbId: 'kb-notes', rev: 2 }], projects: [], tasks: [], kbs: [] }))
+    const note = { id: 'n', title: '本机', kbId: 'kb-notes', rev: 2 }
+    const previewRows = vi.fn(() => ({ notes: [
+      { ...note, author: 'm' }, { ...note, id: 'other', author: 'another' }, { ...note, id: 'unknown' },
+    ], projects: [], tasks: [], kbs: [] }))
     vi.stubGlobal('waoDesktop', { previewRows })
     try {
       const data = useDataStore()
       const job = data.ensureDocsLoaded()
       expect(previewRows).toHaveBeenCalledWith('a', 'm', 'notes')
       expect(data.docs.n?.title).toBe('本机')
+      expect(data.docs.other).toBeUndefined()
+      expect(data.docs.unknown).toBeUndefined()
       expect(data.loadStates.docs).toBe('loading')
       await job
       expect(data.docs.n).toBeUndefined()

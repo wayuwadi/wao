@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchDoc } from '@/api/board'
 import { contacts, createRoom, inbox, send } from '@/api/conversations'
 import { useSessionStore } from '@/stores/session'
-import { noteSnapshot } from '@/utils/chatNote'
+import { loadChatSnapshot, type ChatSnapshot, type ShareSource } from '@/utils/chatSnapshot'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
-const props = defineProps<{ noteId: string }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{ source: ShareSource; roomTitle?: string }>()
+const emit = defineEmits<{ close: []; confirm: [value: ChatSnapshot | 'link'] }>()
 const session = useSessionStore()
 const router = useRouter()
 const owner = session.currentUser.id
@@ -17,7 +16,7 @@ const account = session.account?.accountId
 type Target = { room?: string; member?: string; name: string; kind: string; detail: string }
 const targets = ref<Target[]>([])
 const selected = ref<Target>()
-const snapshot = shallowRef<ReturnType<typeof noteSnapshot>>()
+const snapshot = shallowRef<ChatSnapshot>()
 const query = ref('')
 const loading = ref(false)
 const sending = ref(false)
@@ -45,12 +44,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [note, { rooms, people }, members] = await Promise.all([fetchDoc(props.noteId), inbox(), contacts()])
+    const value = await loadChatSnapshot(props.source, owner)
     if (!active) return
-    if (note.id !== props.noteId || note.author !== owner) {
-      error.value = '只能分享自己已保存的小记'
-      return
-    }
+    snapshot.value = value
+    if (props.roomTitle !== undefined) return
+    const [{ rooms, people }, members] = await Promise.all([inbox(), contacts()])
+    if (!active) return
     const direct = new Set<string>()
     const choices: Target[] = []
     for (const room of rooms) {
@@ -70,10 +69,9 @@ async function load() {
       }
     }
     targets.value = choices
-    try { snapshot.value = noteSnapshot(note) }
-    catch (cause) { error.value = (cause as Error).message }
-  } catch {
-    error.value = '无法读取小记或会话，请检查网络和访问权限'
+  } catch (cause) {
+    snapshot.value = undefined
+    error.value = cause instanceof Error ? cause.message : '无法读取已保存的内容或会话，请检查网络和访问权限'
   } finally {
     loading.value = false
   }
@@ -82,8 +80,8 @@ onMounted(load)
 
 async function share() {
   const target = selected.value
-  const note = snapshot.value
-  if (!active || sending.value || sent.value || !target || !note) return
+  const copy = snapshot.value
+  if (!active || sending.value || sent.value || !target || !copy) return
   sending.value = true
   error.value = ''
   attempted.value = true
@@ -91,7 +89,7 @@ async function share() {
     const room = target.room ?? await createRoom([target.member!], '', nonce)
     if (!active) return
     target.room = room
-    const seq = await send(room, { nonce, body: note.body }, note.file)
+    const seq = await send(room, { nonce, body: copy.body }, copy.file)
     if (active) sent.value = { room, seq }
   } catch {
     error.value = '未能确认发送结果。可重试同一条消息，或到聊天中核对。'
@@ -111,18 +109,18 @@ async function locate() {
   <SettingsDialogShell title="分享到聊天" icon="ri-chat-forward-line" width="540px"
     height="min(600px, calc(100dvh - 48px))" :close-disabled="sending" @close="emit('close')">
     <div class="note-chat">
-      <p v-if="loading" role="status">正在读取已保存的正文和会话…</p>
+      <p v-if="loading" role="status">正在读取已保存的内容…</p>
       <template v-else-if="sent">
         <p role="status"><i class="ri-checkbox-circle-line" /> 已发送到{{ selected?.kind }}「{{ selected?.name }}」</p>
         <strong>{{ snapshot?.title }}</strong>
       </template>
       <template v-else-if="snapshot">
-        <details>
-          <summary><i class="ri-sticky-note-line" /> {{ snapshot.title }} · 预览正文</summary>
+        <details :open="roomTitle !== undefined">
+          <summary><i :class="snapshot.kind === 'task' ? 'ri-checkbox-circle-line' : snapshot.kind === 'document' ? 'ri-file-text-line' : 'ri-sticky-note-line'" /> {{ snapshot.title }} · 预览正文</summary>
           <p class="snapshot">{{ snapshot.text }}</p>
         </details>
-        <p>会话成员可阅读和下载这份已保存的文字副本。不含草稿、图片和附件，不会同步后续修改。</p>
-        <template v-if="!attempted">
+        <p><template v-if="roomTitle !== undefined">发送到「{{ roomTitle }}」。</template>会话成员可直接阅读和下载这份文字副本。副本不含草稿、图片和附件，也不会同步后续修改。</p>
+        <template v-if="!attempted && roomTitle === undefined">
           <input v-model="query" type="search" placeholder="搜索联系人或群聊" aria-label="搜索联系人或群聊">
           <div class="targets" role="group" aria-label="选择一个会话">
             <button v-for="t in visible" :key="t.room || 'member-' + t.member" type="button" :aria-pressed="selected === t"
@@ -142,7 +140,12 @@ async function locate() {
       <div class="actions">
         <span v-if="selected && !sent" class="recipient" :title="selected.name">{{ selected.kind }} · {{ selected.name }}</span>
         <WaoButton :disabled="sending" @click="emit('close')">{{ sent ? '完成' : '关闭' }}</WaoButton>
-        <WaoButton v-if="sent" variant="primary" @click="locate">定位到消息</WaoButton>
+        <template v-if="roomTitle !== undefined">
+          <WaoButton @click="emit('confirm', 'link')">只发链接</WaoButton>
+          <WaoButton v-if="snapshot" variant="primary" @click="emit('confirm', snapshot)">发送副本</WaoButton>
+          <WaoButton v-else-if="error" @click="load">重新加载</WaoButton>
+        </template>
+        <WaoButton v-else-if="sent" variant="primary" @click="locate">定位到消息</WaoButton>
         <WaoButton v-else-if="snapshot" variant="primary" :disabled="!selected" :loading="sending" @click="share">
           {{ sending ? '发送中' : attempted ? '重试发送' : '发送' }}
         </WaoButton>

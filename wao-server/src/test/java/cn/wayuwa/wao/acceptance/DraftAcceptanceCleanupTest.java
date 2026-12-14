@@ -123,7 +123,7 @@ class DraftAcceptanceCleanupTest {
                         if (doc.getDeletedAt() == null) eligible++;
                     }
                     if (apply) {
-                        var service = new KnowledgeService(null, null, null, mapper, null, null, json, null, null);
+                        var service = new KnowledgeService(null, null, null, mapper, null, null, json, null);
                         for (var doc : documents) if (doc.getDeletedAt() == null) service.deleteDoc(doc.getId(), null);
                         for (var target : targets) if (mapper.selectById(target.id()).getDeletedAt() == null) {
                             throw new IllegalStateException("软删除未生效，回滚本次清理");

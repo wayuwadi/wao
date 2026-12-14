@@ -156,7 +156,7 @@ public class NoteAiManagedService {
         else if("image".equals(stage)&&!manual&&!cover.isBlank()){code="EXISTING_IMAGE";message="已有自动配图，本次不重复生成";}
         else if(letters.isBlank()){code="NOT_APPLICABLE";message="暂无可整理文字";}
         else if("thinking".equals(stage)&&effective.length()>12000){code="THINKING_TOO_LONG";message="思考图最多分析12000字符，请选用较短的小记";}
-        else if("tags".equals(stage)&&noteTags.list().isEmpty()){code="NO_EXISTING_TAGS";message="暂无已有标签，不创建新标签";}
+        else if("tags".equals(stage)&&noteTags.list(member).isEmpty()){code="NO_EXISTING_TAGS";message="暂无已有标签，不创建新标签";}
         else if("tags".equals(stage)&&effective.length()>12000){code="TAGS_TOO_LONG";message="标签推荐最多 12000 个实现字符，本次未标注";}
         else if("image".equals(stage)&&!manual&&effective.length()<80){code="SHORT_IMAGE_INPUT";message="自动配图暂需至少 80 个实现字符，可手动配图";}
         else if("polish".equals(stage)&&effective.length()>12000){code="BODY_TOO_LONG";message="整篇润色最多 12000 个实现字符；请编辑并选择不超过 4000 字符的片段润色";}
@@ -242,7 +242,7 @@ public class NoteAiManagedService {
             job=text.submit(str(a,"member_id"),str(a,"id"),"NOTE_THINKING",str(a,"input_text"),s.model().isBlank()?null:s.model(),s.thinkingPrompt(),angle).id();
         }
         else if(stage.equals("tags")){
-            List<String> allowed=noteTags.list();
+            List<String> allowed=noteTags.list(str(a,"member_id"));
             if(allowed.isEmpty()){db.update("UPDATE note_ai_stage_attempt SET state='SKIPPED',reason_code='NO_EXISTING_TAGS',message='暂无已有标签，不创建新标签' WHERE id=?",str(a,"id"));return;}
             job=text.submit(str(a,"member_id"),str(a,"id"),"NOTE_TAGS",str(a,"input_text"),s.model().isBlank()?null:s.model(),null,null,allowed).id();
         }
@@ -272,7 +272,7 @@ public class NoteAiManagedService {
         if(!fingerprint(userBody(doc,str(signal,"cover_url"))).equals(str(signal,"body_hash"))){fail(a,"来源已更新，旧结果未采用");return;}
         PatchDocRequest patch;
         if(stage.equals("tags")){
-            var allowed=noteTags.lockExisting();
+            var allowed=noteTags.lockExisting(str(a,"member_id"));
             var selected=Objects.toString(output,"").lines().map(String::strip).filter(allowed::contains).distinct().limit(3).toList();
             if(selected.isEmpty()){db.update("UPDATE note_ai_stage_attempt SET state='SKIPPED',reason_code='NO_MATCHING_TAGS',message='没有合适的已有标签，本次未标注' WHERE id=?",str(a,"id"));return;}
             var merged=new LinkedHashSet<>(doc.tags()==null?List.<String>of():doc.tags());

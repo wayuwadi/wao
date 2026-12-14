@@ -127,7 +127,7 @@ class TextPolishJobServiceTest {
 
     @Test void noteTagsOnlyReturnsUpToThreeExactExistingTags() {
         when(jobs.lockMember("m1")).thenReturn("m1");
-        when(noteTags.list()).thenReturn(List.of("创作", "计划", "复盘", "灵感"));
+        when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("创作", "计划", "复盘", "灵感"));
         when(assistant.enqueueNoteTagsJob(eq(id), eq("一段正文"), anyString(), eq("gpt-6-luna"))).thenReturn("ac1");
         when(assistant.readOnlyJobResult(id, "ac1")).thenReturn(new AiAssistantService.ReadOnlyJobResult(
                 "ac1", "succeeded", "计划\n新建标签\n# 创作\n复盘\n灵感", null));
@@ -141,13 +141,13 @@ class TextPolishJobServiceTest {
 
     @Test void noteTagsRejectEmptyExistingTagList() {
         when(jobs.lockMember("m1")).thenReturn("m1");
-        when(noteTags.list()).thenReturn(List.of());
+        when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of());
         assertThatThrownBy(() -> service.submit("m1", request, "NOTE_TAGS", "一段正文", "gpt-6-luna", null, null, List.of()))
                 .hasMessageContaining("已有标签");
         verify(assistant, never()).enqueueNoteTagsJob(any(), any(), any(), any());
     }
     @Test void structuredTagReasonsCannotCreateUnknownTags() {
-        when(jobs.lockMember("m1")).thenReturn("m1");when(noteTags.list()).thenReturn(List.of("创作"));
+        when(jobs.lockMember("m1")).thenReturn("m1");when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("创作"));
         when(assistant.enqueueNoteTagsJob(eq(id),eq("一段正文"),anyString(),eq("gpt-6-luna"))).thenReturn("ac1");
         when(assistant.readOnlyJobResult(id,"ac1")).thenReturn(new AiAssistantService.ReadOnlyJobResult("ac1","succeeded","{\"tags\":[{\"name\":\"创作\",\"reason\":\"记录写作\"},{\"name\":\"伪造新标签\",\"reason\":\"不要创建\"}]}",null));
         assertThat(service.submit("m1",request,"NOTE_TAGS","一段正文","gpt-6-luna",null,null,List.of("创作")).polished()).isEqualTo("创作");
@@ -155,7 +155,7 @@ class TextPolishJobServiceTest {
 
     @Test void noteTagsIgnoreClientValuesThatAreNotPersistedTags() {
         when(jobs.lockMember("m1")).thenReturn("m1");
-        when(noteTags.list()).thenReturn(List.of("创作"));
+        when(noteTags.list(org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("创作"));
         when(assistant.enqueueNoteTagsJob(eq(id), eq("一段正文"), contains("创作"), eq("gpt-6-luna"))).thenReturn("ac1");
         when(assistant.readOnlyJobResult(id, "ac1")).thenReturn(new AiAssistantService.ReadOnlyJobResult("ac1", "secure_queued", null, null));
         service.submit("m1", request, "NOTE_TAGS", "一段正文", "gpt-6-luna", null, null, List.of("创作", "客户端伪造"));

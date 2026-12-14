@@ -70,7 +70,7 @@ public class TextPolishJobService {
             }
             return result(existing);
         }
-        List<String> safeTags = "NOTE_TAGS".equals(kind) ? requestedTags.stream().filter(noteTags.list()::contains).toList() : List.of();
+        List<String> safeTags = "NOTE_TAGS".equals(kind) ? requestedTags.stream().filter(noteTags.list(memberId)::contains).toList() : List.of();
         if ("NOTE_TAGS".equals(kind) && safeTags.isEmpty()) throw new BadRequestException("请先选择已有标签");
         String tagsJson = "NOTE_TAGS".equals(kind) ? writeTags(safeTags) : null;
         var prepared = "NOTE_TITLE".equals(kind) || "NOTE_TAGS".equals(kind) || "NOTE_THINKING".equals(kind) ? null : polish.prepare(memberId, original);

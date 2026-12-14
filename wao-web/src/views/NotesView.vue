@@ -25,7 +25,7 @@ import { contentHit } from '@/utils/contentSearch'
 import { createNoteTextCache, focusNoteSummary } from '@/utils/noteListContent'
 import { renderMarkdown } from '@/utils/markdown'
 import NoteShareDialog from '@/components/notes/NoteShareDialog.vue'
-import NoteChatDialog from '@/components/notes/NoteChatDialog.vue'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 const chatNoteId = ref('')
 function chatActions(note: Doc) {
   return note.author === session.currentUser.id ? [{
@@ -298,7 +298,6 @@ const searchRequest = ref(0)
 const sort = ref<'updatedDesc' | 'createdDesc' | 'updatedAsc'>('updatedDesc')
 const imageFilter = ref<'all' | 'yes' | 'no'>('all')
 const timeFilter = ref<'all' | 'today' | 'yesterday' | 'earlier'>('all')
-const selectedAuthor = ref('')
 const showSystemArticles = ref(true)
 const filterOpen = ref(false)
 const filterButton = ref<HTMLElement>()
@@ -328,32 +327,30 @@ function restoreNoteListPreferences(member: string) {
   try {
     const current = member ? localStorage.getItem(noteListPreferenceKey(member)) : null
     const previous = member && current === null ? localStorage.getItem(`wao-note-list-preferences-v2:${member}`) : null
-    const saved = member ? JSON.parse(current ?? previous ?? 'null') as Partial<{ sort: string; imageFilter: string; timeFilter: string; selectedAuthor: string; selectedTag: string | null; showSystemArticles: boolean }> | null : null
+    const saved = member ? JSON.parse(current ?? previous ?? 'null') as Partial<{ sort: string; imageFilter: string; timeFilter: string; selectedTag: string | null; showSystemArticles: boolean }> | null : null
     if (saved?.sort && ['updatedDesc', 'createdDesc', 'updatedAsc'].includes(saved.sort)) sort.value = saved.sort as typeof sort.value
     if (saved?.imageFilter && ['all', 'yes', 'no'].includes(saved.imageFilter)) imageFilter.value = saved.imageFilter as typeof imageFilter.value
     if (saved?.timeFilter && ['all', 'today', 'yesterday', 'earlier'].includes(saved.timeFilter)) timeFilter.value = saved.timeFilter as typeof timeFilter.value
-    if (current !== null && typeof saved?.selectedAuthor === 'string') selectedAuthor.value = saved.selectedAuthor
     if (saved?.selectedTag === null || typeof saved?.selectedTag === 'string') selectedTag.value = saved.selectedTag
     if (typeof saved?.showSystemArticles === 'boolean') showSystemArticles.value = saved.showSystemArticles
   } catch { /* 忽略损坏的列表偏好，使用默认筛选。 */ }
   noteListPreferenceLoaded.value = !!member
 }
 watch(() => session.currentUser.id, restoreNoteListPreferences, { immediate: true, flush: 'sync' })
-watch([sort, imageFilter, timeFilter, selectedAuthor, selectedTag, showSystemArticles], () => {
+watch([sort, imageFilter, timeFilter, selectedTag, showSystemArticles], () => {
   const member = session.currentUser.id
   if (!noteListPreferenceLoaded.value || !member || member !== noteListPreferenceMember) return
-  try { localStorage.setItem(noteListPreferenceKey(member), JSON.stringify({ sort: sort.value, imageFilter: imageFilter.value, timeFilter: timeFilter.value, selectedAuthor: selectedAuthor.value, selectedTag: selectedTag.value, showSystemArticles: showSystemArticles.value })) }
+  try { localStorage.setItem(noteListPreferenceKey(member), JSON.stringify({ sort: sort.value, imageFilter: imageFilter.value, timeFilter: timeFilter.value, selectedTag: selectedTag.value, showSystemArticles: showSystemArticles.value })) }
   catch { /* 偏好无法持久化时仍可在当前页面使用筛选。 */ }
 }, { flush: 'sync' })
 const activeFilterCount = computed(() => Number(!!selectedTag.value || selectedTag.value === null)
-  + Number(selectedAuthor.value !== '') + Number(imageFilter.value !== 'all') + Number(timeFilter.value !== 'all') + Number(sort.value !== 'updatedDesc') + Number(!showSystemArticles.value))
+  + Number(imageFilter.value !== 'all') + Number(timeFilter.value !== 'all') + Number(sort.value !== 'updatedDesc') + Number(!showSystemArticles.value))
 const filterSummary = computed(() => [selectedTag.value === null ? '无标签' : selectedTag.value ? `# ${selectedTag.value}` : '',
-  selectedAuthor.value === '__me__' ? '我的小记' : selectedAuthor.value ? `作者：${authorName(selectedAuthor.value)}` : '全部作者',
   showSystemArticles.value ? '' : '已隐藏系统文章',
   imageFilter.value === 'yes' ? '有图' : imageFilter.value === 'no' ? '无图' : '',
   { today: '今天', yesterday: '昨天', earlier: '以前', all: '' }[timeFilter.value],
   { updatedDesc: '最近更新', createdDesc: '最近创建', updatedAsc: '最早更新' }[sort.value]].filter(Boolean).join(' · '))
-function resetFilters() { selectedTag.value = ''; selectedAuthor.value = ''; imageFilter.value = 'all'; timeFilter.value = 'all'; sort.value = 'updatedDesc'; showSystemArticles.value = true }
+function resetFilters() { selectedTag.value = ''; imageFilter.value = 'all'; timeFilter.value = 'all'; sort.value = 'updatedDesc'; showSystemArticles.value = true }
 function onOutsideReaderMore(event: PointerEvent) {
   if (readerMore.value?.open && !readerMore.value.contains(event.target as Node)) closeReaderMore()
 }
@@ -375,7 +372,7 @@ useNoteTagChanges(change => {
 })
 async function manageTag(merge: boolean) {
   if (tagSaving.value || !sourceTag.value || (merge && (!targetTag.value || targetTag.value === sourceTag.value))) return
-  const source = sourceTag.value, target = targetTag.value
+  const source = sourceTag.value, target = targetTag.value, member = session.userId
   if (!window.confirm(merge ? `将“${source}”合并到“${target}”？文章保留，重复标签会去重。` : `删除标签“${source}”？只移除标签，不删除文章。`)) return
   tagSaving.value = true
   tagManagementError.value = ''
@@ -383,8 +380,9 @@ async function manageTag(merge: boolean) {
     if (merge) await apiMergeNoteTag(source, target)
     else await apiDeleteNoteTag(source)
     const change = { source, target: merge ? target : null }
-    if (!replaceCachedNoteTags(session.currentUser.id, change)) toast('标签已修改，部分浏览器草稿标签未同步；请保留输入并检查浏览器存储。', 'ri-error-warning-line')
-    publishNoteTagChange(change)
+    if (!replaceCachedNoteTags(member, change)) toast('标签已修改，部分浏览器草稿标签未同步；请保留输入并检查浏览器存储。', 'ri-error-warning-line')
+    if (member !== session.userId) return
+    publishNoteTagChange(change, member)
     if (selectedTag.value === source) selectedTag.value = merge ? target : ''
     sourceTag.value = ''
     targetTag.value = ''
@@ -899,7 +897,8 @@ const notes = computed(() => {
   const pinned = new Set(pinnedIds.value)
   const field = sort.value === 'createdDesc' ? 'created' : 'updated'
   const direction = sort.value === 'updatedAsc' ? 1 : -1
-  return Object.values(data.docs).filter(doc => ids.has(doc.kbId ?? '') && !data.isDocArchived(doc.id))
+  return Object.values(data.docs).filter(doc => !!session.currentUser.id && doc.author === session.currentUser.id
+    && ids.has(doc.kbId ?? '') && !data.isDocArchived(doc.id))
     .map(doc => ({ doc, pinned: Number(pinned.has(doc.id)), time: Date.parse(doc[field]) || Date.parse(doc.created) || 0 }))
     .sort((a, b) => b.pinned - a.pinned || direction * (a.time - b.time) || b.doc.id.localeCompare(a.doc.id))
     .map(row => row.doc)
@@ -914,14 +913,10 @@ const showingPreview = computed(() => nativePending.value && notes.value.length 
 const todayCountLoading = computed(() => !notes.value.length && !todayCountError.value
   && (['idle', 'loading'].includes(data.loadStates.docs) || ['idle', 'loading'].includes(data.loadStates.knowledge)))
 const availableTags = computed(() => [...new Set([...tagNames.value, ...notes.value.flatMap(note => note.tags ?? [])])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-const availableAuthors = computed(() => [...new Set(notes.value.map(note => note.systemGenerated ? '__system__' : note.author).filter(Boolean))]
-  .map(id => ({ id, name: authorName(id) }))
-  .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id)))
 const matching = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase()
   return notes.value.filter(doc => (selectedTag.value === null ? !doc.tags?.length : !selectedTag.value || doc.tags?.includes(selectedTag.value))
     && (showSystemArticles.value || !doc.systemGenerated)
-    && (selectedAuthor.value === '__me__' ? !!session.currentUser.id && doc.author === session.currentUser.id : !selectedAuthor.value || (doc.systemGenerated ? '__system__' : doc.author) === selectedAuthor.value)
     && (imageFilter.value === 'all' || (cardImages(doc).length > 0) === (imageFilter.value === 'yes'))
     && inTimeRange(doc.updated, timeFilter.value)
     && (!needle || `${displayedTitle(doc)}\n${noteText(doc)}\n${displayedTags(doc).join(' ')}`.toLocaleLowerCase().includes(needle)))
@@ -1161,7 +1156,7 @@ watch(query, async (value, previous) => {
     if (window.scrollY !== restore.windowTop) window.scrollTo({ top: restore.windowTop })
   } else { limit.value = PAGE_SIZE; notesList.value?.scrollTo?.({ top: 0 }) }
 })
-watch([selectedTag, sort, imageFilter, timeFilter, selectedAuthor, showSystemArticles], () => {
+watch([selectedTag, sort, imageFilter, timeFilter, showSystemArticles], () => {
   locatedSavedId.value = ''
   limit.value = PAGE_SIZE; confirmingDeleteId.value = ''
   notesList.value?.scrollTo?.({ top: 0 })
@@ -1232,8 +1227,6 @@ function onEdited(sourceId: string, savedId: string) {
   highlighted.value = savedId
   void loadServerWorkflows()
 }
-function authorName(id: string) { return id === '__system__' ? '系统' : session.members.find(member => member.id === id)?.name || '成员' }
-function noteAuthorName(note: Doc) { return note.systemGenerated ? '系统' : authorName(note.author) }
 function timeLabel(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
@@ -1265,13 +1258,14 @@ async function loadTags() {
 }
 async function createTag() {
   if (creatingTag.value) return
-  const name = newTag.value.trim()
+  const name = newTag.value.trim(), member = session.userId
   if (!name || name.length > 32) { tagError.value = '请输入 1–32 个字符的标签名称'; return }
   creatingTag.value = true
   tagError.value = ''
   try {
     if (!data.apiLive) throw new Error('服务尚未连接，请稍后重试')
     const saved = await apiCreateNoteTag(name)
+    if (member !== session.userId) return
     tagNames.value = [...new Set([...tagNames.value, saved])]
     newTag.value = ''
     addingTag.value = false
@@ -1307,7 +1301,18 @@ onMounted(() => {
 onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
 onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; document.removeEventListener('visibilitychange', onWorkflowVisibility) })
 onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) clearInterval(workflowTimer); window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
-watch(() => session.currentUser.id, memberId => { workflowSnapshotLoaded = false; serverWorkflows.value = {}; tagNames.value = []; if (memberId) { void data.ensureDocsLoaded(); void loadTags() }; void initializeNoteWorkflow(memberId); void loadServerWorkflows() })
+watch(() => session.currentUser.id, memberId => {
+  workflowSnapshotLoaded = false
+  serverWorkflows.value = {}
+  tagNames.value = []
+  shareNoteId.value = chatNoteId.value = ''
+  sourceTag.value = targetTag.value = newTag.value = ''
+  addingTag.value = managingTags.value = false
+  tagError.value = tagsError.value = tagManagementError.value = ''
+  if (memberId) { void data.ensureDocsLoaded(); void loadTags() }
+  void initializeNoteWorkflow(memberId)
+  void loadServerWorkflows()
+})
 watch([() => session.currentUser.id, notes], ([memberId, values], previous) => {
   if (previous?.[0] !== memberId) noteDrafts.value = {}
   for (const note of values) {
@@ -1335,7 +1340,7 @@ onMounted(() => void loadPins())
     <NoteVisualRecap v-if="visualRecapNote" :key="`${session.currentUser.id}:${visualRecapNote.id}`" :note-id="visualRecapNote.id" :rev="visualRecapNote.rev ?? 0" :blocked="hasPendingNoteDraft(visualRecapNote)" @close="visualRecapId = ''" />
     <ImageCopyMenu v-if="imageMenu" v-bind="imageMenu" @close="imageMenu = null" />
     <NoteMediaCopyDialog v-if="mediaCopyContent" :content="mediaCopyContent" @close="mediaCopyContent = null" />
-    <NoteChatDialog v-if="chatNoteId" :key="chatNoteId" :note-id="chatNoteId" @close="chatNoteId = ''" />
+    <ChatShareDialog v-if="chatNoteId" :key="chatNoteId" :source="{ kind: 'note', id: chatNoteId }" @close="chatNoteId = ''" />
     <NoteShareDialog v-if="shareNoteId" :key="shareNoteId" :note-id="shareNoteId" :title="data.docs[shareNoteId]?.title" :can-chat="data.docs[shareNoteId]?.author === session.currentUser.id" @chat="chatNoteId = shareNoteId; shareNoteId = ''" @close="shareNoteId = ''" />
     <KnowledgeTrashDialog v-if="trashOpen" :key="session.currentUser.id" :kb-name="data.kbs.find(kb => kb.id === 'kb-notes')?.name || '小记'" @close="trashOpen = false" @restored="reload" />
     <header class="page-heading"><div class="heading-title"><h1><i class="ri-sticky-note-line"></i>小记</h1><span v-if="todayCountError" class="daily-note-count error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i>今日统计读取失败 <button type="button" @click="reload">重试</button></span><span v-else-if="!todayCountLoading" class="daily-note-count" title="今日新建小记的正文字符数，不含空白、格式标记和图片"><i class="ri-quill-pen-line" aria-hidden="true"></i><span class="daily-count-label">今日写字 </span>{{ todayCharacters.toLocaleString('zh-CN') }} 字</span><button class="writing-toggle writing-region-toggle" type="button" :aria-label="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :title="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :aria-expanded="writingOpen" aria-controls="notes-writing-pane" @click="writingOpen = !writingOpen"><i :class="writingOpen ? 'ri-layout-left-line' : 'ri-quill-pen-line'" aria-hidden="true"></i><span>{{ writingOpen ? '收起记录区' : '展开记录区 · 继续写' }}</span></button><button class="writing-toggle notes-settings-toggle" type="button" aria-label="小记设置" @click="noteSettingsOpen = true"><i class="ri-settings-3-line" aria-hidden="true"></i><span>小记设置</span></button><button class="writing-toggle notes-trash-toggle" type="button" aria-label="小记回收站" @click="trashOpen = true"><i class="ri-delete-bin-line" aria-hidden="true"></i><span>回收站</span></button><div ref="pageActionsControl" class="notes-page-actions"><button ref="pageActionsButton" type="button" aria-label="小记更多操作" aria-haspopup="true" :aria-expanded="pageActionsOpen" aria-controls="notes-page-actions" @click="pageActionsOpen = !pageActionsOpen"><i class="ri-more-line" aria-hidden="true"></i></button><div v-if="pageActionsOpen" id="notes-page-actions" class="notes-page-actions-panel" role="group" aria-label="小记更多操作"><button type="button" @click="choosePageAction('settings')"><i class="ri-settings-3-line" aria-hidden="true"></i>小记设置</button><button type="button" @click="choosePageAction('trash')"><i class="ri-delete-bin-line" aria-hidden="true"></i>回收站</button></div></div></div><span v-if="!todayCountLoading">{{ notes.length }} 条记录</span></header>
@@ -1352,7 +1357,6 @@ onMounted(() => void loadPins())
             <WaoPopover v-if="filterOpen && filterButton" id="note-filter-panel" :anchor="filterButton" width="460px" class="filter-panel" aria-label="小记筛选与排序" @close="filterOpen = false">
               <div class="filter-group system-filter"><strong>系统文章</strong><button type="button" class="system-visibility" role="switch" aria-label="显示系统文章" :aria-checked="showSystemArticles" @click="showSystemArticles = !showSystemArticles"><span>显示系统文章</span><span class="system-switch-track" aria-hidden="true"></span></button></div>
               <div class="filter-group"><strong>标签</strong><div class="filter-options"><button type="button" :aria-pressed="selectedTag === ''" @click="selectedTag = ''">全部</button><button type="button" :aria-pressed="selectedTag === null" @click="selectedTag = null">无标签</button><button v-for="tag in availableTags" :key="tag" type="button" :aria-pressed="selectedTag === tag" @click="selectedTag = tag"># {{ tag }}</button></div></div>
-              <div class="filter-group"><strong>作者</strong><select v-model="selectedAuthor" aria-label="按作者筛选"><option value="__me__">我的小记（当前账号）</option><option value="">全部作者</option><option v-for="author in availableAuthors" :key="author.id" :value="author.id">{{ author.name }}</option></select></div>
               <div class="filter-group"><strong>图片</strong><div class="filter-options"><button v-for="option in [{ value: 'all', label: '全部' }, { value: 'yes', label: '有图' }, { value: 'no', label: '无图' }]" :key="option.value" type="button" :aria-pressed="imageFilter === option.value" @click="imageFilter = option.value as typeof imageFilter">{{ option.label }}</button></div></div>
               <div class="filter-group"><strong>更新时间</strong><div class="filter-options"><button v-for="option in [{ value: 'all', label: '不限' }, { value: 'today', label: '今天' }, { value: 'yesterday', label: '昨天' }, { value: 'earlier', label: '以前' }]" :key="option.value" type="button" :aria-pressed="timeFilter === option.value" @click="timeFilter = option.value as typeof timeFilter">{{ option.label }}</button></div></div>
               <div class="filter-group"><strong>排序</strong><select v-model="sort" aria-label="小记排序"><option value="updatedDesc">最近更新</option><option value="createdDesc">最近创建</option><option value="updatedAsc">最早更新</option></select></div>
@@ -1414,7 +1418,7 @@ onMounted(() => void loadPins())
               </WaoPopover>
               <button class="note-more-actions" type="button" :aria-label="`小记操作：${note.title}`" aria-haspopup="menu" @click.stop="openNoteMenu($event, note.id)"><i class="ri-more-line" aria-hidden="true"></i></button>
             </span>
-            <span class="card-action-slot"><span class="card-identity"><span class="author" :class="{ 'system-author': note.systemGenerated }" :title="note.systemGenerated ? 'Skill 生成的系统文章' : undefined"><i v-if="note.systemGenerated" class="ri-sparkling-line" aria-hidden="true"></i>{{ noteAuthorName(note) }}</span><time :title="timeLabel(note.updated || note.created)">{{ new Date(note.updated || note.created).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</time></span></span>
+            <span class="card-action-slot"><span class="card-identity"><span v-if="note.systemGenerated" class="author system-author" title="Skill 生成的系统文章"><i class="ri-sparkling-line" aria-hidden="true"></i>系统</span><time :title="timeLabel(note.updated || note.created)">{{ new Date(note.updated || note.created).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</time></span></span>
 
           </div>
 
@@ -1488,11 +1492,11 @@ onMounted(() => void loadPins())
           </div>
         </header>
         <div ref="readerLayout" class="reader-layout" :class="{ resizing: readerWidths.resizing.value }" :style="readerWidths.style.value">
-          <aside class="reader-directory" aria-label="当前列表的小记目录"><div class="reader-directory-heading"><strong>小记目录</strong><span>{{ readerNotes.length }} 篇</span><button type="button" class="reader-directory-close" aria-label="收起小记目录" @click="closeReaderLayer"><i class="ri-close-line" aria-hidden="true"></i></button></div><nav aria-label="选择小记"><button v-for="note in readerNotes" :key="note.id" type="button" :aria-current="note.id === readingId ? 'true' : undefined" @click="selectReadingNote(note.id)" @contextmenu.prevent.stop="openReaderNoteMenu($event, note.id)" @keydown="openReaderNoteMenu($event, note.id)"><strong>{{ displayedTitle(note) }}</strong><small>{{ noteAuthorName(note) }} · {{ timeLabel(note.updated || note.created) }}</small></button></nav></aside>
+          <aside class="reader-directory" aria-label="当前列表的小记目录"><div class="reader-directory-heading"><strong>小记目录</strong><span>{{ readerNotes.length }} 篇</span><button type="button" class="reader-directory-close" aria-label="收起小记目录" @click="closeReaderLayer"><i class="ri-close-line" aria-hidden="true"></i></button></div><nav aria-label="选择小记"><button v-for="note in readerNotes" :key="note.id" type="button" :aria-current="note.id === readingId ? 'true' : undefined" @click="selectReadingNote(note.id)" @contextmenu.prevent.stop="openReaderNoteMenu($event, note.id)" @keydown="openReaderNoteMenu($event, note.id)"><strong>{{ displayedTitle(note) }}</strong><small><template v-if="note.systemGenerated">系统 · </template>{{ timeLabel(note.updated || note.created) }}</small></button></nav></aside>
           <div class="reader-resizer reader-directory-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="小记目录宽度" :aria-valuemin="readerWidths.minimum.directory" :aria-valuemax="readerWidths.limit('directory')" :aria-valuenow="readerWidths.widths.value.directory" title="拖拽调整宽度，双击恢复默认；方向键微调" @pointerdown="readerWidths.start('directory', $event)" @keydown="readerWidths.keydown('directory', $event)" @dblclick="readerWidths.reset('directory')"><span></span></div>
           <div class="reader-main" :inert="readerDirectoryOpen ? true : undefined"><button type="button" class="reader-directory-toggle" @click="openReaderDirectory"><i class="ri-list-check" aria-hidden="true"></i>小记目录 <span>{{ readingIndex + 1 }} / {{ readerNotes.length }}</span></button>
             <article :key="readingNote.id" ref="readerPage" class="reader-page" @scroll="readerRestorePending = false">
-              <div class="reader-columns"><div class="reader-article"><NoteComposer sketch-enabled v-if="readerEditing" ref="readingComposer" :key="`${session.currentUser.id}:${readingNote.id}:reading`" :note="readingNote" inline contained expanded autofocus :initial-position="readingEditAnchor?.position" :initial-viewport-top="readingEditAnchor?.viewportTop" :tag-options="availableTags" @draft-change="onDraftChange(readingNote.id, $event)" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="finishReadingEdit($event)" @image-reference="locateReadingImage" @close="finishReadingEdit()" @exit-cancelled="afterReadingEdit = undefined" /><NoteOriginalReader v-else-if="originalsOpen" ref="readerOriginal" :doc-id="readingNote.id" :member-id="session.currentUser.id" :current-rev="readingNote.rev" image-references :active-image-reference="readerActiveImage" @reading-content="readerOriginalContent = $event" @image-reference="locateReadingImage" @source-change="changeOriginalSource" @ready="restoreReaderPosition" /><template v-else><div class="reader-meta"><span>{{ noteAuthorName(readingNote) }}</span><time>{{ timeLabel(readingNote.updated || readingNote.created) }}</time><span v-if="noteCounts[readingNote.id] !== undefined">{{ noteCounts[readingNote.id]?.toLocaleString('zh-CN') ?? '' }} 字</span></div>
+              <div class="reader-columns"><div class="reader-article"><NoteComposer sketch-enabled v-if="readerEditing" ref="readingComposer" :key="`${session.currentUser.id}:${readingNote.id}:reading`" :note="readingNote" inline contained expanded autofocus :initial-position="readingEditAnchor?.position" :initial-viewport-top="readingEditAnchor?.viewportTop" :tag-options="availableTags" @draft-change="onDraftChange(readingNote.id, $event)" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="finishReadingEdit($event)" @image-reference="locateReadingImage" @close="finishReadingEdit()" @exit-cancelled="afterReadingEdit = undefined" /><NoteOriginalReader v-else-if="originalsOpen" ref="readerOriginal" :doc-id="readingNote.id" :member-id="session.currentUser.id" :current-rev="readingNote.rev" image-references :active-image-reference="readerActiveImage" @reading-content="readerOriginalContent = $event" @image-reference="locateReadingImage" @source-change="changeOriginalSource" @ready="restoreReaderPosition" /><template v-else><div class="reader-meta"><span v-if="readingNote.systemGenerated">系统</span><time>{{ timeLabel(readingNote.updated || readingNote.created) }}</time><span v-if="noteCounts[readingNote.id] !== undefined">{{ noteCounts[readingNote.id]?.toLocaleString('zh-CN') ?? '' }} 字</span></div>
               <h2>{{ displayedTitle(readingNote) }}</h2>
               <div v-if="displayedTags(readingNote).length" class="reader-tags"><span v-for="tag in displayedTags(readingNote)" :key="tag"># {{ tag }}</span></div>
               <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :model-value="displayedMarkdown(readingNote) || readingNote.title" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div></template></div>
@@ -1890,7 +1894,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 </style>
 
 <style scoped>
-/* 标题独占首行，作者和操作共用次行，避免长作者挤压标题。 */
+/* 标题独占首行，时间、系统标记和操作共用次行。 */
 .note-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:var(--wao-space-1);height:auto;min-height:32px;margin-bottom:var(--wao-space-2);position:relative;min-width:0}
 .note-meta .note-heading{display:block;min-width:0;margin:0;width:100%;overflow:hidden}
 .note-meta .note-heading h2{display:block;margin:0;width:100%;font-size:var(--wao-font-card-title);line-height:var(--wao-line-heading);white-space:normal;overflow:visible;text-overflow:ellipsis;-webkit-line-clamp:unset}

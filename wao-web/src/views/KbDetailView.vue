@@ -37,9 +37,11 @@ import { openEditorSelectionTask } from '@/composables/editorSelectionTask'
 import { toast } from '@/composables/toast'
 import { copyToClipboard } from '@/utils/clipboard'
 import { docOriginalUrl } from '@/utils/share'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import NoteShareDialog from '@/components/notes/NoteShareDialog.vue'
 import DrawingShareDialog from '@/components/drawings/DrawingShareDialog.vue'
 const shareNoteId = ref('')
+const chatDocId = ref('')
 import { absoluteTime, relativeTime } from '@/utils/time'
 import { blocksToText, textToBlocks } from '@/utils/doc'
 import { resolvedRichContent, richHeadings } from '@/utils/richDoc'
@@ -1262,7 +1264,7 @@ function onDocumentMenuKeydown(event: KeyboardEvent, type: 'share' | 'more') {
   event.preventDefault()
   items[next]?.focus()
 }
-watch(docId, () => { moreMenuOpen.value = false; shareMenu.value = false; shareNoteId.value = ''; saveTemplateOpen.value = false })
+watch(docId, () => { chatDocId.value = ''; moreMenuOpen.value = false; shareMenu.value = false; shareNoteId.value = ''; saveTemplateOpen.value = false })
 async function copyOriginalLink() {
   if (!docId.value) return
   shareMenu.value = false; moreMenuOpen.value = false
@@ -1700,6 +1702,10 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
                 <div class="share-scope">
                   分享整篇{{ kb.notes ? '小记' : '文档' }} · 默认需登录，限时链接可免登录
                 </div>
+                <button v-if="docId && pageType === 'document'" class="share-item" @click="shareMenu = false; chatDocId = docId">
+                  <i class="ri-chat-forward-line"></i>
+                  <span class="share-main"><b>分享到聊天</b><em>会话成员可以直接阅读已保存的文字副本</em></span>
+                </button>
                 <button class="share-item" @click="copyOriginalLink">
                   <i class="ri-file-text-line"></i>
                   <span class="share-main"><b>复制知识库原文链接</b><em>直接定位此文档，需登录并拥有访问权限</em></span>
@@ -1966,6 +1972,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
   </div>
   <SettingsDialogShell v-if="shortcutsOpen" title="文档快捷键" icon="ri-keyboard-line" width="520px" height="auto" appearance="compact" @close="shortcutsOpen = false"><dl class="document-shortcuts"><div v-for="shortcut in documentShortcuts" :key="shortcut[0]"><dt>{{ shortcut[1] }}</dt><dd><kbd>{{ shortcut[0] }}</kbd></dd></div></dl><template #footer><WaoButton @click="shortcutsOpen = false">知道了</WaoButton></template></SettingsDialogShell>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+  <ChatShareDialog v-if="chatDocId" :key="chatDocId" :source="{ kind: 'document', id: chatDocId }" @close="chatDocId = ''" />
   <NoteShareDialog v-if="shareNoteId" :key="shareNoteId" :note-id="shareNoteId" :note="data.docs[shareNoteId]?.kbId === 'kb-notes'" :title="data.docs[shareNoteId]?.title" @close="shareNoteId = ''" />
 </template>
 

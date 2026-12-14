@@ -81,7 +81,7 @@ public class FileController {
         String memberId = currentMember.id(request);
         if (projectId != null) projects.requireAccess(projectId, memberId);
         var uploaded=files.upload(file, memberId, projectId);
-        if(privateNote)noteAssets.privateUpload("files",uploaded.id());
+        if (privateNote) noteAssets.personalUpload("files", uploaded.id(), memberId);
         return ApiResponse.ok(uploaded);
     }
 

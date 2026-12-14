@@ -56,7 +56,7 @@ public class NoteOriginalService {
     private String str(Map<String,Object> row,String key){Object v=row.get(key);return v==null?null:v.toString();}
     private <T>T read(String value,Class<T> type){try{return json.readValue(value,type);}catch(Exception e){throw new IllegalStateException("来源快照读取失败",e);}}
     private void member(String member){if(member==null||member.isBlank())throw new UnauthorizedException("请先登录");}
-    private DocDto accessible(String member,String id){member(member);if(one("SELECT id FROM doc WHERE id=? AND kb_id='kb-notes' AND deleted_at IS NULL",id)==null)throw new NotFoundException("小记不存在");DocDto doc=knowledge.getObject().getDoc(id);if(!"kb-notes".equals(doc.kbId()))throw new NotFoundException("小记不存在");return doc;}
+    private DocDto accessible(String member,String id){member(member);if(one("SELECT id FROM doc WHERE id=? AND kb_id='kb-notes' AND author_id=? AND deleted_at IS NULL",id,member)==null)throw new NotFoundException("小记不存在");DocDto doc=knowledge.getObject().getDoc(id);if(!"kb-notes".equals(doc.kbId()))throw new NotFoundException("小记不存在");return doc;}
     /** 提取无损字段；旧 blocks 单独留存，不冒充富文本。 */
     public Content content(DocDto doc){return new Content(doc.title(),doc.content()==null?"":Objects.toString(doc.content().markdown(),""),doc.content()==null?null:doc.content().document(),doc.blocks(),doc.links());}
     private String snapshot(String member,String stableId,String docId,String key,String type,Integer rev,Long generation,Content content){
