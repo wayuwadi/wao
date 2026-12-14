@@ -15,14 +15,17 @@ describe('todo presentation rules',()=>{
     expect(sortTodoTasks([early,late],'modified','desc',meta).map(t=>t.id)).toEqual(['b','a'])
     expect(sortTodoTasks([early,task('edit',{createdAt:'2026-01-01',updatedAt:'2026-11-04T12:00'})],'modified','desc',meta)[0]?.id).toBe('edit')
   })
-  it('跟进天数按上海自然日和最新发表时间计算，识别无评论、历史时间和关闭状态', () => {
+  it('评论提示按上海自然日判断，识别无评论、历史时间和关闭状态', () => {
     const comment = (time: string) => ({ time, who: '成员', text: '进展' })
     const item = task('a', { comments: [comment('2026-11-29T15:59:59Z'), comment('2026-11-20T11:00')] })
-    expect(taskFollowUpLabel(item, '2026-11-30')).toBe('上次评论 · 1 天前')
+    expect(taskFollowUpLabel(item, '2026-11-30')).toBe('有评论')
     item.comments.push(comment('2026-11-30T00:01:00'))
     expect(taskFollowUpLabel(item, '2026-11-30')).toBe('今天有评论')
-    expect(taskFollowUpLabel(task('empty'), '2026-11-30')).toBe('暂无评论')
-    expect(taskFollowUpLabel(task('old', { comments: [comment('刚刚')] }), '2026-11-30')).toBe('评论时间未知')
+    expect(taskFollowUpLabel(task('empty'), '2026-11-30')).toBe('')
+    expect(taskFollowUpLabel(task('old', { comments: [comment('刚刚')] }), '2026-11-30')).toBe('有评论')
+    item.comments.push(comment('2026-12-01T00:00:00+08:00'))
+    expect(taskFollowUpLabel(item, '2026-11-30')).toBe('今天有评论')
+    expect(taskFollowUpLabel(item, '2026-12-02')).toBe('有评论')
     for (const closed of [task('done', {status:'已完成'}), task('dropped', {status:'已放弃'}), task('note', {workItemType:'note'})]) {
       expect(taskFollowUpLabel(closed, '2026-11-30')).toBe('')
     }

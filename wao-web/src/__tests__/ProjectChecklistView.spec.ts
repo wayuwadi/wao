@@ -32,7 +32,7 @@ function setup(error = false, realEditor = false, attach = false, visible = ref(
   return { data, wrapper }
 }
 describe('项目清单详情', () => {
-  it('输入框和收起后的添加按钮都排在未完成之后、已完成之前', async () => {
+  it('输入框和收起后的添加按钮都排在首条子任务之前', async () => {
     const { data, wrapper } = setup(false, false, true)
     const parent = data.tasks[0]!
     parent.subs.unshift({ id:'first', text:'完成一', done:true })
@@ -41,9 +41,9 @@ describe('项目清单详情', () => {
     await wrapper.setProps({ items:projection.items, contextItems:projection.items, itemRefs:projection.refs })
     const order = () => wrapper.findAll('.detail-subtask, .child-composer, .add-child-button')
       .map(row => row.find('.child-title').exists() ? row.get('.child-title').text() : '添加入口')
-    expect(order()).toEqual(['子任务','添加入口','完成一','完成二'])
+    expect(order()).toEqual(['添加入口','子任务','完成一','完成二'])
     await wrapper.get('[aria-label="子任务名称"]').trigger('keydown', { key:'Escape' })
-    expect(order()).toEqual(['子任务','添加入口','完成一','完成二'])
+    expect(order()).toEqual(['添加入口','子任务','完成一','完成二'])
     await wrapper.get('.add-child-button').trigger('click')
     await flushPromises()
     expect(document.activeElement).toBe(wrapper.get('[aria-label="子任务名称"]').element)

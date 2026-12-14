@@ -25,12 +25,13 @@ function latestCommentTime(task: Task) {
 }
 
 export function taskFollowUpLabel(task: Task, today: string) {
-  if (!tracksFollowUp(task)) return ''
-  if (!task.comments?.length) return '暂无评论'
-  const latest = latestCommentTime(task)
-  if (latest === undefined) return '评论时间未知'
-  const days = Math.floor(Date.parse(today + 'T00:00:00Z') / dayMs) - Math.floor((latest + shanghaiOffset) / dayMs)
-  return days <= 0 ? '今天有评论' : `上次评论 · ${days} 天前`
+  if (!tracksFollowUp(task) || !task.comments?.length) return ''
+  const start = Date.parse(today + 'T00:00:00Z') - shanghaiOffset
+  const hasCommentToday = task.comments.some(comment => {
+    const time = businessTime(comment.time)
+    return time !== undefined && time >= start && time < start + dayMs
+  })
+  return hasCommentToday ? '今天有评论' : '有评论'
 }
 
 export function sortByOldestFollowUp(tasks: Task[]) {

@@ -54,7 +54,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
         owner: 'me',
         parts: [],
         status: '待办',
-        comments: [{ id: 'c0', who: 'peer', time: '2026-12-10T10:00:00+08:00', text: '旧进展' }],
+        comments: [{ id: 'c0', who: 'peer', time: '2020-01-01T10:00:00+08:00', text: '旧进展' }],
         subs: [
           {
             id: `sub-${serial}`,
@@ -138,7 +138,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     expect((detail.get('[aria-label="评论内容"]').element as HTMLTextAreaElement).value).toBe('正在写半截的草稿')
   })
 
-  it('0 评论任务点击跟进标签弹出输入框并自动聚焦，发送后标签变为今天有评论', async () => {
+  it('无评论时隐藏标签，点击已有评论的标签自动聚焦，发送后标签变为今天有评论', async () => {
     const data = useDataStore()
     const ui = useUiStore()
     const wrapper = mount(TaskQuadrantView, {
@@ -146,8 +146,9 @@ describe('任务预览浮层与跟进标签快速评论', () => {
       props: { tasks: data.tasks, selectedIds: [], showDone: false },
     })
 
-    const followButton = wrapper.get(`#quadrant-item-t-empty-${serial} button.follow-up-trigger`)
-    expect(followButton.text()).toBe('暂无评论')
+    expect(wrapper.find(`#quadrant-item-t-empty-${serial} .follow-up`).exists()).toBe(false)
+    const followButton = wrapper.get(`#quadrant-item-t-has-${serial} button.follow-up-trigger`)
+    expect(followButton.text()).toBe('有评论')
     await followButton.trigger('click')
     await flushPromises()
 
@@ -164,8 +165,8 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     document.body.querySelector<HTMLButtonElement>('[aria-label="发送评论"]')!.click()
     await flushPromises()
 
-    expect(data.taskById(`t-empty-${serial}`)?.comments.map(c => c.text)).toEqual(['补上一条进展'])
-    expect(wrapper.get(`#quadrant-item-t-empty-${serial} .follow-up`).text()).toBe('今天有评论')
+    expect(data.taskById(`t-has-${serial}`)?.comments.map(c => c.text)).toContain('补上一条进展')
+    expect(wrapper.get(`#quadrant-item-t-has-${serial} .follow-up`).text()).toBe('今天有评论')
     expect(ui.openTaskId).toBeNull()
   })
 

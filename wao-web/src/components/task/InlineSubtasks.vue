@@ -122,14 +122,14 @@ const visibleRows = computed(() => {
   })
 })
 // 详情按直属分支分组，保留下级和父项的相对位置，不改动个人拖拽顺序。
-const detailGroups = computed(() => {
+const detailRows = computed(() => {
   const pending: typeof visibleRows.value = [], completed: typeof visibleRows.value = []
   let branch = pending
   for (const row of visibleRows.value) {
     if (row.depth === 0) branch = row.sub.done && !unfinishedContext.value.has(row.key) ? completed : pending
     branch.push(row)
   }
-  return { pending, completed }
+  return pending.concat(completed)
 })
 /** 输入行跟在最后一个可见后代后面，不越过下一个同级分支。 */
 const tableItems = computed(() => {
@@ -424,42 +424,40 @@ function add() {
       ><span class="track"><span class="thumb"></span></span>显示已完成</button>
     </div>
     <div v-if="!rows.length" class="empty">还没有子任务</div>
-    <template v-for="(children, group) in detailGroups" :key="group">
-      <div
-        v-for="{ sub, idx: index, key: subId, depth } in children"
-        :key="data.subKey(taskId, sub, index)"
-        @contextmenu.stop="emit('menu', $event, subId)"
-        @keydown.shift.f10.prevent.stop="emit('menu', $event, subId)"
-        @keydown.context-menu.prevent.stop="emit('menu', $event, subId)"
-        class="inline-sub" :class="{ 'is-done': sub.done, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
-      >
-        <i class="ri-draggable grip" title="拖拽调整个人顺序"></i>
-        <WorkItemIcon kind="subtask" />
-        <span class="number wao-tabular">{{ sub.number ?? '…' }}</span>
-        <button class="sub-open" :class="{ done: sub.done }" :title="sub.text" @click="ui.openTask(taskId, subId)">{{ sub.text }}</button>
-        <TaskAlarmButton v-if="sub.workItemType!=='note'" compact :task-id="taskId" :sub-id="subId" />
-        <i v-if="sub.desc || sub.images?.length" class="ri-file-text-line flag" title="有描述 / 图片"></i>
-        <span v-if="sub.due" class="due wao-tabular">{{ sub.due.slice(5) }}</span>
-        <span v-if="member(sub.owner)" class="sub-av" :title="member(sub.owner)!.name" :style="{ background: member(sub.owner)!.color }">{{ member(sub.owner)!.initial }}</span>
-        <button
-          class="sub-state"
-          :style="stateStyle(sub)"
-          :aria-label="`修改子任务 ${sub.text} 的状态`"
-          aria-haspopup="menu"
-          @click="openMenu('state', subId, $event)"
-        >{{ subtaskState(sub) }}</button>
-      </div>
-      <form v-if="group === 'pending'" @submit.prevent="add">
-        <i class="ri-add-line"></i>
-        <input
-          ref="addInput"
-          v-model="draft"
-          :aria-label="`为 ${task.title} 添加子任务`"
-          placeholder="添加子任务，回车保存"
-          @keydown.enter="$event.isComposing && $event.preventDefault()"
-        /><button :disabled="!draft.trim()">添加</button>
-      </form>
-    </template>
+    <form @submit.prevent="add">
+      <i class="ri-add-line"></i>
+      <input
+        ref="addInput"
+        v-model="draft"
+        :aria-label="`为 ${task.title} 添加子任务`"
+        placeholder="添加子任务，回车保存"
+        @keydown.enter="$event.isComposing && $event.preventDefault()"
+      /><button :disabled="!draft.trim()">添加</button>
+    </form>
+    <div
+      v-for="{ sub, idx: index, key: subId, depth } in detailRows"
+      :key="data.subKey(taskId, sub, index)"
+      @contextmenu.stop="emit('menu', $event, subId)"
+      @keydown.shift.f10.prevent.stop="emit('menu', $event, subId)"
+      @keydown.context-menu.prevent.stop="emit('menu', $event, subId)"
+      class="inline-sub" :class="{ 'is-done': sub.done, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
+    >
+      <i class="ri-draggable grip" title="拖拽调整个人顺序"></i>
+      <WorkItemIcon kind="subtask" />
+      <span class="number wao-tabular">{{ sub.number ?? '…' }}</span>
+      <button class="sub-open" :class="{ done: sub.done }" :title="sub.text" @click="ui.openTask(taskId, subId)">{{ sub.text }}</button>
+      <TaskAlarmButton v-if="sub.workItemType!=='note'" compact :task-id="taskId" :sub-id="subId" />
+      <i v-if="sub.desc || sub.images?.length" class="ri-file-text-line flag" title="有描述 / 图片"></i>
+      <span v-if="sub.due" class="due wao-tabular">{{ sub.due.slice(5) }}</span>
+      <span v-if="member(sub.owner)" class="sub-av" :title="member(sub.owner)!.name" :style="{ background: member(sub.owner)!.color }">{{ member(sub.owner)!.initial }}</span>
+      <button
+        class="sub-state"
+        :style="stateStyle(sub)"
+        :aria-label="`修改子任务 ${sub.text} 的状态`"
+        aria-haspopup="menu"
+        @click="openMenu('state', subId, $event)"
+      >{{ subtaskState(sub) }}</button>
+    </div>
     <small v-if="data.taskSaveState(taskId) === 'saving'" role="status">保存中…</small>
     <small v-else-if="data.taskSaveState(taskId) === 'saved'" role="status">已保存</small>
     <small v-else-if="data.taskRetrying(taskId)" role="status">{{ data.taskSaveError(taskId) }}</small>

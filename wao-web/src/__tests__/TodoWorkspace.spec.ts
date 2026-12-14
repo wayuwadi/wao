@@ -168,6 +168,20 @@ describe('task workspace',()=>{
   expect(data.flushTask).toHaveBeenCalledWith('parent')
   wrapper.unmount()
  })
+ it('收集箱不重复显示清单名称，返回所有时仍显示来源',async()=>{
+  const data=useDataStore()
+  data.tasks=[{...data.tasks[0]!,project:'',subs:[]}]
+  const wrapper=mount(TodoView,options)
+  await flushPromises()
+  expect(wrapper.get('.task-list-name').text()).toBe('收集箱')
+  await buttonText(wrapper,'.task-navigation button','收集箱').trigger('click');await flushPromises()
+  expect(wrapper.get('.checklist-row').text()).not.toContain('收集箱')
+  await switchView(wrapper,'四象限')
+  expect(wrapper.get('.quadrant-task').text()).not.toContain('收集箱')
+  await buttonText(wrapper,'.task-navigation button','所有').trigger('click');await flushPromises()
+  expect(wrapper.get('.task-list-name').text()).toBe('收集箱')
+  wrapper.unmount()
+ })
  it('清单和四象限按跟进时间排序，发布新评论后立即更新', async () => {
   const data = useDataStore(), base = data.tasks[0]!
   const comment = { who: '成员', text: '最新进展', time: data.today + 'T09:00:00+08:00' }
@@ -181,7 +195,8 @@ describe('task workspace',()=>{
   await wrapper.get('[data-section="sort"]').trigger('click')
   await buttonText(wrapper, '[role="menuitemradio"]', '最久未跟进').trigger('click')
   expect(wrapper.findAll('.checklist-row').map(row=>row.attributes('data-task-id'))).toEqual(['waiting','new'])
-  expect(wrapper.get('[data-task-id="waiting"] .follow-up').text()).toBe('暂无评论')
+  expect(wrapper.find('[data-task-id="waiting"] .follow-up').exists()).toBe(false)
+  expect(wrapper.get('[data-task-id="new"] .follow-up').text()).toBe('今天有评论')
   await switchView(wrapper, '四象限')
   const titles = () => wrapper.findAll('.quadrant-title').map(button=>button.text())
   expect(titles()).toEqual(['等待首次跟进','新任务'])
