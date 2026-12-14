@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
+import NavCapturePopover from './NavCapturePopover.vue'
 import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
 import { desktopHost } from '@/utils/desktopHost'
@@ -18,6 +19,7 @@ import { personalNavigationIcon } from '@/config/navigationIcons'
 import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
 import { useTabsStore } from '@/stores/tabs'
 import { CHAT_LINK_ICONS, type ChatLinkIcon } from '@/utils/chatLinks'
+import { focusDialog } from '@/utils/dialogFocus'
 import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
 const tabs = useTabsStore()
@@ -54,88 +56,102 @@ function go(id: NavItemId) {
   const target = id === 'communication' ? conversations.unreadTarget : undefined
   void router.push(target ? { path: meta.path, query: target } : meta.path)
 }
-const chatButtonRef = ref<HTMLElement | null>(null)
-const chatPreviewOpen = ref(false)
-const chatPreviewHold = ref(false)
-const pointerInAnchor = ref(false)
-const pointerInPopover = ref(false)
+type QuickItem = 'communication' | 'notes' | 'todo'
+const preview = ref<QuickItem>()
+const anchor = ref<HTMLElement | null>(null)
+const noteMounted = ref(false)
+const held = ref(false)
+const busy = ref(false)
+let pointerInAnchor = false
+let pointerInPopover = false
 let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
 let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
-const canPreviewChat = computed(
-  () => !isMobile.value && activeItem.value !== 'communication' && conversations.visibleRooms.length > 0,
-)
+
+function canPreview(id: NavItemId): id is QuickItem {
+  return !isMobile.value && (id === 'notes' || id === 'todo' ||
+    (id === 'communication' && activeItem.value !== id && conversations.visibleRooms.length > 0))
+}
 function clearPreviewTimers() {
   clearTimeout(previewOpenTimer)
   clearTimeout(previewCloseTimer)
 }
-function closeChatPreview() {
+function closePreview() {
   clearPreviewTimers()
-  chatPreviewOpen.value = false
-  pointerInAnchor.value = false
-  pointerInPopover.value = false
+  preview.value = undefined
+  held.value = busy.value = pointerInAnchor = pointerInPopover = false
 }
 function scheduleClosePreview() {
   clearTimeout(previewCloseTimer)
-  if (chatPreviewHold.value || pointerInAnchor.value || pointerInPopover.value) return
-  previewCloseTimer = setTimeout(() => {
-    if (!chatPreviewHold.value && !pointerInAnchor.value && !pointerInPopover.value) {
-      chatPreviewOpen.value = false
-    }
-  }, 220)
+  if (held.value || busy.value || pointerInAnchor || pointerInPopover) return
+  previewCloseTimer = setTimeout(closePreview, 220)
 }
-async function openQuickChat(id: NavItemId, event: KeyboardEvent) {
-  if (id !== 'communication' || !canPreviewChat.value) return
-  event.preventDefault()
+function showPreview(id: QuickItem, button: HTMLElement) {
+  if (busy.value || !canPreview(id)) return
   clearPreviewTimers()
-  chatPreviewOpen.value = true
+  if (preview.value === id) return
+  held.value = pointerInPopover = false
+  anchor.value = button
+  if (id === 'notes') noteMounted.value = true
+  preview.value = id
+}
+async function openQuick(id: NavItemId, event: KeyboardEvent) {
+  if (!canPreview(id) || busy.value) return
+  event.preventDefault()
+  showPreview(id, event.currentTarget as HTMLElement)
   await nextTick()
-  document.querySelector<HTMLTextAreaElement>('.nav-chat-input')?.focus()
+  const panel = document.querySelector<HTMLElement>('.nav-quick-popover[data-active]')
+  if (panel) focusDialog(panel)
 }
-function onItemEnter(id: NavItemId) {
-  if (id !== 'communication') return
-  pointerInAnchor.value = true
-  clearTimeout(previewCloseTimer)
-  if (!canPreviewChat.value || chatPreviewOpen.value) return
-  clearTimeout(previewOpenTimer)
-  previewOpenTimer = setTimeout(() => {
-    if (canPreviewChat.value && pointerInAnchor.value) chatPreviewOpen.value = true
-  }, 140)
+function onItemEnter(id: NavItemId, event: MouseEvent) {
+  if (!canPreview(id)) return
+  pointerInAnchor = true
+  clearPreviewTimers()
+  if (preview.value === id || busy.value) return
+  const button = event.currentTarget as HTMLElement
+  previewOpenTimer = setTimeout(() => showPreview(id, button), 140)
 }
-function onItemLeave(id: NavItemId) {
-  if (id !== 'communication') return
-  pointerInAnchor.value = false
+function onItemLeave() {
+  pointerInAnchor = false
   clearTimeout(previewOpenTimer)
   scheduleClosePreview()
 }
 function onPopoverEnter() {
-  pointerInPopover.value = true
-  clearTimeout(previewCloseTimer)
+  pointerInPopover = true
+  clearPreviewTimers()
 }
 function onPopoverLeave() {
-  pointerInPopover.value = false
+  pointerInPopover = false
   scheduleClosePreview()
 }
-function onHoldChange(held: boolean) {
-  chatPreviewHold.value = held
-  if (!held) scheduleClosePreview()
+function onHoldChange(id: QuickItem, value: boolean) {
+  if (preview.value !== id) return
+  held.value = value
+  scheduleClosePreview()
 }
 function openChatRoom(roomId?: string) {
-  closeChatPreview()
+  closePreview()
   emit('navigate')
   void router.push(roomId ? { path: '/communication', query: { room: roomId } } : '/communication')
 }
-watch(canPreviewChat, (allowed) => {
-  if (!allowed) closeChatPreview()
+const identity = computed(() => JSON.stringify([session.account?.accountId, session.userId]))
+watch(identity, () => {
+  closePreview()
+  noteMounted.value = false
+})
+watch([isMobile, activeItem, () => conversations.visibleRooms.length], () => {
+  if (preview.value && !canPreview(preview.value)) closePreview()
 })
 let clickTimer: ReturnType<typeof setTimeout> | undefined
 function selectItem(id: NavItemId, event: MouseEvent) {
-  closeChatPreview()
+  if (busy.value) return
+  closePreview()
   clearTimeout(clickTimer)
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
   if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
 function detach() {
-  closeChatPreview()
+  if (busy.value) return
+  closePreview()
   clearTimeout(clickTimer)
   if (isMobile.value) return
   const target = conversations.unreadTarget
@@ -199,13 +215,15 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       <div class="items">
         <template v-for="id in FIXED_NAV_IDS" :key="id">
         <button class="item"
-          :ref="(el) => { if (id === 'communication') chatButtonRef = (el as HTMLElement | null) }"
+          :aria-expanded="canPreview(id) ? preview === id : undefined"
+          :aria-keyshortcuts="canPreview(id) ? 'ArrowDown' : undefined"
+          :aria-haspopup="canPreview(id) ? 'dialog' : undefined"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="activeItem === id ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
           :title="id === 'communication' && !isMobile ? '消息（悬停快捷发送，双击打开独立窗口）' : nav.itemMeta(id)?.label"
-          @keydown.down="openQuickChat(id, $event)"
-          @mouseenter="onItemEnter(id)" @mouseleave="onItemLeave(id)"
+          @keydown.down="openQuick(id, $event)"
+          @mouseenter="onItemEnter(id, $event)" @mouseleave="onItemLeave()"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">
             <NavIcon :name="id" :artwork="personalNavigationIcon(id)" :active="activeItem === id" />
@@ -255,14 +273,22 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     </div>
 
     <NavChatPreviewPopover
-      :open="chatPreviewOpen"
-      :anchor-el="chatButtonRef"
+      :open="preview === 'communication'"
+      :anchor-el="anchor"
+      @busy-change="busy = $event"
       @pointer-enter="onPopoverEnter"
       @pointer-leave="onPopoverLeave"
-      @close="closeChatPreview"
+      @close="closePreview"
       @open-room="openChatRoom"
-      @hold-change="onHoldChange"
+      @hold-change="onHoldChange('communication', $event)"
     />
+    <template v-for="kind in (['notes', 'todo'] as const)" :key="kind">
+      <NavCapturePopover v-if="preview === kind || (kind === 'notes' && noteMounted)" :key="identity"
+        :kind="kind" :open="preview === kind" :anchor-el="anchor"
+        @pointer-enter="onPopoverEnter" @pointer-leave="onPopoverLeave"
+        @hold-change="onHoldChange(kind, $event)" @busy-change="busy = $event"
+        @close="closePreview" @navigate="closePreview(); go(kind)" />
+    </template>
     <ContextActionMenu ref="linkMenu" />
   </aside>
 </template>

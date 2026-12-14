@@ -9,6 +9,7 @@ import CommunicationView from '@/views/CommunicationView.vue'
 import { useConversations } from '@/stores/conversations'
 import { useConversationOutbox } from '@/stores/conversationOutbox'
 import { clearToasts, runToastAction, useToastHost } from '@/composables/toast'
+import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 
 vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
@@ -207,6 +208,160 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(store.unread).toBe(1)
     expect(router.currentRoute.value.path).toBe('/todo')
     wrapper.unmount()
+  })
+
+  it('悬停快捷任务不抢焦点，收起保留草稿，保存失败后原地重试到个人收集箱', async () => {
+    const router = createTestRouter()
+    await router.push('/')
+    seedUnreadConversations()
+    const data = useDataStore()
+    const add = vi.spyOn(data, 'addTask')
+      .mockRejectedValueOnce(new Error('暂时断网'))
+      .mockResolvedValueOnce({ persisted: true, task: data.tasks[0]! })
+    const wrapper = mount(SideNav, { attachTo: document.body, global: { plugins: [router] } })
+    try {
+      const button = wrapper.get('[aria-label="待办"]')
+      await button.trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      const input = () => document.querySelector<HTMLInputElement>('[aria-label="快捷任务名称"]')!
+      expect(input()).toBeTruthy()
+      expect(document.activeElement).not.toBe(input())
+      input().value = '准备演示'
+      input().dispatchEvent(new Event('input'))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+      expect(input()).toBeNull()
+      await button.trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(input())
+      expect(input().value).toBe('准备演示')
+      for (const attempt of [1, 2]) {
+        input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await flushPromises()
+        if (attempt === 1) expect(document.querySelector('[role=alert]')?.textContent).toContain('暂时断网')
+      }
+      expect(add.mock.calls[0]?.[0]).toMatchObject({ title: '准备演示', owner: 'me', project: '', pr: 'P2' })
+      expect(add.mock.calls[1]?.[1]).toBe(add.mock.calls[0]?.[1])
+      expect(input()).toBeNull()
+      expect(router.currentRoute.value.path).toBe('/')
+    } finally { wrapper.unmount() }
+  })
+
+  it('快捷小记和任务互斥，切换后恢复正文，账号切换隔离输入', async () => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { session } = seedUnreadConversations()
+    const data = useDataStore()
+    data.apiLive = true
+    const add = vi.spyOn(data, 'addNote').mockRejectedValueOnce(new Error('网络中断')).mockResolvedValue('note-id')
+    const editor = { props: ['modelValue'], template: `<textarea class="tiptap" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />` }
+    const wrapper = mount(SideNav, { global: { plugins: [router], stubs: { MarkdownEditor: editor } } })
+    try {
+      async function open(label: string) {
+        await wrapper.get('[aria-label="' + label + '"]').trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(160)
+        await vi.dynamicImportSettled()
+        expect(document.querySelectorAll('.nav-quick-popover[data-active]')).toHaveLength(1)
+      }
+      const input = () => document.querySelector<HTMLTextAreaElement>('[data-active] .tiptap')!
+      await open('小记')
+      input().value = '这是一条小记'
+      input().dispatchEvent(new Event('input'))
+      await open('待办')
+      expect(input()).toBeNull()
+      await open('小记')
+      expect(input().value).toBe('这是一条小记')
+      const save = () => document.querySelector<HTMLButtonElement>('[data-active] .save-note')!.click()
+      save()
+      await flushPromises()
+      expect(input().value).toBe('这是一条小记')
+      expect(document.querySelector('[role=alert]')?.textContent).toContain('网络中断')
+      save()
+      await flushPromises()
+      expect(input()).toBeNull()
+      expect(add.mock.calls[0]?.[2]).toBe(add.mock.calls[1]?.[2])
+      expect(router.currentRoute.value.path).toBe('/todo')
+      await open('小记')
+      input().value = '未提交'
+      input().dispatchEvent(new Event('input'))
+      session.account = { accountId: 'acc-2', member: { id: 'other', name: '乙' } } as AuthSession
+      await flushPromises()
+      await open('小记')
+      expect(input().value).toBe('')
+    } finally { wrapper.unmount() }
+  })
+
+  it('快捷回复用表情替换选区，截图回传只添加一次，按发送前不会投递', async () => {
+    stubPreviews()
+    const router = createTestRouter()
+    await router.push('/')
+    const { store } = seedUnreadConversations()
+    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    vi.spyOn(im, 'read').mockResolvedValue()
+    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
+    const image = new File(['demo'], '截图.png', { type: 'image/png' })
+    vi.stubGlobal('waoCaptureChat', async (_: string, __: unknown, accept: (file: File) => string) => {
+      expect(accept(image)).toBe('')
+      return image
+    })
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      const input = document.querySelector<HTMLTextAreaElement>('.nav-chat-input')!
+      input.value = '前中后'
+      input.dispatchEvent(new Event('input'))
+      input.setSelectionRange(1, 2)
+      document.querySelector<HTMLButtonElement>('[aria-label="表情"]')!.click()
+      await vi.dynamicImportSettled()
+      document.querySelector<HTMLButtonElement>('[aria-label="微笑"]')!.click()
+      await flushPromises()
+      expect(document.querySelector('[data-chat-emoji="SMILE"]')).toBeTruthy()
+      expect(document.querySelector('.im-emoji-picker')).toBeNull()
+      document.querySelector<HTMLButtonElement>('[aria-label="截图"]')!.click()
+      await flushPromises()
+      expect(document.querySelectorAll('.nav-chat-photo')).toHaveLength(1)
+      expect(send).not.toHaveBeenCalled()
+      document.querySelector<HTMLButtonElement>('.nav-chat-send')!.click()
+      await flushPromises()
+      expect(send).toHaveBeenCalledWith('room-latest', expect.objectContaining({
+        body: '前[微笑]后', richBody: expect.stringContaining('data-chat-emoji="SMILE"'),
+      }), [image])
+    } finally { wrapper.unmount() }
+  })
+
+  it('空粘贴事件回读剪贴板，保留普通文字粘贴，切换会话丢弃迟到的截图', async () => {
+    stubPreviews()
+    const router = createTestRouter()
+    await router.push('/')
+    const { store } = seedUnreadConversations()
+    for (const room of store.state.rooms) room.unread = 0
+    const read = vi.fn().mockResolvedValue([{ types: ['image/png'], getType: async () => new Blob(['image']) }])
+    vi.stubGlobal('navigator', { clipboard: { read }, platform: 'MacIntel', userAgent: 'test' })
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      function paste(text: string) {
+        const event = new Event('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } })
+        document.querySelector('.nav-chat-input')!.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      expect(paste('普通文字')).toBe(false)
+      expect(read).not.toHaveBeenCalled()
+      expect(paste('')).toBe(true)
+      await flushPromises()
+      expect(document.querySelectorAll('.nav-chat-photo')).toHaveLength(1)
+      let finish!: (value: unknown[]) => void
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      document.querySelector<HTMLButtonElement>('[aria-label="粘贴图片"]')!.click()
+      document.querySelector<HTMLButtonElement>('[title="发送给 产品群"]')!.click()
+      await flushPromises()
+      finish([{ types: ['image/png'], getType: async () => new Blob(['image']) }])
+      await flushPromises()
+      expect(document.querySelector('.nav-chat-photo')).toBeNull()
+    } finally { wrapper.unmount() }
   })
 
   function stubPreviews() {

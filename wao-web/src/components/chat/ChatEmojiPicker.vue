@@ -89,3 +89,18 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
     <small v-if="!items.length">没有匹配的表情</small>
   </section>
 </template>
+
+<style>
+.im-emoji-picker {
+  position: absolute; z-index: 4; inset-inline-end: 0; bottom: calc(100% + 6px);
+  width: min(384px, 100%); max-height: min(360px, 48dvh); overflow: auto;
+  display: grid; gap: 6px; padding: 10px;
+  background: var(--wao-bg-card); border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control); box-shadow: var(--wao-shadow-pop);
+  cursor: default;
+}
+.im-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 2px; }
+.im-emoji-grid button { display: grid; place-items: center; min-height: 34px; padding: 0; border-radius: var(--wao-radius-control); }
+.im .im-emoji-grid button:hover { background: var(--wao-bg-sub); }
+.im-emoji-section-label { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+</style>

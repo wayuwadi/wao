@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import NavQuickPanel from './NavQuickPanel.vue'
+import NavChatInput from './NavChatInput.vue'
+import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
@@ -27,6 +30,7 @@ const emit = defineEmits<{
   'pointer-leave': []
   close: []
   'open-room': [roomId?: string]
+  'busy-change': [busy: boolean]
   'hold-change': [held: boolean]
 }>()
 
@@ -34,13 +38,20 @@ const conversations = useConversations()
 const outbox = useConversationOutbox()
 const session = useSessionStore()
 const popoverRef = ref<HTMLElement | null>(null)
-const position = ref({ top: 16, left: 76 })
-
+const inputs = ref<InstanceType<typeof NavChatInput>[]>([])
+const richDrafts = ref<Record<string, string | undefined>>({})
+const { captureForFile } = useScreenshotCapture()
+const capturing = ref(false)
+const reading = ref(false)
+let recipientVersion = 0
+const clipboardAvailable = typeof navigator.clipboard?.read === 'function'
 const drafts = ref<Record<string, string>>({})
 const images = ref<Record<string, File[]>>({})
 const imageError = ref('')
 const choosing = ref(false)
 const preview = ref<File | string>()
+const busy = computed(() => capturing.value || !!preview.value || choosing.value)
+watch(busy, value => emit('busy-change', value))
 const expandedRoomId = ref('')
 const photos = computed(() => (images.value[expandedRoomId.value] ?? [])
   .map((source, idx) => ({ source, fileName: source.name, idx })))
@@ -71,7 +82,7 @@ const hasActiveDraft = computed(() =>
   Object.keys(images.value).length > 0 || Object.keys(drafts.value).some(hasDraft),
 )
 const held = computed(
-  () => choosing.value || inputFocused.value || composing.value || hasActiveDraft.value,
+  () => props.open && (busy.value || reading.value || inputFocused.value || composing.value || hasActiveDraft.value),
 )
 
 watch(held, (value) => emit('hold-change', value), { immediate: true })
@@ -83,6 +94,7 @@ watch(() => conversations.state.rooms, (rooms, previous) => {
     if (!hasDraft(id) || rooms.some(room => room.id === id && room.joinedSeq === joinedSeq)) continue
     delete images.value[id]
     delete drafts.value[id]
+    delete richDrafts.value[id]
     if (expandedRoomId.value === id) {
       preview.value = undefined
       imageError.value = ''
@@ -176,33 +188,16 @@ async function loadUnreadDetails() {
   )
 }
 
-function updatePosition() {
-  if (!props.open || !props.anchorEl) return
-  const rect = props.anchorEl.getBoundingClientRect()
-  const panelHeight = popoverRef.value?.offsetHeight || 320
-  const panelWidth = popoverRef.value?.offsetWidth || 368
-  const maxTop = Math.max(12, window.innerHeight - panelHeight - 12)
-  const top = Math.min(Math.max(12, rect.top - 8), maxTop)
-  const left = Math.min(rect.right + 10, Math.max(12, window.innerWidth - panelWidth - 12))
-  position.value = { top: Math.round(top), left: Math.round(left) }
-}
-
 function focusReplyInput(roomId: string) {
   void nextTick(() => {
-    const input = popoverRef.value?.querySelector<HTMLTextAreaElement>(
-      `[data-reply-input="${roomId}"]`,
-    )
-    input?.focus({ preventScroll: true })
+    if (expandedRoomId.value === roomId) inputs.value[0]?.focus()
   })
 }
 
 function toggleExpand(roomId: string) {
   const next = expandedRoomId.value === roomId ? '' : roomId
   expandedRoomId.value = next
-  void nextTick(() => {
-    updatePosition()
-    if (next) focusReplyInput(next)
-  })
+  if (next) focusReplyInput(next)
 }
 
 function selectRoom(roomId: string) {
@@ -228,9 +223,77 @@ function addImages(id: string, files: File[]) {
   if (result.images) images.value[id] = current.concat(result.images)
   focusReplyInput(id)
   void nextTick(() => {
-    updatePosition()
     popoverRef.value?.querySelector('.nav-chat-reply')?.scrollIntoView?.({ block: 'nearest' })
   })
+}
+
+// A late screenshot must never land in a different account or membership.
+function currentRecipient(room: im.Room) {
+  const scope = currentScope()
+  const { id, joinedSeq } = room
+  const version = recipientVersion
+  return () => version === recipientVersion && props.open && scope === currentScope() && expandedRoomId.value === id &&
+    roomsToShow.value.some(item => item.id === id && item.joinedSeq === joinedSeq)
+}
+
+async function capture(room: im.Room) {
+  if (capturing.value) return
+  const active = currentRecipient(room)
+  capturing.value = true
+  imageError.value = ''
+  let attached = false
+  function accept(file: File) {
+    if (attached) return ''
+    if (!active()) return '原会话已切换，请复制或另存为'
+    addImages(room.id, [file])
+    attached = !imageError.value
+    return imageError.value
+  }
+  try {
+    const file = await captureForFile(`聊天截图-${Date.now()}.png`, undefined, accept)
+    if (file) accept(file)
+  } catch (error) {
+    if (!active() || (error instanceof DOMException && error.name === 'NotAllowedError')) return
+    const message = error instanceof Error ? error.message : String(error)
+    imageError.value = message.replace(/^SCREEN_PERMISSION_REQUIRED:/, '')
+  } finally {
+    capturing.value = false
+  }
+}
+
+function paste(room: im.Room, event: ClipboardEvent) {
+  const files = takeChatFiles(event)
+  if (files.length) {
+    if (clipboardAvailable && files.length === 1 && files[0]?.type === 'image/tiff') return void pasteScreenshot(room)
+    return addImages(room.id, files)
+  }
+  const data = event.clipboardData
+  if (data?.getData?.('text/plain') || data?.getData?.('text/html')) return
+  event.preventDefault()
+  event.stopPropagation()
+  void pasteScreenshot(room)
+}
+async function pasteScreenshot(room: im.Room) {
+  if (reading.value) return
+  const active = currentRecipient(room)
+  reading.value = true
+  imageError.value = ''
+  try {
+    const files: File[] = []
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find(type => chatImageAccept.split(',').includes(type))
+      if (!type) continue
+      const blob = await item.getType(type)
+      files.push(new File([blob], '截图.' + type.slice(6), { type }))
+    }
+    if (!active()) return
+    if (files.length) addImages(room.id, files)
+    else imageError.value = '剪贴板中没有可粘贴的图片'
+  } catch {
+    if (active()) imageError.value = '无法读取剪贴板，请允许粘贴或使用截图按钮'
+  } finally {
+    reading.value = false
+  }
 }
 
 function chooseImages(id: string, event: Event) {
@@ -250,11 +313,13 @@ function removeImage(id: string, index: number) {
 }
 
 function sendReply(room: im.Room) {
-  if (!hasDraft(room.id) || composing.value) return
+  if (!hasDraft(room.id) || composing.value || reading.value || capturing.value) return
   const body = drafts.value[room.id]?.trim() ?? ''
-  outbox.enqueue(room, { nonce: crypto.randomUUID(), body }, images.value[room.id], quickSend.value ? 'send' : 'reply')
+  const richBody = richDrafts.value[room.id]
+  outbox.enqueue(room, { nonce: crypto.randomUUID(), body, ...(richBody && body ? { richBody } : {}) }, images.value[room.id], quickSend.value ? 'send' : 'reply')
   delete images.value[room.id]
   delete drafts.value[room.id]
+  delete richDrafts.value[room.id]
   inputFocused.value = false
   afterRoomAction(room)
 }
@@ -264,46 +329,12 @@ function markRead(room: im.Room) {
   afterRoomAction(room)
 }
 
-function onTextareaKeydown(room: im.Room, event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    if (!event.isComposing && !composing.value) {
-      event.preventDefault()
-      event.stopPropagation()
-      emit('close')
-    }
-    return
-  }
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !composing.value) {
-    event.preventDefault()
-    void sendReply(room)
-  }
-}
-
-function onFocusOut(event: FocusEvent) {
-  const next = event.relatedTarget as Node | null
-  if (next && popoverRef.value?.contains(next)) return
-  inputFocused.value = false
-  composing.value = false
-}
-
-function onDocumentPointerDown(event: PointerEvent) {
-  if (!props.open || preview.value) return
-  const target = event.target as Node | null
-  if (!target) return
-  if (popoverRef.value?.contains(target) || props.anchorEl?.contains(target)) return
-  emit('close')
-}
-
-function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.open && !preview.value && event.key === 'Escape' && !event.isComposing && !composing.value) {
-    emit('close')
-  }
-}
-
 watch([expandedRoomId, () => props.open], () => {
+  recipientVersion++
   imageError.value = ''
   preview.value = undefined
   choosing.value = false
+  composing.value = false
 })
 
 watch(() => props.open, (open) => {
@@ -323,7 +354,6 @@ watch(
     }
     ensureExpandedRoom()
     await nextTick()
-    updatePosition()
     if (!quickSend.value) void loadUnreadDetails()
   },
   { immediate: true },
@@ -334,6 +364,7 @@ watch(
   () => {
     images.value = {}
     drafts.value = {}
+    richDrafts.value = {}
     expandedRoomId.value = ''
     inputFocused.value = false
     composing.value = false
@@ -342,52 +373,16 @@ watch(
   },
 )
 
-watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) {
-      window.addEventListener('resize', updatePosition)
-      document.addEventListener('pointerdown', onDocumentPointerDown)
-      document.addEventListener('keydown', onDocumentKeydown)
-    } else {
-      window.removeEventListener('resize', updatePosition)
-      document.removeEventListener('pointerdown', onDocumentPointerDown)
-      document.removeEventListener('keydown', onDocumentKeydown)
-    }
-  },
-  { immediate: true },
-)
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updatePosition)
-  document.removeEventListener('pointerdown', onDocumentPointerDown)
-  document.removeEventListener('keydown', onDocumentKeydown)
-})
 </script>
 
 <template>
-  <Teleport to="body">
-    <section
-      v-if="open && roomsToShow.length"
-      ref="popoverRef"
-      class="nav-chat-popover"
-      role="dialog"
-      :aria-label="quickSend ? '最近会话与快捷发送' : '未读消息预览与快捷回复'"
-      :style="{ top: `${position.top}px`, left: `${position.left}px` }"
-      @mouseenter="emit('pointer-enter')"
-      @mouseleave="emit('pointer-leave')"
-    >
-      <header class="nav-chat-header">
-        <div class="nav-chat-heading">
-          <span class="nav-chat-title">{{ quickSend ? '快捷发送' : '未读消息' }}</span>
-          <span class="nav-chat-total">{{ quickSend ? '最近会话' : unreadRooms.length + ' 个会话' }}</span>
-        </div>
-        <button type="button" class="nav-chat-enter-all" @click="emit('open-room')">
-          打开消息页 <i class="ri-arrow-right-s-line" aria-hidden="true" />
-        </button>
-      </header>
-
-      <div class="nav-chat-list">
+  <NavQuickPanel v-if="open && roomsToShow.length" :open="open" :anchor-el="anchorEl"
+    :label="quickSend ? '最近会话与快捷发送' : '未读消息预览与快捷回复'"
+    :title="quickSend ? '快捷发送' : '未读消息'" :hint="quickSend ? '最近会话' : unreadRooms.length + ' 个会话'"
+    page="消息" :busy="busy || composing"
+    @pointer-enter="emit('pointer-enter')" @pointer-leave="emit('pointer-leave')"
+    @focus-change="inputFocused = $event" @navigate="emit('open-room')" @close="emit('close')">
+      <div ref="popoverRef" class="nav-chat-list">
         <article
           v-for="room in roomsToShow"
           :key="room.id"
@@ -440,128 +435,65 @@ onBeforeUnmount(() => {
           </ul>
 
           <div v-if="expandedRoomId === room.id" class="nav-chat-reply"
-            @paste="addImages(room.id, takeChatFiles($event))"
             @dragover.prevent @drop.prevent.stop="addImages(room.id, takeChatFiles($event))">
-            <textarea
-              v-model="drafts[room.id]"
-              :data-reply-input="room.id"
-              class="nav-chat-input"
-              rows="2"
-              :aria-label="`${quickSend ? '快捷发送给' : '快捷回复'} ${roomName(room)}`"
-              :placeholder="`${quickSend ? '发送给' : '回复'} ${roomName(room)}（Enter 发送，Shift+Enter 换行）`"
-              @focus="inputFocused = true"
-              @blur="onFocusOut"
-              @compositionstart="composing = true"
-              @compositionend="composing = false"
-              @keydown="onTextareaKeydown(room, $event)"
-            />
-            <div v-if="photos.length" class="nav-chat-images" role="list" aria-label="待发送图片">
-              <div v-for="photo in photos" :key="photo.idx" class="nav-chat-photo" role="listitem">
-                <ChatImage :source="photo.source" :name="photo.fileName" @preview="preview = $event" />
-                <button type="button" class="nav-chat-remove" :aria-label="'移除图片 ' + photo.fileName"
-                  title="移除图片" @click="removeImage(room.id, photo.idx)">
-                  <i class="ri-close-line" aria-hidden="true" />
+            <NavChatInput ref="inputs" v-model="drafts[room.id]" v-model:html="richDrafts[room.id]"
+              :room-id="room.id" :history-scope="JSON.stringify([session.account?.accountId, session.userId])"
+              :label="`${quickSend ? '快捷发送给' : '快捷回复'} ${roomName(room)}`"
+              @send="sendReply(room)" @composing="composing = $event" @paste="paste(room, $event)"
+              v-slot="{ toggle, pickerId, expanded }">
+              <div v-if="photos.length" class="nav-chat-images" role="list" aria-label="待发送图片">
+                <div v-for="photo in photos" :key="photo.idx" class="nav-chat-photo" role="listitem">
+                  <ChatImage :source="photo.source" :name="photo.fileName" @preview="preview = $event" />
+                  <button type="button" class="nav-chat-remove" :aria-label="'移除图片 ' + photo.fileName"
+                    title="移除图片" @click="removeImage(room.id, photo.idx)">
+                    <i class="ri-close-line" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <div v-if="imageError" class="nav-chat-error" role="alert">{{ imageError }}</div>
+              <div class="nav-chat-reply-foot">
+                <button type="button" class="nav-chat-attach" title="表情" aria-label="表情" :aria-controls="pickerId"
+                  :aria-expanded="expanded" @mousedown.prevent @click="toggle">
+                  <i class="ri-emotion-happy-line" aria-hidden="true" />
+                </button>
+                <label class="nav-chat-attach" title="添加图片，也可粘贴或拖入">
+                  <i class="ri-image-line" aria-hidden="true" />
+                  <input type="file" :accept="chatImageAccept" multiple aria-label="添加图片"
+                    @click="choosing = true" @cancel="choosing = false" @change="chooseImages(room.id, $event)" />
+                </label>
+                <button type="button" class="nav-chat-attach" title="截图" aria-label="截图" :disabled="capturing" @click="capture(room)">
+                  <i class="ri-scissors-cut-line" aria-hidden="true" />
+                </button>
+                <button v-if="clipboardAvailable" type="button" class="nav-chat-attach" title="从剪贴板粘贴图片" aria-label="粘贴图片"
+                  :disabled="reading" @click="pasteScreenshot(room)">
+                  <i class="ri-clipboard-line" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="nav-chat-link"
+                  @click="emit('open-room', room.id)"
+                >
+                  进入会话
+                </button>
+                <button
+                  type="button"
+                  class="nav-chat-send"
+                  :disabled="!hasDraft(room.id) || composing || capturing || reading"
+                  @click="sendReply(room)"
+                >
+                  {{ quickSend ? '发送' : '发送并标已读' }}
                 </button>
               </div>
-            </div>
-            <div v-if="imageError" class="nav-chat-error" role="alert">{{ imageError }}</div>
-            <div class="nav-chat-reply-foot">
-              <label class="nav-chat-attach" title="添加图片，也可粘贴或拖入">
-                <i class="ri-image-line" aria-hidden="true" />
-                <input type="file" :accept="chatImageAccept" multiple aria-label="添加图片"
-                  @click="choosing = true" @cancel="choosing = false" @change="chooseImages(room.id, $event)" />
-              </label>
-              <button
-                type="button"
-                class="nav-chat-link"
-                @click="emit('open-room', room.id)"
-              >
-                进入会话
-              </button>
-              <button
-                type="button"
-                class="nav-chat-send"
-                :disabled="!hasDraft(room.id) || composing"
-                @click="sendReply(room)"
-              >
-                {{ quickSend ? '发送' : '发送并标已读' }}
-              </button>
-            </div>
+            </NavChatInput>
           </div>
-
         </article>
       </div>
       <ChatImageViewer v-if="preview" :images="photos" :initial="preview" :older="false" :newer="false"
         :load-page="async () => false" @close="preview = undefined" />
-    </section>
-  </Teleport>
+  </NavQuickPanel>
 </template>
 
 <style scoped>
-.nav-chat-popover {
-  position: fixed;
-  z-index: 1200;
-  width: min(376px, calc(100vw - 92px));
-  max-height: min(480px, calc(100dvh - 24px));
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-card);
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  box-shadow: var(--wao-shadow-pop-2);
-  font-family: var(--wao-font);
-  font-size: var(--wao-font-body);
-  line-height: var(--wao-line-body);
-  animation: waoPop 0.16s ease-out;
-}
-.nav-chat-popover::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -14px;
-  width: 14px;
-}
-.nav-chat-header {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--wao-divider);
-}
-.nav-chat-heading {
-  display: flex;
-  align-items: baseline;
-  gap: var(--wao-space-1);
-}
-.nav-chat-title {
-  font-size: var(--wao-font-body);
-  font-weight: var(--wao-weight-heading);
-  color: var(--wao-text);
-}
-.nav-chat-total {
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-}
-.nav-chat-enter-all {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  border: 0;
-  background: transparent;
-  padding: 3px 6px;
-  border-radius: var(--wao-radius-control);
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  cursor: pointer;
-}
-.nav-chat-enter-all:hover {
-  background: var(--wao-primary-soft);
-}
 .nav-chat-list {
   flex: 1;
   min-height: 0;
@@ -699,34 +631,12 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding-top: 4px;
 }
-.nav-chat-input {
-  width: 100%;
-  min-height: 54px;
-  max-height: 120px;
-  resize: vertical;
-  padding: 6px 9px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-page);
-  color: var(--wao-text);
-  font-family: inherit;
-  font-size: var(--wao-font-help);
-  line-height: 1.5;
-  outline: none;
-}
-.nav-chat-input:focus {
-  border-color: var(--wao-primary);
-  outline: 2px solid var(--wao-primary-soft);
-  outline-offset: 0;
-}
-.nav-chat-input::placeholder {
-  color: var(--wao-text-faint);
-}
 .nav-chat-reply-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  margin-top: 6px;
+  gap: 2px;
 }
 .nav-chat-images {
   display: flex;
@@ -773,6 +683,10 @@ onBeforeUnmount(() => {
 .nav-chat-remove:hover, .nav-chat-error { color: var(--wao-danger); }
 .nav-chat-error { font-size: var(--wao-font-caption); }
 .nav-chat-attach {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
   position: relative;
   display: grid;
   place-items: center;
@@ -824,10 +738,5 @@ onBeforeUnmount(() => {
 .nav-chat-send:disabled {
   opacity: 0.5;
   cursor: default;
-}
-@media (prefers-reduced-motion: reduce) {
-  .nav-chat-popover {
-    animation: none;
-  }
 }
 </style>
