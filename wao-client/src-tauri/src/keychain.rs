@@ -71,9 +71,15 @@ impl Keychain {
     }
 
     pub(super) fn read(&mut self, service: &str, item: &str) -> Result<Option<Vec<u8>>> {
+        #[cfg(feature = "live-dev")]
+        let silent = matches!(self, Self::Silent);
         match self.run(|| get_generic_password(service, item)) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.code() == ITEM_NOT_FOUND => Ok(None),
+            #[cfg(feature = "live-dev")]
+            Err(e) if silent && matches!(e.code(), INTERACTION_REQUIRED | AUTH_FAILED) => {
+                Err("开发版需要手动授权钥匙串".into())
+            }
             Err(_) => Err("无法读取登录钥匙串，请输入 WAO 账号密码登录".into()),
         }
     }

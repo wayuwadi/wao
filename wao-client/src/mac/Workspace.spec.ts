@@ -248,7 +248,7 @@ it("启动后到期的服务器备份只请求静默访问钥匙串", async () =
   view.unmount();
 });
 
-it.each(["success", "failed", "keychain", "legacy", "paused"])(
+it.each(["success", "failed", "keychain", "dev-consent", "legacy", "paused"])(
   "Mac 启动自动登录只尝试一次，退出后不自动重入：%s",
   async (mode) => {
     const email = "example@example.invalid";
@@ -259,6 +259,7 @@ it.each(["success", "failed", "keychain", "legacy", "paused"])(
         calls.push(args);
         if (mode === "failed") throw Error("网络异常");
         if (mode === "keychain") throw "钥匙串需要授权";
+        if (mode === "dev-consent") throw "开发版需要手动授权钥匙串";
         if (mode === "legacy") throw "旧版钥匙串需要分别授权，请输入一次 WAO 账号密码以更新登录凭据";
         return { profile: "test", member: "sample", account: "sample", online: false };
       }
@@ -274,6 +275,7 @@ it.each(["success", "failed", "keychain", "legacy", "paused"])(
     expect(view.vm.savedLogin.passwordRequired).toBe(mode === "keychain" || mode === "legacy");
     if (mode === "legacy") expect(view.vm.savedLogin.notice).toContain("输入一次");
     if (mode === "keychain") expect(view.vm.savedLogin.notice).toContain("输入 WAO 账号密码");
+    if (mode === "dev-consent") expect(view.vm.savedLogin.notice).toContain("点击登录");
     expect(await host.resumeLogin!()).toBeUndefined();
     expect(calls).toEqual(mode === "paused" ? [] : [{ email, saved: true, automatic: true }]);
     expect(JSON.stringify(localStorage)).not.toContain(email);

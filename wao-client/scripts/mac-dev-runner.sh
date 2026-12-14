@@ -31,5 +31,6 @@ executable=$(mktemp "$contents/MacOS/.wao-client.XXXXXX")
 trap 'rm -f "$executable"' EXIT
 cp -p "$binary" "$executable"
 mv -f "$executable" "$contents/MacOS/wao-client"
-codesign --force --sign - "$bundle"
+# Ad-hoc signatures change identity on each native rebuild.
+bash ../scripts/sign-local-mac.sh "$bundle" dev
 exec "$contents/MacOS/wao-client" "$@"

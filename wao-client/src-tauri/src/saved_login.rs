@@ -199,6 +199,12 @@ fn with_login_access<T>(
         .as_str()
         .map(|email| super::hash(email.trim().to_lowercase().as_bytes()));
     let previous = fallback.lock().unwrap_or_else(|e| e.into_inner()).take();
+    // Native development restarts can happen while the user is in another app.
+    // A silent attempt doesn't spend the explicit login's authorization.
+    #[cfg(feature = "live-dev")]
+    if args["automatic"] == true {
+        return run(&mut Keychain::Silent);
+    }
     let mut access = if account.is_some() && previous == account && args["password"].is_string() {
         Keychain::Silent
     } else {
@@ -239,7 +245,12 @@ fn authenticate(
             }
             if !automatic {
                 unlock()?;
-                *keychain = Keychain::Silent;
+                // In development only, the first manual login after changing
+                // signing identity may need consent for the old credential.
+                #[cfg(not(feature = "live-dev"))]
+                {
+                    *keychain = Keychain::Silent;
+                }
             }
             mac_record(
                 &hint,
@@ -321,7 +332,26 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "live-dev"))]
+    fn development_restarts_are_silent_and_manual_login_can_request_consent() -> Result<()> {
+        let state = std::sync::Mutex::new(None);
+        let auto = json!({"email":"demo@example.invalid","saved":true,"automatic":true});
+        for _ in 0..2 {
+            let result: Result<()> = with_login_access(&state, &auto, |access| {
+                assert!(matches!(access, Keychain::Silent));
+                Err("permission required".into())
+            });
+            assert!(result.is_err());
+        }
+        let manual = json!({"email":"demo@example.invalid","saved":true});
+        with_login_access(&state, &manual, |access| {
+            assert!(matches!(access, Keychain::Once));
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", not(feature = "live-dev")))]
     fn password_fallback_shares_the_startup_prompt_only_for_the_same_account() -> Result<()> {
         let auto = json!({"email":"demo@example.invalid","saved":true,"automatic":true});
         for (spent, email, silent) in [

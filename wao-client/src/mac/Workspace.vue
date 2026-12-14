@@ -432,6 +432,10 @@ async function resumeLogin() {
     return await open({ email: hint.email, automatic: true, saved: true });
   } catch (error) {
     const reason = String(error);
+    if (reason === "开发版需要手动授权钥匙串") {
+      savedLogin.notice = "请点击登录并按系统提示授权。信任这台 Mac 上的开发版时，可选「始终允许」。";
+      return;
+    }
     savedLogin.passwordRequired = requiresLoginPassword(reason);
     if (reason.startsWith("旧版钥匙串")) savedLogin.notice = reason;
     else savedLogin.notice = savedLogin.passwordRequired
