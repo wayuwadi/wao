@@ -10,6 +10,41 @@ export function chatImageType(name: string, type?: string | null) {
   return extension ? rasterTypes[extension] : ''
 }
 
+const supportedImageTypes = new Set(Object.values(rasterTypes))
+export const chatImageAccept = [...supportedImageTypes].join(',')
+
+export function prepareChatImages(files: File[], existingCount: number, existingBytes: number) {
+  const types = files.map(file => chatImageType(file.name, file.type) || '')
+  if (types.some(type => !supportedImageTypes.has(type)))
+    return { error: '请选择 PNG、JPEG、GIF 或 WebP 图片。' }
+  if (files.some(file => !file.size || file.size > 20 * 1024 * 1024))
+    return { error: '图片须非空且不超过 20 MB。' }
+  if (existingCount + files.length > 20) return { error: '单条消息最多添加 20 个附件。' }
+  if (files.reduce((bytes, file) => bytes + file.size, existingBytes) > 60 * 1024 * 1024)
+    return { error: '单条消息附件总大小不能超过 60 MB。' }
+  return {
+    images: files.map((file, i) => types[i] === file.type ? file :
+      new File([file], file.name, { type: types[i], lastModified: file.lastModified })),
+  }
+}
+
+// Some clipboard implementations expose screenshots only through items.
+// Leave ordinary text paste to the editor.
+export function takeChatFiles(event: ClipboardEvent | DragEvent) {
+  const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
+  if (!data) return []
+  const files = Array.from(data.files ?? [])
+  if (!files.length) for (const item of Array.from(data.items ?? [])) {
+    const file = item.kind === 'file' && item.getAsFile()
+    if (file) files.push(file)
+  }
+  if (files.length) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  return files
+}
+
 export function detectImageMime(bytes: Uint8Array): string {
   if (
     bytes.length >= 8 &&

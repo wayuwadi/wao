@@ -2,7 +2,7 @@
 import { nextTick, onMounted, ref, useId } from 'vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { draftAttachmentKeys } from '@/utils/chatMessageSegments'
-import { chatImageType } from '@/utils/chatImage'
+import { chatImageAccept, prepareChatImages, takeChatFiles } from '@/utils/chatImage'
 import type { ChatEmoji } from '@/utils/chatEmoji'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
 import ChatRichEditor from './ChatRichEditor.vue'
@@ -63,21 +63,13 @@ async function enableRich() {
 
 async function addImages(files: File[]) {
   if (!files.length || props.saving) return
-  const types = files.map(file => chatImageType(file.name, file.type) || '')
-  if (types.some(type => !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)))
-    return emit('invalid', '请选择 PNG、JPEG、GIF 或 WebP 图片。')
-  if (files.some(file => !file.size || file.size > 20 * 1024 * 1024))
-    return emit('invalid', '图片须非空且不超过 20 MB。')
-  if (props.existingCount + files.length > 20)
-    return emit('invalid', '单条消息最多添加 20 个附件。')
   const current = [...draftAttachmentKeys(props.html || '')].reduce((size, key) => size + (props.images.get(key)?.size || 0), 0)
-  const total = files.reduce((size, file) => size + file.size, current)
-  if (total > 60 * 1024 * 1024) return emit('invalid', '单条消息附件总大小不能超过 60 MB。')
+  const result = prepareChatImages(files, props.existingCount, current)
+  if (!result.images) return emit('invalid', result.error)
   await enableRich()
   if (!richInput.value) return
-  files.forEach((source, i) => {
+  result.images.forEach(file => {
     const key = crypto.randomUUID()
-    const file = types[i] === source.type ? source : new File([source], source.name, { type: types[i] })
     emit('addImage', key, file)
     richInput.value?.insertImage(key, file.name)
   })
@@ -88,17 +80,7 @@ function chooseImages() {
   picker.value.value = ''
 }
 function transferImages(event: ClipboardEvent | DragEvent) {
-  const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
-  if (!data) return
-  const files = Array.from(data.files ?? [])
-  if (!files.length) for (const item of Array.from(data.items ?? [])) {
-    const file = item.kind === 'file' && item.getAsFile()
-    if (file) files.push(file)
-  }
-  if (!files.length) return
-  event.preventDefault()
-  event.stopPropagation()
-  void addImages(files)
+  void addImages(takeChatFiles(event))
 }
 async function restoreImages() {
   await enableRich()
@@ -165,7 +147,7 @@ onMounted(() => focusEditor(true))
           :aria-expanded="emojiOpen" :disabled="saving" @mousedown.prevent @click="emojiOpen = !emojiOpen">
           <i class="ri-emotion-happy-line" aria-hidden="true" />
         </button>
-        <input ref="picker" type="file" hidden multiple accept="image/png,image/jpeg,image/gif,image/webp" @change="chooseImages" />
+        <input ref="picker" type="file" hidden multiple :accept="chatImageAccept" @change="chooseImages" />
         <button type="button" class="im-icon" title="添加图片（也可粘贴或拖入）" aria-label="添加图片"
           :disabled="saving" @mousedown.prevent @click="picker?.click()"><i class="ri-image-line" aria-hidden="true" /></button>
       </div>

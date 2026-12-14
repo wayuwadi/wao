@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
 import { useConversationOutbox } from '@/stores/conversationOutbox'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
-import { chatImageType } from '@/utils/chatImage'
+import ChatImage from '@/components/chat/ChatImage.vue'
+import { chatImageAccept, chatImageType, prepareChatImages, takeChatFiles } from '@/utils/chatImage'
+
+const ChatImageViewer = defineAsyncComponent(() => import('@/components/chat/ChatImageViewer.vue'))
 
 interface PreviewItem {
   key: string
@@ -34,7 +37,17 @@ const popoverRef = ref<HTMLElement | null>(null)
 const position = ref({ top: 16, left: 76 })
 
 const drafts = ref<Record<string, string>>({})
+const images = ref<Record<string, File[]>>({})
+const imageError = ref('')
+const choosing = ref(false)
+const preview = ref<File | string>()
 const expandedRoomId = ref('')
+const photos = computed(() => (images.value[expandedRoomId.value] ?? [])
+  .map((source, idx) => ({ source, fileName: source.name, idx })))
+
+function hasDraft(id: string) {
+  return Boolean(drafts.value[id]?.trim() || images.value[id]?.length)
+}
 const inputFocused = ref(false)
 const composing = ref(false)
 const fetchingRooms = new Set<string>()
@@ -55,13 +68,27 @@ const roomsToShow = computed(() => quickSend.value
   : unreadRooms.value)
 
 const hasActiveDraft = computed(() =>
-  Object.values(drafts.value).some((value) => Boolean(value.trim())),
+  Object.keys(images.value).length > 0 || Object.keys(drafts.value).some(hasDraft),
 )
 const held = computed(
-  () => inputFocused.value || composing.value || hasActiveDraft.value,
+  () => choosing.value || inputFocused.value || composing.value || hasActiveDraft.value,
 )
 
 watch(held, (value) => emit('hold-change', value), { immediate: true })
+
+// Drafts belong to the current membership, even if a rejoined room has the same ID.
+watch(() => conversations.state.rooms, (rooms, previous) => {
+  if (!hasActiveDraft.value) return
+  for (const { id, joinedSeq } of previous) {
+    if (!hasDraft(id) || rooms.some(room => room.id === id && room.joinedSeq === joinedSeq)) continue
+    delete images.value[id]
+    delete drafts.value[id]
+    if (expandedRoomId.value === id) {
+      preview.value = undefined
+      imageError.value = ''
+    }
+  }
+})
 
 function roomPeople(roomId: string) {
   return (conversations.state.people ?? []).filter((person) => person.roomId === roomId)
@@ -120,10 +147,10 @@ function ensureExpandedRoom() {
     return
   }
   const current = expandedRoomId.value
-  if (current && (rooms.some((room) => room.id === current) || drafts.value[current]?.trim())) {
+  if (current && (rooms.some((room) => room.id === current) || hasDraft(current))) {
     return
   }
-  expandedRoomId.value = (rooms.find(room => drafts.value[room.id]?.trim()) ?? rooms[0]!).id
+  expandedRoomId.value = (rooms.find(room => hasDraft(room.id)) ?? rooms[0]!).id
 }
 
 async function loadUnreadDetails() {
@@ -186,18 +213,47 @@ function selectRoom(roomId: string) {
 
 function afterRoomAction(room: im.Room) {
   const remaining = roomsToShow.value.filter(item =>
-    item.id !== room.id && (!quickSend.value || drafts.value[item.id]?.trim()))
+    item.id !== room.id && (!quickSend.value || hasDraft(item.id)))
   if (!remaining.length && !hasActiveDraft.value) emit('close')
-  else if (expandedRoomId.value === room.id && !drafts.value[room.id]?.trim()) {
+  else if (expandedRoomId.value === room.id && !hasDraft(room.id)) {
     expandedRoomId.value = remaining[0]?.id ?? ''
   }
 }
 
+function addImages(id: string, files: File[]) {
+  if (!files.length || id !== expandedRoomId.value) return
+  const current = images.value[id] ?? []
+  const result = prepareChatImages(files, current.length, current.reduce((sum, file) => sum + file.size, 0))
+  imageError.value = result.error ?? ''
+  if (result.images) images.value[id] = current.concat(result.images)
+  focusReplyInput(id)
+  void nextTick(() => {
+    updatePosition()
+    popoverRef.value?.querySelector('.nav-chat-reply')?.scrollIntoView?.({ block: 'nearest' })
+  })
+}
+
+function chooseImages(id: string, event: Event) {
+  choosing.value = false
+  const input = event.target as HTMLInputElement
+  addImages(id, Array.from(input.files ?? []))
+  input.value = ''
+}
+
+function removeImage(id: string, index: number) {
+  const files = images.value[id]
+  if (!files) return
+  files.splice(index, 1)
+  if (!files.length) delete images.value[id]
+  imageError.value = ''
+  focusReplyInput(id)
+}
+
 function sendReply(room: im.Room) {
-  const body = drafts.value[room.id]?.trim()
-  if (!body) return
-  if (quickSend.value) outbox.enqueue(room, { nonce: crypto.randomUUID(), body })
-  else outbox.enqueueQuickReply(room, body)
+  if (!hasDraft(room.id) || composing.value) return
+  const body = drafts.value[room.id]?.trim() ?? ''
+  outbox.enqueue(room, { nonce: crypto.randomUUID(), body }, images.value[room.id], quickSend.value ? 'send' : 'reply')
+  delete images.value[room.id]
   delete drafts.value[room.id]
   inputFocused.value = false
   afterRoomAction(room)
@@ -231,7 +287,7 @@ function onFocusOut(event: FocusEvent) {
 }
 
 function onDocumentPointerDown(event: PointerEvent) {
-  if (!props.open) return
+  if (!props.open || preview.value) return
   const target = event.target as Node | null
   if (!target) return
   if (popoverRef.value?.contains(target) || props.anchorEl?.contains(target)) return
@@ -239,15 +295,21 @@ function onDocumentPointerDown(event: PointerEvent) {
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.open && event.key === 'Escape' && !event.isComposing && !composing.value) {
+  if (props.open && !preview.value && event.key === 'Escape' && !event.isComposing && !composing.value) {
     emit('close')
   }
 }
 
+watch([expandedRoomId, () => props.open], () => {
+  imageError.value = ''
+  preview.value = undefined
+  choosing.value = false
+})
+
 watch(() => props.open, (open) => {
   if (!open) return
   quickSend.value = !unreadRooms.value.length || conversations.visibleRooms.some(room =>
-    drafts.value[room.id]?.trim() && !unreadRooms.value.some(item => item.id === room.id))
+    hasDraft(room.id) && !unreadRooms.value.some(item => item.id === room.id))
   if (!hasActiveDraft.value) expandedRoomId.value = ''
 }, { immediate: true })
 
@@ -270,6 +332,7 @@ watch(
 watch(
   () => [session.account?.accountId ?? '', session.userId ?? ''],
   () => {
+    images.value = {}
     drafts.value = {}
     expandedRoomId.value = ''
     inputFocused.value = false
@@ -376,7 +439,9 @@ onBeforeUnmount(() => {
             </li>
           </ul>
 
-          <div v-if="expandedRoomId === room.id" class="nav-chat-reply">
+          <div v-if="expandedRoomId === room.id" class="nav-chat-reply"
+            @paste="addImages(room.id, takeChatFiles($event))"
+            @dragover.prevent @drop.prevent.stop="addImages(room.id, takeChatFiles($event))">
             <textarea
               v-model="drafts[room.id]"
               :data-reply-input="room.id"
@@ -390,7 +455,22 @@ onBeforeUnmount(() => {
               @compositionend="composing = false"
               @keydown="onTextareaKeydown(room, $event)"
             />
+            <div v-if="photos.length" class="nav-chat-images" role="list" aria-label="待发送图片">
+              <div v-for="photo in photos" :key="photo.idx" class="nav-chat-photo" role="listitem">
+                <ChatImage :source="photo.source" :name="photo.fileName" @preview="preview = $event" />
+                <button type="button" class="nav-chat-remove" :aria-label="'移除图片 ' + photo.fileName"
+                  title="移除图片" @click="removeImage(room.id, photo.idx)">
+                  <i class="ri-close-line" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <div v-if="imageError" class="nav-chat-error" role="alert">{{ imageError }}</div>
             <div class="nav-chat-reply-foot">
+              <label class="nav-chat-attach" title="添加图片，也可粘贴或拖入">
+                <i class="ri-image-line" aria-hidden="true" />
+                <input type="file" :accept="chatImageAccept" multiple aria-label="添加图片"
+                  @click="choosing = true" @cancel="choosing = false" @change="chooseImages(room.id, $event)" />
+              </label>
               <button
                 type="button"
                 class="nav-chat-link"
@@ -401,7 +481,7 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="nav-chat-send"
-                :disabled="!drafts[room.id]?.trim()"
+                :disabled="!hasDraft(room.id) || composing"
                 @click="sendReply(room)"
               >
                 {{ quickSend ? '发送' : '发送并标已读' }}
@@ -411,6 +491,8 @@ onBeforeUnmount(() => {
 
         </article>
       </div>
+      <ChatImageViewer v-if="preview" :images="photos" :initial="preview" :older="false" :newer="false"
+        :load-page="async () => false" @close="preview = undefined" />
     </section>
   </Teleport>
 </template>
@@ -646,7 +728,74 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--wao-space-1);
 }
+.nav-chat-images {
+  display: flex;
+  gap: var(--wao-space-2);
+  overflow-x: auto;
+  padding: var(--wao-space-1);
+}
+.nav-chat-photo {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 52px;
+}
+.nav-chat-photo :deep(.im-image-open),
+.nav-chat-photo :deep(img) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  object-fit: cover;
+  cursor: zoom-in;
+}
+.nav-chat-photo :deep(a) {
+  display: block;
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+  color: var(--wao-text-3);
+}
+.nav-chat-remove {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  cursor: pointer;
+}
+.nav-chat-remove:hover, .nav-chat-error { color: var(--wao-danger); }
+.nav-chat-error { font-size: var(--wao-font-caption); }
+.nav-chat-attach {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--wao-text-2);
+  border-radius: var(--wao-radius-control);
+  font-size: var(--wao-font-section);
+}
+.nav-chat-attach input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.nav-chat-attach:hover, .nav-chat-attach:focus-within {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+}
 .nav-chat-link {
+  margin-right: auto;
   border: 0;
   background: transparent;
   padding: 3px 6px;

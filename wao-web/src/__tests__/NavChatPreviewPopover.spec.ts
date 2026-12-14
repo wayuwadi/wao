@@ -91,6 +91,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -205,6 +206,132 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     expect(read).not.toHaveBeenCalled()
     expect(store.unread).toBe(1)
     expect(router.currentRoute.value.path).toBe('/todo')
+    wrapper.unmount()
+  })
+
+  function stubPreviews() {
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = vi.fn(() => 'blob:quick-preview')
+      static override revokeObjectURL = vi.fn()
+    })
+  }
+
+  it('可粘贴纯图片，切换会话及重新打开保留草稿，失败后带原图重试且不标已读', async () => {
+    stubPreviews()
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    for (const room of store.state.rooms) room.unread = 0
+    const send = vi.spyOn(im, 'send').mockRejectedValueOnce(new Error('上传中断')).mockResolvedValue(6)
+    const read = vi.spyOn(im, 'read').mockResolvedValue()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    const open = async () => {
+      await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      await flushPromises()
+    }
+    await open()
+    const input = document.querySelector<HTMLTextAreaElement>('[data-reply-input="room-latest"]')!
+    const image = new File(['demo'], '截图.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => image }] } })
+    input.dispatchEvent(paste)
+    await flushPromises()
+    expect(paste.defaultPrevented).toBe(true)
+    expect(document.querySelector('.nav-chat-photo img')?.getAttribute('alt')).toBe(image.name)
+    document.querySelector<HTMLButtonElement>('[title="发送给 产品群"]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.nav-chat-photo')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('.nav-chat-send')!.disabled).toBe(true)
+    document.querySelector<HTMLButtonElement>('[title="发送给 娃弟"]')!.click()
+    await flushPromises()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(URL.revokeObjectURL).toHaveBeenCalled()
+    await open()
+    expect(document.querySelector('.nav-chat-photo img')).toBeTruthy()
+    document.querySelector<HTMLButtonElement>('.nav-chat-send')!.click()
+    await flushPromises()
+    expect(send).toHaveBeenCalledWith('room-latest', { body: '', nonce: expect.any(String) }, [image])
+    const alert = useToastHost().items.find(item => item.text.includes('上传中断'))!
+    await runToastAction(alert.id)
+    await flushPromises()
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(read).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('快捷发送限制图片数量，重新加入会话后清空原有图文草稿', async () => {
+    stubPreviews()
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    for (const room of store.state.rooms) room.unread = 0
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+    await vi.advanceTimersByTimeAsync(160)
+    await flushPromises()
+    const input = document.querySelector<HTMLTextAreaElement>('.nav-chat-input')!
+    input.value = '旧草稿'
+    input.dispatchEvent(new Event('input'))
+    const image = new File(['demo'], '截图.png', { type: 'image/png' })
+    for (const count of [1, 20]) {
+      const drop = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(drop, 'dataTransfer', { value: { files: Array(count).fill(image) } })
+      input.dispatchEvent(drop)
+    }
+    await flushPromises()
+    expect(document.querySelector('.nav-chat-error')?.textContent).toContain('20 个附件')
+    expect(document.querySelectorAll('.nav-chat-photo')).toHaveLength(1)
+    store.state.rooms = store.state.rooms.map(room => ({ ...room, joinedSeq: 5 }))
+    await flushPromises()
+    expect(document.querySelector('.nav-chat-photo')).toBeNull()
+    expect(input.value).toBe('')
+    expect(document.querySelector<HTMLButtonElement>('.nav-chat-send')!.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('未读回复支持选择、拖入和移除图片，过滤无效附件后随文字发送', async () => {
+    stubPreviews()
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
+    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
+    const read = vi.spyOn(im, 'read').mockResolvedValue()
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
+    await vi.advanceTimersByTimeAsync(160)
+    await flushPromises()
+    const input = document.querySelector<HTMLTextAreaElement>('.nav-chat-input')!
+    const picker = document.querySelector<HTMLInputElement>('.nav-chat-attach input')!
+    const pick = (files: File[]) => {
+      Object.defineProperty(picker, 'files', { value: files, configurable: true })
+      picker.dispatchEvent(new Event('change'))
+    }
+    pick([new File(['text'], 'file.txt')])
+    await flushPromises()
+    expect(document.querySelector('.nav-chat-error')?.textContent).toContain('PNG')
+    const image = new File(['demo'], '插图.jpg', { type: 'image/jpeg' })
+    pick([image, new File(['x'], '删除.png')])
+    await flushPromises()
+    expect(document.querySelector('.nav-chat-error')).toBeNull()
+    document.querySelector<HTMLButtonElement>('[aria-label="移除图片 删除.png"]')!.click()
+    const extra = new File(['extra'], '附件.png', { type: 'image/png' })
+    const drop = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [extra] } })
+    input.dispatchEvent(drop)
+    input.value = '附图'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(document.querySelectorAll('.nav-chat-photo')).toHaveLength(2)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    expect(send).toHaveBeenCalledWith('room-latest', { body: '附图', nonce: expect.any(String) }, [image, extra])
+    expect(read).toHaveBeenCalledWith('room-latest', 5)
     wrapper.unmount()
   })
 

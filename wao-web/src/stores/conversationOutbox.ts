@@ -55,6 +55,7 @@ export interface Outgoing {
   recallInFlight?: boolean
   pendingPin?: boolean
   pendingUrgent?: string[]
+  quick?: 'reply' | 'send'
   readAfterSend?: RoomReadTarget
 }
 
@@ -372,8 +373,9 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
           entry.status = 'failed'
           entry.error = e instanceof Error ? e.message : '连接失败'
           saveText()
-          if (entry.readAfterSend && entries.value.includes(entry)) {
-            toast('快捷回复发送失败：' + entry.error, 'ri-error-warning-line', {
+          if ((entry.quick || entry.readAfterSend) && entries.value.includes(entry)) {
+            const action = entry.quick === 'send' ? '快捷发送失败' : '快捷回复发送失败'
+            toast(action + '：' + entry.error, 'ri-error-warning-line', {
               action: {
                 label: '重试发送',
                 run: () => { if (account === generation && entries.value.includes(entry)) retry(entry) },
@@ -389,7 +391,8 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       }
     }
   }
-  function enqueue(room: Room, draft: Draft, files?: File | File[], readAfterSend?: RoomReadTarget) {
+  function enqueue(room: Room, draft: Draft, files?: File | File[], quick?: Outgoing['quick']) {
+    const readAfterSend = quick === 'reply' ? roomReadTarget(room) : undefined
     const list = Array.isArray(files) ? files : files ? [files] : []
     entries.value.push({
       queuedAt: Date.now(),
@@ -403,14 +406,12 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
       fileName: list[0]?.name,
       mediaType: list[0]?.type,
       status: 'queued',
+      quick,
       readAfterSend,
     })
     if (readAfterSend) startStagedRead(entries.value[entries.value.length - 1]!)
     saveText()
     void drain(room.id)
-  }
-  function enqueueQuickReply(room: Room, body: string) {
-    enqueue(room, { nonce: crypto.randomUUID(), body }, undefined, roomReadTarget(room))
   }
   function retry(entry: Outgoing) {
     if (entry.status !== 'failed') return
@@ -489,7 +490,6 @@ export const useConversationOutbox = defineStore('conversation-outbox', () => {
   return {
     entries,
     enqueue,
-    enqueueQuickReply,
     retry,
     reconcile,
     discard,

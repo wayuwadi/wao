@@ -44,7 +44,7 @@ import ChatMessageCard from './ChatMessageCard.vue'
 import ChatLinkCard from './ChatLinkCard.vue'
 import ChatNoteCard from './ChatNoteCard.vue'
 import { chatFileKind } from '@/utils/chatFilePreview'
-import { chatImageType } from '@/utils/chatImage'
+import { chatImageType, takeChatFiles } from '@/utils/chatImage'
 import {
   buildMessageSegments,
   draftAttachmentKeys,
@@ -1703,17 +1703,7 @@ function dropCompose(event: DragEvent) {
   attachFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 function pasteAttachment(event: ClipboardEvent) {
-  const data = event.clipboardData
-  if (!data) return
-  const files = Array.from(data.files ?? [])
-  if (!files.length) for (const item of Array.from(data.items ?? [])) {
-    const file = item.kind === 'file' && item.getAsFile()
-    if (file) files.push(file)
-  }
-  if (!files.length) return
-  event.preventDefault()
-  event.stopPropagation()
-  attachFiles(files)
+  attachFiles(takeChatFiles(event))
 }
 async function toggleEmoji() {
   mention.value = undefined
