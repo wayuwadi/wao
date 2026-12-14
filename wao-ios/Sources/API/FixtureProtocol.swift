@@ -28,6 +28,7 @@ final class FixtureProtocol: URLProtocol {
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ]
+    private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
     private static var inboxLoads = 0
@@ -55,11 +56,12 @@ final class FixtureProtocol: URLProtocol {
             return
         }
         #if os(iOS)
-        if let url = request.url, ["/api/conversations/chat/files/3/1", "/api/conversations/avatars/peer",
+        if let url = request.url, ["/api/conversations/chat/files/2", "/api/conversations/chat/files/3",
+                                  "/api/conversations/chat/files/3/1", "/api/conversations/avatars/peer",
                                   "/api/images/mark/preview", "/api/images/mark/raw",
                                   "/api/images/colors/preview", "/api/images/colors/raw"].contains(url.path),
            let image = UIImage(named: "Mark") {
-            let example = url.path.contains("/colors/") ? image.withRenderingMode(.alwaysTemplate).withTintColor(.systemTeal, renderingMode: .alwaysOriginal) : image
+            let example = url.path.contains("/colors/") || url.path.hasSuffix("/files/3") ? image.withRenderingMode(.alwaysTemplate).withTintColor(.systemTeal, renderingMode: .alwaysOriginal) : image
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                            headerFields: ["Content-Type":"image/png"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -102,9 +104,9 @@ final class FixtureProtocol: URLProtocol {
         switch (method, path) {
         case ("GET", "/api/auth/session"):
             #if os(iOS)
-            if chatPhotos, let jpeg = UIImage(named: "Mark")?.jpegData(compressionQuality: 0.8) {
+            if (chatPhotos || gallery), let jpeg = UIImage(named: "Mark")?.jpegData(compressionQuality: 0.8) {
                 let fixture = AuthSession(accountId: "fixture-photos", member: Member(id: "demo", name: "阿林", initial: "林", color: "", role: "成员"))
-                let draft = ChatDraft(text: "照片测试", photo: jpeg)
+                let draft = ChatDraft(text: "照片测试", media: gallery ? [DraftMedia(jpeg), DraftMedia(jpeg)] : [DraftMedia(jpeg)])
                 try! DraftStore(profile: fixture).store(draft, in: "chat")
                 sentPhoto = draft
                 return (200, ["accountId":fixture.accountId, "member":member] as Object)
@@ -135,6 +137,14 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if gallery {
+                let pictures: [Object] = [
+                    ["seq":2, "idx":0, "fileName":"first.png", "mediaType":"image/png"],
+                    ["seq":3, "idx":0, "fileName":"second.png", "mediaType":"image/png"],
+                    ["seq":3, "idx":1, "fileName":"third.png", "mediaType":"image/png"]
+                ]
+                return (200, ["messages":messages, "attachments":pictures, "reactions":reactions])
+            }
             let attachments: [Object] = chatPhotos ? [["seq":3, "idx":1, "fileName":"sample.png", "mediaType":"image/png"]] : []
             return (200, ["messages":messages,"attachments":attachments, "reactions":reactions])
         case ("POST", "/api/conversations/chat/messages"):

@@ -175,13 +175,14 @@ actor APIClient {
         struct Outgoing: Encodable { let nonce, body: String; let reply: Int?; let richBody: String? }
         let (text, markup) = ChatEmoji.outgoing(draft.text)
         let path = "/api/conversations/\(room)"
-        guard !draft.photos.isEmpty || draft.voice != nil else {
+        guard !draft.media.isEmpty || draft.voice != nil else {
             return try await send(path + "/messages", method: .post,
                                   body: Outgoing(nonce: draft.nonce, body: text, reply: draft.reply, richBody: markup))
         }
         let boundary = UUID().uuidString
         var data = Data()
-        data.reserveCapacity(draft.photos.reduce(draft.voice?.count ?? 0) { $0 + $1.count } + 4096)
+        if !draft.media.isEmpty { try draft.validateMedia([]) }
+        data.reserveCapacity(draft.media.reduce(draft.voice?.count ?? 0) { $0 + $1.bytes.count } + 4096)
         func add(_ string: String) { data.append(contentsOf: string.utf8) }
         func field(_ name: String, _ value: String) {
             add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
@@ -195,8 +196,12 @@ actor APIClient {
             data.append(bytes)
             add("\r\n")
         }
-        for (index, jpeg) in draft.photos.enumerated() {
-            file(jpeg, name: index == 0 ? "photo.jpg" : "photo-\(index + 1).jpg", mime: "image/jpeg")
+        for (index, item) in draft.media.enumerated() {
+            if item.video != nil {
+                file(item.bytes, name: "video-\(index + 1).mp4", mime: "video/mp4")
+            } else {
+                file(item.bytes, name: index == 0 ? "photo.jpg" : "photo-\(index + 1).jpg", mime: "image/jpeg")
+            }
         }
         if let voice = draft.voice {
             file(voice, name: "voice-\(draft.voiceSeconds ?? 0)s.m4a", mime: "audio/mp4")

@@ -126,7 +126,7 @@ import UIKit
         #expect(page.messages.filter { $0.nonce == draft.nonce }.count == 1)
         try await api.read("chat", through: seq)
         #expect(FixtureProtocol.lastRequest?.httpMethod == "PUT")
-        draft.photo = Data([1,2,3])
+        draft.media = [DraftMedia(Data([1,2,3]))]
         draft.revise()
         let sent = try await api.post(draft, to: "chat")
         #expect(sent == 42)
@@ -152,7 +152,7 @@ import UIKit
     @Test func multiPhotoAndVoice() async throws {
         let api = makeClient()
         var draft = ChatDraft(text: "📷")
-        draft.photos = [Data([1,2]), Data([3,4])]
+        draft.media = [DraftMedia(Data([1,2])), DraftMedia(Data([3,4]))]
         _ = try await api.post(draft, to: "chat")
         let body = String(decoding: FixtureProtocol.lastBody, as: UTF8.self)
         #expect(body.components(separatedBy: "Content-Type: image/jpeg").count == 3)
@@ -161,7 +161,7 @@ import UIKit
         timeline.merge(try JSONDecoder().decode(MessagePage.self, from: Data(page.utf8)))
         #expect(timeline.files[1]?.map(\.fileName) == ["one.jpg", "two.jpg"])
         let old = try JSONDecoder().decode(ChatDraft.self, from: Data(#"{"text":"","nonce":"old","photo":"AQI="}"#.utf8))
-        #expect(old.photos == [Data([1,2])])
+        #expect(old.media.map(\.bytes) == [Data([1,2])])
         let clip = ChatDraft(voice: Data([1,2,3]), voiceSeconds: 4)
         #expect(clip.canSend && !clip.isEmpty)
         #expect(try JSONDecoder().decode(ChatDraft.self, from: JSONEncoder().encode(clip)) == clip)
@@ -191,7 +191,7 @@ import UIKit
         #expect(requests == 2)
         let otherSession = ChatPictures()
         #expect(otherSession.cached("peer-1") == nil)
-        await cache.prepareSent([source, source], nonce: "sample")
+        await cache.prepareSent([DraftMedia(source), DraftMedia(source)], nonce: "sample")
         for idx in 0...1 {
             let preview = try await cache.load("sent/sample/\(idx)", edge: 720) { throw APIError.invalidResponse }
             #expect(preview.size.width > 0)
@@ -230,7 +230,7 @@ import UIKit
         #expect(FixtureProtocol.lastRequest?.url?.query == "preview=true")
         _ = try await api.file("chat", attachment: attachment)
         #expect(FixtureProtocol.lastRequest?.url?.query == nil)
-        let receipt = try await api.post(ChatDraft(photo: smaller), to: "chat", progress: { _ in })
+        let receipt = try await api.post(ChatDraft(media: [DraftMedia(smaller)]), to: "chat", progress: { _ in })
         #expect(receipt == 42)
     }
 
@@ -355,21 +355,15 @@ import UIKit
     #if os(iOS)
     @MainActor @Test func cameraReturnsPhotoToDraft() async throws {
         let image = try #require(UIImage(named: "Mark"))
-        var selection: UIImage?
-        let camera = ChatCamera { selection = $0 }.makeCoordinator()
-        let picker = UIImagePickerController()
-        camera.imagePickerController(picker, didFinishPickingMediaWithInfo: [.originalImage: image])
-        let jpeg = try await ChatCamera.jpeg(try #require(selection))
+        let jpeg = try await ChatCamera.jpeg(try #require(image.pngData()))
         #expect(jpeg.starts(with: [0xff, 0xd8]))
-        camera.imagePickerControllerDidCancel(picker)
-        #expect(selection == nil)
-        var draft = ChatDraft(text: "一起看", reply: 1, photo: Data([1]))
+        var draft = ChatDraft(text: "一起看", reply: 1, media: [DraftMedia(Data([1]))])
         let initial = draft.nonce
-        try draft.appendPhotos([jpeg])
-        #expect(draft.photos == [Data([1]), jpeg])
+        try draft.appendMedia([DraftMedia(jpeg)])
+        #expect(draft.media.map(\.bytes) == [Data([1]), jpeg])
         #expect(draft.nonce != initial && draft.text == "一起看" && draft.reply == 1)
         let previous = draft
-        #expect(throws: APIError.self) { try draft.appendPhotos(Array(repeating: jpeg, count: 8)) }
+        #expect(throws: APIError.self) { try draft.appendMedia(Array(repeating: DraftMedia(jpeg), count: 8)) }
         #expect(previous == draft)
         let api = makeClient()
         _ = try await api.post(draft, to: "chat")
@@ -392,7 +386,7 @@ import UIKit
         let profile: AuthSession = try await makeClient().get("/api/auth/session")
         let a = DraftStore(profile: profile, root: base)
         let b = DraftStore(profile: AuthSession(accountId: "other", member: profile.member), root: base)
-        let draft = ChatDraft(text: "本机", photo: Data([3,4]))
+        let draft = ChatDraft(text: "本机", media: [DraftMedia(Data([3,4]))])
         try a.store(draft, in: "chat")
         #expect(try a.chat("chat") == draft)
         #expect(try b.chat("chat").isEmpty)

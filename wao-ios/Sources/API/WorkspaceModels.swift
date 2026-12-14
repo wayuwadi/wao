@@ -83,6 +83,7 @@ struct Room: Identifiable, Decodable {
     let avatarVersion: Int?
     var previewText: String {
         guard let value = preview?.trimmed, !value.isEmpty else { return "暂无消息" }
+        if value.hasPrefix("video-") && value.hasSuffix(".mp4") { return "[视频]" }
         if value.hasPrefix("voice-") && value.hasSuffix("s.m4a") { return "[语音]" }
         if value.hasPrefix("语音-") && ["m4a","webm","ogg","mp4","mpeg"].contains((value as NSString).pathExtension) { return "[语音]" }
         return value
@@ -117,6 +118,10 @@ struct Attachment: Identifiable, Decodable {
     let fileName: String
     let mediaType: String?
     var id: Int { idx }
+    var isVideo: Bool {
+        mediaType?.hasPrefix("video/") == true ||
+            ["mp4", "mov", "m4v"].contains((fileName as NSString).pathExtension.lowercased())
+    }
 }
 struct Reaction: Decodable, Hashable {
     let seq: Int
@@ -169,40 +174,76 @@ struct Timeline {
     }
 }
 
+struct DraftMedia: Codable, Equatable, Identifiable {
+    static let maxBytes = 20 * 1024 * 1024
+    let id: UUID
+    var bytes: Data
+    let video: Video?
+
+    struct Video: Codable, Equatable {
+        let seconds: Int
+        let poster: Data
+    }
+
+    init(_ bytes: Data, video: Video? = nil) {
+        id = UUID()
+        self.bytes = bytes
+        self.video = video
+    }
+}
+
 struct ChatDraft: Codable, Equatable {
     var text = ""
     var nonce = String.requestID
     var reply: Int?
     var quote: String?
-    var photo: Data?
-    var additionalPhotos: [Data]?
+    var media: [DraftMedia] = []
     var voice: Data?
     var voiceSeconds: Int?
-    var photos: [Data] {
-        get { [photo].compactMap { $0 } + (additionalPhotos ?? []) }
-        set {
-            photo = newValue.first
-            additionalPhotos = newValue.count > 1 ? Array(newValue.dropFirst()) : nil
-        }
-    }
-    var isEmpty: Bool { text.isEmpty && photos.isEmpty && reply == nil && voice == nil }
-    var canSend: Bool { !text.trimmed.isEmpty || !photos.isEmpty || voice != nil }
+
+    var isEmpty: Bool { text.isEmpty && media.isEmpty && reply == nil && voice == nil }
+    var canSend: Bool { !text.trimmed.isEmpty || !media.isEmpty || voice != nil }
     mutating func revise() { nonce = .requestID }
 
-    func validatePhotos(_ additions: [Data]) throws {
+    func validateMedia(_ additions: [DraftMedia]) throws {
         guard voice == nil else { throw APIError.server("请先移除语音") }
-        guard photos.count + additions.count <= 9 else {
-            throw APIError.server("每条消息最多添加 9 张图片")
+        let all = media + additions
+        guard all.count <= 9 else { throw APIError.server("每条消息最多添加 9 个图片或视频") }
+        guard all.allSatisfy({ !$0.bytes.isEmpty && $0.bytes.count <= DraftMedia.maxBytes }) else {
+            throw APIError.server("单个附件不能为空或超过 20 MB")
         }
-        guard (photos + additions).reduce(0, { $0 + $1.count }) <= 60 * 1024 * 1024 else {
-            throw APIError.server("图片合计超过 60 MB，请分批选择")
+        guard all.reduce(0, { $0 + $1.bytes.count }) <= 60 * 1024 * 1024 else {
+            throw APIError.server("图片和视频合计超过 60 MB，请分批选择")
         }
     }
 
-    mutating func appendPhotos(_ additions: [Data]) throws {
-        try validatePhotos(additions)
-        photos += additions
+    mutating func appendMedia(_ additions: [DraftMedia]) throws {
+        try validateMedia(additions)
+        media += additions
         revise()
+    }
+}
+
+// Older versions saved the first photo separately.
+extension ChatDraft {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        text = try values.decode(String.self, forKey: .text)
+        nonce = try values.decode(String.self, forKey: .nonce)
+        reply = try values.decodeIfPresent(Int.self, forKey: .reply)
+        quote = try values.decodeIfPresent(String.self, forKey: .quote)
+        voice = try values.decodeIfPresent(Data.self, forKey: .voice)
+        voiceSeconds = try values.decodeIfPresent(Int.self, forKey: .voiceSeconds)
+        if let items = try values.decodeIfPresent([DraftMedia].self, forKey: .media) {
+            media = items
+        } else {
+            enum Old: CodingKey { case photo, additionalPhotos }
+            let old = try decoder.container(keyedBy: Old.self)
+            if let first = try old.decodeIfPresent(Data.self, forKey: .photo) { media.append(DraftMedia(first)) }
+            for data in try old.decodeIfPresent([Data].self, forKey: .additionalPhotos) ?? [] {
+                media.append(DraftMedia(data))
+            }
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 import AVFoundation
 
 struct ConversationView: View {
@@ -10,11 +11,13 @@ struct ConversationView: View {
     @State private var draft = ChatDraft()
     @State private var ready = false
     @State private var loading = false
-    @State private var sending = false
+    @State private var sendingNonce: String?
+    private var sending: Bool { sendingNonce != nil }
     @State private var uploadPercent = 0
-    @State private var confirmedPhoto: Int?
+    @State private var confirmedMedia: Int?
     @State private var lastStoredNonce: String?
     @State private var refreshRequested = false
+    @State private var gallery: ChatGallery?
     @StateObject private var pictures = ChatPictures()
     @State private var restoring = true
     @State private var visible = false
@@ -24,7 +27,7 @@ struct ConversationView: View {
     @State private var picker: [PhotosPickerItem] = []
     @State private var showCamera = false
     @State private var cameraProblem: CameraProblem?
-    @State private var capture: UIImage?
+    @State private var capture: CameraCapture?
     @StateObject private var audio = ChatAudio()
     @State private var emojis = false
     @State private var voiceMode = false
@@ -40,7 +43,8 @@ struct ConversationView: View {
     @State private var lastRead = 0
     @State private var reading = false
     @State private var jump = 0
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var composing = false
 
     private var status: ChatStatus {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
@@ -55,29 +59,30 @@ struct ConversationView: View {
             if let problem = audio.problem {
                 Button { audio.problem = nil } label: { ErrorBanner(message: problem + "  ×") }
             }
-            if sending && (draft.photo != nil || draft.voice != nil) {
+            if sending && (!draft.media.isEmpty || draft.voice != nil) {
                 HStack {
                     ProgressView(value: Double(uploadPercent), total: 100)
                     Text(uploadPercent == 100 ? "等待服务器确认" : "上传中 \(uploadPercent)%")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }.padding(.horizontal, 6)
-            } else if let confirmedPhoto, confirmedPhoto > (timeline.messages.last?.seq ?? 0), error == nil {
-                Label("照片已发送，正在同步会话", systemImage: "checkmark.circle")
+            } else if let confirmedMedia, confirmedMedia > (timeline.messages.last?.seq ?? 0), error == nil {
+                Label("附件已发送，正在同步会话", systemImage: "checkmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
             composer
         }
         .environmentObject(audio)
+        .fullScreenCover(item: $gallery) { group in
+            ImageGallery(count: group.photos.count, selection: group.start) { index, selected in
+                ChatPhotoPage(photo: group.photos[index], room: chat.id, selected: selected)
+            }
+        }
         .environmentObject(pictures)
-        .fullScreenCover(isPresented: $showCamera, onDismiss: {
-            guard let image = capture else { return }
-            capture = nil
-            Task { await preparePhotos([], capture: image) }
-        }) {
-            ChatCamera { image in
-                capture = image
+        .fullScreenCover(isPresented: $showCamera) {
+            ChatCamera { result in
+                capture = result
                 showCamera = false
-            }.ignoresSafeArea()
+            }
         }
         .alert(item: $cameraProblem) { $0.alert }
         .sheet(item: $reactionTarget) { message in
@@ -122,6 +127,11 @@ struct ConversationView: View {
             }
         }
         .onAppear { visible = true }
+        .onChange(of: visible && !showCamera && capture != nil) {
+            guard visible, !showCamera, let captured = capture else { return }
+            capture = nil
+            Task { await prepareMedia([], capture: captured) }
+        }
         .onDisappear {
             audio.stop()
             pictures.cancelPending()
@@ -130,15 +140,22 @@ struct ConversationView: View {
             Task { await space.refreshInbox() }
         }
         .task(id: draft.nonce) {
-            if draft.photo != nil || draft.voice != nil {
+            if !draft.media.isEmpty || draft.voice != nil {
                 do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
             }
             if !Task.isCancelled && !draft.isEmpty { persist() }
         }
         .onChange(of: draft.isEmpty) { if draft.isEmpty && !sending { persist() } }
-        .onChange(of: phase) { if phase != .active { audio.stop(); pressed = false; persist() } }
+        .onChange(of: phase) {
+            if phase != .active {
+                focused = false
+                audio.stop()
+                pressed = false
+                persist()
+            }
+        }
         .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
-        .task(id: picker) { if !picker.isEmpty { await preparePhotos(picker) } }
+        .task(id: picker) { if !picker.isEmpty { await prepareMedia(picker) } }
         .onChange(of: focused) { if focused { emojis = false; voiceMode = false } }
     }
 
@@ -156,6 +173,10 @@ struct ConversationView: View {
                                       receipt: message.senderId == space.me ? current.receipt(for: message.seq) : nil,
                                       room: chat.id, files: timeline.files[message.seq] ?? [],
                                       reactions: timeline.reactions[message.seq] ?? [],
+                                      openPhoto: { file in
+                                          focused = false
+                                          gallery = ChatGallery(timeline: timeline, opening: file)
+                                      },
                                       showReactions: { focused = false; emojis = false; reactionTarget = message },
                                       toggle: { emoji in Task { await react(to: message, emoji: emoji) } }) {
                             guard !sending, !audio.recording else { return }
@@ -167,9 +188,14 @@ struct ConversationView: View {
                         .id(message.seq)
                     }
                     Color.clear.frame(height: 2).id("end")
-                        .onAppear { atEnd = true }
-                        .onDisappear { atEnd = false }
-                }.padding(.horizontal, 16).padding(.top, 12)
+                }
+                // Lazy rows can appear and disappear during a keyboard relayout.
+                // Read the viewport instead of changing state from row lifecycle callbacks.
+                .onGeometryChange(for: Bool.self) { content in
+                    guard let viewport = content.bounds(of: .scrollView) else { return false }
+                    return viewport.maxY >= content.size.height - 1
+                } action: { atEnd = $0 }
+                .padding(.horizontal, 16).padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
             .onTapGesture { focused = false; emojis = false }
@@ -201,25 +227,34 @@ struct ConversationView: View {
                 HStack {
                     Text("回复 · " + quote).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote)
+                    Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote).disabled(sending)
                 }
             }
-            if !draft.photos.isEmpty {
+            if !draft.media.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        ForEach(Array(draft.photos.enumerated()), id: \.offset) { index, bytes in
-                            DraftPhoto(bytes: bytes)
-                                .overlay(alignment: .topTrailing) {
+                        ForEach(Array(draft.media.enumerated()), id: \.element.id) { index, item in
+                            Group {
+                                if let video = item.video { DraftVideo(item: item, video: video) }
+                                else {
                                     Button {
-                                        draft.photos.remove(at: index)
-                                        draft.revise()
-                                    } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
-                                        .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
-                                    .accessibilityLabel("移除图片 \(index + 1)")
+                                        focused = false
+                                        gallery = ChatGallery(draft: draft, opening: item)
+                                    } label: { DraftPhoto(bytes: item.bytes) }
+                                    .accessibilityLabel("预览待发送图片 " + String(index + 1))
                                 }
+                            }
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    draft.media.removeAll { $0.id == item.id }
+                                    draft.revise()
+                                } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
+                                .accessibilityLabel((item.video == nil ? "移除图片 " : "移除视频 ") + String(index + 1))
+                            }
                         }
                     }
-                }.disabled(preparing)
+                }.disabled(preparing || sending)
             }
             if let voice = draft.voice {
                 HStack {
@@ -239,7 +274,10 @@ struct ConversationView: View {
                         draft.voiceSeconds = nil
                         draft.revise()
                     }.font(.footnote)
-                }.padding(.horizontal, 8)
+                }.padding(.horizontal, 8).disabled(sending)
+            }
+            if preparing {
+                HStack { ProgressView(); Text("正在处理图片和视频…").font(.footnote).foregroundStyle(.secondary) }
             }
             inputBar
             if emojis {
@@ -254,63 +292,80 @@ struct ConversationView: View {
                     draft.text += emoji
                     draft.revise()
                     sendError = nil
-                }.frame(height: 252)
+                }.frame(height: 252).disabled(sending)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8).background(.background)
-        .disabled(sending || restoring)
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2).background(.background)
+        .disabled(restoring)
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            Button {
-                if voiceMode { voiceMode = false; focused = true }
-                else {
-                    requesting = true
-                    focused = false
-                    emojis = false
-                    Task {
-                        let allowed = await audio.permission()
-                        requesting = false
-                        if visible && allowed { voiceMode = true }
-                    }
-                }
-            } label: {
-                Image(systemName: voiceMode ? "keyboard" : "mic").font(.title2).frame(width: 40, height: 44)
-            }.disabled(requesting || draft.voice != nil || !draft.photos.isEmpty || preparing || pressed)
-             .accessibilityLabel(voiceMode ? "切换键盘" : "语音消息").accessibilityIdentifier("voiceMode")
+        VStack(spacing: 3) {
             if voiceMode {
                 recordPad
             } else {
-                TextField("发消息", text: Binding(get: { draft.text }, set: {
+                ChatTextInput(text: Binding(get: { draft.text }, set: {
                     if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
-                }), axis: .vertical)
-                    .focused($focused).lineLimit(1...5).padding(.horizontal, 12).padding(.vertical, 11)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 17))
-                    .accessibilityIdentifier("message")
+                }), focused: $focused, composing: $composing, locked: sending || restoring)
+                .padding(.vertical, 10)
+                .overlay(alignment: .topLeading) {
+                    if draft.text.isEmpty && !composing {
+                        Text("发送给 " + chat.name).foregroundStyle(.tertiary).lineLimit(1)
+                            .padding(.horizontal, 12).padding(.vertical, 11)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .background {
+                    RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground))
+                        .onTapGesture { focused = true }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
                 Button {
+                    voiceMode = false
                     emojis.toggle()
                     focused = !emojis
                     if atEnd { jump += 1 }
                 } label: {
-                    Image(systemName: emojis ? "keyboard" : "face.smiling").font(.title2).frame(width: 40, height: 44)
+                    Image(systemName: emojis ? "keyboard" : "face.smiling").frame(width: 44, height: 44)
                 }.accessibilityLabel("表情").accessibilityIdentifier("emojiPicker")
+                Button {
+                    if voiceMode { voiceMode = false; focused = true }
+                    else {
+                        requesting = true
+                        focused = false
+                        emojis = false
+                        Task {
+                            let allowed = await audio.permission()
+                            requesting = false
+                            if visible && allowed { voiceMode = true }
+                        }
+                    }
+                } label: {
+                    Image(systemName: voiceMode ? "keyboard" : "mic").frame(width: 44, height: 44)
+                }.disabled(draft.voice != nil || !draft.media.isEmpty)
+                 .accessibilityLabel(voiceMode ? "切换键盘" : "语音消息").accessibilityIdentifier("voiceMode")
                 Button { Task { await openCamera() } } label: {
-                    Image(systemName: "camera").font(.title2).frame(width: 40, height: 44)
-                }.accessibilityLabel("拍照").accessibilityIdentifier("camera")
-                 .disabled(mediaDisabled)
-                PhotosPicker(selection: $picker, maxSelectionCount: max(1, 9 - draft.photos.count),
-                             selectionBehavior: .ordered, matching: .images) {
-                    if preparing { ProgressView().frame(width: 40, height: 44) }
-                    else { Image(systemName: "photo").font(.title2).frame(width: 40, height: 44) }
-                }.accessibilityLabel("选择照片").accessibilityIdentifier("photos").disabled(mediaDisabled)
-                if draft.canSend || sending {
-                    Button { Task { await send() } } label: {
-                        if sending { ProgressView().frame(width: 42, height: 44) }
-                        else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 42, height: 44) }
-                    }.accessibilityLabel("发送").accessibilityIdentifier("send").disabled(preparing || !picker.isEmpty)
+                    Image(systemName: "camera").frame(width: 44, height: 44)
+                }.accessibilityLabel("拍照或录像").accessibilityIdentifier("camera").disabled(mediaDisabled)
+                PhotosPicker(selection: $picker, maxSelectionCount: max(1, 9 - draft.media.count),
+                             selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
+                             preferredItemEncoding: .current) {
+                    if preparing { ProgressView().frame(width: 44, height: 44) }
+                    else { Image(systemName: "photo.on.rectangle").frame(width: 44, height: 44) }
+                }.accessibilityLabel("选择图片或视频").accessibilityIdentifier("photos").disabled(mediaDisabled)
+                Button { Task { await send() } } label: {
+                    if sending { ProgressView().frame(width: 44, height: 44) }
+                    else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 44, height: 44) }
                 }
+                .foregroundStyle(draft.canSend && !composing ? Color.wao : Color.secondary.opacity(0.35))
+                .accessibilityLabel("发送").accessibilityIdentifier("send")
+                .disabled(!draft.canSend || composing || !picker.isEmpty)
             }
+            .font(.title2).tint(.secondary)
+            .disabled(sending || preparing || requesting || pressed)
         }
     }
 
@@ -373,7 +428,7 @@ struct ConversationView: View {
     }
 
     private var mediaDisabled: Bool {
-        preparing || requesting || !picker.isEmpty || draft.photos.count >= 9 || draft.voice != nil
+        preparing || requesting || !picker.isEmpty || draft.media.count >= 9 || draft.voice != nil
     }
 
     private func openCamera() async {
@@ -381,7 +436,8 @@ struct ConversationView: View {
         focused = false
         emojis = false
         audio.stop()
-        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+        voiceMode = false
+        guard AVCaptureDevice.default(for: .video) != nil else {
             cameraProblem = .unavailable
             return
         }
@@ -390,56 +446,75 @@ struct ConversationView: View {
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
         guard visible, !sending else { return }
         guard allowed else { cameraProblem = .denied; return }
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        }
+        guard visible, !sending else { return }
         showCamera = true
     }
 
-    private func preparePhotos(_ items: [PhotosPickerItem], capture: UIImage? = nil) async {
+    private func prepareMedia(_ items: [PhotosPickerItem], capture: CameraCapture? = nil) async {
         preparing = true
+        voiceMode = false
+        emojis = false
         defer { preparing = false; picker = [] }
         do {
-            var images: [Data] = []
-            if let capture { images.append(try await ChatCamera.jpeg(capture)) }
+            var additions: [DraftMedia] = []
+            switch capture {
+            case .photo(let data): additions.append(DraftMedia(try await ChatCamera.jpeg(data)))
+            case .movie(let movie): additions.append(try await movie.prepare())
+            case nil: break
+            }
             for item in items {
                 try Task.checkCancellation()
-                guard let raw = try await item.loadTransferable(type: Data.self) else {
-                    throw APIError.server("无法读取图片")
+                if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                    guard let movie = try await item.loadTransferable(type: ChatMovie.self) else {
+                        throw APIError.server("无法读取视频")
+                    }
+                    additions.append(try await movie.prepare())
+                } else {
+                    guard let raw = try await item.loadTransferable(type: Data.self) else {
+                        throw APIError.server("无法读取图片")
+                    }
+                    additions.append(DraftMedia(try await ChatCamera.jpeg(raw)))
                 }
-                images.append(try await ChatCamera.jpeg(raw))
-                try draft.validatePhotos(images)
+                try draft.validateMedia(additions)
             }
             try Task.checkCancellation()
-            try draft.appendPhotos(images)
+            guard visible else { return }
+            try draft.appendMedia(additions)
             sendError = nil
             persist()
         } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
     }
 
     private func send() async {
-        guard draft.canSend, !sending, !preparing, !requesting, picker.isEmpty else { return }
+        guard draft.canSend, !composing, !sending, !preparing, !requesting, picker.isEmpty else { return }
         guard draft.text.trimmed.utf16.count <= 12000 else {
             sendError = "消息超过 12,000 字，请分段发送"
             return
         }
         audio.stop()
         let outbound = draft
-        sending = true
+        sendingNonce = outbound.nonce
         uploadPercent = 0
         sendError = nil
         persist()
-        let photos = Task { await pictures.prepareSent(outbound.photos, nonce: outbound.nonce) }
+        let previews = Task { await pictures.prepareSent(outbound.media, nonce: outbound.nonce) }
         do {
             let sent = try await space.api.post(outbound, to: chat.id) { percent in
                 Task { @MainActor in
-                    if sending && draft.nonce == outbound.nonce { uploadPercent = max(uploadPercent, percent) }
+                    if sendingNonce == outbound.nonce { uploadPercent = max(uploadPercent, percent) }
                 }
             }
             do { try space.drafts.acknowledge(outbound.nonce, in: chat.id) }
             catch { storageError = "已发送，但本地草稿暂未清理" }
+            if sendingNonce == outbound.nonce { sendingNonce = nil }
             guard draft.nonce == outbound.nonce else { return }
             // The POST receipt is authoritative. Never keep the composer locked behind GETs.
-            if outbound.photo != nil { confirmedPhoto = sent }
+            if !outbound.media.isEmpty { confirmedMedia = sent }
             draft = ChatDraft()
-            sending = false
+            voiceMode = false
             guard visible else { return }
             jump += 1
             if sent > (timeline.messages.last?.seq ?? 0) {
@@ -447,9 +522,9 @@ struct ConversationView: View {
                 else { await refresh() }
             }
         } catch {
-            photos.cancel()
+            previews.cancel()
+            if sendingNonce == outbound.nonce { sendingNonce = nil }
             guard draft.nonce == outbound.nonce else { return }
-            sending = false
             sendError = error.localizedDescription + "。发送未确认，可再次点发送。"
         }
     }
@@ -472,9 +547,9 @@ struct ConversationView: View {
             try Task.checkCancellation()
             guard revision == reactionRevision else { return }
             timeline.merge(page, earlier: earlier)
-            if let confirmedPhoto, confirmedPhoto <= (timeline.messages.last?.seq ?? 0) { self.confirmedPhoto = nil }
+            if let confirmedMedia, confirmedMedia <= (timeline.messages.last?.seq ?? 0) { self.confirmedMedia = nil }
             if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
-                sending = false
+                sendingNonce = nil
                 draft = ChatDraft()
                 sendError = nil
             }

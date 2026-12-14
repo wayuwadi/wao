@@ -153,6 +153,32 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["photos"].isEnabled)
     }
 
+    func testChatImageGallery() {
+        let app = launch("-gallery")
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["预览待发送图片 2"])
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 5))
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 5))
+        tap(app.buttons["closePreview"])
+        tap(app.buttons["查看 third.png"])
+        XCTAssertTrue(app.staticTexts["3 / 3"].waitForExistence(timeout: 5))
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["分享图片"].waitForExistence(timeout: 5))
+        snapshot("ChatGallery")
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["1 / 3"].waitForExistence(timeout: 5))
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["2 / 3"].waitForExistence(timeout: 5))
+        let image = app.descendants(matching: .any)["chatPhoto"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        image.doubleTap()
+        XCTAssertTrue(app.buttons["closePreview"].exists)
+        image.tap()
+        XCTAssertTrue(app.buttons["移除图片 2"].waitForExistence(timeout: 5))
+    }
+
     func testNoteImageGallery() {
         let app = launch("-illustratedNotes")
         tap(app.tabBars.buttons["小记"])
@@ -176,6 +202,82 @@ final class WAOFlowTests: XCTestCase {
         tap(first)
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         tap(app.buttons["closePreview"])
+    }
+
+    func testResumeChatFromHome() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let editor = app.textViews["message"]
+        func returnFromHome() {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 3) || app.state == .runningBackgroundSuspended)
+            app.activate()
+            XCTAssertTrue(app.staticTexts["BeforeHome"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+        }
+        tap(editor)
+        editor.typeText("BeforeHome")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["BeforeHome"].waitForExistence(timeout: 6))
+        returnFromHome()
+        tap(editor)
+        editor.typeText("AfterHome")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["AfterHome"].waitForExistence(timeout: 6))
+
+        editor.typeText("Draft")
+        returnFromHome()
+        XCTAssertEqual(editor.value as? String, "Draft")
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        editor.typeText("Saved")
+        XCTAssertEqual(editor.value as? String, "DraftSaved")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        returnFromHome()
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        editor.typeText("Again")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["DraftSavedAgain"].waitForExistence(timeout: 6))
+    }
+
+    func testComposerRowsGrowthAndContinuousTyping() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let editor = app.textViews["message"]
+        tap(editor)
+        let height = editor.frame.height
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        let keyboardFrame = keyboard.frame
+        XCTAssertGreaterThan(editor.frame.width, app.frame.width * 0.85)
+        let tools = ["emojiPicker", "voiceMode", "camera", "photos", "send"].map { app.buttons[$0].frame }
+        for frame in tools {
+            XCTAssertGreaterThanOrEqual(frame.minY, editor.frame.maxY - 1)
+            XCTAssertEqual(frame.midY, tools[0].midY, accuracy: 2)
+        }
+        XCTAssertGreaterThan(tools[0].minX, 50)
+        editor.typeText("First")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["First"].waitForExistence(timeout: 6))
+        XCTAssertEqual(keyboard.frame, keyboardFrame)
+        editor.typeText("Second")
+        XCTAssertEqual(editor.value as? String, "Second")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["Second"].waitForExistence(timeout: 6))
+        XCTAssertEqual(keyboard.frame, keyboardFrame)
+        editor.typeText("1\n2\n3")
+        XCTAssertGreaterThan(editor.frame.height, height + 24)
+        editor.typeText("\n4\n5\n6")
+        let capped = editor.frame.height
+        XCTAssertGreaterThanOrEqual(capped, height * 5.25)
+        XCTAssertLessThanOrEqual(capped, 165)
+        editor.typeText("\n7\n8\n9")
+        XCTAssertEqual(editor.frame.height, capped, accuracy: 1)
+        XCTAssertTrue((editor.value as? String)?.hasSuffix("8\n9") == true)
+        snapshot("Composer")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["receipt-6"].waitForExistence(timeout: 6))
+        XCTAssertEqual(editor.frame.height, height, accuracy: 1)
     }
 
     func testLoginStartChatAndSend() {

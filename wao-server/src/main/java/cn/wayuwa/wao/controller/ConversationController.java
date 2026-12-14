@@ -263,7 +263,7 @@ public class ConversationController {
             String name = Objects.toString(file.getOriginalFilename(), "").replaceAll("[\\p{Cntrl}/\\\\]", "_").strip();
             if (name.isEmpty() || name.length() > 255) throw new BadRequestException("请检查附件名称");
             String type = Objects.toString(file.getContentType(), "").split(";", 2)[0].strip();
-            if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "audio/webm", "audio/mp4",
+            if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "audio/webm", "audio/mp4",
                     "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             uploads.add(new Upload(name, type, file.getBytes()));
         }

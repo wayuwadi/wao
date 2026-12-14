@@ -1,0 +1,98 @@
+import SwiftUI
+
+// Keep the same native text storage and first responder across sends and inbox refreshes.
+struct ChatTextInput: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    @Binding var composing: Bool
+    let locked: Bool
+
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ChatTextInput
+        weak var editor: UITextView?
+        init(_ parent: ChatTextInput) {
+            self.parent = parent
+            super.init()
+            NotificationCenter.default.addObserver(self, selector: #selector(suspendEditing),
+                                                    name: UIApplication.willResignActiveNotification, object: nil)
+        }
+
+        // End the keyboard session before suspension. A marked range belongs to that
+        // session and cannot safely be continued after returning from Home.
+        @objc func suspendEditing() {
+            guard let view = editor else { return }
+            finishComposition(view)
+            if parent.focused { parent.focused = false }
+            if view.isFirstResponder { view.resignFirstResponder() }
+        }
+
+        private func finishComposition(_ view: UITextView) {
+            guard parent.composing || view.markedTextRange != nil else { return }
+            view.unmarkText()
+            textViewDidChange(view)
+        }
+
+        func textViewDidBeginEditing(_ view: UITextView) { parent.focused = true }
+        func textViewDidEndEditing(_ view: UITextView) {
+            if parent.focused { parent.focused = false }
+            finishComposition(view)
+        }
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText: String) -> Bool {
+            !parent.locked
+        }
+
+        func textViewDidChange(_ view: UITextView) {
+            view.invalidateIntrinsicContentSize()
+            let marked = view.markedTextRange != nil
+            if parent.composing != marked { parent.composing = marked }
+            if !marked && !parent.locked && parent.text != view.text { parent.text = view.text }
+            if !marked && view.selectedRange.location != NSNotFound { view.scrollRangeToVisible(view.selectedRange) }
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            // Some keyboards only send a selection callback when committing a candidate.
+            if parent.composing && view.markedTextRange == nil { textViewDidChange(view) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 1, left: 12, bottom: 1, right: 12)
+        view.textContainer.lineFragmentPadding = 0
+        view.accessibilityIdentifier = "message"
+        view.accessibilityLabel = "发消息"
+        context.coordinator.editor = view
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.markedTextRange == nil && !composing && view.text != text {
+            view.text = text
+            view.selectedRange = NSRange(location: text.utf16.count, length: 0)
+            view.invalidateIntrinsicContentSize()
+            view.scrollRangeToVisible(view.selectedRange)
+        }
+        if focused && !view.isFirstResponder && UIApplication.shared.applicationState == .active {
+            view.becomeFirstResponder()
+        } else if !focused && view.isFirstResponder {
+            view.resignFirstResponder()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let natural = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let font = uiView.font ?? .preferredFont(forTextStyle: .body)
+        let line = font.lineHeight + font.leading
+        let limit = ceil(line * 6 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+        return CGSize(width: width, height: min(limit, max(24, ceil(natural))))
+    }
+}

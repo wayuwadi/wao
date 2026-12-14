@@ -51,8 +51,9 @@ final class ChatPictures: ObservableObject {
         return UIImage(cgImage: image)
     }
 
-    func prepareSent(_ photos: [Data], nonce: String) async {
-        for (idx, bytes) in photos.enumerated() {
+    func prepareSent(_ media: [DraftMedia], nonce: String) async {
+        for (idx, item) in media.enumerated() {
+            let bytes = item.video?.poster ?? item.bytes
             guard !Task.isCancelled else { return }
             _ = try? await load("sent/\(nonce)/\(idx)", edge: 720) { bytes }
         }
@@ -74,6 +75,116 @@ struct DraftPhoto: View {
             image = nil
             let result = try? await ChatPictures.decode(bytes, edge: 216)
             if !Task.isCancelled { image = result }
+        }
+    }
+}
+
+extension Attachment {
+    var isImage: Bool { mediaType?.hasPrefix("image/") == true }
+
+    func previewKey(nonce: String?) -> String {
+        if let nonce { return "sent/\(nonce)/\(idx)" }
+        return "received/\(seq)/\(idx)"
+    }
+}
+
+// Keep page order stable while the conversation refreshes. Attachment indices restart per message.
+struct ChatGallery: Identifiable {
+    enum Photo {
+        case remote(Attachment, nonce: String?)
+        case local(DraftMedia)
+    }
+    let id = UUID()
+    let photos: [Photo]
+    let start: Int
+
+    init?(timeline: Timeline, opening file: Attachment) {
+        var pages: [Photo] = []
+        var initial: Int?
+        for message in timeline.messages where !message.recalled {
+            let files = timeline.files[message.seq] ?? []
+            for item in files.sorted(by: { $0.idx < $1.idx }) where item.isImage {
+                if item.seq == file.seq && item.idx == file.idx { initial = pages.count }
+                pages.append(.remote(item, nonce: message.nonce))
+            }
+        }
+        guard let initial else { return nil }
+        photos = pages
+        start = initial
+    }
+
+    init?(draft: ChatDraft, opening item: DraftMedia) {
+        let images = draft.media.filter { $0.video == nil }
+        guard let index = images.firstIndex(where: { $0.id == item.id }) else { return nil }
+        photos = images.map(Photo.local)
+        start = index
+    }
+}
+
+struct ChatPhotoPage: View {
+    let photo: ChatGallery.Photo
+    let room: String
+    let selected: Bool
+    @EnvironmentObject private var space: Workspace
+    @EnvironmentObject private var pictures: ChatPictures
+    @State private var draftThumbnail: UIImage?
+    @State private var original: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    private var thumbnail: UIImage? {
+        if case .remote(let file, let nonce) = photo { return pictures.cached(file.previewKey(nonce: nonce)) }
+        return draftThumbnail
+    }
+
+    var body: some View {
+        ZStack {
+            if let image = original ?? thumbnail {
+                ZoomImage(image: image)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("聊天图片")
+                    .accessibilityIdentifier("chatPhoto")
+                    .accessibilityHidden(!selected)
+            }
+            if selected {
+                if failed {
+                    Button("原图加载失败，点按重试") { attempt += 1 }
+                        .foregroundStyle(.white).padding(12).background(.black.opacity(0.65), in: Capsule())
+                } else if let original {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            let image = Image(uiImage: original)
+                            ShareLink(item: image, preview: SharePreview("聊天图片", image: image)) {
+                                Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+                                    .background(.black.opacity(0.45), in: Circle())
+                            }.accessibilityLabel("分享图片").foregroundStyle(.white)
+                        }
+                    }.padding(16)
+                } else { ProgressView().tint(.white) }
+            }
+        }
+        .task {
+            if case .local(let item) = photo {
+                draftThumbnail = try? await ChatPictures.decode(item.bytes, edge: 720)
+            }
+        }
+        .task(id: selected ? attempt : -1) {
+            original = nil
+            failed = false
+            guard selected else { return }
+            do {
+                let bytes: Data
+                switch photo {
+                case .local(let item): bytes = item.bytes
+                case .remote(let file, _): bytes = try await space.api.file(room, attachment: file)
+                }
+                try Task.checkCancellation()
+                let image = try await ChatPictures.decode(bytes, edge: 4096)
+                try Task.checkCancellation()
+                original = image
+            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }

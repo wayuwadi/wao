@@ -45,49 +45,24 @@ struct NoteImageButton: View {
         .accessibilityLabel("预览图片 \(index + 1)，\(item.alt)")
         .accessibilityIdentifier("noteImage-\(index)")
         .fullScreenCover(isPresented: $preview) {
-            NoteGallery(images: images, selection: index)
+            ImageGallery(count: images.count, selection: index) { page, selected in
+                if selected {
+                    let item = images[page]
+                    NotePicture(item: item, original: true) { image in
+                        ZoomImage(image: image)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(item.alt.isEmpty ? "原图" : item.alt)
+                            .accessibilityIdentifier("originalImage")
+                    }
+                    .overlay(alignment: .bottom) {
+                        if !item.alt.isEmpty {
+                            Text(item.alt).font(.subheadline).lineLimit(2).foregroundStyle(.white)
+                                .padding(8).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                } else { Color.clear }
+            }
         }
-    }
-}
-
-private struct NoteGallery: View {
-    let images: [NoteImage]
-    @State var selection: Int
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            TabView(selection: $selection) {
-                ForEach(images.indices, id: \.self) { index in
-                    Group {
-                        if index == selection {
-                            NotePicture(item: images[index], original: true) { image in
-                                ZoomImage(image: image)
-                                    .accessibilityElement(children: .ignore)
-                                    .accessibilityLabel(images[index].alt.isEmpty ? "原图" : images[index].alt)
-                                    .accessibilityIdentifier("originalImage")
-                            }
-                        } else { Color.clear }
-                    }.tag(index)
-                }
-            }.tabViewStyle(.page(indexDisplayMode: .never))
-            VStack {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)
-                            .background(.white.opacity(0.15), in: Circle())
-                    }.accessibilityLabel("关闭预览").accessibilityIdentifier("closePreview")
-                    Spacer()
-                    Text("\(selection + 1) / \(images.count)").monospacedDigit()
-                }
-                Spacer()
-                if !images[selection].alt.isEmpty {
-                    Text(images[selection].alt).font(.subheadline).lineLimit(2)
-                        .padding(8).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-                }
-            }.padding(.horizontal, 16).padding(.vertical, 8).foregroundStyle(.white)
-        }.preferredColorScheme(.dark)
     }
 }
 
@@ -124,45 +99,6 @@ private struct NotePicture<Content: View>: View {
                 try Task.checkCancellation()
                 image = result
             } catch { if !Task.isCancelled { failed = true } }
-        }
-    }
-}
-
-private struct ZoomImage: UIViewRepresentable {
-    let image: UIImage
-
-    func makeUIView(context: Context) -> Canvas { Canvas(image: image) }
-    func updateUIView(_ view: Canvas, context: Context) {}
-
-    final class Canvas: UIScrollView, UIScrollViewDelegate {
-        let picture: UIImageView
-        init(image: UIImage) {
-            picture = UIImageView(image: image)
-            super.init(frame: .zero)
-            picture.contentMode = .scaleAspectFit
-            addSubview(picture)
-            delegate = self
-            maximumZoomScale = 5
-            showsVerticalScrollIndicator = false
-            showsHorizontalScrollIndicator = false
-            let tap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
-            tap.numberOfTapsRequired = 2
-            addGestureRecognizer(tap)
-        }
-        required init?(coder: NSCoder) { nil }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            if zoomScale == 1 && picture.frame.size != bounds.size {
-                picture.frame = CGRect(origin: .zero, size: bounds.size)
-                contentSize = bounds.size
-            }
-        }
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
-        @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
-            guard zoomScale == 1 else { setZoomScale(1, animated: true); return }
-            let point = tap.location(in: picture)
-            let width = bounds.width / 3, height = bounds.height / 3
-            zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height), animated: true)
         }
     }
 }

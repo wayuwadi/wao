@@ -8,6 +8,7 @@ struct MessageBubble: View {
     let room: String
     let files: [Attachment]
     let reactions: [Reaction]
+    let openPhoto: (Attachment) -> Void
     let showReactions: () -> Void
     let toggle: (String) -> Void
     let reply: () -> Void
@@ -62,7 +63,7 @@ struct MessageBubble: View {
                         }
                         if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
                         ForEach(files) { file in
-                            FileView(file: file, room: room, nonce: message.nonce)
+                            FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
                                 .id("\(file.idx)-\(message.revision)")
                         }
                     }
@@ -124,11 +125,9 @@ private struct FileView: View {
     let room: String
     let nonce: String?
     @EnvironmentObject private var pictures: ChatPictures
-    private var imageKey: String {
-        if let nonce { return "sent/\(nonce)/\(file.idx)" }
-        return "received/\(file.seq)/\(file.idx)"
-    }
-    private var isImage: Bool { file.mediaType?.hasPrefix("image/") == true }
+    let openPhoto: (Attachment) -> Void
+    private var imageKey: String { file.previewKey(nonce: nonce) }
+    private var isImage: Bool { file.isImage }
     @State private var image: UIImage?
     @State private var loading = false
     @State private var problem: String?
@@ -137,11 +136,22 @@ private struct FileView: View {
 
     var body: some View {
         Button {
-            if audio.playing == audioID { audio.stop() }
-            else { Task { await fetch(previewing: !isImage || image != nil) } }
+            if isImage { openPhoto(file) }
+            else if audio.playing == audioID { audio.stop() }
+            else { Task { await fetch() } }
         } label: {
             if isVoice && !loading {
                 VoiceLabel(title: durationLabel, playing: audio.playing == audioID, progress: audio.progress)
+            } else if file.isVideo {
+                if let poster = pictures.cached(imageKey) {
+                    Image(uiImage: poster).resizable().scaledToFit()
+                        .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay {
+                            if loading { ProgressView().tint(.white) }
+                            else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4) }
+                        }
+                } else if loading { ProgressView("正在加载视频") }
+                else { Label("播放视频", systemImage: "play.circle.fill").padding(8) }
             } else if let image = image ?? pictures.cached(imageKey) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -154,8 +164,8 @@ private struct FileView: View {
             } else if loading { ProgressView() }
             else { Label(file.fileName, systemImage: "doc").lineLimit(2) }
         }
-        .disabled(loading || audio.recording)
-        .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : "查看 " + file.fileName)
+        .disabled((loading && !isImage) || audio.recording)
+        .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : file.isVideo ? "播放视频" : "查看 " + file.fileName)
         .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { cleanup() } }
@@ -168,7 +178,7 @@ private struct FileView: View {
             if let cached = pictures.cached(imageKey) { image = cached; return }
             // Avoid starting downloads for cells skipped during a fast scroll.
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-            await fetch(previewing: false)
+            await fetch()
         }
         if let problem, !isImage || image != nil { Text(problem).font(.caption).foregroundStyle(.secondary) }
     }
@@ -178,13 +188,13 @@ private struct FileView: View {
         temporaryDirectory = nil
     }
 
-    private func fetch(previewing: Bool) async {
+    private func fetch() async {
         guard !loading else { return }
         loading = true
         problem = nil
         defer { loading = false }
         do {
-            if !previewing {
+            if isImage {
                 let api = space.api
                 let result = try await pictures.load(imageKey, edge: 720) {
                     try await api.file(room, attachment: file, preview: true)
@@ -200,6 +210,7 @@ private struct FileView: View {
                 do { try audio.play(data, id: audioID); return }
                 catch { problem = "此格式请用系统预览或在 Mac 上播放" }
             }
+            if file.isVideo { audio.stop() }
             let directory = URL.temporaryDirectory.appending(path: String.requestID)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             temporaryDirectory = directory

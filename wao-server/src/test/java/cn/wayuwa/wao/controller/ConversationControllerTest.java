@@ -76,6 +76,23 @@ class ConversationControllerTest {
         assertThat(dl.getBody()).containsExactly(2);
     }
 
+    @Test void preservesMp4InMixedUploadsAndDoesNotRenderVideoAsAnImage() throws Exception {
+        when(current.id(request)).thenReturn("me");
+        byte[] bytes = new byte[128 * 1024];
+        var movie = new org.springframework.mock.web.MockMultipartFile("file", "video-1.mp4", "video/mp4", bytes);
+        var photo = new org.springframework.mock.web.MockMultipartFile("file", "photo-2.jpg", "image/jpeg", new byte[]{1});
+        controller.upload(request, "r", List.of(movie, photo), "nonce-1234", "记录", 1L, null, null);
+        verify(rooms).send(eq("me"), eq("r"), any(), argThat((List<ConversationService.Upload> files) ->
+                files.size() == 2 && "video/mp4".equals(files.get(0).type())
+                        && "image/jpeg".equals(files.get(1).type())));
+        when(rooms.file("me", "r", 2, 0)).thenReturn(
+                new cn.wayuwa.wao.mapper.ConversationMapper.Binary("video-1.mp4", "video/mp4", bytes));
+        var response = controller.download(request, "r", 2, true);
+        assertThat(response.getHeaders().getContentType().toString()).isEqualTo("video/mp4");
+        assertThat(response.getHeaders().getContentDisposition().isAttachment()).isTrue();
+        assertThat(response.getBody()).isSameAs(bytes);
+    }
+
     @Test void thumbnailsUseMemberCheckedBytesAndLeaveDownloadsIntact() throws Exception {
         var image = new java.awt.image.BufferedImage(1800, 1200, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var pixels = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();

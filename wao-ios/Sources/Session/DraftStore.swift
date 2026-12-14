@@ -14,7 +14,7 @@ struct DraftStore {
     }
 
     private func file(_ key: String) -> URL { directory.appending(path: Self.hash(key) + (key.hasPrefix("note-") ? ".note" : ".chat")) }
-    private func write<T: Encodable>(_ value: T, key: String) throws {
+    private func prepareDirectory() throws {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -23,6 +23,9 @@ struct DraftStore {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
+    }
+    private func write<T: Encodable>(_ value: T, key: String) throws {
+        try prepareDirectory()
         let data = try JSONEncoder().encode(value)
         try data.write(to: file(key), options: [.atomic, .completeFileProtection])
     }
@@ -30,14 +33,49 @@ struct DraftStore {
         let path = file(key)
         if FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
     }
+    private func mediaDirectory(_ room: String) -> URL {
+        file("chat-" + room).appendingPathExtension("media")
+    }
+
     func chat(_ room: String) throws -> ChatDraft {
         let path = file("chat-" + room)
         guard FileManager.default.fileExists(atPath: path.path) else { return ChatDraft() }
-        return try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: path))
+        var draft = try JSONDecoder().decode(ChatDraft.self, from: Data(contentsOf: path))
+        for index in draft.media.indices where draft.media[index].bytes.isEmpty {
+            let url = mediaDirectory(room).appending(path: draft.media[index].id.uuidString)
+            draft.media[index].bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        return draft
     }
+
+    // Write each immutable attachment only once. Publish the new manifest before pruning old files.
     func store(_ draft: ChatDraft, in room: String) throws {
-        if draft.isEmpty { try remove("chat-" + room) }
-        else { try write(draft, key: "chat-" + room) }
+        if draft.isEmpty { try discardChat(room); return }
+        let fm = FileManager.default
+        let folder = mediaDirectory(room)
+        var manifest = draft
+        if !draft.media.isEmpty {
+            try prepareDirectory()
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (index, item) in draft.media.enumerated() {
+                let url = folder.appending(path: item.id.uuidString)
+                if !fm.fileExists(atPath: url.path) {
+                    try item.bytes.write(to: url, options: [.atomic, .completeFileProtection])
+                }
+                manifest.media[index].bytes = Data()
+            }
+        }
+        try write(manifest, key: "chat-" + room)
+        let keep = Set(draft.media.map { $0.id.uuidString })
+        for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where !keep.contains(url.lastPathComponent) {
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    private func discardChat(_ room: String) throws {
+        try remove("chat-" + room)
+        try? FileManager.default.removeItem(at: mediaDirectory(room))
     }
     // A user can leave a conversation and start the next draft before the prior send returns.
     func acknowledge(_ nonce: String, in room: String) throws {
@@ -47,7 +85,7 @@ struct DraftStore {
         guard FileManager.default.fileExists(atPath: path.path),
               try JSONDecoder().decode(Identity.self, from: Data(contentsOf: path, options: .mappedIfSafe)).nonce == nonce
         else { return }
-        try remove("chat-" + room)
+        try discardChat(room)
     }
     func store(_ draft: NoteDraft) throws {
         try write(draft, key: "note-" + draft.id)
