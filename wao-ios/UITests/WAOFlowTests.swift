@@ -23,6 +23,50 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testMessageBannerOpensChat() {
+        let app = launch("-newMessage")
+        let banner = app.buttons["openMessageAlert"]
+        XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 8))
+        XCTAssertFalse(banner.exists)
+        tap(banner)
+        XCTAssertTrue(app.staticTexts["明天见"].waitForExistence(timeout: 6))
+        XCTAssertFalse(banner.exists)
+    }
+
+    func testMessageTapOnColdLaunch() {
+        let app = launch("-pushTap")
+        XCTAssertTrue(app.staticTexts["peerPresence"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["openMessageAlert"].exists)
+    }
+
+    func testMessageWhileEditingNotePreservesDraft() {
+        let app = launch("-editingMessage")
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["newNote"])
+        let body = app.textViews["noteBody"]
+        tap(body)
+        let text = "Draft-" + String(UUID().uuidString.prefix(6))
+        body.typeText(text)
+        let banner = app.buttons["openMessageAlert"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 16))
+        banner.tap()
+        XCTAssertTrue(app.staticTexts["明天见"].waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.element(boundBy: 0))
+        tap(app.tabBars.buttons["小记"])
+        tap(app.buttons["localDraft"].firstMatch)
+        XCTAssertEqual(body.value as? String, text)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
+    }
+
+    func testMessageSettings() {
+        let app = launch()
+        tap(app.buttons["account"])
+        tap(app.buttons["messageSettings"])
+        XCTAssertTrue(app.staticTexts["模拟器测试中"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["打开系统通知设置"].exists)
+    }
+
     func testReadReceiptsAndPresence() {
         let app = launch("-peerReads")
         tap(app.buttons["room-chat"])

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct InboxView: View {
     @EnvironmentObject private var space: Workspace
-    @State private var path: [Conversation] = []
+    @Binding var path: [Conversation]
     @State private var creating = false
     @State private var search = ""
     private enum Filter: String, CaseIterable {
@@ -109,7 +109,7 @@ struct InboxView: View {
             }
             .refreshable { await space.refreshInbox() }
             .navigationDestination(for: Conversation.self) { chat in
-                ConversationView(chat: chat).toolbar(.hidden, for: .tabBar)
+                ConversationView(chat: chat).id(chat.id).toolbar(.hidden, for: .tabBar)
             }
             .sheet(isPresented: $creating) {
                 ContactsView { chat in

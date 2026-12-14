@@ -30,6 +30,7 @@ final class FixtureProtocol: URLProtocol {
     ]
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
+    private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
     private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
@@ -92,7 +93,7 @@ final class FixtureProtocol: URLProtocol {
     private static func route(_ path: String, _ method: String, _ json: Object) -> (Int, Any) {
         let member: Object = ["id":"demo","name":"阿林","initial":"林","color":"#4358d6","role":"成员"]
         let profile: Object = ["accountId":"fixture", "member":member]
-        let room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
+        var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
                             "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
         let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
                              "direct":false,"pinned":false,"muted":false,"readSeq":3,"unread":0,"preview":"提纲已经整理好了。"]
@@ -113,6 +114,17 @@ final class FixtureProtocol: URLProtocol {
         case ("POST", "/api/auth/email/login"): return (200, profile)
         case ("POST", "/api/auth/logout"): return (200, NSNull())
         case ("GET", "/api/conversations"):
+            inboxLoads += 1
+            let args = ProcessInfo.processInfo.arguments
+            if (args.contains("-newMessage") && inboxLoads >= 2) ||
+                (args.contains("-editingMessage") && inboxLoads >= 4) {
+                room["latestUnreadSeq"] = 4
+                room["lastSeq"] = 4
+                if messages.count == 3 {
+                    messages.append(["seq":4,"senderId":"peer","author":"小雨","body":"明天见",
+                                     "createdAt":"2026-11-19T09:39:00","revision":1,"recalled":false])
+                }
+            }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
             var result: Object = ["rooms":[room,group],"people":[person]]
             if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {

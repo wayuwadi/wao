@@ -109,6 +109,14 @@ struct NoteEditor: View {
                 }
             }
         }
+        .overlay(alignment: .top) { MessageAlertOverlay() }
+        .onAppear { space.editingNote = true }
+        .onDisappear { space.editingNote = false }
+        .onChange(of: space.notificationRoom) {
+            guard space.notificationRoom != nil, !saving else { return }
+            if persist() { dismiss() }
+            else { space.notificationRoom = nil }
+        }
     }
 
     private func appendLine(_ prefix: String) {

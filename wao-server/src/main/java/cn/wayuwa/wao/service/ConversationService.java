@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,7 @@ public class ConversationService {
     private static final Pattern CLIENT_VERSION = Pattern.compile("^[0-9A-Za-z.+-]{1,64}$");
 
     private final ConversationMapper db;
+    private final ApplicationEventPublisher events;
     private final CallMapper calls;
     private final VaultCryptoService crypto;
     private final DesktopReleaseVersionService releaseVersions;
@@ -36,16 +38,28 @@ public class ConversationService {
         this(db, calls, crypto, null);
     }
 
+    public ConversationService(ConversationMapper db, CallMapper calls, VaultCryptoService crypto,
+                               DesktopReleaseVersionService releaseVersions) {
+        this(db, calls, crypto, releaseVersions, event -> {});
+    }
+
     @Autowired
     public ConversationService(
             ConversationMapper db,
             CallMapper calls,
             VaultCryptoService crypto,
-            DesktopReleaseVersionService releaseVersions) {
+            DesktopReleaseVersionService releaseVersions,
+            ApplicationEventPublisher events) {
+        this.events = events;
         this.crypto = crypto;
         this.calls = calls;
         this.db = db;
         this.releaseVersions = releaseVersions;
+    }
+
+    private void advance(String room, long seq) {
+        db.advance(room, seq);
+        events.publishEvent(new IPhonePushService.Message(room, seq));
     }
 
     public Long avatarVersion(String me) { return db.avatarVersion(me); }
@@ -392,7 +406,7 @@ public class ConversationService {
         if (last == null || db.hook(hash) == null) throw new NotFoundException("Webhook 不可用");
         long seq = last + 1;
         db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body,richBody);
-        db.advance(hook.roomId(),seq);
+        advance(hook.roomId(), seq);
         return seq;
     }
 
@@ -456,7 +470,7 @@ public class ConversationService {
         long seq = access.lastSeq() + 1;
         db.insert(room, seq, sender, token, "任务评论提及", null, null, null);
         db.setTaskCommentSource(room, seq, task, sub, comment);
-        db.advance(room, seq);
+        advance(room, seq);
     }
 
     @Transactional(readOnly = true)
@@ -496,7 +510,7 @@ public class ConversationService {
             }
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
-        db.advance(room, seq);
+        advance(room, seq);
         return seq;
     }
 

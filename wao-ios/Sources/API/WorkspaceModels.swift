@@ -77,6 +77,7 @@ struct Room: Identifiable, Decodable {
     let id, title, updatedAt: String
     let direct, pinned, muted: Bool
     let unread, lastSeq, readSeq: Int
+    let joinedSeq, latestUnreadSeq: Int?
     let preview: String?
     let manualUnread: Bool?
     let avatarVersion: Int?

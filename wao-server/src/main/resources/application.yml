@@ -66,6 +66,12 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 wao:
+  apns:
+    environment: ${WAO_APNS_ENVIRONMENT:}
+    team: ${WAO_APNS_TEAM:}
+    key-id: ${WAO_APNS_KEY_ID:}
+    key-file: ${WAO_APNS_KEY_FILE:}
+    topic: ${WAO_APNS_TOPIC:cn.wayuwa.wao.iphone}
   codex-quota:
     enabled: ${WAO_CODEX_QUOTA_ENABLED:false}
     executable: ${WAO_CODEX_QUOTA_EXECUTABLE:codex}

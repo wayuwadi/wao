@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct WAOApp: App {
+    @UIApplicationDelegateAdaptor(PhoneNotifications.self) private var notifications
     @StateObject private var session = SessionStore()
 
     var body: some Scene {
@@ -15,6 +16,10 @@ struct WAOApp: App {
                 case .signedIn(let profile):
                     RootView(session: session, profile: profile)
                 }
+            }
+            .environmentObject(notifications)
+            .onChange(of: session.state) {
+                if session.state == .signedOut { notifications.disconnect() }
             }
             .tint(Color.wao)
             .task {

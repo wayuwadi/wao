@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
 
-from iphone_ota import BUNDLE, profile_info, stage, unpack, verify
+from iphone_ota import BUNDLE, profile_info, signing_rights, stage, unpack, verify
 
 
 class OTATests(unittest.TestCase):
@@ -31,6 +31,16 @@ class OTATests(unittest.TestCase):
         self.assertEqual(profile_info(self.profile, BUNDLE)[3], 1)
         with self.assertRaises(ValueError):
             profile_info(self.profile, "cn.other.app")
+
+    def test_push_rights_follow_profile(self):
+        team, app_id, _, _ = profile_info(self.profile, BUNDLE)
+        self.assertNotIn("aps-environment", signing_rights(self.profile, team, app_id))
+        for value in ("development", "production"):
+            self.profile["Entitlements"]["aps-environment"] = value
+            self.assertEqual(signing_rights(self.profile, team, app_id)["aps-environment"], value)
+        self.profile["Entitlements"]["aps-environment"] = "unknown"
+        with self.assertRaises(ValueError):
+            signing_rights(self.profile, team, app_id)
 
     def test_reject_invalid_profiles(self):
         for override in [dict(ExpirationDate=datetime(2000, 1, 1)), dict(ProvisionedDevices=[]),

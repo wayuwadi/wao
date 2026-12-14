@@ -64,6 +64,9 @@ final class Workspace: ObservableObject {
     let avatars = ChatPictures(megabytes: 6)
     #endif
     @Published var recentEmoji: [ChatEmoji] = []
+    @Published var banner: MessageAlert?
+    @Published var notificationRoom: String?
+    @Published var editingNote = false
     @Published var inbox = Inbox(rooms: [], people: [])
     @Published var notes: [Note] = []
     @Published var inboxError: String?
@@ -72,6 +75,7 @@ final class Workspace: ObservableObject {
     @Published var loadedNotes = false
     @Published var localNotes: [NoteDraft] = []
     @Published var draftError: String?
+    @Published private(set) var inboxRevision = 0
     private var inboxRequest = 0
     private var notesRequest = 0
 
@@ -100,6 +104,7 @@ final class Workspace: ObservableObject {
             let result: Inbox = try await api.get("/api/conversations?client=ios")
             guard !Task.isCancelled, request == inboxRequest else { return }
             inbox = result
+            inboxRevision += 1
             inboxError = nil
         } catch {
             guard !Task.isCancelled, request == inboxRequest else { return }

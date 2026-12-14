@@ -48,6 +48,17 @@ def read_profile(path):
     return plistlib.loads(run("security", "cms", "-D", "-i", path))
 
 
+def signing_rights(profile, team, app_id):
+    allowed = profile["Entitlements"]
+    rights = {"application-identifier": app_id, "com.apple.developer.team-identifier": team,
+              "get-task-allow": allowed.get("get-task-allow", False)}
+    if "aps-environment" in allowed:
+        if allowed["aps-environment"] not in ("development", "production"):
+            raise ValueError("描述文件的推送环境无效。")
+        rights["aps-environment"] = allowed["aps-environment"]
+    return rights
+
+
 def sign_main(tmp, path, bundle):
     profile = read_profile(path)
     team, app_id, _, _ = profile_info(profile, bundle)
@@ -68,9 +79,7 @@ def sign_main(tmp, path, bundle):
     subprocess.run(["bash", "scripts/build-iphone.sh", "package"], cwd=ios, check=True)
     app = ios / "DerivedData/Build/Products/Release-iphoneos/WAO.app"
     shutil.copyfile(path, app / "embedded.mobileprovision")
-    # This target has no extensions or optional capabilities.
-    entitlements = {"application-identifier": app_id, "com.apple.developer.team-identifier": team,
-                    "get-task-allow": profile["Entitlements"].get("get-task-allow", False)}
+    entitlements = signing_rights(profile, team, app_id)
     rights = tmp / "rights.plist"
     rights.write_bytes(plistlib.dumps(entitlements))
     subprocess.run(["codesign", "--sign", identity, "--entitlements", rights, "--generate-entitlement-der",
@@ -122,6 +131,9 @@ def verify(app, tmp, bundle):
     date = datetime.strptime(end.decode().strip(), "notAfter=%b %d %H:%M:%S %Y GMT").replace(tzinfo=timezone.utc)
     if date <= datetime.now(timezone.utc):
         raise ValueError("签名证书已过期。")
+    if rights.get("aps-environment") != profile["Entitlements"].get("aps-environment"):
+        raise ValueError("应用签名和描述文件的推送权限不一致，请重新签名。")
+    print("Apple 推送环境", rights.get("aps-environment", "无，仅支持应用内提醒"))
     print("描述文件登记设备数", count)
     return dict(version=version, build=build, bundle=bundle, expires=min(expiry, int(date.timestamp()))), team, app_id
 

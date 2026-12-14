@@ -6,8 +6,38 @@ struct RootView: View {
     @StateObject private var workspace: Workspace
     @Environment(\.scenePhase) private var phase
     @State private var tab = 0
+    @State private var path: [Conversation] = []
+    @State private var alerts = MessageAlerts()
     @StateObject private var updates = PhoneUpdates()
     @AppStorage("autoCheckPhoneBuild") private var automatic = true
+    @AppStorage("messageBanners") private var banners = true
+    @EnvironmentObject private var notifications: PhoneNotifications
+    private var visible: String? { tab == 0 ? path.last?.id : nil }
+
+    private func openRequestedChat() {
+        guard !workspace.editingNote, let room = workspace.notificationRoom else { return }
+        workspace.notificationRoom = nil
+        workspace.banner = nil
+        guard let chat = workspace.inbox.destination(room, me: workspace.me) else { return }
+        tab = 0
+        if path.last?.id != chat.id { path = [chat] }
+    }
+
+    private func receivedInbox() {
+        guard phase == .active else { return }
+        let inbox = workspace.inbox
+        notifications.badge(inbox.badge)
+        let next = alerts.update(inbox, me: workspace.me, visible: visible)
+        if notifications.pending != nil {
+            let target = notifications.destination(in: inbox, me: workspace.me)
+            notifications.pending = nil
+            if let target { workspace.notificationRoom = target.id; return }
+        }
+        if let banner = workspace.banner, !inbox.rooms.contains(where: {
+            $0.id == banner.room && !$0.muted && $0.latestUnreadSeq == banner.seq && $0.unread > 0
+        }) { workspace.banner = nil }
+        if let next, banners { workspace.banner = next }
+    }
 
     init(session: SessionStore, profile: AuthSession) {
         self.session = session
@@ -17,12 +47,34 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            InboxView()
+            InboxView(path: $path)
                 .tabItem { Label("消息", systemImage: "bubble.left.and.bubble.right.fill") }
-                .badge(workspace.inbox.rooms.filter { !$0.muted }.reduce(0) { $0 + $1.unread })
+                .badge(workspace.inbox.badge)
                 .tag(0)
             NavigationStack { NotesView() }
                 .tabItem { Label("小记", systemImage: "note.text") }.tag(1)
+        }
+        .overlay(alignment: .top) {
+            if !workspace.editingNote { MessageAlertOverlay() }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in new != nil }
+        .task(id: workspace.banner) {
+            guard workspace.banner != nil else { return }
+            do { try await Task.sleep(for: .seconds(5)); workspace.banner = nil } catch {}
+        }
+        .onChange(of: visible) { if visible == workspace.banner?.room { workspace.banner = nil } }
+        .onChange(of: workspace.notificationRoom) { openRequestedChat() }
+        .onChange(of: workspace.editingNote) { openRequestedChat() }
+        .onChange(of: workspace.inboxRevision) { receivedInbox() }
+        .task(id: phase) {
+            if phase == .active { await notifications.connect(workspace.api, profile: profile) }
+            else {
+                workspace.banner = nil
+                if notifications.registered { alerts = MessageAlerts() }
+            }
+        }
+        .onChange(of: notifications.refresh) {
+            if phase == .active { Task { await workspace.refreshInbox() } }
         }
         .environmentObject(workspace)
         .environmentObject(session)
@@ -35,11 +87,11 @@ struct RootView: View {
             }
         }
         .onDisappear { updates.stop() }
-        .task(id: phase == .active ? tab : -1) {
+        .task(id: phase == .active) {
             guard phase == .active else { workspace.pauseInbox(); return }
             while !Task.isCancelled {
                 await workspace.refreshInbox()
-                try? await Task.sleep(for: .seconds(tab == 0 ? 4 : 12))
+                try? await Task.sleep(for: .seconds(4))
             }
         }
     }
@@ -48,12 +100,16 @@ struct RootView: View {
 struct AccountMenu: View {
     @EnvironmentObject var session: SessionStore
     @State private var confirm = false
+    @State private var notificationSheet = false
     @State private var versionSheet = false
     @EnvironmentObject private var updates: PhoneUpdates
     var body: some View {
         if case .signedIn(let profile) = session.state {
             Menu {
                 Text(profile.member.name)
+                Button { notificationSheet = true } label: {
+                    Label("消息提醒", systemImage: "bell")
+                }.accessibilityIdentifier("messageSettings")
                 Button { versionSheet = true } label: {
                     Label(updates.offered.map { "发现新版 " + $0.version } ?? "版本与更新", systemImage: "arrow.up.circle")
                 }.accessibilityIdentifier("showUpdates")
@@ -70,6 +126,7 @@ struct AccountMenu: View {
                         }
                     }
             }
+            .sheet(isPresented: $notificationSheet) { MessageNotificationSettings() }
             .sheet(isPresented: $versionSheet) { UpdateSheet() }
             .accessibilityLabel("账号").accessibilityIdentifier("account")
             .confirmationDialog("退出后，草稿将保留在本机，重新登录此账号后可继续编辑。", isPresented: $confirm, titleVisibility: .visible) {

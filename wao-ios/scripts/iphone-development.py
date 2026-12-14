@@ -150,6 +150,8 @@ def install(ref):
         raise ValueError("设备编号无效，未安装。")
     with tempfile.TemporaryDirectory(dir=HOME) as tmp:
         app = prepare(Path(tmp), ref)
+        push = os.environ.get("WAO_IPHONE_PUSH") == "1"
+        signing = ["CODE_SIGN_ENTITLEMENTS=Push.entitlements"] if push else []
         for n in dict.fromkeys(selection):
             phone = phones[int(n) - 1]
             dest = phone["hardwareProperties"]["udid"]
@@ -158,7 +160,7 @@ def install(ref):
                             "-configuration", "Debug", "-destination", "platform=iOS,id=" + dest,
                             "-derivedDataPath", derived, "-allowProvisioningUpdates",
                             "-allowProvisioningDeviceRegistration", "DEVELOPMENT_TEAM=" + team,
-                            "CODE_SIGN_STYLE=Automatic", "build"], cwd=app, check=True)
+                            "CODE_SIGN_STYLE=Automatic", *signing, "build"], cwd=app, check=True)
             product = derived / "Build/Products/Debug-iphoneos/WAO.app"
             info = plistlib.loads((product / "Info.plist").read_bytes())
             if (info["CFBundleIdentifier"] != bundle() or
@@ -167,6 +169,12 @@ def install(ref):
             subprocess.run(["codesign", "--verify", "--strict", product], check=True)
             profile = plistlib.loads(subprocess.check_output(
                 ["security", "cms", "-D", "-i", product / "embedded.mobileprovision"]))
+            if push:
+                rights = plistlib.loads(subprocess.check_output(
+                    ["codesign", "-d", "--entitlements", "-", "--xml", product], stderr=subprocess.DEVNULL))
+                if (rights.get("aps-environment") != "development" or
+                        profile["Entitlements"].get("aps-environment") != "development"):
+                    raise ValueError("未取得开发推送权限，已取消安装。")
             expires = profile["ExpirationDate"]
             if (team not in profile["TeamIdentifier"] or dest not in profile.get("ProvisionedDevices", [])
                     or expires <= datetime.utcnow()):
