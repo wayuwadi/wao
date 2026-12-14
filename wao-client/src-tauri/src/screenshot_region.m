@@ -96,8 +96,7 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
   @autoreleasepool {
     if (@available(macOS 14.0, *)) {
       if (!CGPreflightScreenCaptureAccess()) return NULL;
-      NSWindow *win = (__bridge NSWindow *)nsWindow;
-      if (!win) return NULL;
+      if (!nsWindow) return NULL;
       WaoRegion *region = [WaoRegion new];
       __block NSInteger number = 0, borderNumber = 0;
       SCStreamConfiguration *cfg = [SCStreamConfiguration new];
@@ -120,8 +119,10 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
       region.gif = gif;
       region.frames = [NSMutableArray array];
       region.times = [NSMutableArray array];
-      region.window = win;
       wao_run_on_main_sync(^{
+        WaoCapturePanel *win = wao_overlay(nsWindow);
+        if (!win.visible) return;
+        region.window = win;
         number = win.windowNumber;
         region.original = win.frame;
         NSRect box = NSMakeRect(dx + x, NSMaxY(region.original) - y - h, w, h);
@@ -154,6 +155,7 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         if (bottom < NSMinY(screen)) bottom = NSMaxY(screen)-height;
         [win setFrame:NSMakeRect(left,bottom,width,height) display:YES];
       });
+      if (!region.window) return NULL;
       // Resolve both windows after ordering the border. macOS may animate its
       // initial frame inside the crop even when its final bounds are outside.
       SCDisplay *display = nil;

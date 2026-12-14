@@ -1688,6 +1688,12 @@ fn menu_bar_icon() -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(pixels, width as u32, height as u32)
 }
 
+// The state plugin shows and activates even newly created windows by default.
+// Capture shells (including standby) and pins manage their own visibility.
+fn restore_window_state(label: &str) -> bool {
+    !label.starts_with("quick-note-") && !label.starts_with("screenshot-")
+}
+
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(feature = "live-dev")]
@@ -1717,7 +1723,7 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().with_filter(|label| !label.starts_with("quick-note-")).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_filter(restore_window_state).build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -1911,6 +1917,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_restore_never_surfaces_capture_or_preload_windows() {
+        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id"] {
+            assert!(!restore_window_state(label));
+        }
+        for label in ["main", "chat-id", "reader-id"] {
+            assert!(restore_window_state(label));
+        }
+    }
 
     #[test]
     fn chat_window_icon_asset_embeds_cleanly() {

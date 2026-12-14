@@ -38,6 +38,9 @@ extern "C" {
     ) -> i32;
     fn wao_screenshot_configure_overlay_window(ns_window: *mut std::ffi::c_void, x: f64, y: f64) -> i32;
     fn wao_screenshot_show_overlay(ns_window: *mut std::ffi::c_void);
+    fn wao_screenshot_focus_overlay(owner: *mut std::ffi::c_void);
+    fn wao_screenshot_hide_overlay(owner: *mut std::ffi::c_void) -> i32;
+    fn wao_screenshot_overlay_visible(owner: *mut std::ffi::c_void, require_key: i32) -> i32;
     fn wao_screenshot_configure_pin_window(
         ns_window: *mut std::ffi::c_void,
         all_spaces: i32,
@@ -620,6 +623,35 @@ fn configure_overlay_native(w: &tauri::WebviewWindow, x: f64, y: f64) -> bool {
     }
 }
 
+// The hidden Tauri owner must never be activated. All macOS overlay
+// operations, including F3 and restoring after a save, target the panel.
+fn focus_overlay(w: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        unsafe { wao_screenshot_focus_overlay(ns) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = w.set_focus();
+}
+
+fn hide_overlay(w: &tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    return w
+        .ns_window()
+        .is_ok_and(|ns| unsafe { wao_screenshot_hide_overlay(ns) == 1 });
+    #[cfg(not(target_os = "macos"))]
+    return w.is_visible().unwrap_or(false) && w.hide().is_ok();
+}
+
+fn overlay_visible(w: &tauri::WebviewWindow, require_key: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return w.ns_window().is_ok_and(|ns| unsafe {
+        wao_screenshot_overlay_visible(ns, require_key.into()) == 1
+    });
+    #[cfg(not(target_os = "macos"))]
+    return w.is_visible().unwrap_or(false) && (!require_key || w.is_focused().unwrap_or(false));
+}
+
 fn show_overlay(w: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
@@ -951,8 +983,7 @@ pub(crate) fn start_capture_internal(
             return Err("截图已取消".into());
         }
         show_overlay(&win);
-        // These WebViews are created unfocused so preloading won't take over
-        // another app. Making the NSWindow key alone doesn't focus WKWebView.
+        #[cfg(not(target_os = "macos"))]
         let _ = win.as_ref().set_focus();
         let _ = win.eval("window.dispatchEvent(new Event('wao-shot-ready'))");
         if is_cursor || focus_target.is_none() {
@@ -960,7 +991,7 @@ pub(crate) fn start_capture_internal(
         }
     }
     if let Some(w) = focus_target {
-        let _ = w.set_focus();
+        focus_overlay(&w);
     }
     Ok(session_id)
 }
@@ -1084,6 +1115,7 @@ fn create_pin(
         .resizable(true)
         .skip_taskbar(true)
         .always_on_top(on_top)
+        .focused(false)
         .visible(false)
         .position(x, y)
         .inner_size(w, h)
@@ -1105,6 +1137,7 @@ fn create_pin(
         let _ = win.show();
     }
     if !restoring {
+        #[cfg(not(target_os = "macos"))]
         let _ = win.set_focus();
         let _ = win.as_ref().set_focus();
         if let Err(error) = state
@@ -1710,7 +1743,9 @@ pub async fn screenshot_refresh(
     if !valid() {
         return Err("当前不可刷新".into());
     }
-    window.hide().map_err(|e| e.to_string())?;
+    if !hide_overlay(&window) {
+        return Err("截图窗口不可见".into());
+    }
     let app = app.clone();
     let expected = session_id.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1730,7 +1765,7 @@ pub async fn screenshot_refresh(
         return Err("截图已取消".into());
     }
     show_overlay(&window);
-    let _ = window.set_focus();
+    focus_overlay(&window);
     let mut displays = result.map_err(|_| "刷新中断")??;
     let mut guard = state.0.lock().map_err(|_| "截图状态锁定")?;
     let session = guard
@@ -1962,9 +1997,8 @@ pub async fn screenshot_finish(
                 continue;
             }
             if label.starts_with(&format!("screenshot-overlay-{session_id}-"))
-                && w.is_visible().unwrap_or(false)
+                && hide_overlay(&w)
             {
-                let _ = w.hide();
                 hidden.push(w);
             }
         }
@@ -2098,7 +2132,7 @@ pub async fn screenshot_finish(
         for w in hidden {
             show_overlay(&w);
         }
-        let _ = window.set_focus();
+        focus_overlay(&window);
         return outcome.map(|_| json!({"ok": false}));
     }
     close_overlay_windows(&app, Some(&session_id));
@@ -2132,7 +2166,12 @@ pub async fn screenshot_finish(
             } else {
                 "main".to_owned()
             };
-            if let Some(target_win) = focus_caller_window(&app, &target_label) {
+            let target = if action == "reference" {
+                app.get_webview_window(&target_label)
+            } else {
+                focus_caller_window(&app, &target_label)
+            };
+            if let Some(target_win) = target {
                 let state = app.state::<ScreenshotState>();
                 let mut guard = state.0.lock().map_err(|_| "截图结果锁定".to_owned())?;
                 guard
@@ -2232,7 +2271,7 @@ pub async fn screenshot_pin_clipboard(
     if let Some(session) = active {
         for (label, win) in app.webview_windows() {
             if label.starts_with(&format!("screenshot-overlay-{session}-"))
-                && win.is_focused().unwrap_or(false)
+                && overlay_visible(&win, true)
             {
                 win.eval("window.dispatchEvent(new Event('wao-pin-selection'))")
                     .map_err(|e| e.to_string())?;
@@ -2407,7 +2446,12 @@ pub async fn screenshot_pin_action(
                     .insert(result_id.clone(), ("main".into(), png));
             }
             let target = action.trim_start_matches("send-");
-            if let Some(main_win) = focus_caller_window(&app, "main") {
+            let recipient = if target == "reference" {
+                app.get_webview_window("main")
+            } else {
+                focus_caller_window(&app, "main")
+            };
+            if let Some(main_win) = recipient {
                 let _ = main_win.emit_to(
                     "main",
                     "screenshot-result",

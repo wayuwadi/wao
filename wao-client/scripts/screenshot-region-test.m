@@ -1,5 +1,5 @@
 // Standalone macOS regression test. No permission prompts or screen reads.
-// clang -fobjc-arc -fblocks -framework AppKit -framework ApplicationServices -framework Vision \
+// clang -fobjc-arc -fblocks -framework AppKit -framework WebKit -framework ApplicationServices -framework Vision \
 //   -framework ImageIO -framework ScreenCaptureKit -framework UniformTypeIdentifiers \
 //   -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreImage -framework QuartzCore screenshot-region-test.m -o "$TMPDIR/wao-region-test" && "$TMPDIR/wao-region-test"
 #import "../src-tauri/src/screenshot_mac.m"
@@ -10,6 +10,7 @@
 // creates empty windows. It never reads the screen or injects input.
 static void testOverlay(void) {
   [NSApplication sharedApplication];
+  pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
   CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
   assert(NSScreen.screens.count);
   for (NSScreen *screen in NSScreen.screens) {
@@ -17,22 +18,31 @@ static void testOverlay(void) {
     NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 64, 64)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     win.releasedWhenClosed = NO;
-    win.ignoresMouseEvents = YES;
+    WKWebView *editor = [[WKWebView alloc] initWithFrame:win.contentView.bounds];
+    [win.contentView addSubview:editor];
     void *ptr = (__bridge void *)win;
     assert(wao_screenshot_configure_overlay_window(ptr, NSMinX(frame), top - NSMaxY(frame)));
     wao_screenshot_show_overlay(ptr);
-    NSWindow *anchor = win.parentWindow;
-    assert([anchor isKindOfClass:NSPanel.class] && anchor.ignoresMouseEvents);
-    assert(anchor.styleMask & NSWindowStyleMaskNonactivatingPanel);
-    assert(win.visible && win.onActiveSpace && NSEqualRects(win.frame, frame));
-    [win orderOut:nil];
-    assert(!win.visible);
+    WaoCapturePanel *panel = wao_overlay(ptr);
+    assert(editor.window == panel && !win.visible);
+    assert(panel.styleMask & NSWindowStyleMaskNonactivatingPanel);
+    assert(panel.canBecomeKeyWindow && !panel.canBecomeMainWindow);
+    assert(panel.visible && panel.onActiveSpace && NSEqualRects(panel.frame, frame));
+    assert(NSEqualRects(editor.frame, panel.contentView.bounds));
+    wao_screenshot_focus_overlay(ptr);
+    assert(wao_screenshot_overlay_visible(ptr, 1));
+    assert(panel.firstResponder == editor);
+    assert(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == front);
+    assert(wao_screenshot_hide_overlay(ptr));
+    assert(!wao_screenshot_overlay_visible(ptr, 0));
     wao_screenshot_show_overlay(ptr);
-    assert(win.visible && win.onActiveSpace && win.parentWindow == anchor);
+    wao_screenshot_focus_overlay(ptr);
+    assert(wao_screenshot_overlay_visible(ptr, 1) && panel.onActiveSpace);
     [win close];
-    assert(!anchor.visible && !win.parentWindow);
+    assert(!panel.visible && !wao_overlay(ptr));
+    assert(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == front);
   }
-  puts("overlay placement, restore and cleanup OK");
+  puts("overlay placement, input, foreground, restore and cleanup OK");
 }
 
 int main(int argc, char **argv) {

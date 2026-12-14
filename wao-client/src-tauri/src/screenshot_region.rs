@@ -194,7 +194,7 @@ fn run(
             .filter(|(label, other)| {
                 label != window.label()
                     && label.starts_with(&format!("screenshot-overlay-{id}-"))
-                    && other.is_visible().unwrap_or(false)
+                    && super::overlay_visible(other, false)
             })
             .collect();
         {
@@ -211,7 +211,7 @@ fn run(
             session.region = Some(capture);
         }
         for (_, other) in others {
-            let _ = other.hide();
+            super::hide_overlay(&other);
         }
         return Ok(vec![]);
     }
@@ -322,7 +322,7 @@ fn restore_windows(
                     super::show_overlay(&peer);
                 }
             }
-            let _ = window.set_focus();
+            super::focus_overlay(&window);
         }
     })
     .map_err(|_| "无法恢复截图窗口")?;
