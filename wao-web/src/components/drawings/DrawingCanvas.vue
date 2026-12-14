@@ -867,6 +867,14 @@ watch(() => props.inactive, (inactive) => {
 })
 watch(pageVisible, (visible) => { if (visible) syncCanvasLibrary(true) })
 watch(pageVisible, (visible) => { if (!visible) { placing.value = undefined; flowOpen.value = false; textStyleEditor.value = undefined; dismissLinks() } })
+// An empty editor still contains a trailing <br>. The rich editor also emits
+// select for edits such as undo that don't fire a native input event.
+function syncEmptyCaret({ target }: Event) {
+  if (target instanceof HTMLElement && target.matches('.excalidraw-wysiwyg')) {
+    target.toggleAttribute('data-wao-empty', !target.textContent)
+  }
+}
+
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
   if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
@@ -927,7 +935,10 @@ onBeforeUnmount(() => {
       @close="tableEditor = undefined" @apply="applyTable" />
     <DrawingHtmlDialog v-if="htmlEditor" :initial="htmlEditor.initial" :file="htmlEditor.file"
       @close="htmlEditor = undefined" @apply="applyHtml" />
-    <div ref="host" class="drawing-host" @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()" @pointerdown.capture="linkPreview = undefined" />
+    <div ref="host" class="drawing-host"
+      @focusin.capture="syncEmptyCaret" @input.capture="syncEmptyCaret" @select.capture="syncEmptyCaret"
+      @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()"
+      @pointerdown.capture="linkPreview = undefined" />
     <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">
       <a :href="linkPreview.href" :title="linkPreview.href" target="_blank" rel="noopener noreferrer">打开链接 ↗</a>
       <button type="button" @click="openTextLink(linkPreview)">编辑链接</button>
@@ -961,6 +972,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.drawing-host :deep(.excalidraw-wysiwyg[data-wao-empty]:focus) { caret-color: transparent; }
+.drawing-host :deep(.excalidraw-wysiwyg[data-wao-empty]:focus::before) {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1lh;
+  vertical-align: top;
+  background: currentColor;
+  pointer-events: none;
+}
 .drawing-host :deep(.excalidraw:has(.wao-html-active) .selected-shape-actions),
 .drawing-host :deep(.excalidraw-hyperlinkContainer:has(a[href^="https://wao-html.invalid/page"])) { display: none; }
 .drawing-host :deep(.wao-html-hint) { display: grid; width: 100%; height: 100%; place-items: center; text-align: center; background: var(--wao-bg-input); color: var(--wao-text-3); overflow-wrap: anywhere; }

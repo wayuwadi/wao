@@ -17,6 +17,28 @@ vi.mock('@excalidraw/excalidraw', () => ({
 vi.mock('react-dom/client', () => ({ createRoot: () => ({ render, unmount: vi.fn() }) }))
 vi.mock('@/utils/drawingTidyClient', () => ({ calculateDrawingTidy: calculate }))
 
+it('空白文字聚焦即标记插入点，输入后交回系统光标，删空或撤销后恢复', () => {
+  const wrapper = mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: 'caret', name: '测试画布', snapMode: 'objects' },
+  })
+  const editor = document.createElement('div')
+  editor.className = 'excalidraw-wysiwyg'
+  editor.append(document.createElement('br'))
+  wrapper.get('.drawing-host').element.append(editor)
+  const empty = () => editor.hasAttribute('data-wao-empty')
+  editor.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+  expect(empty()).toBe(true)
+  expect(editor.textContent).toBe('')
+  editor.prepend('中文\n')
+  editor.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+  expect(empty()).toBe(false)
+  editor.firstChild!.remove()
+  editor.dispatchEvent(new Event('select'))
+  expect(empty()).toBe(true)
+  expect(wrapper.emitted('change')).toBeUndefined()
+  wrapper.unmount()
+})
+
 it('预览不写入画布，过期结果被拒绝，应用时只生成一笔撤销记录', async () => {
   const wrapper = mount(DrawingCanvas, {
     props: { sceneJson: '{}', sceneKey: 'tidy', name: '测试画布', snapMode: 'objects' },
