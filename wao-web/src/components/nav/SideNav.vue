@@ -62,7 +62,7 @@ const pointerInPopover = ref(false)
 let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
 let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
 const canPreviewChat = computed(
-  () => !isMobile.value && activeItem.value !== 'communication' && conversations.unread > 0,
+  () => !isMobile.value && activeItem.value !== 'communication' && conversations.visibleRooms.length > 0,
 )
 function clearPreviewTimers() {
   clearTimeout(previewOpenTimer)
@@ -82,6 +82,14 @@ function scheduleClosePreview() {
       chatPreviewOpen.value = false
     }
   }, 220)
+}
+async function openQuickChat(id: NavItemId, event: KeyboardEvent) {
+  if (id !== 'communication' || !canPreviewChat.value) return
+  event.preventDefault()
+  clearPreviewTimers()
+  chatPreviewOpen.value = true
+  await nextTick()
+  document.querySelector<HTMLTextAreaElement>('.nav-chat-input')?.focus()
 }
 function onItemEnter(id: NavItemId) {
   if (id !== 'communication') return
@@ -195,7 +203,8 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="activeItem === id ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
-          :title="id === 'communication' && !isMobile ? '消息（双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          :title="id === 'communication' && !isMobile ? '消息（悬停快捷发送，双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          @keydown.down="openQuickChat(id, $event)"
           @mouseenter="onItemEnter(id)" @mouseleave="onItemLeave(id)"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
           <span class="side-nav-icon">

@@ -87,12 +87,18 @@ final class Workspace: ObservableObject {
         catch { draftError = "无法读取本机草稿，请检查设备存储" }
     }
 
+    func pauseInbox() {
+        inboxRequest += 1
+        inbox.onlineByMember = nil
+        inbox.activityByMember = nil
+    }
+
     func refreshInbox() async {
         inboxRequest += 1
         let request = inboxRequest
         do {
-            let result: Inbox = try await api.get("/api/conversations")
-            guard request == inboxRequest else { return }
+            let result: Inbox = try await api.get("/api/conversations?client=ios")
+            guard !Task.isCancelled, request == inboxRequest else { return }
             inbox = result
             inboxError = nil
         } catch {

@@ -18,6 +18,15 @@ struct Inbox: Decodable {
     let rooms: [Room]
     let people: [Person]
     var onlineByMember: [String: Bool]?
+    var activityByMember: [String: String]?
+    func online(_ id: String) -> Bool? {
+        if let value = onlineByMember?[id] { return value }
+        switch activityByMember?[id] {
+        case "WAO", "COMPUTER", "MOBILE", "IDLE", "AWAY", "ONLINE": return true
+        case "OFFLINE": return false
+        default: return nil
+        }
+    }
     struct Person: Decodable {
         let roomId, memberId, name: String
         let avatarVersion: Int?
@@ -39,7 +48,7 @@ struct ChatStatus {
     init(_ chat: Conversation, inbox: Inbox, me: String) {
         direct = chat.direct
         peers = inbox.people.filter { $0.roomId == chat.id && $0.memberId != me }
-        online = chat.direct && peers.count == 1 ? inbox.onlineByMember?[peers[0].memberId] : nil
+        online = chat.direct && peers.count == 1 ? inbox.online(peers[0].memberId) : nil
     }
 
     struct Receipt: Equatable {

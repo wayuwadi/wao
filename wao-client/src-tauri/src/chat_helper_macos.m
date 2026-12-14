@@ -311,6 +311,14 @@ static BOOL IsDigitsOnly(NSString *value) {
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     self.schemeHandler = [[WaoChatSchemeHandler alloc] initWithPort:self.port token:self.token];
     [config setURLSchemeHandler:self.schemeHandler forURLScheme:kScheme];
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (version.length) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:@[version] options:0 error:nil];
+        NSString *source = [NSString stringWithFormat:@"window.waoChatVersion = %@[0];",
+            [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+        [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    }
     [config.userContentController addScriptMessageHandler:self name:@"waoChatBridge"];
 
     NSRect frame = NSMakeRect(0, 0, 1040, 760);

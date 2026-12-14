@@ -1149,6 +1149,30 @@ describe('聊天发送与阅读', () => {
     expect(w.get('.im-draft-file').text()).toContain('说明.txt')
   })
 
+  it('优先显示本机安装版本，私聊标题随状态刷新且未知时不猜测离线', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const people = [
+      { roomId: 'r', memberId: 'b', name: '我', clientVersion: '1.0.0', joinedSeq: 0, readSeq: 0 },
+      { roomId: 'r', memberId: 'other', name: '对方', clientVersion: '2.0.0', joinedSeq: 0, readSeq: 0 },
+    ]
+    window.waoChatVersion = '2.0.0-alpha.1649'
+    try {
+      w = mount(RoomThread, { props: { room, people, title: '测试', contacts: [], visible: true } })
+      expect(w.get('.im-own-version').text()).toBe('我 v2.0.0-alpha.1649')
+      expect(w.get('.im-presence').text()).toBe('状态未知')
+      const snapshot = { rooms: [room], people, calls: [] }
+      vi.mocked(useConversations().refresh).mockRestore()
+      vi.spyOn(api, 'inbox').mockResolvedValueOnce({ ...snapshot, activityByMember: { other: 'MOBILE' } })
+        .mockResolvedValueOnce({ ...snapshot, onlineByMember: { other: false } })
+      await useConversations().refresh()
+      expect(w.get('.im-presence').text()).toBe('手机在线')
+      await useConversations().refresh()
+      expect(w.get('.im-presence').text()).toBe('离线')
+    } finally {
+      delete window.waoChatVersion
+    }
+  })
+
   it('单聊标题显示对方版本号，未升级时点击仅预填提醒不自动发送', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)

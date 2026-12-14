@@ -19,7 +19,9 @@ declare global {
     waoOpenCaptureSettings?: () => Promise<void>
     waoCaptureChat?: (filename: string, mode?: 'gif' | 'scroll' | 'ocr', acceptDraft?: (file: File) => string) => Promise<File | null>
     waoOpenExternalLink?: (url: string) => Promise<void>
+    waoChatVersion?: string
     waoDesktop?: {
+      installedVersion?: string
       focusWorkspace?(): Promise<void>
       startScreenshot?(options?: {
         acceptDraft?: (file: File) => string

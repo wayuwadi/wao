@@ -20,9 +20,11 @@ function readHistory(): string[] {
   }
 }
 const history = ref(readHistory())
-const recent = computed(() => history.value.flatMap(key => itemsByKey.get(key) ?? []))
+const daily = pack.items.filter(item => item.daily)
+const standard = pack.items.filter(item => !item.daily)
+const recent = computed(() => history.value.flatMap(key => itemsByKey.get(key) ?? []).filter(item => !item.daily))
 function select(item: ChatEmoji) {
-  if (key) {
+  if (key && !item.daily) {
     history.value = [...new Set([item.key, ...readHistory(), ...history.value])].slice(0, itemLimit)
     try {
       localStorage.setItem(key, JSON.stringify(history.value))
@@ -47,7 +49,7 @@ const items = computed(() => {
 })
 const showRecent = computed(() => !query.value.trim() && recent.value.length > 0)
 const grids = computed(() => showRecent.value
-  ? [{ label: '最近使用', items: recent.value }, { label: '全部表情', items: items.value }]
+  ? [{ label: '', items: daily }, { label: '最近使用', items: recent.value }, { label: '默认表情', items: standard }]
   : [{ label: '', items: items.value }])
 onMounted(() => document.addEventListener('pointerdown', outside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))

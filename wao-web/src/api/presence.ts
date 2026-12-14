@@ -1,6 +1,6 @@
 import { http, type ApiResponse } from './http'
 
-export type Activity = 'WAO' | 'COMPUTER' | 'IDLE' | 'AWAY' | 'ONLINE' | 'OFFLINE'
+export type Activity = 'WAO' | 'COMPUTER' | 'MOBILE' | 'IDLE' | 'AWAY' | 'ONLINE' | 'OFFLINE'
 export type PresenceMode = 'FULL' | 'WAO' | 'ONLINE' | 'HIDDEN'
 export interface PresencePolicy { mode: PresenceMode; revision: string }
 const path = '/api/conversations/presence'

@@ -30,6 +30,10 @@ describe('聊天行内表情', () => {
     const reopened = mount(ChatEmojiPicker, { props: { historyScope } })
     const other = mount(ChatEmojiPicker, { props: { historyScope: 'other:member-a' } })
     try {
+      expect(reopened.findAll('button').slice(0, 5).map(button => button.attributes('aria-label')))
+        .toEqual(['喝水', '休息', '撒尿', '工作', '下楼转转'])
+      await reopened.get('button[aria-label="下楼转转"]').trigger('click')
+      expect(reopened.emitted('select')?.[0]?.[0]).toMatchObject({ key: 'WAO_WALK', daily: true })
       expect(reopened.get('[aria-label="最近使用"]').findAll('button').map(button => button.attributes('aria-label')))
         .toEqual(['呲牙', '微笑'])
       expect(other.find('[aria-label="最近使用"]').exists()).toBe(false)

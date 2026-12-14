@@ -83,6 +83,14 @@ import UIKit
         #expect(before.receipt(for: 4)?.label == "已读")
         #expect(before.receipt(for: 5)?.label == "未读")
         #expect(before.online == nil)
+        for state in ["WAO", "COMPUTER", "MOBILE", "IDLE", "AWAY", "ONLINE"] {
+            inbox.activityByMember = ["b":state]
+            #expect(ChatStatus(direct, inbox: inbox, me: "me").online == true)
+        }
+        inbox.activityByMember = ["b":"OFFLINE"]
+        #expect(ChatStatus(direct, inbox: inbox, me: "me").online == false)
+        inbox.activityByMember = ["b":"UNRECOGNIZED"]
+        #expect(ChatStatus(direct, inbox: inbox, me: "me").online == nil)
         inbox.onlineByMember = ["b":true]
         #expect(ChatStatus(direct, inbox: inbox, me: "me").online == true)
         let legacy = try JSONDecoder().decode(Inbox.self, from: Data(
@@ -224,6 +232,16 @@ import UIKit
         #expect(FixtureProtocol.lastRequest?.url?.query == nil)
         let receipt = try await api.post(ChatDraft(photo: smaller), to: "chat", progress: { _ in })
         #expect(receipt == 42)
+    }
+
+    @Test func dailyEmoji() throws {
+        let daily = Array(ChatEmoji.items.prefix(5))
+        #expect(daily.map(\.label) == ["喝水", "休息", "撒尿", "工作", "下楼转转"])
+        for item in daily {
+            #expect(item.image != nil)
+            let result = ChatEmoji.outgoing(item.token)
+            #expect(ChatEmoji.parts(result.text, rich: result.html).first?.1?.key == item.key)
+        }
     }
 
     @Test func workspaceEmojiMarkup() async throws {

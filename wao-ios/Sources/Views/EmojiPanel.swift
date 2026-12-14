@@ -9,7 +9,7 @@ struct EmojiPanel: View {
     let choose: (String) -> Void
     private let columns = [GridItem(.adaptive(minimum: 42), spacing: 4)]
     private var matches: [ChatEmoji] {
-        guard !search.trimmed.isEmpty else { return ChatEmoji.items }
+        guard !search.trimmed.isEmpty else { return ChatEmoji.items.filter { $0.daily != true } }
         return ChatEmoji.items.filter {
             $0.label.localizedCaseInsensitiveContains(search.trimmed) || $0.key.localizedCaseInsensitiveContains(search.trimmed)
         }
@@ -20,7 +20,7 @@ struct EmojiPanel: View {
             HStack(spacing: 8) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索飞书表情", text: $search).autocorrectionDisabled()
+                    TextField("搜索表情", text: $search).autocorrectionDisabled()
                         .textInputAutocapitalization(.never).submitLabel(.search)
                     if !search.isEmpty {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -34,7 +34,13 @@ struct EmojiPanel: View {
                 }
             }.padding(.horizontal, 6)
             ScrollView {
-                if !space.recentEmoji.isEmpty && search.isEmpty {
+                if search.trimmed.isEmpty {
+                    HStack {
+                        ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 6)
+                }
+                if !space.recentEmoji.isEmpty && search.trimmed.isEmpty {
                     HStack {
                         ForEach(space.recentEmoji) { emoji in tile(emoji, recent: true) }
                         Spacer(minLength: 0)
@@ -52,8 +58,10 @@ struct EmojiPanel: View {
     private func tile(_ emoji: ChatEmoji, recent: Bool = false) -> some View {
         let value = responding ? emoji.reaction : emoji.draftToken
         return Button {
-            space.recentEmoji.removeAll { $0.id == emoji.id }
-            space.recentEmoji = [emoji] + space.recentEmoji.prefix(5)
+            if emoji.daily != true {
+                space.recentEmoji.removeAll { $0.id == emoji.id }
+                space.recentEmoji = [emoji] + space.recentEmoji.prefix(5)
+            }
             choose(value)
         } label: {
             Group {
@@ -67,11 +75,13 @@ struct EmojiPanel: View {
 }
 
 extension ChatEmoji {
+    private static let dailyAtlas = UIImage(named: "ChatDaily")?.cgImage
     private static let atlas = UIImage(named: "ChatAtlas")?.cgImage
     private static let cache = NSCache<NSString, UIImage>()
     var image: UIImage? {
         if let cached = Self.cache.object(forKey: key as NSString) { return cached }
-        guard let crop = Self.atlas?.cropping(to: CGRect(x: x, y: y, width: width, height: height)) else { return nil }
+        let source = daily == true ? Self.dailyAtlas : Self.atlas
+        guard let crop = source?.cropping(to: CGRect(x: x, y: y, width: width, height: height)) else { return nil }
         let result = UIImage(cgImage: crop, scale: CGFloat(max(width, height)) / 22, orientation: .up)
         Self.cache.setObject(result, forKey: key as NSString)
         return result

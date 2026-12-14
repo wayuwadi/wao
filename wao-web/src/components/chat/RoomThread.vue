@@ -244,6 +244,15 @@ const avatarFor = (member: string) => {
 const peer = computed(() =>
   props.room.direct ? props.people.find((p) => p.memberId !== me) : undefined,
 )
+const ownVersion = computed(() => {
+  const host = window.waoDesktop
+  const installed = host?.installedVersion || window.waoChatVersion || host?.update?.current
+  if (installed) return { label: '我 v' + installed, title: '本机正在运行的 Mac 版本' }
+  const recorded = props.people.find(person => person.memberId === me)?.clientVersion
+  if (recorded) return { label: '我 v' + recorded, title: '我的桌面端最近上报的版本' }
+  const build = __WAO_BUILD_RELEASE__.id.match(/^git-release-([a-f0-9]{7,})$/i)?.[1]
+  if (build && !host) return { label: '我 · 网页 ' + build.slice(0, 8), title: '当前网页构建版本' }
+})
 const peerVersionTooltip = computed(() => {
   const version = peer.value?.clientVersion
   if (!version) return ''
@@ -2220,7 +2229,10 @@ onBeforeUnmount(() => {
             v{{ peer.clientVersion }}
           </span>
         </template>
-        <PresenceBadge v-if="peer" :state="store.presenceFor(peer.memberId)" />
+        <PresenceBadge v-if="room.direct" :state="store.presenceFor(peer?.memberId)" />
+        <span v-if="room.direct && ownVersion" class="im-peer-version im-own-version" :title="ownVersion.title">
+          {{ ownVersion.label }}
+        </span>
       </div>
       <button
         class="im-icon im-wide"

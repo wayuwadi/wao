@@ -35,11 +35,11 @@ struct RootView: View {
             }
         }
         .onDisappear { updates.stop() }
-        .task(id: phase) {
-            guard phase == .active else { return }
+        .task(id: phase == .active ? tab : -1) {
+            guard phase == .active else { workspace.pauseInbox(); return }
             while !Task.isCancelled {
                 await workspace.refreshInbox()
-                try? await Task.sleep(for: .seconds(8))
+                try? await Task.sleep(for: .seconds(tab == 0 ? 4 : 12))
             }
         }
     }

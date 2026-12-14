@@ -1,3 +1,4 @@
+import dailyUrl from '@/assets/chat-emoji/daily.svg'
 import atlasUrl from '@/assets/chat-emoji/default-emoji.png'
 import manifest from '@/assets/chat-emoji/index.json'
 
@@ -8,6 +9,7 @@ interface Rect {
   height: number
 }
 export interface ChatEmoji extends Rect {
+  daily?: boolean
   key: string
   label: string
 }
@@ -79,9 +81,9 @@ async function installInlineStyles() {
         style.width +
         ';height:' +
         style.height +
-        ';background:url("' +
-        pack.image +
-        '") ' +
+        ';background:' +
+        style.backgroundImage +
+        ' ' +
         style.backgroundPosition +
         '/' +
         style.backgroundSize +
@@ -97,14 +99,15 @@ export const isChatEmoji = (name?: string | null) =>
 export const emojiLabel = (name: string) => name.slice('WAO-Emoji-'.length, -4)
 
 export function spriteStyle(pack: EmojiPack, emoji: ChatEmoji, size: number) {
+  const atlas = emoji.daily ? { image: dailyUrl, width: 480, height: 96 } : pack
   const scale = size / Math.max(emoji.width, emoji.height)
   return {
     display: 'inline-block',
     width: emoji.width * scale + 'px',
     height: emoji.height * scale + 'px',
-    backgroundImage: 'url(' + pack.image + ')',
+    backgroundImage: 'url("' + atlas.image + '")',
     backgroundRepeat: 'no-repeat',
-    backgroundSize: pack.width * scale + 'px ' + pack.height * scale + 'px',
+    backgroundSize: atlas.width * scale + 'px ' + atlas.height * scale + 'px',
     backgroundPosition: -emoji.x * scale + 'px ' + -emoji.y * scale + 'px',
   }
 }

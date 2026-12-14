@@ -106,7 +106,8 @@ public class ConversationController {
     public ApiResponse<Inbox> list(HttpServletRequest request) {
         String me = actor(request);
         Inbox inbox = service.inbox(me);
-        return ApiResponse.ok(inbox.withPresence(presence.refresh(me, inbox)));
+        boolean phone = "ios".equals(request.getParameter("client"));
+        return ApiResponse.ok(inbox.withPresence(presence.refresh(me, inbox, phone)));
     }
 
     @GetMapping("/filters/{group}")

@@ -1,3 +1,4 @@
+import { isMobileDevice } from '@/composables/viewport'
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { useSessionStore } from './session'
@@ -68,12 +69,13 @@ export const usePresence = defineStore('presence', () => {
       if (!owner || session.account?.accountId === 'local') return
       const member = session.userId
       const id = crypto.randomUUID()
+      const mobile = isMobileDevice()
       let lastInput = -Infinity, lastSent = -Infinity, nextRead = 0
       let busy = false
       let lastPolicy: PresencePolicy | undefined
       const alive = () => mine === generation
       const tick = async () => {
-        if (!alive() || busy || saving.value || !navigator.onLine) return
+        if (!alive() || busy || saving.value || !navigator.onLine || (mobile && document.hidden)) return
         busy = true
         try {
           const now = Date.now()
@@ -95,7 +97,9 @@ export const usePresence = defineStore('presence', () => {
           const idle = config.mode === 'FULL' && window.waoDesktopIdleSeconds
             ? await window.waoDesktopIdleSeconds().catch(() => null) : null
           if (!alive() || saving.value || config !== policy.value) return
-          const state = activity(config.mode, !document.hidden && document.hasFocus(), Date.now() - lastInput, idle)
+          const state = mobile
+            ? (config.mode === 'FULL' ? 'MOBILE' : 'ONLINE')
+            : activity(config.mode, !document.hidden && document.hasFocus(), Date.now() - lastInput, idle)
           if (state === current.value && lastPolicy === config && now >= lastSent && now - lastSent < 20_000) return
           const next = await reportPresence(member, id, state, config.revision)
           if (!alive() || saving.value || config !== policy.value) return
@@ -125,7 +129,7 @@ export const usePresence = defineStore('presence', () => {
       }
       const resume = () => { lastSent = -Infinity; nextRead = 0; void tick() }
       wake = resume
-      const events = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'input']
+      const events = mobile ? [] : ['pointerdown', 'pointermove', 'keydown', 'wheel', 'input']
       for (const event of events) window.addEventListener(event, input, { passive: true, capture: true })
       window.addEventListener('online', resume)
       window.addEventListener('focus', tick)

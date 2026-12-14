@@ -48,6 +48,12 @@ const unreadRooms = computed(() =>
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
 )
 
+// Keep the recipient and send semantics stable if an unread message arrives while typing.
+const quickSend = ref(false)
+const roomsToShow = computed(() => quickSend.value
+  ? conversations.visibleRooms.slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  : unreadRooms.value)
+
 const hasActiveDraft = computed(() =>
   Object.values(drafts.value).some((value) => Boolean(value.trim())),
 )
@@ -108,7 +114,7 @@ function previewItems(room: im.Room): PreviewItem[] {
 }
 
 function ensureExpandedRoom() {
-  const rooms = unreadRooms.value
+  const rooms = roomsToShow.value
   if (!rooms.length) {
     if (!hasActiveDraft.value) expandedRoomId.value = ''
     return
@@ -117,7 +123,7 @@ function ensureExpandedRoom() {
   if (current && (rooms.some((room) => room.id === current) || drafts.value[current]?.trim())) {
     return
   }
-  expandedRoomId.value = rooms[0]!.id
+  expandedRoomId.value = (rooms.find(room => drafts.value[room.id]?.trim()) ?? rooms[0]!).id
 }
 
 async function loadUnreadDetails() {
@@ -172,8 +178,15 @@ function toggleExpand(roomId: string) {
   })
 }
 
+function selectRoom(roomId: string) {
+  if (!quickSend.value) emit('open-room', roomId)
+  else if (expandedRoomId.value === roomId) focusReplyInput(roomId)
+  else toggleExpand(roomId)
+}
+
 function afterRoomAction(room: im.Room) {
-  const remaining = unreadRooms.value.filter((item) => item.id !== room.id)
+  const remaining = roomsToShow.value.filter(item =>
+    item.id !== room.id && (!quickSend.value || drafts.value[item.id]?.trim()))
   if (!remaining.length && !hasActiveDraft.value) emit('close')
   else if (expandedRoomId.value === room.id && !drafts.value[room.id]?.trim()) {
     expandedRoomId.value = remaining[0]?.id ?? ''
@@ -183,8 +196,9 @@ function afterRoomAction(room: im.Room) {
 function sendReply(room: im.Room) {
   const body = drafts.value[room.id]?.trim()
   if (!body) return
+  if (quickSend.value) outbox.enqueue(room, { nonce: crypto.randomUUID(), body })
+  else outbox.enqueueQuickReply(room, body)
   delete drafts.value[room.id]
-  outbox.enqueueQuickReply(room, body)
   inputFocused.value = false
   afterRoomAction(room)
 }
@@ -230,8 +244,15 @@ function onDocumentKeydown(event: KeyboardEvent) {
   }
 }
 
+watch(() => props.open, (open) => {
+  if (!open) return
+  quickSend.value = !unreadRooms.value.length || conversations.visibleRooms.some(room =>
+    drafts.value[room.id]?.trim() && !unreadRooms.value.some(item => item.id === room.id))
+  if (!hasActiveDraft.value) expandedRoomId.value = ''
+}, { immediate: true })
+
 watch(
-  () => [props.open, unreadRooms.value.map((room) => room.id).join(',')],
+  [() => props.open, () => props.open && roomsToShow.value.map(room => room.id).join(',')],
   async ([isOpen]) => {
     if (!isOpen) {
       inputFocused.value = false
@@ -241,7 +262,7 @@ watch(
     ensureExpandedRoom()
     await nextTick()
     updatePosition()
-    void loadUnreadDetails()
+    if (!quickSend.value) void loadUnreadDetails()
   },
   { immediate: true },
 )
@@ -284,19 +305,19 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <section
-      v-if="open && unreadRooms.length"
+      v-if="open && roomsToShow.length"
       ref="popoverRef"
       class="nav-chat-popover"
       role="dialog"
-      aria-label="未读消息预览与快捷回复"
+      :aria-label="quickSend ? '最近会话与快捷发送' : '未读消息预览与快捷回复'"
       :style="{ top: `${position.top}px`, left: `${position.left}px` }"
       @mouseenter="emit('pointer-enter')"
       @mouseleave="emit('pointer-leave')"
     >
       <header class="nav-chat-header">
         <div class="nav-chat-heading">
-          <span class="nav-chat-title">未读消息</span>
-          <span class="nav-chat-total">{{ unreadRooms.length }} 个会话</span>
+          <span class="nav-chat-title">{{ quickSend ? '快捷发送' : '未读消息' }}</span>
+          <span class="nav-chat-total">{{ quickSend ? '最近会话' : unreadRooms.length + ' 个会话' }}</span>
         </div>
         <button type="button" class="nav-chat-enter-all" @click="emit('open-room')">
           打开消息页 <i class="ri-arrow-right-s-line" aria-hidden="true" />
@@ -305,7 +326,7 @@ onBeforeUnmount(() => {
 
       <div class="nav-chat-list">
         <article
-          v-for="room in unreadRooms"
+          v-for="room in roomsToShow"
           :key="room.id"
           class="nav-chat-room"
           :class="{ expanded: expandedRoomId === room.id }"
@@ -319,11 +340,11 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="nav-chat-room-trigger"
-              :title="`打开 ${roomName(room)}`"
-              @click="emit('open-room', room.id)"
+              :title="`${quickSend ? '发送给' : '打开'} ${roomName(room)}`"
+              @click="selectRoom(room.id)"
             >
               <span class="nav-chat-room-name">{{ roomName(room) }}</span>
-              <span class="nav-chat-room-badge">{{
+              <span v-if="!quickSend" class="nav-chat-room-badge">{{
                 (room.unread ?? 0) > 99 ? '99+' : room.unread || '未读'
               }}</span>
             </button>
@@ -335,9 +356,10 @@ onBeforeUnmount(() => {
                 :aria-expanded="expandedRoomId === room.id"
                 @click="toggleExpand(room.id)"
               >
-                {{ expandedRoomId === room.id ? '收起' : '快捷回复' }}
+                {{ expandedRoomId === room.id ? '收起' : quickSend ? '写消息' : '快捷回复' }}
               </button>
               <button
+                v-if="!quickSend"
                 type="button"
                 class="nav-chat-tool"
                 @click="markRead(room)"
@@ -347,7 +369,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <ul class="nav-chat-messages">
+          <ul v-if="!quickSend" class="nav-chat-messages">
             <li v-for="item in previewItems(room)" :key="item.key" class="nav-chat-message">
               <strong v-if="item.author" class="nav-chat-author">{{ item.author }}：</strong>
               <span class="nav-chat-text">{{ item.text }}</span>
@@ -360,8 +382,8 @@ onBeforeUnmount(() => {
               :data-reply-input="room.id"
               class="nav-chat-input"
               rows="2"
-              :aria-label="`快捷回复 ${roomName(room)}`"
-              :placeholder="`回复 ${roomName(room)}（Enter 发送，Shift+Enter 换行）`"
+              :aria-label="`${quickSend ? '快捷发送给' : '快捷回复'} ${roomName(room)}`"
+              :placeholder="`${quickSend ? '发送给' : '回复'} ${roomName(room)}（Enter 发送，Shift+Enter 换行）`"
               @focus="inputFocused = true"
               @blur="onFocusOut"
               @compositionstart="composing = true"
@@ -382,7 +404,7 @@ onBeforeUnmount(() => {
                 :disabled="!drafts[room.id]?.trim()"
                 @click="sendReply(room)"
               >
-                发送并标已读
+                {{ quickSend ? '发送' : '发送并标已读' }}
               </button>
             </div>
           </div>

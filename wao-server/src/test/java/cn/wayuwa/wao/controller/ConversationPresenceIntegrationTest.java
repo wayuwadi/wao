@@ -39,6 +39,13 @@ class ConversationPresenceIntegrationTest {
         when(current.id(any())).thenReturn(id);
         String path = "/api/conversations/presence";
         mvc.perform(get(path)).andExpect(jsonPath("$.data.mode").value("FULL"));
+        when(service.inbox(id)).thenReturn(new ConversationService.Inbox(List.of(), List.of(), List.of()));
+        mvc.perform(get("/api/conversations?client=ios")).andExpect(status().isOk());
+        when(current.id(any())).thenReturn("viewer");
+        mvc.perform(get("/api/conversations"))
+                .andExpect(jsonPath("$.data.activityByMember['" + id + "']").value("MOBILE"))
+                .andExpect(jsonPath("$.data.onlineByMember['" + id + "']").value(true));
+        when(current.id(any())).thenReturn(id);
         String body = """
             {"member":"%s","window":"%s","state":"COMPUTER","revision":""}
             """.formatted(id, UUID.randomUUID());
@@ -51,6 +58,7 @@ class ConversationPresenceIntegrationTest {
         mvc.perform(put(path).contentType("application/json").content("""
             {"member":"%s","mode":"HIDDEN","revision":""}
             """.formatted(id))).andExpect(jsonPath("$.data.mode").value("HIDDEN"));
+        mvc.perform(get("/api/conversations?client=ios")).andExpect(status().isOk());
         when(current.id(any())).thenReturn("viewer");
         mvc.perform(get("/api/conversations"))
                 .andExpect(jsonPath("$.data.activityByMember").isEmpty())

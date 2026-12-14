@@ -111,3 +111,18 @@ it('兼容旧在线标记，断网、快照超时与切换账号时隐藏状态'
   login('b')
   expect(store.presenceFor('b')).toBeUndefined()
 })
+
+it('手机浏览器只上报前台连接，退到后台停止续期', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile')
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  stop = usePresence().start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'MOBILE', '')
+  hidden.mockReturnValue(true)
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(api.reportPresence).toHaveBeenCalledTimes(1)
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.reportPresence).toHaveBeenCalledTimes(2)
+})

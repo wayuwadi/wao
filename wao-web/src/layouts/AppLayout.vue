@@ -2,7 +2,7 @@
 import { useConversationAlerts } from '@/composables/conversationAlerts'
 import { toast } from '@/composables/toast'
 import { desktopHost } from '@/utils/desktopHost'
-import { useIsMobile } from '@/composables/viewport'
+import { isMobileDevice, useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
 const { keyboardOpen } = useMobileVisualViewport()
@@ -193,7 +193,7 @@ const conversations = useConversations()
 useConversationAlerts()
 const conversationPoll = createVisibilityPoller(
   () => location.pathname === '/communication' && !document.hidden ? Promise.resolve() : conversations.refresh(),
-  () => conversations.error ? 8000 : 2000, document, () => true,
+  () => conversations.error ? 8000 : 2000, document, () => !isMobileDevice(),
 )
 function otherWindowRead(event: StorageEvent) {
   if (event.key === conversations.receiptKey()) void conversations.refresh()

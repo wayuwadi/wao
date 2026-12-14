@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="96" viewBox="0 0 480 96">
+  <defs>
+    <radialGradient id="sun" cx=".4" cy=".28" r=".73">
+      <stop stop-color="#fff696"/><stop offset=".74" stop-color="#ffcf3c"/><stop offset="1" stop-color="#ff9b25"/>
+    </radialGradient>
+  </defs>
+  <g stroke-linejoin="round" stroke-linecap="round" stroke-width="5" stroke="#603321" fill="none">
+    <!-- 喝水 -->
+    <circle cx="39" cy="44" r="35" fill="url(#sun)" stroke="#ee9622" stroke-width="2"/>
+    <path d="M24 38q5-8 10 0m15 0q5-8 10 0M40 51h6"/>
+    <path d="M47 51l11-4 10 28" stroke="#218bd1" stroke-width="6"/>
+    <path d="M47 55h43l-6 33H53Z" fill="#ccf5ff" stroke="#337cbe" stroke-width="4"/>
+    <path d="M53 67q9-5 17 0t14 0l-3 17H56" fill="#41c7ff" stroke="none"/>
+    <path d="M34 66q-4 14 9 14h10q9-10-3-14Z" fill="#ffe061" stroke="#e08c20" stroke-width="3"/>
+    <!-- 休息 -->
+    <g transform="translate(96)">
+      <path d="M8 64Q2 50 21 55L77 52Q96 48 89 65L85 77Q94 94 74 88H19Q0 94 8 78Z" fill="#c4ccff" stroke="#646cc7" stroke-width="4"/>
+      <circle cx="40" cy="45" r="32" fill="url(#sun)" stroke="#ee9622" stroke-width="2"/>
+      <path d="M18 45q5 8 12 2m16 0q7 6 13-2"/>
+      <ellipse cx="38" cy="61" rx="5" ry="6" fill="#834329" stroke="none"/>
+      <path d="M59 33h10L58 45h12m1-37h18L74 25h16" stroke="#5264da" stroke-width="6"/>
+    </g>
+    <!-- 撒尿 -->
+    <g transform="translate(192)">
+      <circle cx="38" cy="42" r="33" fill="url(#sun)" stroke="#ee9622" stroke-width="2"/>
+      <path d="M19 33l10 6-10 5m33-11-10 6 10 5M28 58q6-10 14 0"/>
+      <path d="M70 4Q46 34 70 34T70 4" fill="#53c6fa" stroke="#258bcf" stroke-width="3"/>
+      <rect x="33" y="55" width="59" height="36" rx="9" fill="#4371e5" stroke="none"/>
+      <path d="M40 64l5 18 6-14 5 14 5-18m22 2c-18-12-21 26 0 14" stroke="white"/>
+    </g>
+    <!-- 工作 -->
+    <g transform="translate(288)">
+      <circle cx="44" cy="39" r="34" fill="url(#sun)" stroke="#ee9622" stroke-width="2"/>
+      <path d="M17 30h23m7 0h23M19 31v9q8 15 19 1V31m11 0v10q10 14 19-1v-9M39 35h9" stroke-width="4"/>
+      <path d="M29 36v4m29-4v4"/>
+      <path d="M14 51h66l-5 34H20Z" fill="#7a95bb" stroke="#394d73" stroke-width="4"/>
+      <circle cx="47" cy="69" r="6" fill="#fff" stroke="none"/>
+      <path d="M9 86h76" stroke="#394d73" stroke-width="7"/>
+      <path d="M76 9l4 7 8 3-8 3-4 8-3-8-8-3 8-3Z" fill="#f98231" stroke="none"/>
+    </g>
+    <!-- 下楼转转 -->
+    <g transform="translate(384)">
+      <path d="M5 59h22v15h24v15h39" stroke="#5b78c7" stroke-width="7"/>
+      <path d="M31 42l-11 9m25-8 18 12-3 15M21 23H7m12 13h-7" stroke-width="6"/>
+      <circle cx="41" cy="28" r="24" fill="url(#sun)" stroke="#ee9622" stroke-width="2"/>
+      <path d="M41 23v3m14-3v3M41 35q6 8 13 0" stroke-width="4"/>
+      <path d="M80 28v29m-9-10 9 11 10-11" stroke="#21b391" stroke-width="6"/>
+    </g>
+  </g>
+</svg>

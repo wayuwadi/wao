@@ -21,8 +21,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: WAO
         INFOPLIST_FILE: Info.plist
-        MARKETING_VERSION: 0.4.3
-        CURRENT_PROJECT_VERSION: 7
+        MARKETING_VERSION: 0.4.4
+        CURRENT_PROJECT_VERSION: 8
         INFOPLIST_KEY_NSCameraUsageDescription: 拍摄照片并添加到聊天草稿，点发送后才会上传。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制你主动发送的聊天语音，确认发送后才会上传。
         INFOPLIST_KEY_CFBundleDisplayName: WAO

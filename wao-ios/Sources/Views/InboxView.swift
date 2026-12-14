@@ -52,7 +52,7 @@ struct InboxView: View {
                                    version: room.direct ? peer?.avatarVersion : room.avatarVersion)
                                 .overlay(alignment: .bottomTrailing) {
                                     if room.direct, let peer, space.inboxError == nil,
-                                       let online = space.inbox.onlineByMember?[peer.memberId] {
+                                       let online = space.inbox.online(peer.memberId) {
                                         Circle().fill(online ? Color.green : Color.gray)
                                             .frame(width: 12, height: 12)
                                             .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))

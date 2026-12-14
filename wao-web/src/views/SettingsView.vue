@@ -585,7 +585,7 @@ async function bindFeishu() {
                 <div class="pref-main">
                   <label class="pref-name" for="presence-mode">在线状态</label>
                   <PresenceBadge v-if="presence.policy?.mode !== 'HIDDEN'" :state="presence.current" />
-                  <div class="pref-desc">仅已有私聊的对方可见。电脑活跃依据 Mac 最近的操作判断，不共享按键内容和应用名称。</div>
+                  <div class="pref-desc">仅已有私聊的对方可见。按 Mac 最近操作和手机端 WAO 前台连接判断，不共享按键内容和应用名称。</div>
                   <div v-if="presence.error" class="preference-error" role="alert">{{ presence.error }}
                     <button type="button" class="btn-ghost sm" @click="presence.retry">重新读取</button>
                   </div>

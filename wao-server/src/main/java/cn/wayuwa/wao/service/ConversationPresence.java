@@ -29,7 +29,7 @@ public class ConversationPresence {
     private static final int MAX_WINDOWS = 32;
     public enum Mode { FULL, WAO, ONLINE, HIDDEN }
     // Priority across live windows. A background tab must not mask an active desktop.
-    public enum Activity { WAO, COMPUTER, IDLE, AWAY, ONLINE, OFFLINE }
+    public enum Activity { WAO, COMPUTER, MOBILE, IDLE, AWAY, ONLINE, OFFLINE }
     public record Policy(Mode mode, String revision) {
         String activityKey(String member) { return "wao:im:activity:" + member + ":" + revision; }
         static Policy parse(String raw) {
@@ -100,23 +100,27 @@ public class ConversationPresence {
             case WAO -> beat.state() == Activity.WAO ? Activity.WAO : Activity.ONLINE;
             default -> Activity.ONLINE;
         };
+        recordWindow(me, policy, beat.window(), state);
+        return policy;
+    }
+
+    private void recordWindow(String me, Policy policy, UUID window, Activity state) {
         long now = clock.millis(), expires = now + TTL.toMillis();
         String key = policy.activityKey(me);
         if (redis == null) {
             synchronized (windows) {
                 prune(now);
                 var group = windows.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
-                group.remove(beat.window());
-                group.put(beat.window(), new Sample(state, expires));
+                group.remove(window);
+                group.put(window, new Sample(state, expires));
                 if (group.size() > MAX_WINDOWS) group.remove(group.keySet().iterator().next());
             }
         } else {
             List<String> args = new ArrayList<>(List.of(Long.toString(now), Long.toString(expires),
-                    beat.window() + ":", state.name(), Integer.toString(MAX_WINDOWS)));
+                    window + ":", state.name(), Integer.toString(MAX_WINDOWS)));
             for (Activity value : Activity.values()) args.add(value.name());
             redis.execute(UPDATE, List.of(key), args.toArray());
         }
-        return policy;
     }
 
     private void prune(long now) {
@@ -126,7 +130,7 @@ public class ConversationPresence {
         });
     }
 
-    public Map<String, Activity> refresh(String me, Inbox inbox) {
+    public Map<String, Activity> refresh(String me, Inbox inbox, boolean phone) {
         Set<String> direct = inbox.rooms().stream().filter(Room::direct).map(Room::id).collect(Collectors.toSet());
         List<String> peers = inbox.people().stream().filter(p -> direct.contains(p.roomId()))
                 .map(Person::memberId).filter(id -> !me.equals(id)).distinct().toList();
@@ -139,7 +143,10 @@ public class ConversationPresence {
                 policies.put(pref.getMemberId(), Policy.parse(pref.getPrefValue()));
             var visible = peers.stream().filter(id -> policies.get(id).mode() != Mode.HIDDEN).toList();
             var keys = visible.stream().map(id -> policies.get(id).activityKey(id)).toList();
-            boolean share = policies.get(me).mode() != Mode.HIDDEN;
+            Policy mine = policies.get(me);
+            boolean share = mine.mode() != Mode.HIDDEN;
+            // A foreground inbox poll is the phone's only signal. One expiring slot per member.
+            if (phone && mine.mode() == Mode.FULL) recordWindow(me, mine, new UUID(0, 0), Activity.MOBILE);
             long now = clock.millis();
             Map<String, Activity> result = new HashMap<>();
             if (redis == null) {

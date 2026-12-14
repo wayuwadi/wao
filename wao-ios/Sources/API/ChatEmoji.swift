@@ -5,6 +5,7 @@ import UIKit
 
 struct ChatEmoji: Decodable, Identifiable {
     let key, label: String
+    let daily: Bool?
     let x, y, width, height: Int
     var id: String { key }
     var token: String { "[" + label + "]" }

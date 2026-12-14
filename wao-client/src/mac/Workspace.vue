@@ -1428,6 +1428,7 @@ function pin(row: Row) {
   void downloadAssets(generation);
 }
 defineExpose({
+  installedVersion,
   localFile: (args: unknown) => call("local_file", args),
   focusWorkspace: async () => {
     const main = getCurrentWindow();

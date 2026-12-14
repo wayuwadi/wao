@@ -3,6 +3,11 @@ import { computed, onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
 /** 手机断点，与各组件 CSS 里的 `@media (max-width: 760px)` 保持一致。 */
 export const MOBILE_QUERY = '(max-width: 760px)'
 
+// A narrow desktop chat window is still a computer, including when detached.
+export function isMobileDevice() {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+}
+
 /**
  * 当前是不是手机宽度。
  *

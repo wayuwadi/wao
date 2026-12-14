@@ -48,10 +48,10 @@ class ConversationPresenceTest {
         ConversationPresence status = new ConversationPresence(null, clock, preferences);
         Inbox inbox = inbox();
         when(clock.millis()).thenReturn(0L, 59_999L, 60_000L);
-        status.refresh("b", new Inbox(List.of(), List.of(), List.of()));
-        assertThat(status.refresh("me", inbox)).containsOnlyKeys("b", "c")
+        status.refresh("b", new Inbox(List.of(), List.of(), List.of()), false);
+        assertThat(status.refresh("me", inbox, false)).containsOnlyKeys("b", "c")
                 .containsEntry("b", ONLINE).containsEntry("c", OFFLINE);
-        assertThat(status.refresh("me", inbox)).containsEntry("b", OFFLINE);
+        assertThat(status.refresh("me", inbox, false)).containsEntry("b", OFFLINE);
     }
 
     @Test @SuppressWarnings("unchecked")
@@ -65,10 +65,21 @@ class ConversationPresenceTest {
                 .thenThrow(new RedisConnectionFailureException("unavailable"));
         ConversationPresence status = new ConversationPresence(redis, Clock.systemUTC(), preferences);
         Inbox inbox = inbox();
-        assertThat(status.refresh("me", inbox)).containsOnlyKeys("b", "c")
+        assertThat(status.refresh("me", inbox, false)).containsOnlyKeys("b", "c")
                 .containsEntry("b", OFFLINE).containsEntry("c", ONLINE);
         verify(values).set("wao:im:online:me", "1", Duration.ofSeconds(60));
-        assertThat(status.refresh("me", inbox)).isEmpty();
+        assertThat(status.refresh("me", inbox, false)).isEmpty();
+    }
+
+    @Test void foregroundPhoneTakesPrecedenceOverAnIdleComputerAndExpiresIndependently() {
+        Clock clock = mock(Clock.class);
+        var presence = new ConversationPresence(null, clock, preferences);
+        presence.refresh("b", inbox(), true);
+        when(clock.millis()).thenReturn(10_000L);
+        presence.heartbeat("b", new Heartbeat("b", UUID.randomUUID(), AWAY, ""));
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", MOBILE);
+        when(clock.millis()).thenReturn(60_000L);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", AWAY);
     }
 
     @Test void bestWindowWinsUntilItChangesOrExpires() {
@@ -78,33 +89,33 @@ class ConversationPresenceTest {
         var tab = UUID.randomUUID();
         presence.heartbeat("b", new Heartbeat("b", desktop, COMPUTER, ""));
         presence.heartbeat("b", new Heartbeat("b", tab, WAO, ""));
-        assertThat(presence.refresh("me", inbox())).containsEntry("b", WAO);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", WAO);
         presence.heartbeat("b", new Heartbeat("b", tab, ONLINE, ""));
-        assertThat(presence.refresh("me", inbox())).containsEntry("b", COMPUTER);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", COMPUTER);
         when(clock.millis()).thenReturn(20_000L);
         presence.heartbeat("b", new Heartbeat("b", desktop, AWAY, ""));
-        assertThat(presence.refresh("me", inbox())).containsEntry("b", AWAY);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", AWAY);
         when(clock.millis()).thenReturn(80_000L);
-        assertThat(presence.refresh("me", inbox())).containsEntry("b", OFFLINE);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", OFFLINE);
     }
 
     @Test void privacyChangeImmediatelyMasksOldActivityAndLegacyOnline() {
         var presence = new ConversationPresence(null, Clock.systemUTC(), preferences);
         var beat = new Heartbeat("b", UUID.randomUUID(), COMPUTER, "");
         presence.heartbeat("b", beat);
-        presence.refresh("b", inbox());
+        presence.refresh("b", inbox(), false);
         var pref = new MemberPreferenceEntity();
         pref.setMemberId("b");
         pref.setPrefValue("HIDDEN:changed");
         when(preferences.findForMembers(eq(KEY), anyList())).thenReturn(List.of(pref));
         when(preferences.find("b", KEY)).thenReturn("HIDDEN:changed");
         assertThat(presence.heartbeat("b", beat).mode()).isEqualTo(Mode.HIDDEN);
-        assertThat(presence.refresh("me", inbox())).doesNotContainKey("b");
+        assertThat(presence.refresh("me", inbox(), false)).doesNotContainKey("b");
         assertThatThrownBy(() -> presence.heartbeat("c", beat)).isInstanceOf(BadRequestException.class);
         assertThatThrownBy(() -> presence.save("b", new Change("b", Mode.FULL, ""))).isInstanceOf(ConflictException.class);
         pref.setPrefValue("WAO:new");
         when(preferences.find("b", KEY)).thenReturn("WAO:new");
         presence.heartbeat("b", new Heartbeat("b", beat.window(), COMPUTER, "new"));
-        assertThat(presence.refresh("me", inbox())).containsEntry("b", ONLINE);
+        assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", ONLINE);
     }
 }

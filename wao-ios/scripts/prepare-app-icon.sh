@@ -9,3 +9,4 @@ sips -s format png build/mark.svg --out build/mark.png >/dev/null
 swift scripts/icon.swift build/mark.png "$assets/AppIcon.appiconset/AppIcon.png"
 cp ../wao-web/src/assets/chat-emoji/default-emoji.png "$assets/ChatAtlas.imageset/"
 cp ../wao-web/src/assets/chat-emoji/index.json "$assets/ChatIndex.dataset/"
+sips -s format png ../wao-web/src/assets/chat-emoji/daily.svg --out "$assets/ChatDaily.imageset/daily.png" >/dev/null

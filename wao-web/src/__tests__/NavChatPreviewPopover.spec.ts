@@ -149,7 +149,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     wrapper.unmount()
   })
 
-  it('已在消息页或未读数为零时悬停不弹出预览浮层', async () => {
+  it('已在消息页或没有会话时悬停不弹出预览浮层', async () => {
     const router = createTestRouter()
     await router.push('/communication')
     const { store } = seedUnreadConversations()
@@ -167,6 +167,44 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     await vi.advanceTimersByTimeAsync(200)
     await flushPromises()
     expect(document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('零未读时可选最近会话发消息，新未读不切走输入也不被标为已读', async () => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    for (const room of store.state.rooms) {
+      room.unread = 0
+      room.readSeq = room.lastSeq
+    }
+    const detail = vi.spyOn(im, 'messages')
+    const send = vi.spyOn(im, 'send').mockResolvedValue(9)
+    const read = vi.spyOn(im, 'read').mockResolvedValue()
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+    await vi.advanceTimersByTimeAsync(160)
+    const dialog = document.body.querySelector<HTMLElement>('[aria-label="最近会话与快捷发送"]')!
+    expect(dialog.textContent).not.toContain('标为已读')
+    expect(dialog.querySelector('[data-reply-input="room-latest"]')).not.toBeNull()
+    expect(detail).not.toHaveBeenCalled()
+    dialog.querySelector<HTMLButtonElement>('[title="发送给 产品群"]')!.click()
+    await flushPromises()
+    const input = dialog.querySelector<HTMLTextAreaElement>('[data-reply-input="room-older"]')!
+    expect(document.activeElement).toBe(input)
+    input.value = '整理好了'
+    input.dispatchEvent(new Event('input'))
+    store.state.rooms[1]!.unread = 1
+    await flushPromises()
+    expect(document.activeElement).toBe(input)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    expect(send.mock.calls[0]?.[0]).toBe('room-older')
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ body: '整理好了' })
+    expect(read).not.toHaveBeenCalled()
+    expect(store.unread).toBe(1)
+    expect(router.currentRoute.value.path).toBe('/todo')
     wrapper.unmount()
   })
 
