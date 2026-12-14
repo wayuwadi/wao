@@ -23,6 +23,93 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testSendWhileOffline() {
+        let app = launch("-failSend")
+        tap(app.buttons["room-chat"])
+        let field = app.textViews["message"]
+        tap(field)
+        field.typeText("First")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["发送中"].waitForExistence(timeout: 2))
+        field.typeText("Next")
+        XCTAssertEqual(field.value as? String, "Next")
+        tap(app.buttons["send"])
+        XCTAssertTrue(app.staticTexts["receipt-4"].waitForExistence(timeout: 8))
+        XCTAssertLessThan(app.staticTexts["First"].frame.minY, app.staticTexts["Next"].frame.minY)
+        snapshot("Offline")
+        tap(app.buttons["retryMessage"].firstMatch)
+        tap(app.buttons["重新发送"])
+        XCTAssertTrue(app.staticTexts["receipt-5"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["retryMessage"].exists)
+    }
+
+    func testLeaveBeforeFailureAndRelaunch() {
+        let app = launch("-failSend")
+        tap(app.buttons["room-chat"])
+        let field = app.textViews["message"]
+        tap(field)
+        field.typeText("Away")
+        tap(app.buttons["send"])
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 5))
+        let failed = NSPredicate(format: "label CONTAINS %@", "发送失败")
+        XCTAssertTrue(app.buttons.matching(failed).firstMatch.waitForExistence(timeout: 8))
+        app.terminate()
+        let reopened = launch()
+        tap(reopened.buttons["room-chat"])
+        XCTAssertTrue(reopened.staticTexts["Away"].waitForExistence(timeout: 6))
+        tap(reopened.buttons["retryMessage"])
+        tap(reopened.buttons["重新发送"])
+        XCTAssertTrue(reopened.staticTexts["receipt-4"].waitForExistence(timeout: 6))
+        XCTAssertFalse(reopened.buttons["retryMessage"].exists)
+    }
+
+    func testSharedCards() {
+        let app = launch("-cards")
+        tap(app.buttons["room-chat"])
+        let task = app.buttons["card-待办"]
+        XCTAssertTrue(task.waitForExistence(timeout: 6))
+        let loaded = NSPredicate(format: "label CONTAINS %@", "准备读书会")
+        XCTAssertTrue(app.buttons.matching(loaded).firstMatch.waitForExistence(timeout: 6))
+        snapshot("Cards")
+        tap(task)
+        XCTAssertTrue(app.staticTexts["请每人准备一本书。"].waitForExistence(timeout: 5))
+        tap(app.buttons["完成"])
+        app.swipeDown()
+        tap(app.buttons["card-小记"])
+        XCTAssertTrue(app.staticTexts["先去河边，最后到书店。"].waitForExistence(timeout: 5))
+    }
+
+    func testCallControls() {
+        let app = launch("-ring")
+        XCTAssertTrue(app.buttons["仅用语音接听"].waitForExistence(timeout: 6))
+        tap(app.buttons["视频接听"])
+        XCTAssertTrue(app.staticTexts["等待对方加入…"].waitForExistence(timeout: 8))
+        snapshot("VideoCall")
+        tap(app.buttons["静音"])
+        tap(app.buttons["取消静音"])
+        tap(app.buttons["关闭视频"])
+        tap(app.buttons["打开视频"])
+        tap(app.buttons["挂断"])
+        tap(app.buttons["忽略"])
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["语音通话"])
+        XCTAssertTrue(app.staticTexts["等待对方加入…"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["关闭视频"].exists)
+        tap(app.buttons["挂断"])
+    }
+
+    func testDismissPreview() {
+        let app = launch("-gallery")
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["预览待发送图片 1"])
+        XCTAssertTrue(app.buttons["collapsePreview"].waitForExistence(timeout: 5))
+        app.swipeDown()
+        tap(app.buttons["预览待发送图片 2"])
+        tap(app.buttons["collapsePreview"])
+        XCTAssertTrue(app.buttons["移除图片 2"].waitForExistence(timeout: 5))
+    }
+
     func testMessageBannerOpensChat() {
         let app = launch("-newMessage")
         let banner = app.buttons["openMessageAlert"]
@@ -30,7 +117,7 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertFalse(banner.exists)
         tap(banner)
         XCTAssertTrue(app.staticTexts["明天见"].waitForExistence(timeout: 6))
-        XCTAssertFalse(banner.exists)
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 2))
     }
 
     func testMessageTapOnColdLaunch() {
@@ -248,7 +335,6 @@ final class WAOFlowTests: XCTestCase {
         let height = editor.frame.height
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
-        let keyboardFrame = keyboard.frame
         XCTAssertGreaterThan(editor.frame.width, app.frame.width * 0.85)
         let tools = ["emojiPicker", "voiceMode", "camera", "photos", "send"].map { app.buttons[$0].frame }
         for frame in tools {
@@ -257,6 +343,9 @@ final class WAOFlowTests: XCTestCase {
         }
         XCTAssertGreaterThan(tools[0].minX, 50)
         editor.typeText("First")
+        // Simulator can defer presenting the software keyboard until the first keystroke.
+        let keyboardFrame = keyboard.frame
+        XCTAssertTrue(app.frame.intersects(keyboardFrame))
         tap(app.buttons["send"])
         XCTAssertTrue(app.staticTexts["First"].waitForExistence(timeout: 6))
         XCTAssertEqual(keyboard.frame, keyboardFrame)

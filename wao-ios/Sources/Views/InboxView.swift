@@ -68,6 +68,10 @@ struct InboxView: View {
                                     Text(room.updatedAt.shortTime).font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack {
+                                    if space.outgoing[room.id]?.contains(where: { $0.failure != nil }) == true {
+                                        Label("发送失败", systemImage: "exclamationmark.circle.fill")
+                                            .font(.caption).foregroundStyle(.red)
+                                    }
                                     Text(room.previewText)
                                         .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
                                     Spacer()

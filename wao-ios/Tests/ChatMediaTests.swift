@@ -143,6 +143,9 @@ final class ChatKeyboardTests: XCTestCase {
         }
         let field = try XCTUnwrap(editor(in: host.view))
         XCTAssertTrue(field.becomeFirstResponder())
+        // Let the initial change of key window finish before observing the send.
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertTrue(field.isFirstResponder)
         let hidden = expectation(forNotification: UIResponder.keyboardWillHideNotification, object: nil)
         let ended = expectation(forNotification: UITextView.textDidEndEditingNotification, object: field)
         hidden.isInverted = true

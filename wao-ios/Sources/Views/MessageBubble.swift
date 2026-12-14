@@ -61,10 +61,14 @@ struct MessageBubble: View {
                                 .padding(.leading, 8)
                                 .overlay(alignment: .leading) { Capsule().fill(Color.wao.opacity(0.5)).frame(width: 3) }
                         }
-                        if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
-                        ForEach(files) { file in
-                            FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
-                                .id("\(file.idx)-\(message.revision)")
+                        if let card = ChatCard(body: message.body, rich: message.richBody, files: files) {
+                            ChatCardView(card: card, room: room).id(message.revision)
+                        } else {
+                            if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
+                            ForEach(files) { file in
+                                FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
+                                    .id("\(file.idx)-\(message.revision)")
+                            }
                         }
                     }
                     .padding(.horizontal, 13).padding(.vertical, 10)
@@ -162,7 +166,7 @@ private struct FileView: View {
                     else { ProgressView("加载图片").font(.caption) }
                 }.frame(width: 174, height: 112)
             } else if loading { ProgressView() }
-            else { Label(file.fileName, systemImage: "doc").lineLimit(2) }
+            else { FileLabel(name: file.fileName) }
         }
         .disabled((loading && !isImage) || audio.recording)
         .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : file.isVideo ? "播放视频" : "查看 " + file.fileName)
@@ -222,6 +226,57 @@ private struct FileView: View {
         } catch {
             cleanup()
             if !Task.isCancelled { problem = "附件加载失败，点按重试" }
+        }
+    }
+}
+
+struct PendingBubble: View {
+    let entry: OutgoingMessage
+    let retry: () -> Void
+    let discard: () -> Void
+    @State private var options = false
+
+    var body: some View {
+        let draft = entry.draft
+        HStack(spacing: 4) {
+            Spacer(minLength: 12)
+            if let reason = entry.failure {
+                Button { options = true } label: {
+                    Image(systemName: "exclamationmark.circle.fill").font(.title2)
+                        .foregroundStyle(.red).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("发送失败，点按重发").accessibilityIdentifier("retryMessage")
+                .confirmationDialog("发送未确认", isPresented: $options, titleVisibility: .visible) {
+                    Button("重新发送", action: retry)
+                    Button("删除本机副本", role: .destructive, action: discard)
+                    Button("取消", role: .cancel) {}
+                } message: { Text(reason) }
+            }
+            VStack(alignment: .trailing, spacing: 5) {
+                Group {
+                    switch entry.state {
+                    case .waiting: Text("等待发送")
+                    case .uploading(let percent):
+                        if draft.media.isEmpty && draft.voice == nil { Text("发送中") }
+                        else { Text(percent == 100 ? "等待确认" : "上传中 \(percent)%") }
+                    case .failed: Text("发送失败").foregroundStyle(.red)
+                    case .accepted: Text("已发送")
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let quote = draft.quote { Text(quote).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    if !draft.text.isEmpty { ChatEmoji.message(draft.text, rich: nil).lineSpacing(3) }
+                    if draft.voice != nil { Label("语音 \(draft.voiceSeconds ?? 0)″", systemImage: "waveform") }
+                    if !draft.media.isEmpty {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: min(3, draft.media.count))) {
+                            ForEach(draft.media) { item in
+                                DraftPhoto(bytes: item.video?.poster ?? item.bytes)
+                                    .overlay { if item.video != nil { Image(systemName: "play.circle.fill").foregroundStyle(.white) } }
+                            }
+                        }.frame(maxWidth: CGFloat(min(3, draft.media.count)) * 80)
+                    }
+                }.padding(12).background(Color.wao.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+            }
         }
     }
 }

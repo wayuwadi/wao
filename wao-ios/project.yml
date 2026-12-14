@@ -10,21 +10,27 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     TARGETED_DEVICE_FAMILY: "1"
     SUPPORTS_MACCATALYST: NO
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
 targets:
   WAO:
     type: application
     platform: iOS
     sources: [Sources]
+    dependencies:
+      - package: WebRTC
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: cn.wayuwa.wao.iphone
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: WAO
         INFOPLIST_FILE: Info.plist
-        MARKETING_VERSION: 0.6.0
-        CURRENT_PROJECT_VERSION: 10
-        INFOPLIST_KEY_NSCameraUsageDescription: 拍摄照片或录制视频并添加到聊天草稿，点发送后才会上传。
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制聊天语音或视频声音，确认发送后才会上传。
+        MARKETING_VERSION: 0.7.0
+        CURRENT_PROJECT_VERSION: 11
+        INFOPLIST_KEY_NSCameraUsageDescription: 拍摄聊天照片、录像或在视频通话中共享画面。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制语音消息、视频声音或在通话中与对方交谈。
         INFOPLIST_KEY_CFBundleDisplayName: WAO
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

@@ -5,6 +5,6 @@
     <key>NSBonjourServices</key>
     <array><string>_waobuild._udp</string></array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>查找同一局域网内开发 Mac 公布的 WAO 版本号，提示可用更新。</string>
+    <string>查找同一局域网内开发 Mac 公布的 WAO 版本号，提示可用更新，并与局域网内的通话设备建立连接。</string>
 </dict>
 </plist>

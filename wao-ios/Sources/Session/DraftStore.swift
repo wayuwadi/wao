@@ -13,6 +13,36 @@ struct DraftStore {
             .appending(path: Self.hash(profile.accountId + "\0" + profile.member.id))
     }
 
+    private init(directory: URL) { self.directory = directory }
+
+    func outbox(_ room: String) -> DraftStore {
+        DraftStore(directory: file("outbox-" + room).appendingPathExtension("pending"))
+    }
+
+    func pending() throws -> [ChatDraft] {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: directory.path) else { return [] }
+        struct Identity: Decodable { let nonce: String }
+        return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])
+            .filter { $0.pathExtension == "chat" }
+            .sorted {
+                let date: (URL) -> Date = { (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
+                return date($0) < date($1)
+            }.map { url in
+                let key = try JSONDecoder().decode(Identity.self, from: Data(contentsOf: url)).nonce
+                return try chat(key)
+            }
+    }
+
+    func enqueue(_ draft: ChatDraft, in room: String) throws {
+        // Link immutable media before publishing the queue entry. A new draft can now
+        // prune its own files without copying a 60 MiB upload on the main thread.
+        try prepareDirectory()
+        let queue = outbox(room)
+        try queue.store(draft, in: draft.nonce, source: mediaDirectory(room))
+        try discardChat(room)
+    }
+
     private func file(_ key: String) -> URL { directory.appending(path: Self.hash(key) + (key.hasPrefix("note-") ? ".note" : ".chat")) }
     private func prepareDirectory() throws {
         let fm = FileManager.default
@@ -49,7 +79,7 @@ struct DraftStore {
     }
 
     // Write each immutable attachment only once. Publish the new manifest before pruning old files.
-    func store(_ draft: ChatDraft, in room: String) throws {
+    func store(_ draft: ChatDraft, in room: String, source: URL? = nil) throws {
         if draft.isEmpty { try discardChat(room); return }
         let fm = FileManager.default
         let folder = mediaDirectory(room)
@@ -60,7 +90,11 @@ struct DraftStore {
             for (index, item) in draft.media.enumerated() {
                 let url = folder.appending(path: item.id.uuidString)
                 if !fm.fileExists(atPath: url.path) {
-                    try item.bytes.write(to: url, options: [.atomic, .completeFileProtection])
+                    if let old = source?.appending(path: item.id.uuidString), fm.fileExists(atPath: old.path) {
+                        try fm.linkItem(at: old, to: url)
+                    } else {
+                        try item.bytes.write(to: url, options: [.atomic, .completeFileProtection])
+                    }
                 }
                 manifest.media[index].bytes = Data()
             }
@@ -73,7 +107,7 @@ struct DraftStore {
         }
     }
 
-    private func discardChat(_ room: String) throws {
+    func discardChat(_ room: String) throws {
         try remove("chat-" + room)
         try? FileManager.default.removeItem(at: mediaDirectory(room))
     }

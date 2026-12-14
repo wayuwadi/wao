@@ -64,6 +64,14 @@ class OTATests(unittest.TestCase):
         item = dict(version="1.0.0", build=build, notes="<unsafe>", bundle=BUNDLE, expires=4070908800)
         return stage(self.home, base, item, team, "PREFIX." + BUNDLE, self.app, self.app / "WAO")
 
+    def test_embedded_framework_executable(self):
+        binary = Path("Frameworks/WebRTC.framework/WebRTC")
+        (self.app / binary).parent.mkdir(parents=True)
+        (self.app / binary).write_bytes(b"test")
+        root, _ = self.release()
+        app = unpack(root / "7/WAO.ipa", self.home)
+        self.assertEqual((app / binary).stat().st_mode & 0o777, 0o755)
+
     def test_release_layout(self):
         root, address = self.release()
         self.assertRegex(address, r"^https://test\.example/ios/[a-f0-9]{32}$")

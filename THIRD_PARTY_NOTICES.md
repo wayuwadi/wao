@@ -12,3 +12,5 @@ WAO 自有源码采用 MIT。Maven、npm、Cargo、Gradle 依赖仍适用各依�
 - elkjs 0.12.1 — EPL-2.0（上游提供 GPL-3.0-or-later 作为次级许可证） — https://github.com/kieler/elkjs/tree/624ae90aa37110033a8af59c5ccbb292708b4317 。草图在浏览器 Worker 中使用其分层和树形布局算法。
 
 文件阅读器使用 [CodeMirror 6](https://codemirror.net/)、[Lezer](https://lezer.codemirror.net/) 和 [yaml](https://github.com/eemeli/yaml)。相关包的版权及许可文本随应用保存在 [file-reader.txt](wao-web/public/licenses/file-reader.txt)。
+
+iPhone 通话使用 [WebRTC](https://github.com/stasel/WebRTC) 159.0.0，BSD 许可与版权声明随应用分发，见 [WebRTC-License.txt](wao-ios/Sources/WebRTC-License.txt)。

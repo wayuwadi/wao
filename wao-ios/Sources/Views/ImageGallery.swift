@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ImageGallery<Page: View>: View {
+    @GestureState private var slide: CGFloat = 0
+    @State private var zoomed = false
     let count: Int
     @State var selection: Int
     @ViewBuilder let page: (Int, Bool) -> Page
@@ -9,11 +11,28 @@ struct ImageGallery<Page: View>: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .onTapGesture { dismiss() }
             TabView(selection: $selection) {
                 ForEach(0..<count, id: \.self) { index in
-                    page(index, index == selection).tag(index)
+                    page(index, index == selection)
+                        .environment(\.galleryZoom, index == selection ? $zoomed : .constant(false))
+                        .tag(index)
                 }
             }.tabViewStyle(.page(indexDisplayMode: .never))
+            .offset(y: slide)
+            .scaleEffect(1 - min(slide / 1100, 0.22))
+            .onChange(of: selection) { zoomed = false }
+            .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .updating($slide) { drag, offset, _ in
+                    let delta = drag.translation
+                    if !zoomed && delta.height > abs(delta.width) * 1.5 { offset = delta.height }
+                }.onEnded { drag in
+                    let delta = drag.translation
+                    guard !zoomed, delta.height > abs(delta.width) * 1.5 else { return }
+                    if delta.height > 72 || (delta.height > 30 && drag.predictedEndTranslation.height > 180) {
+                        dismiss()
+                    }
+                })
             VStack {
                 HStack {
                     Button { dismiss() } label: {
@@ -24,8 +43,22 @@ struct ImageGallery<Page: View>: View {
                     Text("\(selection + 1) / \(count)").monospacedDigit()
                 }
                 Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.down").font(.headline).frame(width: 68, height: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }.accessibilityLabel("收起图片").accessibilityIdentifier("collapsePreview")
             }.padding(.horizontal, 16).padding(.vertical, 8).foregroundStyle(.white)
         }.preferredColorScheme(.dark)
+    }
+}
+
+private enum GalleryZoomKey: EnvironmentKey {
+    static let defaultValue = Binding.constant(false)
+}
+private extension EnvironmentValues {
+    var galleryZoom: Binding<Bool> {
+        get { self[GalleryZoomKey.self] }
+        set { self[GalleryZoomKey.self] = newValue }
     }
 }
 
@@ -33,12 +66,16 @@ struct ZoomImage: UIViewRepresentable {
     let image: UIImage
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.galleryZoom) private var zoom
     func makeUIView(context: Context) -> Canvas { Canvas(image: image) { dismiss() } }
     func updateUIView(_ view: Canvas, context: Context) {
+        view.zoom = zoom
         if view.picture.image !== image { view.picture.image = image }
     }
 
     final class Canvas: UIScrollView, UIScrollViewDelegate {
+        var zoom = Binding.constant(false)
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { zoom.wrappedValue = zoomScale > 1.01 }
         let picture: UIImageView
         let close: () -> Void
         init(image: UIImage, close: @escaping () -> Void) {
@@ -57,9 +94,6 @@ struct ZoomImage: UIViewRepresentable {
             let single = UITapGestureRecognizer(target: self, action: #selector(closePreview))
             single.require(toFail: tap)
             addGestureRecognizer(single)
-            let down = UISwipeGestureRecognizer(target: self, action: #selector(swipeDown))
-            down.direction = .down
-            addGestureRecognizer(down)
         }
         required init?(coder: NSCoder) { nil }
         override func layoutSubviews() {
@@ -71,7 +105,6 @@ struct ZoomImage: UIViewRepresentable {
         }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
         @objc private func closePreview() { close() }
-        @objc private func swipeDown() { if zoomScale == 1 { close() } }
         @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
             guard zoomScale == 1 else { setZoomScale(1, animated: true); return }
             let point = tap.location(in: picture)

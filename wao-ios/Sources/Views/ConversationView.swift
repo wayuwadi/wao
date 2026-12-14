@@ -11,10 +11,10 @@ struct ConversationView: View {
     @State private var draft = ChatDraft()
     @State private var ready = false
     @State private var loading = false
-    @State private var sendingNonce: String?
-    private var sending: Bool { sendingNonce != nil }
-    @State private var uploadPercent = 0
-    @State private var confirmedMedia: Int?
+    private var pending: [OutgoingMessage] { space.outgoing[chat.id] ?? [] }
+    private var accepted: [Int] {
+        pending.compactMap { if case .accepted(let seq) = $0.state { return seq }; return nil }
+    }
     @State private var lastStoredNonce: String?
     @State private var refreshRequested = false
     @State private var gallery: ChatGallery?
@@ -59,16 +59,7 @@ struct ConversationView: View {
             if let problem = audio.problem {
                 Button { audio.problem = nil } label: { ErrorBanner(message: problem + "  ×") }
             }
-            if sending && (!draft.media.isEmpty || draft.voice != nil) {
-                HStack {
-                    ProgressView(value: Double(uploadPercent), total: 100)
-                    Text(uploadPercent == 100 ? "等待服务器确认" : "上传中 \(uploadPercent)%")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }.padding(.horizontal, 6)
-            } else if let confirmedMedia, confirmedMedia > (timeline.messages.last?.seq ?? 0), error == nil {
-                Label("附件已发送，正在同步会话", systemImage: "checkmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            if let error = space.outboxError[chat.id] { ErrorBanner(message: error) }
             composer
         }
         .environmentObject(audio)
@@ -97,6 +88,12 @@ struct ConversationView: View {
         }
         .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { startCall(video: false) } label: { Image(systemName: "phone") }
+                    .accessibilityLabel("语音通话").disabled(pressed || requesting || audio.recording)
+                Button { startCall(video: true) } label: { Image(systemName: "video") }
+                    .accessibilityLabel("视频通话").disabled(pressed || requesting || audio.recording)
+            }
             if chat.direct {
                 ToolbarItem(placement: .principal) {
                     let online = space.inboxError == nil ? status.online : nil
@@ -118,7 +115,7 @@ struct ConversationView: View {
         .task(id: phase) {
             guard phase == .active else { return }
             if restoring {
-                do { draft = try space.drafts.chat(chat.id); restoring = false }
+                do { draft = try space.restoreChat(chat.id); restoring = false }
                 catch { storageError = "无法读取本机草稿，请稍后重新打开对话" }
             }
             while !Task.isCancelled {
@@ -126,7 +123,12 @@ struct ConversationView: View {
                 try? await Task.sleep(for: .seconds(4))
             }
         }
-        .onAppear { visible = true }
+        .onAppear { visible = true; space.activeChat = chat.id }
+        .onChange(of: accepted) {
+            guard visible, !accepted.isEmpty else { return }
+            if loading { refreshRequested = true }
+            else { Task { await refresh() } }
+        }
         .onChange(of: visible && !showCamera && capture != nil) {
             guard visible, !showCamera, let captured = capture else { return }
             capture = nil
@@ -135,8 +137,9 @@ struct ConversationView: View {
         .onDisappear {
             audio.stop()
             pictures.cancelPending()
-            if !sending { persist() }
+            persist()
             visible = false
+            space.leaveChat(chat.id)
             Task { await space.refreshInbox() }
         }
         .task(id: draft.nonce) {
@@ -145,7 +148,7 @@ struct ConversationView: View {
             }
             if !Task.isCancelled && !draft.isEmpty { persist() }
         }
-        .onChange(of: draft.isEmpty) { if draft.isEmpty && !sending { persist() } }
+        .onChange(of: draft.isEmpty) { if draft.isEmpty { persist() } }
         .onChange(of: phase) {
             if phase != .active {
                 focused = false
@@ -159,8 +162,24 @@ struct ConversationView: View {
         .onChange(of: focused) { if focused { emojis = false; voiceMode = false } }
     }
 
+    private func pendingRows(_ entries: [OutgoingMessage]) -> some View {
+        ForEach(entries) { entry in
+            PendingBubble(entry: entry, retry: {
+                space.retry(entry.id, in: chat.id)
+                jump += 1
+            }) {
+                do { try space.discardFailed(entry.id, in: chat.id) }
+                catch { storageError = "无法删除本机消息" }
+            }
+        }
+    }
+
     private var history: some View {
         let current = status
+        let grouped = Dictionary(grouping: pending) { entry -> Int? in
+            guard let seq = entry.beforeSequence, timeline.messages.contains(where: { $0.seq == seq }) else { return nil }
+            return seq
+        }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
@@ -169,6 +188,7 @@ struct ConversationView: View {
                             .font(.footnote).disabled(loading)
                     }
                     ForEach(timeline.messages) { message in
+                        if let rows = grouped[message.seq] { pendingRows(rows) }
                         MessageBubble(message: message, mine: message.senderId == space.me,
                                       receipt: message.senderId == space.me ? current.receipt(for: message.seq) : nil,
                                       room: chat.id, files: timeline.files[message.seq] ?? [],
@@ -179,7 +199,7 @@ struct ConversationView: View {
                                       },
                                       showReactions: { focused = false; emojis = false; reactionTarget = message },
                                       toggle: { emoji in Task { await react(to: message, emoji: emoji) } }) {
-                            guard !sending, !audio.recording else { return }
+                            guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
                             draft.revise()
@@ -187,6 +207,7 @@ struct ConversationView: View {
                         }
                         .id(message.seq)
                     }
+                    pendingRows(grouped[nil] ?? [])
                     Color.clear.frame(height: 2).id("end")
                 }
                 // Lazy rows can appear and disappear during a keyboard relayout.
@@ -201,7 +222,7 @@ struct ConversationView: View {
             .onTapGesture { focused = false; emojis = false }
             .defaultScrollAnchor(.bottom)
             .overlay {
-                if timeline.messages.isEmpty && error == nil {
+                if timeline.messages.isEmpty && pending.isEmpty && error == nil {
                     if ready { Text("发条消息，聊一聊").foregroundStyle(.secondary) }
                     else { ProgressView() }
                 }
@@ -227,7 +248,7 @@ struct ConversationView: View {
                 HStack {
                     Text("回复 · " + quote).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote).disabled(sending)
+                    Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote)
                 }
             }
             if !draft.media.isEmpty {
@@ -254,7 +275,7 @@ struct ConversationView: View {
                             }
                         }
                     }
-                }.disabled(preparing || sending)
+                }.disabled(preparing)
             }
             if let voice = draft.voice {
                 HStack {
@@ -274,7 +295,7 @@ struct ConversationView: View {
                         draft.voiceSeconds = nil
                         draft.revise()
                     }.font(.footnote)
-                }.padding(.horizontal, 8).disabled(sending)
+                }.padding(.horizontal, 8)
             }
             if preparing {
                 HStack { ProgressView(); Text("正在处理图片和视频…").font(.footnote).foregroundStyle(.secondary) }
@@ -292,7 +313,7 @@ struct ConversationView: View {
                     draft.text += emoji
                     draft.revise()
                     sendError = nil
-                }.frame(height: 252).disabled(sending)
+                }.frame(height: 252)
             }
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2).background(.background)
@@ -306,7 +327,7 @@ struct ConversationView: View {
             } else {
                 ChatTextInput(text: Binding(get: { draft.text }, set: {
                     if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
-                }), focused: $focused, composing: $composing, locked: sending || restoring)
+                }), focused: $focused, composing: $composing, locked: restoring)
                 .padding(.vertical, 10)
                 .overlay(alignment: .topLeading) {
                     if draft.text.isEmpty && !composing {
@@ -356,16 +377,15 @@ struct ConversationView: View {
                     if preparing { ProgressView().frame(width: 44, height: 44) }
                     else { Image(systemName: "photo.on.rectangle").frame(width: 44, height: 44) }
                 }.accessibilityLabel("选择图片或视频").accessibilityIdentifier("photos").disabled(mediaDisabled)
-                Button { Task { await send() } } label: {
-                    if sending { ProgressView().frame(width: 44, height: 44) }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 44, height: 44) }
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.largeTitle).frame(width: 44, height: 44)
                 }
                 .foregroundStyle(draft.canSend && !composing ? Color.wao : Color.secondary.opacity(0.35))
                 .accessibilityLabel("发送").accessibilityIdentifier("send")
                 .disabled(!draft.canSend || composing || !picker.isEmpty)
             }
             .font(.title2).tint(.secondary)
-            .disabled(sending || preparing || requesting || pressed)
+            .disabled(preparing || requesting || pressed)
         }
     }
 
@@ -432,7 +452,7 @@ struct ConversationView: View {
     }
 
     private func openCamera() async {
-        guard !mediaDisabled, !sending else { return }
+        guard !mediaDisabled else { return }
         focused = false
         emojis = false
         audio.stop()
@@ -444,12 +464,12 @@ struct ConversationView: View {
         requesting = true
         defer { requesting = false }
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
-        guard visible, !sending else { return }
+        guard visible else { return }
         guard allowed else { cameraProblem = .denied; return }
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
         }
-        guard visible, !sending else { return }
+        guard visible else { return }
         showCamera = true
     }
 
@@ -488,44 +508,32 @@ struct ConversationView: View {
         } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
     }
 
-    private func send() async {
-        guard draft.canSend, !composing, !sending, !preparing, !requesting, picker.isEmpty else { return }
+    private func startCall(video: Bool) {
+        focused = false
+        emojis = false
+        audio.stop()
+        space.call = CallRequest(chat: chat, video: video)
+    }
+
+    private func send() {
+        guard draft.canSend, !composing, !preparing, !requesting, picker.isEmpty else { return }
         guard draft.text.trimmed.utf16.count <= 12000 else {
             sendError = "消息超过 12,000 字，请分段发送"
             return
         }
         audio.stop()
         let outbound = draft
-        sendingNonce = outbound.nonce
-        uploadPercent = 0
-        sendError = nil
-        persist()
-        let previews = Task { await pictures.prepareSent(outbound.media, nonce: outbound.nonce) }
         do {
-            let sent = try await space.api.post(outbound, to: chat.id) { percent in
-                Task { @MainActor in
-                    if sendingNonce == outbound.nonce { uploadPercent = max(uploadPercent, percent) }
-                }
-            }
-            do { try space.drafts.acknowledge(outbound.nonce, in: chat.id) }
-            catch { storageError = "已发送，但本地草稿暂未清理" }
-            if sendingNonce == outbound.nonce { sendingNonce = nil }
-            guard draft.nonce == outbound.nonce else { return }
-            // The POST receipt is authoritative. Never keep the composer locked behind GETs.
-            if !outbound.media.isEmpty { confirmedMedia = sent }
+            try space.enqueue(outbound, in: chat.id)
             draft = ChatDraft()
+            lastStoredNonce = draft.nonce
+            sendError = nil
+            storageError = nil
             voiceMode = false
-            guard visible else { return }
             jump += 1
-            if sent > (timeline.messages.last?.seq ?? 0) {
-                if loading { refreshRequested = true }
-                else { await refresh() }
-            }
+            Task { await pictures.prepareSent(outbound.media, nonce: outbound.nonce) }
         } catch {
-            previews.cancel()
-            if sendingNonce == outbound.nonce { sendingNonce = nil }
-            guard draft.nonce == outbound.nonce else { return }
-            sendError = error.localizedDescription + "。发送未确认，可再次点发送。"
+            storageError = "无法在本机保存待发消息，内容已保留，请检查存储空间后重试"
         }
     }
 
@@ -547,9 +555,8 @@ struct ConversationView: View {
             try Task.checkCancellation()
             guard revision == reactionRevision else { return }
             timeline.merge(page, earlier: earlier)
-            if let confirmedMedia, confirmedMedia <= (timeline.messages.last?.seq ?? 0) { self.confirmedMedia = nil }
+            space.reconcile(page.messages, in: chat.id)
             if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
-                sendingNonce = nil
                 draft = ChatDraft()
                 sendError = nil
             }

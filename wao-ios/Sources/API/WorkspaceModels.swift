@@ -17,6 +17,7 @@ extension String {
 struct Inbox: Decodable {
     let rooms: [Room]
     let people: [Person]
+    var calls: [CallRing]?
     var onlineByMember: [String: Bool]?
     var activityByMember: [String: String]?
     func online(_ id: String) -> Bool? {

@@ -60,11 +60,16 @@ final class Workspace: ObservableObject {
     let api: APIClient
     let me: String
     let drafts: DraftStore
+    @Published var outgoing: [String: [OutgoingMessage]] = [:]
+    @Published var outboxError: [String: String] = [:]
+    var activeChat: String?
+    var sendingRooms: Set<String> = []
     #if os(iOS)
     let avatars = ChatPictures(megabytes: 6)
     #endif
     @Published var recentEmoji: [ChatEmoji] = []
     @Published var banner: MessageAlert?
+    @Published var call: CallRequest?
     @Published var notificationRoom: String?
     @Published var editingNote = false
     @Published var inbox = Inbox(rooms: [], people: [])
@@ -79,10 +84,10 @@ final class Workspace: ObservableObject {
     private var inboxRequest = 0
     private var notesRequest = 0
 
-    init(profile: AuthSession, api: APIClient) {
+    init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory) {
         self.api = api
         me = profile.member.id
-        drafts = DraftStore(profile: profile)
+        drafts = DraftStore(profile: profile, root: root)
         refreshDrafts()
     }
 

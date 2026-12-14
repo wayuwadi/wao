@@ -82,6 +82,8 @@ def sign_main(tmp, path, bundle):
     entitlements = signing_rights(profile, team, app_id)
     rights = tmp / "rights.plist"
     rights.write_bytes(plistlib.dumps(entitlements))
+    for framework in (app / "Frameworks").glob("*.framework"):
+        subprocess.run(["codesign", "--force", "--sign", identity, "--timestamp=none", framework], check=True)
     subprocess.run(["codesign", "--sign", identity, "--entitlements", rights, "--generate-entitlement-der",
                     "--timestamp=none", app], check=True)
     print("已签名 main", ref[:10])
@@ -106,6 +108,8 @@ def unpack(ipa, tmp):
     if len(apps) != 1 or not (apps[0] / "WAO").is_file():
         raise ValueError("未找到唯一的 WAO 应用。")
     (apps[0] / "WAO").chmod(0o755)
+    for framework in (apps[0] / "Frameworks").glob("*.framework"):
+        (framework / framework.stem).chmod(0o755)
     return apps[0]
 
 

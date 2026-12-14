@@ -36,6 +36,7 @@ final class FixtureProtocol: URLProtocol {
     static var lastRequest: URLRequest?
     private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
+    private static var failNextSend = ProcessInfo.processInfo.arguments.contains("-failSend")
     private static var failNextSave = ProcessInfo.processInfo.arguments.contains("-failFirstSave")
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -45,6 +46,20 @@ final class FixtureProtocol: URLProtocol {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         Self.lastRequest = request
+        if request.httpMethod == "POST", request.url?.path == "/api/conversations/chat/messages", Self.failNextSend {
+            Self.failNextSend = false
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [self] in
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            }
+            return
+        }
+        if request.url?.path == "/api/conversations/chat/files/4", ProcessInfo.processInfo.arguments.contains("-cards") {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("散步路线\n\n先去河边，最后到书店。".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         if let url = request.url, url.lastPathComponent == "latest.json" {
             let item: Object = ["version":"0.9.0", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
                                 "notes":"优化聊天图片加载", "size":1654321, "expires":4102444800]
@@ -129,6 +144,7 @@ final class FixtureProtocol: URLProtocol {
             }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
             var result: Object = ["rooms":[room,group],"people":[person]]
+            if args.contains("-ring") { result["calls"] = [["roomId":"chat", "video":true, "count":1] as Object] }
             if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {
                 result["onlineByMember"] = ["peer": !ProcessInfo.processInfo.arguments.contains("-peerOffline")]
             }
@@ -137,6 +153,17 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if ProcessInfo.processInfo.arguments.contains("-cards") {
+                func row(_ seq: Int, _ text: String) -> Object {
+                    ["seq":seq, "senderId":"peer","author":"小雨","body":text,
+                     "createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
+                }
+                var note = row(4, "[小记] 散步路线\n周末一起去散步，路上买一束花。")
+                note["fileName"] = "wao-note-v1-sample.txt"
+                let task = row(5, "https://wao.wayuwa.cn/todo?task=t1")
+                let doc = row(6, "https://wao.wayuwa.cn/kb/work?doc=t2")
+                return (200, ["messages":[note,task,doc]])
+            }
             if gallery {
                 let pictures: [Object] = [
                     ["seq":2, "idx":0, "fileName":"first.png", "mediaType":"image/png"],
@@ -167,6 +194,12 @@ final class FixtureProtocol: URLProtocol {
                 return (200, 4)
             }
             return (200, 42)
+        case ("GET", "/api/tasks/t1"):
+            return (200, ["title":"准备读书会", "status":"进行中", "due":"2026-12-19", "desc":"请每人准备一本书。"])
+        case ("POST", "/api/conversations/chat/call"):
+            return (200, ["endpoint":"local", "servers":[]] as Object)
+        case ("PUT", "/api/conversations/chat/call/local"): return (200, [])
+        case ("DELETE", "/api/conversations/chat/call/local"): return (200, NSNull())
         case ("GET", "/api/docs/catalog"):
             return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)

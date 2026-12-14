@@ -55,7 +55,12 @@ struct RootView: View {
                 .tabItem { Label("小记", systemImage: "note.text") }.tag(1)
         }
         .overlay(alignment: .top) {
-            if !workspace.editingNote { MessageAlertOverlay() }
+            if !workspace.editingNote {
+                VStack {
+                    IncomingCall()
+                    MessageAlertOverlay()
+                }
+            }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in new != nil }
         .task(id: workspace.banner) {
@@ -76,6 +81,9 @@ struct RootView: View {
         .onChange(of: notifications.refresh) {
             if phase == .active { Task { await workspace.refreshInbox() } }
         }
+        .fullScreenCover(item: $workspace.call, onDismiss: {
+            Task { await workspace.refreshInbox() }
+        }) { CallView(request: $0) }
         .environmentObject(workspace)
         .environmentObject(session)
         .environmentObject(updates)
