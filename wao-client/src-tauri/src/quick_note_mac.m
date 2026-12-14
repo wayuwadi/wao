@@ -9,6 +9,7 @@
 @property(nonatomic) BOOL presenting;
 - (void)present;
 - (void)dismiss;
+- (void)rememberFrame;
 @end
 
 static NSRect noteFrame(NSRect frame, NSRect screen) {
@@ -24,6 +25,83 @@ static NSRect noteFrame(NSRect frame, NSRect screen) {
 
 static NSString *frameKey(NSScreen *screen) {
     return [@"WAOQuickNoteFrame-" stringByAppendingString:[screen.deviceDescription[@"NSScreenNumber"] stringValue]];
+}
+
+// AppKit owns the title bar and outer frame. Keep a narrow grip inside the
+// other three edges so WebKit's text cursor cannot obscure the resize target.
+@interface WAONoteGrip : NSView
+@property(nonatomic) NSInteger side; // -1 left, +1 right, 0 bottom only
+@property(nonatomic) BOOL bottom;
+@property(nonatomic) NSRect initialFrame;
+@property(nonatomic) NSPoint initialPoint;
+@end
+
+@implementation WAONoteGrip
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    // A pinned note can be visible while a different application has focus.
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+    return self;
+}
+- (NSCursor *)resizeCursor {
+    if (!self.bottom) return NSCursor.resizeLeftRightCursor;
+    if (!self.side) return NSCursor.resizeUpDownCursor;
+    if (@available(macOS 15.0, *)) {
+        return [NSCursor frameResizeCursorFromPosition:self.side < 0 ? NSCursorFrameResizePositionBottomLeft
+                                                                    : NSCursorFrameResizePositionBottomRight
+                                         inDirections:NSCursorFrameResizeDirectionsAll];
+    }
+    NSImage *icon = [NSImage imageWithSystemSymbolName:self.side < 0 ? @"arrow.up.right.and.arrow.down.left"
+                                                                   : @"arrow.up.left.and.arrow.down.right"
+                              accessibilityDescription:nil];
+    if (!icon) return NSCursor.resizeUpDownCursor;
+    return [[NSCursor alloc] initWithImage:icon hotSpot:NSMakePoint(icon.size.width / 2, icon.size.height / 2)];
+}
+- (void)cursorUpdate:(NSEvent *)event { [self.resizeCursor set]; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    self.initialFrame = self.window.frame;
+    self.initialPoint = [self.window convertPointToScreen:event.locationInWindow];
+    [self.resizeCursor set];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
+    NSRect frame = self.initialFrame;
+    if (self.side) {
+        frame.size.width = MAX(self.window.minSize.width, frame.size.width + self.side * (point.x - self.initialPoint.x));
+        if (self.side < 0) frame.origin.x = NSMaxX(self.initialFrame) - frame.size.width;
+    }
+    if (self.bottom) {
+        frame.size.height = MAX(self.window.minSize.height, frame.size.height + self.initialPoint.y - point.y);
+        frame.origin.y = NSMaxY(self.initialFrame) - frame.size.height;
+    }
+    [self.window setFrame:frame display:YES];
+    [self.resizeCursor set];
+}
+- (void)mouseUp:(NSEvent *)event {
+    [self.window invalidateCursorRectsForView:self];
+    [(WAONotePanel *)self.window rememberFrame];
+}
+@end
+
+static void addNoteGrips(NSView *content) {
+    CGFloat width = NSWidth(content.bounds), height = NSHeight(content.bounds);
+    for (NSInteger side = -1; side <= 1; side++) {
+        WAONoteGrip *bottom = [[WAONoteGrip alloc] initWithFrame:
+            NSMakeRect(side < 0 ? 0 : side > 0 ? width - 10 : 10, 0, side ? 10 : width - 20, side ? 10 : 5)];
+        bottom.side = side;
+        bottom.bottom = YES;
+        bottom.autoresizingMask = NSViewMaxYMargin | (side < 0 ? NSViewMaxXMargin : side > 0 ? NSViewMinXMargin : NSViewWidthSizable);
+        [content addSubview:bottom];
+        if (!side) continue;
+        WAONoteGrip *edge = [[WAONoteGrip alloc] initWithFrame:NSMakeRect(side < 0 ? 0 : width - 5, 10, 5, height - 10)];
+        edge.side = side;
+        edge.autoresizingMask = NSViewHeightSizable | (side < 0 ? NSViewMaxXMargin : NSViewMinXMargin);
+        [content addSubview:edge];
+    }
 }
 
 @implementation WAONotePanel
@@ -49,8 +127,10 @@ static NSString *frameKey(NSScreen *screen) {
     self.delegate = self;
     self.editor = editor;
     [editor removeFromSuperview];
-    self.contentView = editor;
+    editor.frame = self.contentView.bounds;
     editor.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self.contentView addSubview:editor];
+    addNoteGrips(self.contentView);
     self.pin = [NSButton buttonWithTitle:@"" target:self action:@selector(togglePin:)];
     self.pin.bordered = NO;
     [self.pin setButtonType:NSButtonTypePushOnPushOff];

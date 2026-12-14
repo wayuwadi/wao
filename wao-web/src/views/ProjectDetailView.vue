@@ -195,6 +195,7 @@ function resizeColumn(event: PointerEvent) {
 function stopColumnResize(save = true) {
   if (resizingColumn && widthDraft.value && save) void columnWidths.set(widthDraft.value)
   resizingColumn = null; widthDraft.value = null
+  window.removeEventListener('blur', cancelColumnResize)
   window.removeEventListener('pointermove', resizeColumn)
   window.removeEventListener('pointerup', finishColumnResize)
   window.removeEventListener('pointercancel', cancelColumnResize)
@@ -206,6 +207,8 @@ function startColumnResize(event: PointerEvent, key: ProjectTableColumn) {
   const widths = snapshotWidths(event.currentTarget as HTMLElement)
   widthDraft.value = widths
   resizingColumn = { key, x: event.clientX, widths }
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  window.addEventListener('blur', cancelColumnResize)
   window.addEventListener('pointermove', resizeColumn)
   window.addEventListener('pointerup', finishColumnResize)
   window.addEventListener('pointercancel', cancelColumnResize)
@@ -1482,7 +1485,7 @@ watch(visibleTaskIds, (ids) => {
 .project-task-table th { position: relative; }
 .column-resize-handle { position: absolute; inset: 0 -5px 0 auto; width: 10px; padding: 0; border: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 2; }
 .column-resize-handle::after { content: ''; position: absolute; inset: 6px 4px; background: var(--wao-line-control); }
-.column-resize-handle:hover::after, .column-resize-handle:focus-visible::after { background: var(--wao-primary); }
+.column-resize-handle:active::after, .column-resize-handle:hover::after, .column-resize-handle:focus-visible::after { background: var(--wao-primary); }
 .width-reset { margin-top: var(--wao-space-1); padding: 6px 8px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: inherit; cursor: pointer; }
 .column-width-status { padding: var(--wao-space-1); color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .column-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }

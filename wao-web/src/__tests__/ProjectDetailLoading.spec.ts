@@ -88,19 +88,38 @@ describe('项目详情读取状态', () => {
     expect(wrapper.get('.project-task-count').text()).toBe('任务 0')
   })
 
-  it('已有任务刷新失败保留原视图、搜索输入和内容，恢复不重建视图', async () => {
+  it('拖动列宽时捕获指针，失焦后撤销调整并停止跟随', async () => {
+    seedDataStore()
+    const wrapper = await open()
+    const grip = wrapper.get<HTMLElement>('th[data-column-key="title"] .column-resize-handle')
+    const width = Number(grip.attributes('aria-valuenow'))
+    grip.element.setPointerCapture = vi.fn()
+    grip.element.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, clientX: 120 }))
+    expect(grip.element.setPointerCapture).toHaveBeenCalledWith(3)
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, clientX: 160 }))
+    await flushPromises()
+    expect(Number(grip.attributes('aria-valuenow'))).toBe(width + 40)
+    window.dispatchEvent(new Event('blur'))
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, clientX: 180 }))
+    await flushPromises()
+    expect(Number(grip.attributes('aria-valuenow'))).toBe(width)
+  })
+
+  it('已有任务刷新失败保留原视图、快速新建输入和内容，恢复不重建视图', async () => {
     const data = seedDataStore()
     const wrapper = await open()
     const taskTitle = data.tasksByProject('p1')[0]!.title
     const table = wrapper.get('.project-normal-tasks').element
-    await wrapper.get('[aria-label="项目内查找"]').setValue('保留查找')
+    await wrapper.get('[aria-label="快速新建任务"]').trigger('click')
+    const draft = '.project-task-table input[placeholder^="任务标题"]'
+    await wrapper.get(draft).setValue('保留草稿')
     data.taskLoadState = 'error'
     data.loadStates.projects = 'error'
     await flushPromises()
     expect(wrapper.text()).toContain('当前保留已读取的任务及未保存输入')
     expect(wrapper.text()).toContain('当前显示上次读取的项目信息')
-    expect(wrapper.get<HTMLInputElement>('[aria-label="项目内查找"]').element.value).toBe('保留查找')
-    await wrapper.get('[aria-label="项目内查找"]').setValue('')
+    expect(wrapper.get<HTMLInputElement>(draft).element.value).toBe('保留草稿')
+    await wrapper.get(draft).setValue('')
     expect(wrapper.get('.project-normal-tasks').element).toBe(table)
     expect(wrapper.get('.project-normal-tasks').isVisible()).toBe(true)
     expect(wrapper.text()).toContain(taskTitle)

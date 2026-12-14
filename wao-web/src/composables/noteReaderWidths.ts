@@ -56,7 +56,9 @@ export function useNoteReaderWidths(layout: Ref<HTMLElement | null>) {
     stop()
     drag = { pane, pointerId: event.pointerId, x: event.clientX, width: widths.value[pane], storageKey: key() }
     resizing.value = pane
-    ;(event.currentTarget as HTMLElement).focus({ preventScroll: true })
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture?.(event.pointerId)
+    handle.focus({ preventScroll: true })
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', end)
     window.addEventListener('pointercancel', end)

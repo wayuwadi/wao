@@ -11,10 +11,26 @@ import {
   placeMagnifier,
   placeToolbar,
   resizeRectByHandle,
+  resizeCursor,
 } from '@/utils/screenshot/geometry'
 
 describe('screenshot geometry', () => {
   const viewport = { x: 0, y: 0, width: 1440, height: 900 }
+
+  it('整条边和四角都有方向提示，小选区保留中心移动区域', () => {
+    const rect = { x: 20, y: 20, width: 200, height: 120 }
+    for (const [x, y, direction, cursor] of [
+      [20, 20, 'nw', 'nwse-resize'], [220, 20, 'ne', 'nesw-resize'],
+      [220, 140, 'se', 'nwse-resize'], [20, 140, 'sw', 'nesw-resize'],
+      [18, 50, 'w', 'ew-resize'], [217, 50, 'e', 'ew-resize'],
+      [70, 23, 'n', 'ns-resize'], [70, 145, 's', 'ns-resize'],
+    ] as const) {
+      expect(hitTestHandle({ x, y }, rect)).toBe(direction)
+      expect(resizeCursor[direction]).toBe(cursor)
+    }
+    expect(hitTestHandle({ x: 70, y: 146 }, rect)).toBeNull()
+    expect(hitTestHandle({ x: 24, y: 24 }, { ...rect, width: 8, height: 8 })).toBeNull()
+  })
 
   it('normalizes, clamps, moves, and resizes selection rects', () => {
     expect(normalizeRect({ x: 300, y: 400 }, { x: 100, y: 150 })).toEqual({

@@ -91,6 +91,18 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
     expect(wrapper.find('.wao-shot-toolbar').exists()).toBe(true)
     expect(wrapper.text()).toContain('完成插入')
 
+    const cursor = () => (canvas.element as HTMLCanvasElement).style.cursor
+    await firePointer('pointermove', 142, 220)
+    expect(cursor()).toBe('ns-resize')
+    await firePointer('pointerdown', 142, 220)
+    await firePointer('pointermove', 300, 250)
+    expect(cursor()).toBe('ns-resize')
+    await firePointer('pointercancel', 300, 250)
+    await firePointer('pointermove', 300, 220)
+    expect(cursor()).toBe('nwse-resize')
+    await firePointer('pointermove', 168, 155)
+    expect(cursor()).toBe('grab')
+
     // 选择矩形工具并在选区内绘制
     await wrapper.find('button[aria-label="矩形"]').trigger('click')
     await firePointer('pointerdown', 120, 120)

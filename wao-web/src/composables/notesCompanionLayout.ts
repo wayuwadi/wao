@@ -48,7 +48,9 @@ export function useNotesCompanionLayout(pane: Ref<HTMLElement | null>, member: R
     dragBounds = rect
     pointerId = event.pointerId
     resizing.value = true
-    ;(event.currentTarget as HTMLElement).focus()
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture?.(event.pointerId)
+    handle.focus()
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', end)
     window.addEventListener('pointercancel', end)

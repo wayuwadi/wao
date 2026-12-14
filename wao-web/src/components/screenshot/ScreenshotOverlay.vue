@@ -19,6 +19,7 @@ import {
   placeMagnifier,
   placeToolbar,
   pointInRect,
+  resizeCursor,
   resizeRectByHandle,
   type ResizeHandle,
 } from '@/utils/screenshot/geometry'
@@ -515,6 +516,36 @@ type DragMode =
   | { kind: 'draw'; start: Point }
 
 const drag = ref<DragMode>({ kind: 'none' })
+const resizeHandle = computed(() => {
+  if (drag.value.kind === 'resize') return drag.value.handle
+  if (drag.value.kind !== 'none' || !selection.value || !hasPointer.value ||
+      busy.value || panel.value || textDraft.value.open) return null
+  return hitTestHandle(cursor, selection.value, 9)
+})
+const canvasCursor = computed(() => {
+  if (resizeHandle.value) return resizeCursor[resizeHandle.value]
+  if (drag.value.kind === 'move' || drag.value.kind === 'annotation') return 'grabbing'
+  if (busy.value || panel.value || textDraft.value.open) return 'default'
+  if (drag.value.kind === 'none' && selection.value && pointInRect(cursor, selection.value)) {
+    if (activeTool.value === 'select') return 'grab'
+    if (activeTool.value === 'text') return 'text'
+  }
+  return 'crosshair'
+})
+
+function leaveCanvas() {
+  if (drag.value.kind !== 'none') return
+  hasPointer.value = false
+  scheduleDraw()
+}
+function cancelDrag() {
+  const current = drag.value
+  if (current.kind === 'none') return
+  if (current.kind === 'resize' || current.kind === 'move') selection.value = current.origin
+  if (current.kind === 'draw') draftAnnotation.value = null
+  drag.value = { kind: 'none' }
+  leaveCanvas()
+}
 
 const showMagnifier = computed(
   () =>
@@ -573,9 +604,11 @@ const sizeBadgeText = computed(() => {
 const sizeBadgeStyle = computed(() => {
   const r = selection.value ?? hoverTarget.value
   if (!r) return {}
-  const top = r.y >= 32 ? r.y - 28 : r.y + 6
-  const left = Math.min(Math.max(8, r.x), Math.max(8, viewport.width - 260))
-  return { left: `${left}px`, top: `${top}px` }
+  // The badge height varies with WebKit font metrics and the permission button.
+  const above = r.y >= 52
+  const top = above ? r.y - 10 : r.y + 10
+  const left = Math.min(Math.max(8, r.x + (above ? 0 : 10)), Math.max(8, viewport.width - 260))
+  return { left: `${left}px`, top: `${top}px`, transform: above ? 'translateY(-100%)' : undefined }
 })
 
 const returnActionLabel = computed(() => {
@@ -643,6 +676,7 @@ function drawScene() {
     annotations.value,
     draftAnnotation.value,
     theme,
+    resizeHandle.value,
   )
   if (panel.value === 'privacy') {
     ctx.save()
@@ -776,7 +810,7 @@ function onPointerDown(event: PointerEvent) {
     return
   }
 
-  const handle = hitTestHandle(pt, selection.value, 9)
+  const handle = resizeHandle.value
   if (handle) {
     drag.value = { kind: 'resize', handle, start: pt, origin: { ...selection.value } }
     ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
@@ -1566,11 +1600,14 @@ onBeforeUnmount(() => {
     <canvas
       ref="mainCanvas"
       class="wao-shot-canvas"
-      :style="historyIndex >= 0 ? { width: viewport.width + 'px', height: viewport.height + 'px' } : undefined"
+      :style="[{ cursor: canvasCursor }, historyIndex >= 0 && { width: viewport.width + 'px', height: viewport.height + 'px' }]"
       @pointerdown="onPointerDown"
       @wheel.prevent="cycleSnap"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointerleave="leaveCanvas"
+      @pointercancel="cancelDrag"
+      @lostpointercapture="cancelDrag"
       @dblclick="onDoubleClick"
     />
 
@@ -1893,6 +1930,7 @@ onBeforeUnmount(() => {
   color: var(--wao-shot-hud-text);
 }
 .wao-shot-canvas {
+  touch-action: none;
   display: block;
   width: 100%;
   height: 100%;

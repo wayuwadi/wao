@@ -3361,6 +3361,8 @@ onBeforeUnmount(() => {
 .md-body :deep(.image-resize-handle) { position: absolute; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; touch-action: none; z-index: 3; }
 .md-body :deep(.image-resize-handle::after) { content: ''; position: absolute; inset: 5px; border: 1px solid var(--wao-primary); border-radius: var(--wao-radius-checkbox); background: var(--wao-bg-card); }
 .md-body :deep(.image-resize-handle:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
+.md-body :deep(.image-resize-handle:hover::after),
+.md-body :deep(.image-resize-handle:active::after) { background: var(--wao-primary); }
 .md-body :deep(.image-resize-n) { top: -10px; left: calc(50% - 10px); cursor: ns-resize; }
 .md-body :deep(.image-resize-s) { bottom: -10px; left: calc(50% - 10px); cursor: ns-resize; }
 .md-body :deep(.image-resize-e) { right: -10px; top: calc(50% - 10px); cursor: ew-resize; }
@@ -3369,6 +3371,22 @@ onBeforeUnmount(() => {
 .md-body :deep(.image-resize-nw) { top: -10px; left: -10px; cursor: nwse-resize; }
 .md-body :deep(.image-resize-se) { bottom: -10px; right: -10px; cursor: nwse-resize; }
 .md-body :deep(.image-resize-sw) { bottom: -10px; left: -10px; cursor: nesw-resize; }
+@media (pointer: fine) {
+  /* Extend the four side grips without stretching their visible dots. */
+  .md-body :deep(.image-resize-n), .md-body :deep(.image-resize-s) {
+    left: 50%; transform: translateX(-50%); width: max(20px, 100% - 20px); height: 12px;
+  }
+  .md-body :deep(.image-resize-e), .md-body :deep(.image-resize-w) {
+    top: 50%; transform: translateY(-50%); height: max(20px, 100% - 20px); width: 12px;
+  }
+  .md-body :deep(.image-resize-n) { top: -6px; }
+  .md-body :deep(.image-resize-s) { bottom: -6px; }
+  .md-body :deep(.image-resize-e) { right: -6px; }
+  .md-body :deep(.image-resize-w) { left: -6px; }
+  .md-body :deep(.image-resize-handle::after) {
+    inset: 50% auto auto 50%; width: 10px; height: 10px; transform: translate(-50%, -50%);
+  }
+}
 .md-body :deep(.image-resize-size) { display: none; position: absolute; left: 0; bottom: 100%; background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); padding: 4px 8px; font-size: var(--wao-font-caption); line-height: 1.5; white-space: nowrap; z-index: 4; }
 .md-body :deep(.image-resizing .image-resize-size), .md-body :deep(.image-resize-controls:focus-within .image-resize-size) { display: block; }
 @media (pointer: coarse) {

@@ -649,6 +649,7 @@ function moveComposeResize(event: PointerEvent) {
 function stopComposeResize() {
   if (!resizingCompose.value) return
   resizingCompose.value = false
+  window.removeEventListener('blur', stopComposeResize)
   window.removeEventListener('pointermove', moveComposeResize)
   window.removeEventListener('pointerup', stopComposeResize)
   window.removeEventListener('pointercancel', stopComposeResize)
@@ -660,6 +661,8 @@ function startComposeResize(event: PointerEvent) {
   composeResizeStartHeight =
     composeRef.value?.getBoundingClientRect().height || customComposeHeight.value || 136
   resizingCompose.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  window.addEventListener('blur', stopComposeResize)
   window.addEventListener('pointermove', moveComposeResize)
   window.addEventListener('pointerup', stopComposeResize)
   window.addEventListener('pointercancel', stopComposeResize)

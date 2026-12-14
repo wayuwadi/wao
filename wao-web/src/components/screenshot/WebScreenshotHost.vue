@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted } from 'vue'
 import ScreenshotOverlay from './ScreenshotOverlay.vue'
+import PinResizeHandles from './PinResizeHandles.vue'
+import type { WebPinItem } from '@/composables/screenshotCapture'
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import { uploadReferenceImage } from '@/api/referenceImages'
 import { toast } from '@/composables/toast'
 import { useUiStore } from '@/stores/ui'
-import type { Rect, ScreenshotFinishAction } from '@/utils/screenshot/types'
+import type { Point, Rect, ScreenshotFinishAction } from '@/utils/screenshot/types'
 
 const ui = useUiStore()
 const {
@@ -104,7 +106,7 @@ function onDesktopDispatch(event: Event) {
 }
 
 function startPinDrag(pinId: string, event: MouseEvent) {
-  if ((event.target as HTMLElement | null)?.closest('button')) return
+  if (event.button !== 0 || (event.target as HTMLElement | null)?.closest('button')) return
   const target = webPins.value.find((p) => p.id === pinId)
   if (!target) return
   const startX = event.clientX
@@ -118,9 +120,20 @@ function startPinDrag(pinId: string, event: MouseEvent) {
   const up = () => {
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', up)
+    window.removeEventListener('blur', up)
   }
   window.addEventListener('mousemove', move)
   window.addEventListener('mouseup', up)
+  window.addEventListener('blur', up)
+}
+
+function resizePin(pin: WebPinItem, width: number, height: number, anchor: Point) {
+  const w = Math.max(120, Math.min(900, Math.round(width)))
+  const h = Math.max(80, Math.min(700, Math.round(height)))
+  pin.x += (pin.width - w) * anchor.x
+  pin.y += (pin.height - h) * anchor.y
+  pin.width = w
+  pin.height = h
 }
 
 function onPinWheel(pinId: string, event: WheelEvent) {
@@ -177,6 +190,7 @@ onBeforeUnmount(() => window.removeEventListener('wao-screenshot-dispatch', onDe
       @dblclick="removeWebPin(pin.id)"
     >
       <img :src="pin.url" alt="页面贴图" draggable="false" />
+      <PinResizeHandles :width="pin.width" :height="pin.height" @resize="(w, h, anchor) => resizePin(pin, w, h, anchor)" />
       <div class="wao-web-pin-bar">
         <button type="button" title="复制" aria-label="复制贴图" @click="copyPin(pin.url)">
           <i class="ri-file-copy-line" aria-hidden="true"></i>
@@ -198,8 +212,10 @@ onBeforeUnmount(() => window.removeEventListener('wao-screenshot-dispatch', onDe
   background: var(--wao-shot-pin-bg);
   box-shadow: var(--wao-shadow-modal);
   overflow: hidden;
-  cursor: move;
+  cursor: grab;
+  user-select: none;
 }
+.wao-web-pin:active { cursor: grabbing; }
 .wao-web-pin img {
   display: block;
   width: 100%;

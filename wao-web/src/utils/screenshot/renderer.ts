@@ -1,4 +1,4 @@
-import { handlePoints, itemCenter } from './geometry'
+import { handlePoints, itemCenter, type ResizeHandle } from './geometry'
 import type { AnnotationItem, ColorFormatMode, Point, Rect, ShapeAnnotation } from './types'
 import { formatPixelColor } from './geometry'
 
@@ -343,6 +343,7 @@ export function renderOverlayScene(
   annotations: AnnotationItem[],
   draftAnnotation: AnnotationItem | null,
   theme: OverlayThemeColors,
+  highlighted?: ResizeHandle | null,
 ) {
   const scaleX = sourcePixels.width / viewport.width
   const scaleY = sourcePixels.height / viewport.height
@@ -397,7 +398,7 @@ export function renderOverlayScene(
     for (const key of Object.keys(pts) as Array<keyof typeof pts>) {
       const p = pts[key]
       ctx.beginPath()
-      ctx.arc(p.x, p.y, 3.5, 0, 2 * Math.PI)
+      ctx.arc(p.x, p.y, key === highlighted ? 6 : 3.5, 0, 2 * Math.PI)
       ctx.fill()
       ctx.stroke()
     }

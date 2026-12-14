@@ -60,7 +60,9 @@ export function useNotesPaneWidth(workspace: Ref<HTMLElement | null>) {
     dragBounds = bounds
     pointerId = event.pointerId
     resizing.value = true
-    ;(event.currentTarget as HTMLElement).focus()
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture?.(event.pointerId)
+    handle.focus()
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', end)
     window.addEventListener('pointercancel', end)

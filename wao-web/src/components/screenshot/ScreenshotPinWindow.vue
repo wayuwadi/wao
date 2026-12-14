@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ScreenshotOverlay from './ScreenshotOverlay.vue'
+import PinResizeHandles from './PinResizeHandles.vue'
 import type { Artwork, DesktopPinBridge, OcrResult, PinInfo } from '@/utils/screenshot/types'
 
 const props = defineProps<{
@@ -149,13 +150,20 @@ function paste(e: ClipboardEvent) {
 
 let thumbnailZoom: number | undefined
 let resizing = Promise.resolve()
+let pendingResize = 0
 function applyZoom(nextZoom: number, anchor = { x: 0.5, y: 0.5 }) {
   zoom.value = Math.max(0.05, Math.min(8, Number(nextZoom.toFixed(3))))
   const width = Math.max(50, Math.round(baseW * zoom.value * (thumbnail.value?.w || 1)))
   const height = Math.max(40, Math.round(baseH * zoom.value * (thumbnail.value?.h || 1)))
-  resizing = resizing.then(() => props.desktopBridge?.setWindowSize(width, height, anchor))
+  const request = ++pendingResize
+  resizing = resizing.then(() => {
+    if (!disposed && request === pendingResize) return props.desktopBridge?.setWindowSize(width, height, anchor)
+  })
     .catch(() => flash('无法调整贴图大小'))
   return resizing
+}
+function resizePin(width: number, _height: number, anchor: { x: number; y: number }) {
+  void applyZoom(width / (baseW * (thumbnail.value?.w || 1)), anchor)
 }
 function onWheel(event: WheelEvent) {
   if ((event.target as HTMLElement)?.closest('.pin-menu, .pin-ocr') || !event.deltaY) return
@@ -436,6 +444,8 @@ onBeforeUnmount(() => {
     <img :style="imageStyle" ref="image" v-if="pin?.kind === 'image' && pin.imageUrl" :src="pin.imageUrl" alt="屏幕贴图" draggable="false" />
     <pre v-else-if="pin?.kind === 'text'" class="pin-text"><span v-if="swatch" class="swatch" :style="{ backgroundColor: swatch }"></span>{{ pin.text }}</pre>
 
+    <PinResizeHandles v-if="pin && !selecting && !menu.open && !manager && !ocr.open && !pendingLink" native-window
+      :width="baseW * zoom * (thumbnail?.w || 1)" :height="baseH * zoom * (thumbnail?.h || 1)" @resize="resizePin" />
     <div v-if="showTools" class="pin-toolbar">
       <button type="button" title="复制" aria-label="复制" @click.stop="runAction('copy')">
         <i class="ri-file-copy-line" aria-hidden="true"></i>

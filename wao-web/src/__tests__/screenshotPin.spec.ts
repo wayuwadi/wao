@@ -18,6 +18,25 @@ async function pin() {
   return { wrapper, bridge, view: wrapper.get('.wao-pin-window') }
 }
 
+it('拖贴图下边沿时固定上边等比缩放，不触发窗口移动，取消后不再缩放', async () => {
+  const { wrapper, bridge } = await pin()
+  try {
+    const edge = wrapper.get<HTMLElement>('.pin-resize.s')
+    edge.element.setPointerCapture = vi.fn()
+    expect(edge.element.style.cursor).toBe('ns-resize')
+    const send = (type: string, clientY: number) =>
+      edge.element.dispatchEvent(new PointerEvent(type, { button: 0, pointerId: 1, clientY, screenY: 800 - clientY }))
+    send('pointerdown', 240)
+    send('pointermove', 300)
+    await flushPromises()
+    expect(bridge.setWindowSize).toHaveBeenCalledWith(500, 300, { x: 0.5, y: 0 })
+    send('pointercancel', 300)
+    send('pointermove', 350)
+    expect(bridge.setWindowSize).toHaveBeenCalledTimes(1)
+    expect(bridge.startDragging).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
 it('双击和 Esc 隐藏，不销毁。P 开启鼠标穿透，单击不会启动拖动', async () => {
   const { wrapper, bridge, view } = await pin()
   try {

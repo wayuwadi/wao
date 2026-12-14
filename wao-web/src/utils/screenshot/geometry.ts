@@ -2,6 +2,11 @@ import type { AnnotationItem, ColorFormatMode, Point, Rect, SnapElementRect, Sna
 
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
+export const resizeCursor: Record<ResizeHandle, string> = {
+  n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize',
+  ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize',
+}
+
 export function normalizeRect(a: Point, b: Point): Rect {
   const x = Math.min(a.x, b.x)
   const y = Math.min(a.y, b.y)
@@ -55,14 +60,16 @@ export function handlePoints(rect: Rect): Record<ResizeHandle, Point> {
 }
 
 export function hitTestHandle(pt: Point, rect: Rect, radius = 8): ResizeHandle | null {
-  const pts = handlePoints(rect)
-  const order: ResizeHandle[] = ['nw', 'ne', 'sw', 'se', 'n', 's', 'e', 'w']
-  for (const h of order) {
-    const p = pts[h]
-    if (Math.abs(pt.x - p.x) <= radius && Math.abs(pt.y - p.y) <= radius) {
-      return h
-    }
-  }
+  // Keep the centre movable even when the eight handles nearly overlap.
+  const x = pt.x - rect.x, y = pt.y - rect.y
+  const dx = Math.min(x, rect.width - x), dy = Math.min(y, rect.height - y)
+  const nearX = Math.abs(dx) <= radius && dx <= rect.width / 3
+  const nearY = Math.abs(dy) <= radius && dy <= rect.height / 3
+  const left = x < rect.width / 2, top = y < rect.height / 2
+  if (nearX && nearY) return top ? (left ? 'nw' : 'ne') : (left ? 'sw' : 'se')
+  // Full edges have a narrower hit area than the visible grips.
+  if (nearX && dy >= 0 && (Math.abs(dx) <= 5 || Math.abs(y - rect.height / 2) <= radius)) return left ? 'w' : 'e'
+  if (nearY && dx >= 0 && (Math.abs(dy) <= 5 || Math.abs(x - rect.width / 2) <= radius)) return top ? 'n' : 's'
   return null
 }
 
