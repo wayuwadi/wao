@@ -65,6 +65,8 @@ describe('列表内子任务', () => {
     wrapper = open()
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.text()).toContain('处理完毕')
+    expect(wrapper.findAll('.sub-open, form').map(row => row.text())).toEqual(['继续处理', '添加', '处理完毕'])
+    expect(task.subs.map(sub => sub.id)).toEqual(['done', 'open'])
     await wrapper.get('[role="switch"]').trigger('click')
     wrapper.unmount()
     wrapper = open()

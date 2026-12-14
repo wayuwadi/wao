@@ -5,6 +5,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useShortcuts } from '@/composables/shortcuts'
 import { useUiStore } from '@/stores/ui'
+import { useTabsStore } from '@/stores/tabs'
+import { moduleTab } from '@/config/nav'
 
 const ShortcutHost = defineComponent({
   setup() {
@@ -16,7 +18,7 @@ const ShortcutHost = defineComponent({
 async function mountHost() {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
   router.push('/')
   await router.isReady()
@@ -28,7 +30,22 @@ async function mountHost() {
 
 describe('全局快捷键', () => {
   beforeEach(() => {
+    localStorage.clear()
     setActivePinia(createPinia())
+  })
+
+  it('Mac 主窗口仅在页签已关闭时拦截原生关闭，选中首页时保留其他页签', async () => {
+    const wrapper = await mountHost()
+    const tabs = useTabsStore()
+    tabs.open(moduleTab('todo'))
+    tabs.open(moduleTab('notes'))
+    const close = () => window.dispatchEvent(new Event('wao-close-active-tab', { cancelable: true }))
+    expect(close()).toBe(false)
+    expect(tabs.activeKey).toBe('todo')
+    tabs.activate('home')
+    expect(close()).toBe(true)
+    expect(tabs.tabs.map(tab => tab.key)).toEqual(['home', 'todo'])
+    wrapper.unmount()
   })
 
   it.each([

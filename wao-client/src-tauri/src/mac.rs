@@ -1792,10 +1792,12 @@ pub fn run() {
                     extern "C" {
                         fn wao_install_drawing_navigation(view: *mut std::ffi::c_void);
                         fn wao_install_fullscreen_layout(view: *mut std::ffi::c_void);
+                        fn wao_install_close_tab(view: *mut std::ffi::c_void);
                     }
                     // Tauri runs this closure on the AppKit main thread.
                     unsafe {
                         wao_install_fullscreen_layout(view.inner());
+                        wao_install_close_tab(view.inner());
                         wao_install_drawing_navigation(view.inner());
                     }
                 })?;

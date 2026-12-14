@@ -53,6 +53,28 @@ beforeEach(()=>{
  data.tasks=[{...source,id:'parent',title:'主任务',owner:'wg',status:'待办',subs:[{id:'child',text:'独立子任务',done:false,due:data.today}]},{...source,id:'other',title:'其他任务',owner:'wg',status:'待办',subs:[]}]
 })
 describe('task workspace',()=>{
+ it('清单中点另一行加号，聚焦所选任务并在保存后保留清单',async()=>{
+  const data=useDataStore(), project=data.projects[0]!
+  for(const task of data.tasks) task.project=project.id
+  vi.spyOn(data,'flushTask').mockResolvedValue()
+  vi.spyOn(data,'taskSaveState').mockReturnValue('saved')
+  const wrapper=mount(TodoView,{...options,attachTo:document.body})
+  try {
+   await flushPromises()
+   const list=buttonText(wrapper,'.task-navigation button',project.name)
+   await list.trigger('click');await flushPromises()
+   await wrapper.get('[data-task-id="parent"] .task-select').trigger('click')
+   await wrapper.get('[aria-label="为 其他任务 添加子任务"]').trigger('click');await flushPromises()
+   expect(list.classes()).toContain('active')
+   const input=wrapper.get('[aria-label="子任务名称"]')
+   expect(document.activeElement).toBe(input.element)
+   await input.setValue('留在本清单')
+   await input.trigger('keydown',{key:'Enter'});await flushPromises()
+   expect(data.taskById('other')?.subs.map(sub=>sub.text)).toEqual(['留在本清单'])
+   expect(list.classes()).toContain('active')
+   expect(document.activeElement).toBe(wrapper.get('[aria-label="子任务名称"]').element)
+  } finally {wrapper.unmount()}
+ })
  it('在今天直接回车添加子任务后，保留当前视图和继续输入的入口',async()=>{
   const data=useDataStore()
   data.tasks[0]!.due=data.today

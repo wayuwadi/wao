@@ -80,9 +80,12 @@ export function useShortcuts() {
   let goPending = false
   let goTimer: ReturnType<typeof setTimeout> | null = null
 
-  function closeActiveTab() {
+  function closeActiveTab(event?: Event) {
     const next = tabs.close(tabs.activeKey)
-    if (next) router.push(next.path)
+    if (!next) return
+    // Mac 主窗口收到取消信号后保留窗口；首页没有可关闭的页签。
+    event?.preventDefault()
+    void router.push(next.path)
   }
 
   function runConfiguredAction(action: ConfigurableShortcutAction) {

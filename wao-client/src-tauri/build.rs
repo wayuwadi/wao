@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rerun-if-changed=src/drawing_navigation.m");
         println!("cargo:rerun-if-changed=src/fullscreen_layout.m");
+        println!("cargo:rerun-if-changed=src/close_tab_mac.m");
         println!("cargo:rerun-if-changed=src/drawing-frame.html");
         println!("cargo:rerun-if-changed=src/task_alarm.m");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
@@ -36,6 +37,7 @@ fn main() {
             .file("src/quick_note_mac.m")
             .file("src/drawing_navigation.m")
             .file("src/fullscreen_layout.m")
+            .file("src/close_tab_mac.m")
             .file("src/screenshot_mac.m")
             .flag("-fobjc-arc")
             .compile("unlock");

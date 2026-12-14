@@ -32,6 +32,22 @@ function setup(error = false, realEditor = false, attach = false, visible = ref(
   return { data, wrapper }
 }
 describe('项目清单详情', () => {
+  it('输入框和收起后的添加按钮都排在未完成之后、已完成之前', async () => {
+    const { data, wrapper } = setup(false, false, true)
+    const parent = data.tasks[0]!
+    parent.subs.unshift({ id:'first', text:'完成一', done:true })
+    parent.subs.push({ id:'last', text:'完成二', done:true })
+    const projection = projectWorkItems(data.tasks)
+    await wrapper.setProps({ items:projection.items, contextItems:projection.items, itemRefs:projection.refs })
+    const order = () => wrapper.findAll('.detail-subtask, .child-composer, .add-child-button')
+      .map(row => row.find('.child-title').exists() ? row.get('.child-title').text() : '添加入口')
+    expect(order()).toEqual(['子任务','添加入口','完成一','完成二'])
+    await wrapper.get('[aria-label="子任务名称"]').trigger('keydown', { key:'Escape' })
+    expect(order()).toEqual(['子任务','添加入口','完成一','完成二'])
+    await wrapper.get('.add-child-button').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[aria-label="子任务名称"]').element)
+  })
   it('点击行内加号打开已收起的详情，直接聚焦对应子任务输入框', async () => {
     const { wrapper } = setup(false, false, true)
     await wrapper.get('[aria-label="收起任务详情"]').trigger('click')

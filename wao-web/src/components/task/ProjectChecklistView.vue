@@ -457,10 +457,19 @@ const groupAnchor = ref<HTMLElement | null>(null)
 const priorityAnchor = ref<HTMLElement | null>(null)
 const priorities: Priority[] = ['P0', 'P1', 'P2', 'P3']
 const priorityColor = (task: Task) => props.itemRefs[task.id]?.priorityUnset ? PROJECT_PRIORITY_COLORS.P3 : PROJECT_PRIORITY_COLORS[task.pr]
-const directChildren = computed(() => props.contextItems.filter(task => task.parentTaskId === selectedId.value))
-async function selectChild(id: string) {
+const childGroups = computed(() => {
+  const pending: Task[] = [], completed: Task[] = []
+  for (const task of props.contextItems) {
+    if (task.parentTaskId !== selectedId.value) continue
+    if (isComplete(task)) completed.push(task)
+    else pending.push(task)
+  }
+  return { pending, completed }
+})
+const hasChildren = computed(() => childGroups.value.pending.length + childGroups.value.completed.length > 0)
+async function selectChild(id: string, reveal = true) {
   detailOnlySelection.value = true; selectedId.value = id
-  emit('reveal', id)
+  if (reveal) emit('reveal', id)
   let parentId = props.contextItems.find(task => task.id === id)?.parentTaskId
   const seen = new Set<string>()
   while (parentId && !seen.has(parentId)) {
@@ -599,7 +608,8 @@ async function confirmDelete() {
 const addingChild = ref(false)
 const childDraft = ref('')
 const childDraftError = ref('')
-const childInput = ref<HTMLInputElement | null>(null)
+const childInputs = ref<HTMLInputElement[]>([])
+const childInput = computed(() => childInputs.value[0])
 const childDraftKey = computed(() => `wao-inline-sub:${useSessionStore().userId}:${source.value.taskId}${source.value.subId ? `:${source.value.subId}` : ''}`)
 const canAddChild = computed(() => !!selected.value && selected.value.workItemType !== 'note' && selected.value.status !== '已放弃')
 const childBlocked = computed(() => !!props.busy || data.movingTask || data.movingSubtasks)
@@ -620,7 +630,7 @@ async function startChild(id: string) {
   if (childBlocked.value || !props.contextItems.some(t => t.id === id)) return
   detailCollapsed.value = false
   const member = useSessionStore().userId
-  if (selectedId.value !== id) await selectChild(id)
+  if (selectedId.value !== id) await selectChild(id, !props.keepScopeOnChildAdd)
   if (member !== useSessionStore().userId || selectedId.value !== id) return
   addingChild.value = true
   childDraftError.value = ''
@@ -840,7 +850,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           </span><WaoButton class="more-actions" variant="ghost" aria-label="更多操作" title="更多操作" @click="openChecklistMenu($event,selected.id)"><i class="ri-more-line"></i></WaoButton></div>
         <h2><input class="detail-title-input" aria-label="任务标题" :value="titleDraft" placeholder="任务标题" @input="editTitle" @blur="finishTitle" @compositionstart="titleComposition.start" @compositionend="titleComposition.end" @keydown="titleKey" /></h2>
         <div ref="descriptionHost" :key="selected.id" class="checklist-description">
-          <MarkdownEditor markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar v-model="description" bare allow-h1 slash-commands :polishable="false" :min-height="hideGroups ? 120 : directChildren.length ? 180 : 360" placeholder="记录任务详情，输入 / 插入标题、列表等…" @upload-image="uploadImage" @upload-file="uploadEditorFile" />
+          <MarkdownEditor markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar v-model="description" bare allow-h1 slash-commands :polishable="false" :min-height="hideGroups ? 120 : hasChildren ? 180 : 360" placeholder="记录任务详情，输入 / 插入标题、列表等…" @upload-image="uploadImage" @upload-file="uploadEditorFile" />
         </div>
         <div class="detail-secondary-actions">
         <div v-if="outline.length" class="description-outline-anchor" @mouseleave="outlineOpen = false" @keydown.esc.stop.prevent="outlineOpen = false">
@@ -855,25 +865,29 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <TaskTimeSettings v-if="!source.subId && selected.workItemType!=='note'" :key="source.taskId" :task-id="source.taskId" />
         <WaoButton variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
         </div>
-        <section v-if="directChildren.length" class="detail-subtasks" aria-label="直属子任务">
-          <div v-for="child in directChildren" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
-            <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
-            <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(child) }" :checked="isComplete(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :aria-label="`完成子任务 ${child.title}`" @change="toggleCompletion(child.id)" />
-            <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
-            <TaskAlarmButton v-if="child.workItemType!=='note'" compact v-bind="actions.source(child.id)" />
-            <TaskDueDate v-if="child.due && child.workItemType!=='note'" compact :due="child.due" :today="today" :label="relativeDate(child)" :completed="isComplete(child)" :accessible-label="`修改 ${child.title} 的截止日期`" :disabled="actions.busy(child.id)" @change="changeDue($event,child.id)" />
-            <button class="child-more" :aria-label="`子任务操作 ${child.title}`" @click="openChecklistMenu($event,child.id)"><i class="ri-more-line" aria-hidden="true" /></button>
-          </div>
+        <section v-if="canAddChild || hasChildren" :class="{ 'detail-subtasks': hasChildren }" :aria-label="hasChildren ? '直属子任务' : undefined">
+          <template v-for="(children, group) in childGroups" :key="group">
+            <div v-for="child in children" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
+              <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
+              <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(child) }" :checked="isComplete(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :aria-label="`完成子任务 ${child.title}`" @change="toggleCompletion(child.id)" />
+              <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
+              <TaskAlarmButton v-if="child.workItemType!=='note'" compact v-bind="actions.source(child.id)" />
+              <TaskDueDate v-if="child.due && child.workItemType!=='note'" compact :due="child.due" :today="today" :label="relativeDate(child)" :completed="isComplete(child)" :accessible-label="`修改 ${child.title} 的截止日期`" :disabled="actions.busy(child.id)" @change="changeDue($event,child.id)" />
+              <button class="child-more" :aria-label="`子任务操作 ${child.title}`" @click="openChecklistMenu($event,child.id)"><i class="ri-more-line" aria-hidden="true" /></button>
+            </div>
+            <template v-if="group === 'pending' && canAddChild">
+              <form v-if="addingChild" class="child-composer" @submit.prevent="addChild" @keydown.esc.stop.prevent="addingChild = false">
+                <i class="ri-add-line" aria-hidden="true" />
+                <input ref="childInputs" :value="childDraft" aria-label="子任务名称" placeholder="添加子任务" :disabled="childBlocked" @input="storeChildDraft" @compositionstart="childComposition.start" @compositionend="childComposition.end" @keydown="childKey" />
+                <WaoButton v-if="childDraft || childDraftError" type="submit" variant="ghost" :disabled="!childDraft.trim() || childBlocked">添加</WaoButton>
+                <WaoButton v-if="childDraft || childDraftError" type="button" variant="ghost" @click="addingChild = false">收起</WaoButton>
+                <p v-if="childDraftError" class="child-draft-error" role="alert">{{ childDraftError }}</p>
+                <WaoButton v-if="saveState === 'error'" type="button" variant="ghost" @click="data.flushTask(source.taskId)">重试保存任务</WaoButton>
+              </form>
+              <WaoButton v-else class="add-child-button" variant="ghost" :disabled="childBlocked" @click="startChild(selected.id)"><i class="ri-add-line" aria-hidden="true"></i>添加子任务</WaoButton>
+            </template>
+          </template>
         </section>
-        <form v-if="addingChild && canAddChild" class="child-composer" @submit.prevent="addChild" @keydown.esc.stop.prevent="addingChild = false">
-          <i class="ri-add-line" aria-hidden="true" />
-          <input ref="childInput" :value="childDraft" aria-label="子任务名称" placeholder="添加子任务" :disabled="childBlocked" @input="storeChildDraft" @compositionstart="childComposition.start" @compositionend="childComposition.end" @keydown="childKey" />
-          <WaoButton v-if="childDraft || childDraftError" type="submit" variant="ghost" :disabled="!childDraft.trim() || childBlocked">添加</WaoButton>
-          <WaoButton v-if="childDraft || childDraftError" type="button" variant="ghost" @click="addingChild = false">收起</WaoButton>
-          <p v-if="childDraftError" class="child-draft-error" role="alert">{{ childDraftError }}</p>
-          <WaoButton v-if="saveState === 'error'" type="button" variant="ghost" @click="data.flushTask(source.taskId)">重试保存任务</WaoButton>
-        </form>
-        <WaoButton v-else-if="canAddChild" class="add-child-button" variant="ghost" :disabled="childBlocked" @click="startChild(selected.id)"><i class="ri-add-line" aria-hidden="true"></i>添加子任务</WaoButton>
         <TaskDocuments :key="`${useSessionStore().userId}:${selected.id}`" :task-id="source.taskId" :sub-id="source.subId" :title="taskTitle" :description="description" />
         <div class="save-status" aria-live="polite">
           <span v-if="deadlineDefaults.result.value" role="status">{{ deadlineDefaults.result.value }}</span>
