@@ -53,6 +53,10 @@ struct RootView: View {
                 .tag(0)
             NavigationStack { NotesView() }
                 .tabItem { Label("小记", systemImage: "note.text") }.tag(1)
+            NavigationStack { PhoneSettings(member: profile.member) }
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .badge(updates.offered == nil ? 0 : 1)
+                .tag(2)
         }
         .overlay(alignment: .top) {
             if !workspace.editingNote {
@@ -105,42 +109,53 @@ struct RootView: View {
     }
 }
 
-struct AccountMenu: View {
-    @EnvironmentObject var session: SessionStore
-    @State private var confirm = false
-    @State private var notificationSheet = false
-    @State private var versionSheet = false
+private struct PhoneSettings: View {
+    let member: Member
+    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var updates: PhoneUpdates
+    @AppStorage("messageBanners") private var banners = true
+    @State private var confirmLogout = false
+
     var body: some View {
-        if case .signedIn(let profile) = session.state {
-            Menu {
-                Text(profile.member.name)
-                Button { notificationSheet = true } label: {
-                    Label("消息提醒", systemImage: "bell")
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Avatar(name: member.name, size: 40)
+                    Text(member.name).font(.headline)
+                }
+            }
+            Section {
+                NavigationLink {
+                    MessageNotificationSettings()
+                } label: {
+                    LabeledContent("消息提醒", value: banners ? "横幅已开启" : "横幅已关闭")
                 }.accessibilityIdentifier("messageSettings")
-                Button { versionSheet = true } label: {
-                    Label(updates.offered.map { "发现新版 " + $0.version } ?? "版本与更新", systemImage: "arrow.up.circle")
-                }.accessibilityIdentifier("showUpdates")
-                Button("退出登录", role: .destructive) { confirm = true }
-            } label: {
-                Text(profile.member.initial.isEmpty ? String(profile.member.name.prefix(1)) : profile.member.initial)
-                    .font(.subheadline.bold()).foregroundStyle(Color.wao)
-                    .frame(width: 30, height: 30).background(Color.wao.opacity(0.12), in: Circle())
-                    .overlay(alignment: .topTrailing) {
-                        if updates.offered != nil {
-                            Image(systemName: "arrow.up.circle.fill").font(.caption.bold())
-                                .symbolRenderingMode(.palette).foregroundStyle(.white, Color.wao)
-                                .offset(x: 3, y: -3)
+                NavigationLink {
+                    PhoneUpdateSettings()
+                } label: {
+                    LabeledContent("版本与更新") {
+                        if let next = updates.offered {
+                            Text("发现新版 " + next.version).foregroundStyle(Color.wao)
+                        } else {
+                            Text(updates.current?.version ?? "未知")
                         }
                     }
+                }.accessibilityIdentifier("showUpdates")
             }
-            .sheet(isPresented: $notificationSheet) { MessageNotificationSettings() }
-            .sheet(isPresented: $versionSheet) { UpdateSheet() }
-            .accessibilityLabel("账号").accessibilityIdentifier("account")
-            .confirmationDialog("退出后，草稿将保留在本机，重新登录此账号后可继续编辑。", isPresented: $confirm, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) { Task { await session.logout() } }
+            Section {
+                Button(role: .destructive) { confirmLogout = true } label: {
+                    Text("退出登录").frame(maxWidth: .infinity)
+                }
+                .alert("退出登录？", isPresented: $confirmLogout) {
+                    Button("退出登录", role: .destructive) { Task { await session.logout() } }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("草稿将保留在本机，重新登录此账号后可继续编辑。")
+                }
             }
         }
+        .contentMargins(.top, 16, for: .scrollContent)
+        .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
     }
 }
 

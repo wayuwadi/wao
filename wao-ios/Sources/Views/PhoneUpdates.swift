@@ -130,9 +130,8 @@ final class PhoneUpdates: ObservableObject {
     }
 }
 
-struct UpdateSheet: View {
+struct PhoneUpdateSettings: View {
     @EnvironmentObject private var updates: PhoneUpdates
-    @Environment(\.dismiss) private var dismiss
     @AppStorage("autoCheckPhoneBuild") private var automatic = true
 
     @State private var address = ""
@@ -148,63 +147,58 @@ struct UpdateSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("当前版本", value: updates.current?.label ?? "未知")
-                    if let next = updates.offered {
-                        LabeledContent("可用版本", value: next.label).foregroundStyle(Color.wao)
-                    }
-                    if let release = updates.release {
-                        LabeledContent("安装包", value: ByteCountFormatter.string(fromByteCount: Int64(release.size), countStyle: .file))
-                        if !release.notes.isEmpty { Text(release.notes) }
-                        Button("立即更新") {
-                            openURL(release.install) { accepted in
-                                if !accepted { openURL(release.page) }
-                            }
-                        }.disabled(updates.checking).accessibilityIdentifier("installUpdate")
-                        Link("在浏览器中安装", destination: release.page)
-                        Text("请先保存编辑。按系统提示确认安装，完成后重新打开 WAO。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Toggle("自动检查更新", isOn: $automatic)
-                    Button { updates.check() } label: {
-                        HStack {
-                            Text("立即检查")
-                            Spacer()
-                            if updates.checking { ProgressView() }
-                        }
-                    }.disabled(updates.checking).accessibilityIdentifier("checkUpdate")
-                } footer: { Text(updates.status) }
-                Section {
-                    if let host = updates.channel?.root.host {
-                        LabeledContent("在线更新") { Text(verbatim: host) }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("在线更新").accessibilityValue(Text(verbatim: host))
-                        Button("切换回局域网", role: .destructive) { configure(nil) }
-                    } else {
-                        SecureField("粘贴私有更新地址", text: $address)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        if let next = PhoneChannel(address) {
-                            Button("启用在线更新 · " + (next.root.host ?? "")) { configure(next) }
-                        } else if !address.isEmpty {
-                            Text("请粘贴完整的 HTTPS 更新目录地址。").foregroundStyle(.secondary)
-                        }
-                    }
-                    if let configError { Text(configError).foregroundStyle(.red) }
-                } footer: {
-                    Text("支持蜂窝网络。只使用自己信任的发布地址。每台 iPhone 都需包含在更新包的描述文件中。")
+        Form {
+            Section {
+                LabeledContent("当前版本", value: updates.current?.label ?? "未知")
+                if let next = updates.offered {
+                    LabeledContent("可用版本", value: next.label).foregroundStyle(Color.wao)
                 }
-                if updates.channel == nil {
-                    Section("局域网开发版安装和续签") {
-                        Text("让 iPhone 和开发 Mac 连接同一 Wi-Fi。在 Mac 上打开「更新 iPhone 开发版」，选择这台手机。")
-                        Text("首次安装需配对并启用开发者模式。使用免费个人团队时，每 7 天需要重新签名安装。请保留原应用。")
+                if let release = updates.release {
+                    LabeledContent("安装包", value: ByteCountFormatter.string(fromByteCount: Int64(release.size), countStyle: .file))
+                    if !release.notes.isEmpty { Text(release.notes) }
+                    Button("立即更新") {
+                        openURL(release.install) { accepted in
+                            if !accepted { openURL(release.page) }
+                        }
+                    }.disabled(updates.checking).accessibilityIdentifier("installUpdate")
+                    Link("在浏览器中安装", destination: release.page)
+                    Text("请先保存编辑。按系统提示确认安装，完成后重新打开 WAO。").font(.footnote).foregroundStyle(.secondary)
+                }
+                Toggle("自动检查更新", isOn: $automatic)
+                Button { updates.check() } label: {
+                    HStack {
+                        Text("立即检查")
+                        Spacer()
+                        if updates.checking { ProgressView() }
+                    }
+                }.disabled(updates.checking).accessibilityIdentifier("checkUpdate")
+            } footer: { Text(updates.status) }
+            Section {
+                if let host = updates.channel?.root.host {
+                    LabeledContent("在线更新") { Text(verbatim: host) }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("在线更新").accessibilityValue(Text(verbatim: host))
+                    Button("切换回局域网", role: .destructive) { configure(nil) }
+                } else {
+                    SecureField("粘贴私有更新地址", text: $address)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    if let next = PhoneChannel(address) {
+                        Button("启用在线更新 · " + (next.root.host ?? "")) { configure(next) }
+                    } else if !address.isEmpty {
+                        Text("请粘贴完整的 HTTPS 更新目录地址。").foregroundStyle(.secondary)
                     }
                 }
+                if let configError { Text(configError).foregroundStyle(.red) }
+            } footer: {
+                Text("支持蜂窝网络。只使用自己信任的发布地址。每台 iPhone 都需包含在更新包的描述文件中。")
             }
-            .navigationTitle("版本与更新").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            if updates.channel == nil {
+                Section("局域网开发版安装和续签") {
+                    Text("让 iPhone 和开发 Mac 连接同一 Wi-Fi。在 Mac 上打开「更新 iPhone 开发版」，选择这台手机。")
+                    Text("首次安装需配对并启用开发者模式。使用免费个人团队时，每 7 天需要重新签名安装。请保留原应用。")
+                }
             }
         }
+        .navigationTitle("版本与更新").navigationBarTitleDisplayMode(.inline)
     }
 }

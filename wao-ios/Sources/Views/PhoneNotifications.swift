@@ -180,33 +180,29 @@ private struct MessageAlertBanner: View {
 struct MessageNotificationSettings: View {
     @EnvironmentObject private var notifications: PhoneNotifications
     @EnvironmentObject private var session: SessionStore
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @AppStorage("messageBanners") private var banners = true
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("应用内横幅", isOn: $banners)
-                } footer: { Text("正在查看的对话和已静音的会话不会弹出横幅。") }
-                Section {
-                    Text(notifications.status)
-                    if !notifications.denied {
-                        Button("重新注册") {
-                            if case .signedIn(let profile) = session.state {
-                                Task { await notifications.connect(session.api, profile: profile) }
-                            }
+        Form {
+            Section {
+                Toggle("应用内横幅", isOn: $banners)
+            } footer: { Text("正在查看的对话和已静音的会话不会弹出横幅。") }
+            Section {
+                Text(notifications.status)
+                if !notifications.denied {
+                    Button("重新注册") {
+                        if case .signedIn(let profile) = session.state {
+                            Task { await notifications.connect(session.api, profile: profile) }
                         }
                     }
-                    Button("打开系统通知设置") {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                    }
-                } header: { Text("锁屏与后台") }
-                  footer: { Text("锁屏通知不显示消息正文。可在系统设置中调整横幅、声音和角标。") }
-            }
-            .navigationTitle("消息提醒").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
+                }
+                Button("打开系统通知设置") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+            } header: { Text("锁屏与后台") }
+              footer: { Text("锁屏通知不显示消息正文。可在系统设置中调整横幅、声音和角标。") }
         }
+        .navigationTitle("消息提醒").navigationBarTitleDisplayMode(.inline)
     }
 }

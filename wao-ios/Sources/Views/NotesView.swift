@@ -86,7 +86,6 @@ struct NotesView: View {
             }.accessibilityLabel("写小记").accessibilityIdentifier("quickNote").padding(20)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AccountMenu() }
             ToolbarItem(placement: .topBarTrailing) {
                 if space.loadedNotes {
                     Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)

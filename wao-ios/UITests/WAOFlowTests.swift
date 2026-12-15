@@ -208,10 +208,24 @@ final class WAOFlowTests: XCTestCase {
 
     func testMessageSettings() {
         let app = launch()
-        tap(app.buttons["account"])
+        tap(app.tabBars.buttons["设置"])
+        XCTAssertTrue(app.staticTexts["阿林"].waitForExistence(timeout: 5))
+        snapshot("Settings")
         tap(app.buttons["messageSettings"])
         XCTAssertTrue(app.staticTexts["模拟器测试中"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["打开系统通知设置"].exists)
+        let banner = app.switches["应用内横幅"].firstMatch
+        let initial = banner.value as? String
+        banner.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        tap(app.navigationBars.buttons.element(boundBy: 0))
+        tap(app.buttons["messageSettings"])
+        XCTAssertNotEqual(banner.value as? String, initial)
+        banner.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        tap(app.navigationBars.buttons.element(boundBy: 0))
+        tap(app.buttons["退出登录"])
+        tap(app.alerts.buttons["取消"])
+        tap(app.tabBars.buttons["消息"])
+        XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 5))
     }
 
     func testReadReceiptsAndPresence() {
@@ -262,7 +276,7 @@ final class WAOFlowTests: XCTestCase {
 
     func testBuildNotice() {
         let app = launch("-nextBuild")
-        tap(app.buttons["account"])
+        tap(app.tabBars.buttons["设置"])
         tap(app.buttons["showUpdates"])
         XCTAssertTrue(app.staticTexts["可用版本"].waitForExistence(timeout: 6))
         tap(app.buttons["checkUpdate"])
@@ -273,7 +287,7 @@ final class WAOFlowTests: XCTestCase {
 
     func testOnlineUpdate() {
         let app = launch("-onlineUpdate")
-        tap(app.buttons["account"])
+        tap(app.tabBars.buttons["设置"])
         tap(app.buttons["showUpdates"])
         XCTAssertTrue(app.buttons["installUpdate"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["优化聊天图片加载"].exists)

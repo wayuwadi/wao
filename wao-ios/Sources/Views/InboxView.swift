@@ -105,7 +105,6 @@ struct InboxView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或最近消息")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { AccountMenu() }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { creating = true } label: { Label("发起聊天", systemImage: "square.and.pencil") }
                         .accessibilityIdentifier("startChat")
