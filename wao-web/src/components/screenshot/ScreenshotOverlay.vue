@@ -859,7 +859,9 @@ function onPointerDown(event: PointerEvent) {
       return
     }
     if (activeTool.value === 'text') {
-      openTextEditor(pt)
+      // 阻止同次点击的 mousedown 将焦点从新建的输入框移回画布。
+      event.preventDefault()
+      void openTextEditor(pt)
       return
     }
     if (activeTool.value === 'step') {

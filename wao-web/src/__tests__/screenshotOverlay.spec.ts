@@ -134,6 +134,63 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
     wrapper.unmount()
   })
 
+  it('点击选区后保留文字输入焦点，支持中文组词、多行确认和取消下一条标注', async () => {
+    const wrapper = mount(ScreenshotOverlay, {
+      attachTo: document.body,
+      props: {
+        mode: 'web',
+        webSession: {
+          width: 1280, height: 800, imageSrc: 'data:image/png;base64,iVBORw0KGgo=', targetMode: 'return',
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas').element
+      const pointer = async (type: string, clientX: number, clientY: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY })
+        canvas.dispatchEvent(event)
+        await flushPromises()
+        return event
+      }
+      await pointer('pointerdown', 100, 100)
+      await pointer('pointermove', 600, 400)
+      await pointer('pointerup', 600, 400)
+      await wrapper.get('button[aria-label="文字"]').trigger('click')
+
+      const startText = async (clientY: number) => {
+        const down = await pointer('pointerdown', 180, clientY)
+        // jsdom 不会派发随后的兼容 mousedown，浏览器默认会因此移走输入焦点。
+        expect(down.defaultPrevented).toBe(true)
+        await pointer('pointerup', 180, clientY)
+        const input = wrapper.get('textarea')
+        expect(document.activeElement).toBe(input.element)
+        return input
+      }
+      const input = await startText(180)
+      await input.trigger('compositionstart')
+      await input.trigger('keydown', { key: 'Enter', metaKey: true })
+      expect(document.activeElement).toBe(input.element)
+      await input.trigger('compositionend')
+      await input.setValue('第一行\n第二行')
+      await input.trigger('keydown', { key: 'Enter', metaKey: true })
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      const next = await startText(270)
+      await next.setValue('不应导出')
+      await next.trigger('keydown', { key: 'Escape' })
+      await wrapper.get('button.wao-shot-btn.primary').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenCalledWith(
+        expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+        [expect.objectContaining({ tool: 'text', point: { x: 180, y: 180 }, text: '第一行\n第二行' })],
+        expect.anything(),
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('副屏第一次单击即按点击处吸附，无需预先移动光标', async () => {
     const finish = vi.fn()
     const bridge: DesktopOverlayBridge = {
