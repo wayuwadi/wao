@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct WAOApp: App {
     @UIApplicationDelegateAdaptor(PhoneNotifications.self) private var notifications
+    @AppStorage("phoneAppearance") private var appearance = PhoneAppearance.system
     @StateObject private var session = SessionStore()
 
     var body: some Scene {
@@ -22,6 +23,7 @@ struct WAOApp: App {
                 if session.state == .signedOut { notifications.disconnect() }
             }
             .tint(Color.wao)
+            .preferredColorScheme(appearance.scheme)
             .task {
                 await session.restore()
             }

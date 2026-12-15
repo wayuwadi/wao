@@ -11,6 +11,8 @@ struct RootView: View {
     @StateObject private var updates = PhoneUpdates()
     @AppStorage("autoCheckPhoneBuild") private var automatic = true
     @AppStorage("messageBanners") private var banners = true
+    @AppStorage("directBannersOnly") private var directOnly = false
+    @AppStorage("bannerHaptics") private var haptics = true
     @EnvironmentObject private var notifications: PhoneNotifications
     private var visible: String? { tab == 0 ? path.last?.id : nil }
 
@@ -27,7 +29,7 @@ struct RootView: View {
         guard phase == .active else { return }
         let inbox = workspace.inbox
         notifications.badge(inbox.badge)
-        let next = alerts.update(inbox, me: workspace.me, visible: visible)
+        let next = alerts.update(inbox, me: workspace.me, visible: visible, directOnly: directOnly)
         if notifications.pending != nil {
             let target = notifications.destination(in: inbox, me: workspace.me)
             notifications.pending = nil
@@ -66,7 +68,9 @@ struct RootView: View {
                 }
             }
         }
-        .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in new != nil }
+        .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in haptics && new != nil }
+        .onChange(of: banners) { if !banners { workspace.banner = nil } }
+        .onChange(of: directOnly) { workspace.banner = nil }
         .task(id: workspace.banner) {
             guard workspace.banner != nil else { return }
             do { try await Task.sleep(for: .seconds(5)); workspace.banner = nil } catch {}
@@ -106,56 +110,6 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(4))
             }
         }
-    }
-}
-
-private struct PhoneSettings: View {
-    let member: Member
-    @EnvironmentObject private var session: SessionStore
-    @EnvironmentObject private var updates: PhoneUpdates
-    @AppStorage("messageBanners") private var banners = true
-    @State private var confirmLogout = false
-
-    var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 12) {
-                    Avatar(name: member.name, size: 40)
-                    Text(member.name).font(.headline)
-                }
-            }
-            Section {
-                NavigationLink {
-                    MessageNotificationSettings()
-                } label: {
-                    LabeledContent("消息提醒", value: banners ? "横幅已开启" : "横幅已关闭")
-                }.accessibilityIdentifier("messageSettings")
-                NavigationLink {
-                    PhoneUpdateSettings()
-                } label: {
-                    LabeledContent("版本与更新") {
-                        if let next = updates.offered {
-                            Text("发现新版 " + next.version).foregroundStyle(Color.wao)
-                        } else {
-                            Text(updates.current?.version ?? "未知")
-                        }
-                    }
-                }.accessibilityIdentifier("showUpdates")
-            }
-            Section {
-                Button(role: .destructive) { confirmLogout = true } label: {
-                    Text("退出登录").frame(maxWidth: .infinity)
-                }
-                .alert("退出登录？", isPresented: $confirmLogout) {
-                    Button("退出登录", role: .destructive) { Task { await session.logout() } }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("草稿将保留在本机，重新登录此账号后可继续编辑。")
-                }
-            }
-        }
-        .contentMargins(.top, 16, for: .scrollContent)
-        .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
     }
 }
 

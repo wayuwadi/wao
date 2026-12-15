@@ -4,17 +4,26 @@ struct MessageAlert: Equatable {
     let room: String
     let seq: Int
     let title: String
+
+    func detail(in inbox: Inbox, showPreview: Bool) -> String {
+        // 仅使用与这条未读消息序号一致的预览，避免误显示后续消息或自己的回复。
+        guard showPreview, let latest = inbox.rooms.first(where: { $0.id == room }),
+              latest.lastSeq == seq, latest.latestUnreadSeq == seq,
+              let preview = latest.preview, !preview.trimmed.isEmpty else { return "收到新消息" }
+        return latest.previewText
+    }
 }
 
 struct MessageAlerts {
     private var previous: [String: Int]?
 
-    mutating func update(_ inbox: Inbox, me: String, visible: String?) -> MessageAlert? {
+    mutating func update(_ inbox: Inbox, me: String, visible: String?, directOnly: Bool = false) -> MessageAlert? {
         let before = previous
         previous = Dictionary(inbox.rooms.map { ($0.id, $0.lastSeq) }, uniquingKeysWith: max)
         guard let before else { return nil }
         // 服务端按最近活动排序。一次刷新最多显示一个横幅，其他会话仍计入角标。
         for room in inbox.rooms where room.id != visible && room.unread > 0 && !room.muted {
+            if directOnly && !room.direct { continue }
             guard let seq = room.latestUnreadSeq, seq > room.readSeq,
                   seq > max(before[room.id] ?? 0, room.joinedSeq ?? 0) else { continue }
             return MessageAlert(room: room.id, seq: seq, title: inbox.title(for: room, me: me))

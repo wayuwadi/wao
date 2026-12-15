@@ -3,6 +3,7 @@ import SwiftUI
 struct InboxView: View {
     @EnvironmentObject private var space: Workspace
     @Binding var path: [Conversation]
+    @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
     @State private var search = ""
     private enum Filter: String, CaseIterable {
@@ -72,7 +73,7 @@ struct InboxView: View {
                                         Label("发送失败", systemImage: "exclamationmark.circle.fill")
                                             .font(.caption).foregroundStyle(.red)
                                     }
-                                    Text(room.previewText)
+                                    Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
                                         .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
                                     Spacer()
                                     if room.unread > 0 {

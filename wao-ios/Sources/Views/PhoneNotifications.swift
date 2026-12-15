@@ -149,6 +149,8 @@ struct MessageAlertOverlay: View {
 }
 
 private struct MessageAlertBanner: View {
+    @EnvironmentObject private var space: Workspace
+    @AppStorage("showBannerPreview") private var showPreview = false
     let alert: MessageAlert
     let open: () -> Void
     let close: () -> Void
@@ -160,7 +162,8 @@ private struct MessageAlertBanner: View {
                     Image(systemName: "bubble.left.fill").font(.title3).foregroundStyle(Color.wao)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(alert.title).font(.headline).lineLimit(1)
-                        Text("收到新消息").font(.subheadline).foregroundStyle(.secondary)
+                        Text(alert.detail(in: space.inbox, showPreview: showPreview))
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
                 }.contentShape(Rectangle())
@@ -174,35 +177,5 @@ private struct MessageAlertBanner: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(0.13), radius: 12, y: 4)
         .padding(.horizontal, 12).padding(.top, 4)
-    }
-}
-
-struct MessageNotificationSettings: View {
-    @EnvironmentObject private var notifications: PhoneNotifications
-    @EnvironmentObject private var session: SessionStore
-    @Environment(\.openURL) private var openURL
-    @AppStorage("messageBanners") private var banners = true
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("应用内横幅", isOn: $banners)
-            } footer: { Text("正在查看的对话和已静音的会话不会弹出横幅。") }
-            Section {
-                Text(notifications.status)
-                if !notifications.denied {
-                    Button("重新注册") {
-                        if case .signedIn(let profile) = session.state {
-                            Task { await notifications.connect(session.api, profile: profile) }
-                        }
-                    }
-                }
-                Button("打开系统通知设置") {
-                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                }
-            } header: { Text("锁屏与后台") }
-              footer: { Text("锁屏通知不显示消息正文。可在系统设置中调整横幅、声音和角标。") }
-        }
-        .navigationTitle("消息提醒").navigationBarTitleDisplayMode(.inline)
     }
 }

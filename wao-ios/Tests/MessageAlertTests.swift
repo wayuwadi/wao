@@ -5,8 +5,8 @@ import Testing
 
 struct MessageAlertTests {
     private func inbox(last: Int = 4, latest: Int? = 4, read: Int = 1, joined: Int = 0,
-                       muted: Bool = false, unread: Int = 2) -> Inbox {
-        let room = Room(id: "chat", title: "", updatedAt: "", direct: true, pinned: false,
+                       muted: Bool = false, unread: Int = 2, direct: Bool = true) -> Inbox {
+        let room = Room(id: "chat", title: "", updatedAt: "", direct: direct, pinned: false,
                         muted: muted, unread: unread, lastSeq: last, readSeq: read, joinedSeq: joined,
                         latestUnreadSeq: latest, preview: "private", manualUnread: nil, avatarVersion: nil)
         let peer = Inbox.Person(roomId: "chat", memberId: "p", name: "小雨", avatarVersion: nil,
@@ -23,6 +23,24 @@ struct MessageAlertTests {
         #expect(alerts.update(inbox(last: 7, latest: 5), me: "m", visible: nil) == nil)
         #expect(alerts.update(inbox(last: 8, latest: 8), me: "m", visible: "chat") == nil)
         #expect(alerts.update(inbox(last: 8, latest: 8), me: "m", visible: nil) == nil)
+    }
+
+    @Test func directOnlyStillAdvancesGroupCursor() {
+        var alerts = MessageAlerts()
+        _ = alerts.update(inbox(direct: false), me: "m", visible: nil)
+        let group = inbox(last: 5, latest: 5, direct: false)
+        #expect(alerts.update(group, me: "m", visible: nil, directOnly: true) == nil)
+        #expect(alerts.update(group, me: "m", visible: nil) == nil)
+        #expect(group.badge == 2)
+        #expect(alerts.update(inbox(last: 6, latest: 6), me: "m", visible: nil, directOnly: true)?.seq == 6)
+    }
+
+    @Test func previewRequiresMatchingSequenceAndConsent() {
+        let alert = MessageAlert(room: "chat", seq: 4, title: "小雨")
+        #expect(alert.detail(in: inbox(), showPreview: false) == "收到新消息")
+        #expect(alert.detail(in: inbox(), showPreview: true) == "private")
+        #expect(alert.detail(in: inbox(last: 5), showPreview: true) == "收到新消息")
+        #expect(alert.detail(in: inbox(latest: nil), showPreview: true) == "收到新消息")
     }
 
     @Test func noHistoryRecallOrMutedReplay() {

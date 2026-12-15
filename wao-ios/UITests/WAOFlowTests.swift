@@ -175,6 +175,8 @@ final class WAOFlowTests: XCTestCase {
         let banner = app.buttons["openMessageAlert"]
         XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 8))
         XCTAssertFalse(banner.exists)
+        XCTAssertTrue(banner.waitForExistence(timeout: 8))
+        XCTAssertTrue(banner.label.contains("收到新消息"))
         tap(banner)
         XCTAssertTrue(app.staticTexts["明天见"].waitForExistence(timeout: 6))
         XCTAssertTrue(banner.waitForNonExistence(timeout: 2))
@@ -214,18 +216,51 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["messageSettings"])
         XCTAssertTrue(app.staticTexts["模拟器测试中"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["打开系统通知设置"].exists)
-        let banner = app.switches["应用内横幅"].firstMatch
-        let initial = banner.value as? String
-        banner.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        tap(app.navigationBars.buttons.element(boundBy: 0))
+        tap(app.buttons["不显示横幅"])
+        let preview = app.switches["bannerPreview"].firstMatch
+        XCTAssertFalse(preview.isEnabled)
+        tap(app.navigationBars.buttons.firstMatch)
         tap(app.buttons["messageSettings"])
-        XCTAssertNotEqual(banner.value as? String, initial)
-        banner.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        tap(app.navigationBars.buttons.element(boundBy: 0))
+        XCTAssertTrue(app.buttons["不显示横幅"].isSelected)
+        tap(app.buttons["仅私聊消息"])
+        XCTAssertTrue(preview.isEnabled)
+        XCTAssertTrue(app.buttons["仅私聊消息"].isSelected)
+        snapshot("NotificationSettings")
+        tap(app.buttons["全部新消息"])
+    }
+
+    func testGeneralSettingsFromNotes() {
+        let app = launch()
+        tap(app.tabBars.buttons["小记"])
+        tap(app.tabBars.buttons["设置"])
+        tap(app.buttons["generalSettings"])
+        tap(app.buttons["深色"])
+        let preview = app.switches["会话列表显示消息预览"].firstMatch
+        let toggle = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        toggle.tap()
+        tap(app.tabBars.buttons["消息"])
+        let chat = app.buttons["room-chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        XCTAssertTrue(chat.label.contains("有新消息"))
+        XCTAssertFalse(chat.label.contains("我带上借你的书"))
+        tap(app.tabBars.buttons["设置"])
+        XCTAssertTrue(app.buttons["深色"].isSelected)
+        snapshot("DarkSettings")
+        toggle.tap()
+        tap(app.buttons["跟随系统"])
+        tap(app.navigationBars.buttons.firstMatch)
         tap(app.buttons["退出登录"])
         tap(app.alerts.buttons["取消"])
         tap(app.tabBars.buttons["消息"])
         XCTAssertTrue(app.buttons["room-chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(chat.label.contains("我带上借你的书"))
+    }
+
+    func testBannerContentPreview() {
+        let app = launch("-newMessage", "-showBannerPreview", "YES")
+        let banner = app.buttons["openMessageAlert"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.label.contains("明天见"))
     }
 
     func testReadReceiptsAndPresence() {

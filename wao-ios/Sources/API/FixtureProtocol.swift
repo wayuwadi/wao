@@ -135,6 +135,7 @@ final class FixtureProtocol: URLProtocol {
             let args = ProcessInfo.processInfo.arguments
             if (args.contains("-newMessage") && inboxLoads >= 2) ||
                 (args.contains("-editingMessage") && inboxLoads >= 4) {
+                room["preview"] = "明天见"
                 room["latestUnreadSeq"] = 4
                 room["lastSeq"] = 4
                 if messages.count == 3 {
