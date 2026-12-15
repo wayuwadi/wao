@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
-import { upgradePrompt, withSavedWindows } from "./uiWindows";
+import { upgradePrompt, windowNames, withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
 import type { BuildStage } from "../../../wao-web/src/utils/updateProgress";
@@ -209,6 +209,18 @@ async function applyUi() {
   finally { document.body.inert = wasInert; applyingUi.value = false }
 }
 let approvedWindows: string[] = []
+async function askUpgrade(detail: string, title: string, force = false) {
+  const owner = generation
+  await call("update_prompt", { show: true })
+  try {
+    if (owner !== generation || !updating.value) return false
+    blocking.value?.close()
+    const confirmed = await ask(detail, title, force)
+    return confirmed && owner === generation
+  } finally {
+    await call("update_prompt", { show: false })
+  }
+}
 const updater = autoUpdate({
   buildMain: !windows && import.meta.env.PROD
     ? async (report) => {
@@ -237,26 +249,34 @@ const updater = autoUpdate({
   beforeSave: async () => {
     const labels = windows ? [] : await call<string[]>("update_windows")
     const prompt = upgradePrompt(labels)
-    if (prompt) {
-      await call("update_prompt", { show: true })
-      try {
-        if (!(await ask(prompt.detail, prompt.title))) return false
-      } finally {
-        await call("update_prompt", { show: false })
-      }
-    }
+    if (prompt && !(await askUpgrade(prompt.detail, prompt.title))) return false
     approvedWindows = labels
     return true
   },
   save: saveForUpdate,
+  withSavedWindows: async (install) => {
+    const owner = generation
+    const current = windows ? [] : await call<string[]>("update_windows")
+    if (owner !== generation) return
+    approvedWindows = current.filter(label => approvedWindows.includes(label))
+    await withSavedWindows(approvedWindows, install, async (unconfirmed) => {
+      if (owner !== generation) return false
+      const open = await call<string[]>("update_windows")
+      if (owner !== generation) return false
+      const remaining = unconfirmed.filter(label => open.includes(label))
+      if (!remaining.length) return true
+      return askUpgrade(
+        `${windowNames(remaining)}未确认保存。强制升级会立即重启 WAO，这些窗口中未保存的内容可能丢失。`,
+        "是否强制升级？", true,
+      )
+    })
+  },
   install: async (version) => {
     try {
-      const current = windows ? [] : await call<string[]>("update_windows")
-      const windowsToSave = current.filter(label => approvedWindows.includes(label))
-      await withSavedWindows(windowsToSave, () => call("install_update", { version, windows: windowsToSave }), true)
+      if (!blocking.value?.open) blocking.value?.showModal()
+      await call("install_update", { version, windows: approvedWindows })
     }
     catch (error) {
-      if (error instanceof Error && error.message.startsWith("其他窗口")) throw new UpdateBlocked(error.message)
       if (typeof error === "string" && /^(无法|请|安装包|更新包|版本)/.test(error))
         throw new UpdateBlocked(error);
       throw error;
@@ -327,9 +347,11 @@ const confirmation = ref<HTMLDialogElement>();
 const promptText = ref("");
 let answer: ((ok: boolean) => void) | undefined;
 const upgradeTitle = ref("")
-function ask(text: string, title = "") {
+const forceUpgrade = ref(false)
+function ask(text: string, title = "", force = false) {
   if (answer || !confirmation.value) return Promise.resolve(false);
   upgradeTitle.value = title;
+  forceUpgrade.value = force;
   promptText.value = text;
   confirmation.value.showModal();
   return new Promise<boolean>((resolve) => {
@@ -1847,8 +1869,8 @@ defineExpose({
     <p id="decision-detail">{{ promptText }}</p>
     <div class="decision-actions">
       <WaoButton @click="finishDecision(false)">{{ upgradeTitle ? "稍后升级" : "取消" }}</WaoButton>
-      <WaoButton :variant="upgradeTitle ? 'primary' : 'secondary'" @click="finishDecision(true)">
-        {{ upgradeTitle ? "保存并继续升级" : "确认继续" }}
+      <WaoButton :variant="forceUpgrade ? 'danger' : upgradeTitle ? 'primary' : 'secondary'" @click="finishDecision(true)">
+        {{ forceUpgrade ? "强制升级" : upgradeTitle ? "保存并继续升级" : "确认继续" }}
       </WaoButton>
     </div>
   </dialog>

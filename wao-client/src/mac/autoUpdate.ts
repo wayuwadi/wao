@@ -35,6 +35,7 @@ export function autoUpdate(options: {
   prepare: () => Promise<Release | null>;
   beforeSave?: () => Promise<boolean>;
   save: () => Promise<boolean>;
+  withSavedWindows?: (install: () => Promise<void>) => Promise<void>;
   install: (version: string) => Promise<void>;
   wait?: () => Promise<boolean>;
 }) {
@@ -212,12 +213,23 @@ export function autoUpdate(options: {
       reason = "当前内容尚未保存，请处理保存提示后重试。";
       if (!(await options.save())) throw Error();
       if (run !== epoch) return;
-      reason = "安装失败，请在同步与备份中重新检查更新。";
       if (!installed) {
-        enter("install");
-        await options.install(requested);
+        const install = async () => {
+          if (run !== epoch) return;
+          reason = "安装失败，请在同步与备份中重新检查更新。";
+          enter("install");
+          await options.install(requested);
+          if (run === epoch) installed = true;
+        };
+        reason = "无法确认其他窗口的保存状态，请重试升级。";
+        if (options.withSavedWindows) await options.withSavedWindows(install);
+        else await install();
         if (run !== epoch) return;
-        installed = true;
+        if (!installed) {
+          state.message = "更新包已就绪，可稍后重启升级。";
+          state.phase = "ready";
+          return;
+        }
       }
       reason = "新版本已写入，请正常退出后重新打开 WAO。";
       enter("restart");

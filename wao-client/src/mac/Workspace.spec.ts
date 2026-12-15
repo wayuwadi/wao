@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from "@vue/test-utils";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { it, expect, vi, afterEach } from "vitest";
 import Workspace from "./Workspace.vue";
 import { clone, type Row } from "./sync";
@@ -526,6 +527,52 @@ it("前台功能键遵循用户偏好，忽略长按、组合键、输入法和�
       .map(([cmd]) => cmd)).toEqual(["screenshot_start", "screenshot_pin_clipboard", "screenshot_manage", "screenshot_start"]);
     expect(remote).toHaveBeenCalledWith("screenshot_manage", { action: "togglePins" });
   } finally { view.unmount(); }
+});
+
+it("小记无响应时在保存步骤询问，取消不报错，明确强制后直接安装并重启一次", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const install = vi.fn();
+  const labels = ["quick-note-secret"];
+  remote.mockImplementation(async (_cmd, { action, args }) => {
+    if (action === "update_windows") return labels;
+    if (action === "install_update") install(args);
+  });
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    const host = view.vm;
+    host.bindUpdateGuard(async () => true);
+    Object.assign(host.update, { phase: "ready", version: "2.0.1" });
+    for (const force of [false, true]) {
+      const pending = host.restartUpdate();
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(view.get('.upgrade [aria-current="step"]').text()).toBe("保存");
+      expect(view.find(".decision[open]").exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const decision = view.get(".decision[open]");
+      expect(decision.text()).toContain("快速小记未确认保存");
+      expect(decision.text()).toContain("可能丢失");
+      expect(decision.text()).not.toContain("secret");
+      expect(view.find(".upgrade[open]").exists()).toBe(false);
+      await host.restartUpdate();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(install).not.toHaveBeenCalled();
+      expect(relaunch).not.toHaveBeenCalled();
+      if (force) await decision.get(".wao-button--danger").trigger("click");
+      else await decision.trigger("cancel");
+      await pending;
+      expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
+      if (!force) expect(host.update).toMatchObject({ phase: "ready", problem: "" });
+    }
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.1", windows: labels });
+    expect(relaunch).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
 
 it("升级确认列出实际工具，取消保留现场，确认后等工具保存再安装", async () => {

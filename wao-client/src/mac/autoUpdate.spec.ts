@@ -281,6 +281,26 @@ it("确认关闭期间锁定或换账号会撤销原升级请求", async () => {
   expect(opts.install).not.toHaveBeenCalled();
 });
 
+it("等待其他窗口确认时切换账号，迟到的强制升级选择不能安装旧会话的更新", async () => {
+  const opts = setup();
+  const ready = Promise.withResolvers<void>();
+  const consent = Promise.withResolvers<void>();
+  const u = autoUpdate({ ...opts, withSavedWindows: async install => {
+    ready.resolve();
+    await consent.promise;
+    await install();
+  } });
+  await u.check();
+  const pending = u.restart();
+  await ready.promise;
+  u.reset();
+  consent.resolve();
+  await pending;
+  expect(opts.install).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
+  expect(u.state.phase).toBe("idle");
+});
+
 it("构建阶段来自本次请求，重试重新计时，退出后忽略迟到进度", async () => {
   const opts = setup();
   let notify!: (stage: "waiting" | "package" | "verify") => void;

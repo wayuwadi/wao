@@ -1,6 +1,26 @@
 import { expect, it, vi } from 'vitest'
 import { withSavedWindows } from './uiWindows'
 
+it('升级只提示保存失败的窗口，取消后释放其他已保存窗口', async () => {
+  const peer = new BroadcastChannel('wao-ui-activation-v1')
+  const apply = vi.fn()
+  const confirm = vi.fn(async () => false)
+  const cancelled = Promise.withResolvers<void>()
+  peer.onmessage = ({ data }) => {
+    if (data.type === 'cancel') cancelled.resolve()
+    if (data.type !== 'prepare') return
+    peer.postMessage({ type: 'answer', token: 'stale', label: 'chat-1', saved: true })
+    peer.postMessage({ type: 'answer', token: data.token, label: 'chat-1', saved: false })
+    peer.postMessage({ type: 'answer', token: data.token, label: 'reader-1', saved: true })
+  }
+  try {
+    await withSavedWindows(['reader-1', 'chat-1'], apply, confirm)
+    await cancelled.promise
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(['chat-1'])
+    expect(apply).not.toHaveBeenCalled()
+  } finally { peer.close() }
+})
+
 it('waits for every open window and preserves unsaved work on refusal', async () => {
   const peer = new BroadcastChannel('wao-ui-activation-v1')
   const apply = vi.fn()
