@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  fetchFeishuDailyArchive,
-  saveFeishuDailyArchive,
-  type FeishuDailyArchive,
+  fetchConversationDailyArchive,
+  saveConversationDailyArchive,
+  type ConversationDailyArchive,
 } from '@/api/system'
+import WaoButton from '@/components/ui/WaoButton.vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 const session = useSessionStore(),
   data = useDataStore(),
   owner = session.userId
-const state = ref<FeishuDailyArchive | null>(null),
+const state = ref<ConversationDailyArchive | null>(null),
   enabled = ref(false)
 const loading = ref(true),
   saving = ref(false),
   error = ref(''),
   storageError = ref(false)
-const draftKey = `wao-feishu-daily-archive-draft-v1:${owner}`
+const draftKey = `wao-conversation-daily-archive-draft-v1:${owner}`
 const dirty = computed(() => !!state.value && enabled.value !== state.value.enabled)
 let disposed = false,
   initialized = false
@@ -38,7 +39,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const latest = await fetchFeishuDailyArchive()
+    const latest = await fetchConversationDailyArchive()
     if (!alive()) return
     state.value = latest
     if (!initialized) {
@@ -52,17 +53,17 @@ async function load() {
       initialized = true
     }
   } catch (e) {
-    if (alive()) error.value = e instanceof Error ? e.message : '每日归档读取失败'
+    if (alive()) error.value = e instanceof Error ? e.message : '私聊备份读取失败'
   } finally {
     if (alive()) loading.value = false
   }
 }
 async function save() {
-  if (!state.value || loading.value || saving.value) return false
+  if (!state.value || loading.value || saving.value || !alive()) return false
   saving.value = true
   error.value = ''
   try {
-    const saved = await saveFeishuDailyArchive({
+    const saved = await saveConversationDailyArchive({
       enabled: enabled.value,
       expectedEnabled: state.value.enabled,
     })
@@ -93,7 +94,7 @@ function beforeUnload(e: BeforeUnloadEvent) {
   }
 }
 useSaveBeforeRefresh(async () => {
-  if (dirty.value && !(await save())) throw new Error(error.value || '每日归档尚未保存')
+  if (dirty.value && !(await save())) throw new Error(error.value || '私聊备份尚未保存')
 })
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
@@ -107,39 +108,35 @@ defineExpose({ confirmLeave, reload: load })
 </script>
 
 <template>
-  <section class="daily-archive" aria-label="每日群聊归档">
-    <h3>每日归档</h3>
+  <section class="daily-archive" aria-label="双人私聊备份">
+    <h3>私聊备份</h3>
     <p>
-      每天上海时间 00:00，把前一天的群消息保存到知识库。同一天只执行一次，不补扫历史、不同步表情。
+      每天上海时间 00:00，备份娃哥和娃弟前一天的 WAO 私聊。只保存文字和附件引用，跳过已撤回消息，不补扫历史、不同步表情。
     </p>
-    <p v-if="loading" aria-busy="true"></p>
+    <p v-if="loading" aria-busy="true">正在读取备份设置…</p>
     <template v-else-if="state">
-      <label class="switch-row"
-        ><span>启用每日归档</span
-        ><button
-          type="button"
-          role="switch"
-          :aria-checked="enabled"
-          :disabled="saving"
-          @click="enabled = !enabled"
-        >
-          <span /></button
-      ></label>
+      <div class="im-setting-options">
+        <button type="button" role="switch" :aria-checked="enabled" :disabled="saving || (!enabled && (!state.configured || !state.schedulerEnabled))"
+          @click="enabled = !enabled">
+          启用私聊备份<span />
+        </button>
+      </div>
       <p>
-        归档群：{{ state.chatName || state.chatId || '尚未配置' }} · 知识库：{{
+        双人知识库 · {{
           data.kbById(state.kbId)?.name || state.kbId || '尚未配置'
         }}
       </p>
-      <p v-if="!state.configured">请先保存上方的应用、目标群和归档知识库。</p>
+      <p v-if="!state.configured">原归档库未配置或权限不符。仅双人共享的原库可以启用备份。</p>
+      <p v-else-if="!state.schedulerEnabled">当前服务未启用私聊备份调度。</p>
       <p v-else-if="state.enabled">
-        下次运行：{{ state.nextRunAt || '等待下一次午夜' }}（上海时间）
+        下次运行：{{ state.nextRunAt?.replace('T', ' ').slice(0, 16) || '等待下一次午夜' }}（上海时间）
       </p>
       <p v-if="state.latestRun">
         最近归档：{{ state.latestRun.archiveDate }} ·
         {{
           {
             RUNNING: '已领取，等待结果；当天不重试',
-            SUCCESS: '已保存',
+            SUCCESS: state.latestRun.messageCount === 0 ? '当天没有可备份的消息' : '已保存',
             FAILED: '失败，当天不自动重试',
           }[state.latestRun.status]
         }}<span v-if="state.latestRun.messageCount != null">
@@ -148,21 +145,22 @@ defineExpose({ confirmLeave, reload: load })
       </p>
       <p v-if="state.latestRun?.errorCode" class="error">{{ state.latestRun.errorCode }}</p>
       <p class="muted">
-        一天一次指归档任务执行频率；消息分页和图片读取仍可能产生多次飞书 API 请求。
+        附件仍需原会话权限。归档后撤回的文字会保留在备份中。
       </p>
       <footer>
         <span>{{ saving ? '保存中…' : dirty ? '有待保存修改' : '已保存' }}</span
-        ><button
+        ><WaoButton
+          variant="primary"
           class="save"
-          :disabled="saving || !dirty || (enabled && !state.configured)"
+          :disabled="saving || !dirty || (enabled && (!state.configured || !state.schedulerEnabled))"
           @click="save"
         >
-          保存每日归档
-        </button>
+          保存私聊备份
+        </WaoButton>
       </footer>
     </template>
     <div v-if="error" class="error" role="alert">
-      {{ error }}<button :disabled="saving || loading" @click="load">重新读取并保留草稿</button>
+      {{ error }}<WaoButton :disabled="saving || loading" @click="load">重新读取并保留草稿</WaoButton>
     </div>
     <p v-if="storageError" class="error" role="alert">本机草稿保存失败，请保存后再离开。</p>
   </section>
@@ -170,83 +168,28 @@ defineExpose({ confirmLeave, reload: load })
 
 <style scoped>
 .daily-archive {
-  margin-top: 24px;
-  padding-top: 24px;
-  border-top: 1px solid var(--wao-line);
+  display: grid;
+  gap: var(--wao-space-1);
+  padding-top: var(--wao-space-1);
 }
 h3 {
-  font-size: 16px;
-  margin: 0 0 10px;
+  font-size: var(--wao-font-card-title);
+  margin: 0;
 }
-p {
-  color: var(--wao-text-2);
-  font-size: 12px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.muted {
+p, footer {
   color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .error {
   color: var(--wao-danger-strong);
 }
-.switch-row,
 footer {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 12px;
-}
-.switch-row {
   justify-content: space-between;
-  max-width: 260px;
-}
-button {
-  cursor: pointer;
-  font: inherit;
-  border-radius: 8px;
-  border: 1px solid var(--wao-line);
-  padding: 7px 12px;
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-}
-button[role='switch'] {
-  width: 36px;
-  height: 21px;
-  padding: 2px;
-  border: none;
-  border-radius: 12px;
-  background: var(--wao-line);
-}
-button[role='switch'] span {
-  display: block;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: white;
-  transition: transform 0.15s;
-}
-button[aria-checked='true'] {
-  background: var(--wao-primary);
-}
-button[aria-checked='true'] span {
-  transform: translateX(15px);
-}
-button:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-footer {
-  margin-top: 14px;
   flex-wrap: wrap;
-}
-footer span {
-  margin-right: auto;
-  color: var(--wao-text-3);
-}
-.save {
-  background: var(--wao-primary);
-  color: white;
-  border-color: transparent;
+  gap: var(--wao-space-1);
 }
 </style>

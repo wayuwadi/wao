@@ -150,9 +150,10 @@ struct Avatar: View {
     var size: CGFloat = 46
     var source: String?
     var version: Int?
+    var botRoom: String?
     @EnvironmentObject private var space: Workspace
     @State private var image: UIImage?
-    private var key: String { "\(group)-\(version ?? 0)-\(source ?? "")" }
+    private var key: String { "\(botRoom ?? "")-\(group)-\(version ?? 0)-\(source ?? "")" }
     var color: Color {
         let palette: [Color] = [.wao, .teal, .purple, .indigo, .blue, .orange]
         return palette[name.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
@@ -174,7 +175,7 @@ struct Avatar: View {
                 do {
                     if attempt == 1 { try await Task.sleep(for: .seconds(1)) }
                     let result = try await space.avatars.load(key, edge: 144) {
-                        try await api.avatar(source, group: group, version: version)
+                        try await api.avatar(source, group: group, version: version, botRoom: botRoom)
                     }
                     if !Task.isCancelled { image = result }
                     return

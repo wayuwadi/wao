@@ -168,6 +168,10 @@ public class ConversationService {
         };
     }
 
+    static String directKey(Set<String> members) {
+        return digest(String.join("\0", new TreeSet<>(members)));
+    }
+
     private static String digest(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
@@ -206,7 +210,7 @@ public class ConversationService {
         if (!input.group() && ids.size() < 2) throw new BadRequestException("请选择其他成员");
         boolean direct = !input.group() && ids.size() == 2;
         String title = direct ? "" : clean(input.title(), 80);
-        String key = direct ? digest(String.join("\0", ids)) : null;
+        String key = direct ? directKey(ids) : null;
         String id = digest(direct ? "direct:" + key : "group:" + me + ":" + nonce(input.nonce())).substring(0, 32);
         db.create(id, key, title.isBlank() ? (direct ? "" : "新群聊") : title, me);
         // 重放建群请求时不得把已退出或已被移除的成员重新加入。

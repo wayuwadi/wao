@@ -143,8 +143,15 @@ actor APIClient {
         return try await send("/api/conversations", method: .post,
                               body: Start(members: people, title: title, nonce: nonce, group: people.count > 1))
     }
-    func messages(_ room: String, before: Int? = nil) async throws -> MessagePage {
-        try await get("/api/conversations/\(room)/messages" + (before.map { "?before=\($0)" } ?? ""))
+    func messages(_ room: String, before: Int? = nil, query: String = "") async throws -> MessagePage {
+        var params = before.map { ["before=\($0)"] } ?? []
+        if !query.trimmed.isEmpty {
+            guard query.trimmed.utf16.count <= 120,
+                  let value = query.trimmed.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+            else { throw APIError.server("搜索内容请控制在 120 个字符以内") }
+            params.append("query=" + value)
+        }
+        return try await get("/api/conversations/\(room)/messages" + (params.isEmpty ? "" : "?" + params.joined(separator: "&")))
     }
     func read(_ room: String, through seq: Int) async throws {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
@@ -156,10 +163,10 @@ actor APIClient {
         _ = try await send("/api/conversations/\(room)/messages/\(seq)/reaction?emoji=\(encoded)&active=\(active)",
                            method: .put, as: EmptyResponse.self)
     }
-    func avatar(_ id: String, group: Bool, version: Int) async throws -> Data {
+    func avatar(_ id: String, group: Bool, version: Int, botRoom: String? = nil) async throws -> Data {
         guard let key = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics), id != ".", id != ".."
         else { throw APIError.invalidConfiguration }
-        let path = group ? "\(key)/profile/avatar" : "avatars/\(key)"
+        let path = botRoom.map { "\($0)/bots/\(key)/avatar" } ?? (group ? "\(key)/profile/avatar" : "avatars/\(key)")
         return try await load("/api/conversations/\(path)?v=\(version)", method: .get)
     }
     func noteImage(_ image: NoteImage, original: Bool) async throws -> Data {

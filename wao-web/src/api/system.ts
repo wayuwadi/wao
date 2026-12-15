@@ -202,15 +202,13 @@ export const fetchFeishuChats = () => get<FeishuChat[]>('/api/feishu/chat-sync/c
 export const fetchFeishuChatMembers = (chatId: string) =>
   get<FeishuSender[]>('/api/feishu/chat-sync/members', { chatId })
 /** 每日午夜归档；旧批量同步接口仍停用。 */
-export interface FeishuDailyArchive {
+export interface ConversationDailyArchive {
+  schedulerEnabled: boolean
   enabled: boolean
   timezone: string
   schedule: string
   nextRunAt: string | null
   configured: boolean
-  appId: string
-  chatId: string
-  chatName: string
   kbId: string
   latestRun: {
     archiveDate: string
@@ -222,9 +220,9 @@ export interface FeishuDailyArchive {
     messageCount: number | null
   } | null
 }
-export const fetchFeishuDailyArchive = () => get<FeishuDailyArchive>('/api/feishu/daily-archive')
-export const saveFeishuDailyArchive = (payload: { enabled: boolean; expectedEnabled: boolean }) =>
-  put<FeishuDailyArchive>('/api/feishu/daily-archive', payload)
+export const fetchConversationDailyArchive = () => get<ConversationDailyArchive>('/api/conversations/daily-archive')
+export const saveConversationDailyArchive = (payload: { enabled: boolean; expectedEnabled: boolean }) =>
+  put<ConversationDailyArchive>('/api/conversations/daily-archive', payload)
 /** 手动同步一天（默认今天）或一段连续日期，返回结果摘要。 */
 export const runChatSync = (range?: { day?: string; startDay?: string; endDay?: string }) =>
   post<string>('/api/feishu/chat-sync/run', range)

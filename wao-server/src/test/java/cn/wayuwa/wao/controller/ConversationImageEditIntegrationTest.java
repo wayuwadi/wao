@@ -27,8 +27,13 @@ class ConversationImageEditIntegrationTest {
         sql.execute("""
             CREATE TABLE im_message(room_id VARCHAR,seq BIGINT,sender_id VARCHAR,revision INT,recalled BOOLEAN,body VARCHAR,
               rich_body VARCHAR,reply_seq BIGINT,file_name VARCHAR,media_type VARCHAR,task_comment_task_id VARCHAR,
+              bot_id VARCHAR,bot_name VARCHAR,nonce VARCHAR,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
               task_comment_sub_id VARCHAR,task_comment_id VARCHAR,PRIMARY KEY(room_id,seq))
             """);
+        sql.execute("CREATE TABLE member(id VARCHAR,name VARCHAR)");
+        sql.execute("INSERT INTO member VALUES ('a','示例')");
+        sql.execute("CREATE TABLE im_urgent_recipient(room_id VARCHAR, seq BIGINT)");
+        sql.execute("CREATE TABLE im_reaction(room_id VARCHAR, seq BIGINT, member_id VARCHAR, emoji VARCHAR, created_at TIMESTAMP)");
         sql.execute("CREATE TABLE im_attachment(room_id VARCHAR,seq BIGINT,payload BLOB,PRIMARY KEY(room_id,seq))");
         sql.execute("""
             CREATE TABLE im_message_attachment(room_id VARCHAR,seq BIGINT,idx INT,file_name VARCHAR,media_type VARCHAR,
@@ -53,6 +58,8 @@ class ConversationImageEditIntegrationTest {
                 .andExpect(status().isOk());
         assertThat(sql.queryForObject("SELECT rich_body FROM im_message WHERE revision=2",String.class)).isEqualTo(edited);
         when(current.id(any())).thenReturn("b");
+        assertThat(service.page("b", "r", 2, "two.gif").messages()).hasSize(1);
+        assertThat(service.page("b", "r", 1, "two.gif").messages()).isEmpty();
         mvc.perform(get("/api/conversations/r/files/1")).andExpect(content().bytes(first.getBytes()));
         mvc.perform(get("/api/conversations/r/files/1/1")).andExpect(content().bytes(second.getBytes()));
         mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true"))
@@ -71,6 +78,7 @@ class ConversationImageEditIntegrationTest {
                 .hasRootCauseInstanceOf(NotFoundException.class);
         when(current.id(any())).thenReturn("b");
         sql.update("UPDATE im_message SET recalled=true WHERE room_id='r' AND seq=1");
+        assertThat(service.page("b", "r", 2, "two.gif").messages()).isEmpty();
         assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true")))
                 .hasRootCauseInstanceOf(NotFoundException.class);
     }

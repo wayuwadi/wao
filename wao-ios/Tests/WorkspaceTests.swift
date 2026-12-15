@@ -14,6 +14,48 @@ import UIKit
         return APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
     }
 
+    @Test func noticeOnlyAcceptsServerCardAndHTTPS() throws {
+        func card(_ sender: String, _ url: String) -> GroupNotice? {
+            let html = #"<p><strong>新书 &amp; 阅读</strong></p><p>共读</p><p><a href="\#(url)">书单</a> </p>"#
+            let message = Message(seq: 1, senderId: sender, author: "读书助手", body: "摘要", createdAt: "", richBody: html,
+                                  quote: nil, quoteAuthor: nil, quoteFileName: nil, fileName: nil, mediaType: nil,
+                                  nonce: nil, recalled: false, revision: 0)
+            return GroupNotice(message)
+        }
+        let notice = try #require(card("bot:x", "https://example.test/?a=1&amp;b=2"))
+        #expect(notice.title == "新书 & 阅读")
+        #expect(notice.parts == [.paragraph("共读"), .link("书单", URL(string: "https://example.test/?a=1&b=2")!)])
+        #expect(card("member", "https://example.test/") == nil)
+        #expect(card("bot:x", "javascript:alert(1)") == nil)
+        #expect(card("bot:x", "https://user@example.test/") == nil)
+    }
+
+    @Test func searchCollectEditAndRecall() async throws {
+        let api = makeClient()
+        let result = try await api.messages("chat", before: 3, query: "书店")
+        #expect(result.messages.map(\.seq) == [1])
+        _ = try await api.messages("chat", before: 5, query: "a+b&x=1")
+        #expect(FixtureProtocol.lastRequest?.url?.query == "before=5&query=a%2Bb%26x%3D1")
+        try await api.collect(result.messages[0])
+        let json = try JSONDecoder().decode([String:String].self, from: FixtureProtocol.lastBody)
+        #expect(json["project"] == "")
+        #expect(json["desc"]?.contains("小雨") == true)
+        var timeline = Timeline()
+        let page = try await api.messages("chat")
+        timeline.merge(page)
+        var first = page.messages[0]
+        first.richBody = #"<span data-chat-attachment="2"></span>"#
+        let change = MessageChange(first, edit: ChatEdit(revision: first.revision, text: "新文字<"))
+        #expect(change.richBody?.contains("新文字&lt;") == true)
+        #expect(change.richBody?.contains(#"data-chat-attachment="2""#) == true)
+        timeline.confirm(change, seq: 1)
+        #expect(timeline.messages[1].quote == "新文字<")
+        timeline.confirm(MessageChange(timeline.messages[0], edit: nil), seq: 1)
+        timeline.merge(page)
+        #expect(timeline.messages[0].recalled)
+        #expect(timeline.files[1]?.isEmpty == true)
+    }
+
     @Test func buildNumbersOnlyAdvance() throws {
         let current = try #require(PhoneBuild(version: "0.4.0", build: "4"))
         #expect(PhoneBuild(version: "0.4.0", build: "5")?.isNewer(than: current) == true)
@@ -391,6 +433,13 @@ import UIKit
         #expect(try a.chat("chat") == draft)
         #expect(try b.chat("chat").isEmpty)
         #expect(try a.chat("group").isEmpty)
+        try a.storeEdit(ChatEdit(revision: 3, text: "修改"), room: "chat", seq: 2)
+        #expect(try a.edit("chat", seq: 2)?.text == "修改")
+        #expect(try b.edit("chat", seq: 2) == nil)
+        #expect(try a.edit("group", seq: 2) == nil)
+        #expect(try a.chat("chat") == draft)
+        try a.storeEdit(nil, room: "chat", seq: 2)
+        #expect(try a.edit("chat", seq: 2) == nil)
         let next = ChatDraft(text: "下一条")
         try a.store(next, in: "chat")
         try a.acknowledge(draft.nonce, in: "chat")

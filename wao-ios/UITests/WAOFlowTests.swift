@@ -23,6 +23,66 @@ final class WAOFlowTests: XCTestCase {
         add(attachment)
     }
 
+    func testMessageActions() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let own = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+        own.press(forDuration: 1)
+        tap(app.buttons["编辑消息"])
+        let field = app.textViews["editMessageText"]
+        tap(field)
+        field.typeText("ABC")
+        tap(app.buttons["保存"])
+        let changed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "ABC")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 5))
+        changed.press(forDuration: 1)
+        tap(app.buttons["转任务"])
+        tap(app.alerts.buttons["好"])
+        changed.press(forDuration: 1)
+        tap(app.buttons["撤回消息"])
+        tap(app.alerts.buttons["撤回"])
+        tap(app.buttons["重新编辑"])
+        XCTAssertTrue((app.textViews["message"].value as? String)?.contains("ABC") == true)
+    }
+
+    func testEditConflict() {
+        let app = launch("-editConflict")
+        tap(app.buttons["room-chat"])
+        let own = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+        own.press(forDuration: 1)
+        tap(app.buttons["编辑消息"])
+        let field = app.textViews["editMessageText"]
+        tap(field)
+        field.typeText("ABC")
+        tap(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts["电脑上的更新"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        XCTAssertTrue((field.value as? String)?.contains("ABC") == true)
+        tap(app.buttons["保留草稿，基于新版编辑"])
+        tap(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "ABC")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testChatSearchAndNotice() {
+        let app = launch("-groupNotice")
+        tap(app.buttons["room-group"])
+        XCTAssertTrue(app.staticTexts["周末共读"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["查看书单"].exists)
+        snapshot("Notice")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["查找聊天记录"])
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("书店")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "书店")).firstMatch
+        tap(result)
+        XCTAssertTrue(app.staticTexts["匹配消息"].waitForExistence(timeout: 6))
+        snapshot("History")
+    }
+
     func testSendWhileOffline() {
         let app = launch("-failSend")
         tap(app.buttons["room-chat"])

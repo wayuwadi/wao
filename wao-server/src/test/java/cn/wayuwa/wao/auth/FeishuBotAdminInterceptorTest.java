@@ -11,14 +11,15 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 class FeishuBotAdminInterceptorTest {
     @Test
-    void dailyArchiveReadAndWriteRoutesUseTheSameSessionAdministratorGuard() {
+    void feishuManagementDoesNotGuardConversationSettings() {
         class Registry extends org.springframework.web.servlet.config.annotation.InterceptorRegistry {
             java.util.List<Object> registered() { return getInterceptors(); }
         }
         var guard = new FeishuBotAdminInterceptor(mock(CurrentMember.class), mock(MemberMapper.class));
         var registry = new Registry(); guard.addInterceptors(registry);
         var mapped = (org.springframework.web.servlet.handler.MappedInterceptor) registry.registered().get(0);
-        assertThat(mapped.getPathPatterns()).contains("/api/feishu/daily-archive", "/api/feishu/daily-archive/**");
+        assertThat(mapped.getPathPatterns()).contains("/api/feishu/chat-sync/**", "/api/feishu/quick-collect/config")
+                .doesNotContain("/api/conversations/daily-archive");
     }
 
     @Test

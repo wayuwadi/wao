@@ -3,24 +3,22 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSessionStore } from '@/stores/session'
 import {
-  fetchFeishuDailyArchive,
-  saveFeishuDailyArchive,
-  type FeishuDailyArchive,
+  fetchConversationDailyArchive,
+  saveConversationDailyArchive,
+  type ConversationDailyArchive,
 } from '@/api/system'
-import FeishuDailyArchiveSettings from '@/components/capabilities/FeishuDailyArchiveSettings.vue'
+import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 vi.mock('@/api/system', () => ({
-  fetchFeishuDailyArchive: vi.fn(),
-  saveFeishuDailyArchive: vi.fn(),
+  fetchConversationDailyArchive: vi.fn(),
+  saveConversationDailyArchive: vi.fn(),
 }))
-const state: FeishuDailyArchive = {
+const state: ConversationDailyArchive = {
   enabled: false,
+  schedulerEnabled: true,
   configured: true,
   timezone: 'Asia/Shanghai',
   schedule: '0 0 0 * * *',
   nextRunAt: null,
-  appId: 'app',
-  chatId: 'chat',
-  chatName: '真实群',
   kbId: 'kb',
   latestRun: null,
 }
@@ -35,8 +33,8 @@ beforeEach(() => {
     identities: [],
     createdAt: '',
   })
-  vi.mocked(fetchFeishuDailyArchive).mockResolvedValue(structuredClone(state))
-  vi.mocked(saveFeishuDailyArchive).mockResolvedValue({
+  vi.mocked(fetchConversationDailyArchive).mockResolvedValue(structuredClone(state))
+  vi.mocked(saveConversationDailyArchive).mockResolvedValue({
     ...state,
     enabled: true,
     nextRunAt: '2026-10-08T00:00:00',
@@ -44,40 +42,48 @@ beforeEach(() => {
 })
 afterEach(() => wrapper?.unmount())
 async function render() {
-  wrapper = mount(FeishuDailyArchiveSettings)
+  wrapper = mount(ConversationDailyArchiveSettings)
   await flushPromises()
 }
-describe('每日飞书归档', () => {
-  it('读取失败不变成空配置，重试后使用真实群', async () => {
-    vi.mocked(fetchFeishuDailyArchive).mockRejectedValueOnce(new Error('读取失败'))
+describe('每日私聊备份', () => {
+  it('读取失败不变成空配置，重试后使用娃哥和娃弟', async () => {
+    vi.mocked(fetchConversationDailyArchive).mockRejectedValueOnce(new Error('读取失败'))
     await render()
     expect(wrapper.find('[role=switch]').exists()).toBe(false)
     await wrapper.get('button').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('真实群')
-    expect(saveFeishuDailyArchive).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('娃哥和娃弟')
+    expect(saveConversationDailyArchive).not.toHaveBeenCalled()
   })
   it('保存仅切换归档，携带旧状态，下一次午夜生效', async () => {
     await render()
     await wrapper.get('[role=switch]').trigger('click')
     await wrapper.get('.save').trigger('click')
     await flushPromises()
-    expect(saveFeishuDailyArchive).toHaveBeenCalledWith({ enabled: true, expectedEnabled: false })
-    expect(wrapper.text()).toContain('2026-10-08T00:00:00')
+    expect(saveConversationDailyArchive).toHaveBeenCalledWith({ enabled: true, expectedEnabled: false })
+    expect(wrapper.text()).toContain('2026-10-08 00:00')
     expect(wrapper.text()).toContain('不补扫历史、不同步表情')
   })
   it('冲突保留草稿，用户重新读取后才能基于最新状态保存', async () => {
     await render()
     await wrapper.get('[role=switch]').trigger('click')
-    vi.mocked(saveFeishuDailyArchive).mockRejectedValue(new Error('配置已有更新'))
+    vi.mocked(saveConversationDailyArchive).mockRejectedValue(new Error('配置已有更新'))
     await wrapper.get('.save').trigger('click')
     await flushPromises()
     expect(wrapper.get('[role=switch]').attributes('aria-checked')).toBe('true')
-    expect(localStorage.getItem('wao-feishu-daily-archive-draft-v1:wg')).toContain('true')
+    expect(localStorage.getItem('wao-conversation-daily-archive-draft-v1:wg')).toContain('true')
     expect(wrapper.text()).toContain('配置已有更新')
   })
+  it('调度关闭时禁止新启用，已启用的任务仍可手动暂停', async () => {
+    vi.mocked(fetchConversationDailyArchive).mockResolvedValue({ ...state, schedulerEnabled: false, enabled: true })
+    await render()
+    expect(wrapper.text()).toContain('未启用私聊备份调度')
+    await wrapper.get('[role=switch]').trigger('click')
+    expect(wrapper.get('[role=switch]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.save').attributes('disabled')).toBeUndefined()
+  })
   it('缺少归档知识库时禁止启用，失败显示当天不重试', async () => {
-    vi.mocked(fetchFeishuDailyArchive).mockResolvedValue({
+    vi.mocked(fetchConversationDailyArchive).mockResolvedValue({
       ...state,
       configured: false,
       kbId: '',

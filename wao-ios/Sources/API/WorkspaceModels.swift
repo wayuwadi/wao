@@ -98,11 +98,15 @@ struct Conversation: Hashable, Identifiable {
 
 struct Message: Identifiable, Decodable {
     let seq: Int
-    let senderId, author, body, createdAt: String
-    let richBody: String?
-    let quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce: String?
-    let recalled: Bool
-    let revision: Int
+    let senderId, author: String
+    var body: String
+    let createdAt: String
+    var richBody: String?
+    var quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce: String?
+    var recalled: Bool
+    var revision: Int
+    var taskCommentMention: Bool?
+    var replySeq: Int?
     var id: Int { seq }
     var summary: String { recalled ? "消息已撤回" : (body.isEmpty ? fileName ?? "附件" : body) }
     var quotePreview: String? {
@@ -142,6 +146,25 @@ struct Timeline {
     private(set) var files: [Int: [Attachment]] = [:]
     private(set) var reactions: [Int: [Reaction]] = [:]
     var hasEarlier = false
+
+    mutating func confirm(_ change: MessageChange, seq: Int) {
+        guard let index = messages.firstIndex(where: { $0.seq == seq }),
+              messages[index].revision == change.revision else { return }
+        messages[index].revision += 1
+        messages[index].body = change.body
+        messages[index].richBody = change.richBody
+        messages[index].recalled = change.recall
+        if change.recall {
+            messages[index].fileName = nil
+            messages[index].mediaType = nil
+            files[seq] = []
+            reactions[seq] = []
+        }
+        for i in messages.indices where messages[i].replySeq == seq {
+            messages[i].quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
+            if change.recall { messages[i].quoteFileName = nil }
+        }
+    }
 
     mutating func setReaction(_ value: Reaction, active: Bool) {
         guard messages.contains(where: { $0.seq == value.seq && !$0.recalled }) else { return }

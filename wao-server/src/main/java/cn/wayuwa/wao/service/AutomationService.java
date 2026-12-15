@@ -71,17 +71,21 @@ public class AutomationService {
         Map<String, List<AutomationRunEntity>> runsByJob = runs.stream()
                 .collect(Collectors.groupingBy(AutomationRunEntity::getJobId));
         Map<String, String> memberNames = memberNames(runs);
-        return jobs.stream().map(j -> toDto(j, runsByJob.getOrDefault(j.getId(), List.of()), memberNames)).toList();
+        return jobs.stream().filter(j -> !archive(j.getId())).map(j -> toDto(j, runsByJob.getOrDefault(j.getId(), List.of()), memberNames)).toList();
+    }
+
+    private static boolean archive(String value) {
+        return ConversationDailyArchiveService.JOB_ID.equals(value) || "feishu-daily-archive".equals(value);
     }
 
     private static boolean retiredHandler(AutomationJobEntity job) {
-        return FeishuDailyArchiveService.JOB_ID.equals(job.getId()) || FeishuDailyArchiveService.JOB_ID.equals(job.getHandler())
+        return archive(job.getId()) || archive(job.getHandler())
                 || "feishu-chat-sync".equals(job.getHandler()) || "shared-chat-nightly-sync".equals(job.getHandler()) || "http-performance-ai-run".equals(job.getHandler()) || "weknora-content-sync".equals(job.getHandler());
     }
 
     private static void requireOrdinaryJob(AutomationJobEntity job) {
-        if (FeishuDailyArchiveService.JOB_ID.equals(job.getId()))
-            throw new cn.wayuwa.wao.common.BadRequestException("每日群归档请通过飞书设置管理，运行凭证不能删除");
+        if (archive(job.getId()))
+            throw new cn.wayuwa.wao.common.BadRequestException("每日归档请通过私聊备份设置管理，运行凭证不能删除");
     }
 
     private static void requireActiveHandler(AutomationJobEntity job) {
@@ -91,6 +95,7 @@ public class AutomationService {
     /** 按 id 获取任务详情。 */
     public AutomationJobDto getJob(String id) {
         AutomationJobEntity e = requireJob(id);
+        requireOrdinaryJob(e);
         List<AutomationRunEntity> runs = runMapper.selectList(new LambdaQueryWrapper<AutomationRunEntity>()
                 .eq(AutomationRunEntity::getJobId, id).orderByAsc(AutomationRunEntity::getOrd));
         return toDto(e, runs, memberNames(runs));
@@ -98,8 +103,8 @@ public class AutomationService {
 
     /** 新建自动化任务。 */
     public AutomationJobDto createJob(CreateJobRequest req) {
-        if (FeishuDailyArchiveService.JOB_ID.equals(req.handler()))
-            throw new cn.wayuwa.wao.common.BadRequestException("每日群归档请通过飞书设置管理");
+        if (archive(req.handler()))
+            throw new cn.wayuwa.wao.common.BadRequestException("每日归档请通过私聊备份设置管理");
         validateCron(req.cronExpr());
         AutomationJobEntity e = new AutomationJobEntity();
         e.setId("j" + System.currentTimeMillis());
@@ -124,8 +129,8 @@ public class AutomationService {
     public AutomationJobDto updateJob(String id, PatchJobRequest req) {
         AutomationJobEntity e = requireJob(id);
         requireOrdinaryJob(e);
-        if (FeishuDailyArchiveService.JOB_ID.equals(req.handler()))
-            throw new cn.wayuwa.wao.common.BadRequestException("每日群归档请通过飞书设置管理");
+        if (archive(req.handler()))
+            throw new cn.wayuwa.wao.common.BadRequestException("每日归档请通过私聊备份设置管理");
         if (req.name() != null && !req.name().isBlank()) {
             e.setName(req.name().trim());
         }

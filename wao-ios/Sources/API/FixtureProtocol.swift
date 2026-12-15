@@ -152,7 +152,35 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
+        case ("POST", "/api/tasks"):
+            guard json["project"] as? String == "", json["owner"] == nil, json["title"] is String else { return (400, NSNull()) }
+            return (200, ["id":"new", "project":""])
+        case ("PATCH", "/api/conversations/chat/messages/2"):
+            if ProcessInfo.processInfo.arguments.contains("-editConflict"), messages[1]["revision"] as? Int == 1 {
+                messages[1]["body"] = "电脑上的更新"
+                messages[1]["revision"] = 2
+                return (409, NSNull())
+            }
+            guard let rev = json["revision"] as? Int, rev == messages[1]["revision"] as? Int,
+                  let recall = json["recall"] as? Bool else { return (409, NSNull()) }
+            messages[1]["body"] = recall ? "" : json["body"]
+            messages[1]["revision"] = rev + 1
+            messages[1]["recalled"] = recall
+            return (200, NSNull())
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if path.contains("/group/"), ProcessInfo.processInfo.arguments.contains("-groupNotice") {
+                let notice: Object = ["seq":1,"senderId":"bot:demo","author":"读书助手","body":"新书推荐\n周末共读",
+                    "richBody":#"<p><strong>新书推荐</strong></p><p>周末共读</p><p><a href="https://example.test/book">查看书单</a> </p>"#,
+                    "createdAt":"2026-11-19T10:00:00","revision":0,"recalled":false]
+                return (200, ["messages":[notice]])
+            }
+            if let url = lastRequest?.url,
+               let query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems,
+               let term = query.first(where: { $0.name == "query" })?.value {
+                let before = Int(query.first(where: { $0.name == "before" })?.value ?? "") ?? Int.max
+                let results = messages.filter { ($0["body"] as? String)?.contains(term) == true && ($0["seq"] as? Int ?? 0) < before }
+                return (200, ["messages": results])
+            }
             if ProcessInfo.processInfo.arguments.contains("-cards") {
                 func row(_ seq: Int, _ text: String) -> Object {
                     ["seq":seq, "senderId":"peer","author":"小雨","body":text,

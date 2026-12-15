@@ -5,15 +5,11 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
-import cn.wayuwa.wao.dto.DocDto;
-import cn.wayuwa.wao.dto.FeishuChatSyncConfigDto;
-import cn.wayuwa.wao.feishu.FeishuApiException;
-import cn.wayuwa.wao.mapper.FeishuDailyArchiveMapper;
+import cn.wayuwa.wao.mapper.ConversationDailyArchiveMapper;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,14 +21,14 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 隔离 H2 上验证持久日期领取及真实事务提交，不连接共享库。 */
-class FeishuDailyArchiveServiceTest {
+class ConversationDailyArchiveServiceTest {
     private static final LocalDateTime ENABLED_AT = LocalDateTime.of(2026, 10, 7, 23, 59);
     private static final LocalDateTime MIDNIGHT = LocalDateTime.of(2026, 10, 8, 0, 0);
-    private FeishuDailyArchiveMapper db;
+    private ConversationDailyArchiveMapper db;
     private JdbcTemplate jdbc;
     private DataSourceTransactionManager manager;
-    private FeishuDailyArchiveService service;
-    private final FeishuChatSyncService archive = mock(FeishuChatSyncService.class);
+    private ConversationDailyArchiveService service;
+    private final ConversationArchiveWriter archive = mock(ConversationArchiveWriter.class);
 
     @BeforeEach
     void setUp() throws Exception {
@@ -49,15 +45,14 @@ class FeishuDailyArchiveServiceTest {
                 run_at TIMESTAMP,result VARCHAR(64),duration_ms INT,ord INT)
                 """);
         var configuration = new Configuration();
-        configuration.setMapUnderscoreToCamelCase(true); configuration.addMapper(FeishuDailyArchiveMapper.class);
+        configuration.setMapUnderscoreToCamelCase(true); configuration.addMapper(ConversationDailyArchiveMapper.class);
         var factory = new SqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(configuration);
-        db = new SqlSessionTemplate(factory.getObject()).getMapper(FeishuDailyArchiveMapper.class);
-        service = new FeishuDailyArchiveService(db, archive, manager);
-        when(archive.config()).thenReturn(new FeishuChatSyncConfigDto("app", "***", true, "chat", "群聊", "kb", List.of()));
-        var doc = mock(DocDto.class); when(doc.id()).thenReturn("doc-real-result");
-        when(archive.archivePreviousDay(any(), eq("chat"), eq("kb"), any()))
-                .thenReturn(new FeishuChatSyncService.ChatSyncDayResult(MIDNIGHT.toLocalDate().minusDays(1),
-                        "chat", "群聊", "kb", doc, List.of()));
+        db = new SqlSessionTemplate(factory.getObject()).getMapper(ConversationDailyArchiveMapper.class);
+        service = new ConversationDailyArchiveService(db, archive, manager);
+        jdbc.execute("CREATE TABLE system_setting(cfg_key VARCHAR(64), cfg_value VARCHAR(64))");
+        jdbc.execute("INSERT INTO system_setting VALUES('conversation.archive.kb-id','kb')");
+        when(archive.configured("kb")).thenReturn(true);
+        when(archive.archive(any())).thenReturn(new ConversationArchiveWriter.Result("doc-real-result", 2));
     }
 
     @Test
@@ -70,27 +65,26 @@ class FeishuDailyArchiveServiceTest {
         assertThat(service.state().nextRunAt()).isEqualTo(MIDNIGHT);
         assertThatThrownBy(() -> service.configure(false, false, ENABLED_AT)).isInstanceOf(ConflictException.class);
         assertThat(service.state().enabled()).isTrue();
-        verify(archive, never()).archivePreviousDay(any(), any(), any(), any());
+        verify(archive, never()).archive(any());
     }
 
     @Test
-    void disabledAndDaytimeRunsNeverReadFeishu() {
+    void disabledAndDaytimeRunsNeverReadMessages() {
         service.runMidnight(MIDNIGHT);
         service.configure(true, false, ENABLED_AT);
         service.runMidnight(ENABLED_AT);
         service.runMidnight(MIDNIGHT.plusMinutes(1));
         assertThat(db.latestRun()).isNull();
-        verify(archive, never()).archivePreviousDay(any(), any(), any(), any());
+        verify(archive, never()).archive(any());
     }
 
     @Test
     void twoNodesClaimOnceAndCommitEvidenceBeforeExternalRead() throws Exception {
         service.configure(true, false, ENABLED_AT);
-        var node2 = new FeishuDailyArchiveService(db, archive, manager);
-        when(archive.archivePreviousDay(any(), any(), any(), any())).thenAnswer(call -> {
+        var node2 = new ConversationDailyArchiveService(db, archive, manager);
+        when(archive.archive(any())).thenAnswer(call -> {
             assertThat(jdbc.queryForObject("SELECT result FROM automation_run", String.class)).isEqualTo("RUNNING");
-            var doc = mock(DocDto.class); when(doc.id()).thenReturn("doc-real-result");
-            return new FeishuChatSyncService.ChatSyncDayResult(LocalDate.of(2026, 10, 7), "chat", "群聊", "kb", doc, List.of());
+            return new ConversationArchiveWriter.Result("doc-real-result", 2);
         });
         var executor = Executors.newFixedThreadPool(2);
         try {
@@ -100,7 +94,7 @@ class FeishuDailyArchiveServiceTest {
             start.countDown(); first.get(10, TimeUnit.SECONDS); second.get(10, TimeUnit.SECONDS);
         } finally { executor.shutdownNow(); }
         service.runMidnight(MIDNIGHT.plusSeconds(20));
-        verify(archive, times(1)).archivePreviousDay(eq(MIDNIGHT.toLocalDate()), eq("chat"), eq("kb"), any());
+        verify(archive, times(1)).archive(MIDNIGHT.toLocalDate().minusDays(1));
         assertThat(service.state().latestRun().archiveDate()).isEqualTo(LocalDate.of(2026, 10, 7));
         assertThat(service.state().latestRun().status()).isEqualTo("SUCCESS");
         assertThat(service.state().latestRun().docId()).isEqualTo("doc-real-result");
@@ -110,27 +104,27 @@ class FeishuDailyArchiveServiceTest {
     @Test
     void failedFetchPersistsSafeEvidenceAndCannotBeReclaimedSameDay() {
         service.configure(true, false, ENABLED_AT);
-        when(archive.archivePreviousDay(any(), any(), any(), any()))
-                .thenThrow(new FeishuApiException("external secret content must not persist"));
+        when(archive.archive(any()))
+                .thenThrow(new IllegalStateException("external secret content must not persist"));
         service.runMidnight(MIDNIGHT);
         db.configure("正常", MIDNIGHT); // 即便错误地重置 nextFire，日期主键也不能重领。
         service.runMidnight(MIDNIGHT);
         assertThat(service.state().latestRun().status()).isEqualTo("FAILED");
-        assertThat(service.state().latestRun().errorCode()).isEqualTo("FEISHU_API_FAILED");
+        assertThat(service.state().latestRun().errorCode()).isEqualTo("ARCHIVE_FAILED");
         assertThat(db.latestRun().getResult()).doesNotContain("secret");
-        verify(archive, times(1)).archivePreviousDay(any(), any(), any(), any());
+        verify(archive, times(1)).archive(any());
     }
 
     @Test
     void crashClaimIsNotReclaimedAndMissedDatesAreNotBackfilled() {
         service.configure(true, false, ENABLED_AT.minusDays(5));
-        db.claim("fda20261007", "2026-10-07", MIDNIGHT);
+        db.claim("cda20261007", "2026-10-07", MIDNIGHT);
         service.runMidnight(MIDNIGHT);
         assertThat(service.state().latestRun().status()).isEqualTo("RUNNING");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM automation_run", Integer.class)).isEqualTo(1);
-        verify(archive, never()).archivePreviousDay(any(), any(), any(), any());
+        verify(archive, never()).archive(any());
         service.runMidnight(MIDNIGHT.plusDays(1));
-        verify(archive).archivePreviousDay(eq(MIDNIGHT.plusDays(1).toLocalDate()), any(), any(), any());
+        verify(archive).archive(MIDNIGHT.toLocalDate());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM automation_run", Integer.class)).isEqualTo(2);
     }
 
@@ -140,16 +134,15 @@ class FeishuDailyArchiveServiceTest {
         new TransactionTemplate(manager).executeWithoutResult(tx -> { service.runMidnight(MIDNIGHT); tx.setRollbackOnly(); });
         service.runMidnight(MIDNIGHT);
         assertThat(db.latestRun()).isNotNull();
-        verify(archive, times(1)).archivePreviousDay(any(), any(), any(), any());
+        verify(archive, times(1)).archive(any());
     }
 
     @Test
     void disablingAfterClaimStopsWriteAndPreservesRefusal() {
         service.configure(true, false, ENABLED_AT);
-        when(archive.archivePreviousDay(any(), any(), any(), any())).thenAnswer(call -> {
+        when(archive.archive(any())).thenAnswer(call -> {
             service.configure(false, true, MIDNIGHT);
-            call.<Runnable>getArgument(3).run();
-            throw new AssertionError("disabled guard should refuse");
+            throw new BadRequestException("ARCHIVE_DISABLED");
         });
         service.runMidnight(MIDNIGHT);
         assertThat(service.state().latestRun().errorCode()).isEqualTo("ARCHIVE_DISABLED");
@@ -158,7 +151,7 @@ class FeishuDailyArchiveServiceTest {
 
     @Test
     void incompleteTargetCannotBeEnabled() {
-        when(archive.config()).thenReturn(new FeishuChatSyncConfigDto("app", "", false, "chat", "群聊", "", List.of()));
+        when(archive.configured("kb")).thenReturn(false);
         assertThatThrownBy(() -> service.configure(true, false, ENABLED_AT)).isInstanceOf(BadRequestException.class);
         assertThat(db.job()).isNull();
     }

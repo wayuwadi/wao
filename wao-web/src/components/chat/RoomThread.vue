@@ -5,6 +5,7 @@ import * as im from '@/api/conversations'
 import type { Member } from '@/types'
 import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
+import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import PresenceBadge from './PresenceBadge.vue'
 import { roomReadTarget, useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -77,6 +78,8 @@ const store = useConversations(),
 const account = session.account?.accountId,
   me = session.userId,
   id = props.room.id
+const archivePair = computed(() => props.room.direct && props.people.length === 2 &&
+  ['wg', 'wd'].includes(me) && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
@@ -889,6 +892,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', disabled: !seq, run: () => { thread.value = m.replySeq || seq; panel('thread') } },
     { id: 'select', label: '多选', icon: 'ri-checkbox-multiple-line', separatorBefore: true, disabled: !seq,
       run: () => { choosing.value = true; selected.value = [seq] } },
+    { id: 'task', label: '转任务', icon: 'ri-task-line', disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) },
     { id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !m.body || !seq, run: () => prepare(seq) },
   ]
   if (!props.room.direct) {
@@ -2003,6 +2007,36 @@ async function organize() {
     thinking.value = false
   }
 }
+// 复用任务写入队列。未确认的写入只重试原任务，避免弱网重复添加。
+const inboxTasks = new Map<string, string>()
+async function toInbox(messages: im.Message[]) {
+  if (busy.value || !active() || !messages.length || messages.some(m => m.recalled || m.seq <= 0)) return
+  const key = selectionKey(messages)
+  const title = Array.from((messages[0]!.body.trim() || messages[0]!.fileName || '附件').split(/\r?\n/)[0]!).slice(0, 80).join('')
+  const desc = messages.map(m => [m.author + ' · ' + m.createdAt, m.body, m.fileName].filter(Boolean).join('\n')).join('\n\n')
+  busy.value = true
+  failure.value = ''
+  try {
+    const previous = inboxTasks.get(key)
+    if (previous && data.taskById(previous)) {
+      if (data.taskSaveState(previous) !== 'saved') await data.flushTask(previous)
+      if (!active()) return
+      if (data.taskSaveState(previous) !== 'saved') throw new Error('任务尚未同步，请在收集箱重试')
+    } else {
+      const result = await data.addTask({ title, desc, owner: me, project: '', pr: 'P2', due: '' })
+      if (!active()) return
+      inboxTasks.set(key, result.task.id)
+      if (!result.persisted) throw new Error('任务尚未同步，请在收集箱重试')
+    }
+    choosing.value = false
+    selected.value = []
+    toast('任务已添加到我的收集箱')
+  } catch (error) {
+    if (active()) failure.value = reporting(error)
+  } finally {
+    busy.value = false
+  }
+}
 async function save() {
   if (!summary.value.trim() || busy.value || !data.apiLive) return
   if (noteSelection !== selectionKey(chosen.value)) {
@@ -2413,6 +2447,7 @@ onBeforeUnmount(() => {
                     <i class="ri-reply-line" aria-hidden="true" /> 引用回复
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
+                  <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
                   <button v-if="m.body && m.seq > 0" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
                 </div>
@@ -2427,6 +2462,9 @@ onBeforeUnmount(() => {
               <button @click="outbox.discard(pending)">移除</button>
             </template>
           </div>
+          <button v-if="!m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
+            type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
+            @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" aria-hidden="true" /></button>
         </article>
       </template>
       <button v-if="canContinueHistory" class="im-more" @click="nextPage">继续阅读后续消息</button>
@@ -2458,6 +2496,7 @@ onBeforeUnmount(() => {
           }
         "
         >取消</WaoButton
+      ><WaoButton :disabled="!chosen.length || busy" @click="toInbox(chosen)">转任务</WaoButton
       ><WaoButton :disabled="!chosen.length" @click="prepare()"
         >整理 {{ chosen.length }} 条文字</WaoButton
       >
@@ -2724,6 +2763,7 @@ onBeforeUnmount(() => {
         <button role="switch" :aria-checked="room.pinned" :disabled="busy" @click="settings({ pinned: !room.pinned })">置顶会话<span /></button>
         <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>
       </div>
+      <ConversationDailyArchiveSettings v-if="archivePair" />
       <WaoButton v-if="!room.direct && me === room.ownerId" variant="danger" @click="dissolve">解散群组</WaoButton>
       <WaoButton v-else-if="!room.direct" variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
     </template>

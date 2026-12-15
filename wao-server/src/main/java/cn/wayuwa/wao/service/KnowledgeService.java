@@ -309,13 +309,19 @@ public class KnowledgeService {
     // MacSync holds the library lock and validates the configured collaborator.
     KbDto setPairPermission(String id, String owner, String expected, String next) {
         if (access == null) throw new ForbiddenException("缺少知识库权限");
-        access.requireOwner(requireKb(id));
+        var kb = requireKb(id);
+        access.requireOwner(kb);
+        if (!expected.equals(next)) requireMutablePermission(kb.getId());
         var update = new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KbEntity>()
                 .eq(KbEntity::getId, id).eq(KbEntity::getOwnerId, owner)
                 .eq(KbEntity::getPerm, expected).isNull(KbEntity::getDeletedAt)
                 .set(KbEntity::getPerm, next);
         if (kbMapper.update(null, update) != 1) throw new ConflictException("权限已变化");
         return getKb(id);
+    }
+
+    private void requireMutablePermission(String id) {
+        if (id.equals(kbMapper.conversationArchiveId())) throw new BadRequestException("聊天备份库仅限双人共享，不能更改权限");
     }
 
     /** 局部更新知识库（自动化知识库的名称与简介不可改）。 */
@@ -339,6 +345,7 @@ public class KnowledgeService {
             e.setGroupId(req.group().isBlank() ? null : req.group());
         }
         if (req.perm() != null && !req.perm().isBlank()) {
+            if (!req.perm().equals(e.getPerm())) requireMutablePermission(e.getId());
             if (!req.perm().equals(e.getPerm()) && !Set.of("仅自己", "成员可编辑").contains(req.perm())) throw new BadRequestException("不支持的知识库权限");
             e.setPerm(req.perm());
         }

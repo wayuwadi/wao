@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 
 import cn.wayuwa.wao.service.FeishuBotInboxWorker;
-import cn.wayuwa.wao.service.FeishuDailyArchiveService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -21,7 +20,7 @@ import org.springframework.scheduling.support.CronTrigger;
 @ConditionalOnExpression("!${wao.scheduling.enabled:true}")
 public class FeishuCollectionSchedulingConfiguration {
 
-    /** 创建独立的两个工作线程，每日归档不会阻塞已接收消息的处理。 */
+    /** 创建独立的两个工作线程，清理不会阻塞收件处理。 */
     @Bean
     public ThreadPoolTaskScheduler feishuCollectionTaskScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
@@ -31,15 +30,13 @@ public class FeishuCollectionSchedulingConfiguration {
         return scheduler;
     }
 
-    /** 仅注册午夜归档、事件收件处理及清理，没有扫群或表情轮询。 */
+    /** 仅注册事件收件处理及清理，没有扫群或表情轮询。 */
     @Bean
     public List<ScheduledFuture<?>> feishuCollectionSchedules(
             ThreadPoolTaskScheduler feishuCollectionTaskScheduler,
-            FeishuDailyArchiveService archive, FeishuBotInboxWorker inbox) {
+            FeishuBotInboxWorker inbox) {
         Instant now = Instant.now();
         return List.of(
-                feishuCollectionTaskScheduler.schedule(archive::runMidnight,
-                        new CronTrigger(FeishuDailyArchiveService.CRON, ZoneId.of("Asia/Shanghai"))),
                 feishuCollectionTaskScheduler.scheduleWithFixedDelay(inbox::drain,
                         now.plusSeconds(10), Duration.ofSeconds(1)),
                 feishuCollectionTaskScheduler.schedule(inbox::purge,

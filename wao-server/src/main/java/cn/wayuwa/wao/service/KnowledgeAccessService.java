@@ -25,6 +25,24 @@ public class KnowledgeAccessService {
         this.members = members;
     }
 
+    // 旧令牌即使授权所有知识库，也不能借原归档库读取私聊。仅在本次工具调用中缓存判断。
+    private static final ThreadLocal<WorkspaceScope> WORKSPACE = new ThreadLocal<>();
+
+    private static final class WorkspaceScope {
+        private String excluded;
+        boolean excludes(String id, KbMapper kbs) {
+            if (excluded == null) excluded = Objects.toString(kbs.conversationArchiveId(), "");
+            return excluded.equals(id);
+        }
+    }
+
+    static <T> T asWorkspaceMember(String member, Supplier<T> action) {
+        if (WORKSPACE.get() != null) return asMember(member, action);
+        WORKSPACE.set(new WorkspaceScope());
+        try { return asMember(member, action); }
+        finally { WORKSPACE.remove(); }
+    }
+
     public static <T> T asMember(String member, Supplier<T> action) {
         String previous = ACTOR.get();
         ACTOR.set(member == null ? "" : member);
@@ -49,6 +67,8 @@ public class KnowledgeAccessService {
         if (kb == null || member == null || member.isBlank()) return false;
         // Notes have their own author-level behavior; they are not a user-created knowledge base.
         if (isNotes(kb)) return true;
+        var workspace = WORKSPACE.get();
+        if (workspace != null && workspace.excludes(kb.getId(), kbs)) return false;
         return Objects.equals(member, kb.getOwnerId()) || "成员可编辑".equals(kb.getPerm())
                 || ("双人:" + member).equals(kb.getPerm());
     }

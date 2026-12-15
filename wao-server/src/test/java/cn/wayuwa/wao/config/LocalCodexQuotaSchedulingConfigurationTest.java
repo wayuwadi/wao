@@ -51,8 +51,6 @@ class LocalCodexQuotaSchedulingConfigurationTest {
 
     @Test void quotaAndFeishuSchedulersCoexistWithoutEnablingOtherJobs() {
         context.withUserConfiguration(FeishuCollectionSchedulingConfiguration.class)
-                .withBean(cn.wayuwa.wao.service.FeishuDailyArchiveService.class,
-                        () -> mock(cn.wayuwa.wao.service.FeishuDailyArchiveService.class))
                 .withBean(cn.wayuwa.wao.service.FeishuBotInboxWorker.class,
                         () -> mock(cn.wayuwa.wao.service.FeishuBotInboxWorker.class))
                 .withPropertyValues("wao.scheduling.enabled=false", "wao.codex-quota.enabled=true",
@@ -61,7 +59,7 @@ class LocalCodexQuotaSchedulingConfigurationTest {
                     assertThat(app.getBean("localCodexQuotaTaskScheduler", ThreadPoolTaskScheduler.class)
                             .getScheduledThreadPoolExecutor().getQueue()).hasSize(1);
                     assertThat(app.getBean("feishuCollectionTaskScheduler", ThreadPoolTaskScheduler.class)
-                            .getScheduledThreadPoolExecutor().getQueue()).hasSize(3);
+                            .getScheduledThreadPoolExecutor().getQueue()).hasSize(2);
                 });
     }
 }

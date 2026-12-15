@@ -11,6 +11,11 @@ struct MessageBubble: View {
     let openPhoto: (Attachment) -> Void
     let showReactions: () -> Void
     let toggle: (String) -> Void
+    let botVersion: Int?
+    let action: (Action) -> Void
+    enum Action { case edit, recall, collect, restore }
+    let canRestore: Bool
+    let collected: Bool
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -30,16 +35,22 @@ struct MessageBubble: View {
         return group.count > 2 ? first + "等 \(group.count) 人" : first
     }
 
+    private var avatar: some View {
+        let bot = message.senderId.hasPrefix("bot:")
+        let person = space.inbox.people.first { $0.roomId == room && $0.memberId == message.senderId }
+        return Avatar(name: message.author, size: 34, source: bot ? String(message.senderId.dropFirst(4)) : message.senderId,
+                      version: bot ? botVersion : person?.avatarVersion, botRoom: bot ? room : nil)
+    }
+
     var body: some View {
         if message.recalled {
-            Text("\(message.author) 撤回了一条消息").font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                Text((mine ? "你" : message.author) + "撤回了一条消息").foregroundStyle(.secondary)
+                if mine && canRestore { Button("重新编辑") { action(.restore) } }
+            }.font(.footnote)
         } else {
             HStack(alignment: .top, spacing: 8) {
-                if mine { Spacer(minLength: 52) }
-                else {
-                    let person = space.inbox.people.first { $0.roomId == room && $0.memberId == message.senderId }
-                    Avatar(name: message.author, size: 34, source: message.senderId, version: person?.avatarVersion)
-                }
+                if mine { Spacer(minLength: 12) } else { avatar }
                 VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if !mine { Text(message.author).fontWeight(.medium) }
@@ -49,6 +60,7 @@ struct MessageBubble: View {
                                 .foregroundStyle(receipt.unread > 0 ? Color.wao : Color.secondary)
                                 .accessibilityIdentifier("receipt-\(message.seq)")
                         }
+                        if message.revision > 0 { Text("已编辑") }
                         Text(message.createdAt.shortTime)
                         Button(action: showReactions) {
                             Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)
@@ -61,7 +73,20 @@ struct MessageBubble: View {
                                 .padding(.leading, 8)
                                 .overlay(alignment: .leading) { Capsule().fill(Color.wao.opacity(0.5)).frame(width: 3) }
                         }
-                        if let card = ChatCard(body: message.body, rich: message.richBody, files: files) {
+                        if files.isEmpty, let notice = GroupNotice(message) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label(notice.title, systemImage: "bell.badge").font(.headline).foregroundStyle(Color.wao)
+                                Divider()
+                                ForEach(notice.parts.indices, id: \.self) { index in
+                                    switch notice.parts[index] {
+                                    case .paragraph(let text): Text(text).lineSpacing(3)
+                                    case .link(let label, let url):
+                                        Link(destination: url) { Label(label, systemImage: "arrow.up.right") }
+                                            .buttonStyle(.bordered).tint(Color.wao)
+                                    }
+                                }
+                            }.frame(maxWidth: 290, alignment: .leading)
+                        } else if let card = ChatCard(body: message.body, rich: message.richBody, files: files) {
                             ChatCardView(card: card, room: room).id(message.revision)
                         } else {
                             if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
@@ -77,6 +102,15 @@ struct MessageBubble: View {
                     .contextMenu {
                         Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
                         Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
+                        Button { action(.collect) } label: {
+                            Label(collected ? "已加入收集箱" : "转任务", systemImage: "checkmark.square")
+                        }.disabled(collected)
+                        if mine && message.canEdit {
+                            Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
+                        }
+                        if mine {
+                            Button(role: .destructive) { action(.recall) } label: { Label("撤回消息", systemImage: "arrow.uturn.backward") }
+                        }
                         if !message.body.isEmpty {
                             Button { UIPasteboard.general.string = message.body } label: {
                                 Label("复制文字", systemImage: "doc.on.doc")
@@ -109,13 +143,13 @@ struct MessageBubble: View {
                          .frame(maxWidth: 248)
                     }
                 }
-                if !mine { Spacer(minLength: 38) }
+                if mine { avatar } else { Spacer(minLength: 12) }
             }
         }
     }
 }
 
-private struct FileView: View {
+struct FileView: View {
     @EnvironmentObject var space: Workspace
     @EnvironmentObject var audio: ChatAudio
     let file: Attachment
@@ -231,6 +265,8 @@ private struct FileView: View {
 }
 
 struct PendingBubble: View {
+    @EnvironmentObject private var space: Workspace
+    let room: String
     let entry: OutgoingMessage
     let retry: () -> Void
     let discard: () -> Void
@@ -277,6 +313,8 @@ struct PendingBubble: View {
                     }
                 }.padding(12).background(Color.wao.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
             }
+            let person = space.inbox.people.first { $0.roomId == room && $0.memberId == space.me }
+            Avatar(name: person?.name ?? "我", size: 34, source: space.me, version: person?.avatarVersion)
         }
     }
 }

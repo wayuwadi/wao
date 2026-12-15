@@ -7,6 +7,14 @@ struct ConversationView: View {
     let chat: Conversation
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
+    @State private var searching = false
+    @State private var editing: Message?
+    @State private var recalling: Message?
+    @State private var recovered: [Int: String] = [:]
+    @State private var collected = Set<Int>()
+    @State private var processing = Set<Int>()
+    @State private var notice: String?
+    @State private var bots: [ChatBotProfile] = []
     @State private var timeline = Timeline()
     @State private var draft = ChatDraft()
     @State private var ready = false
@@ -76,6 +84,24 @@ struct ConversationView: View {
             }
         }
         .alert(item: $cameraProblem) { $0.alert }
+        .sheet(isPresented: $searching) { ChatHistory(room: chat.id) }
+        .sheet(item: $editing) { message in
+            let current = timeline.messages.first { $0.seq == message.seq } ?? message
+            ChatEditView(room: chat.id, message: current, refreshMessage: { await reloadMessage(message.seq) }) { change in
+                confirm(change, message: message)
+            }
+        }
+        .alert("撤回这条消息？", isPresented: Binding(get: { recalling != nil }, set: { if !$0 { recalling = nil } }),
+               presenting: recalling) { message in
+            Button("撤回", role: .destructive) { Task { await perform(.recall, on: message) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("所有成员将无法再查看这条消息和附件。") }
+        .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+        .task(id: chat.id) {
+            if !chat.direct { bots = (try? await space.api.get("/api/conversations/\(chat.id)/bots")) ?? [] }
+        }
         .sheet(item: $reactionTarget) { message in
             VStack(spacing: 14) {
                 Text(message.summary).lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
@@ -89,6 +115,8 @@ struct ConversationView: View {
         .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
+                    .accessibilityLabel("查找聊天记录").disabled(pressed || requesting || audio.recording)
                 Button { startCall(video: false) } label: { Image(systemName: "phone") }
                     .accessibilityLabel("语音通话").disabled(pressed || requesting || audio.recording)
                 Button { startCall(video: true) } label: { Image(systemName: "video") }
@@ -164,7 +192,7 @@ struct ConversationView: View {
 
     private func pendingRows(_ entries: [OutgoingMessage]) -> some View {
         ForEach(entries) { entry in
-            PendingBubble(entry: entry, retry: {
+            PendingBubble(room: chat.id, entry: entry, retry: {
                 space.retry(entry.id, in: chat.id)
                 jump += 1
             }) {
@@ -198,7 +226,11 @@ struct ConversationView: View {
                                           gallery = ChatGallery(timeline: timeline, opening: file)
                                       },
                                       showReactions: { focused = false; emojis = false; reactionTarget = message },
-                                      toggle: { emoji in Task { await react(to: message, emoji: emoji) } }) {
+                                      toggle: { emoji in Task { await react(to: message, emoji: emoji) } },
+                                      botVersion: bots.first { "bot:" + $0.id == message.senderId }?.avatarVersion,
+                                      action: { handle($0, message: message) },
+                                      canRestore: recovered[message.seq] != nil,
+                                      collected: collected.contains(message.seq)) {
                             guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
@@ -240,6 +272,65 @@ struct ConversationView: View {
             }
             .onChange(of: focused) { if focused && atEnd { jump += 1 } }
         }
+    }
+
+    private func handle(_ action: MessageBubble.Action, message: Message) {
+        guard !processing.contains(message.seq), !audio.recording, !restoring else { return }
+        focused = false
+        emojis = false
+        switch action {
+        case .edit: editing = message
+        case .recall: recalling = message
+        case .collect: Task { await perform(.collect, on: message) }
+        case .restore:
+            guard let text = recovered[message.seq] else { return }
+            guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
+            draft.text += (draft.text.isEmpty ? "" : "\n") + text
+            draft.revise()
+            persist()
+            recovered[message.seq] = nil
+            voiceMode = false
+            focused = true
+        }
+    }
+
+    private func perform(_ action: MessageBubble.Action, on message: Message) async {
+        guard processing.insert(message.seq).inserted else { return }
+        defer { processing.remove(message.seq) }
+        do {
+            if action == .collect {
+                guard !collected.contains(message.seq) else { return }
+                try await space.api.collect(message)
+                collected.insert(message.seq)
+                notice = "任务已添加到我的收集箱"
+            } else {
+                try await space.api.change(chat.id, message: message, edit: nil)
+                if !message.body.isEmpty { recovered[message.seq] = message.draftText }
+                try? space.drafts.storeEdit(nil, room: chat.id, seq: message.seq)
+                confirm(MessageChange(message, edit: nil), message: message)
+            }
+        } catch {
+            notice = action == .collect ? "未确认创建结果，请先检查收集箱。"+error.localizedDescription : error.localizedDescription
+            if action == .recall { await reloadMessage(message.seq) }
+        }
+    }
+
+    // Older edits can fall outside the latest page returned by polling.
+    private func reloadMessage(_ seq: Int) async {
+        guard let page = try? await space.api.messages(chat.id, before: seq + 1),
+              let current = page.messages.first(where: { $0.seq == seq }) else { return }
+        reactionRevision += 1
+        timeline.merge(MessagePage(reactions: page.reactions, messages: [current], attachments: page.attachments))
+    }
+
+    private func confirm(_ change: MessageChange, message: Message) {
+        reactionRevision += 1
+        timeline.confirm(change, seq: message.seq)
+        if draft.reply == message.seq {
+            draft.quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
+            draft.revise()
+        }
+        Task { await space.refreshInbox() }
     }
 
     private var composer: some View {

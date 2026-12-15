@@ -38,6 +38,23 @@ class KnowledgeAccessServiceTest {
         return kb;
     }
 
+    @Test void archiveIsSessionOnlyAndCannotBeOpenedToTheOrganization() {
+        var kb = library();
+        kb.setOwnerId("wg");
+        kb.setPerm("双人:wd");
+        when(kbs.conversationArchiveId()).thenReturn(kb.getId());
+        assertThat(access.visible(kb, "other")).isFalse();
+        for (String id : List.of("wg", "wd")) {
+            assertThat(KnowledgeAccessService.asWorkspaceMember(id, () -> access.visible(kb))).isFalse();
+            assertThat(KnowledgeAccessService.asMember(id, () -> access.visible(kb))).isTrue();
+        }
+        when(kbs.selectById("PRIVATE-LIBRARY")).thenReturn(kb);
+        assertThatThrownBy(() -> KnowledgeAccessService.asMember("wg", () -> knowledge.updateKb("PRIVATE-LIBRARY",
+                new PatchKbRequest(null, null, null, null, null, "成员可编辑")))).hasMessageContaining("双人共享");
+        assertThatThrownBy(() -> KnowledgeAccessService.asMember("wg", () ->
+                knowledge.setPairPermission(kb.getId(), "wg", "双人:wd", "仅自己"))).hasMessageContaining("双人共享");
+    }
+
     @Test void privateUnknownAndAnonymousAreDeniedWhileOwnerCanRead() {
         KbEntity kb = library();
         assertThat(access.visible(kb, "owner")).isTrue();

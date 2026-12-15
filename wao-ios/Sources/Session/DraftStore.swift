@@ -67,6 +67,17 @@ struct DraftStore {
         file("chat-" + room).appendingPathExtension("media")
     }
 
+    func edit(_ room: String, seq: Int) throws -> ChatEdit? {
+        let path = file("edit-\(room)-\(seq)")
+        guard FileManager.default.fileExists(atPath: path.path) else { return nil }
+        return try JSONDecoder().decode(ChatEdit.self, from: Data(contentsOf: path))
+    }
+
+    func storeEdit(_ edit: ChatEdit?, room: String, seq: Int) throws {
+        let key = "edit-\(room)-\(seq)"
+        if let edit { try write(edit, key: key) } else { try remove(key) }
+    }
+
     func chat(_ room: String) throws -> ChatDraft {
         let path = file("chat-" + room)
         guard FileManager.default.fileExists(atPath: path.path) else { return ChatDraft() }

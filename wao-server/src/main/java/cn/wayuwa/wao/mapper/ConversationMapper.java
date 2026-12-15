@@ -189,7 +189,9 @@ public interface ConversationMapper {
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
         LEFT JOIN member qa ON qa.id=q.sender_id
         WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before}
-          AND (#{query}='' OR LOCATE(#{query},m.body)>0 OR LOCATE(#{query},m.file_name)>0)
+          AND (#{query}='' OR (NOT m.recalled AND (LOCATE(#{query},m.body)>0 OR LOCATE(#{query},m.file_name)>0
+              OR EXISTS (SELECT 1 FROM im_message_attachment f WHERE f.room_id=m.room_id AND f.seq=m.seq
+                         AND LOCATE(#{query},f.file_name)>0))))
         ORDER BY m.seq DESC LIMIT 60
         """)
     List<Message> messages(String room, String me, long before, String query);

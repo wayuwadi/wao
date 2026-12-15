@@ -15,7 +15,12 @@ import * as board from '@/api/board'
 vi.mock('vue-router', () => ({
   useRouter: () => ({ currentRoute: ref({ name: 'communication' }) }),
 }))
-vi.mock('@/stores/data', () => ({ useDataStore: () => ({ apiLive: true }) }))
+const addTask = vi.hoisted(() => vi.fn())
+const flushTask = vi.hoisted(() => vi.fn())
+const taskSaveState = vi.hoisted(() => vi.fn())
+vi.mock('@/stores/data', () => ({ useDataStore: () => ({
+  apiLive: true, addTask, flushTask, taskSaveState, taskById: (id: string) => ({ id }),
+}) }))
 const room: api.Room = {
   id: 'r',
   title: '测试',
@@ -84,6 +89,35 @@ describe('聊天发送与阅读', () => {
     document.body.replaceChildren()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+  it('将他人的消息转为自己的收集箱任务，等待回执期间不重复提交', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
+    const submission = defer<unknown>()
+    addTask.mockReturnValueOnce(submission.promise)
+    await start(room, document.body)
+    const button = w.get('[aria-label="转任务"]')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(addTask).toHaveBeenCalledTimes(1)
+    expect(addTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: '消息1', desc: expect.stringContaining('另一人'), owner: 'b', project: '', due: '',
+    }))
+    submission.resolve({ task: { id: 'task1' }, persisted: true })
+    await flushPromises()
+  })
+  it('收集箱任务未同步时重试同一任务，不另建副本', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 1))
+    addTask.mockClear().mockResolvedValueOnce({ task: { id: 'saved-locally' }, persisted: false })
+    taskSaveState.mockReturnValueOnce('failed').mockReturnValueOnce('saved')
+    await start(room, document.body)
+    const button = w.get('[aria-label="转任务"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('任务尚未同步')
+    await button.trigger('click')
+    await flushPromises()
+    expect(flushTask).toHaveBeenCalledWith('saved-locally')
+    expect(addTask).toHaveBeenCalledTimes(1)
   })
   it.each(['发送副本', '只发链接'])('单独的文档链接可先关闭保留草稿，再选择%s', async choice => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))

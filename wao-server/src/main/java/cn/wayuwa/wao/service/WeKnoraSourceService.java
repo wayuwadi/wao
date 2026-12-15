@@ -22,7 +22,7 @@ public class WeKnoraSourceService {
     private static final String SHARED = "共享业务内容";
     private static final String OWN = "仅配置者本人";
     static final List<Definition> DEFINITIONS = List.of(
-        d("docs", "知识库文档与随手记", SHARED, "d.id,d.title,COALESCE(NULLIF(d.content_markdown,''),d.blocks_json) AS 正文,d.tags_json AS 标签", "doc d JOIN kb k ON k.id=d.kb_id", "d.deleted_at IS NULL AND k.deleted_at IS NULL AND (d.author_id=? OR k.perm <> '仅自己')", "/s/d/", true),
+        d("docs", "知识库文档与随手记", SHARED, "d.id,d.title,COALESCE(NULLIF(d.content_markdown,''),d.blocks_json) AS 正文,d.tags_json AS 标签", "doc d JOIN kb k ON k.id=d.kb_id", "d.deleted_at IS NULL AND k.deleted_at IS NULL AND (d.author_id=? OR k.perm <> '仅自己') AND NOT EXISTS (SELECT 1 FROM system_setting s WHERE s.cfg_key='conversation.archive.kb-id' AND s.cfg_value=k.id)", "/s/d/", true),
         d("project-memory", "项目工程记忆", SHARED, "id,title,content AS 正文,category AS 分类,evidence_links_json AS 证据", "project_memory", "EXISTS (SELECT 1 FROM project p WHERE p.id=project_memory.project_id AND (p.owner_id=? OR JSON_CONTAINS(p.detail_json,JSON_QUOTE(?),'$.members')))", "/projects?memory=", false),
         d("projects", "项目", SHARED, "id,name AS title,goal AS 目标,status AS 状态,detail_json AS 详情", "project", "owner_id=? OR JSON_CONTAINS(detail_json,JSON_QUOTE(?),'$.members')", "/projects/", true),
         d("tasks", "任务与子任务", SHARED, "id,title,description AS 描述,status AS 状态,detail_json AS 详情,due_date AS 截止日期", "task", "owner_id=? OR created_by=? OR EXISTS (SELECT 1 FROM project p WHERE p.id=task.project_id AND (p.owner_id=? OR JSON_CONTAINS(p.detail_json,JSON_QUOTE(?),'$.members')))", "/tasks/", false),

@@ -5,7 +5,6 @@ import { useDataStore } from '@/stores/data'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { copyToClipboard } from '@/utils/clipboard'
 import { toast } from '@/composables/toast'
-import FeishuDailyArchiveSettings from './FeishuDailyArchiveSettings.vue'
 import {
   fetchChatSyncConfig,
   fetchQuickCollectConfig,
@@ -34,11 +33,9 @@ const form = reactive({
   appId: '',
   chatId: '',
   chatName: '',
-  kbId: '',
   enabled: false,
   projectId: '',
 })
-const archiveSettings = ref<InstanceType<typeof FeishuDailyArchiveSettings> | null>(null)
 const appSecret = ref(''),
   verificationToken = ref(''),
   encryptKey = ref('')
@@ -73,7 +70,6 @@ watch(
   { deep: true },
 )
 function confirmLeave() {
-  if (archiveSettings.value && !archiveSettings.value.confirmLeave()) return false
   if (busy.value) {
     toast('接收配置正在保存，请稍后再离开')
     return false
@@ -109,7 +105,6 @@ async function load() {
         appId: c.appId,
         chatId: c.chatId,
         chatName: c.chatName,
-        kbId: c.kbId,
         enabled: q.enabled,
         projectId: q.projectId,
       })
@@ -128,7 +123,6 @@ async function load() {
             appId: draft.appId,
             chatId: draft.chatId,
             chatName: draft.chatName,
-            kbId: typeof draft.kbId === 'string' ? draft.kbId : c.kbId,
             enabled: draft.enabled,
             projectId: draft.projectId,
           })
@@ -202,7 +196,7 @@ async function save() {
       appSecret: appSecret.value.trim() || undefined,
       chatId: form.chatId,
       chatName: form.chatName,
-      kbId: form.kbId,
+      kbId: cfg.value.kbId,
       senders: cfg.value.senders,
     })
     if (!alive()) return false
@@ -222,7 +216,6 @@ async function save() {
     initial.value = JSON.stringify(form)
     restored.value = false
     retainDraft()
-    void archiveSettings.value?.reload()
     emit('saved')
     toast('接收应用与群配置已保存', 'ri-check-line')
     return true
@@ -254,7 +247,7 @@ defineExpose({ confirmLeave })
 <template>
   <section class="receiver-settings" aria-label="接收应用与群配置">
     <h3>接收应用与群</h3>
-    <p class="muted">@ 快捷记录与每日归档共用这套应用和目标群，分别控制开关。</p>
+    <p class="muted">应用和目标群用于 @ 快捷记录。</p>
     <p v-if="loading" aria-busy="true"></p>
     <div v-else-if="!loaded" role="alert">
       <p class="error">{{ error }}</p>
@@ -340,16 +333,6 @@ defineExpose({ confirmLeave })
         <p class="muted">
           仅保存认证过的真实群消息。作者依靠飞书账号绑定，不使用这里的群昵称映射。
         </p>
-        <label
-          ><span>每日归档知识库</span
-          ><select v-model="form.kbId">
-            <option value="">请选择真实知识库</option>
-            <option v-if="form.kbId && !data.kbById(form.kbId)" :value="form.kbId">
-              {{ form.kbId }}（当前配置）
-            </option>
-            <option v-for="kb in data.kbs" :key="kb.id" :value="kb.id">{{ kb.name }}</option>
-          </select></label
-        >
         <div v-if="error" class="error" role="alert">
           <p>{{ error }}</p>
           <button v-if="error.includes('已有更新')" type="button" class="ghost" @click="load">
@@ -365,7 +348,6 @@ defineExpose({ confirmLeave })
         </footer>
       </fieldset>
     </form>
-    <FeishuDailyArchiveSettings ref="archiveSettings" />
   </section>
 </template>
 
