@@ -176,45 +176,17 @@ pub fn login(
     active: &str,
     unlock: impl FnOnce() -> Result<()>,
 ) -> Result<Vault> {
-    #[cfg(target_os = "macos")]
-    {
-        static FALLBACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        with_login_access(&FALLBACK, args, |keychain| {
-            authenticate(root, service, args, active, unlock, keychain)
-        })
-    }
-    #[cfg(windows)]
-    authenticate(root, service, args, active, unlock, &mut Keychain::Once)
+    authenticate(root, service, args, active, unlock, &mut login_access(args))
 }
 
-// The startup attempt and its password fallback are separate IPC calls. Keep
-// only the account fingerprint across them, never the password or workspace key.
-#[cfg(target_os = "macos")]
-fn with_login_access<T>(
-    fallback: &std::sync::Mutex<Option<String>>,
-    args: &Value,
-    run: impl FnOnce(&mut Keychain) -> Result<T>,
-) -> Result<T> {
-    let account = args["email"]
-        .as_str()
-        .map(|email| super::hash(email.trim().to_lowercase().as_bytes()));
-    let previous = fallback.lock().unwrap_or_else(|e| e.into_inner()).take();
-    // Native development restarts can happen while the user is in another app.
-    // A silent attempt doesn't spend the explicit login's authorization.
-    #[cfg(feature = "live-dev")]
-    if args["automatic"] == true {
-        return run(&mut Keychain::Silent);
+fn login_access(_args: &Value) -> Keychain {
+    // Startup must not raise a system dialog, even after a signing change.
+    // An explicit login gets one consent attempt across all items.
+    #[cfg(target_os = "macos")]
+    if _args["automatic"] == true {
+        return Keychain::Silent;
     }
-    let mut access = if account.is_some() && previous == account && args["password"].is_string() {
-        Keychain::Silent
-    } else {
-        Keychain::Once
-    };
-    let result = run(&mut access);
-    if args["automatic"] == true && result.is_err() && matches!(access, Keychain::Silent) {
-        *fallback.lock().unwrap_or_else(|e| e.into_inner()) = account;
-    }
-    result
+    Keychain::Once
 }
 
 fn authenticate(
@@ -245,12 +217,6 @@ fn authenticate(
             }
             if !automatic {
                 unlock()?;
-                // In development only, the first manual login after changing
-                // signing identity may need consent for the old credential.
-                #[cfg(not(feature = "live-dev"))]
-                {
-                    *keychain = Keychain::Silent;
-                }
             }
             mac_record(
                 &hint,
@@ -332,50 +298,19 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(all(target_os = "macos", feature = "live-dev"))]
-    fn development_restarts_are_silent_and_manual_login_can_request_consent() -> Result<()> {
-        let state = std::sync::Mutex::new(None);
+    #[cfg(target_os = "macos")]
+    fn startup_is_silent_and_only_explicit_login_can_request_consent() {
         let auto = json!({"email":"demo@example.invalid","saved":true,"automatic":true});
         for _ in 0..2 {
-            let result: Result<()> = with_login_access(&state, &auto, |access| {
-                assert!(matches!(access, Keychain::Silent));
-                Err("permission required".into())
-            });
-            assert!(result.is_err());
+            assert!(matches!(login_access(&auto), Keychain::Silent));
         }
-        let manual = json!({"email":"demo@example.invalid","saved":true});
-        with_login_access(&state, &manual, |access| {
-            assert!(matches!(access, Keychain::Once));
-            Ok(())
-        })
-    }
-
-    #[test]
-    #[cfg(all(target_os = "macos", not(feature = "live-dev")))]
-    fn password_fallback_shares_the_startup_prompt_only_for_the_same_account() -> Result<()> {
-        let auto = json!({"email":"demo@example.invalid","saved":true,"automatic":true});
-        for (spent, email, silent) in [
-            (true, "demo@example.invalid", true),
-            (true, "other@example.invalid", false),
-            (false, "demo@example.invalid", false),
+        for manual in [
+            json!({"email":"demo@example.invalid","saved":true,"auto":true}),
+            json!({"email":"demo@example.invalid","password":"synthetic"}),
+            json!({"profile":"local"}),
         ] {
-            let state = std::sync::Mutex::new(None);
-            let failed: Result<()> = with_login_access(&state, &auto, |access| {
-                assert!(matches!(access, Keychain::Once));
-                if spent {
-                    *access = Keychain::Silent;
-                }
-                Err("startup failed".into())
-            });
-            assert!(failed.is_err());
-            let typed = json!({"email":email,"password":"synthetic"});
-            with_login_access(&state, &typed, |access| {
-                assert_eq!(matches!(access, Keychain::Silent), silent);
-                Ok(())
-            })?;
-            assert!(state.into_inner().unwrap().is_none());
+            assert!(matches!(login_access(&manual), Keychain::Once));
         }
-        Ok(())
     }
 
     #[test]

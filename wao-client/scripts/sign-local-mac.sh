@@ -14,6 +14,25 @@ case "${2:-update}:$identifier" in
   *) echo '应用标识与本机签名用途不匹配' >&2; exit 1 ;;
 esac
 mkdir -p -m 700 "$identity_dir"
+# A self-signed app can get a new file-keychain partition on each rebuild
+# despite the same designated requirement. Pin an Apple identity per Mac.
+# Never pick a different identity silently when the selected one expires.
+pin="$identity_dir/apple-development.sha1"
+if [[ "${2:-update}" == update && ( -e "$pin" || -L "$pin" ) ]]; then
+  [[ -f "$pin" && -O "$pin" && ! -L "$pin" ]] || { echo '本机签名配置异常' >&2; exit 1; }
+  fingerprint=$(cat "$pin")
+  if [[ ! "$fingerprint" =~ ^[A-F0-9]{40}$ ]] ||
+     ! /usr/bin/security find-identity -v -p codesigning |
+       awk -v id="$fingerprint" '$2 == id && /"Apple Development: / { found=1 } END { exit !found }'; then
+    echo '本机指定的 Apple Development 证书不可用，请检查钥匙串或更新签名配置' >&2
+    exit 1
+  fi
+  /usr/bin/codesign --force --sign "$fingerprint" --timestamp=none \
+    --preserve-metadata=entitlements --identifier "$identifier" "$app"
+  /usr/bin/codesign --verify --deep --strict \
+    "-R=anchor apple generic and identifier \"$identifier\" and certificate leaf = H\"$fingerprint\"" "$app"
+  exit 0
+fi
 identity="$identity_dir/local-code-signing.pem"
 work=$(mktemp -d)
 keychain="$work/signing.keychain-db"

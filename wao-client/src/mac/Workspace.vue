@@ -432,8 +432,8 @@ async function resumeLogin() {
     return await open({ email: hint.email, automatic: true, saved: true });
   } catch (error) {
     const reason = String(error);
-    if (reason === "开发版需要手动授权钥匙串") {
-      savedLogin.notice = "请点击登录并按系统提示授权。信任这台 Mac 上的开发版时，可选「始终允许」。";
+    if (reason === "需要手动授权登录钥匙串") {
+      savedLogin.notice = "请点击「登录」并完成系统验证。确认是这台 Mac 上的 WAO 后，可在登录钥匙串提示中选择「始终允许」。";
       return;
     }
     savedLogin.passwordRequired = requiresLoginPassword(reason);
@@ -1501,7 +1501,7 @@ defineExpose({
 </script>
 <template>
   <p v-if="waitingForLogin" role="status" class="login-progress">
-    正在打开工作区。如 macOS 提示访问钥匙串，请先完成系统验证。
+    正在打开工作区…
   </p>
   <dialog ref="updateProblem" class="storage" aria-label="升级未完成">
     <strong>升级未完成</strong>
