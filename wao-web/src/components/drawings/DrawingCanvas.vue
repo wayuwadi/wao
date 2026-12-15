@@ -770,13 +770,16 @@ function useAdditiveSelection(event: PointerEvent) {
   })
 }
 
-function startAdditiveSelection(event: PointerEvent) {
+function onCanvasPointerDown(event: PointerEvent) {
   additiveSelectionPointer = null
-  if (event.pointerType !== 'mouse' || event.button !== 0 || event.altKey) return
-  if (!(event.metaKey || event.ctrlKey)) return
-  if (!(event.target instanceof HTMLCanvasElement) ||
+  if (event.button !== 0 || !(event.target instanceof HTMLCanvasElement) ||
       !event.target.matches('.excalidraw__canvas.interactive')) return
 
+  // Touch and pen presses may leave focus in the previous field.
+  if (canvasShortcutTarget(event.target) && !host.value?.contains(document.activeElement)) {
+    event.target.closest<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+  }
+  if (event.pointerType !== 'mouse' || event.altKey || !(event.metaKey || event.ctrlKey)) return
   const state = canvasApi?.getAppState()
   if (state?.activeTool.type !== 'selection' || state.viewModeEnabled) return
   if (state.editingTextElement || state.editingLinearElement || state.croppingElementId) return
@@ -875,6 +878,51 @@ function syncEmptyCaret({ target }: Event) {
   }
 }
 
+function canvasShortcutTarget(target: EventTarget | null): target is HTMLElement {
+  if (!(target instanceof HTMLElement) || props.inactive || !pageVisible.value ||
+      target.closest('[inert]') || !target.closest('.excalidraw')) return false
+  return target.matches('.excalidraw-wysiwyg') ||
+    !target.closest('input, textarea, select, iframe, [contenteditable], [role="textbox"], .excalidraw [role="dialog"]')
+}
+
+// AppKit normally handles Cmd+A/Z before the focused WebView gets keydown.
+let ownsShortcuts = false
+function setCanvasFocus(focused: boolean) {
+  if (ownsShortcuts === focused) return
+  ownsShortcuts = focused
+  window.waoDrawingFocus?.(focused)
+}
+function onCanvasFocus(event: FocusEvent) {
+  syncEmptyCaret(event)
+  setCanvasFocus(canvasShortcutTarget(event.target))
+}
+watch([pageVisible, () => props.inactive], () => {
+  const active = document.activeElement
+  setCanvasFocus(!!host.value?.contains(active) && canvasShortcutTarget(active))
+})
+
+function canvasShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey === event.metaKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && !(key === 'a' && !event.shiftKey)) return
+  const target = event.target
+  if (!canvasShortcutTarget(target)) return
+
+  if (target.matches('.excalidraw-wysiwyg')) {
+    if (key !== 'a') return
+    // The inline editor exposes select() for its own ProseMirror document.
+    event.preventDefault()
+    event.stopPropagation()
+    const editor = target as HTMLElement & { select(): void }
+    editor.select()
+    return
+  }
+
+  // Excalidraw checks only the platform modifier. Let its local key handler
+  // own selection, undo and redo, including the current scene's history.
+  Object.defineProperty(event, event.ctrlKey ? 'metaKey' : 'ctrlKey', { value: true, configurable: true })
+}
+
 function preventBrowserSave(event: KeyboardEvent) {
   if (!pageVisible.value || host.value?.closest('[inert]')) return
   if (event.target instanceof Element && host.value && !(host.value.closest('.drawings-page') ?? host.value).contains(event.target)) return
@@ -899,6 +947,7 @@ onMounted(() => {
   render()
 })
 onBeforeUnmount(() => {
+  setCanvasFocus(false)
   images.dispose()
   disposeZoom?.()
   flushViewport()
@@ -919,7 +968,7 @@ onBeforeUnmount(() => {
     @keydown.esc.capture="focusedPage && returnToCanvas()"
     :data-wao-font-preference="fontPreference ? '' : undefined"
     @wao-default-font="setDefaultFont"
-    @pointerdown.capture="startAdditiveSelection"
+    @pointerdown.capture="onCanvasPointerDown"
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
   >
@@ -935,8 +984,9 @@ onBeforeUnmount(() => {
       @close="tableEditor = undefined" @apply="applyTable" />
     <DrawingHtmlDialog v-if="htmlEditor" :initial="htmlEditor.initial" :file="htmlEditor.file"
       @close="htmlEditor = undefined" @apply="applyHtml" />
-    <div ref="host" class="drawing-host"
-      @focusin.capture="syncEmptyCaret" @input.capture="syncEmptyCaret" @select.capture="syncEmptyCaret"
+    <div ref="host" class="drawing-host" @keydown.capture="canvasShortcut"
+      @focusin.capture="onCanvasFocus"
+      @focusout.capture="setCanvasFocus(false)" @input.capture="syncEmptyCaret" @select.capture="syncEmptyCaret"
       @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()"
       @pointerdown.capture="linkPreview = undefined" />
     <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">

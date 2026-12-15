@@ -103,6 +103,90 @@ it.each(['metaKey', 'ctrlKey'])('选择工具将 %s＋左键交给原有的多�
   wrapper.unmount()
 })
 
+it.each(['ctrlKey', 'metaKey'] as const)('画布把 %s 的全选、撤销、重做各交给当前编辑器一次', async (modifier) => {
+  const wrapper = mount(DrawingCanvas, {
+    props: { sceneJson: '{}', sceneKey: 'shortcuts', name: '测试画布', snapMode: 'off' },
+  })
+  const canvas = document.createElement('div')
+  canvas.className = 'excalidraw'
+  wrapper.get('.drawing-host').element.append(canvas)
+  const platformKey = modifier === 'ctrlKey' ? 'metaKey' : 'ctrlKey'
+  const actions: string[] = []
+  canvas.addEventListener('keydown', event => {
+    if (!event[platformKey]) return
+    event.preventDefault()
+    actions.push(event.key === 'a' ? 'selectAll' : event.shiftKey ? 'redo' : 'undo')
+  })
+  const press = (key: string, options: KeyboardEventInit = {}) =>
+    wrapper.get('.excalidraw').trigger('keydown', { key, [modifier]: true, ...options })
+  await press('a')
+  await press('z')
+  await press('Z', { shiftKey: true })
+  await press('a', { isComposing: true })
+  await press('a', { shiftKey: true })
+  await press('z', { altKey: true })
+  await press('k')
+  expect(actions).toEqual(['selectAll', 'undo', 'redo'])
+  expect(wrapper.emitted('change')).toBeUndefined()
+  wrapper.unmount()
+})
+
+it('桌面快捷键跟随画布焦点，画布文字独立全选，输入框和后台页签不接管', async () => {
+  const visible = ref(true)
+  const focus = vi.fn()
+  vi.stubGlobal('waoDrawingFocus', focus)
+  const wrapper = mount(DrawingCanvas, {
+    attachTo: document.body,
+    props: { sceneJson: '{}', sceneKey: 'focus', name: '内嵌画板', snapMode: 'off' },
+    global: { provide: { [pageVisibleKey as symbol]: visible } },
+  })
+  try {
+    wrapper.element.setAttribute('role', 'dialog')
+    const canvas = document.createElement('div')
+    canvas.className = 'excalidraw'
+    canvas.tabIndex = 0
+    const surface = document.createElement('canvas')
+    surface.className = 'excalidraw__canvas interactive'
+    const input = document.createElement('input')
+    const editor = document.createElement('div')
+    editor.tabIndex = 0
+    editor.className = 'excalidraw-wysiwyg'
+    editor.setAttribute('contenteditable', 'true')
+    const select = vi.fn()
+    Object.assign(editor, { select })
+    canvas.append(surface, input, editor)
+    wrapper.get('.drawing-host').element.append(canvas)
+    const press = async (key: string) => {
+      const focused = wrapper.get(':focus')
+      const listener = vi.fn()
+      focused.element.addEventListener('keydown', listener, { once: true })
+      await focused.trigger('keydown', { key, ctrlKey: true })
+      return listener.mock.calls[0]?.[0] as KeyboardEvent | undefined
+    }
+    surface.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    expect(document.activeElement).toBe(canvas)
+    expect(focus).toHaveBeenLastCalledWith(true)
+    input.focus()
+    expect(focus).toHaveBeenLastCalledWith(false)
+    expect(await press('a')).toMatchObject({ defaultPrevented: false, metaKey: false })
+    editor.focus()
+    expect(focus).toHaveBeenLastCalledWith(true)
+    expect(await press('a')).toBeUndefined()
+    expect(select).toHaveBeenCalledOnce()
+    expect(await press('z')).toMatchObject({ defaultPrevented: false, metaKey: false })
+    canvas.focus()
+    await wrapper.setProps({ inactive: true })
+    expect(focus).toHaveBeenLastCalledWith(false)
+    expect((await press('a'))?.metaKey).toBe(false)
+    visible.value = false
+    await wrapper.setProps({ inactive: false })
+    expect((await press('z'))?.metaKey).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('画布拦截 Ctrl/Cmd+S，卸载后恢复浏览器快捷键', () => {
   const wrapper = mount(DrawingCanvas, {
     props: { sceneJson: '{}', sceneKey: 'test', name: '测试画布', snapMode: 'objects' },

@@ -12,6 +12,7 @@ export interface DesktopTaskStorage {
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
+    waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number
     waoChatSetBadge?: (count: number) => void

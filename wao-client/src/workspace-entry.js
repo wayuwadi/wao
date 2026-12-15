@@ -104,6 +104,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
   const host = createApp(Workspace, { serveQuickNote }).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
   if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
+    window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
     window.waoLocalFile = host.localFile
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
