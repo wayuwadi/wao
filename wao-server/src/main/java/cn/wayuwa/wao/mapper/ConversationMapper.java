@@ -39,7 +39,7 @@ public interface ConversationMapper {
     List<String> discussionRooms(String me);
 
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
-                  boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated) {}
+                  boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated, long lastWaterAt) {}
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
@@ -112,7 +112,7 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
-               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated
+               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at
         FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
@@ -120,6 +120,9 @@ public interface ConversationMapper {
         WHERE a.member_id=#{me} ORDER BY p.room_id,m.id
         """)
     List<Person> people(String me);
+
+    @Update("UPDATE im_participant SET last_water_at=#{at} WHERE room_id=#{room} AND member_id=#{me}")
+    void recordWater(String room, String me, long at);
 
     @Insert("""
         INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)

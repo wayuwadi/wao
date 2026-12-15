@@ -110,6 +110,11 @@ public class ConversationController {
         return ApiResponse.ok(inbox.withPresence(presence.refresh(me, inbox, phone)));
     }
 
+    @PostMapping("/{id}/water")
+    public ApiResponse<Long> recordWater(HttpServletRequest request, @PathVariable String id, @RequestBody WaterRecord input) {
+        return ApiResponse.ok(service.recordWater(authenticatedMember(request), id, input));
+    }
+
     @GetMapping("/filters/{group}")
     public ApiResponse<List<String>> filteredRooms(HttpServletRequest request, @PathVariable String group) {
         return ApiResponse.ok(service.filteredRooms(actor(request), group));

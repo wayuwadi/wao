@@ -304,10 +304,11 @@ class ConversationServiceTest {
         verify(db, times(1)).upsertClientVersion("a", "2.0.0-alpha.1536", "mac");
 
         when(db.people("a")).thenReturn(List.of(
-                new ConversationMapper.Person("r", "b", "乙", 0, 5, null, false, "2.0.0-alpha.1536", "mac", false),
-                new ConversationMapper.Person("r", "c", "丙", 0, 5, null, false, "2.0.0-alpha.1537", "windows", false)));
+                new ConversationMapper.Person("r", "b", "乙", 0, 5, null, false, "2.0.0-alpha.1536", "mac", false, 12345L),
+                new ConversationMapper.Person("r", "c", "丙", 0, 5, null, false, "2.0.0-alpha.1537", "windows", false, 0)));
         var inbox = svc.inbox("a");
         assertThat(inbox.latestClientVersion()).isEqualTo("2.0.0-alpha.1537");
+        assertThat(inbox.people().get(0).lastWaterAt()).isEqualTo(12345L);
         assertThat(inbox.people().get(0).clientOutdated()).isTrue();
         assertThat(inbox.people().get(1).clientOutdated()).isFalse();
     }

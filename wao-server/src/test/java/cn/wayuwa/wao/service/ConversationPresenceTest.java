@@ -29,7 +29,7 @@ class ConversationPresenceTest {
     private final MemberPreferenceMapper preferences = mock(MemberPreferenceMapper.class);
 
     private Person member(String room, String id) {
-        return new Person(room, id, id, 0, 2, null, false, null, null, false);
+        return new Person(room, id, id, 0, 2, null, false, null, null, false, 0);
     }
 
     private Inbox inbox() {

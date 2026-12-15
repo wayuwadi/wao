@@ -111,6 +111,7 @@ public class ConversationService {
     public record Create(List<String> members, String title, String nonce, boolean group) {
         public Create(List<String> members, String title, String nonce) { this(members,title,nonce,false); }
     }
+    public record WaterRecord(String member) {}
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
     public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
         public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null); }
@@ -153,9 +154,21 @@ public class ConversationService {
                     person.groupAdmin(),
                     person.clientVersion(),
                     person.clientPlatform(),
-                    outdated);
+                    outdated,
+                    person.lastWaterAt());
         }).toList();
         return new Inbox(db.rooms(me), people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
+    }
+
+    @Transactional
+    public long recordWater(String me, String room, WaterRecord input) {
+        if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
+        Access a = access(me, room, true);
+        if (!a.direct()) throw new BadRequestException("仅私聊可记录喝水");
+        if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        long at = System.currentTimeMillis();
+        db.recordWater(room, me, at);
+        return at;
     }
 
     @Transactional(readOnly = true)

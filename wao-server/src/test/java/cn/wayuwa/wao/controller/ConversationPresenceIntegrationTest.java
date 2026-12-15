@@ -33,7 +33,7 @@ class ConversationPresenceIntegrationTest {
         when(room.id()).thenReturn("direct");
         when(room.direct()).thenReturn(true);
         var id = UUID.randomUUID().toString();
-        var peer = new Person("direct", id, "member", 0, 0, null, false, null, null, false);
+        var peer = new Person("direct", id, "member", 0, 0, null, false, null, null, false, 0);
         when(service.inbox("viewer")).thenReturn(new ConversationService.Inbox(List.of(room), List.of(peer), List.of()));
         var mvc = MockMvcBuilders.standaloneSetup(new ConversationController(service, current, null, null, presence)).build();
         when(current.id(any())).thenReturn(id);

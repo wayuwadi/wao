@@ -352,16 +352,35 @@
   color: var(--wao-warning-strong);
   border: 1px solid var(--wao-warning-line);
 }
-.im-own-version { margin-inline-start: auto; }
-@container conversation-heading (max-width: 545px) {
-  .im-title-wrap .im-own-version { display: none; }
-}
 @container conversation-heading (max-width: 375px) {
   .im-title-wrap .im-peer-version:not(button),
   .im-title-wrap button.im-peer-version > span { display: none; }
 }
-@container (max-width: 420px) {
-  .im-title-wrap:has(.im-presence) { flex-wrap: wrap; row-gap: 0; }
+@container conversation-heading (max-width: 210px) {
+  .im-title-wrap button.im-peer-version { padding-inline: 4px; }
+  .im-title-wrap .im-presence { gap: 4px; }
+}
+@container conversation-heading (max-width: 155px) {
+  .im-title-wrap .im-presence span { display: none; }
+}
+/* 私聊中双方的喝水记录分列两侧，空间不足时整组移至下一行。 */
+.im-top:has(.im-presence) {
+  container: water-heading / inline-size;
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+@container water-heading (min-width: 1110px) {
+  .im-title-wrap:has(+ .im-water) {
+    container-type: normal;
+    flex: 0 1 auto;
+    max-width: calc(100% - 760px);
+  }
+}
+@container water-heading (max-width: 820px) {
+  .im-top .im-own-version { display: none; }
+}
+@container water-heading (max-width: 385px) {
+  .im-heading-avatar { display: none; }
 }
 .im button.im-peer-version-outdated:hover {
   background: var(--wao-warning-bg);

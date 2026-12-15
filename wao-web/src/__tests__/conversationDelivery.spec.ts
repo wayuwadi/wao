@@ -1286,6 +1286,70 @@ describe('聊天发送与阅读', () => {
     }
   })
 
+  const waterPeople = [
+    { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 0, lastWaterAt: 0 },
+    { roomId: 'r', memberId: 'other', name: '对方', joinedSeq: 0, readSeq: 0, lastWaterAt: new Date(2020, 5, 8, 8, 5).getTime() },
+  ]
+
+  it('私聊中先确认本人喝水时间再更新，不给对方发消息，不回退到早先的列表快照', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send')
+    const result = defer<number>()
+    const record = vi.spyOn(api, 'recordWater').mockReturnValueOnce(result.promise).mockRejectedValueOnce(new Error('offline'))
+    await start()
+    await w.setProps({ people: waterPeople })
+    const button = w.get('[aria-label="我喝水了"]')
+    const status = () => w.get('.im-water').text()
+    expect(status()).toContain('6/8 08:05')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(record).toHaveBeenCalledWith('r', 'b')
+    expect(status()).toContain('未记录')
+    result.resolve(new Date().setHours(9, 7, 0, 0))
+    await flushPromises()
+    expect(status()).toContain('09:07')
+    await w.setProps({ people: waterPeople.map(p => ({ ...p, lastWaterAt: p.memberId === 'b' ? 0 : new Date().setHours(10, 30, 0, 0) })) })
+    expect(status()).toContain('10:30')
+    await button.trigger('click')
+    await flushPromises()
+    expect(status()).toContain('09:07')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('提醒独立发送喝水表情，防止连点，不改动已有草稿或本人记录', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const ack = defer<number>()
+    const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
+    const record = vi.spyOn(api, 'recordWater')
+    await start()
+    await w.setProps({ people: waterPeople })
+    await w.get('textarea').setValue('还没写完')
+    const button = w.get('[aria-label="提醒对方喝水"]')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(button.text()).toBe('发送中…')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('r')
+    expect(send.mock.calls[0]![1]).toMatchObject({ body: '[喝水]记得喝水呀～', richBody: expect.stringContaining('WAO_WATER') })
+    ack.resolve(1)
+    await flushPromises()
+    expect(button.text()).toBe('已提醒')
+    expect(w.get('textarea').element.value).toBe('还没写完')
+    expect(record).not.toHaveBeenCalled()
+  })
+
+  it('旧服务端只提供提醒，群聊不出现喝水操作', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start()
+    await w.setProps({ people: waterPeople.map(p => ({ ...p, lastWaterAt: undefined })) })
+    expect(w.find('[aria-label="提醒对方喝水"]').exists()).toBe(true)
+    expect(w.find('[aria-label="我喝水了"]').exists()).toBe(false)
+    await w.setProps({ room: { ...room, direct: false } })
+    expect(w.find('.im-water').exists()).toBe(false)
+  })
+
   it('单聊标题显示对方版本号，未升级时点击仅预填提醒不自动发送', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)
