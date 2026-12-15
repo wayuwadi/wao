@@ -129,13 +129,13 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
-  it('桌面客户端通过本机桥接启用工作区布局，保留同步入口', async () => {
-    vi.stubGlobal('waoDesktop', { status: '已同步' })
+  it('桌面客户端通过本机桥接启用工作区布局，顶栏不显示同步面板入口', async () => {
+    vi.stubGlobal('waoDesktop', { status: '存在冲突' })
     try {
       const wrapper = await mountLayout()
       expect(wrapper.classes()).toContain('native-app')
       expect(wrapper.find('.site-footer').exists()).toBe(false)
-      expect(wrapper.find('[aria-label="同步与备份"]').exists()).toBe(true)
+      expect(wrapper.find('[aria-label="同步与备份"]').exists()).toBe(false)
       wrapper.unmount()
     } finally {
       vi.unstubAllGlobals()

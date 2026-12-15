@@ -183,6 +183,9 @@ describe('设置连续分区与独立表单', () => {
       await search.setValue('开机自启')
       await search.trigger('keydown', { key: 'Enter' })
       expect(details).toHaveBeenCalledWith('mac-startup')
+      await search.setValue('版本冲突')
+      await search.trigger('keydown', { key: 'Enter' })
+      expect(details).toHaveBeenLastCalledWith('mac-sync')
       expect(router.currentRoute.value.fullPath).toBe('/settings')
     } finally {
       vi.unstubAllGlobals()

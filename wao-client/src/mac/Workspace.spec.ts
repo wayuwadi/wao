@@ -99,7 +99,7 @@ it("设置直达 Mac 对应分区，普通入口仍从顶部打开", async () =>
   await view.vm.open({ profile: "local" });
   const popup = view.findAll("dialog").find(item => !item.attributes("aria-label"))!.element;
   Object.assign(popup, { showModal: vi.fn(), close: vi.fn() });
-  for (const id of ["mac-startup", "mac-keys", "mac-capture", "mac-update", "mac-backup"]) {
+  for (const id of ["mac-sync", "mac-startup", "mac-keys", "mac-capture", "mac-update", "mac-backup"]) {
     await view.vm.details(id);
     expect(document.activeElement?.getAttribute("data-mac-setting")).toBe(id);
   }
@@ -654,4 +654,66 @@ it("快速小记复用解锁会话的小窗，不唤醒主窗口，锁定后释�
     await host.lock();
     expect(close).toHaveBeenCalledOnce();
   } finally { view.unmount(); }
+});
+
+it.each([false, true])("升级后重新读取已卡住的任务，原子保留子任务草稿且不重复提交（首次写盘失败 %s）", async (failOnce) => {
+  vi.useFakeTimers();
+  const base = { kind: "task" as const, id: "t1", title: "示例任务", body: "原文", shared: false, version: "v1" };
+  const latest = { ...base, version: "v2" };
+  const task = { id: "t1", editVersion: "e2", subs: [{ text: "其他设备的子任务" }] };
+  const old: Row = {
+    key: "k1", base, value: base, deadline: 0, files: [], dirty: true,
+    blocked: "版本冲突", conflict: latest,
+    web: { id: "t1", localOperation: "pending", editVersion: "e1", subs: [{ text: "我的子任务" }] },
+  };
+  let disk = old;
+  const known: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("不应发出请求"));
+  let writes = 0;
+  remote.mockImplementation(async (cmd, { action, args }) => {
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify([disk])).buffer;
+    if (action === "sync/status") return { protocol: 1 };
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      const page = { items: [], removed: [], more: false, total: 0 };
+      if (args.kind !== "task") return page;
+      known.push(args.known.t1);
+      if (args.known.t1 === "v2") return page;
+      return { ...page, items: [latest], web: { t1: task }, total: 1 };
+    }
+    if (action === "commit") {
+      if (++writes === 1 && failOnce) throw Error("磁盘空间不足");
+      disk = args.rows[0];
+    }
+  });
+  const view = mount(Workspace);
+  try {
+    for (const dialog of view.findAll("dialog")) Object.assign(dialog.element, { showModal: vi.fn() });
+    await view.vm.open({ profile: "p1" });
+    await flushPromises();
+    expect(known).toEqual([""]);
+    if (failOnce) {
+      expect(disk).toBe(old);
+      expect(view.vm.status).toContain("保存失败");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(view.vm.status).not.toContain("保存失败");
+    }
+    expect(disk).toMatchObject({ value: latest, web: task, copies: [{ web: old.web }] });
+    expect(disk.dirty).toBeFalsy();
+    expect(disk.blocked).toBeUndefined();
+    expect(view.text()).not.toContain("版本冲突");
+    await view.vm.sync();
+    expect(known).toEqual(["", "v2"]);
+    expect(disk.copies).toHaveLength(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(remote.mock.calls.some(([, p]) => p.action === "sync/push")).toBe(false);
+    await view.vm.details("mac-sync");
+    expect(view.text()).toContain("自动保留的本机副本（1）");
+    expect(view.text()).toContain("我的子任务");
+    expect(view.text()).not.toContain("采用远端");
+  } finally {
+    fetch.mockRestore();
+    vi.useRealTimers();
+    view.unmount();
+  }
 });

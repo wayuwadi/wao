@@ -1,6 +1,5 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
-#import <stdatomic.h>
 #import <string.h>
 
 // macOS normally suppresses banners for the foreground application.
@@ -41,56 +40,54 @@ static BOOL timedOut(dispatch_semaphore_t signal) {
 static const UNAuthorizationOptions chatOptions =
     UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
 
-API_AVAILABLE(macos(13.0))
-static BOOL writeChatBadge(UNUserNotificationCenter *center, NSInteger count) {
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    __block BOOL applied = NO;
-    [center setBadgeCount:count withCompletionHandler:^(NSError *error) {
-        applied = error == nil;
-        dispatch_semaphore_signal(done);
-    }];
-    return !timedOut(done) && applied;
+// Main queue only. AppKit and Notification Center can each retain a badge.
+static NSInteger latestBadge;
+
+static void writeDockTile(void) {
+    NSApp.dockTile.badgeLabel = latestBadge > 0 ? @(latestBadge).stringValue : nil;
+    [NSApp.dockTile display];
 }
 
-static void writeDockTile(NSInteger count) {
-    NSApp.dockTile.badgeLabel = count > 0 ? @(count).stringValue : nil;
+API_AVAILABLE(macos(13.0))
+static void writeChatBadge(BOOL retry) {
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    NSInteger count = latestBadge;
+    [center setBadgeCount:count withCompletionHandler:^(NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // A previous notification write can complete after a read receipt or sign-out.
+            if (count != latestBadge) {
+                if (!error) writeChatBadge(YES);
+                return;
+            }
+            writeDockTile();
+            if (error && retry) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                    if (count == latestBadge) writeChatBadge(NO);
+                });
+            }
+        });
+    }];
 }
 
 void wao_chat_badge(long long unread) {
-    if (@available(macOS 13.0, *)) {
-        static dispatch_queue_t queue;
-        static dispatch_once_t initQueue, requestPermission;
-        static atomic_ulong revision;
-        static NSInteger latestCount;
-        dispatch_once(&initQueue, ^{
-            queue = dispatch_queue_create("cn.wayuwa.wao.chat-badge", DISPATCH_QUEUE_SERIAL);
-        });
-        unsigned long request = atomic_fetch_add(&revision, 1) + 1;
-        dispatch_async(queue, ^{
-            if (request != atomic_load(&revision)) return;
-            latestCount = unread;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        latestBadge = MAX(0, unread);
+        writeDockTile();
+        if (@available(macOS 13.0, *)) {
             UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-            if (unread > 0) {
+            if (latestBadge > 0) {
+                static dispatch_once_t requestPermission;
                 dispatch_once(&requestPermission, ^{
                     [center requestAuthorizationWithOptions:chatOptions completionHandler:^(BOOL allowed, NSError *error) {
                         if (allowed && !error) {
-                            dispatch_async(queue, ^{ writeChatBadge(center, latestCount); });
+                            dispatch_async(dispatch_get_main_queue(), ^{ writeChatBadge(YES); });
                         }
                     }];
                 });
             }
-            // Keep AppKit as a fallback when Notification Center does not apply the count.
-            if (writeChatBadge(center, unread) || request != atomic_load(&revision)) return;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (request == atomic_load(&revision)) writeDockTile(unread);
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
-                if (request == atomic_load(&revision)) writeChatBadge(center, unread);
-            });
-        });
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{ writeDockTile(unread); });
-    }
+            writeChatBadge(YES);
+        }
+    });
 }
 
 int wao_chat_alert(const char *scope, const char *room, const char *title) {

@@ -28,6 +28,9 @@ export type Change = {
   deleted?: boolean;
 };
 export type Row = {
+  // Stored with the encrypted record and subject to the same access lease.
+  // Never part of a sync operation, a task envelope or the search index.
+  copies?: LocalCopy[];
   web?: Record<string, any>;
   key: string;
   value: Item;
@@ -43,6 +46,7 @@ export type Row = {
   blocked?: string;
   purge?: boolean;
 };
+type LocalCopy = Pick<Row, "value" | "web" | "files" | "deleted"> & { savedAt: number };
 export type Page = {
   web?: Record<string, Record<string, any>>;
   items: Item[];
@@ -162,9 +166,65 @@ export function acknowledge(rows: Row[], row: Row, receipt: Receipt): Row[] {
     })),
   ];
 }
+export function needsConflictPull(row: Row) {
+  return !!row.dirty && row.blocked === "版本冲突";
+}
+
+// Rich text and its markdown are one field. Never infer a full task update
+// from its projection, or replay a deletion or permission change on a new base.
+function mergeDraft(old: Row, fresh: Row): Row | undefined {
+  const { value, base } = old;
+  const remote = fresh.value;
+  if (!base?.version || !remote.version || old.deleted ||
+      !["note", "doc", "drawing", "project"].includes(value.kind)) return;
+  for (const key of ["shared", "parent", "folder", "status", "due"] as const) {
+    if ((value[key] ?? null) !== (base[key] ?? null) ||
+        (remote[key] ?? null) !== (base[key] ?? null)) return;
+  }
+  if (value.kind === "project") {
+    // Project sync can write only name and goal. Preserve other offline
+    // changes (including membership) as a copy instead of dropping them.
+    if (!old.web || !fresh.web || !old.web.owner || !old.web.members || !old.web.visibility) return;
+    const ignored = new Set(["name", "goal", "updated", "updatedAt", "created", "createdAt", "rev", "revision"]);
+    for (const key of Object.keys(old.web)) {
+      if (!ignored.has(key) && JSON.stringify(old.web[key]) !== JSON.stringify(fresh.web[key])) return;
+    }
+  }
+  const sameBody = (a: Item, b: Item) => a.body === b.body &&
+    JSON.stringify(a.rich ?? null) === JSON.stringify(b.rich ?? null);
+  const localTitle = value.title !== base.title && value.title !== remote.title;
+  const localBody = !sameBody(value, base) && !sameBody(value, remote);
+  if ((localTitle && remote.title !== base.title) ||
+      (localBody && !sameBody(remote, base))) return;
+  if (!localTitle && !localBody && !old.files.some(f => !f.path)) return fresh;
+  // A rejection against this exact base cannot be fixed by sending it again.
+  if (remote.version === base.version) return;
+  return {
+    ...fresh,
+    dirty: true,
+    files: old.files,
+    value: {
+      ...remote,
+      title: localTitle ? value.title : remote.title,
+      body: localBody ? value.body : remote.body,
+      rich: localBody ? value.rich : remote.rich,
+    },
+  };
+}
+
+function resolveVersion(old: Row, fresh: Row): Row {
+  const merged = mergeDraft(old, fresh);
+  if (merged) return merged;
+  const { value, web, files, deleted } = old;
+  return {
+    ...fresh,
+    copies: [{ value, web, files, deleted, savedAt: seconds() }, ...(old.copies || [])],
+  };
+}
+
 export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
   const local = [...rows, ...(page.renewed || [])].filter(
-    (r) => r.value.kind === kind && r.base,
+    (r) => r.value.kind === kind && (r.base || needsConflictPull(r)),
   );
   const byId = new Map(local.map((r) => [r.value.id, r]));
   const changes: Row[] = [];
@@ -185,31 +245,29 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
     const old = byId.get(item.id);
     let serialized: string | undefined;
     const deadline = lease(item);
-    if (old?.dirty) {
-      if (
-        old.base?.version === item.version ||
-        old.flight ||
-        (!old.blocked && kind === "task" && !old.deleted)
-      ) {
-        changes.push({
-          ...old,
-          deadline,
-          value: { ...old.value, shared: item.shared },
-        });
-      } else
-        changes.push({ ...old, deadline, conflict: item, blocked: "版本冲突" });
-    } else
+    const keepDraft = old && !needsConflictPull(old) && (
+      old.blocked || old.base?.version === item.version || (kind === "task" && !old.deleted)
+    );
+    if (old?.dirty && (old.flight || old.taskFlight || keepDraft)) {
       changes.push({
-        key: old?.key || uid(),
-        files:
-          old?.files.filter(
-            (f) => !f.path || (serialized ??= JSON.stringify(item)).includes(f.path),
-          ) || [],
-        web: page.web?.[item.id],
-        base: item,
-        value: item,
+        ...old,
         deadline,
+        value: { ...old.value, shared: item.shared },
       });
+      continue;
+    }
+    const fresh: Row = {
+      key: old?.key || uid(),
+      copies: old?.copies,
+      files: old?.files.filter(
+        (f) => f.path ? (serialized ??= JSON.stringify(item)).includes(f.path) : !old.dirty,
+      ) || [],
+      web: page.web?.[item.id],
+      base: item,
+      value: item,
+      deadline,
+    };
+    changes.push(old?.dirty ? resolveVersion(old, fresh) : fresh);
   }
   return changes;
 }

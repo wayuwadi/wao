@@ -40,10 +40,19 @@ it("撤权清缓存并隔离共享草稿，文档冲突保留两份", () => {
   row.base = clone({ ...row.value, version: "1" });
   const item = { ...row.value, version: "2", body: "对方的修改" };
   const page = { items: [item], removed: [], more: false, total: 1 };
-  expect(reconcile([row], "doc", page)[0].conflict).toEqual(item);
+  row.value.body = "我的修改";
+  row.files = [{ name: "草稿附件", hash: "hash" }];
+  const [resolved] = reconcile([row], "doc", page);
+  expect(resolved.value).toEqual(item);
+  expect(resolved.copies?.[0]).toMatchObject({ value: row.value, files: row.files });
+  expect(resolved.files).toEqual([]);
+  expect(resolved.blocked).toBeUndefined();
+  expect(resolved.dirty).toBeFalsy();
+  expect(reconcile([resolved], "doc", page)[0].copies).toEqual(resolved.copies);
+  expect(outgoing(resolved)).not.toHaveProperty("copies");
   const gone = { ...page, items: [], removed: [item.id] };
   expect(reconcile([row], "doc", gone)[0].deadline).toBe(-1);
-  expect(reconcile([{ ...row, dirty: false }], "doc", gone)[0].purge).toBe(
+  expect(reconcile([resolved], "doc", gone)[0].purge).toBe(
     true,
   );
 });
@@ -262,4 +271,45 @@ it("附件错误按永久/临时分级退避，达上限停止并支持忽略、
   const pruned = pruneAssetFailures(ignored, new Set([pTimeout]));
   expect(pruned[p404]).toBeUndefined();
   expect(pruned[pTimeout]).toBeDefined();
+});
+
+it("自动合并标题和富文本，按新基线重试，同一版本再次拒绝时保留副本", () => {
+  const row = create("note");
+  const base = { ...row.value, id: "n", version: "v1" };
+  row.base = base;
+  row.value = { ...base, title: "本机标题" };
+  row.blocked = "版本冲突";
+  const rich = { version: 1, document: { type: "doc" }, markdown: "新正文" };
+  const remote = { ...base, rich, body: rich.markdown, version: "v2" };
+  const page = { items: [remote], removed: [], more: false, total: 1, web: { n: { rev: 2 } } };
+  const [merged] = reconcile([row], "note", page);
+  expect(merged).toMatchObject({ base: remote, dirty: true, web: { rev: 2 } });
+  expect(merged.blocked).toBeUndefined();
+  expect(merged.copies).toBeUndefined();
+  expect(outgoing(merged).value).toEqual({ ...remote, title: "本机标题" });
+  const [rejected] = reconcile([{ ...merged, blocked: "版本冲突" }], "note", page);
+  expect(rejected.dirty).toBeFalsy();
+  expect(rejected.copies?.[0].value.title).toEqual("本机标题");
+  const [same] = reconcile([{ ...row, value: remote }], "note", page);
+  expect(same.dirty).toBeFalsy();
+  expect(same.copies).toBeUndefined();
+});
+
+it("删除、共享变化和归属变化不能自动覆盖，冻结中的请求继续等待回执", () => {
+  const base = { ...create("doc").value, id: "d", version: "v1", folder: "f" };
+  const row = { ...create("doc"), base, value: { ...base, title: "修改" } };
+  const page = { removed: [], more: false, total: 1 };
+  const remote = { ...base, version: "v2", body: "新正文" };
+  for (const item of [{ ...remote, shared: true }, { ...remote, folder: "g" }]) {
+    const [saved] = reconcile([row], "doc", { ...page, items: [item] });
+    expect(saved.value).toEqual(item);
+    expect(saved.copies?.[0].value).toEqual(row.value);
+  }
+  const [saved] = reconcile([{ ...row, deleted: true }], "doc", { ...page, items: [remote] });
+  expect(saved.copies?.[0].deleted).toBe(true);
+  expect(saved.deleted).toBeFalsy();
+  const flight = outgoing(row);
+  const [waiting] = reconcile([{ ...row, flight }], "doc", { ...page, items: [remote] });
+  expect(waiting.flight).toEqual(flight);
+  expect(waiting.copies).toBeUndefined();
 });

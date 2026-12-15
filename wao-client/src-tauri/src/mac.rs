@@ -12,7 +12,6 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[path = "saved_login.rs"]
@@ -1271,6 +1270,11 @@ async fn workspace(
         }
         if action == "tray" {
             let unread = args["unread"].as_i64().unwrap_or(0);
+            #[cfg(target_os = "macos")]
+            {
+                unsafe { wao_chat_badge(unread) };
+                chat_bridge::update_badge(unread);
+            }
             if let Some(tray) = app.tray_by_id("mac") {
                 #[cfg(windows)]
                 {
@@ -1293,18 +1297,6 @@ async fn workspace(
                     tray.set_tooltip(args["title"].as_str().filter(|s| !s.is_empty()).or(Some("WAO")))?;
                     tray.set_title(args["menuTitle"].as_str())?;
                 }
-            }
-            #[cfg(target_os = "macos")]
-            {
-                unsafe { wao_chat_badge(unread) };
-                chat_bridge::update_badge(unread);
-            }
-            if args["alert"] == true {
-                app.notification()
-                    .builder()
-                    .title("WAO")
-                    .body("存在需要处理的同步冲突，请打开本地工作区。")
-                    .show()?;
             }
             return Ok(Value::Null);
         }
@@ -2125,7 +2117,10 @@ mod tests {
         let key = random()?;
         let recovery = random()?;
         let mut db = connect(&file, &key, false)?;
-        let row = json!({"key":"a","value":{"kind":"note","title":"旅行计划","body":"春天去杭州西湖"},"operation":"pending"});
+        let row = json!({
+            "key":"a","value":{"kind":"note","title":"旅行计划","body":"春天去杭州西湖"},
+            "copies":[{"value":{"kind":"note","title":"本机副本","body":"秋天去长白山"}}]
+        });
         commit(
             &mut db,
             &json!([row,{"key":"b","value":{"title":"过期","shared":true},"deadline":now()-1}]),
@@ -2140,6 +2135,7 @@ mod tests {
         let db = connect(&file, &key, false)?;
         let initial: Vec<Value> = serde_json::from_slice(&workspace_bytes(&db)?)?;
         assert_eq!(initial, list(&db, "")?);
+        assert!(list(&db, "长白山")?.is_empty());
         for q in ["", "杭州", "杭州西湖", "旅行"] {
             assert_eq!(list(&db, q)?, vec![row.clone()]);
         }

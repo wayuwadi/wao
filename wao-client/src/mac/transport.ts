@@ -280,7 +280,7 @@ export async function writeLocal(
   const parentId = data.kbId || data.project || old?.value.parent;
   const parent = host.rows.find((r) => visible(r) && r.value.id === parentId);
   if (kind === "doc" && !parent) throw Error("请先下载所属知识库");
-  if (old?.blocked) throw Error("请先处理同步冲突");
+  if (old?.blocked) throw Error("本机修改已保留，正在等待同步，请稍后重试");
   if (kind === "kb" && old) throw Error("知识库权限和目录管理需要联网");
   if (
     host.account!.accountId !== "local" &&

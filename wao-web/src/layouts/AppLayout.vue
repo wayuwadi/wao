@@ -548,9 +548,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <i class="ri-file-add-line" aria-hidden="true"></i><span class="action-label">小记</span>
           </button>
 
-          <button v-if="localHost" class="plus ghost" aria-label="同步与备份" :title="localHost.status" @click="localHost.details()">
-            <i :class="localHost.status.includes('失败') || localHost.status.includes('异常') || localHost.status.includes('冲突') ? 'ri-error-warning-line' : 'ri-cloud-line'" aria-hidden="true"></i>
-          </button>
           <GlobalToolsMenu />
           <FloatingChat :show-trigger="false" />
         </div>

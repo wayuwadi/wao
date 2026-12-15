@@ -30,6 +30,7 @@ import {
   type AssetFailureMap,
 } from "./attachments";
 import type { Account } from "./transport";
+import { toast, dismissToast } from "../../../wao-web/src/composables/toast";
 import { requiresLoginPassword } from "../../../wao-web/src/utils/desktopLogin";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
@@ -41,6 +42,7 @@ import {
   clone,
   labels,
   lease,
+  needsConflictPull,
   outgoing,
   reconcile,
   type Row,
@@ -102,6 +104,10 @@ const account = computed<Account | undefined>(() => {
 const communicationBadge = shallowRef<{ profile?: string; count: number; room?: string; message?: number }>({ count: 0 });
 const pending = computed(() =>
   rows.value.filter((r) => r.dirty && r.value.kind !== "ai"),
+);
+const expandedCopy = shallowRef<NonNullable<Row["copies"]>[number]>();
+const copies = computed(() =>
+  rows.value.flatMap(row => row.copies || []).sort((a, b) => b.savedAt - a.savedAt),
 );
 const call = <T = void,>(action: string, args: unknown = {}) =>
   invoke<T>("workspace", {
@@ -328,6 +334,11 @@ function store(batch: Row[]) {
   });
   return writes;
 }
+watch(failure, (problem, _, cleanup) => {
+  if (!problem) return;
+  const id = toast("本机保存失败，正在重试。请保持窗口打开。", "ri-error-warning-line");
+  cleanup(() => dismissToast(id));
+});
 watch([failure, saving, busy, syncing], (_, _previous, cleanup) => {
   if (!failure.value || saving.value || busy.value || syncing.value) return;
   const timer = setTimeout(() => {
@@ -555,6 +566,7 @@ async function lock() {
   popup.value?.close?.();
   message.value = "";
   settings.value = false;
+  expandedCopy.value = undefined;
   recovery.value = "";
   restoreKey.value = "";
   preview.value = [];
@@ -776,12 +788,12 @@ async function sync(trigger: SyncTrigger = "write") {
       for (;;) {
         check();
         const existing = rows.value.filter(
-          (r) => r.value.kind === kind && r.base,
+          (r) => r.value.kind === kind && (r.base || needsConflictPull(r)),
         );
         const known = Object.fromEntries(
           existing.map((r) => [
             r.value.id,
-            r.refresh || (!r.web && ["task", "kb", "project", "note"].includes(kind))
+            needsConflictPull(r) || r.refresh || (!r.web && ["task", "kb", "project", "note"].includes(kind))
               ? ""
               : (r.conflict?.version ?? r.base?.version ?? ""),
           ]),
@@ -792,6 +804,8 @@ async function sync(trigger: SyncTrigger = "write") {
         );
         check();
         const changes = reconcile(rows.value, kind, page);
+        const savedCopy = changes.some(row => row.copies?.length && !row.dirty && !row.purge &&
+          existing.some(old => old.key === row.key && old.dirty && old.copies !== row.copies));
         if (page.items.length || page.removed.length) updated.add(kind);
         for (const item of page.items) seen[item.id] = item.version!;
         if (!page.more) {
@@ -810,6 +824,9 @@ async function sync(trigger: SyncTrigger = "write") {
         }
         await store(changes);
         check();
+        if (savedCopy) {
+          toast("已同步最新版本。本机修改可在「设置 → 本机同步」查看。", "ri-file-copy-line", { duration: 5500 });
+        }
         if (page.removed.length) notifyWorkspace([kind]);
         message.value =
           labels[kind] + " · " + Object.keys(seen).length + " / " + page.total;
@@ -1196,13 +1213,12 @@ let trayUpdate = Promise.resolve();
 watch(
   [
     () => pending.value.length,
-    () => rows.value.filter((r) => r.blocked).length,
     () => session.value?.profile,
     () => session.value?.online,
     todayTasks,
     communicationBadge,
   ] as const,
-  ([count, blocked, profile, online, due, badge], old) => {
+  ([count, profile, online, due, badge]) => {
     if (!isTauri()) return;
     const unread = profile && badge.profile === profile ? badge.count : 0;
     const status = [
@@ -1215,7 +1231,6 @@ watch(
       unread,
       room: unread ? badge.room : undefined,
       message: unread ? badge.message : undefined,
-      alert: blocked > (old?.[1] ?? 0),
     };
     trayUpdate = trayUpdate.then(() => invoke<void>("workspace", { action: "tray", profile: profile || "", args })).catch(fail);
   },
@@ -1345,22 +1360,16 @@ onMounted(() => {
     () => clearInterval(tLease),
   );
 });
-const status = computed(
-  () =>
-    failure.value ||
-    error.value ||
-    (saving.value
-      ? "保存中"
-      : rows.value.some((r) => r.blocked)
-        ? "存在冲突"
-        : session.value?.profile === "local"
-          ? "仅保存在本机"
-          : offline.value
-            ? "离线工作"
-            : pending.value.length
-              ? "已保存到本机，等待同步"
-              : message.value || "正在连接"),
-);
+const status = computed(() => {
+  if (failure.value || error.value) return failure.value || error.value;
+  if (saving.value) return "保存中";
+  if (rows.value.some(needsConflictPull)) return "本机修改已保留，联网后自动核对最新版本";
+  if (rows.value.some(r => r.blocked)) return "部分修改仅保存在本机，其他内容照常同步";
+  if (session.value?.profile === "local") return "仅保存在本机";
+  if (offline.value) return "离线工作";
+  if (pending.value.length) return "已保存到本机，等待同步";
+  return message.value || "正在连接";
+});
 const online = computed(() => !!session.value?.online);
 async function details(section?: string) {
   settings.value = true;
@@ -1539,6 +1548,7 @@ defineExpose({
     class="storage"
     @close="
       settings = false;
+      expandedCopy = undefined;
       recovery = restoreKey = '';
       preview = [];
     "
@@ -1550,7 +1560,7 @@ defineExpose({
           <i class="ri-close-line" />
         </button>
       </header>
-      <p role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
+      <p data-mac-setting="mac-sync" tabindex="-1" role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
       <p v-if="session.online">
         本机 {{ rows.length }} 条 · 待提交 {{ pending.length }} 条 · 待下载附件
         {{ assetPending }} 个
@@ -1561,17 +1571,33 @@ defineExpose({
           >（其中 {{ assetPlan.retrying.length }} 个等待退避重试）</span
         >
       </p>
-      <p v-if="session.online && (syncing || assetPending)">
+      <p v-if="session.online && assetPending">
         当前快照仅含已落库的资料和附件。下载完成后请再次备份。
       </p>
       <p v-if="failure" role="status">正在自动重试保存，请保持窗口打开</p>
       <WaoButton v-if="session.online" :disabled="syncing" @click="sync('manual')"
-        >立即同步</WaoButton
+        >{{ syncing ? "正在同步…" : "立即同步" }}</WaoButton
       >
       <WaoButton :disabled="busy || !!failure" @click="leave"
         >锁定 / 切换账号</WaoButton
       >
-      <details v-for="row in rows.filter((r) => r.blocked)" :key="row.key">
+      <details v-if="copies.length" class="saved-copies">
+        <summary>自动保留的本机副本（{{ copies.length }}）</summary>
+        <p>两边的修改无法合并时，工作区显示最新版本。本机修改保存在这里，可展开查看和复制。</p>
+        <details v-for="(copy, index) in copies" :key="index">
+          <summary>{{ labels[copy.value.kind] }} · {{ copy.value.title }} · {{ new Date(copy.savedAt * 1000).toLocaleString() }}</summary>
+          <p v-if="copy.deleted">其他设备已更新，未执行本机删除。</p>
+          <pre>{{ copy.value.body }}</pre>
+          <p v-if="copy.value.status">{{ copy.value.status }} {{ copy.value.due }}</p>
+          <p v-for="(sub, i) in copy.web?.subs" :key="i">{{ sub.text || sub.title }}</p>
+          <p v-for="file in copy.files" :key="file.hash">{{ file.name }}</p>
+          <WaoButton :aria-expanded="expandedCopy === copy"
+            @click="expandedCopy = expandedCopy === copy ? undefined : copy"
+            >{{ expandedCopy === copy ? "收起完整数据" : "查看完整数据" }}</WaoButton>
+          <pre v-if="expandedCopy === copy">{{ JSON.stringify(copy, null, 2) }}</pre>
+        </details>
+      </details>
+      <details v-for="row in rows.filter(r => r.blocked && !needsConflictPull(r))" :key="row.key">
         <summary>{{ row.value.title }} · {{ row.blocked }}</summary>
         <pre>本机 · {{ row.value.body }}</pre>
         <template v-if="row.conflict !== undefined">
@@ -1972,6 +1998,17 @@ pre {
   white-space: pre-wrap;
   max-height: 220px;
   overflow: auto;
+}
+.saved-copies summary {
+  cursor: pointer;
+  padding-block: var(--wao-space-1);
+}
+.saved-copies details {
+  padding-inline-start: var(--wao-space-3);
+}
+.saved-copies pre {
+  user-select: text;
+  -webkit-user-select: text;
 }
 .asset-issues {
   margin: 10px 0;

@@ -37,7 +37,7 @@ export const SETTINGS_ENTRIES: Partial<Record<Category, Entry[]>> = {
     ['mac-keys', '全局快捷键', '查看、修改或停用系统快捷键', 'ri-keyboard-line'],
     ['mac-capture', '截图与贴图', '录屏权限、辅助功能与截图设置', 'ri-screenshot-2-line'],
     ['mac-update', '软件更新', '安装包版本、界面版本与更新记录', 'ri-refresh-line'],
-    ['mac-sync', '本机同步', '同步状态与离线附件', 'ri-cloud-line'],
+    ['mac-sync', '本机同步', '同步状态、本机副本与离线附件', 'ri-cloud-line'],
     ['mac-backup', '加密备份与恢复', '备份位置、恢复密钥与数据恢复', 'ri-hard-drive-3-line'],
   ],
   management: [
@@ -99,6 +99,7 @@ const aliases: Record<string, string> = {
   'agent-memories': '迁移 换机 同步 恢复 Codex Agy',
   'notification-policy': '消息通知 静音 勿扰', 'ai-accounts': '模型 Codex Agy',
   members: '创建账号 新增成员 管理员', pet: '宠物', shortcuts: '键盘 快捷方式',
+  'mac-sync': '版本冲突 自动保留 本机副本',
   'mac-startup': '开机启动 自启动 开机自启', 'mac-capture': '截屏 权限 OCR 贴图',
   'mac-update': '升级 版本更新 检查更新', 'mac-keys': '截图快捷键 热键',
   capabilities: 'MCP CLI', about: '品牌 故事',
