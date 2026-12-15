@@ -170,6 +170,10 @@ function openCommentSource(preview: im.TaskCommentPreview) {
   }).fullPath
   messageLinks.openSidebar({ kind: 'workspace', path, title: preview.title, icon: 'ri-checkbox-circle-line' })
 }
+function previewWebsite(href: string, title: string) {
+  const target = messageLinks.targetFor(href, title)
+  if (target) messageLinks.openSidebar(target)
+}
 function openMessageLink(event: MouseEvent) {
   if (event.defaultPrevented || event.button > 1 || !(event.target instanceof Element)) return
   if (event.target.closest('.im-link-options') && showMessageLinkMenu(event)) return
@@ -189,7 +193,7 @@ function showMessageLinkMenu(event: MouseEvent | KeyboardEvent) {
   const items: ContextAction[] = [
     { id: 'link-browser', label: '在浏览器中打开', icon: 'ri-external-link-line', run: () => messageLinks.openBrowser(href) },
     ...(target ? [{ id: 'link-sidebar', label: '在侧边栏打开', icon: 'ri-layout-left-line', run: () => messageLinks.openSidebar(target) }] : []),
-    { id: 'link-copy', label: '复制链接', icon: 'ri-file-copy-line', run: () => copyText(href) },
+    { id: 'link-copy', label: '复制链接', icon: 'ri-file-copy-line', run: () => copyText(anchor.getAttribute('href') || href) },
   ]
   if (!messageMenu.value) return false
   event.stopPropagation()
@@ -2403,7 +2407,7 @@ onBeforeUnmount(() => {
                     <ChatMessageCard v-else-if="seg.kind === 'bot'" class="im-bot-card" kind="bot" :title="seg.title">
                       <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
                     </ChatMessageCard>
-                    <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" />
+                    <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" @preview="previewWebsite" />
                     <ChatSnapshotCard v-else-if="seg.kind === 'snapshot'" :card="seg.card" :item="seg.item" :mine="mine(m)" />
                     <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
                       <ChatImage

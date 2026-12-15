@@ -1,4 +1,5 @@
 import { chatLinkUrl, chatSharedNoteToken } from './chatLinks'
+import { webCard } from './chatWebCard'
 import { publicOrigin, taskShareTarget } from './share'
 
 type LinkDetail =
@@ -6,7 +7,8 @@ type LinkDetail =
   | { kind: 'event'; date: string }
   | { kind: 'drawing' | 'note' | 'document' }
 
-export type ChatCardLink = LinkDetail & { href: string; label: string; title: string }
+export type ChatCardLink = (LinkDetail & { href: string; label: string; title: string })
+  | NonNullable<ReturnType<typeof webCard>>
 
 function linkDetail(url: URL): LinkDetail | undefined {
   const shared = taskShareTarget(url.href)
@@ -32,7 +34,7 @@ export function chatCardLink(body: string, safeHtml: string): ChatCardLink | und
   let href = body.trim()
   let label = ''
   if (safeHtml) {
-    if (!safeHtml.includes(publicOrigin())) return
+    if (!/https?:\/\//i.test(safeHtml)) return
     const root = document.createElement('div')
     root.innerHTML = safeHtml
     const line = root.childNodes.length === 1 && root.firstElementChild?.tagName === 'P'
@@ -51,11 +53,12 @@ export function chatCardLink(body: string, safeHtml: string): ChatCardLink | und
   }
   if (!/^https?:\/\//i.test(href) || /[\s<>"'，。！？；、【】《》]|[.,!?:;]$/.test(href)) return
   const url = chatLinkUrl(href)
-  if (!url || url.origin !== publicOrigin()) return
+  if (!url) return
+  if (url.origin !== publicOrigin()) return webCard(url, href, label)
   const detail = linkDetail(url)
   if (!detail) return
   const fallback = detail.kind === 'task' && detail.subId ? '子任务详情' : titles[detail.kind]
-  return { ...detail, href: url.href, label, title: label || fallback }
+  return { ...detail, href, label, title: label || fallback }
 }
 
 // 群机器人沿用服务端生成的首段标题和富文本正文，无法识别时交回普通消息。

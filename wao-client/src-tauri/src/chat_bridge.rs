@@ -322,13 +322,16 @@ fn handle_bridge_action(
             Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
         };
     }
-    if path == "/_wao_bridge/open_external_link" {
+    if path == "/_wao_bridge/open_external_link" || path == "/_wao_bridge/preview_link_head" {
         let Ok(args) = serde_json::from_slice::<Value>(body) else {
             return text_reply(400, "参数无效");
         };
         let Some(raw) = args.get("url").and_then(Value::as_str) else {
             return text_reply(400, "缺少目标链接");
         };
+        if path == "/_wao_bridge/preview_link_head" {
+            return json_reply(200, json!({ "code": 0, "data": super::link_preview::fetch_head(raw) }));
+        }
         let Some(url) = external_link(raw) else {
             return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
         };

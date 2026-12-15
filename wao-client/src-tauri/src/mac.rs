@@ -27,6 +27,9 @@ mod lookup;
 #[path = "quick_note.rs"]
 mod quick_note;
 
+#[path = "link_preview.rs"]
+mod link_preview;
+
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
@@ -1063,7 +1066,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link" | "preview_link_head"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -1111,9 +1114,12 @@ async fn workspace(
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
         }
-        if action == "open_external_link" {
+        if action == "open_external_link" || action == "preview_link_head" {
             if label != "main" && !active_communication_session(&app).is_some_and(|(active, _)| active == label) {
                 return Err("消息窗口的账号已切换，请重试".into());
+            }
+            if action == "preview_link_head" {
+                return Ok(json!(link_preview::fetch_head(text(&args, "url")?)));
             }
             let url = external_link(text(&args, "url")?).ok_or("仅支持 HTTP 和 HTTPS 链接")?;
             app.opener().open_url(url.as_str(), None::<&str>)?;

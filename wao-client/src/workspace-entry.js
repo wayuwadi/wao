@@ -48,9 +48,9 @@ window.waoSaveChatFile = async (path, name) => {
   }
   return invoke('workspace', { action: 'chat_file_save', profile: '', args: { path, name } })
 }
-window.waoOpenExternalLink = async url => {
+async function chatLinkAction(action, url) {
   if (isBridgeChat) {
-    const response = await fetch('/_wao_bridge/open_external_link', {
+    const response = await fetch('/_wao_bridge/' + action, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
@@ -59,10 +59,12 @@ window.waoOpenExternalLink = async url => {
     if (!response.ok || payload?.code !== 0) {
       throw new Error(payload?.message || '链接打开失败')
     }
-    return
+    return payload.data
   }
-  return invoke('workspace', { action: 'open_external_link', profile: '', args: { url } })
+  return invoke('workspace', { action, profile: '', args: { url } })
 }
+window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)
+window.waoPreviewLinkHead = url => chatLinkAction('preview_link_head', url)
 if (isBridgeChat) {
   window.waoChatSetBadge = (count) => {
     window.webkit?.messageHandlers?.waoChatBridge?.postMessage({ type: 'badge', count: Number(count) || 0 })

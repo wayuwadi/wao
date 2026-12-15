@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
+import { copyToClipboard } from '@/utils/clipboard'
+import { toast } from '@/composables/toast'
 import WaoCard from '@/components/ui/WaoCard.vue'
 
 const types = {
+  web: { icon: 'ri-links-line', label: '网页' },
   note: { icon: 'ri-sticky-note-line', label: '小记' },
   task: { icon: 'ri-checkbox-circle-line', label: '待办' },
   comment: { icon: 'ri-at-line', label: '任务评论' },
@@ -11,9 +15,12 @@ const types = {
   bot: { icon: 'ri-notification-3-line', label: '群通知' },
 }
 
-defineProps<{
+const props = defineProps<{
   kind: keyof typeof types
   title: string
+  icon?: string
+  previewLabel?: string
+  previewBusy?: boolean
   excerpt?: string
   fields?: { label: string; value: string }[]
   context?: string
@@ -22,16 +29,31 @@ defineProps<{
   link?: { href: string; label: string }
 }>()
 defineEmits<{ preview: [] }>()
+
+const manualCopy = ref(false)
+const original = ref<HTMLInputElement>()
+watch(() => props.link?.href, () => { manualCopy.value = false })
+async function copyLink() {
+  const href = props.link?.href
+  if (!href) return
+  const copied = await copyToClipboard(href)
+  if (href !== props.link?.href) return
+  manualCopy.value = !copied
+  if (copied) return toast('已复制链接', 'ri-file-copy-line')
+  await nextTick()
+  original.value?.select()
+  toast('请手动复制已选中的链接')
+}
 </script>
 
 <template>
   <WaoCard class="chat-message-card" :data-kind="kind">
     <div class="card-heading">
-      <i :class="types[kind].icon" aria-hidden="true" />
+      <i :class="icon || types[kind].icon" aria-hidden="true" />
       <strong>{{ title }}</strong>
     </div>
     <div v-if="excerpt || fields?.length || $slots.default" class="card-content">
-      <div v-if="excerpt" class="card-excerpt">{{ excerpt }}</div>
+      <div v-if="excerpt" class="card-excerpt" :role="kind === 'web' ? 'status' : undefined">{{ excerpt }}</div>
       <slot />
       <dl v-if="fields?.length">
         <div v-for="field in fields" :key="field.label">
@@ -41,8 +63,12 @@ defineEmits<{ preview: [] }>()
       </dl>
     </div>
     <div v-if="action" class="card-footer">
-      <span>{{ types[kind].label }}<template v-if="context"> · {{ context }}</template></span>
+      <span v-if="kind === 'web'" dir="ltr">{{ context }}</span>
+      <span v-else>{{ types[kind].label }}<template v-if="context"> · {{ context }}</template></span>
       <div v-if="link" class="card-links">
+        <button type="button" class="link-tool" @click.stop="copyLink">复制链接</button>
+        <button v-if="previewLabel" type="button" class="link-tool" :disabled="previewBusy"
+          :title="'预览 ' + context" @click.stop="$emit('preview')">{{ previewLabel }}</button>
         <a class="card-action im-card-link" :href="link.href" :data-link-label="link.label"
           :title="title" :aria-label="actionLabel || action + ' ' + title" target="_blank" rel="noopener noreferrer">
           {{ action }}
@@ -56,6 +82,8 @@ defineEmits<{ preview: [] }>()
         {{ action }} <i class="ri-arrow-right-s-line" aria-hidden="true" />
       </button>
     </div>
+    <input v-if="link && manualCopy" ref="original" class="original-url" :value="link.href" readonly
+      aria-label="原链接" @click.stop="original?.select()" />
   </WaoCard>
 </template>
 
@@ -128,7 +156,7 @@ dd { margin: 0; }
   font-size: var(--wao-font-help);
 }
 .card-content + .card-footer { border-top: 1px solid var(--wao-line); }
-.card-footer .card-action, .card-links .im-link-options {
+.card-footer .card-action, .card-links button {
   padding: 0;
   border: 0;
   background: transparent;
@@ -143,16 +171,37 @@ dd { margin: 0; }
 .card-action::after { content: ''; position: absolute; inset: 0; }
 .chat-message-card:has(.card-action:hover) { border-color: var(--accent); }
 .chat-message-card:has(.card-action:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.card-links { flex-wrap: wrap; justify-content: flex-end; }
+.card-links .link-tool {
+  position: relative;
+  z-index: 1;
+  padding-inline: var(--wao-space-1);
+  margin-inline-end: 4px;
+}
+.card-links .link-tool:disabled { color: var(--wao-text-3); cursor: wait; }
+.card-links button:hover:not(:disabled) { background: var(--wao-bg-hover); }
+.original-url {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--pad));
+  margin: 0 var(--pad) var(--wao-space-1);
+  color: var(--wao-text);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  padding: var(--wao-space-1);
+  user-select: text;
+}
 .card-links .im-link-options {
   position: relative;
   width: 32px;
   margin-inline-start: 4px;
-  margin-inline-end: -8px;
+  margin-inline-end: 0;
   color: var(--wao-text-3);
 }
-.card-links .im-link-options:hover { background: var(--wao-bg-hover); }
 @media (pointer: coarse) {
   .card-links .im-link-options { width: 44px; }
-  .card-footer .card-action, .card-links .im-link-options { min-height: 44px; }
+  .card-footer .card-action, .card-links button { min-height: 44px; }
 }
 </style>

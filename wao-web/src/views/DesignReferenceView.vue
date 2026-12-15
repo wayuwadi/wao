@@ -150,6 +150,8 @@ const messageCards = [
   { kind: 'event', title: '周末工作坊', action: '打开日历',
     fields: [{ label: '日期', value: '2026-12-19' }] },
   { kind: 'drawing', title: '展厅动线与布置草图', action: '查看草图' },
+  { kind: 'web', title: '微信输入法 · 录音分享', icon: 'ri-mic-line', context: 'r.qq.com', action: '预览',
+    excerpt: '工作坊录音 · 现场收音与剪辑讨论' },
 ] satisfies InstanceType<typeof ChatMessageCard>['$props'][]
 
 type State = 'loading' | 'empty' | 'draft' | 'saving' | 'saved' | 'error' | 'conflict'
