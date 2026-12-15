@@ -68,3 +68,27 @@ it('跳过用户指定的动态侧栏后匹配实际内容', () => {
   expect(findScrollOffset(a,b)).toBeNull()
   expect(findScrollOffset(a,b,96,{right:20,top:0,bottom:0})).toBe(67)
 })
+
+it.each([63, 180, 343])('首滚 %i px 时允许滚动条、悬停变色与固定表头共存', shift => {
+  const width = 960
+  function page(start: number) {
+    return Uint32Array.from({ length: width * 640 }, (_, i) => {
+      const y = Math.floor(i / width), x = i % width
+      if (y < 80 || y >= 600) return 0xfff8f8f8
+      if (start && x >= width - 24 && x < width - 12 && y < 250) return 0xff999999
+      const line = y + start
+      if (line % 36 < 20 && x > 40 && x < 330 && (x * 31 + line * 17) % 7 < 3)
+        return 0xff000000 | ((x * line * 313) & 0x7f7f7f)
+      if (start && y > 200 && y < 236) return 0xffefeff0
+      return 0xffffffff
+    })
+  }
+  expect(findScrollOffset(page(0), page(shift), width)).toBe(shift)
+})
+
+it('匹配只占画面上部的内容，接缝避开占半屏以上的固定区', () => {
+  const a = rows(0), b = rows(64)
+  a.fill(128, 96 * 180)
+  b.fill(128, 96 * 180)
+  expect(findScrollOffset(a, b)).toBe(64)
+})

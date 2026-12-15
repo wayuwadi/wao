@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import RegionCapture from '@/components/screenshot/RegionCapture.vue'
+import { ScrollCapture } from '@/utils/screenshot/scrollCapture'
 import type { DesktopOverlayBridge, RegionRequest, ScreenshotSessionInfo } from '@/utils/screenshot/types'
 
 const session = { sessionId: 'test', displayIndex: 1, width: 1200, height: 900, targetMode: 'return' } as ScreenshotSessionInfo
@@ -128,4 +129,85 @@ it('MP4 预览只向聊天附件返回视频，普通图片请求可另存', asy
     await wrapper.get('footer .primary').trigger('click')
     await vi.waitFor(()=>expect(bridge.finish).toHaveBeenCalledWith(expect.objectContaining({action:'return'})))
   } finally {wrapper.unmount()}
+})
+
+async function scrollSetup(states: ('added' | 'still' | 'lost')[], failure?: string) {
+  vi.spyOn(ScrollCapture.prototype, 'drawPreview').mockImplementation(() => {})
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.spyOn(ScrollCapture.prototype, 'add').mockImplementation(async function (this: ScrollCapture) {
+    const state = states.shift() ?? 'still'
+    if (state === 'added') {
+      this.width = 640 + this.count++ * 200
+      this.height = 380
+    }
+    return state
+  })
+  vi.spyOn(ScrollCapture.prototype, 'finish').mockResolvedValue(new Blob(['sample']))
+  const region = vi.fn(async ({ action }: RegionRequest) => {
+    if (action === 'scroll' && failure) throw Error(failure)
+    return new ArrayBuffer(0)
+  })
+  const bridge = { region, finish: vi.fn(), openPermissionSettings: vi.fn() } as unknown as DesktopOverlayBridge
+  const wrapper = mount(RegionCapture, { props: { mode: 'scroll', rect, session, bridge } })
+  const actions = () => region.mock.calls.map(([arg]) => arg.action)
+  const click = async (name: string) => {
+    await wrapper.findAll('button').find(btn => btn.text() === name)!.trigger('click')
+    await flushPromises()
+  }
+  return { wrapper, bridge, region, actions, click }
+}
+
+it('横向自动滚动先取首帧，暂停不发事件，继续后等待页面更新，到边缘停止并保留正确宽度', async () => {
+  const { wrapper, bridge, region, actions, click } = await scrollSetup(['added', 'still', 'added'])
+  try {
+    await click('横向滚动')
+    await click('自动滚动')
+    expect(actions()).toEqual(['begin', 'frame', 'scroll'])
+    expect(region.mock.calls[0]![0].axis).toBe('horizontal')
+    await click('暂停自动滚动')
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(actions()).toEqual(['begin', 'frame', 'scroll'])
+    await click('继续自动滚动')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
+    expect(wrapper.text()).toContain('已到边缘')
+    await click('完成')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    expect(actions().slice(-1)).toEqual(['finish'])
+    await click('完成插入')
+    await vi.waitFor(() => expect(bridge.finish).toHaveBeenCalledWith(expect.objectContaining({ width: 420, height: 190 })))
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('首滚暂时无法匹配时不重复滚动，连续失败后切换为手动，可回到上次位置继续', async () => {
+  const { wrapper, actions, click } = await scrollSetup(['added', 'lost', 'lost', 'lost', 'still', 'added'])
+  try {
+    await click('自动滚动')
+    await vi.advanceTimersByTimeAsync(340)
+    expect(wrapper.text()).toContain('正在对齐')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(wrapper.text()).toContain('请回滚')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
+    expect(wrapper.text()).toContain('840 × 380')
+    await click('取消')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('未授权自动滚动时保留首屏和手动入口，打开设置后暂停采集', async () => {
+  const { wrapper, bridge, actions, click } = await scrollSetup(['added'], '自动滚动需要辅助功能权限')
+  try {
+    await click('自动滚动')
+    expect(wrapper.text()).toContain('辅助功能')
+    await click('打开设置')
+    expect(bridge.openPermissionSettings).toHaveBeenCalledWith('accessibility')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(actions()).toEqual(['begin', 'frame', 'scroll'])
+    await click('完成')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(actions()).toEqual(['begin', 'frame', 'scroll', 'finish'])
+  } finally { wrapper.unmount(); vi.useRealTimers() }
 })

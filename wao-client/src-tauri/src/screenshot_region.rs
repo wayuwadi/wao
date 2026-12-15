@@ -49,7 +49,9 @@ extern "C" {
         cursor: i32,
         max_edge: i32,
         speed: f64,
+        horizontal: i32,
     ) -> usize;
+    fn wao_region_scroll(handle: usize) -> i32;
     fn wao_region_read(handle: usize, finish: i32, bytes: *mut *mut u8, size: *mut usize) -> i32;
     fn wao_region_release(handle: usize, restore: i32);
     fn wao_copy_gif(bytes: *const u8, size: usize) -> i32;
@@ -177,6 +179,7 @@ fn run(
                     .unwrap_or(960)
                     .clamp(480, if format == 2 { 1920 } else { 1280 }) as i32,
                 args["speed"].as_f64().unwrap_or(1.).clamp(0.5, 2.),
+                (args["axis"] == "horizontal") as i32,
             )
         };
         if raw == 0 {
@@ -229,6 +232,15 @@ fn run(
     let mut result = vec![];
     let mut error = None;
     match action {
+        "scroll" => {
+            check_layout(&layout)?;
+            let native = handle.lock().map_err(|_| expired)?;
+            match unsafe { wao_region_scroll(native.0) } {
+                1 => {}
+                -1 => return Err("自动滚动需要辅助功能权限".into()),
+                _ => return Err("目标窗口变化，请重新框选".into()),
+            }
+        }
         "frame" | "finish" => {
             check_layout(&layout)?;
             let native = handle.lock().map_err(|_| expired)?;
@@ -267,7 +279,7 @@ fn run(
                         .is_some_and(|c| Arc::ptr_eq(&handle, &c.handle))
             })
             .ok_or(expired)?;
-        if action != "frame" {
+        if matches!(action, "finish" | "discard") {
             handle.lock().map_err(|_| expired)?.1 = true;
             session.region = None;
         }

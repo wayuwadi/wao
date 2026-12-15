@@ -6,6 +6,40 @@
 #include <assert.h>
 #import <CoreImage/CoreImage.h>
 
+static void testScroll(void) {
+  WaoRegion *region = [WaoRegion new];
+  region.scrollPoint = CGPointMake(-420, 380);
+  region.scrollStep = 127;
+  NSMutableDictionary *info = [@{
+    (__bridge NSString *)kCGWindowNumber: @51,
+    (__bridge NSString *)kCGWindowOwnerPID: @71,
+    (__bridge NSString *)kCGWindowLayer: @0,
+    (__bridge NSString *)kCGWindowAlpha: @1,
+    (__bridge NSString *)kCGWindowBounds: CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(-800, 100, 600, 500)))
+  } mutableCopy];
+  assert(wao_match_scroll_window(region, @[info], YES));
+  assert(wao_match_scroll_window(region, @[info], NO));
+  assert(!wao_match_scroll_window(region, @[], NO));
+  info[(__bridge NSString *)kCGWindowNumber] = @52;
+  assert(!wao_match_scroll_window(region, @[info], NO));
+  info[(__bridge NSString *)kCGWindowNumber] = @51;
+  info[(__bridge NSString *)kCGWindowOwnerPID] = @72;
+  assert(!wao_match_scroll_window(region, @[info], NO));
+  info[(__bridge NSString *)kCGWindowOwnerPID] = @71;
+  info[(__bridge NSString *)kCGWindowBounds] = CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(-780, 100, 600, 500)));
+  assert(!wao_match_scroll_window(region, @[info], NO));
+  for (int axis = 0; axis < 2; axis++) {
+    region.horizontal = axis;
+    CGEventRef event = wao_scroll_event(region);
+    assert(event && CGEventGetType(event) == kCGEventScrollWheel);
+    assert(CGPointEqualToPoint(CGEventGetLocation(event), region.scrollPoint));
+    assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1) == (axis ? 0 : -127));
+    assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2) == (axis ? -127 : 0));
+    CFRelease(event);
+  }
+  puts("scroll target identity, layout and both wheel axes OK");
+}
+
 // Run with --overlay from a separate full-screen Space. The test only
 // creates empty windows. It never reads the screen or injects input.
 static void testOverlay(void) {
@@ -51,6 +85,7 @@ int main(int argc, char **argv) {
       testOverlay();
       return 0;
     }
+    testScroll();
     CIFilter *qr = [CIFilter filterWithName:@"CIQRCodeGenerator"];
     [qr setValue:[@"WAO-QA-42" dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
     CIImage *image = [qr.outputImage imageByApplyingTransform:CGAffineTransformMakeScale(12,12)];

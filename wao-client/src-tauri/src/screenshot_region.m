@@ -9,6 +9,12 @@
 @property(nonatomic, strong) NSPanel *border;
 @property(nonatomic) NSRect original;
 @property(nonatomic) BOOL gif;
+@property(nonatomic) BOOL horizontal;
+@property(nonatomic) CGPoint scrollPoint;
+@property(nonatomic) CGRect scrollBounds;
+@property(nonatomic) CGWindowID scrollWindow;
+@property(nonatomic) pid_t scrollOwner;
+@property(nonatomic) int32_t scrollStep;
 @property(nonatomic,strong) WaoMovie *movie;
 @property(nonatomic) double speed;
 @property(nonatomic, strong) NSMutableArray<NSData *> *frames;
@@ -91,8 +97,69 @@ static BOOL wao_append_frame(WaoRegion *region, NSData *data, NSNumber *now) {
 
 void wao_region_release(void *ptr, int restore);
 
+// Bind the centre of the original crop to one window. Never move the pointer,
+// activate the target, or fall back to posting a system-wide wheel event.
+static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bind) {
+  for (NSDictionary *info in windows) {
+    CGWindowID number = [info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+    if (number == region.window.windowNumber || number == region.border.windowNumber) continue;
+    if ([info[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0.01) continue;
+    CGRect bounds;
+    NSDictionary *rect = info[(__bridge NSString *)kCGWindowBounds];
+    if (!rect || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) ||
+        !CGRectContainsPoint(bounds, region.scrollPoint)) continue;
+    if ([info[(__bridge NSString *)kCGWindowLayer] intValue] != 0) return NO;
+    pid_t pid = [info[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+    if (!number || pid <= 0) return NO;
+    if (bind) {
+      region.scrollWindow = number;
+      region.scrollOwner = pid;
+      region.scrollBounds = bounds;
+    }
+    return region.scrollWindow == number && region.scrollOwner == pid &&
+        CGRectEqualToRect(region.scrollBounds, bounds);
+  }
+  return NO;
+}
+
+static BOOL wao_scroll_target(WaoRegion *region, BOOL bind) {
+  NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+      kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+  return wao_match_scroll_window(region, windows, bind);
+}
+
+static CGEventRef wao_scroll_event(WaoRegion *region) CF_RETURNS_RETAINED {
+  int32_t delta = -region.scrollStep;
+  CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 2,
+      region.horizontal ? 0 : delta, region.horizontal ? delta : 0, 0);
+  if (event) {
+    CGEventSetFlags(event, 0);
+    CGEventSetLocation(event, region.scrollPoint);
+  }
+  return event;
+}
+
+int wao_region_scroll(void *ptr) {
+  @autoreleasepool {
+    WaoRegion *region = (__bridge WaoRegion *)ptr;
+    if (!region.scrollStep || !CGPreflightScreenCaptureAccess()) return 0;
+    if (!CGPreflightPostEventAccess()) return -1;
+    __block int sent = 0;
+    wao_run_on_main_sync(^{
+      if (!region.window.visible || !region.border.visible || !wao_scroll_target(region, NO)) return;
+      CGEventRef event = wao_scroll_event(region);
+      if (!event) return;
+      CGEventPostToPid(region.scrollOwner, event);
+      CFRelease(event);
+      sent = 1;
+    });
+    return sent;
+  }
+}
+
 void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, double y,
-                      double w, double h, double scale, int format, int cursor, int maxEdge, double speed) {
+                      double w, double h, double scale, int format, int cursor, int maxEdge, double speed,
+                      int horizontal) {
   @autoreleasepool {
     if (@available(macOS 14.0, *)) {
       if (!CGPreflightScreenCaptureAccess()) return NULL;
@@ -148,12 +215,18 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         region.border = border;
         borderNumber = border.windowNumber;
         NSRect screen = NSInsetRect(win.screen.visibleFrame, 8, 8);
-        CGFloat width = MIN(420, screen.size.width), height = 62;
+        CGFloat width = MIN(format ? 420 : 544, screen.size.width), height = 62;
         CGFloat left = MAX(NSMinX(screen), MIN(NSMidX(box)-width/2,NSMaxX(screen)-width));
         CGFloat bottom = NSMaxY(box)+8;
         if (bottom+height > NSMaxY(screen)) bottom = NSMinY(box)-height-8;
         if (bottom < NSMinY(screen)) bottom = NSMaxY(screen)-height;
         [win setFrame:NSMakeRect(left,bottom,width,height) display:YES];
+        if (!format) {
+          region.horizontal = horizontal != 0;
+          region.scrollPoint = CGPointMake(dx + x + w/2, CGDisplayBounds(displayId).origin.y + y + h/2);
+          region.scrollStep = MIN(180, MAX(1, floor((horizontal ? w : h) * 0.28)));
+          wao_scroll_target(region, YES);
+        }
       });
       if (!region.window) return NULL;
       // Resolve both windows after ordering the border. macOS may animate its

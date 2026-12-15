@@ -174,7 +174,8 @@ export interface PinInfo {
 }
 
 export interface RegionRequest {
-  action: 'begin' | 'frame' | 'finish' | 'discard' | 'back'
+  action: 'begin' | 'frame' | 'scroll' | 'finish' | 'discard' | 'back'
+  axis?: 'vertical' | 'horizontal'
   sessionId: string
   displayIndex: number
   mode?: 'scroll' | 'gif' | 'mp4'
