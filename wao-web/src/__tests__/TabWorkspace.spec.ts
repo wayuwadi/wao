@@ -7,6 +7,8 @@ import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
 import TabBar from '@/components/tabs/TabBar.vue'
 import { useTabsStore } from '@/stores/tabs'
 import { useSessionStore } from '@/stores/session'
+import { useDrawingWindow } from '@/stores/drawingWindow'
+import { connectDrawingWindow } from '@/components/drawings/drawingWindowBridge'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { tabFromRoute } from '@/config/nav'
 import tabWindowSource from '@/components/tabs/TabWindow.vue?raw'
@@ -81,6 +83,83 @@ describe('悬浮页面工作区', () => {
     wrapper?.unmount()
     document.body.innerHTML = ''
   })
+  it('拖出主窗口交接当前画板，重复点击复用窗口，收回后恢复页签', async () => {
+    const { router, session, windows } = await setup()
+    session.accept({ accountId: 'a', member: { id: 'm', name: '测试', initial: '测', color: '', role: '' }, identities: [], createdAt: '' })
+    const drawings = useDrawingWindow()
+    const save = vi.fn(async () => ({ drawing: 'current', sidebar: false }))
+    drawings.bind(save)
+    let peer: ReturnType<typeof connectDrawingWindow> | undefined
+    const control = vi.fn(async (operation: string, token: string) => {
+      if (operation === 'open') peer = connectDrawingWindow(token, vi.fn())
+    })
+    vi.stubGlobal('waoDesktop', { drawingWindow: control })
+    await router.push('/drawings?drawing=old')
+    await flushPromises()
+    const tab = wrapper.get('[aria-label="切换到草图"]')
+    const original = wrapper.get('article input').element
+    try {
+      await tab.trigger('dragstart')
+      await tab.trigger('dragend', { clientX: -20, clientY: 90 })
+      await flushPromises()
+      expect(save).toHaveBeenCalledOnce()
+      expect(await peer!.context()).toMatchObject({ drawing: 'current', accountId: 'a', sidebar: false })
+      expect(original.isConnected).toBe(true)
+      peer!.signal('ready')
+      await vi.waitFor(() => expect(drawings.detached).toBe(true))
+      expect(windows.keys).toEqual([])
+      expect(original.isConnected).toBe(false)
+      expect(router.currentRoute.value.path).toBe('/')
+      await tab.trigger('click')
+      expect(control.mock.calls.map(call => call[0])).toEqual(['open', 'show', 'show'])
+      expect(new Set(control.mock.calls.map(call => call[1])).size).toBe(1)
+      peer!.signal('dock')
+      await vi.waitFor(() => expect(drawings.detached).toBe(false))
+      expect(control.mock.calls[3]?.[0]).toBe('close')
+      await tab.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/drawings')
+    } finally { peer?.close() }
+  })
+
+  it('草图保存失败留在原处，原生启动失败保留应用内悬浮及重试入口', async () => {
+    const { router, session, windows } = await setup()
+    session.accept({ accountId: 'a', member: { id: 'm', name: '测试', initial: '测', color: '', role: '' }, identities: [], createdAt: '' })
+    const control = vi.fn().mockRejectedValue(new Error('启动失败'))
+    vi.stubGlobal('waoDesktop', { drawingWindow: control })
+    await router.push('/drawings')
+    await flushPromises()
+    const draft = wrapper.get('article input')
+    await draft.setValue('尚未保存')
+    const unbind = useDrawingWindow().bind(async () => { throw Error('保存失败') })
+    const menu = async () => {
+      await wrapper.get('[aria-label="切换到草图"]').trigger('contextmenu')
+      await wrapper.get('.menu-item').trigger('click')
+      await flushPromises()
+    }
+    await menu()
+    expect(control).not.toHaveBeenCalled()
+    expect(windows.keys).toEqual([])
+    expect(draft.element.isConnected).toBe(true)
+    unbind()
+    await menu()
+    expect(windows.keys).toEqual(['drawings'])
+    expect(document.querySelector('.floating input')).toBe(draft.element)
+    expect(document.querySelector('.window-title')?.textContent).toContain('在独立窗口打开')
+    expect((draft.element as HTMLInputElement).value).toBe('尚未保存')
+  })
+
+  it('浏览器中的草图保留应用内悬浮，不显示原生窗口按钮', async () => {
+    const { router, windows } = await setup()
+    await router.push('/drawings')
+    await flushPromises()
+    await wrapper.get('[aria-label="切换到草图"]').trigger('dragstart')
+    await wrapper.get('main').trigger('drop')
+    await flushPromises()
+    expect(windows.keys).toEqual(['drawings'])
+    expect(document.querySelector('.window-title')?.textContent).not.toContain('在独立窗口打开')
+  })
+
   it('消息悬浮窗从标题栏拖出可打开当前会话，失败时保留窗口和草稿供重试', async () => {
     const openCommunication = vi.fn().mockRejectedValueOnce(new Error('窗口不可用')).mockResolvedValueOnce(undefined)
     vi.stubGlobal('waoDesktop', { openCommunication })

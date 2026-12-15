@@ -361,7 +361,11 @@ watch(tab, (t) => {
 }, { immediate: true })
 async function logout() {
   if (!confirmCurrentSettings()) return
-  await session.logout()
+  try { await session.logout() }
+  catch (cause) {
+    toast(cause instanceof Error ? cause.message : '退出失败，请先保存当前修改', 'ri-error-warning-line')
+    return
+  }
   skipWebhookRouteGuardOnce = true
   await router.push('/login')
 }

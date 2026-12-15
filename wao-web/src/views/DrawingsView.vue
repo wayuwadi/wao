@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { desktopHost } from '@/utils/desktopHost'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import {
@@ -92,7 +93,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ drawingId?: string; embedded?: boolean }>()
+const props = defineProps<{ drawingId?: string; embedded?: boolean; initialSidebarCollapsed?: boolean }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -377,7 +378,7 @@ const loadingFile = ref(false)
 const creating = ref(false)
 const photoOpen = ref(false)
 const photoFitId = ref<string>()
-const sidebarOpen = ref(!props.embedded)
+const sidebarOpen = ref(!props.embedded && !props.initialSidebarCollapsed)
 const syncState = ref<SyncState>('loading')
 const error = ref('')
 const dirty = ref(false)
@@ -1713,7 +1714,23 @@ async function flushEmbedded() {
   await saveNow()
   if (dirty.value || conflict.value) throw new Error(error.value || '画板尚未保存，请重试')
 }
-defineExpose({ flush: flushEmbedded })
+async function prepareWindowMove() {
+  if (renamePromise) await renamePromise
+  if (tabsBusy.value || actionBusy.value || creating.value || reloadingCloud.value || photoOpen.value ||
+      dialogMode.value || tidyDialog.value || confirmation.value) throw Error('请先完成当前草图操作')
+  window.dispatchEvent(new Event('wao-flush-drawing'))
+  await nextTick()
+  if (!(await settleEdits(true))) throw Error(error.value || '请先保存草图修改')
+  if (library.pending) await library.sync()
+  await replaying
+  if (library.pending || !sameOwner() || conflict.value || !hasDurableScene()) throw Error('草图修改尚未保存，请重试')
+  return { drawing: activeId.value || undefined, sidebar: sidebarOpen.value }
+}
+if (!props.embedded && desktopHost()?.drawingWindow) {
+  const unbind = useDrawingWindow().bind(prepareWindowMove)
+  onBeforeUnmount(unbind)
+}
+defineExpose({ flush: flushEmbedded, prepareWindowMove })
 </script>
 
 <template>

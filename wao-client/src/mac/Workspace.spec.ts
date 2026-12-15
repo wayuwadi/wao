@@ -31,6 +31,7 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
   const data = new Map<string, Row>();
   let fail = false;
   remote.mockImplementation(async (_cmd: string, { action, args }) => {
+    if (action === "update_windows") return [];
     if (action === "open") return { profile: "local", online: false };
     if (_cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify([...data.values()])).buffer;
     if (action === "commit") {
@@ -255,6 +256,7 @@ it.each(["success", "failed", "keychain", "consent", "legacy", "paused"])(
     const email = "example@example.invalid";
     const calls: object[] = [];
     remote.mockImplementation(async (_cmd: string, { action, args }) => {
+      if (action === "update_windows") return [];
       if (action === "login_hint") return { email, auto: mode !== "paused" };
       if (action === "open") {
         calls.push(args);

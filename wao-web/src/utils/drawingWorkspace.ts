@@ -5,7 +5,9 @@ export function drawingWorkspace(account: string | undefined, member: string) {
   const legacy = 'wao:last-drawing:' + member
   function read() {
     try {
-      const raw = sessionStorage.getItem(key) ?? localStorage.getItem(key)
+      const raw = window.waoDesktop
+        ? localStorage.getItem(key) ?? sessionStorage.getItem(key)
+        : sessionStorage.getItem(key) ?? localStorage.getItem(key)
       if (raw) {
         const value = JSON.parse(raw)
         if (Array.isArray(value.ids)) {

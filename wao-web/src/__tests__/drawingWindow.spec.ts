@@ -1,0 +1,110 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, expect, it, vi } from 'vitest'
+import axios from 'axios'
+import { http } from '@/api/http'
+import { useSessionStore } from '@/stores/session'
+import { connectDrawingWindow, serveDrawingWindow } from '@/components/drawings/drawingWindowBridge'
+import { drawingWorkspace } from '@/utils/drawingWorkspace'
+import { drawingViewport } from '@/utils/drawingViewport'
+
+const account = { accountId: 'account', member: { id: 'm', name: '测试', initial: '测', role: '', color: '' }, identities: [], createdAt: '' }
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  sessionStorage.clear()
+  localStorage.clear()
+})
+
+it('草图窗口只转发画板操作、保留乐观锁和冲突状态，不开放其他工作区能力', async () => {
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const token = crypto.randomUUID()
+  const server = serveDrawingWindow(token, { drawing: 'file' }, vi.fn())
+  const peer = connectDrawingWindow(token, vi.fn())
+  const request = vi.spyOn(http, 'request').mockResolvedValueOnce({ data: { code: 0, data: { revision: 7 } } })
+    .mockRejectedValueOnce(Object.assign(Error('版本冲突'), { status: 409 }))
+  const api = axios.create({ adapter: peer.adapter })
+  try {
+    expect(await peer.context()).toEqual({ accountId: 'account', member: account.member, drawing: 'file' })
+    const result = await api.get('/api/drawings/file', { params: { knownRevision: 7 } })
+    expect(result.data.data.revision).toBe(7)
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ params: { knownRevision: 7 } }))
+    const scene = { sceneJson: '{}', revision: 7 }
+    await expect(api.put('/api/drawings/file', scene)).rejects.toMatchObject({ status: 409 })
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'put', data: scene }))
+    for (const path of ['/api/auth/logout', '/api/drawings/../tasks', '/api/drawings/%2e%2e/tasks', '/api/trash', '/api/docs/other']) {
+      await expect(api.get(path)).rejects.toThrow('无权访问')
+    }
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally { peer.close(); server.close() }
+})
+
+it('收回后使用独立窗口最新页签和视口，网页仍保留各窗口自己的状态', () => {
+  const files = drawingWorkspace('a', 'm')
+  files.write(['a'], 'a')
+  const scope = JSON.stringify(['a', 'm', 'b'])
+  const original = drawingViewport(scope)
+  original.track({ scrollX: 10, scrollY: 20, zoom: { value: 1 } } as Parameters<typeof original.track>[0])
+  original.flush()
+  localStorage.setItem('wao:drawing-tabs:' + JSON.stringify(['a', 'm']), JSON.stringify({ ids: ['a', 'b'], active: 'b' }))
+  localStorage.setItem('wao:drawing-viewport:' + scope, JSON.stringify({ scrollX: 50, scrollY: 70, zoom: { value: 2 } }))
+  expect(files.read().active).toBe('a')
+  expect(drawingViewport(scope).initial?.zoom.value).toBe(1)
+  vi.stubGlobal('waoDesktop', {})
+  expect(files.read()).toMatchObject({ ids: ['a', 'b'], active: 'b' })
+  expect(drawingViewport(scope).initial).toEqual({ scrollX: 50, scrollY: 70, zoom: { value: 2 } })
+  expect(drawingWorkspace('other', 'm').read().ids).toEqual([])
+})
+
+it('独立窗口阻止锁定时，保留当前会话以便重试保存', async () => {
+  setActivePinia(createPinia())
+  const session = useSessionStore()
+  session.accept(account)
+  vi.stubGlobal('waoDesktop', { drawingWindow: vi.fn() })
+  vi.spyOn(http, 'post').mockRejectedValueOnce(Error('其他窗口有未保存的内容'))
+  await expect(session.logout()).rejects.toThrow('未保存')
+  expect(session.userId).toBe('m')
+})
+
+it('独立入口只加载草图，关闭前等待编辑器保存，失败后可用 ⌘W 重试', async () => {
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const token = crypto.randomUUID()
+  const signal = vi.fn()
+  const server = serveDrawingWindow(token, { drawing: 'selected', sidebar: false }, signal)
+  const prepare = vi.fn().mockRejectedValueOnce(Error('版本冲突')).mockResolvedValue({})
+  vi.doMock('@/views/DrawingsView.vue', () => ({ default: {
+    props: ['initialSidebarCollapsed'],
+    setup(_: unknown, { expose }: { expose: (value: object) => void }) {
+      expose({ prepareWindowMove: prepare })
+    },
+    template: '<div class="editor">{{ $route.query.drawing }} {{ initialSidebarCollapsed }}</div>',
+  } }))
+  const adapter = http.defaults.adapter
+  const title = document.title
+  document.body.innerHTML = '<div id="app"></div>'
+  try {
+    const { mountDrawingWindow } = await import('@/components/drawings/drawingWindowEntry')
+    await mountDrawingWindow(token, vi.fn())
+    await vi.waitFor(() => expect(signal).toHaveBeenCalledWith('ready'))
+    expect(document.querySelector('.editor')?.textContent).toBe('selected true')
+    expect(document.querySelector('.tabbar')).toBeNull()
+    window.dispatchEvent(new Event('wao-dock-drawings'))
+    await vi.waitFor(() => expect(document.body.inert).toBe(false))
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(signal).not.toHaveBeenCalledWith('dock')
+    const close = new Event('wao-close-active-tab', { cancelable: true })
+    window.dispatchEvent(close)
+    expect(close.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(signal).toHaveBeenCalledWith('dock'))
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    window.dispatchEvent(new Event('pagehide'))
+    server.close()
+    http.defaults.adapter = adapter
+    document.title = title
+    document.body.inert = false
+    document.body.innerHTML = ''
+    vi.doUnmock('@/views/DrawingsView.vue')
+  }
+})

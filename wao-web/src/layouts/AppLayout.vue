@@ -42,6 +42,7 @@ import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
 import { useTabsStore } from '@/stores/tabs'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useUiStore } from '@/stores/ui'
 import { useDataStore } from '@/stores/data'
@@ -87,6 +88,7 @@ async function quickAction(event: Event) {
   if (action === 'settings') await router.push('/settings')
   if (action === 'drawing') {
     if (ui.taskComposerLocked || ui.modal) return
+    if (useDrawingWindow().detached) return useDrawingWindow().show({ type: 'new' })
     if (route.path !== '/drawings') await router.push('/drawings')
     if (route.path === '/drawings') quickDrawing.value = true
   }

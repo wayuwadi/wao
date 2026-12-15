@@ -163,17 +163,25 @@ export const useSessionStore = defineStore('session', () => {
   async function logout() {
     try {
       await logoutSession()
-    } finally {
-      setOfflineDrawingOwner()
-      setDesktopCacheMember('')
-      clearHomeSummaries()
-      invalidateWordbook(readOwner.value)
-      account.value = null
-      pendingClaim.value = null
-      initialized.value = true
-      recoveryRequired.value = false
-      resumeSessionRequests()
+    } catch (error) {
+      // The desktop lock can be vetoed by a window with unsaved work.
+      if (window.waoDesktop?.drawingWindow) throw error
+      clearSession()
+      throw error
     }
+    clearSession()
+  }
+
+  function clearSession() {
+    setOfflineDrawingOwner()
+    setDesktopCacheMember('')
+    clearHomeSummaries()
+    invalidateWordbook(readOwner.value)
+    account.value = null
+    pendingClaim.value = null
+    initialized.value = true
+    recoveryRequired.value = false
+    resumeSessionRequests()
   }
 
   return {

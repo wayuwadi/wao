@@ -40,6 +40,7 @@ declare global {
       }
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
       openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
+      drawingWindow?(operation: 'open' | 'show' | 'close', token: string): Promise<void>
       openCommunication?(room?: string, message?: number): Promise<void>
       setCommunicationUnread?(count: number, room?: string, message?: number): void
       notifyCommentMention?(): Promise<void>

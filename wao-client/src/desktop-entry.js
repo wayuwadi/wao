@@ -6,7 +6,19 @@ import { invoke } from '@tauri-apps/api/core'
 
 const params = new URLSearchParams(location.search)
 
-if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
+if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('drawing-')) {
+  const label = getCurrentWindow().label
+  const token = label.slice(-36)
+  window.waoDesktop = {}
+  window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
+  void import('../../wao-web/src/components/drawings/drawingWindowEntry').then(({ mountDrawingWindow }) =>
+    mountDrawingWindow(token, save => protectUiWindow(label, save))
+  ).catch(() => {
+    const channel = new BroadcastChannel('wao-drawings-' + token)
+    channel.postMessage({ type: 'failed' })
+    channel.close()
+  })
+} else if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
   const label = getCurrentWindow().label
   const control = action => invoke('quick_note_control', { action })
   // Even a failed load must acknowledge lock and update requests.

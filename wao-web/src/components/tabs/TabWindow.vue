@@ -3,14 +3,17 @@ import { usePreferenceStore } from '@/stores/preferences'
 import { computed, provide, ref, watch } from 'vue'
 import { pageVisibleKey } from '@/composables/pageVisibility'
 import { useFloatingDrag } from '@/composables/floatingDrag'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 
 const props = defineProps<{ pageKey: string; label: string; floating: boolean; visible: boolean }>()
 provide(pageVisibleKey, computed(() => props.visible))
 defineEmits<{ dock: [] }>()
 const windows = useFloatingTabsStore()
+const drawings = useDrawingWindow()
 const preferences = usePreferenceStore()
-const canDetach = computed(() => props.pageKey === 'communication' && !!window.waoDesktop?.openCommunication)
+const canDetach = computed(() => (props.pageKey === 'communication' && !!window.waoDesktop?.openCommunication)
+  || (props.pageKey === 'drawings' && !!window.waoDesktop?.drawingWindow))
 const opening = ref(false)
 const openFailed = ref(false)
 const { elementRef, style, dragging, onPointerDown } = useFloatingDrag(
@@ -19,13 +22,16 @@ const { elementRef, style, dragging, onPointerDown } = useFloatingDrag(
 )
 async function detach() {
   const host = window.waoDesktop
-  if (!props.floating || !canDetach.value || !host?.openCommunication || opening.value) return
+  if (!props.floating || !canDetach.value || opening.value) return
   const room = elementRef.value?.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
   opening.value = true
   openFailed.value = false
   try {
-    await host.openCommunication(room)
-    windows.dock(props.pageKey)
+    if (props.pageKey === 'drawings') await drawings.open()
+    else if (host?.openCommunication) {
+      await host.openCommunication(room)
+      windows.dock(props.pageKey)
+    }
   } catch {
     openFailed.value = true
   } finally {
@@ -64,6 +70,7 @@ function startDrag(event: PointerEvent) {
   <Teleport to="body" :disabled="!floating">
     <section
       ref="elementRef"
+      :inert="pageKey === 'drawings' && drawings.moving"
       v-show="visible"
       class="tab-page-window"
       :data-page-layout="preferences.pageLayoutStyle"

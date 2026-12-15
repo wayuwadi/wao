@@ -942,6 +942,7 @@ function preventBrowserSave(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  window.addEventListener('wao-flush-drawing', flushViewport)
   window.addEventListener('pagehide', flushViewport)
   window.addEventListener('keydown', preventBrowserSave, true)
   render()
@@ -952,6 +953,7 @@ onBeforeUnmount(() => {
   disposeZoom?.()
   flushViewport()
   viewport = undefined
+  window.removeEventListener('wao-flush-drawing', flushViewport)
   window.removeEventListener('pagehide', flushViewport)
   window.removeEventListener('keydown', preventBrowserSave, true)
   root?.unmount()

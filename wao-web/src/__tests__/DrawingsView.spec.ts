@@ -130,6 +130,23 @@ describe('个人草图优化', () => {
     ])
   })
 
+  it('独立窗口交接前提交最后一笔，遇到冲突则保留画板及本机草稿', async () => {
+    const w = mount(DrawingsView, { props: { initialSidebarCollapsed: true } })
+    try {
+      await flushPromises()
+      const canvas = w.findComponent(DrawingCanvas)
+      expect(await w.vm.prepareWindowMove()).toEqual({ drawing: 'dr1', sidebar: false })
+      const scene = '{"elements":[{"id":"edit"}]}'
+      canvas.vm.$emit('change', scene)
+      vi.mocked(saveDrawing).mockRejectedValueOnce(Object.assign(Error('版本冲突'), { status: 409 }))
+      await expect(w.vm.prepareWindowMove()).rejects.toThrow()
+      expect(saveDrawing).toHaveBeenCalledWith('dr1', scene, 5)
+      expect(w.findComponent(DrawingCanvas).element).toBe(canvas.element)
+      const { writeDrawingDraft } = await import('@/utils/drawingDrafts')
+      expect(writeDrawingDraft).toHaveBeenCalledWith(expect.objectContaining({ id: 'dr1', sceneJson: scene }))
+    } finally { w.unmount() }
+  })
+
   it('桌面快速画图等目录就绪，只在可见的主画布新建一次', async () => {
     const request = ref(true)
     const visible = ref(false)

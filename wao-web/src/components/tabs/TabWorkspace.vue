@@ -16,7 +16,9 @@ import { drawingWorkspace } from '@/utils/drawingWorkspace'
 import { tabFromRoute } from '@/config/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useSessionStore } from '@/stores/session'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import WaoButton from '@/components/ui/WaoButton.vue'
 import TabPage from './TabPage.vue'
 import TabWindow from './TabWindow.vue'
 
@@ -25,6 +27,7 @@ const router = useRouter()
 const tabs = useTabsStore()
 const session = useSessionStore()
 const windows = useFloatingTabsStore()
+const drawings = useDrawingWindow()
 onBeforeUnmount(() => {
   windows.keys = []
   windows.front = ''
@@ -106,6 +109,23 @@ watch(
     }
   },
 )
+watch(() => drawings.detached, detached => {
+  if (!detached) return
+  // The independent editor may switch files. Drop a stale deep link before remounting.
+  const tab = tabs.tabs.find(item => item.key === 'drawings')
+  if (tab) tab.path = '/drawings'
+  if (pages.has('drawings')) pages.set('drawings', snapshot({ ...pages.get('drawings')!, fullPath: '/drawings', query: {} }))
+  if (active.value === 'drawings') {
+    const next = tabs.tabs.find(item => item.key !== 'drawings' && !windows.keys.includes(item.key))
+    if (next) void router.push(next.path)
+  }
+})
+watch(() => route.fullPath, () => {
+  if (!drawings.detached || active.value !== 'drawings') return
+  const id = route.query.drawing
+  void drawings.show({ type: 'show', drawing: typeof id === 'string' ? id : undefined })
+  if (id) void router.replace('/drawings')
+})
 async function dock(key: string) {
   const location = pages.get(key)
   const tab = tabs.tabs.find((item) => item.key === key)
@@ -131,8 +151,13 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
     :visible="key === active || windows.keys.includes(key)"
     @dock="dock(key)"
   >
+    <div v-if="key === 'drawings' && drawings.detached" class="drawing-window-actions">
+      <p>草图已在独立窗口打开</p>
+      <WaoButton @click="drawings.show()">显示独立窗口</WaoButton>
+      <WaoButton @click="drawings.show({ type: 'close' })">收回 Tab</WaoButton>
+    </div>
     <TabPage
-      v-if="pages.has(key)"
+      v-else-if="pages.has(key)"
       :page-key="key"
       :location="pages.get(key)!"
       :floating="windows.keys.includes(key)"
@@ -147,3 +172,14 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
     此页面已在悬浮窗口打开。<button @click="dock(active)">收回 Tab</button>
   </p>
 </template>
+
+<style scoped>
+.drawing-window-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-3);
+}
+</style>

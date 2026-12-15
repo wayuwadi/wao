@@ -3,12 +3,14 @@ import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useTabsStore } from '@/stores/tabs'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import TabIcon from './TabIcon.vue'
 import type { Tab } from '@/types'
 
 const tabs = useTabsStore()
 const windows = useFloatingTabsStore()
+const drawings = useDrawingWindow()
 const router = useRouter()
 
 const menu = reactive({ open: false, x: 0, y: 0, key: '' })
@@ -76,6 +78,7 @@ const menuTargetPinned = computed(
 )
 
 function selectTab(tab: Tab) {
+  if (tab.key === 'drawings' && drawings.detached) return void drawings.show()
   if (windows.keys.includes(tab.key)) {
     windows.front = tab.key
     return
@@ -84,7 +87,11 @@ function selectTab(tab: Tab) {
 }
 
 function floatTab(key: string) {
-  if (key === 'communication' && window.waoDesktop?.openCommunication) {
+  if (key === 'drawings' && window.waoDesktop?.drawingWindow) {
+    const path = tabs.tabs.find(tab => tab.key === key)?.path
+    const id = path && router.resolve(path).query.drawing
+    void drawings.open(typeof id === 'string' ? id : undefined).catch(() => windows.float(key))
+  } else if (key === 'communication' && window.waoDesktop?.openCommunication) {
     const visibleRoom = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
     const room = visibleRoom || new URL(tabs.tabs.find(tab => tab.key === key)?.path || '/communication', location.origin).searchParams.get('room')
     void window.waoDesktop.openCommunication(room || undefined).catch(() => windows.float(key))
@@ -140,7 +147,9 @@ function onDrop(tab: Tab) {
   overKey.value = null
 }
 function onDragEnd(event?: DragEvent) {
-  if (dragKey.value === 'communication' && window.waoDesktop?.openCommunication && event
+  if (dragKey.value && event && (
+    (dragKey.value === 'communication' && window.waoDesktop?.openCommunication) ||
+    (dragKey.value === 'drawings' && window.waoDesktop?.drawingWindow))
     && (event.clientX < 0 || event.clientY < 0 || event.clientX >= innerWidth || event.clientY >= innerHeight)) {
     floatTab(dragKey.value)
   }
@@ -245,7 +254,7 @@ function mCloseUnpinned() {
         <button type="button" class="tab-open" :title="tab.label" :aria-label="'切换到' + tab.label" :aria-current="tab.key === tabs.activeKey ? 'page' : undefined" @click.stop="selectTab(tab)">
           <TabIcon :tab="tab" :active="tab.key === tabs.activeKey" />
           <span class="tab-label">{{ tab.label }}</span>
-          <i v-if="windows.keys.includes(tab.key)" class="ri-picture-in-picture-line" title="已悬浮，点击置前" aria-hidden="true"></i>
+          <i v-if="windows.keys.includes(tab.key) || (tab.key === 'drawings' && drawings.detached)" class="ri-picture-in-picture-line" title="已悬浮，点击置前" aria-hidden="true"></i>
           <i v-if="tab.pinned" class="tab-pin ri-pushpin-fill" title="已置顶，批量关闭时保留" aria-hidden="true"></i>
         </button>
         <button v-if="tab.closable" type="button" class="close" :title="'关闭页签：' + tab.label" :aria-label="'关闭页签：' + tab.label" @click.stop="closeTab(tab, $event)">
@@ -271,7 +280,10 @@ function mCloseUnpinned() {
       </form>
       <template v-else>
         <button class="menu-item" @click="floatMenuTab">
-          <i class="ri-picture-in-picture-line"></i>{{ windows.keys.includes(menu.key) ? '显示悬浮窗口' : '设为悬浮' }}
+          <i class="ri-picture-in-picture-line"></i>{{ menu.key === 'drawings' && drawings.detached ? '显示独立窗口' : windows.keys.includes(menu.key) ? '显示悬浮窗口' : '设为悬浮' }}
+        </button>
+        <button v-if="menu.key === 'drawings' && drawings.detached" class="menu-item" @click="drawings.show({ type: 'close' }); closeMenu()">
+          <i class="ri-login-box-line"></i>收回 Tab
         </button>
         <button class="menu-item" :disabled="!menuTargetClosable" @click="mRename">
           <i class="ri-edit-line"></i>重命名页签

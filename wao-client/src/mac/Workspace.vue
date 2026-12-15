@@ -542,11 +542,9 @@ async function lock() {
     generation++
     return call("lock")
   }
-  if (quickNote) {
-    const labels = await call<string[]>("update_windows")
-    await withSavedWindows(labels.filter(label => label.startsWith("quick-note-")), lockWorkspace)
-    releaseQuickNote()
-  } else await lockWorkspace()
+  const labels = await call<string[]>("update_windows")
+  await withSavedWindows(labels.filter(label => label.startsWith("quick-note-") || label.startsWith("drawing-")), lockWorkspace)
+  releaseQuickNote()
   updater.reset();
   communicationBadge.value = { count: 0 };
   session.value = undefined;
@@ -1462,6 +1460,8 @@ defineExpose({
     await main.unminimize();
     await main.setFocus();
   },
+  drawingWindow: windows ? undefined : (operation: "open" | "show" | "close", token: string) =>
+    call("drawing_window", { operation, token }),
   openCommunication: (room?: string, message?: number) => call("open_communication", { room, message }),
   setCommunicationUnread: (count: number, room?: string, message?: number) => {
     communicationBadge.value = { profile: session.value?.profile, count, room, message };

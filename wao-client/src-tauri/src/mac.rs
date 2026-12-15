@@ -24,6 +24,9 @@ mod ui_update;
 #[path = "lookup.rs"]
 mod lookup;
 
+#[path = "drawing_window.rs"]
+mod drawing_window;
+
 #[path = "quick_note.rs"]
 mod quick_note;
 
@@ -1244,6 +1247,7 @@ async fn workspace(
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
             quick_note::clear(&app);
+            drawing_window::clear(&app);
             lookup::clear(&app);
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
@@ -1385,7 +1389,14 @@ async fn workspace(
             // Close tools only after the verified installer has succeeded.
             screenshot::lock_cleanup(&app);
             quick_note::clear(&app);
+            drawing_window::clear(&app);
             lookup::clear(&app);
+            return Ok(Value::Null);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "drawing_window" {
+            drop(guard);
+            drawing_window::control(&app, &profile, &args)?;
             return Ok(Value::Null);
         }
         if action == "open_communication" {
@@ -1438,6 +1449,7 @@ async fn workspace(
             *guard = None;
             drop(guard);
             quick_note::clear(&app);
+            drawing_window::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {
@@ -1697,7 +1709,7 @@ fn menu_bar_icon() -> tauri::image::Image<'static> {
 // The state plugin shows and activates even newly created windows by default.
 // Capture shells (including standby) and pins manage their own visibility.
 fn restore_window_state(label: &str) -> bool {
-    !label.starts_with("quick-note-") && !label.starts_with("screenshot-")
+    !label.starts_with("quick-note-") && !label.starts_with("screenshot-") && !label.starts_with("drawing-")
 }
 
 pub fn run() {
@@ -1875,6 +1887,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            if w.label().starts_with("drawing-") {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    if let Some(editor) = w.app_handle().get_webview_window(w.label()) {
+                        let _ = editor.eval("window.dispatchEvent(new Event('wao-dock-drawings'))");
+                    }
+                }
+                return;
+            }
             if w.label() != "main" && !w.label().starts_with("chat-") {
                 return;
             }
@@ -1926,7 +1947,7 @@ mod tests {
 
     #[test]
     fn window_restore_never_surfaces_capture_or_preload_windows() {
-        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id"] {
+        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id", "drawing-id"] {
             assert!(!restore_window_state(label));
         }
         for label in ["main", "chat-id", "reader-id"] {

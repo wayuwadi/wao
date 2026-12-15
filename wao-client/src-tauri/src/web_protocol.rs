@@ -384,7 +384,7 @@ pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8
             .unwrap();
     }
     #[cfg(feature = "live-dev")]
-    if label == "main" || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
+    if label == "main" || label.starts_with("drawing-") || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
     }
     #[cfg(not(feature = "live-dev"))]
@@ -416,7 +416,7 @@ pub(super) fn serve(
     let label = ctx.webview_label().to_owned();
     let main = label == "main";
     // Fixed, sandboxed shell only. No user HTML, session or filesystem access here.
-    if main && path == "/_wao/drawing-frame" && req.method() == "GET" {
+    if (main || label.starts_with("drawing-")) && path == "/_wao/drawing-frame" && req.method() == "GET" {
         reply.respond(Response::builder()
             .header("Content-Type", "text/html; charset=utf-8")
             .header("Cache-Control", "no-store")

@@ -11,7 +11,10 @@ export function drawingViewport(scope: string) {
   const key = 'wao:drawing-viewport:' + scope
   let last: Viewport | undefined
   try {
-    const stored = JSON.parse(sessionStorage.getItem(key) ?? localStorage.getItem(key) ?? 'null')
+    const raw = window.waoDesktop
+      ? localStorage.getItem(key) ?? sessionStorage.getItem(key)
+      : sessionStorage.getItem(key) ?? localStorage.getItem(key)
+    const stored = JSON.parse(raw ?? 'null')
     if (valid(stored)) last = { scrollX: stored.scrollX, scrollY: stored.scrollY, zoom: { value: stored.zoom.value } }
   } catch { /* A missing or unreadable preference uses the normal initial view. */ }
   const initial = last

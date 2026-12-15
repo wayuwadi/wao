@@ -1,0 +1,79 @@
+import 'remixicon/fonts/remixicon.css'
+import '@/styles/tokens.css'
+import '@/styles/action-icons.css'
+import '@/assets/base.css'
+import { cloneVNode, createApp, h, nextTick, ref, type VNode } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { applyPersonalActionIcons } from '@/config/actionIcons'
+import { http } from '@/api/http'
+import { useSessionStore } from '@/stores/session'
+import { toast } from '@/composables/toast'
+import ToastHost from '@/components/ui/ToastHost.vue'
+import DrawingsView from '@/views/DrawingsView.vue'
+import { connectDrawingWindow } from './drawingWindowBridge'
+
+export async function mountDrawingWindow(token: string, protect: (save: () => Promise<boolean>) => void) {
+  const quick = ref(false)
+  const editor = ref<InstanceType<typeof DrawingsView>>()
+  let closing = false
+  async function save() {
+    try {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      await nextTick()
+      if (!editor.value) return false
+      await editor.value.prepareWindowMove()
+      return true
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '草图未保存，请重试', 'ri-error-warning-line')
+      return false
+    }
+  }
+  async function dock() {
+    if (closing || document.body.inert) return
+    closing = document.body.inert = true
+    if (await save()) bridge.signal('dock')
+    else closing = document.body.inert = false
+  }
+  const bridge = connectDrawingWindow(token, action => {
+    if (action.type === 'close') void dock()
+    if (action.type === 'retry') {
+      closing = document.body.inert = false
+      toast('未能收回草图窗口，请重试', 'ri-error-warning-line')
+    }
+    if (action.type === 'new') quick.value = true
+    if (action.type === 'show' && action.drawing) void router.replace({ query: { drawing: action.drawing } })
+  })
+  window.addEventListener('pagehide', bridge.close, { once: true })
+  const context = await bridge.context()
+  http.defaults.adapter = bridge.adapter
+  if (window.waoDesktop) window.waoDesktop.startScreenshot = bridge.capture
+  Object.assign(window, { EXCALIDRAW_ASSET_PATH: import.meta.env.DEV
+    ? '/node_modules/@excalidraw/excalidraw/dist/prod/' : import.meta.env.BASE_URL + 'assets/' })
+  applyPersonalActionIcons(document.documentElement.style)
+  const pinia = createPinia()
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: DrawingsView }] })
+  const app = createApp(() => [
+    h(RouterView, null, {
+      default: ({ Component }: { Component: VNode }) =>
+        cloneVNode(Component, { ref: editor, initialSidebarCollapsed: context.sidebar === false }, true),
+    }),
+    h(ToastHost),
+  ])
+  app.use(pinia)
+  useSessionStore(pinia).accept({ accountId: context.accountId, member: context.member, identities: [], createdAt: '' })
+  app.provide('wao-quick-drawing', quick)
+  await router.replace({ path: '/', query: { drawing: context.drawing } })
+  app.use(router)
+  document.title = 'WAO · 草图'
+  document.getElementById('app')!.style.height = '100dvh'
+  app.mount('#app')
+  if (!editor.value) throw Error('无法挂载草图')
+  window.addEventListener('wao-close-active-tab', event => {
+    event.preventDefault()
+    void dock()
+  })
+  window.addEventListener('wao-dock-drawings', dock)
+  protect(save)
+  bridge.signal('ready')
+}
