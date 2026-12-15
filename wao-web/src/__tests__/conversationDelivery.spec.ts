@@ -11,6 +11,7 @@ import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
 import * as board from '@/api/board'
+import * as imageClipboard from '@/utils/imageClipboard'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ currentRoute: ref({ name: 'communication' }) }),
@@ -955,6 +956,53 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
   })
+  it('多图消息只复制点中的原图，大图右键、快捷键和工具栏跟随当前图片', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const history = page(1, 1)
+    Object.assign(history.messages[0]!, { fileName: '甲.png', mediaType: 'image/png' })
+    history.attachments = [{ seq: 1, idx: 1, fileName: '乙.jpg', mediaType: 'image/jpeg' }]
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const inline = vi.spyOn(imageClipboard, 'copyImageWithToast').mockResolvedValue()
+    const copy = vi.spyOn(imageClipboard, 'copyOriginalImage').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 }, document.body)
+    const item = () => document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图片"]')
+    await w.get('.im-bubble').trigger('contextmenu')
+    expect(item()).toBeNull()
+    const second = w.get('[aria-label="查看原图 乙.jpg"]')
+    await second.get('img').trigger('contextmenu')
+    await flushPromises()
+    item()!.click()
+    expect(inline).toHaveBeenCalledExactlyOnceWith('/api/conversations/r/files/1/1')
+    await second.trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.chat-photo')!
+    dialog.querySelector('img')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    await flushPromises()
+    item()!.click()
+    await flushPromises()
+    expect(copy).toHaveBeenCalledExactlyOnceWith('/api/conversations/r/files/1/1')
+    dialog.querySelector<HTMLButtonElement>('[aria-label="上一张图片"]')!.click()
+    await flushPromises()
+    copy.mockRejectedValueOnce(new Error('未允许复制'))
+    const key = new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true })
+    dialog.dispatchEvent(key)
+    await flushPromises()
+    expect(key.defaultPrevented).toBe(true)
+    expect(dialog.textContent).toContain('未允许复制')
+    dialog.querySelector<HTMLButtonElement>('button.copy')!.click()
+    await flushPromises()
+    expect(copy).toHaveBeenLastCalledWith('/api/conversations/r/files/1')
+    expect(dialog.textContent).toContain('图片已复制')
+    const nativeCopy = new Event('copy', { bubbles: true, cancelable: true })
+    document.dispatchEvent(nativeCopy)
+    expect(nativeCopy.defaultPrevented).toBe(true)
+    expect(copy).toHaveBeenCalledTimes(4)
+    dialog.querySelector<HTMLButtonElement>('button.close')!.click()
+    await flushPromises()
+    expect(document.dispatchEvent(new Event('copy', { cancelable: true }))).toBe(true)
+    expect(copy).toHaveBeenCalledTimes(4)
+  })
+
   it('看图按图文顺序切换并跨页查找，右键能定位到同一消息里的具体图片', async () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true }
     HTMLDialogElement.prototype.close = function () { this.open = false }

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import { copyOriginalImage } from '@/utils/imageClipboard'
 import { useConversations } from '@/stores/conversations'
 import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 
@@ -68,10 +69,27 @@ async function move(direction: number) {
 function locate() {
   if (current.value?.seq) emit('locate', current.value.seq, current.value.idx)
 }
+const copying = ref(false)
+const canCopy = computed(() => !!src.value && !failed.value && !copying.value)
+async function copyPhoto() {
+  if (!canCopy.value) return
+  const source = selected.value
+  copying.value = true
+  notice.value = '正在复制…'
+  try {
+    await copyOriginalImage(src.value)
+    if (selected.value === source) notice.value = '图片已复制'
+  } catch (cause) {
+    if (selected.value === source) notice.value = cause instanceof Error ? cause.message : '图片复制失败，请重试'
+  } finally {
+    copying.value = false
+  }
+}
 function actions(event: MouseEvent) {
   if (!current.value) return
   void menu.value?.openAt(event, '图片', [
     ...(current.value.seq ? [{ id: 'locate', label: '定位到原消息', icon: 'ri-focus-3-line', run: locate }] : []),
+    { id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', disabled: !canCopy.value, run: copyPhoto },
     { id: 'fit', label: '适应窗口', icon: 'ri-fullscreen-line', run: reset },
     { id: 'save', label: '保存图片', icon: 'ri-download-2-line', disabled: !src.value, run: () => dialog.value?.querySelector<HTMLElement>('.save')?.click() },
   ])
@@ -149,8 +167,15 @@ function toggle(event: MouseEvent) {
   else reset()
 }
 function keydown(event: KeyboardEvent) {
-  if (event.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+  if (event.isComposing || event.defaultPrevented || event.altKey ||
       (event.target instanceof Element && event.target.closest('[role="menu"]'))) return
+  if (event.ctrlKey || event.metaKey) {
+    if (event.key.toLowerCase() === 'c' && !event.shiftKey) {
+      event.preventDefault()
+      if (!event.repeat) void copyPhoto()
+    }
+    return
+  }
   switch (event.key) {
     case 'ArrowLeft': case 'ArrowUp': void move(-1); break
     case 'ArrowRight': case 'ArrowDown': void move(1); break
@@ -162,12 +187,20 @@ function keydown(event: KeyboardEvent) {
   }
   event.preventDefault()
 }
+// macOS 的「编辑 → 复制」可能只触发 copy，未向 WebView 派发按键。
+function nativeCopy(event: ClipboardEvent) {
+  if (!dialog.value?.open || event.defaultPrevented) return
+  event.preventDefault()
+  void copyPhoto()
+}
 onMounted(() => {
   dialog.value?.showModal()
+  document.addEventListener('copy', nativeCopy)
   window.addEventListener('resize', reset)
 })
 onBeforeUnmount(() => {
   alive = false
+  document.removeEventListener('copy', nativeCopy)
   window.removeEventListener('resize', reset)
   if (dialog.value?.open) dialog.value.close()
 })
@@ -201,6 +234,7 @@ onBeforeUnmount(() => {
           <button type="button" aria-label="放大图片" title="放大图片 (+)" :disabled="scale >= 16" @click="zoom(1.25)"><i class="ri-zoom-in-line" /></button>
           <span class="divider" />
           <button v-if="current?.seq" class="locate" type="button" aria-label="定位到原消息" title="定位到原消息" @click="locate"><i class="ri-focus-3-line" /></button>
+          <button class="copy" type="button" aria-label="复制图片" title="复制图片 (⌘C / Ctrl+C)" :disabled="!canCopy" @click="copyPhoto"><i class="ri-file-copy-line" /></button>
           <ChatFileDownload v-if="nativeDownload && current && typeof current.source === 'string'"
             class="save" :url="current.source" :name="current.fileName" aria-label="保存图片" title="保存图片">
             <i class="ri-download-2-line" />
@@ -275,14 +309,15 @@ footer {
 .notice, p { padding: var(--wao-space-1) var(--wao-space-2); font-size: var(--wao-font-help); }
 @media (max-width: 420px) {
   .tools { flex-wrap: wrap; }
-  .tools .save, .tools .locate {
+  .tools .save, .tools .locate, .tools .copy {
     position: fixed;
     top: var(--wao-space-2);
     background: var(--wao-bg-card);
     border: 1px solid var(--wao-line-control);
   }
   .save { right: calc(var(--wao-space-2) + 52px); }
-  .locate { right: calc(var(--wao-space-2) + 104px); }
+  .copy { right: calc(var(--wao-space-2) + 104px); }
+  .locate { right: calc(var(--wao-space-2) + 156px); }
   .divider { display: none; }
   .count { min-width: 42px; }
   .ratio { width: 50px; }

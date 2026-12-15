@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchFilePreview, fetchTextAsset } from '@/api/board'
 import FileReader from '@/components/reader/FileReader.vue'
 import type { Anchor } from '@/components/reader/fileText'
+import { copyOriginalImage } from '@/utils/imageClipboard'
 import { loadChatDocumentPreview } from '@/utils/chatFilePreview'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -36,6 +37,22 @@ const mediaUrl = computed(() => {
   } catch { /* Invalid addresses are shown as a recoverable preview error. */ }
   return ''
 })
+const copying = ref(false)
+const copyStatus = ref('')
+async function copyImage() {
+  if (copying.value || !mediaUrl.value) return
+  const version = mediaVersion.value
+  copying.value = true
+  copyStatus.value = ''
+  try {
+    await copyOriginalImage(mediaUrl.value)
+    if (version === mediaVersion.value) copyStatus.value = '图片已复制'
+  } catch (cause) {
+    if (version === mediaVersion.value) copyStatus.value = cause instanceof Error ? cause.message : '图片复制失败，请重试'
+  } finally {
+    copying.value = false
+  }
+}
 let request: AbortController | undefined
 let generation = 0
 let disposed = false
@@ -56,6 +73,7 @@ async function load() {
   markdown.value = ''
   loading.value = false
   mediaVersion.value++
+  copyStatus.value = ''
   truncated.value = false
   if (props.asset.kind !== 'markdown' && props.asset.kind !== 'text') {
     if (!mediaUrl.value) error.value = '没有可预览的地址，请刷新资源列表后重试。'
@@ -158,6 +176,12 @@ onBeforeUnmount(() => {
         @error="mediaFailed"
       ></iframe>
     </div>
+    <template v-if="asset.kind === 'image' && mediaUrl && !loading && !error" #footer>
+      <div class="image-actions">
+        <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
+        <WaoButton :loading="copying" @click="copyImage"><i v-if="!copying" class="ri-file-copy-line" aria-hidden="true" />复制图片</WaoButton>
+      </div>
+    </template>
   </SettingsDialogShell>
 </template>
 
@@ -185,6 +209,8 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .preview-state.error { color: var(--wao-danger-strong); }
+.image-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--wao-space-1); }
+.image-actions span { font-size: var(--wao-font-help); color: var(--wao-text-3); overflow-wrap: anywhere; }
 .image-preview {
   flex: 1;
   min-height: 0;

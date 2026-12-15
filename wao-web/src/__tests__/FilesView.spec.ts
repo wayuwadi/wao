@@ -1,11 +1,14 @@
 import { config, DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { copyImageWithToast } from '@/utils/imageClipboard'
 import FilesView from '@/views/FilesView.vue'
 import { useDataStore } from '@/stores/data'
 import { fetchFileSettings } from '@/api/system'
 import { useSessionStore } from '@/stores/session'
 import type { FileItem, HostedPage } from '@/types'
+
+vi.mock('@/utils/imageClipboard', () => ({ copyImageWithToast: vi.fn() }))
 
 const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 vi.mock('vue-router', async (original) => ({
@@ -327,6 +330,8 @@ describe('FilesView', () => {
     await wrapper.findAll('.seg-btn')[1]!.trigger('click')
     await flushPromises()
     expect(wrapper.get('.img-open img').attributes('src')).toBe('/api/images/im-1/preview')
+    await wrapper.get('.img-actions button').trigger('click')
+    expect(copyImageWithToast).toHaveBeenCalledWith('/api/images/im-1/raw')
     expect(wrapper.get('.img-open').element.tagName).toBe('BUTTON')
     expect(wrapper.get('.img-open').attributes('aria-label')).toBe('预览图片 封面.png')
     data.loadStates.images = 'loading'

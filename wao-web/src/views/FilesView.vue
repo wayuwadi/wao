@@ -27,6 +27,7 @@ import { useBrowsingState, oneOf, validPage, validSearch } from '@/composables/b
 import { useBrowsingScroll } from '@/composables/browsingScroll'
 import { useDataStore } from '@/stores/data'
 import { copyText } from '@/utils/clipboard'
+import { copyImageWithToast } from '@/utils/imageClipboard'
 import { absoluteUrl, fileShareUrl } from '@/utils/share'
 import { toast } from '@/composables/toast'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
@@ -1325,9 +1326,14 @@ onBeforeUnmount(() => {
               >
                 重试缩略图
               </button>
-              <button class="img-copy" @click="copyImageLink(im.url)">
-                <i aria-hidden="true" class="ri-links-line"></i>复制图片链接
-              </button>
+              <div class="img-actions">
+                <button type="button" class="img-copy" @click="copyImageWithToast(im.url)">
+                  <i aria-hidden="true" class="ri-file-copy-line"></i>复制图片
+                </button>
+                <button type="button" class="img-copy" aria-label="复制图片链接" @click="copyImageLink(im.url)">
+                  <i aria-hidden="true" class="ri-links-line"></i>复制链接
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2020,10 +2026,13 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   overflow-wrap: anywhere;
 }
-.img-copy {
-  width: 100%;
+.img-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
   margin-top: auto;
 }
+.img-actions .img-copy { flex: 1; }
 .page-source-bar {
   display: flex;
   flex-wrap: wrap;

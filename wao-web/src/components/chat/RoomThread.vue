@@ -13,6 +13,7 @@ import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import { copyText } from '@/utils/clipboard'
+import { copyImageWithToast } from '@/utils/imageClipboard'
 import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -877,7 +878,13 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (showMessageLinkMenu(event)) return
   event.preventDefault()
   const seq = pending?.seq || m.seq
+  // 直接取这一张实际显示的原图地址，兼容本机缓存和待发送文件的 blob URL。
+  const target = event.target instanceof Element ? event.target : null
+  const photos = target?.closest('article.im-message')?.querySelectorAll<HTMLImageElement>('.im-image-open img')
+  const image = target?.closest('.im-image-open')?.querySelector('img') ?? (photos?.length === 1 ? photos[0] : null)
+  const src = image?.getAttribute('src')
   const items: ContextAction[] = [
+    ...(src ? [{ id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', run: () => copyImageWithToast(src) }] : []),
     { id: 'translate', label: '翻译消息', icon: 'ri-translate-2', disabled: !m.body, run: () => openLookup({ text: body(m), translateOnly: true }) },
     { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
     ...emojis.map(e => ({

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { copyOriginalImage } from '@/utils/imageClipboard'
 import AssetPreviewModal from '@/components/files/AssetPreviewModal.vue'
 import { fetchFilePreview } from '@/api/board'
 
+vi.mock('@/utils/imageClipboard', () => ({ copyOriginalImage: vi.fn() }))
 vi.mock('@/api/board', () => ({ fetchFilePreview: vi.fn() }))
 const wrappers: VueWrapper[] = []
 function preview(asset: InstanceType<typeof AssetPreviewModal>['$props']['asset']) {
@@ -77,6 +79,14 @@ describe('资源预览生命周期', () => {
     await wrapper.get('.image-preview img').trigger('load')
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.get('.image-preview').isVisible()).toBe(true)
+    vi.mocked(copyOriginalImage).mockRejectedValueOnce(new Error('未允许复制')).mockResolvedValueOnce()
+    await wrapper.get('.dialog-footer button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.dialog-footer [role="status"]').text()).toBe('未允许复制')
+    await wrapper.get('.dialog-footer button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.dialog-footer [role="status"]').text()).toBe('图片已复制')
+    expect(copyOriginalImage).toHaveBeenCalledWith(new URL('/image.png', location.origin).href)
   })
 
   it('正文失败原位重试，空正文有明确状态', async () => {
