@@ -797,3 +797,29 @@ it("独立消息窗口确认已读时只刷新未读数，不显示、恢复或�
     view.unmount();
   }
 });
+
+it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或改变会话", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open" || action === "info") return { profile: "p1", online: true, account: "a", member: "m" };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+  });
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({ email: "demo@example.invalid" });
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+    for (let i = 0; i < 2; i++) {
+      trigger({ event: "quick", id: 1, payload: "toggle-chat" });
+      await flushPromises();
+    }
+    const calls = remote.mock.calls.filter(([, arg]) => arg?.action === "open_communication");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]![1]).toMatchObject({ profile: "p1", args: { toggle: true } });
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});

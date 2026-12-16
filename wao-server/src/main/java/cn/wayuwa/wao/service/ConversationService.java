@@ -167,7 +167,9 @@ public class ConversationService {
         if (!a.direct()) throw new BadRequestException("仅私聊可记录喝水");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
         long at = System.currentTimeMillis();
-        db.recordWater(room, me, at);
+        if (db.recordWater(room, me, at, at - 5 * 60_000L) == 0) {
+            throw new ConflictException("本次私聊已记录喝水，满 5 分钟后可再次记录");
+        }
         return at;
     }
 

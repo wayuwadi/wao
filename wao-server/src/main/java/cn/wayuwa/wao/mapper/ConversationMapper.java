@@ -121,8 +121,11 @@ public interface ConversationMapper {
         """)
     List<Person> people(String me);
 
-    @Update("UPDATE im_participant SET last_water_at=#{at} WHERE room_id=#{room} AND member_id=#{me}")
-    void recordWater(String room, String me, long at);
+    @Update("""
+        UPDATE im_participant SET last_water_at=#{at}
+        WHERE room_id=#{room} AND member_id=#{me} AND last_water_at <= #{cutoff}
+        """)
+    int recordWater(String room, String me, long at, long cutoff);
 
     @Insert("""
         INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)

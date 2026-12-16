@@ -101,7 +101,7 @@ const aliases: Record<string, string> = {
   members: '创建账号 新增成员 管理员', pet: '宠物', shortcuts: '键盘 快捷方式',
   'mac-sync': '版本冲突 自动保留 本机副本',
   'mac-startup': '开机启动 自启动 开机自启', 'mac-capture': '截屏 权限 OCR 贴图',
-  'mac-update': '升级 版本更新 检查更新', 'mac-keys': '截图快捷键 热键',
+  'mac-update': '升级 版本更新 检查更新', 'mac-keys': '聊天快捷键 消息快捷键 画图快捷键 草图快捷键 便捷小记快捷键 快速小记快捷键 截图快捷键 贴图快捷键 热键',
   capabilities: 'MCP CLI', about: '品牌 故事',
 }
 

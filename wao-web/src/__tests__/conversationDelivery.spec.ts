@@ -11,6 +11,7 @@ import ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
 import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
+import { useWaterReminder } from '@/stores/waterReminder'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
 import * as board from '@/api/board'
@@ -1332,19 +1333,55 @@ describe('聊天发送与阅读', () => {
     expect(status()).toContain('未记录')
     expect(send).not.toHaveBeenCalled()
     await w.get('textarea').setValue('还没写完')
-    result.resolve(new Date().setHours(9, 7, 0, 0))
+    const confirmed = Date.now()
+    result.resolve(confirmed)
     await flushPromises()
-    expect(status()).toContain('09:07')
+    expect(status()).not.toContain('未记录')
     await w.setProps({ people: waterPeople.map(p => ({ ...p, lastWaterAt: p.memberId === 'b' ? 0 : new Date().setHours(10, 30, 0, 0) })) })
     expect(status()).toContain('10:30')
     await button.trigger('click')
     await flushPromises()
-    expect(status()).toContain('09:07')
-    expect(button.attributes('disabled')).toBeUndefined()
+    expect(status()).not.toContain('未记录')
+    expect(button.attributes('disabled')).toBeDefined()
+    await useWaterReminder().drink(room)
+    expect(record).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledTimes(1)
     expect(send.mock.calls[0]![0]).toBe('r')
     expect(send.mock.calls[0]![1]).toMatchObject({ body: '[喝水]我喝水了！', richBody: expect.stringContaining('WAO_WATER') })
     expect(w.get('textarea').element.value).toBe('还没写完')
+  })
+
+  it('按服务端时间恢复喝水冷却，满五分钟即可重试，失败不占用冷却', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    const record = vi.spyOn(api, 'recordWater').mockRejectedValueOnce(Error('offline'))
+      .mockRejectedValueOnce(Object.assign(Error('cooldown'), { status: 409 }))
+    const at = new Date(2026, 11, 16, 20, 36).getTime()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(at + 298_000)
+      await start()
+      await w.setProps({ people: waterPeople.map(p => p.memberId === 'b' ? { ...p, lastWaterAt: at } : p) })
+      const button = w.get('[aria-label="我喝水了"]')
+      expect(w.get('.water-countdown').text()).toBe('0:02')
+      expect(w.get('.im-water').text()).toContain('20:36')
+      expect(w.get('[aria-label="提醒对方喝水"]').attributes('disabled')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(button.attributes('disabled')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(w.find('.water-countdown').exists()).toBe(false)
+      await button.trigger('click')
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      await flushPromises()
+      expect(useConversations().refresh).toHaveBeenCalled()
+      expect(record).toHaveBeenCalledTimes(2)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('记录期间切换账号不会把原账号的喝水消息放入新账号', async () => {

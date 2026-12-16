@@ -1093,6 +1093,15 @@ async function quick(kind: string) {
     if (session.value) window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
     return;
   }
+  if (kind === "toggle-chat" && session.value?.online) {
+    if (updating.value) return;
+    try {
+      await call("open_communication", { toggle: true });
+    } catch (cause) {
+      error.value = String(cause);
+    }
+    return;
+  }
   if (kind.startsWith("file-")) {
     window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
     return
@@ -1216,7 +1225,7 @@ const lookupSettings = windows ? undefined : {
       const errors = await applyShortcuts(next, (id) => void quick(id));
       shortcutKeys.value[lookupIndex] = readShortcuts()[lookupIndex] || "";
       shortcutStatus.value = errors || "快捷键已生效";
-      const problem = errors.split("。").find(item => item.startsWith("划词翻译"));
+      const problem = errors.split("。").find(item => item.includes("划词翻译"));
       if (problem) throw Error(problem);
     } finally {
       bindingKeys.value = false;
@@ -1228,6 +1237,7 @@ async function shortcuts() {
   bindingKeys.value = true;
   try {
     const errors = await applyShortcuts([...shortcutKeys.value], (id) => void quick(id));
+    if (!errors) shortcutKeys.value = readShortcuts();
     shortcutStatus.value = errors || "快捷键已生效";
   } catch {
     shortcutStatus.value = "快捷键注册失败，请稍后重试";

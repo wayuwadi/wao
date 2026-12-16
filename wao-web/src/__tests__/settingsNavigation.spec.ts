@@ -1,3 +1,4 @@
+import { searchSettings } from '@/utils/settingsNavigation'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -267,4 +268,11 @@ describe('设置连续分区与独立表单', () => {
     expect(wrapper.get<HTMLInputElement>('.note-ai-settings-form input').element.checked).toBe(true)
     expect(saveNoteAiSettings).not.toHaveBeenCalled()
   })
+})
+
+it('Mac 设置可按聊天、画图或便捷小记搜索全局快捷键', () => {
+  for (const query of ['聊天快捷键', '画图快捷键', '便捷小记快捷键']) {
+    expect(searchSettings(query, true)[0]?.id).toBe('mac-keys')
+    expect(searchSettings(query, false).some(item => item.id === 'mac-keys')).toBe(false)
+  }
 })

@@ -712,7 +712,7 @@ async function bindFeishu() {
                 <button class="value-btn" type="button" @click="ui.toggleHelp()">查看快捷键</button>
               </div>
               <button v-if="hasDesktopSettings" class="settings-entry" @click="selectTab('mac-keys')">
-                <i class="entry-icon ri-mac-line"></i><span><strong>全局快捷键</strong><small>修改 Mac 截图、贴图和快速记录等快捷键</small></span><i class="ri-arrow-right-s-line"></i>
+                <i class="entry-icon ri-mac-line"></i><span><strong>全局快捷键</strong><small>修改聊天、画图、快速小记和截图等快捷键</small></span><i class="ri-arrow-right-s-line"></i>
               </button>
               <button class="settings-entry" @click="selectTab('lookup-keys')">
                 <i class="entry-icon ri-translate-2"></i><span><strong>划词快捷键</strong><small>在 Mac 版设置全局查词快捷键</small></span><i class="ri-arrow-right-s-line"></i>

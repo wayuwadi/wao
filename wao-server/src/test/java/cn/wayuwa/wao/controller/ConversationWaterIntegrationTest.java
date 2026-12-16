@@ -2,6 +2,7 @@ package cn.wayuwa.wao.controller;
 
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.mapper.ConversationMapper;
@@ -53,6 +54,14 @@ class ConversationWaterIntegrationTest {
         assertThat(mine.lastWaterAt()).isBetween(before, System.currentTimeMillis());
         assertThat(people).filteredOn(p -> p != mine).allMatch(p -> p.lastWaterAt() == 0);
         assertThat(mapper.people("c")).allMatch(p -> p.lastWaterAt() == 0);
+        assertThatThrownBy(() -> service.recordWater("a", "r", new WaterRecord("a")))
+                .isInstanceOf(ConflictException.class);
+        assertThat(sql.queryForObject("SELECT last_water_at FROM im_participant WHERE room_id='r' AND member_id='a'", Long.class))
+                .isEqualTo(mine.lastWaterAt());
+        assertThat(service.recordWater("b", "r", new WaterRecord("b"))).isPositive();
+        assertThat(service.recordWater("a", "s", new WaterRecord("a"))).isPositive();
+        sql.update("UPDATE im_participant SET last_water_at=? WHERE room_id='r' AND member_id='a'", before - 300_000L);
+        assertThat(service.recordWater("a", "r", new WaterRecord("a"))).isGreaterThanOrEqualTo(before);
         assertThatThrownBy(() -> service.recordWater("b","r",new WaterRecord("a"))).isInstanceOf(ForbiddenException.class);
         assertThatThrownBy(() -> service.recordWater("c","r",new WaterRecord("c"))).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.recordWater("a","g",new WaterRecord("a"))).isInstanceOf(BadRequestException.class);

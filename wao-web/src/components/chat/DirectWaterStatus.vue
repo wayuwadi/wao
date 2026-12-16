@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import type { Participant, Room } from '@/api/conversations'
 import { useWallClock } from '@/composables/now'
 import { toast } from '@/composables/toast'
-import { useWaterReminder } from '@/stores/waterReminder'
+import { useWaterReminder, waterCooldownMs } from '@/stores/waterReminder'
 import { useSessionStore } from '@/stores/session'
 import { absoluteTime, clockTime } from '@/utils/time'
 
@@ -14,9 +14,15 @@ const account = session.account?.accountId
 const water = useWaterReminder()
 const reminder = computed(() => water.waterReminderStatus(props.room))
 const saving = computed(() => water.isRecording(props.room))
-const confirmed = ref(0)
 const now = ref(new Date())
-useWallClock(now)
+const lastDrink = computed(() => water.lastDrink(props.room, props.mine?.lastWaterAt))
+const remaining = computed(() => Math.max(0, Math.min(waterCooldownMs, lastDrink.value + waterCooldownMs - now.value.getTime())))
+const cooling = computed(() => remaining.value > 0)
+const countdown = computed(() => {
+  const seconds = Math.ceil(remaining.value / 1000)
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+})
+useWallClock(now, cooling)
 
 let alive = true
 onBeforeUnmount(() => { alive = false })
@@ -30,13 +36,12 @@ function display(at?: number) {
   return { text: prefix + clockTime(date), title: '上次喝水 ' + absoluteTime(date.toISOString()) }
 }
 const other = computed(() => display(props.peer.lastWaterAt))
-const own = computed(() => display(Math.max(confirmed.value, props.mine?.lastWaterAt || 0)))
+const own = computed(() => display(lastDrink.value))
 
 async function drink() {
-  if (!active() || saving.value) return
+  if (!active() || saving.value || cooling.value) return
   try {
-    const at = await water.drink(props.room)
-    if (active() && at) confirmed.value = at
+    await water.drink(props.room, props.mine?.lastWaterAt)
   } catch {
     if (active()) toast('喝水时间未能确认，请刷新后重试', 'ri-error-warning-line', { tone: 'error' })
   }
@@ -57,8 +62,18 @@ async function drink() {
     <div v-if="mine?.lastWaterAt != null" class="water-person" :title="'我 · ' + own.title">
       <i class="ri-drop-fill" aria-hidden="true" />
       <span class="water-who">我</span><span aria-live="polite">{{ own.text }}</span>
-      <button type="button" class="water-action" :disabled="saving" aria-label="我喝水了"
-        title="记录喝水时间，并在本次私聊发送一条消息" @click="drink">{{ saving ? '记录中…' : '我喝水了' }}</button>
+      <button type="button" class="water-action water-drink" :disabled="saving || cooling" aria-label="我喝水了"
+        :aria-description="cooling ? countdown + ' 后可再次记录' : undefined"
+        :title="cooling ? countdown + ' 后可再次记录喝水' : '记录喝水时间，并在本次私聊发送一条消息'" @click="drink">
+        <span :class="{ 'water-reserve': cooling }">{{ saving ? '记录中…' : '我喝水了' }}</span>
+        <span v-if="cooling" class="water-countdown" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="8" cy="8" r="6" opacity=".2" />
+            <circle cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="100"
+              :stroke-dashoffset="100 * (1 - remaining / waterCooldownMs)" transform="rotate(-90 8 8)" />
+          </svg>{{ countdown }}
+        </span>
+      </button>
     </div>
   </div>
 </template>
@@ -86,6 +101,18 @@ async function drink() {
   color: var(--wao-primary-text);
 }
 .im-water button.water-action:hover:not(:disabled) { background: var(--wao-primary-soft); }
+.im-water .water-drink { position: relative; font-variant-numeric: tabular-nums; }
+.water-reserve { visibility: hidden; }
+.water-countdown {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+.water-countdown svg { width: 1.15em; height: 1.15em; }
+.im-water .water-drink:has(.water-countdown) { opacity: 1; background: var(--wao-primary-soft); }
 .water-who { display: none; }
 @container water-heading (width < 880px) {
   .im-water { flex-basis: 100%; order: 1; }

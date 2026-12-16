@@ -176,6 +176,7 @@ fn open_communication_window(
     label: &str,
     room: &str,
     message: Option<u64>,
+    toggle: bool,
 ) -> Result<()> {
     if !room.is_empty() && !valid_communication_room(room) {
         return Err("会话编号无效".into());
@@ -191,10 +192,21 @@ fn open_communication_window(
     if !connected {
         return Err("登录并联网后即可使用消息".into());
     }
+    // A fallback window may already own a draft. Reuse it on subsequent presses.
+    if toggle {
+        if let Some(window) = app.get_webview_window(label) {
+            if window.is_visible()? && !window.is_minimized()? && window.is_focused()? {
+                window.hide()?;
+                return Ok(());
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
-    match chat_bridge::open_or_focus(app, label, room, message) {
-        Ok(()) => return Ok(()),
-        Err(error) => eprintln!("启动独立消息子应用失败，回退内置窗口: {error}"),
+    if app.get_webview_window(label).is_none() {
+        match chat_bridge::open_or_focus(app, label, room, message, toggle) {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("启动独立消息子应用失败，回退内置窗口: {error}"),
+        }
     }
     if let Some(window) = app.get_webview_window(label) {
         let message = message.map_or_else(|| "undefined".to_owned(), |seq| seq.to_string());
@@ -209,7 +221,7 @@ fn open_communication_window(
         window.show()?;
         window.unminimize()?;
         window.set_focus()?;
-        if room.is_empty() {
+        if room.is_empty() && !toggle {
             notify()?;
         }
     } else {
@@ -237,7 +249,7 @@ fn show_communication_window(app: &tauri::AppHandle, label: String, room: String
     let app = app.clone();
     // On Windows, create the WebView outside the native event callback.
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = open_communication_window(&app, &label, &room, message) {
+        if let Err(error) = open_communication_window(&app, &label, &room, message, false) {
             eprintln!("打开消息窗口失败: {error}");
         }
     });
@@ -1423,7 +1435,8 @@ async fn workspace(
             let room = args.get("room").and_then(Value::as_str).unwrap_or("");
             let label = communication_label(&profile);
             drop(guard);
-            open_communication_window(&app, &label, room, communication_message(&args))?;
+            let toggle = room.is_empty() && args["toggle"] == true;
+            open_communication_window(&app, &label, room, communication_message(&args), toggle)?;
             return Ok(Value::Null);
         }
         if action == "notify_communication" {

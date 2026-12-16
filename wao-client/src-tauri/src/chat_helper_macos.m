@@ -244,6 +244,7 @@ static BOOL IsDigitsOnly(NSString *value) {
 }
 
 - (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
+    if (NSApp.isHidden) [NSApp unhide:nil];
     if (self.window) {
         if (self.window.isMiniaturized) {
             [self.window deminiaturize:nil];
@@ -275,7 +276,15 @@ static BOOL IsDigitsOnly(NSString *value) {
             if ([line isEqualToString:@"QUIT"]) {
                 break;
             }
-            if ([line isEqualToString:@"RESTORE-FOCUS"]) {
+            if ([line isEqualToString:@"TOGGLE"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (NSApp.isActive && self.window.isKeyWindow && self.window.isVisible && !self.window.isMiniaturized) {
+                        [NSApp hide:nil];
+                    } else {
+                        [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                    }
+                });
+            } else if ([line isEqualToString:@"RESTORE-FOCUS"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
                 });

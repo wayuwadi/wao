@@ -556,8 +556,10 @@ pub(super) fn open_or_focus(
     label: &str,
     room: &str,
     message: Option<u64>,
+    toggle: bool,
 ) -> Result<()> {
     let focus_cmd = match message {
+        None if toggle && room.is_empty() => "TOGGLE".to_owned(),
         Some(seq) => format!("FOCUS:{room}:{seq}"),
         None => format!("FOCUS:{room}"),
     };
