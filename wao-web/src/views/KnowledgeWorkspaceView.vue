@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, toRefs, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useConfirmAction } from '@/composables/confirmAction'
+import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
+import { useKnowledgeVisibility } from '@/composables/knowledgeVisibility'
+import { toast } from '@/composables/toast'
+import type { ContextAction } from '@/types/contextAction'
 import { useDataStore } from '@/stores/data'
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useBrowsingState, oneOf, validSearch } from '@/composables/browsingState'
@@ -29,8 +35,12 @@ const data = useDataStore(), route = useRoute(), router = useRouter(), session =
 const now = useNow(60_000)
 const selected = computed(() => String(route.params.id || route.query.kb || ''))
 const activeDocumentId = computed(() => typeof route.query.doc === 'string' ? route.query.doc : '')
-const selectedName = computed(() => libraries.value.find(kb => kb.id === selected.value)?.name || '全部内容')
-const libraries = computed(() => data.kbs.filter(kb => !kb.notes))
+const selectedName = computed(() => data.kbById(selected.value)?.name || '全部内容')
+const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
+const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
+const { libraries, removed, change: changeVisibility, busy, error: visibilityError, retry } = useKnowledgeVisibility()
+const showRemoved = ref(false)
+watch(removed, items => { if (!items.length) showRemoved.value = false })
 const libraryEntries = computed(() => libraries.value.map(kb => ({
   kb, count: new Set(kb.folders.flatMap(folder => folder.docs)).size,
 })))
@@ -185,23 +195,48 @@ function libraryMenuEvents(library: KnowledgeBase, node?: DirectoryNode) {
     },
   }
 }
-function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeBase, node?: DirectoryNode) {
+function libraryActions(library: KnowledgeBase): ContextAction[] {
+  if (!session.userId || library.notes) return []
+  if (library.ownerId === session.userId) return [{
+    id: 'delete-library', label: '删除知识库', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true,
+    run: () => confirmDeleteKb(library),
+  }]
+  return [{
+    id: 'hide-library', label: '从我的知识库移除', icon: 'ri-eye-off-line', separatorBefore: true,
+    disabled: busy.value || !!visibilityError.value,
+    run: () => confirmAction({
+      title: '从我的知识库移除', confirmLabel: '移除', danger: false,
+      description: `「${library.name}」将从你的清单和知识库首页隐藏。其他成员不受影响，你可以随时在「已移除」中恢复显示。`,
+      run: async () => {
+        const path = route.fullPath
+        if (!(await changeVisibility(library.id, true))) throw new Error('无法移除，请检查知识库权限和个人偏好后重试。')
+        if (route.fullPath === path && pageVisible.value && selected.value === library.id) {
+          await router.replace({ path: '/knowledge', query: { home: '1' } })
+        }
+        if (!visibilityError.value) toast('已从我的知识库移除，可在「已移除」中恢复显示', 'ri-eye-off-line')
+      },
+    }),
+  }]
+}
+function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeBase, node?: DirectoryNode, allowManagement = true) {
   if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) return
   event.preventDefault()
   event.stopPropagation()
   const items = library ? knowledgeCreateItems.map(item => ({
     ...item, run: () => createInLibrary(library.id, item.id, node?.key),
   })) : []
-  const anchor = event instanceof KeyboardEvent && event.target instanceof HTMLElement ? event.target : undefined
+  const anchor = event instanceof KeyboardEvent && event.target instanceof HTMLElement ? event.target
+    : event.type === 'click' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void libraryMenu.value?.openAt(event, node?.title || library?.name || '知识库', [
     ...items,
     { id: 'library', label: '新增知识库', icon: 'ri-book-add-line', separatorBefore: !!library, run: startCreate },
     { id: 'trash', label: '知识库回收站', icon: 'ri-delete-bin-line', run: () => { closeMobile(); trashOpen.value = true } },
+    ...(allowManagement && library && !node ? libraryActions(library) : []),
   ], anchor)
 }
 watch([pageVisible, () => route.fullPath], () => libraryMenu.value?.close())
 function onShortcut(event: KeyboardEvent) {
-  if (selected.value || creating.value || event.isComposing || event.altKey || event.shiftKey) return
+  if (selected.value || creating.value || confirmation.value || event.isComposing || event.altKey || event.shiftKey) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'j') {
     event.preventDefault(); closeMobile()
     void nextTick(() => { searchInput.value?.focus(); searchInput.value?.select() })
@@ -221,7 +256,7 @@ watch(() => data.kbById(selected.value), kb => { if (!kb) documentFocus.value = 
 let createGeneration = 0
 watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
   libraryMenu.value?.close()
-  trashOpen.value = false
+  trashOpen.value = false; showRemoved.value = false
   folderOpen.value = {}; inlineCollapsed.value = false; rowLimit.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
   createGeneration++
   creating.value = false; saving.value = false; name.value = ''; description.value = ''; icon.value = 'wao-kb-icon-notebook'; error.value = ''
@@ -257,7 +292,7 @@ async function create() {
       <button type="button" aria-label="知识库回收站" @click="trashOpen = true"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
     </div>
     <button v-if="mobileNavigationOpen && !documentFocus" type="button" class="mobile-backdrop navigation-mask" aria-label="关闭知识库导航" tabindex="-1" @click="navigationDismiss.isTopmost() && closeMobile(true)" />
-    <aside v-show="!documentFocus && (!narrow || mobileLibrary)" :id="`${paneId}-libraries`" ref="librariesPanel" class="libraries" :class="{ collapsed: !librariesExpanded }" :style="{ '--library-width': `${libraryWidth}px` }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="知识库清单" @contextmenu="showLibraryMenu($event, libraries.find(kb => kb.id === selected))" @keydown="trapNavigation">
+    <aside v-show="!documentFocus && (!narrow || mobileLibrary)" :id="`${paneId}-libraries`" ref="librariesPanel" class="libraries" :class="{ collapsed: !librariesExpanded }" :style="{ '--library-width': `${libraryWidth}px` }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="知识库清单" @contextmenu="showLibraryMenu($event, libraries.find(kb => kb.id === selected), undefined, false)" @keydown="trapNavigation">
       <header>
         <strong v-if="librariesExpanded">知识库</strong>
         <button v-if="librariesExpanded && !narrow" class="library-add icon-button" type="button" aria-label="新增知识库" title="新增知识库" @click="startCreate"><i class="ri-add-line" aria-hidden="true" /></button>
@@ -268,14 +303,33 @@ async function create() {
         <button type="button" class="library-row" @contextmenu="showLibraryMenu($event)" :class="{ active: !selected }" :aria-current="!selected ? 'page' : undefined" @click="open()"><i class="ri-home-4-line" aria-hidden="true" /><span>全部内容</span><small>{{ totalDocuments }}</small></button>
         <p class="navigation-label">我的知识库 <span>{{ libraries.length }}</span></p>
         <div v-for="item in libraryEntries" :key="item.kb.id" class="library-entry">
-          <button type="button" v-on="libraryMenuEvents(item.kb)" class="library-row" :title="item.kb.name" :class="{ active: selected === item.kb.id }"
-            :aria-current="selected === item.kb.id && !activeDocumentId ? 'page' : undefined"
-            :aria-expanded="inlineTreeLibraryId === item.kb.id && !managementOpen ? !inlineCollapsed : undefined"
-            :aria-controls="inlineTreeLibraryId === item.kb.id && !managementOpen ? `${paneId}-inline-directory` : undefined"
-            @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><small>{{ item.count }}</small><i v-if="inlineTreeLibraryId === item.kb.id && !managementOpen" :class="inlineCollapsed ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" /></button>
+          <div class="library-heading">
+            <button type="button" v-on="libraryMenuEvents(item.kb)" class="library-row" :title="item.kb.name" :class="{ active: selected === item.kb.id }"
+              :aria-current="selected === item.kb.id && !activeDocumentId ? 'page' : undefined"
+              :aria-expanded="inlineTreeLibraryId === item.kb.id && !managementOpen ? !inlineCollapsed : undefined"
+              :aria-controls="inlineTreeLibraryId === item.kb.id && !managementOpen ? `${paneId}-inline-directory` : undefined"
+              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><small>{{ item.count }}</small><i v-if="inlineTreeLibraryId === item.kb.id && !managementOpen" :class="inlineCollapsed ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" /></button>
+            <button v-if="narrow" type="button" class="icon-button library-more" :aria-label="`${item.kb.name}的操作`" aria-haspopup="menu" @click="showLibraryMenu($event, item.kb)"><i class="ri-more-line" aria-hidden="true" /></button>
+          </div>
           <div v-if="inlineTreeLibraryId === item.kb.id" v-show="!inlineCollapsed && !managementOpen" :id="`${paneId}-inline-directory`" :ref="element => setInlineHost(item.kb.id, element)" />
         </div>
-        <p v-if="!libraries.length && data.loadStates.knowledge === 'loaded'" class="navigation-empty">在这里整理你的知识</p>
+        <p v-if="!libraries.length && !removed.length && data.loadStates.knowledge === 'loaded'" class="navigation-empty">在这里整理你的知识</p>
+        <template v-if="removed.length">
+          <button type="button" class="library-row removed-toggle" :aria-expanded="showRemoved" @click="showRemoved = !showRemoved">
+            <i class="ri-eye-off-line" aria-hidden="true" /><span>已移除</span><small>{{ removed.length }}</small>
+            <i :class="showRemoved ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" aria-hidden="true" />
+          </button>
+          <template v-if="showRemoved">
+            <button v-for="kb in removed" :key="kb.id" type="button" class="library-row restore-library" :title="`恢复显示「${kb.name}」`"
+              :aria-label="`恢复显示「${kb.name}」`" :disabled="busy || !!visibilityError" @click="changeVisibility(kb.id, false)">
+              <i :class="kb.icon" aria-hidden="true" /><span>{{ kb.name }}</span><small>恢复显示</small>
+            </button>
+          </template>
+        </template>
+        <div v-if="visibilityError" class="navigation-empty" role="alert">
+          知识库显示设置 · {{ visibilityError }}
+          <WaoButton variant="ghost" @click="retry()">重试</WaoButton>
+        </div>
       </nav>
       <PaneResizeHandle v-if="!narrow && librariesExpanded && !documentFocus" :storage-key="`wao:knowledge-list-width:${session.account?.accountId ?? ''}:${session.userId}`" label="知识库清单宽度" :default-width="defaultLibraryWidth" :max="520" @resize="libraryWidth = $event" />
     </aside>
@@ -306,7 +360,7 @@ async function create() {
           </header>
           <div v-if="(data.loadStates.knowledge === 'loading' || data.loadStates.knowledge === 'idle') && !libraries.length" class="wao-read-placeholder" aria-busy="true"></div>
           <WaoEmptyState v-else-if="data.loadStates.knowledge === 'error'" title="知识库读取失败" :description="data.recoveringDomains?.has('knowledge') ? '连接暂时不稳定，正在自动重新读取…' : libraries.length ? '以下为上次读取的目录，请重试获取最新内容。' : '请检查连接后重试。'" icon="ri-error-warning-line" role="alert"><template v-if="!data.recoveringDomains?.has('knowledge')" #actions><WaoButton @click="data.retryDomain('knowledge')">重新读取知识库</WaoButton></template></WaoEmptyState>
-          <WaoEmptyState v-else-if="!index.length" :title="keyword ? '没有匹配的内容' : '还没有知识库'" :description="keyword ? '换个关键词，或清除搜索查看全部内容。' : '创建一个知识库，开始整理文档。'"><template #actions><WaoButton v-if="keyword" @click="clearSearch">清除搜索</WaoButton><WaoButton v-else @click="startCreate">新增知识库</WaoButton></template></WaoEmptyState>
+          <WaoEmptyState v-else-if="!index.length" :title="keyword ? '没有匹配的内容' : removed.length ? '暂无显示的知识库' : '还没有知识库'" :description="keyword ? '换个关键词，或清除搜索查看全部内容。' : removed.length ? '可从知识库清单底部的「已移除」恢复显示。' : '创建一个知识库，开始整理文档。'"><template #actions><WaoButton v-if="keyword" @click="clearSearch">清除搜索</WaoButton><WaoButton v-else @click="startCreate">新增知识库</WaoButton></template></WaoEmptyState>
           <template v-if="view === 'directory'">
             <section v-for="item in index" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="index-library">
               <header class="index-library-header"><button type="button" class="library-title" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button><span class="library-count">{{ item.count }} 篇文档</span></header>
@@ -328,6 +382,7 @@ async function create() {
       </section>
     </main>
     <ContextActionMenu ref="libraryMenu" />
+    <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
     <KnowledgeTrashDialog v-if="trashOpen" @close="trashOpen = false" @restored="data.refreshKnowledge()" />
     <SettingsDialogShell v-if="creating" title="新增知识库" width="520px" height="auto" :close-disabled="saving" @close="creating = false">
       <form class="create-form" @submit.prevent="create"><WaoField label="名称" required v-slot="field"><input :id="field.id" v-model="name" :disabled="saving" required autofocus /></WaoField><WaoField label="简介" v-slot="field"><textarea :id="field.id" v-model="description" :disabled="saving" rows="2" /></WaoField><KnowledgeIconPicker v-model="icon" :disabled="saving" /><p v-if="error" role="alert">{{ error }}</p><WaoButton type="submit" :loading="saving" :disabled="!name.trim()">{{ saving ? '创建中…' : '创建' }}</WaoButton></form>
@@ -356,9 +411,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .library-row.active { background: var(--wao-primary-soft); color: var(--wao-primary-text); font-weight: var(--wao-weight-heading); }
 .library-row > i { flex-shrink: 0; }
 .library-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-heading { display: flex; align-items: center; }
+.library-heading .library-row { flex: 1; min-width: 0; }
+.library-more { flex-basis: 44px; min-height: 44px; }
+.removed-toggle { margin-top: var(--wao-space-2); color: var(--wao-text-3); }
 .library-entry { flex-shrink: 0; min-width: 0; }
 .library-list small, .navigation-label, .navigation-empty, .tree-search-hint { color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }
 .library-list small { font-variant-numeric: tabular-nums; }
+.restore-library small { color: var(--wao-primary-text); flex-shrink: 0; }
 .navigation-label { display: flex; justify-content: space-between; margin: 12px var(--wao-space-1) 4px; }
 .navigation-empty, .tree-search-hint { padding: var(--wao-space-1); overflow-wrap: anywhere; }
 .home-directory { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; max-width: 35%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-card); }

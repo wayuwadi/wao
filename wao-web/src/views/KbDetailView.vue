@@ -18,6 +18,7 @@ import ConversationArchiveEntry from '@/components/capabilities/ConversationArch
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
 import { useConfirmAction } from '@/composables/confirmAction'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import { knowledgeCreateItems, directoryParents, directoryRows, groupLevelExpansion, type DirectoryNode } from '@/utils/knowledgeDirectory'
@@ -1164,27 +1165,9 @@ function removeFolder(folderId: string) {
     toast(`已把「${folder.name}」放进回收站，7 天内可恢复`, 'ri-delete-bin-line')
   } })
 }
-/**
- * 删掉整个知识库并回到列表。
- *
- * <p>入口放在这里是因为：新建知识库后会直接进详情页，此前想删只能退回列表、
- * 在卡片上找齿轮 —— 找不到就等于删不掉。删除同样是软删除，7 天内可恢复。
- */
+const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
 function removeKb() {
-  const target = kb.value
-  if (!target) return
-  const name = target.name
-  const identity = currentIdentity()
-  confirmAction({ title: '删除知识库', description: `将「${name}」及其中全部文档（包括已归档）放入回收站？7 天内可恢复。`, confirmLabel: '移入回收站', run: async () => {
-    if (identity !== currentIdentity()) return
-    try { await data.deleteKb(target.id) }
-    catch { throw new Error('知识库删除失败，内容仍然保留，请重试。') }
-    if (identity !== currentIdentity()) return
-    if (kbId.value === target.id) kbSettingsOpen.value = false
-    const next = tabs.close(`kb:${target.id}`)
-    if (kbId.value === target.id) await router.push(next?.path ?? '/knowledge?home=1')
-    toast(`已把「${name}」放进回收站，7 天内可恢复`, 'ri-delete-bin-line')
-  } })
+  if (kb.value && canManageKb.value) confirmDeleteKb(kb.value, () => { kbSettingsOpen.value = false })
 }
 
 function removeDoc(id: string) {
@@ -1374,7 +1357,7 @@ watch(kbId, () => { treeQuery.value = ''; homeOrder.value = 'directory'; for (co
 function isHomeGroupOpen(id: string) { return !!homeSearch.value || homeFolderOpen[id] !== false }
 const kbSettingsOpen = ref(false)
 const kbIconPickerExpanded = ref(false)
-const canManageKb = computed(() => !data.apiLive || kb.value?.ownerId === session.userId)
+const canManageKb = computed(() => kb.value?.ownerId ? kb.value.ownerId === session.userId : !data.apiLive)
 const kbSettings = reactive({ name: '', desc: '', icon: '', perm: '仅自己' })
 const kbSettingsBusy = ref(false)
 const kbSettingsError = ref('')

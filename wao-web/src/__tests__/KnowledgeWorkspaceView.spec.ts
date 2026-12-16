@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { fetchPreference, savePreference } from '@/api/favorites'
 import Workspace from '@/views/KnowledgeWorkspaceView.vue'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useNavStore } from '@/stores/nav'
@@ -9,6 +10,9 @@ import { useSessionStore } from '@/stores/session'
 import KbDetailView from '@/views/KbDetailView.vue'
 import KnowledgeDirectoryTree from '@/components/knowledge/KnowledgeDirectoryTree.vue'
 import type { Doc, KnowledgeBase } from '@/types'
+vi.mock('@/api/favorites', async original => ({
+  ...await original<typeof import('@/api/favorites')>(), fetchPreference: vi.fn(), savePreference: vi.fn(),
+}))
 vi.mock('@/views/KbDetailView.vue', () => ({ default: { template: '<textarea class="editor" />' } }))
 enableAutoUnmount(afterEach)
 describe('知识库工作区', () => {
@@ -17,6 +21,8 @@ describe('知识库工作区', () => {
   const originalMatchMedia = window.matchMedia
   beforeEach(() => {
     localStorage.clear(); sessionStorage.clear(); setActivePinia(createPinia())
+    vi.mocked(fetchPreference).mockReset().mockResolvedValue('')
+    vi.mocked(savePreference).mockReset().mockResolvedValue(undefined)
     mobile = false; mediaListeners.clear()
     window.matchMedia = ((query: string) => ({
       get matches() { return query === '(max-width: 900px)' && mobile },
@@ -38,6 +44,128 @@ describe('知识库工作区', () => {
     const wrapper = mount(Workspace, { attachTo: document.body, global:{ plugins:[router], stubs:{ KnowledgeIconPicker:true, teleport:true } } })
     return { data, router, wrapper }
   }
+  async function sharedSetup() {
+    useSessionStore().account = { accountId: 'account', member: { id: 'reader' } } as never
+    const result = await setup()
+    const { data } = result
+    data.apiLive = true
+    data.kbs = [
+      { ...data.kbs[0]!, id: 'shared', name: '共享资料', ownerId: 'writer', notes: false },
+      { ...data.kbs[1]!, id: 'mine', name: '个人资料', ownerId: 'reader', notes: false },
+    ]
+    await flushPromises()
+    return result
+  }
+  const hideAction = '[role="menuitem"][aria-label="从我的知识库移除"]'
+  const deleteAction = '[role="menuitem"][aria-label="删除知识库"]'
+  const submitAction = '.confirmation-actions button:last-child'
+  const sharedRow = '.library-row[title="共享资料"]'
+
+  it('共享成员移除当前库只保存个人偏好，保留草稿，恢复显示不改变原库', async () => {
+    const { wrapper, data, router } = await sharedSetup()
+    const remove = vi.spyOn(data, 'deleteKb')
+    const doc = data.kbs[0]!.folders.flatMap(folder => folder.docs)[0]!
+    data.docEdits[doc] = { title: '保留的草稿', text: '草稿正文' }
+    const resume = 'wao-knowledge-last-document-v1:account:reader'
+    localStorage.setItem(resume, JSON.stringify({ kb: 'shared', doc }))
+    await router.push({ path: '/knowledge', query: { kb: 'shared', doc } })
+    await wrapper.get(sharedRow).trigger('keydown', { key: 'F10', shiftKey: true })
+    expect(wrapper.find(deleteAction).exists()).toBe(false)
+    await wrapper.get(hideAction).trigger('click')
+    expect(wrapper.get('.confirmation-copy').text()).toContain('其他成员不受影响')
+    expect(savePreference).not.toHaveBeenCalled()
+    vi.mocked(fetchPreference).mockResolvedValue('["other"]')
+    await wrapper.get(submitAction).trigger('click'); await flushPromises()
+    expect(savePreference).toHaveBeenCalledWith('knowledge-hidden-v1', '["other","shared"]')
+    expect(router.currentRoute.value.query).toEqual({ home: '1' })
+    expect(localStorage.getItem(resume)).toBeNull()
+    expect(wrapper.find(sharedRow).exists()).toBe(false)
+    expect(wrapper.get('.knowledge-home').text()).not.toContain('共享资料')
+    expect(wrapper.get('.all-tree').text()).not.toContain('共享资料')
+    await wrapper.get('.home-views button:last-child').trigger('click')
+    expect(wrapper.get('.recent-documents').text()).not.toContain('保留的草稿')
+    expect(data.docEdits[doc]?.text).toBe('草稿正文')
+    expect(data.kbById('shared')).toBeDefined()
+    vi.mocked(fetchPreference).mockResolvedValue('["other","shared"]')
+    await wrapper.get('.removed-toggle').trigger('click')
+    await wrapper.get('.restore-library').trigger('click'); await flushPromises()
+    expect(savePreference).toHaveBeenLastCalledWith('knowledge-hidden-v1', '["other"]')
+    expect(wrapper.get(sharedRow).text()).toContain('共享资料')
+    expect(wrapper.find('.removed-toggle').exists()).toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('所有者仅能在库级菜单确认删除，取消与失去权限都不提交', async () => {
+    const { wrapper, data } = await sharedSetup()
+    const remove = vi.spyOn(data, 'deleteKb').mockResolvedValue(undefined)
+    await wrapper.get('.index-row').trigger('contextmenu')
+    expect(wrapper.find(hideAction).exists()).toBe(false)
+    const row = wrapper.get('.library-row[title="个人资料"]')
+    await row.trigger('contextmenu')
+    expect(wrapper.find(hideAction).exists()).toBe(false)
+    await wrapper.get(deleteAction).trigger('click')
+    expect(wrapper.get('.confirmation-copy').text()).toContain('7 天内可恢复')
+    await wrapper.get('.confirmation-actions button').trigger('click')
+    expect(remove).not.toHaveBeenCalled()
+    await row.trigger('contextmenu'); await wrapper.get(deleteAction).trigger('click')
+    data.kbs[1]!.ownerId = 'other'
+    await wrapper.get(submitAction).trigger('click'); await flushPromises()
+    expect(wrapper.get('.confirmation-error').text()).toContain('无权管理')
+    expect(remove).not.toHaveBeenCalled()
+    await wrapper.get('.confirmation-actions button').trigger('click')
+    data.kbs[1]!.ownerId = 'reader'
+    await row.trigger('contextmenu'); await wrapper.get(deleteAction).trigger('click')
+    await wrapper.get(submitAction).trigger('click'); await flushPromises()
+    expect(remove).toHaveBeenCalledWith('mine')
+    expect(savePreference).not.toHaveBeenCalled()
+  })
+
+  it('窄屏移除失败保留本机选择，重试后切换成员不会串用隐藏记录', async () => {
+    mobile = true
+    const { wrapper } = await sharedSetup()
+    vi.mocked(savePreference).mockRejectedValueOnce(new Error('offline'))
+    await wrapper.get('[aria-label="选择知识库"]').trigger('click')
+    await wrapper.get('[aria-label="共享资料的操作"]').trigger('click')
+    await wrapper.get(hideAction).trigger('click')
+    await wrapper.get(submitAction).trigger('click'); await flushPromises()
+    expect(wrapper.get('.libraries [role="alert"]').text()).toContain('本机选择已保留')
+    expect(wrapper.find(sharedRow).exists()).toBe(false)
+    await wrapper.get('.libraries [role="alert"] button').trigger('click'); await flushPromises()
+    expect(savePreference).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.libraries [role="alert"]').exists()).toBe(false)
+    useSessionStore().account = { accountId: 'second', member: { id: 'other' } } as never
+    await flushPromises()
+    expect(wrapper.find(sharedRow).exists()).toBe(true)
+    expect(wrapper.find('.removed-toggle').exists()).toBe(false)
+  })
+
+  it('确认后切换账号，迟到的偏好读取不能写入新账号或跳转', async () => {
+    const { wrapper, router } = await sharedSetup()
+    await router.push('/knowledge?kb=shared')
+    let finish!: (value: string) => void
+    vi.mocked(fetchPreference).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await wrapper.get(sharedRow).trigger('contextmenu')
+    await wrapper.get(hideAction).trigger('click')
+    await wrapper.get(submitAction).trigger('click')
+    useSessionStore().account = { accountId: 'second', member: { id: 'reader' } } as never
+    finish('[]'); await flushPromises()
+    expect(savePreference).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.query.kb).toBe('shared')
+    expect(wrapper.find('.confirmation-copy').exists()).toBe(false)
+    expect(wrapper.find(sharedRow).exists()).toBe(true)
+  })
+
+  it('初次加载个人偏好失败时不覆盖远端，恢复后仅隐藏非本人所有的库', async () => {
+    vi.mocked(fetchPreference).mockRejectedValueOnce(new Error('offline'))
+    const { wrapper } = await sharedSetup()
+    await wrapper.get(sharedRow).trigger('contextmenu')
+    expect(wrapper.get(hideAction).attributes('disabled')).toBeDefined()
+    vi.mocked(fetchPreference).mockResolvedValue('["mine","shared"]')
+    await wrapper.get('.libraries [role="alert"] button').trigger('click'); await flushPromises()
+    expect(wrapper.find(sharedRow).exists()).toBe(false)
+    expect(wrapper.find('.library-row[title="个人资料"]').exists()).toBe(true)
+    expect(savePreference).not.toHaveBeenCalled()
+  })
   it('首页汇总目录，选择文档后同一编辑器在清单折叠时保留', async () => {
     const { wrapper, router } = await setup()
     expect(wrapper.find('.home-directory').exists()).toBe(true)

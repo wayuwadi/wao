@@ -25,3 +25,13 @@ export function installKnowledgeResume(router: Router, identity: () => string) {
   })
   return () => { removeBefore(); removeAfter() }
 }
+
+/** 移除共享库后，普通导航不再自动打开该库上次阅读的文档。 */
+export function forgetKnowledgeResume(identity: string, ids: ReadonlySet<string>) {
+  if (!identity || !ids.size) return
+  const key = 'wao-knowledge-last-document-v1:' + identity
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null')
+    if (saved && ids.has(saved.kb)) localStorage.removeItem(key)
+  } catch { /* 不可用的浏览器存储不影响个人清单。 */ }
+}
