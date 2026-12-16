@@ -612,7 +612,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const router = createTestRouter()
     await router.push('/communication')
     const wrapper = mount(CommunicationView, {
-      global: { plugins: [router], stubs: { RoomThread: true, ConversationSky: true } },
+      global: { plugins: [router], stubs: { RoomThread: true } },
     })
     await flushPromises()
 

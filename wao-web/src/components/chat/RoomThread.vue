@@ -7,6 +7,9 @@ import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbo
 import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import PresenceBadge from './PresenceBadge.vue'
+import { drinkBody, drinkHtml } from '@/stores/waterReminder'
+import WaterMessageEffect from './WaterMessageEffect.vue'
+import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectWaterStatus from './DirectWaterStatus.vue'
 import { roomReadTarget, useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -72,7 +75,7 @@ const props = defineProps<{
   visible: boolean
   focusMessage?: number
 }>()
-const emit = defineEmits(['back', 'appearance', 'group', 'shine', 'contacts'])
+const emit = defineEmits(['back', 'group', 'contacts'])
 const store = useConversations(),
   session = useSessionStore(),
   data = useDataStore(),
@@ -243,11 +246,9 @@ const canSaveEdit = computed(() => editChanged.value && !editBlocker.value &&
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
-const query = ref(''),
-  results = ref<im.Message[]>([]),
-  searching = ref(false),
-  found = ref(false),
-  highlight = ref(0)
+const deviceAnchor = ref<HTMLButtonElement>()
+const deviceOpen = ref(false)
+const highlight = ref(0)
 const avatarFor = (member: string) => {
   const version = props.people.find(p => p.memberId === member)?.avatarVersion
   return version ? store.resolveAvatar(im.avatarUrl(member,version)) : undefined
@@ -276,7 +277,7 @@ const peerVersionTooltip = computed(() => {
         : '桌面端'
   const latest = store.state.latestClientVersion
   if (peer.value?.clientOutdated) {
-    return `${platform} v${version}${latest ? `（最新版本 v${latest}）` : ''}，点击填入升级提醒`
+    return `${platform} v${version}${latest ? `（最新版本 v${latest}）` : ''}，可填入升级提醒`
   }
   return `${platform} v${version}（已是最新版本）`
 })
@@ -603,8 +604,7 @@ const draft = ref(''),
   emojis = ['👍', '❤️', '😂', '🎉', '👀', '✅']
 let alive = true,
   request = 0,
-  readTo = props.room.readSeq,
-  searchId = 0
+  readTo = props.room.readSeq
 const calls = useRoomCall()
 const call = computed(() => !!calls.active && !calls.mini)
 const offer = computed(() => store.state.calls.find((c) => c.roomId === id))
@@ -1231,6 +1231,8 @@ let engaged = false,
   readPending = 0,
   writingRead = false
 let readTimer: ReturnType<typeof setTimeout> | undefined
+const streamCovered = ref(false)
+function syncStreamVisibility() { streamCovered.value = drawerCoversStream() }
 function drawerCoversStream() {
   if (!drawer.value) return false
   const el = stream.value?.closest('.im')?.querySelector('.im-drawer')
@@ -1441,7 +1443,7 @@ async function reload() {
         pageAttachments.value = []
         rows.value = []
         summary.value = ''
-        results.value = []
+        if (drawer.value === 'find') drawer.value = ''
         void store.refresh()
       }
     }
@@ -1478,11 +1480,35 @@ async function history() {
 }
 let jumpRequest = 0
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
-async function jump(seq: number, imageIndex?: number) {
+async function locateHistory(seq: number) {
+  if (older.value) return
+  const target = ++jumpRequest
+  if (drawerCoversStream()) drawer.value = ''
+  if (groupTabActive.value) groupTabs.value?.openMessages()
+  if (expanded.value) expanded.value = false
+  await nextTick()
+  if (!active() || !props.visible || target !== jumpRequest) return
+  // Fetch the surrounding page directly, without walking through years of chat.
+  if (!rows.value.some(m => m.seq === seq)) {
+    resetIntent()
+    away.value = true
+    const previousEnd = pageEnd.value
+    pageEnd.value = Math.min(seq + 29, Math.max(seq, props.room.lastSeq))
+    await reload()
+    if (!active() || target !== jumpRequest) return
+    if (!rows.value.some(m => m.seq === seq)) {
+      pageEnd.value = previousEnd
+      failure.value = '暂时无法定位原消息'
+      return
+    }
+  }
+  await jump(seq, undefined, true)
+}
+async function jump(seq: number, imageIndex?: number, keepPanel = false) {
   const key = ++jumpRequest
   clearTimeout(highlightTimer)
   highlight.value = 0
-  drawer.value = ''
+  if (!keepPanel) drawer.value = ''
   messageMenu.value?.close()
   while (active() && key === jumpRequest && hasOlder.value && !older.value && (rows.value[0]?.seq || 0) > seq) {
     if (!(await history())) break
@@ -1867,7 +1893,6 @@ async function recallMessage(message: im.Message, pending?: Outgoing) {
     reactions.value = updated.reactions
     pageAttachments.value = updated.attachments ?? []
     selected.value = selected.value.filter(s => s !== seq)
-    results.value = results.value.filter(result => result.seq !== seq)
   } catch (e) {
     if (pending) outbox.clearPendingRecall(pending.draft.nonce)
     if (active()) failure.value = reporting(e)
@@ -1934,22 +1959,6 @@ function panel(key: string) {
   messageMenu.value?.close()
   failure.value = ''
 }
-async function search() {
-  const key = ++searchId
-  searching.value = true
-  failure.value = ''
-  try {
-    const p = await im.messages(id, undefined, query.value)
-    if (key === searchId) {
-      results.value = p.messages
-      found.value = true
-    }
-  } catch (e) {
-    failure.value = reporting(e)
-  } finally {
-    if (key === searchId) searching.value = false
-  }
-}
 function prepare(single?: number) {
   if (thinking.value) return
   if (single) selected.value = [single]
@@ -2003,7 +2012,6 @@ async function organize() {
   }
   thinking.value = true
   failure.value = ''
-  emit('shine')
   try {
     const result = await im.summarize(id, seqs)
     if (active() && key === selectionKey(chosen.value)) {
@@ -2188,13 +2196,14 @@ function updateReadingLock() {
 }
 watch(previewSource, updateReadingLock, { flush: 'post' })
 watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
+  syncStreamVisibility()
   updateReadingLock()
   autoReadVisible()
 }, { flush: 'post' })
 let streamResize: ResizeObserver | undefined
 onMounted(() => {
   if (stream.value && typeof ResizeObserver !== 'undefined') {
-    streamResize = new ResizeObserver(followLatest)
+    streamResize = new ResizeObserver(() => { syncStreamVisibility(); followLatest() })
     streamResize.observe(stream.value)
   }
   void prepareChatEmoji()
@@ -2272,28 +2281,31 @@ onBeforeUnmount(() => {
         >
           {{ people.length }} 人
         </button>
-        <template v-else-if="peer?.clientVersion">
-          <button
-            v-if="peer.clientOutdated"
-            type="button"
-            class="im-peer-version im-peer-version-outdated"
-            :aria-label="`v${peer.clientVersion} · 未升级`"
-            :title="peerVersionTooltip"
-            @click.stop="prefillUpgradeReminder"
-          >
-            <i class="ri-arrow-up-circle-line" aria-hidden="true" />
-            <span>v{{ peer.clientVersion }} · 未升级</span>
+        <button v-else ref="deviceAnchor" type="button" class="im-icon im-device"
+          :class="{ outdated: peer?.clientOutdated }" aria-label="在线状态与双方版本" :aria-expanded="deviceOpen"
+          aria-haspopup="dialog" :title="[peerVersionTooltip, ownVersion?.label].filter(Boolean).join(' · ') || '在线状态与双方版本'"
+          @click="deviceOpen = !deviceOpen">
+          <i :class="store.presenceFor(peer?.memberId) === 'MOBILE' ? 'ri-smartphone-line' : 'ri-computer-line'" aria-hidden="true" />
+          <PresenceBadge dot :state="store.presenceFor(peer?.memberId)" />
+        </button>
+        <WaoPopover v-if="room.direct && deviceOpen && deviceAnchor" :anchor="deviceAnchor" align-start
+          width="min(290px, calc(100vw - 16px))" class="im-device-details" aria-label="在线状态与双方版本"
+          @close="deviceOpen = false">
+          <div class="im-row">
+            <b class="im-clip">{{ title }}</b>
+            <PresenceBadge :state="store.presenceFor(peer?.memberId)" />
+          </div>
+          <div class="im-peer-version" :title="peerVersionTooltip">
+            {{ peer?.clientVersion ? '对方 v' + peer.clientVersion : '对方版本未知' }}
+          </div>
+          <div v-if="ownVersion" class="im-own-version" :title="ownVersion.title">{{ ownVersion.label }}</div>
+          <button v-if="peer?.clientOutdated && peer.clientVersion" class="im-peer-version-outdated"
+            type="button" @click="deviceOpen = false; prefillUpgradeReminder()">
+            <i class="ri-arrow-up-circle-line" aria-hidden="true" /> 未升级 · 填入升级提醒
           </button>
-          <span v-else class="im-peer-version" :title="peerVersionTooltip">
-            v{{ peer.clientVersion }}
-          </span>
-        </template>
-        <PresenceBadge v-if="room.direct" :state="store.presenceFor(peer?.memberId)" />
+        </WaoPopover>
       </div>
       <DirectWaterStatus v-if="peer" :key="room.id" :room="room" :peer="peer" :mine="selfParticipant" />
-      <span v-if="room.direct && ownVersion" class="im-peer-version im-own-version" :title="ownVersion.title">
-        {{ ownVersion.label }}
-      </span>
       <button
         class="im-icon im-wide"
         aria-label="语音通话"
@@ -2309,12 +2321,6 @@ onBeforeUnmount(() => {
         @click="startCall(true)"
       >
         <WaoActionIcon icon="ri-video-on-line" tone="success" />
-      </button>
-      <button class="im-icon im-wide" aria-label="外观" @click="emit('appearance')">
-        <WaoActionIcon icon="ri-palette-line" />
-      </button>
-      <button class="im-icon" aria-label="搜索聊天" @click="panel('find')">
-        <WaoActionIcon icon="ri-search-2-line" />
       </button>
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">
         <WaoActionIcon icon="ri-more-fill" />
@@ -2390,6 +2396,9 @@ onBeforeUnmount(() => {
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
             <template v-else>
               <div class="im-bubble-line">
+                <WaterMessageEffect v-if="room.direct && !pending && m.body === drinkBody && m.richBody === drinkHtml"
+                  :scope="JSON.stringify([account, me, id, room.joinedSeq])" :seq="m.seq"
+                  :visible="visible && !expanded && !call && !previewSource && !urgentOpen && !streamCovered" />
                 <div class="im-bubble" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
@@ -2650,6 +2659,10 @@ onBeforeUnmount(() => {
         </WaoPopover>
         <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><WaoActionIcon icon="ri-attachment-2" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><WaoActionIcon icon="ri-add-circle-line" tone="accent" /></button>
+        <button type="button" class="im-icon" title="查找聊天记录" aria-label="查找聊天记录"
+          :aria-pressed="drawer === 'find'" @click="panel('find')">
+          <WaoActionIcon icon="ri-chat-search-line" />
+        </button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
         <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
@@ -2701,15 +2714,15 @@ onBeforeUnmount(() => {
       </template>
     </SettingsDialogShell>
   </section>
-  <aside v-if="drawer" class="im-drawer im-scroll">
+  <ChatHistoryPanel v-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
+    @close="drawer = ''" @locate="locateHistory" />
+  <aside v-else-if="drawer" class="im-drawer im-scroll">
     <header class="im-row">
       <button v-if="drawer==='profile'||drawer==='bots'" class="im-icon" aria-label="返回会话设置" @click="drawer='info'"><i class="ri-arrow-left-s-line"/></button>
       <b class="im-grow">{{
         drawer === 'ai'
           ? 'AI 整理'
-          : drawer === 'find'
-            ? '搜索聊天'
-            : drawer === 'forward'
+          : drawer === 'forward'
               ? '转发文字'
               : drawer === 'thread'
                 ? '引用讨论'
@@ -2720,23 +2733,7 @@ onBeforeUnmount(() => {
       </button>
     </header>
     <p v-if="failure" role="alert">{{ failure }}</p>
-    <template v-if="drawer === 'find'">
-      <form class="im-row" @submit.prevent="search">
-        <input
-          v-model="query"
-          class="im-field im-grow"
-          type="search"
-          placeholder="搜索本会话"
-          maxlength="120"
-        /><WaoButton type="submit" :loading="searching">搜索</WaoButton>
-      </form>
-      <p v-if="found && !results.length">未找到消息</p>
-      <button v-for="m in results" :key="m.seq" class="im-result" @click="jump(m.seq)">
-        <small>{{ m.author }} · {{ time(m.createdAt) }}</small
-        >{{ body(m) }}
-      </button>
-    </template>
-    <template v-else-if="drawer === 'forward'">
+    <template v-if="drawer === 'forward'">
       <p class="im-caption">选择目标会话，确认后只转发文字。</p>
       <button
         v-for="target in store.state.rooms.filter((r) => r.id !== id)"

@@ -10,7 +10,6 @@ import { avatarUrl, filteredRooms, configure, organizeRoom, createRoom, type Roo
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { usePageVisibility } from '@/composables/pageVisibility'
-import { useTheme } from '@/composables/theme'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import type { ContextAction } from '@/types/contextAction'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
@@ -18,7 +17,6 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { actionIconArtwork } from '@/config/actionIcons'
 import RoomThread from '@/components/chat/RoomThread.vue'
-import ConversationSky from '@/components/chat/ConversationSky.vue'
 import type { Member } from '@/types'
 import '@/styles/communication.css'
 
@@ -32,7 +30,6 @@ const session = useSessionStore(),
   store = useConversations(),
   router = useRouter(),
   pageVisible = usePageVisibility()
-const { effective, setTheme, mode: useMode } = useTheme()
 const me = computed(() => session.userId)
 const webPermission = ref(typeof Notification !== 'undefined' ? Notification.permission : undefined)
 const browserNotifications =
@@ -55,8 +52,7 @@ function fold(value: boolean) {
 }
 const active = ref(''),
   list = ref(false),
-  creating = ref(false),
-  appearance = ref(false)
+  creating = ref(false)
 const query = ref(''),
   filter = ref('全部'),
   contacts = ref<Member[]>([]),
@@ -89,10 +85,6 @@ const loading = ref(false),
   problem = ref(''),
   nonce = ref(''),
   root = ref<HTMLElement>()
-const skin = ref('经典'),
-  fx = ref(2),
-  skins = ['经典', '极光', '冰川', '纸墨', '森林', '星云']
-const sky = ref<InstanceType<typeof ConversationSky>>()
 const target = ref('')
 const current = computed(() => target.value ? undefined : store.state.rooms.find((r) => r.id === active.value))
 function targetMessage(roomId: string) {
@@ -202,7 +194,6 @@ function open(id: string, locateMessage = false) {
   }
   list.value = false
   creating.value = false
-  appearance.value = false
   problem.value = ''
   preference('last', id)
   if (existingThread) void existingThread.focusComposer({ showMessages: true, revealMessage: locateMessage })
@@ -292,11 +283,7 @@ watch(
     query.value = ''
     title.value = ''
     problem.value = ''
-    appearance.value = false
     folded.value = preference('folded') === 'true'
-    const value = preference('skin')
-    skin.value = value && skins.includes(value) ? value : '经典'
-    fx.value = Number(preference('fx') ?? 2)
     if (me.value) restore()
   },
   { immediate: true },
@@ -382,21 +369,9 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="bounded-workspace im"
-    :class="{ 'im-list': list || !current || creating, 'im-no-fx': !fx, 'im-folded': folded && !!current && !creating, 'im-detached': detached }"
-    :data-skin="skin"
-    @keydown.esc="
-      () => {
-        appearance = false
-        creating = false
-      }
-    "
+    :class="{ 'im-list': list || !current || creating, 'im-folded': folded && !!current && !creating, 'im-detached': detached }"
+    @keydown.esc="creating = false"
   >
-    <ConversationSky
-      v-if="skin === '极光' && fx"
-      ref="sky"
-      :dynamic="fx === 2"
-      :dark="effective === 'dark'"
-    />
     <div v-if="folded && current && !creating" class="im-list-rail">
       <button class="im-icon" title="展开会话列表" aria-label="展开会话列表" @click="fold(false)"><WaoActionIcon icon="ri-sidebar-unfold-line" /></button>
     </div>
@@ -516,7 +491,6 @@ onBeforeUnmount(() => {
       :focus-message="focusMessage"
       @contacts="loadContacts"
       @back="list = true"
-      @appearance="appearance = !appearance"
       @group="
         () => {
           start(
@@ -526,7 +500,6 @@ onBeforeUnmount(() => {
           )
         }
       "
-      @shine="sky?.play()"
     />
     <div v-else class="im-blank">
       <p v-if="target && !store.error" role="status">正在打开会话…</p>
@@ -543,68 +516,5 @@ onBeforeUnmount(() => {
     <div v-if="store.error" role="alert" class="im-error">
       {{ store.error }} · 将自动重试 <button @click="store.refresh">重试</button>
     </div>
-    <template v-if="appearance">
-      <button class="im-shade" aria-label="关闭外观" @click="appearance = false" />
-      <section class="im-pop im-look">
-        <header class="im-row">
-          <b class="im-grow">消息外观</b
-          ><button aria-label="关闭" class="im-icon" @click="appearance = false">
-            <i class="ri-close-line" />
-          </button>
-        </header>
-        <div class="im-skins">
-          <button
-            v-for="s in skins"
-            :key="s"
-            :data-skin="s"
-            :aria-pressed="s === skin"
-            @click="
-              () => {
-                skin = s
-                preference('skin', s)
-              }
-            "
-          >
-            <span />{{ s }}
-          </button>
-        </div>
-        <div class="im-row im-tabs">
-          <button
-            v-for="v in ['light', 'dark', 'system'] as const"
-            :key="v"
-            :aria-pressed="useMode === v"
-            @click="setTheme(v)"
-          >
-            {{ v === 'light' ? '日间' : v === 'dark' ? '夜间' : '跟随系统' }}
-          </button>
-        </div>
-        <div class="im-row im-tabs">
-          <button
-            v-for="(label, index) in ['关闭', '柔光', '动态']"
-            :key="label"
-            :aria-pressed="fx === index"
-            @click="
-              () => {
-                fx = index
-                preference('fx', String(index))
-              }
-            "
-          >
-            {{ label }}
-          </button>
-          <button
-            v-if="skin === '极光' && fx === 2"
-            @click="
-              () => {
-                appearance = false
-                sky?.play()
-              }
-            "
-          >
-            追光
-          </button>
-        </div>
-      </section>
-    </template>
   </section>
 </template>

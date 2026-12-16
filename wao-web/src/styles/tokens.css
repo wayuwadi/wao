@@ -508,17 +508,12 @@
   --wao-danger-strong:#ff9999;
 }
 
-/* 消息内独立选择色系，明暗跟随 WAO。 */
+/* 消息和截图工作室的明暗配色跟随 WAO。 */
 :root {
-  --wao-im-sky: #f0f6ff;
   --wao-im-selected: #e4edfc;
   --wao-im-outgoing: #d2e3ff;
-  --wao-im-mint: #43cbbc;
   --wao-im-violet: #7765ed;
   --wao-im-ice: #369ed4;
-  --wao-im-paper: #bf8849;
-  --wao-im-forest: #439875;
-  --wao-im-nebula: #b16fce;
 
   /* 截图与贴图工作室 HUD */
   --wao-shot-hud-bg: rgba(255, 255, 255, 0.94);
@@ -534,15 +529,10 @@
   --wao-shot-pin-bg: rgba(255, 255, 255, 0.98);
 }
 :root[data-theme='dark'] {
-  --wao-im-sky: #0a1023;
   --wao-im-selected: #253856;
   --wao-im-outgoing: #264575;
-  --wao-im-mint: #72eedb;
   --wao-im-violet: #9d97ff;
   --wao-im-ice: #7ad0fe;
-  --wao-im-paper: #e4af70;
-  --wao-im-forest: #79dca6;
-  --wao-im-nebula: #dba3f4;
 
   /* 截图与贴图工作室 HUD（深色模式） */
   --wao-shot-hud-bg: rgba(26, 28, 36, 0.94);

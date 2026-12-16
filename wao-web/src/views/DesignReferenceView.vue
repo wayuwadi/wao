@@ -111,13 +111,8 @@ function toggleTodoExample(id: string) {
   feedback.value = '仅改变清单示例，没有保存到账号。'
 }
 const colors = [
-  { name: '消息 · 极光底色', token: '--wao-im-sky', use: '会话背景' },
-  { name: '消息 · 青绿', token: '--wao-im-mint', use: '极光前景' },
-  { name: '消息 · 紫罗兰', token: '--wao-im-violet', use: '极光高光' },
-  { name: '消息 · 冰川', token: '--wao-im-ice', use: '会话强调色' },
-  { name: '消息 · 纸墨', token: '--wao-im-paper', use: '会话强调色' },
-  { name: '消息 · 森林', token: '--wao-im-forest', use: '会话强调色' },
-  { name: '消息 · 星云', token: '--wao-im-nebula', use: '会话强调色' },
+  { name: '消息 · 紫罗兰', token: '--wao-im-violet', use: '草图消息卡片' },
+  { name: '消息 · 冰川', token: '--wao-im-ice', use: '喝水消息特效' },
   { name: '品牌识别', token: '', value: identity.primary, use: '标识与轻量签名' },
   { name: '主操作', token: '--wao-primary', use: '保存、选中与焦点' },
   { name: '轻强调', token: '--wao-primary-soft', use: '选中项与提示底色' },

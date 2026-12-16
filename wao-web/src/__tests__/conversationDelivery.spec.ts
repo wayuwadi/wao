@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import WaterMessageEffect from '@/components/chat/WaterMessageEffect.vue'
+import ChatHistoryPanel from '@/components/chat/ChatHistoryPanel.vue'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
 import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue'
@@ -1289,16 +1291,19 @@ describe('聊天发送与阅读', () => {
     window.waoChatVersion = '2.0.0-alpha.1649'
     try {
       w = mount(RoomThread, { props: { room, people, title: '测试', contacts: [], visible: true } })
+      expect(w.find('.im-own-version').exists()).toBe(false)
+      expect(w.find('[aria-label="外观"]').exists()).toBe(false)
+      await w.get('.im-device').trigger('click')
       expect(w.get('.im-own-version').text()).toBe('我 v2.0.0-alpha.1649')
-      expect(w.get('.im-presence').text()).toBe('状态未知')
+      expect(w.get('.im-device-details .im-presence').text()).toBe('状态未知')
       const snapshot = { rooms: [room], people, calls: [] }
       vi.mocked(useConversations().refresh).mockRestore()
       vi.spyOn(api, 'inbox').mockResolvedValueOnce({ ...snapshot, activityByMember: { other: 'MOBILE' } })
         .mockResolvedValueOnce({ ...snapshot, onlineByMember: { other: false } })
       await useConversations().refresh()
-      expect(w.get('.im-presence').text()).toBe('手机在线')
+      expect(w.get('.im-device-details .im-presence').text()).toBe('手机在线')
       await useConversations().refresh()
-      expect(w.get('.im-presence').text()).toBe('离线')
+      expect(w.get('.im-device-details .im-presence').text()).toBe('离线')
     } finally {
       delete window.waoChatVersion
     }
@@ -1309,9 +1314,9 @@ describe('聊天发送与阅读', () => {
     { roomId: 'r', memberId: 'other', name: '对方', joinedSeq: 0, readSeq: 0, lastWaterAt: new Date(2020, 5, 8, 8, 5).getTime() },
   ]
 
-  it('私聊中先确认本人喝水时间再更新，不给对方发消息，不回退到早先的列表快照', async () => {
+  it('确认喝水时间后在原私聊发一条消息，连点、失败与过期列表不重复发送', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
-    const send = vi.spyOn(api, 'send')
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
     const result = defer<number>()
     const record = vi.spyOn(api, 'recordWater').mockReturnValueOnce(result.promise).mockRejectedValueOnce(new Error('offline'))
     await start()
@@ -1324,6 +1329,8 @@ describe('聊天发送与阅读', () => {
     expect(record).toHaveBeenCalledTimes(1)
     expect(record).toHaveBeenCalledWith('r', 'b')
     expect(status()).toContain('未记录')
+    expect(send).not.toHaveBeenCalled()
+    await w.get('textarea').setValue('还没写完')
     result.resolve(new Date().setHours(9, 7, 0, 0))
     await flushPromises()
     expect(status()).toContain('09:07')
@@ -1333,6 +1340,23 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(status()).toContain('09:07')
     expect(button.attributes('disabled')).toBeUndefined()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('r')
+    expect(send.mock.calls[0]![1]).toMatchObject({ body: '[喝水]我喝水了！', richBody: expect.stringContaining('WAO_WATER') })
+    expect(w.get('textarea').element.value).toBe('还没写完')
+  })
+
+  it('记录期间切换账号不会把原账号的喝水消息放入新账号', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    const result = defer<number>()
+    vi.spyOn(api, 'recordWater').mockReturnValue(result.promise)
+    await start()
+    await w.setProps({ people: waterPeople })
+    await w.get('[aria-label="我喝水了"]').trigger('click')
+    useSessionStore().account = { accountId: 'new', member: { id: 'new' } } as AuthSession
+    result.resolve(Date.now())
+    await flushPromises()
     expect(send).not.toHaveBeenCalled()
   })
 
@@ -1368,6 +1392,115 @@ describe('聊天发送与阅读', () => {
     expect(w.find('.im-water').exists()).toBe(false)
   })
 
+  it('仅在私聊水滴消息进入可见区域后播放一次，重新打开不重播', async () => {
+    const scope = crypto.randomUUID()
+    let notify!: (entries: { intersectionRatio: number }[]) => void
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(fn: typeof notify) { notify = fn }
+      observe() {}
+      disconnect() {}
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      w = mount(WaterMessageEffect, { props: { scope, seq: 7, visible: false } })
+      notify([{ intersectionRatio: 1 }])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.find('.water-ripple').exists()).toBe(false)
+      notify([{ intersectionRatio: 0 }])
+      await w.setProps({ visible: true })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.find('.water-ripple').exists()).toBe(false)
+      notify([{ intersectionRatio: 1 }])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.find('.water-ripple').exists()).toBe(true)
+      w.unmount()
+      w = mount(WaterMessageEffect, { props: { scope, seq: 7, visible: true } })
+      notify([{ intersectionRatio: 1 }])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.find('.water-ripple').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      localStorage.removeItem('wao.im.water.seen.' + scope)
+    }
+  })
+
+  it('聊天记录从输入栏打开，点远期结果直接取上下文并保留搜索和草稿', async () => {
+    const query = vi.spyOn(api, 'messages').mockImplementation(async (_, before, keyword) =>
+      keyword ? page(9, 9) : before ? page(1, before - 1) : page(941, 1000))
+    await start({ ...room, readSeq: 1000, lastSeq: 1000 })
+    await w.get('textarea').setValue('草稿')
+    await w.get('.im-compose-tools [aria-label="查找聊天记录"]').trigger('click')
+    await flushPromises()
+    await w.get('.chat-history input[type=search]').setValue('消息9')
+    await w.get('.chat-history form').trigger('submit')
+    await flushPromises()
+    expect(w.get('.history-hit mark').text()).toBe('消息9')
+    await w.get('.history-hit').trigger('click')
+    await flushPromises()
+    expect(query).toHaveBeenCalledWith('r', 39)
+    expect(w.get('.im-message-located').attributes('data-seq')).toBe('9')
+    expect(w.get('textarea').element.value).toBe('草稿')
+    expect(w.get('.history-hit').attributes('aria-current')).toBe('true')
+    await w.get('.chat-history').trigger('keydown.esc')
+    expect(w.find('.chat-history').exists()).toBe(false)
+  })
+
+  it('记录按多附件、链接、日期和发送人筛选，排除撤回并丢弃慢响应', async () => {
+    const sample = page(1, 4)
+    sample.messages[0]!.body = '链接 https://example.org'
+    sample.messages[1]!.senderId = 'b'
+    sample.messages[1]!.fileName = '照片.jpg'
+    sample.messages[1]!.mediaType = 'image/jpeg'
+    sample.messages[2]!.recalled = true
+    sample.messages[3]!.createdAt = '2026-12-08T08:05:00'
+    sample.attachments = [{ seq: 2, idx: 1, fileName: '附件.pdf', mediaType: 'application/pdf' }]
+    const pending = defer<api.Page>()
+    vi.spyOn(api, 'messages').mockReturnValueOnce(pending.promise).mockResolvedValue(sample)
+    w = mount(ChatHistoryPanel, { props: { room, rows: [], people: waterPeople, member: 'b' } })
+    const tabs = w.findAll('nav button')
+    await tabs[1]!.trigger('click')
+    pending.resolve(page(10, 12))
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(1)
+    expect(w.get('.history-hit').text()).toContain('附件.pdf')
+    await tabs[2]!.trigger('click')
+    await flushPromises()
+    expect(w.get('.history-hit').text()).toContain('照片.jpg')
+    await tabs[3]!.trigger('click')
+    await flushPromises()
+    expect(w.get('.history-hit').text()).toContain('example.org')
+    await tabs[0]!.trigger('click')
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(3)
+    await w.get('input[type=date]').setValue('2026-12-09')
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(2)
+    await w.get('select').setValue('b')
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(1)
+    await w.setProps({ rows: [{ ...sample.messages[1]!, recalled: true }] })
+    expect(w.findAll('.history-hit')).toHaveLength(0)
+  })
+
+  it('日期查找跨过多页历史，失败可重试，保留加入边界', async () => {
+    const query = vi.spyOn(api, 'messages').mockRejectedValueOnce(new Error('offline')).mockImplementation(async (_, before = 1001) => {
+      const result = page(Math.max(101, before - 60), before - 1)
+      for (const m of result.messages)
+        m.createdAt = m.seq < 121 ? '2026-12-08T13:00:00' : '2026-12-09T12:00:00'
+      return result
+    })
+    w = mount(ChatHistoryPanel, { props: { room: { ...room, joinedSeq: 100, lastSeq: 1000 }, rows: [], people: waterPeople, member: 'b' } })
+    await flushPromises()
+    await w.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(60)
+    await w.get('input[type=date]').setValue('2026-12-08')
+    await flushPromises()
+    expect(w.findAll('.history-hit')).toHaveLength(20)
+    expect(w.get('.history-hit').text()).toContain('消息101')
+    expect(query.mock.calls.length).toBeLessThan(13)
+  })
+
   it('单聊标题显示对方版本号，未升级时点击仅预填提醒不自动发送', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)
@@ -1394,8 +1527,9 @@ describe('聊天发送与阅读', () => {
       },
     })
     await flushPromises()
+    await w.get('.im-device').trigger('click')
     const badge = w.get('.im-peer-version-outdated')
-    expect(badge.text()).toContain('v2.0.0-alpha.1536')
+    expect(w.get('.im-peer-version').text()).toContain('v2.0.0-alpha.1536')
     expect(badge.text()).toContain('未升级')
     await badge.trigger('click')
     await flushPromises()
