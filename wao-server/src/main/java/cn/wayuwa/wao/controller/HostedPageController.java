@@ -123,6 +123,16 @@ public class HostedPageController {
         return replace(id, html, null, request);
     }
 
+    @PutMapping("/hosted-pages/{id}/publication")
+    public ApiResponse<HostedPageDto> publication(@PathVariable String id, @RequestParam boolean published,
+            @RequestParam long expectedRevision, HttpServletRequest request) {
+        String memberId = currentMember.id(request);
+        if (memberId == null || memberId.isBlank()) throw new UnauthorizedException("请先登录");
+        String projectId = pages.projectId(id);
+        if (projectId != null) projects.requireAccess(projectId, memberId);
+        return ApiResponse.ok(pages.publish(id,published,expectedRevision));
+    }
+
     @DeleteMapping("/hosted-pages/{id}")
     public ApiResponse<Void> delete(@PathVariable String id, HttpServletRequest request) {
         String projectId = pages.projectId(id);

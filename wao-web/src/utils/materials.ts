@@ -179,7 +179,7 @@ export function materialRows(
       { kind: 'page', page: p },
       p.id,
       p.title,
-      p.sourceType === 'AI_RUN_REPORT' ? 'AI 报告' : '网页托管',
+      p.published === false ? '已下线' : p.sourceType === 'AI_RUN_REPORT' ? 'AI 报告' : '网页托管',
       p.url,
       p.updatedAtIso,
       '',

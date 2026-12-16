@@ -43,6 +43,8 @@ export interface FileRef {
 
 /** 上传到 WAO 并公开托管的单文件 HTML 页面。 */
 export interface HostedPage {
+  /** 旧服务不支持下线，缺失时沿用原状态。 */
+  published?: boolean
   id: string
   slug: string
   title: string

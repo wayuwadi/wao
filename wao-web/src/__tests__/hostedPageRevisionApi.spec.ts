@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiReplaceHostedPage, apiSaveHostedPage } from '@/api/board'
+import { apiSetPublication, apiReplaceHostedPage, apiSaveHostedPage } from '@/api/board'
 import { http } from '@/api/http'
 
 vi.mock('@/api/http', () => ({ http: { put: vi.fn(), post: vi.fn() } }))
@@ -31,15 +31,31 @@ describe('托管网页版本请求', () => {
     await apiSaveHostedPage({ id: 'h1', slug: 'one', title: 'One' })
     await apiReplaceHostedPage('h1', html)
     await apiSaveHostedPage({ slug: 'one', title: 'One', html })
-    for (const [, body] of [...vi.mocked(http.put).mock.calls, ...vi.mocked(http.post).mock.calls]) {
+    for (const [, body] of [
+      ...vi.mocked(http.put).mock.calls,
+      ...vi.mocked(http.post).mock.calls,
+    ]) {
       expect((body as FormData).has('expectedRevision')).toBe(false)
     }
+  })
+
+  it('下线与重新发布显式检查服务端状态和修订号', async () => {
+    vi.mocked(http.put).mockResolvedValueOnce({
+      data: { data: { id: 'h1', revision: 1, published: false } },
+    })
+    await expect(apiSetPublication('h1', false, 0)).resolves.toMatchObject({ published: false })
+    expect(http.put).toHaveBeenCalledWith('/api/hosted-pages/h1/publication', null, {
+      params: { published: false, expectedRevision: 0 },
+    })
+    await expect(apiSetPublication('h1', true, 1)).rejects.toThrow('刷新核对')
   })
 
   it('409原样传回调用者，不自动重新提交覆盖', async () => {
     const conflict = Object.assign(new Error('网页已更新'), { status: 409 })
     vi.mocked(http.put).mockRejectedValueOnce(conflict)
-    await expect(apiSaveHostedPage({ id: 'h1', slug: 'one', title: 'One', expectedRevision: 2 })).rejects.toBe(conflict)
+    await expect(
+      apiSaveHostedPage({ id: 'h1', slug: 'one', title: 'One', expectedRevision: 2 }),
+    ).rejects.toBe(conflict)
     expect(http.put).toHaveBeenCalledTimes(1)
   })
 })

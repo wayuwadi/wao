@@ -162,6 +162,30 @@ describe('资料工作区', () => {
     expect(w.text()).not.toContain(personal.name)
     w.unmount()
   })
+  it('已下线网页隐藏公网操作，确认后才使用原修订号重新发布', async () => {
+    const { wrapper: w, data } = await setup()
+    const page = { ...data.hostedPages[0]!, revision: 1, published: false }
+    data.hostedPages = [page]
+    const publish = vi.spyOn(data, 'setPublication').mockResolvedValue()
+    await flushPromises()
+    await w
+      .findAll('article .name')
+      .find((b) => b.text() === '网页')!
+      .trigger('click')
+    expect(w.get('aside').text()).toContain('已下线')
+    expect(w.get('aside').text()).not.toContain('复制公网地址')
+    await w
+      .findAll('aside button')
+      .find((b) => b.text() === '重新发布')!
+      .trigger('click')
+    expect(publish).not.toHaveBeenCalled()
+    await w
+      .findAll('button')
+      .find((b) => b.text() === '确认公开')!
+      .trigger('click')
+    expect(publish).toHaveBeenCalledWith(page)
+    w.unmount()
+  })
   it('跨来源检索并按实体类型区分相同编号，只保存引用', async () => {
     const { wrapper: w } = await setup()
     expect(w.findAll('article')).toHaveLength(3)

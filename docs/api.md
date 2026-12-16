@@ -407,3 +407,7 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `DELETE /api/materials/shares/{token}` | 本人停用，重复调用安全 |
 
 接收页 `/s/m/{token}` 使用 `GET /api/share/materials/{token}`，只取得标题、期限、版本策略和 position、name、byteSize、revision。每项在该接口后追加 `/{position}/{revision}`。先向条目下的 /challenge 发 POST，再向 /ticket 发 POST 提交 challengeId、answer。GET 条目时用 ticket 查询参数消费一次性票据。验证绑定分享、位置和版本。无效、过期、停用或跟随版已变化时无法读取。个人资料、分享和收录不接受工作区令牌。
+
+### 网页发布状态
+
+托管网页元信息增加 published。原有网页默认 true。登录成员用 `PUT /api/hosted-pages/{id}/publication?published=false&expectedRevision=0` 下线，重新发布时传 true 和当前 revision。项目网页另验项目访问权限。成功后修订号递增，过时写入返回 409。公开网页和图标同步返回 404，编辑、替换与报告更新均保持发布状态。只在所有节点完成 V242 和对应服务升级后启用，下线不能阻止旧节点直接按后缀读取。回退到旧服务前须保持已下线的公开路径不可访问。

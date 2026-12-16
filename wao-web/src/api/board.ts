@@ -165,6 +165,18 @@ export async function apiReplaceHostedPage(id: string, html: File, expectedRevis
   )
   return res.data.data
 }
+export async function apiSetPublication(id: string, published: boolean, expectedRevision: number) {
+  const res = await http.put<ApiResponse<HostedPage>>(
+    '/api/hosted-pages/' + encodeURIComponent(id) + '/publication',
+    null,
+    { params: { published, expectedRevision } },
+  )
+  const page = res.data.data
+  if (page?.id !== id || page.published !== published || page.revision !== expectedRevision + 1)
+    throw new Error('未能确认网页发布状态，请刷新核对')
+  return page
+}
+
 export const apiDeleteHostedPage = (id: string) => del(`/api/hosted-pages/${id}`)
 /** 公开：下载确认页要展示的文件信息。 */
 export const fetchFileMeta = (id: string) => get<FileItem>(`/api/files/${id}/meta`)

@@ -20,6 +20,9 @@ public class HostedPageEntity {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private long revision;
+    private boolean published = true;
+    public boolean isPublished() { return published; }
+    public void setPublished(boolean value) { published = value; }
     public String getId() { return id; } public void setId(String value) { id = value; }
     public String getSlug() { return slug; } public void setSlug(String value) { slug = value; }
     public String getTitle() { return title; } public void setTitle(String value) { title = value; }

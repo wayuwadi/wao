@@ -66,8 +66,9 @@ function manage(section: 'files' | 'img' | 'pages') {
   tab.value = section
   catalog.value = true
 }
-function materialAction(action: 'edit' | 'replace' | 'remove' | 'preview', row: Material) {
+function materialAction(action: 'edit' | 'replace' | 'remove' | 'preview' | 'publish', row: Material, references: string[]=[]) {
   if (row.kind === 'page') {
+    if (action === 'publish') togglePublication(row.page,references)
     if (action === 'edit') openPageDialog(row.page)
     if (action === 'replace') replacePage(row.page)
     if (action === 'remove') void removePage(row.page)
@@ -755,7 +756,7 @@ async function savePage() {
         filteredHostedPages.value.findIndex((item) => item.id === page.id) / HOSTED_PAGE_SIZE,
       ) + 1,
     )
-    toast(`已发布「${page.title}」`, 'ri-global-line')
+    toast(page.published===false ? '已保存，网页保持下线' : `已发布「${page.title}」`, 'ri-global-line')
   } catch (error) {
     if (generation !== pageGeneration) return
     if ((error as { status?: number })?.status === 409 && editingPage.value) {
@@ -769,6 +770,26 @@ async function savePage() {
   } finally {
     if (generation === pageGeneration) pageSaving.value = false
   }
+}
+function togglePublication(page: HostedPage, references: string[] = []) {
+  const url = absoluteUrl(page.url)
+  const impact = references.length ? ' 已加载内容中的引用包括 ' + references.join('、') + '。' : ''
+  confirmAction({
+    title: page.published ? '下线网页' : '重新发布网页',
+    confirmLabel: page.published ? '确认下线' : '确认公开',
+    danger: !!page.published,
+    description: page.published
+      ? '下线「' + page.title + '」后，网页和图标将无法访问。内容和地址会保留，可随时重新发布。' + impact + '\n' + url
+      : '将「' + page.title + '」的当前内容发布到公网。任何知道地址的人均可访问。\n' + url,
+    run: async () => {
+      try {
+        await data.setPublication(page)
+      } catch (cause) {
+        if ((cause as { status?: number })?.status === 409) await data.refreshHostedPages()
+        throw cause
+      }
+    },
+  })
 }
 async function removePage(page: HostedPage) {
   confirmAction({
@@ -1436,6 +1457,7 @@ onBeforeUnmount(() => {
           <div class="file-main">
             <div class="file-name page-name">
               {{ page.title }}
+              <span v-if="page.published===false" class="page-source">已下线</span>
               <span :class="['page-source', hostedPageSourceType(page).toLowerCase()]">
                 {{ hostedPageSourceType(page) === 'AI_RUN_REPORT' ? 'AI Run 报告' : '人工上传' }}
               </span>
@@ -1449,11 +1471,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="file-actions">
-            <button class="copy-btn" @click="copyText(absoluteUrl(page.url), '已复制公网链接')">
+            <button v-if="page.published!==undefined && page.revision!==undefined" class="copy-btn" @click="togglePublication(page)">{{ page.published ? '下线' : '重新发布' }}</button>
+            <button v-if="page.published!==false" class="copy-btn" @click="copyText(absoluteUrl(page.url), '已复制公网链接')">
               <i aria-hidden="true" class="ri-links-line"></i>复制链接
             </button>
             <button
               class="dl-btn"
+              v-if="page.published!==false"
               title="站内预览"
               :aria-label="`预览网页 ${page.title}`"
               @click="
@@ -1520,10 +1544,11 @@ onBeforeUnmount(() => {
           <p v-else-if="pageLatestError">{{ pageLatestError }}</p>
           <template v-else-if="pageLatest">
             <p>最新名称：{{ pageLatest.title }}<br />最新链接：/api/pages/{{ pageLatest.slug }}</p>
-            <p>使用最新版本会放弃本次修改；重新发布会用下面的草稿更新网页。</p>
+            <p v-if="pageLatest.published===false">网页已下线，更新草稿后将保持下线。</p>
+            <p v-else>使用最新版本会放弃本次修改；重新发布会用下面的草稿更新网页。</p>
             <div class="page-conflict-actions">
               <WaoButton :disabled="pageSaving" @click="useLatestPage">使用最新版本</WaoButton>
-              <WaoButton :disabled="pageSaving" @click="republishPageDraft">保留草稿重新发布</WaoButton>
+              <WaoButton :disabled="pageSaving" @click="republishPageDraft">{{pageLatest.published===false?'保留草稿并保存':'保留草稿重新发布'}}</WaoButton>
             </div>
           </template>
           <WaoButton v-if="!pageLatest" :disabled="pageReadingLatest" @click="readLatestPage">重新读取最新版本</WaoButton>
@@ -1664,7 +1689,7 @@ onBeforeUnmount(() => {
             variant="primary"
             :disabled="pageSaving || pageConflict"
           >
-            {{ pageSaving ? '发布中…' : '发布' }}
+            {{ editingPage?.published===false ? '保存并保持下线' : pageSaving ? '发布中…' : '发布' }}
           </WaoButton>
         </div>
       </template>

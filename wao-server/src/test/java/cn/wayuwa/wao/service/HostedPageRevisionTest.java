@@ -45,6 +45,7 @@ class HostedPageRevisionTest {
                 + "VALUES ('page','stable','原始标题','old.html',?,?, 'image/png','member',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
                 "original".getBytes(StandardCharsets.UTF_8), new byte[]{1, 2});
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V208__hosted_page_revision.sql")).execute(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V242__hosted_page_publication.sql")).execute(source);
         var configuration = new Configuration(new Environment("test", new JdbcTransactionFactory(), source));
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(HostedPageMapper.class);
@@ -64,6 +65,19 @@ class HostedPageRevisionTest {
         assertThat(db.queryForObject("SELECT html_content FROM hosted_page WHERE id='page'", byte[].class))
                 .isEqualTo("original".getBytes(StandardCharsets.UTF_8));
         assertThat(service.list("ALL").get(0).revision()).isZero();
+    }
+
+    @Test void unpublishedPagesAndIconsStayOfflineUntilExplicitlyRepublished() {
+        assertThat(service.publicPage("stable").isPublished()).isTrue();
+        assertThat(service.publish("page",false,0).published()).isFalse();
+        assertThatThrownBy(()->service.publish("page",true,0)).isInstanceOf(ConflictException.class);
+        assertThat(service.update("page",null,"stable","新标题",null,1L).published()).isFalse();
+        var controller=new HostedPageController(service,null,null,null);
+        assertThatThrownBy(()->controller.page("stable")).isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
+        assertThatThrownBy(()->controller.icon("stable")).isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
+        assertThat(service.publish("page",true,2).url()).isEqualTo("/api/pages/stable");
+        assertThat(service.publicPage("stable").getHtmlContent()).isEqualTo("original".getBytes(StandardCharsets.UTF_8));
+        assertThat(controller.icon("stable").getBody()).containsExactly((byte)1,(byte)2);
     }
 
     @Test void competingSessionsWithTheSameRevisionHaveExactlyOneWinner() throws Exception {

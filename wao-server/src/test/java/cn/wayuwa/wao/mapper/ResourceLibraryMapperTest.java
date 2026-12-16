@@ -32,7 +32,7 @@ class ResourceLibraryMapperTest {
                 + "source VARCHAR(64), project_id VARCHAR(64), content_hash VARCHAR(64), created_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE hosted_page(id VARCHAR(64), slug VARCHAR(64), title VARCHAR(64), file_name VARCHAR(64),"
                 + "source_type VARCHAR(32), project_id VARCHAR(64), icon_content_type VARCHAR(64), created_by VARCHAR(64),"
-                + "created_at TIMESTAMP, updated_at TIMESTAMP, revision BIGINT NOT NULL DEFAULT 0)");
+                + "created_at TIMESTAMP, updated_at TIMESTAMP, revision BIGINT NOT NULL DEFAULT 0, published BOOLEAN NOT NULL DEFAULT TRUE)");
         for (String id : new String[]{"global", "visible-a", "visible-b", "hidden"}) {
             String project = id.equals("global") ? null : id.startsWith("visible") ? "allowed" : "private";
             jdbc.update("INSERT INTO file_blob(id,name,byte_size,project_id,created_at) VALUES (?,?,7,?,TIMESTAMP '2026-11-06 12:00:00')", id, id, project);

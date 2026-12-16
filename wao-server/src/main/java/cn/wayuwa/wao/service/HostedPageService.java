@@ -201,6 +201,13 @@ public class HostedPageService {
     /** 返回管理操作所需的项目归属；不存在时与其它管理接口一致返回 404。 */
     public String projectId(String id) { return requiredMeta(id).getProjectId(); }
 
+    @org.springframework.transaction.annotation.Transactional
+    public HostedPageDto publish(String id, boolean published, long expected) {
+        validateRevision(expected);
+        requireWrite(mapper.setPublished(id,published,expected),id);
+        return dto(requiredMeta(id));
+    }
+
     /** 按公开后缀读取页面。 */
     public HostedPageEntity publicPage(String slug) {
         HostedPageEntity entity = mapper.findBySlug(normalizeSlug(slug));
@@ -271,7 +278,7 @@ public class HostedPageService {
     private HostedPageDto dto(HostedPageEntity e) { return new HostedPageDto(e.getId(), e.getSlug(), e.getTitle(), e.getFileName(),
             sourceType(e), e.getIconContentType() != null,
             e.getUpdatedAt() == null ? "" : e.getUpdatedAt().format(TIME), "/api/pages/" + e.getSlug(), e.getProjectId(),
-            e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString(), e.getRevision()); }
+            e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString(), e.getRevision(), e.isPublished()); }
     private static String sourceType(HostedPageEntity entity) {
         if (StringUtils.hasText(entity.getSourceType())) return entity.getSourceType();
         return entity.getId() != null && entity.getId().startsWith(RUN_REPORT_ID_PREFIX)

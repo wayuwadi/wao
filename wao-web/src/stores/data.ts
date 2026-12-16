@@ -34,6 +34,7 @@ import {
   apiDeleteFolder,
   apiDeleteFile,
   apiDeleteHostedPage,
+  apiSetPublication,
   apiDeleteJob,
   apiDeleteKb,
   apiDeleteProject,
@@ -2874,6 +2875,16 @@ export const useDataStore = defineStore('data', () => {
       return updated
     })
   }
+  async function setPublication(page: HostedPage) {
+    const { id, published, revision } = page
+    if (published === undefined || revision === undefined) throw new Error('请先刷新网页状态')
+    return pagesLoader.mutate(id, async () => {
+      const sameSession = pagesLoader.ticket()
+      const updated = await apiSetPublication(id, !published, revision)
+      if (!sameSession()) return
+      pagesLoader.upsert(updated)
+    })
+  }
   async function deleteHostedPage(id: string) {
     return pagesLoader.mutate(id, async () => {
       const sameSession = pagesLoader.ticket()
@@ -3172,7 +3183,7 @@ export const useDataStore = defineStore('data', () => {
     movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
-    hostedPages, hostedPageLoadState, hostedPageLoadError, refreshHostedPages, saveHostedPage, replaceHostedPage, deleteHostedPage,
+    hostedPages, hostedPageLoadState, hostedPageLoadError, refreshHostedPages, saveHostedPage, replaceHostedPage, deleteHostedPage, setPublication,
     updateProject, deleteProject, syncFromServer, applyAiRunStatuses,
     taskGroupsOf, setTaskGroups, moveTaskToGroup,
     jobById, ensureAutomationLoaded, refreshAutomation,

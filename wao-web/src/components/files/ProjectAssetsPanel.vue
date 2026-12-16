@@ -385,13 +385,13 @@ async function removePage(page: HostedPage) {
       <div v-for="page in pages" :key="page.id" class="asset-row">
         <i class="ri-html5-line"></i>
         <div>
-          <b>{{ page.title }}</b
+          <b>{{ page.title }}{{page.published===false?' · 已下线':''}}</b
           ><span>{{ page.fileName }} · {{ page.updatedAt }}</span>
         </div>
-        <button @click="preview = { kind: 'html', name: page.title, url: page.url, sourceType: page.sourceType }">
+        <button v-if="page.published!==false" @click="preview = { kind: 'html', name: page.title, url: page.url, sourceType: page.sourceType }">
           <i class="ri-eye-line"></i>预览
         </button>
-        <button @click="copyText(absoluteUrl(page.url), '已复制公网分享链接')">
+        <button v-if="page.published!==false" @click="copyText(absoluteUrl(page.url), '已复制公网分享链接')">
           <i class="ri-links-line"></i>分享
         </button>
         <button title="重新上传 HTML" @click="replacement = { kind: 'html', id: page.id, name: page.title, url: page.url, revision: page.revision }"><i class="ri-upload-2-line" aria-hidden="true"></i>重新上传</button>

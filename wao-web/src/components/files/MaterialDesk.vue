@@ -45,7 +45,11 @@ const emit = defineEmits<{
   settings: []
   local: [op: 'pick' | 'folder']
   upload: [files: FileList]
-  action: [action: 'edit' | 'replace' | 'remove' | 'preview', row: Material]
+  action: [
+    action: 'edit' | 'replace' | 'remove' | 'preview' | 'publish',
+    row: Material,
+    references?: string[],
+  ]
 }>()
 const route = useRoute(),
   router = useRouter(),
@@ -167,7 +171,9 @@ const references = computed(() => {
   const href = materialReference(row)
   const has = (s: string) =>
     s.includes(href) ||
-    ((row.kind === 'image' || row.kind === 'file') && !!row.url && s.includes(row.url))
+    ((row.kind === 'image' || row.kind === 'file' || row.kind === 'page') &&
+      !!row.url &&
+      s.includes(row.url))
   const tasks = data.tasks
     .filter((t) => has(t.desc || ''))
     .map((t) => ({ label: '待办 · ' + t.title, to: { name: 'todo', query: { task: t.id } } }))
@@ -698,7 +704,10 @@ function refreshAll() {
       <h3 v-else>{{ item.name }}</h3>
       <small>{{ [item.author, item.size, item.time].filter(Boolean).join(' · ') }}</small>
       <div class="actions">
-        <WaoButton v-if="item.kind !== 'link'" variant="primary" @click="activate(item)"
+        <WaoButton
+          v-if="item.kind !== 'link' && (item.kind !== 'page' || item.page.published !== false)"
+          variant="primary"
+          @click="activate(item)"
           ><i class="ri-eye-line" />预览</WaoButton
         >
         <WaoButton v-if="item.stable" @click="open('ref', [current])"
@@ -756,7 +765,9 @@ function refreshAll() {
           item.kind === 'private'
             ? 'v' + item.personal.revision + ' · 站内仅本人可读。外链在分享管理中单独控制。'
             : item.kind === 'page'
-              ? '已发布到公网'
+              ? item.page.published === false
+                ? '已下线 · 地址已保留'
+                : '已发布到公网'
               : item.kind === 'chat'
                 ? '受原会话权限和撤回状态约束'
                 : item.kind === 'link'
@@ -775,7 +786,7 @@ function refreshAll() {
           >下载</ChatFileDownload
         >
         <a
-          v-if="item.kind === 'link' || item.kind === 'page'"
+          v-if="item.kind === 'link' || (item.kind === 'page' && item.page.published !== false)"
           :href="absoluteUrl(item.url)"
           target="_blank"
           rel="noopener noreferrer"
@@ -783,7 +794,7 @@ function refreshAll() {
         >
         <button v-if="item.kind === 'image'" @click="copyImageWithToast(item.url)">复制图片</button>
         <button
-          v-if="item.kind === 'page' || item.kind === 'image'"
+          v-if="(item.kind === 'page' && item.page.published !== false) || item.kind === 'image'"
           @click="copyText(absoluteUrl(item.url), '已复制地址')"
         >
           {{ item.kind === 'page' ? '复制公网地址' : '复制图片地址' }}
@@ -793,6 +804,23 @@ function refreshAll() {
           @click="copyText(fileShareUrl(item.file.id), '已复制原下载页地址')"
         >
           复制下载页
+        </button>
+        <button
+          v-if="
+            item.kind === 'page' &&
+            item.page.published !== undefined &&
+            item.page.revision !== undefined
+          "
+          @click="
+            emit(
+              'action',
+              'publish',
+              item,
+              references.map((r) => r.label),
+            )
+          "
+        >
+          {{ item.page.published ? '下线网页' : '重新发布' }}
         </button>
         <button v-if="item.kind === 'page'" @click="emit('action', 'edit', item)">编辑网页</button>
         <button
