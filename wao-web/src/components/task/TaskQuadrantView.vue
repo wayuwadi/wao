@@ -111,6 +111,15 @@ function openItem(event: Event, id: string, index: number) {
     }
   })
 }
+function dismissOnBlankClick(event: MouseEvent) {
+  const target = event.target
+  if (!detail.value || event.defaultPrevented || !(target instanceof Element)) return
+  // 只响应空白背景。任务行、快捷操作和详情编辑器仍处理自己的点击。
+  if (target.matches('.quadrant-view, .quadrant-toolbar, .quadrants, .quadrant, .quadrant > header, .quadrant-actions, .quadrant-list')
+    || target.closest('.quadrant-empty')) {
+    detail.value = null
+  }
+}
 function closeDetail() {
   detail.value = null
   void nextTick(() => origin?.focus({ preventScroll: true }))
@@ -208,7 +217,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 </script>
 
 <template>
-  <div ref="scrollRoot" class="quadrant-view" @scroll.capture="rememberScroll">
+  <div ref="scrollRoot" class="quadrant-view" @scroll.capture="rememberScroll" @click="dismissOnBlankClick">
     <div class="quadrant-toolbar">
       <TaskOrderStatus :scope="orderScope" /><span v-if="customized">自定义筛选 · 任务可出现在多个象限</span>
       <button v-if="doneCount && (!itemRefs || completionToggle)" :aria-expanded="showDone" @click="emit('update:showDone', !showDone)">{{ showDone ? '收起' : '展开' }}已完成 · {{ doneCount }}</button>

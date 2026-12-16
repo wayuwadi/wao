@@ -875,7 +875,8 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           </WaoButton>
         </div>
       </div>
-      <div v-scroll-indicator :data-task-scroll="`detail:${selectedId}`" class="detail-scroll">
+      <div v-scroll-indicator :data-task-scroll="`detail:${selectedId}`" class="detail-scroll"
+        @click.self="embedded && !detailFullscreen && emit('closeDetail')">
       <template v-if="selected">
         <h2 class="detail-title" :data-title="titleDraft">
           <textarea ref="titleField" rows="1" class="detail-title-input" aria-label="任务标题" :value="titleDraft" placeholder="任务标题"

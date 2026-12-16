@@ -167,6 +167,46 @@ describe('TODO 四象限', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('移向详情和编辑时保持展开，点击空白后能切到另一列，草稿仍在', async () => {
+    const wrapper = mountQuadrants(document.body)
+    const sections = wrapper.findAll('.quadrant')
+    const opened = () => wrapper.find('.quadrant-detail').exists()
+    try {
+      await sections[0]!.get('.quadrant-title').trigger('click')
+      await sections[0]!.get('article').trigger('mouseleave')
+      await wrapper.get('.detail-title-input').trigger('click')
+      await wrapper.get('.child-composer input').setValue('保留子任务草稿')
+      expect(opened()).toBe(true)
+      await sections[2]!.get('.quadrant-list').trigger('click')
+      expect(opened()).toBe(false)
+      expect(sections.every(section => section.isVisible())).toBe(true)
+      await sections[1]!.get('.quadrant-title').trigger('click')
+      expect(wrapper.get<HTMLElement>('.quadrant-detail').element.style.gridColumn).toBe('1')
+      await wrapper.get('.quadrants').trigger('click')
+      expect(opened()).toBe(false)
+      await sections[0]!.get('.quadrant-title').trigger('click')
+      expect(wrapper.get<HTMLInputElement>('.child-composer input').element.value).toBe('保留子任务草稿')
+      await wrapper.get('.detail-scroll').trigger('click')
+      expect(opened()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('空象限提示和标题栏空白也能收起详情，点击操作按钮不会收起', async () => {
+    const wrapper = mountQuadrants()
+    try {
+      await wrapper.setProps({ tasks: useDataStore().tasks.slice(0, 2) })
+      const task = wrapper.get('#quadrant-item-q0 .quadrant-title')
+      await task.trigger('click')
+      await wrapper.get('[aria-label="在重要紧急新建任务"]').trigger('click')
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(true)
+      await wrapper.get('.quadrant-empty span').trigger('click')
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+      await task.trigger('click')
+      await wrapper.get('.quadrant > header').trigger('click')
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('放大象限中保留分栏，移除当前任务后自动收起详情', async () => {
     const wrapper = mountQuadrants(document.body)
     try {
