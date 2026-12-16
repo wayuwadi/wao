@@ -4,7 +4,7 @@ import { saveTaskOrganizationPreference, type TaskOrganizationKey } from '@/api/
 import { useSessionStore } from '@/stores/session'
 
 /** CAS-backed preferences; a conflict never advances the draft's original base implicitly. */
-export function useTaskOrganizationPreference<T>(key: TaskOrganizationKey, decode: (raw: string | null) => T) {
+export function useOrganizationPreference<T>(key: TaskOrganizationKey | 'material-library-v1', decode: (raw: string | null) => T) {
   const session = useSessionStore()
   const owner = computed(() => `${session.account?.accountId ?? ''}:${session.userId}`)
   const value = ref<T>(decode(null)), remote = ref<T>(decode(null))
@@ -38,7 +38,7 @@ export function useTaskOrganizationPreference<T>(key: TaskOrganizationKey, decod
   async function save() {
     if(state.value==='saving' || conflict.value || !session.userId)return
     const raw=JSON.stringify(value.value)
-    if(raw.length>60_000) {state.value='error';error.value='配置内容超过保存上限，请减少筛选条件或文件夹。';return}
+    if(raw.length>60_000) {state.value='error';error.value='配置内容超过保存上限，请减少条目或文件夹。';return}
     const generation=epoch, request=++sequence, base=expected
     pending=true;const protectedLocally=protect();state.value='saving';error.value=''
     try {
@@ -54,7 +54,9 @@ export function useTaskOrganizationPreference<T>(key: TaskOrganizationKey, decod
   }
   async function set(next:T) {
     if(!loaded.value || ['saving','loading'].includes(state.value) || conflict.value || error.value)return
-    value.value=decode(JSON.stringify(next)) as typeof value.value
+    const raw=JSON.stringify(next)
+    if(key==='material-library-v1' && raw.length>60_000) throw new Error('个人配置已达上限，请减少条目或资料夹。')
+    value.value=decode(raw) as typeof value.value
     await save()
   }
   function retry() { return pending && !conflict.value ? save() : load() }
@@ -76,3 +78,5 @@ export function useTaskOrganizationPreference<T>(key: TaskOrganizationKey, decod
   },{immediate:true,flush:'sync'})
   return {value,remote,remoteReady,state,error,loaded,conflict,set,retry,load,useRemote,keepLocal}
 }
+
+export const useTaskOrganizationPreference = useOrganizationPreference

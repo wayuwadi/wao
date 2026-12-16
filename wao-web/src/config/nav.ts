@@ -153,7 +153,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
   countdowns: { id: 'countdowns', label: '倒数日', icon: 'ri-calendar-event-line', path: '/countdowns' },
   habits: { id: 'habits', label: '习惯', icon: 'ri-seedling-line', path: '/habits' },
   knowledge: { id: 'knowledge', label: '知识库', icon: 'ri-book-2-line', path: '/knowledge' },
-  files: { id: 'files', label: '资源库', icon: 'ri-hard-drive-2-line', path: '/files' },
+  files: { id: 'files', label: '资料', icon: 'ri-hard-drive-2-line', path: '/files' },
   'reference-images': {
     id: 'reference-images',
     label: '参考图库',
@@ -488,7 +488,7 @@ export const DEFAULT_BUILTIN_MENUS: BuiltinMenuConfig[] = (
     },
     {
       id: 'files',
-      label: '资源库',
+      label: '资料',
       icon: 'ri-hard-drive-2-line',
       group: 'TOOLS',
       order: 20,

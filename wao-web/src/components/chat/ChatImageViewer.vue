@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import ChatMaterialButton from './ChatMaterialButton.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import { copyOriginalImage } from '@/utils/imageClipboard'
@@ -235,6 +236,7 @@ onBeforeUnmount(() => {
           <span class="divider" />
           <button v-if="current?.seq" class="locate" type="button" aria-label="定位到原消息" title="定位到原消息" @click="locate"><i class="ri-focus-3-line" /></button>
           <button class="copy" type="button" aria-label="复制图片" title="复制图片 (⌘C / Ctrl+C)" :disabled="!canCopy" @click="copyPhoto"><i class="ri-file-copy-line" /></button>
+          <ChatMaterialButton v-if="current && typeof current.source === 'string'" :url="current.source" />
           <ChatFileDownload v-if="nativeDownload && current && typeof current.source === 'string'"
             class="save" :url="current.source" :name="current.fileName" aria-label="保存图片" title="保存图片">
             <i class="ri-download-2-line" />

@@ -1,0 +1,1381 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
+import { useMaterials } from '@/composables/materials'
+import { oneOf, useBrowsingState, validPage, validSearch } from '@/composables/browsingState'
+import { useClientPagination } from '@/composables/clientPagination'
+import { toast } from '@/composables/toast'
+import { toggleChatMaterial } from '@/api/materials'
+import {
+  fileCategories,
+  matchesResourceText,
+  searchTerms,
+  sortResources,
+  type ResourceSort,
+} from '@/utils/resourceLibrary'
+import {
+  materialReference,
+  safeLink,
+  type Material,
+  type Library,
+  type MaterialFolder,
+} from '@/utils/materials'
+import { copyText } from '@/utils/clipboard'
+import { copyImageWithToast } from '@/utils/imageClipboard'
+import { absoluteUrl, fileShareUrl } from '@/utils/share'
+import WaoPagination from '@/components/ui/WaoPagination.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoField from '@/components/ui/WaoField.vue'
+import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
+import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import FileDisplayNameEditor from './FileDisplayNameEditor.vue'
+import MaterialIcon from './MaterialIcon.vue'
+import MaterialPreview from './MaterialPreview.vue'
+import MaterialReferenceDialog from './MaterialReferenceDialog.vue'
+import ChatFileDownload from '@/components/chat/ChatFileDownload.vue'
+
+defineProps<{ limits: string }>()
+const emit = defineEmits<{
+  manage: [tab: 'files' | 'img' | 'pages']
+  add: []
+  settings: []
+  local: [op: 'pick' | 'folder']
+  upload: [files: FileList]
+  action: [action: 'edit' | 'replace' | 'remove' | 'preview', row: Material]
+}>()
+const route = useRoute(),
+  router = useRouter(),
+  session = useSessionStore(),
+  data = useDataStore()
+const { rows, prefs, refresh, refreshChat, failures, ready, chatState } = useMaterials()
+const { value: lib, error, conflict, state, remoteReady } = prefs
+const canEdit = computed(
+  () =>
+    prefs.loaded.value && state.value === 'saved' && chatState.value === 'ready' && !error.value,
+)
+const hasLocal = !!window.waoLocalFile
+const sections = [
+  { id: 'all', label: '全部资料', icon: 'ri-stack-line' },
+  { id: 'stars', label: '星标', icon: 'ri-star-line' },
+  { id: 'page', label: '网页托管', icon: 'ri-global-line' },
+]
+const sources = [
+  { id: 'chat', label: '消息', icon: 'ri-chat-3-line' },
+  { id: 'mine', label: '我上传的文件', icon: 'ri-upload-cloud-line' },
+  { id: 'project', label: '项目资料', icon: 'ri-folder-shared-line' },
+  { id: 'image', label: '图片', icon: 'ri-image-line' },
+  { id: 'link', label: '收藏链接', icon: 'ri-links-line' },
+]
+const filters = [
+  { id: 'all', label: '所有类型' },
+  ...fileCategories.slice(1),
+  { id: 'image', label: '图片' },
+  { id: 'page', label: '托管网页' },
+  { id: 'link', label: '链接' },
+]
+const browse = useBrowsingState(
+  'materials',
+  {
+    scope: 'all',
+    query: '',
+    category: 'all',
+    sort: 'recent' as ResourceSort,
+    grid: false as boolean,
+    page: 1,
+  },
+  {
+    scope: validSearch,
+    query: validSearch,
+    category: oneOf(...filters.map((v) => v.id)),
+    sort: oneOf('recent', 'size', 'name'),
+    grid: (v) => typeof v === 'boolean',
+    page: validPage,
+  },
+)
+const folder = computed(() => lib.value.folders.find((f) => f.id === browse.scope))
+const title = computed(
+  () =>
+    folder.value?.name ||
+    [...sections, ...sources].find((v) => v.id === browse.scope)?.label ||
+    '全部资料',
+)
+const index = computed(() => new Map(rows.value.map((r) => [r.key, r])))
+const stars = computed(() => new Set(lib.value.stars))
+const scopes = computed(() => new Set(folder.value?.keys))
+const results = computed(() => {
+  const terms = searchTerms(browse.query)
+  const matches = rows.value.filter((r) => {
+    if (browse.category !== 'all' && r.category !== browse.category) return false
+    if (!matchesResourceText(terms, r.text)) return false
+    if (folder.value) return scopes.value.has(r.key)
+    switch (browse.scope) {
+      case 'all':
+        return true
+      case 'mine':
+        return r.kind === 'file' && r.file.by === session.userId
+      case 'project':
+        return !!r.projectId
+      case 'stars':
+        return stars.value.has(r.key)
+      default:
+        return r.kind === browse.scope
+    }
+  })
+  return sortResources(
+    matches,
+    browse.sort,
+    (r) => r.name,
+    (r) => r.bytes,
+  )
+})
+const { visible, page, pageCount } = useClientPagination(results, [], 30, {
+  page: toRef(browse, 'page'),
+  ready: () => ready.value,
+})
+const input = ref<HTMLInputElement>(),
+  body = ref<HTMLElement>()
+const nav = ref(false),
+  selection = ref<string[]>([]),
+  current = ref(''),
+  drag = ref(false),
+  missing = ref(false)
+const item = computed(() => index.value.get(current.value))
+const selected = computed(() =>
+  selection.value.map((id) => index.value.get(id)).filter((r): r is Material => !!r),
+)
+const related = computed(() => lib.value.folders.filter((f) => f.keys.includes(current.value)))
+const allChecked = computed(
+  () => visible.value.length > 0 && visible.value.every((r) => selection.value.includes(r.key)),
+)
+const mode = ref(''),
+  value = ref(''),
+  url = ref(''),
+  targets = ref<string[]>([])
+const targetsNow = computed(() =>
+  targets.value.map((id) => index.value.get(id)).filter((r): r is Material => !!r),
+)
+const dialogs: Record<string, string> = {
+  add: '添加资料',
+  folder: '新建资料夹',
+  rename: '重命名资料夹',
+  dropFolder: '删除资料夹',
+  collect: '加入资料夹',
+  link: '保存链接',
+  forget: '移除收藏',
+  preview: '资料预览',
+}
+function open(m: string, keys: string[] = []) {
+  nav.value = false
+  mode.value = m
+  targets.value = keys
+  url.value = ''
+  value.value = m === 'rename' ? folder.value?.name || '' : ''
+}
+function reset() {
+  page.value = 1
+  current.value = ''
+  selection.value = []
+  missing.value = false
+  if (body.value) body.value.scrollTop = 0
+}
+function go(scope: string) {
+  browse.scope = scope
+  browse.query = ''
+  browse.category = 'all'
+  nav.value = false
+  reset()
+}
+function choose(row: Material) {
+  current.value = row.key
+  missing.value = false
+}
+function showAll() {
+  selection.value = allChecked.value
+    ? selection.value.filter((k) => !visible.value.some((r) => r.key === k))
+    : [...new Set([...selection.value, ...visible.value.map((r) => r.key)])]
+}
+function validFolder() {
+  if (browse.scope.startsWith('folder-') && prefs.loaded.value && !folder.value) go('all')
+}
+watch([folder, prefs.loaded], validFolder)
+watch(index, (map) => {
+  if (current.value && !map.has(current.value)) {
+    current.value = ''
+    mode.value = ''
+  }
+  selection.value = selection.value.filter((k) => map.has(k))
+  if (targets.value.some((k) => !map.has(k))) mode.value = ''
+})
+watch(
+  [() => route?.query.material, ready],
+  async ([key, loaded]) => {
+    if (!loaded || typeof key !== 'string' || !key) return
+    go('all')
+    const n = results.value.findIndex((r) => r.key === key)
+    if (n < 0) {
+      missing.value = true
+      return
+    }
+    page.value = Math.floor(n / 30) + 1
+    current.value = key
+    await nextTick()
+    body.value?.querySelector<HTMLElement>('.active .name')?.scrollIntoView?.({ block: 'nearest' })
+  },
+  { immediate: true },
+)
+function shortcut(e: KeyboardEvent) {
+  if (
+    mode.value ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    !body.value?.getClientRects().length
+  )
+    return
+  if (
+    e.target instanceof Element &&
+    e.target.closest('input,textarea,select,[contenteditable=true],dialog,[role=dialog]')
+  )
+    return
+  if (e.key === '/') {
+    e.preventDefault()
+    input.value?.focus()
+  } else if (e.key === 'Escape') {
+    nav.value = false
+    current.value = ''
+    selection.value = []
+  }
+}
+function paste(e: ClipboardEvent) {
+  if (
+    !e.clipboardData?.files.length ||
+    mode.value ||
+    !body.value?.getClientRects().length ||
+    (e.target instanceof Element &&
+      e.target.closest('input,textarea,[contenteditable=true],dialog,[role=dialog]'))
+  )
+    return
+  e.preventDefault()
+  emit('upload', e.clipboardData.files)
+}
+onMounted(() => {
+  window.addEventListener('keydown', shortcut)
+  window.addEventListener('paste', paste)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('paste', paste)
+})
+async function persist(next: Library) {
+  if (!canEdit.value) return
+  try {
+    await prefs.set(next)
+    mode.value = ''
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存失败', 'ri-error-warning-line')
+  }
+}
+function star(key: string) {
+  void persist({
+    ...lib.value,
+    stars: stars.value.has(key)
+      ? lib.value.stars.filter((k) => k !== key)
+      : [key, ...lib.value.stars],
+  })
+}
+const invalid = computed(() => {
+  if (mode.value === 'link' && !safeLink(url.value)) return '请填写有效的 http 或 https 地址'
+  if (
+    ['folder', 'rename'].includes(mode.value) &&
+    lib.value.folders.some(
+      (f) => f.name === value.value.trim() && (mode.value === 'folder' || f.id !== browse.scope),
+    )
+  )
+    return '资料夹名称已存在'
+  return ''
+})
+function changeFolder(f: MaterialFolder, keys: string[], remove = false) {
+  const ids = new Set(keys)
+  const next = remove ? f.keys.filter((k) => !ids.has(k)) : [...new Set([...f.keys, ...keys])]
+  void persist({
+    ...lib.value,
+    folders: lib.value.folders.map((v) => (v.id === f.id ? { ...v, keys: next } : v)),
+  })
+}
+async function save() {
+  const name = value.value.trim()
+  if (invalid.value || !name || !canEdit.value) return
+  if (mode.value === 'link') {
+    const link = {
+      id: crypto.randomUUID(),
+      name,
+      url: safeLink(url.value),
+      createdAt: new Date().toISOString(),
+    }
+    await persist({ ...lib.value, links: [link, ...lib.value.links] })
+    if (!error.value) go('link')
+  } else if (mode.value === 'rename')
+    await persist({
+      ...lib.value,
+      folders: lib.value.folders.map((f) => (f.id === browse.scope ? { ...f, name } : f)),
+    })
+  else {
+    const f = { id: 'folder-' + crypto.randomUUID(), name, keys: [...targets.value] }
+    await persist({ ...lib.value, folders: [f, ...lib.value.folders] })
+    if (!error.value) go(f.id)
+  }
+}
+async function forget(r: Material) {
+  if (r.kind === 'chat') {
+    try {
+      await toggleChatMaterial(r.url, false)
+      mode.value = ''
+      await refreshChat()
+    } catch {
+      toast('移除失败，请重试', 'ri-error-warning-line')
+    }
+  } else if (r.kind === 'link') {
+    await persist({
+      ...lib.value,
+      links: lib.value.links.filter((l) => l.id !== r.link.id),
+      stars: lib.value.stars.filter((k) => k !== r.key),
+      folders: lib.value.folders.map((f) => ({ ...f, keys: f.keys.filter((k) => k !== r.key) })),
+    })
+  }
+}
+function activate(row: Material) {
+  if (row.kind === 'page') emit('action', 'preview', row)
+  else if (row.kind === 'file' && /\.(md|markdown)$/i.test(row.file.name))
+    emit('action', 'preview', row)
+  else open('preview')
+}
+function drop(e: DragEvent) {
+  drag.value = false
+  if (e.dataTransfer?.files.length) emit('upload', e.dataTransfer.files)
+}
+function refreshAll() {
+  refresh()
+  missing.value = false
+}
+</script>
+<template>
+  <div
+    class="desk"
+    @dragover.prevent="drag = true"
+    @dragleave.self="drag = false"
+    @drop.prevent="drop"
+  >
+    <div v-if="drag" class="dropzone" @dragleave.prevent="drag = false">
+      松开上传文件与图片，HTML 需确认发布
+    </div>
+    <button v-if="nav" class="curtain" aria-label="收起资料导航" @click="nav = false" />
+    <nav :class="{ opened: nav }" aria-label="资料导航">
+      <h1>
+        资料
+        <button
+          title="上传设置"
+          @click="
+            () => {
+              nav = false
+              emit('settings')
+            }
+          "
+        >
+          <i class="ri-settings-3-line" />
+        </button>
+      </h1>
+      <button
+        v-for="s in sections"
+        :key="s.id"
+        :class="{ on: browse.scope === s.id }"
+        @click="go(s.id)"
+      >
+        <i :class="s.icon" />{{ s.label }}
+        <small v-if="ready">{{
+          s.id === 'all'
+            ? rows.length
+            : rows.filter((r) => (s.id === 'stars' ? stars.has(r.key) : r.kind === s.id)).length
+        }}</small>
+      </button>
+      <h4>
+        资料夹<button title="新建资料夹" :disabled="!canEdit" @click="open('folder')">
+          <i class="ri-add-line" />
+        </button>
+      </h4>
+      <button
+        v-for="f in lib.folders"
+        :key="f.id"
+        :class="{ on: folder?.id === f.id }"
+        @click="go(f.id)"
+      >
+        <i class="ri-folder-3-fill" /><span class="cut">{{ f.name }}</span
+        ><small>{{ f.keys.filter((k) => index.has(k)).length }}</small>
+      </button>
+      <h4>来源</h4>
+      <button
+        v-for="s in sources"
+        :key="s.id"
+        :class="{ on: browse.scope === s.id }"
+        @click="go(s.id)"
+      >
+        <i :class="s.icon" />{{ s.label }}
+      </button>
+      <h4>分类管理</h4>
+      <button v-for="t in ['files', 'img', 'pages'] as const" :key="t" @click="emit('manage', t)">
+        <i class="ri-list-settings-line" />{{
+          t === 'files' ? '文件管理' : t === 'img' ? '图床管理' : '网页管理'
+        }}
+      </button>
+    </nav>
+    <section ref="body" class="center">
+      <div class="tools">
+        <button class="mobile" title="资料导航" @click="nav = true">
+          <i class="ri-menu-line" />
+        </button>
+        <label class="search"
+          ><i class="ri-search-line" /><input
+            ref="input"
+            v-model="browse.query"
+            maxlength="200"
+            type="search"
+            :placeholder="browse.scope === 'all' ? '搜索资料、来源、发送人' : '搜索' + title"
+            aria-label="搜索资料"
+            @input="reset"
+          /><kbd>/</kbd></label
+        >
+        <WaoButton class="create" :disabled="!canEdit" @click="open('folder')"
+          ><i class="ri-folder-add-line" />新建资料夹</WaoButton
+        >
+        <WaoButton variant="primary" @click="open('add')"><i class="ri-add-line" />添加</WaoButton>
+      </div>
+      <div v-if="error" class="notice" role="alert">
+        {{ error }}
+        <template v-if="conflict && remoteReady"
+          ><WaoButton @click="prefs.useRemote">使用账号版本</WaoButton
+          ><WaoButton @click="prefs.keepLocal">保留本机版本</WaoButton></template
+        >
+        <WaoButton v-else @click="prefs.retry">重试</WaoButton>
+      </div>
+      <div v-if="failures" class="notice" role="alert">
+        {{ failures }}读取失败，部分资料可能未显示。<span v-if="chatState === 'error'"
+          >资料整理暂停同步。</span
+        ><WaoButton @click="refreshAll">重试</WaoButton>
+      </div>
+      <p v-if="missing" role="alert">该资料已移除或无权查看。</p>
+      <section
+        v-if="
+          lib.folders.length && browse.scope === 'all' && !browse.query && browse.category === 'all'
+        "
+        class="quick"
+      >
+        <h3>资料夹</h3>
+        <div class="covers">
+          <button v-for="f in lib.folders.slice(0, 3)" :key="f.id" @click="go(f.id)">
+            <i class="ri-folder-3-fill" /><span class="cut"
+              >{{ f.name }}<small>{{ f.keys.filter((k) => index.has(k)).length }} 项</small></span
+            >
+          </button>
+        </div>
+      </section>
+      <div class="bar">
+        <h2 class="cut">{{ title }}</h2>
+        <small v-if="ready">{{ results.length }} 项</small>
+        <template v-if="folder"
+          ><button title="重命名资料夹" :disabled="!canEdit" @click="open('rename')">
+            <i class="ri-pencil-line" /></button
+          ><button title="删除资料夹" :disabled="!canEdit" @click="open('dropFolder')">
+            <i class="ri-delete-bin-line" /></button
+        ></template>
+        <span class="push" />
+        <select v-model="browse.category" aria-label="资料类型" @change="reset">
+          <option v-for="f in filters" :key="f.id" :value="f.id">{{ f.label }}</option>
+        </select>
+        <select v-model="browse.sort" aria-label="资料排序" @change="reset">
+          <option value="recent">最近更新</option>
+          <option value="name">名称</option>
+          <option value="size">大小</option>
+        </select>
+        <button :title="browse.grid ? '列表视图' : '网格视图'" @click="browse.grid = !browse.grid">
+          <i :class="browse.grid ? 'ri-list-check' : 'ri-grid-line'" />
+        </button>
+        <button title="刷新资料" @click="refreshAll"><i class="ri-refresh-line" /></button>
+      </div>
+      <div v-if="selected.length" class="batch">
+        <button title="取消选择" @click="selection = []"><i class="ri-close-line" /></button>已选
+        {{ selected.length }} 项<span class="push" />
+        <button
+          :disabled="!canEdit || selected.some((r) => !r.stable)"
+          @click="open('collect', selection)"
+        >
+          加入资料夹
+        </button>
+        <button
+          v-if="folder"
+          :disabled="!canEdit"
+          @click="
+            () => {
+              if (folder) changeFolder(folder, selection, true)
+              selection = []
+            }
+          "
+        >
+          移出
+        </button>
+        <button :disabled="selected.some((r) => !r.stable)" @click="open('ref', selection)">
+          引用到
+        </button>
+      </div>
+      <div v-if="visible.length && !browse.grid" class="row heading">
+        <input type="checkbox" aria-label="全选本页" :checked="allChecked" @change="showAll" /><span
+          >名称</span
+        ><span class="from">来源</span><span class="date">时间</span>
+      </div>
+      <div :class="browse.grid ? 'grid' : 'list'">
+        <article
+          v-for="r in visible"
+          :key="r.key"
+          class="row"
+          :class="{ active: r.key === current, checked: selection.includes(r.key) }"
+        >
+          <input
+            type="checkbox"
+            v-model="selection"
+            :value="r.key"
+            :aria-label="'选择 ' + r.name"
+          />
+          <button class="name" :title="r.name" @click="choose(r)">
+            <MaterialIcon :item="r" /><span class="cut">{{ r.name }}</span>
+          </button>
+          <span class="from cut" :title="r.source"
+            ><i
+              :class="
+                r.kind === 'chat'
+                  ? 'ri-chat-3-line'
+                  : r.projectId
+                    ? 'ri-folder-line'
+                    : r.kind === 'page' || r.kind === 'link'
+                      ? 'ri-global-line'
+                      : 'ri-attachment-line'
+              "
+            /><span class="cut">{{ r.source }}</span></span
+          >
+          <small class="date cut">{{ r.time }}</small>
+          <button
+            :class="['star', { gold: stars.has(r.key) }]"
+            :disabled="!canEdit || !r.stable"
+            :title="stars.has(r.key) ? '取消星标' : '加星标'"
+            :aria-pressed="stars.has(r.key)"
+            @click="star(r.key)"
+          >
+            <i :class="stars.has(r.key) ? 'ri-star-fill' : 'ri-star-line'" />
+          </button>
+        </article>
+      </div>
+      <WaoEmptyState
+        v-if="!results.length && ready && !failures"
+        :title="browse.query || browse.category !== 'all' ? '没有匹配的资料' : '这里还没有资料'"
+        :description="
+          browse.scope === 'chat'
+            ? '在消息的附件或看图工具栏中选择「加入资料」。'
+            : folder
+              ? '在全部资料中勾选内容，选择「加入资料夹」。'
+              : '可拖入文件或粘贴图片。'
+        "
+      >
+        <WaoButton v-if="browse.query || browse.category !== 'all'" @click="go(browse.scope)"
+          >清除筛选</WaoButton
+        >
+        <WaoButton v-else-if="browse.scope !== 'all'" @click="go('all')">浏览全部资料</WaoButton>
+        <WaoButton v-else @click="open('add')">添加资料</WaoButton>
+      </WaoEmptyState>
+      <WaoPagination
+        v-if="pageCount > 1"
+        v-model:page="page"
+        :page-count="pageCount"
+        :total="results.length"
+        @update:page="
+          () => {
+            current = ''
+            body?.scrollTo?.(0, 0)
+          }
+        "
+      />
+    </section>
+    <button v-if="item" class="shade" aria-label="收起资料详情" @click="current = ''" />
+    <aside v-if="item" :key="item.key">
+      <div class="bar">
+        <h3>资料详情</h3>
+        <span class="push" /><button title="关闭详情" @click="current = ''">
+          <i class="ri-close-line" />
+        </button>
+      </div>
+      <MaterialPreview :item="item" />
+      <FileDisplayNameEditor v-if="item.kind === 'file'" :file="item.file" />
+      <h3 v-else>{{ item.name }}</h3>
+      <small>{{ [item.author, item.size, item.time].filter(Boolean).join(' · ') }}</small>
+      <div class="actions">
+        <WaoButton v-if="item.kind !== 'link'" variant="primary" @click="activate(item)"
+          ><i class="ri-eye-line" />预览</WaoButton
+        >
+        <WaoButton v-if="item.stable" @click="open('ref', [current])"
+          ><i class="ri-attachment-2" />引用到…</WaoButton
+        >
+      </div>
+      <h4>来源</h4>
+      <button
+        v-if="item.kind === 'chat'"
+        @click="
+          router.push({
+            name: 'communication',
+            query: { room: item.chat.room, message: item.chat.seq },
+          })
+        "
+      >
+        {{ item.source }} · 定位消息 <i class="ri-arrow-right-up-line" />
+      </button>
+      <p v-else>{{ item.source }}</p>
+      <h4>
+        所在资料夹<button
+          title="加入资料夹"
+          :disabled="!canEdit || !item.stable"
+          @click="open('collect', [current])"
+        >
+          <i class="ri-add-line" />
+        </button>
+      </h4>
+      <div class="tags">
+        <button v-for="f in related" :key="f.id" @click="go(f.id)">
+          <i class="ri-folder-3-line" />{{ f.name }}
+        </button>
+        <button
+          v-if="!related.length"
+          :disabled="!canEdit || !item.stable"
+          @click="open('collect', [current])"
+        >
+          加入资料夹
+        </button>
+      </div>
+      <h4>访问与操作</h4>
+      <p>
+        {{
+          item.kind === 'page'
+            ? '已发布到公网'
+            : item.kind === 'chat'
+              ? '受原会话权限和撤回状态约束'
+              : item.kind === 'link'
+                ? '外部网站自行控制访问权限'
+                : item.kind === 'image'
+                  ? '图片链接沿用原访问权限'
+                  : '站内引用需有原件权限。分享下载页可能允许站外访问。'
+        }}
+      </p>
+      <div class="actions">
+        <button v-if="item.stable" @click="copyText(materialReference(item), '已复制引用链接')">
+          <i class="ri-links-line" />{{ item.kind === 'link' ? '复制网址' : '复制引用' }}
+        </button>
+        <a v-if="item.kind === 'file'" :href="absoluteUrl(item.url)" download>下载</a>
+        <ChatFileDownload v-if="item.kind === 'chat'" :url="item.url" :name="item.name"
+          >下载</ChatFileDownload
+        >
+        <a
+          v-if="item.kind === 'link' || item.kind === 'page'"
+          :href="absoluteUrl(item.url)"
+          target="_blank"
+          rel="noopener noreferrer"
+          >打开网页</a
+        >
+        <button v-if="item.kind === 'image'" @click="copyImageWithToast(item.url)">复制图片</button>
+        <button
+          v-if="item.kind === 'page' || item.kind === 'image'"
+          @click="copyText(absoluteUrl(item.url), '已复制地址')"
+        >
+          {{ item.kind === 'page' ? '复制公网地址' : '复制图片地址' }}
+        </button>
+        <button
+          v-if="item.kind === 'file' && item.file.id"
+          @click="copyText(fileShareUrl(item.file.id), '已复制原下载页地址')"
+        >
+          复制下载页
+        </button>
+        <button v-if="item.kind === 'page'" @click="emit('action', 'edit', item)">编辑网页</button>
+        <button
+          v-if="item.kind === 'page' || (item.kind === 'file' && item.file.id)"
+          @click="emit('action', 'replace', item)"
+        >
+          替换原件
+        </button>
+        <button
+          v-if="item.kind === 'link' || item.kind === 'chat'"
+          @click="open('forget', [current])"
+        >
+          移除收藏
+        </button>
+        <button v-else-if="item.stable" class="danger" @click="emit('action', 'remove', item)">
+          删除
+        </button>
+      </div>
+    </aside>
+  </div>
+  <MaterialReferenceDialog
+    v-if="mode === 'ref' && targetsNow.length"
+    :items="targetsNow"
+    @close="mode = ''"
+  />
+  <SettingsDialogShell
+    v-else-if="mode"
+    :title="mode === 'preview' ? item?.name || '预览' : dialogs[mode] || '资料'"
+    :title-max-lines="2"
+    :width="mode === 'preview' ? '1050px' : '480px'"
+    :height="mode === 'preview' ? undefined : 'auto'"
+    appearance="compact"
+    @close="mode = ''"
+  >
+    <MaterialPreview v-if="mode === 'preview' && item" :item="item" expanded />
+    <div v-else-if="mode === 'add'" class="fields">
+      <WaoButton
+        variant="primary"
+        @click="
+          () => {
+            mode = ''
+            emit('add')
+          }
+        "
+        >上传文件或图片</WaoButton
+      >
+      <p>{{ limits }} · 文件使用原下载规则，图片沿用图床访问规则。HTML 需单独确认后公开。</p>
+      <WaoButton :disabled="!canEdit" @click="open('link')">保存网页链接</WaoButton>
+      <WaoButton
+        @click="
+          () => {
+            mode = ''
+            emit('manage', 'pages')
+          }
+        "
+        >管理与发布网页</WaoButton
+      >
+      <template v-if="hasLocal"
+        ><WaoButton
+          variant="ghost"
+          @click="
+            () => {
+              mode = ''
+              emit('local', 'pick')
+            }
+          "
+          >打开本机文件 ⌘O</WaoButton
+        ><WaoButton
+          variant="ghost"
+          @click="
+            () => {
+              mode = ''
+              emit('local', 'folder')
+            }
+          "
+          >打开本机文件夹 ⇧⌘O</WaoButton
+        ></template
+      >
+    </div>
+    <div v-else-if="mode === 'collect'" class="fields">
+      <p>仅保存引用，原件位置和访问权限保持不变。</p>
+      <WaoButton
+        v-for="f in lib.folders"
+        :key="f.id"
+        :disabled="!canEdit || targets.every((k) => f.keys.includes(k))"
+        @click="changeFolder(f, targets)"
+        >{{ f.name }}{{ targets.every((k) => f.keys.includes(k)) ? ' · 已加入' : '' }}</WaoButton
+      >
+      <WaoButton variant="primary" @click="open('folder', targets)">新建资料夹</WaoButton>
+    </div>
+    <div v-else-if="mode === 'dropFolder' || mode === 'forget'" class="fields">
+      <p>确认移除「{{ mode === 'dropFolder' ? folder?.name : item?.name }}」？原件会保留。</p>
+      <WaoButton
+        v-if="mode === 'dropFolder'"
+        variant="danger"
+        :disabled="!canEdit"
+        @click="persist({ ...lib, folders: lib.folders.filter((f) => f.id !== browse.scope) })"
+        >删除资料夹</WaoButton
+      >
+      <WaoButton v-else-if="item" variant="danger" @click="forget(item)">确认移除</WaoButton>
+      <WaoButton @click="mode = ''">取消</WaoButton>
+    </div>
+    <form v-else class="fields" @submit.prevent="save">
+      <WaoField v-if="mode === 'link'" label="网址" v-slot="{ id }"
+        ><input
+          :id="id"
+          v-model.trim="url"
+          type="url"
+          required
+          maxlength="2048"
+          placeholder="https://"
+      /></WaoField>
+      <WaoField :label="mode === 'link' ? '标题' : '资料夹名称'" :error="invalid" v-slot="{ id }"
+        ><input :id="id" v-model="value" required maxlength="80"
+      /></WaoField>
+      <WaoButton
+        type="submit"
+        variant="primary"
+        :disabled="!canEdit || !!invalid || !value.trim()"
+        :loading="state === 'saving'"
+        >保存</WaoButton
+      >
+    </form>
+  </SettingsDialogShell>
+</template>
+
+<style scoped>
+.desk {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  isolation: isolate;
+  position: relative;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text);
+}
+.desk *,
+.fields * {
+  box-sizing: border-box;
+}
+nav,
+aside,
+.center {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  min-width: 0;
+}
+nav {
+  width: 205px;
+  flex: none;
+  padding: var(--wao-space-3) 12px;
+  background: var(--wao-bg-sub);
+  border-right: 1px solid var(--wao-line);
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.4;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: var(--wao-font-title);
+  margin: 0 10px var(--wao-space-2);
+}
+h2,
+h3 {
+  font-size: var(--wao-font-section);
+}
+small,
+h4,
+.from,
+.heading,
+p,
+.fields p,
+.bar select,
+.notice {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  font-weight: 400;
+}
+h1,
+h4,
+.tools,
+.bar,
+.actions,
+.search,
+.tags,
+.batch,
+.from,
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+h1,
+h4 {
+  justify-content: space-between;
+}
+h4 {
+  margin: 20px 0 6px;
+  min-height: 28px;
+}
+nav h4 {
+  padding-left: 12px;
+}
+.desk button:not(.wao-button),
+.actions a,
+.bar select {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--wao-radius-control);
+  padding: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  color: inherit;
+  min-width: 0;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.5;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.desk button:not(.wao-button):not(:disabled):hover,
+.actions a:hover,
+.bar select:hover {
+  background: var(--wao-bg-hover);
+}
+.desk button:not(.wao-button):disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.desk button:not(.wao-button):focus-visible,
+.actions a:focus-visible {
+  outline: 2px solid var(--wao-primary);
+}
+i {
+  font-size: var(--wao-font-section);
+  flex: none;
+}
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: start;
+}
+.desk nav > button:not(.wao-button) {
+  width: 100%;
+  padding: 9px 12px;
+  min-height: 40px;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+  margin-bottom: 2px;
+}
+.desk nav > button.on:not(.wao-button) {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: 600;
+}
+nav small {
+  margin-left: auto;
+  font-size: var(--wao-font-caption);
+}
+nav .ri-folder-3-fill {
+  color: var(--wao-warning);
+}
+.center {
+  flex: 1;
+  container: desk-list / inline-size;
+  padding: var(--wao-space-3) clamp(16px, 2.2cqw, 42px) var(--wao-space-4);
+}
+.tools {
+  gap: 12px;
+  margin-bottom: var(--wao-space-3);
+}
+.search {
+  max-width: 560px;
+  min-width: 0;
+  margin-right: auto;
+  flex: 1;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  height: 40px;
+  padding: 0 12px;
+  color: var(--wao-text-3);
+}
+.search:focus-within {
+  border-color: var(--wao-primary);
+}
+input[type='search'] {
+  background: transparent;
+  border: none;
+  outline: none;
+  min-width: 0;
+  flex: 1;
+  color: var(--wao-text);
+  font: inherit;
+}
+kbd {
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-checkbox);
+}
+.quick {
+  margin: var(--wao-space-3) 0;
+}
+.covers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.desk .covers button:not(.wao-button) {
+  --folder: var(--wao-area-career);
+  padding: 16px 14px;
+  gap: 12px;
+  border-radius: var(--wao-radius-card);
+  border: 1px solid color-mix(in srgb, var(--folder) 15%, var(--wao-line));
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--folder) 9%, var(--wao-bg-card)),
+    var(--wao-bg-card)
+  );
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+}
+.desk .covers button:nth-child(2):not(.wao-button) {
+  --folder: var(--wao-warning);
+}
+.desk .covers button:nth-child(3):not(.wao-button) {
+  --folder: var(--wao-success);
+}
+.covers i {
+  font-size: 2.6em;
+  line-height: 1;
+  color: var(--folder);
+  transform: rotate(-5deg);
+}
+.covers small {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--wao-font-caption);
+}
+.bar {
+  margin-bottom: 12px;
+  color: var(--wao-text-3);
+}
+.bar h2,
+.bar h3 {
+  color: var(--wao-text);
+}
+.bar small {
+  white-space: nowrap;
+}
+.bar select {
+  max-width: 110px;
+  background: var(--wao-bg-card);
+}
+.push {
+  flex: 1;
+}
+.row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1.9fr) minmax(0, 1fr) 110px 34px;
+  gap: 6px;
+  align-items: center;
+  min-height: 58px;
+  border-bottom: 1px solid var(--wao-divider);
+  padding: 0 10px;
+}
+.row input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--wao-primary);
+  cursor: pointer;
+}
+.heading,
+.batch {
+  background: var(--wao-bg-sub);
+  min-height: 36px;
+  border: none;
+  border-radius: var(--wao-radius-control);
+}
+.batch {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  flex-wrap: wrap;
+  padding: 2px 6px;
+  margin-bottom: 6px;
+}
+article:hover {
+  background: var(--wao-bg-sub);
+}
+article.active,
+article.checked {
+  background: var(--wao-primary-tint);
+  border-radius: var(--wao-radius-control);
+  border-color: var(--wao-primary-line);
+}
+article.active {
+  border-left: 3px solid var(--wao-primary);
+  padding-left: 7px;
+}
+.desk .name:not(.wao-button) {
+  padding: 6px 0;
+  gap: 10px;
+  font-size: var(--wao-font-body);
+  font-weight: 500;
+}
+.desk .name:not(.wao-button):not(:disabled):hover {
+  background: transparent;
+  color: var(--wao-primary-text);
+}
+.desk .star:not(.wao-button) {
+  color: var(--wao-text-3);
+  justify-content: center;
+}
+.desk .star.gold:not(.wao-button) {
+  color: var(--wao-warning);
+}
+@media (hover: hover) {
+  .star:not(.gold) {
+    opacity: 0;
+  }
+  article:hover .star:not(.gold),
+  article:focus-within .star:not(.gold) {
+    opacity: 1;
+  }
+}
+.grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(184px, 100%), 1fr));
+}
+.grid article {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  padding: 10px;
+}
+.grid article.active,
+.grid article.checked {
+  border-color: var(--wao-primary);
+}
+.grid .name {
+  flex-direction: column;
+  align-items: stretch !important;
+  padding: 0 !important;
+}
+.grid .art {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1.65;
+  font-size: 3em;
+}
+.grid .date {
+  display: none;
+}
+.grid input,
+.grid .star {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+}
+.grid .star {
+  left: auto;
+  right: 14px;
+  background: var(--wao-bg-card) !important;
+}
+aside {
+  flex: none;
+  width: clamp(314px, 24cqw, 392px);
+  padding: var(--wao-space-3);
+  border-left: 1px solid var(--wao-line);
+  overflow-wrap: anywhere;
+  background: var(--wao-bg-card);
+}
+aside > h3,
+aside > .material-preview {
+  margin-bottom: 12px;
+}
+.actions,
+.tags,
+.notice {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.desk .actions > button:not(.wao-button),
+.actions a,
+.desk .tags button:not(.wao-button) {
+  border-color: var(--wao-line);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
+.desk .actions button.danger:not(.wao-button),
+.notice,
+p[role='alert'] {
+  color: var(--wao-danger-strong);
+}
+.desk .mobile:not(.wao-button),
+.desk .shade:not(.wao-button),
+.desk .curtain:not(.wao-button) {
+  display: none;
+}
+.fields {
+  display: grid;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2);
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.fields input {
+  font: inherit;
+  height: 40px;
+  width: 100%;
+  padding: 0 var(--wao-space-1);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+}
+.dropzone {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--wao-primary-soft);
+  border: 2px dashed var(--wao-primary);
+  border-radius: var(--wao-radius-card);
+  z-index: 6;
+  color: var(--wao-primary-text);
+}
+@container materials (max-width:1100px) {
+  aside,
+  .desk .shade:not(.wao-button),
+  .desk .curtain:not(.wao-button) {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+  }
+  .desk button.shade:not(.wao-button),
+  .desk button.curtain:not(.wao-button) {
+    background: color-mix(in srgb, var(--wao-text) 18%, transparent);
+    border-radius: 0;
+    width: 100%;
+  }
+  aside {
+    left: auto;
+    z-index: 3;
+    width: min(394px, 100%);
+    box-shadow: var(--wao-shadow-pop);
+  }
+}
+@container materials (max-width:780px) {
+  nav {
+    display: none;
+  }
+  nav.opened {
+    display: block;
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 4;
+    width: min(265px, 85%);
+  }
+  .desk .mobile:not(.wao-button) {
+    display: inline-flex;
+  }
+  .center {
+    padding: var(--wao-space-2) 12px;
+  }
+}
+@container desk-list (max-width:720px) {
+  .row {
+    grid-template-columns: 20px minmax(0, 1.6fr) minmax(0, 1fr) 32px;
+  }
+  .date {
+    display: none;
+  }
+  .desk .covers button:not(.wao-button) {
+    gap: 6px;
+    padding: 12px 8px;
+  }
+}
+@container desk-list (max-width:570px) {
+  .create,
+  kbd,
+  .heading {
+    display: none;
+  }
+  .bar,
+  .tools {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .tools {
+    margin-bottom: var(--wao-space-2);
+  }
+  .bar h2 {
+    max-width: 100%;
+  }
+  .bar select {
+    max-width: 91px;
+    padding: 4px;
+  }
+  .bar small {
+    display: none;
+  }
+  .covers {
+    gap: 6px;
+  }
+  .desk .covers button:not(.wao-button) {
+    flex-direction: column;
+    align-items: start;
+  }
+  .covers .cut {
+    width: 100%;
+  }
+  .list .row {
+    grid-template-columns: 20px minmax(0, 1fr) 36px;
+    grid-template-areas: 'check name star' 'check meta star';
+    gap: 2px 6px;
+    padding: 9px 6px;
+  }
+  .list input {
+    grid-area: check;
+  }
+  .list .star {
+    grid-area: star;
+  }
+  .desk .list .name:not(.wao-button) {
+    grid-area: name;
+    position: relative;
+    padding: 0 0 0 44px;
+  }
+  .list .art {
+    position: absolute;
+    left: 0;
+    top: 4px;
+  }
+  .list .from {
+    grid-area: meta;
+    margin-left: 44px;
+    font-size: var(--wao-font-caption);
+  }
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (pointer: coarse) {
+  .desk button:not(.wao-button),
+  .actions a {
+    min-height: 44px;
+  }
+  .row input {
+    width: 19px;
+    height: 19px;
+  }
+}
+</style>

@@ -25,7 +25,7 @@ function follow(event: MouseEvent) {
     window.dispatchEvent(new CustomEvent('wao-file-open', { detail: { id, anchor } }))
   } else {
     const f = data.files.find((item) => item.id === id)
-    if (!f) return toast('未找到该资源，请检查访问权限或刷新资源库')
+    if (!f) return toast('未找到该资源，请检查访问权限或刷新资料列表')
     asset.value = {
       kind: chatFileKind(f.name, '') === 'markdown' ? 'markdown' : 'text',
       id,

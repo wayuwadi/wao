@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MaterialDesk from '@/components/files/MaterialDesk.vue'
+import type { Material } from '@/utils/materials'
 import { isReadableText } from '@/utils/chatFilePreview'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
@@ -58,6 +60,24 @@ import {
   type ResourceSort,
 } from '@/utils/resourceLibrary'
 
+const props = defineProps<{ startSection?: 'all' | 'catalog' }>()
+const catalog = ref(props.startSection !== 'all')
+function manage(section: 'files' | 'img' | 'pages') {
+  tab.value = section
+  catalog.value = true
+}
+function materialAction(action: 'edit' | 'replace' | 'remove' | 'preview', row: Material) {
+  if (row.kind === 'page') {
+    if (action === 'edit') openPageDialog(row.page)
+    if (action === 'replace') replacePage(row.page)
+    if (action === 'remove') void removePage(row.page)
+    if (action === 'preview') preview.value = { kind:'html', name:row.name, url:row.url, sourceType:row.page.sourceType }
+  } else if (row.kind === 'file' && row.file.id) {
+    if (action === 'replace') replacement.value = { kind:'file', id:row.file.id, name:row.name, url:fileShareUrl(row.file.id) }
+    if (action === 'remove') void removeFile(row.file.id,row.name)
+    if (action === 'preview') preview.value = {kind:'markdown', originalName:row.file.name, id:row.file.id, name:row.name}
+  } else if (action === 'remove' && row.kind === 'image') void removeImage(row.image.id,row.name)
+}
 const data = useDataStore()
 const session = useSessionStore()
 const route = useRoute()
@@ -865,6 +885,7 @@ watch(
     const target = `${id}:${route?.query.findRequest ?? ''}:${route?.query.uploads ?? ''}`
     if (target === browse.lastTarget || (!id && !route?.query.uploads)) return
     if (id && data.fileLoadState !== 'loaded') return
+    catalog.value = true
     browse.lastTarget = target
     if (id) {
       tab.value = 'files'
@@ -888,6 +909,7 @@ watch(
 watch(
   () => `${session.account?.accountId}:${session.userId}`,
   () => {
+    catalog.value = props.startSection !== 'all'
     pageGeneration++
     pageDialog.value = false
     pageSaving.value = false
@@ -911,6 +933,7 @@ watch(
     dismissConfirmation()
   },
 )
+watch(() => route?.query.material, key => { if (key) catalog.value = false })
 onBeforeUnmount(() => {
   pageGeneration++
   settingsGeneration++
@@ -922,9 +945,10 @@ onBeforeUnmount(() => {
 
 <template>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
-  <div ref="filesRoot" class="files wao-page-frame">
+  <div ref="filesRoot" :class="catalog ? 'files wao-page-frame' : 'materials-root'">
+    <template v-if="catalog">
     <div class="ftop">
-      <h1 class="ftitle">资源库</h1>
+      <WaoButton variant="ghost" @click="catalog=false"><i class="ri-arrow-left-line" /> 全部资料</WaoButton>
       <div class="seg" role="group" aria-label="资源类型">
         <button
           v-for="t in ['files', 'img', 'pages'] as const"
@@ -985,6 +1009,7 @@ onBeforeUnmount(() => {
       </span>
       <span class="unified-action" aria-hidden="true">选择文件</span>
     </button>
+    </template>
     <input ref="unifiedInput" type="file" multiple hidden @change="onUnifiedPick" />
 
     <section
@@ -1065,6 +1090,11 @@ onBeforeUnmount(() => {
       </ul>
     </section>
 
+    <MaterialDesk v-if="!catalog" :key="session.readOwner"
+      :limits="fileSettingsLoaded ? '文件上限 '+fileSettings.fileMaxMb+' MB，图片上限 '+fileSettings.imageMaxMb+' MB' : '上传时检查大小限制'"
+      @manage="manage" @add="unifiedInput?.click()" @settings="settingsOpen=true"
+      @local="localOpen" @upload="autoClassifyUploads" @action="materialAction" />
+    <template v-else>
     <div class="resource-toolbar" :class="{ 'file-tools': tab === 'files' }">
       <label class="resource-search">
         <i class="ri-search-line" aria-hidden="true"></i>
@@ -1473,6 +1503,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
+    </template>
     <SettingsDialogShell
       v-if="pageDialog"
       :title="editingPage ? '修改托管网页' : '托管 HTML'"
@@ -1655,6 +1686,18 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.materials-root {
+  display: flex;
+  flex-direction: column;
+  container: materials / inline-size;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--wao-bg-card);
+}
+.materials-root > .upload-results { max-height: 26%; flex: none; overflow: auto; margin: var(--wao-space-1); }
+
 .files {
   container: resource-library / inline-size;
   padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-4);

@@ -19,7 +19,7 @@ import { indentEditorSelection } from '@/utils/editorIndent'
  * 传入 `peers` 时会在左侧落一条协作者轨道：每个人的头像贴在他光标所在的那一行，
  * 正在输入的还会给那一行加一道颜色条（见 ADR-017）。不传就是普通编辑器，行为不变。
  */
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EditorContent, useEditor, VueNodeViewRenderer } from '@tiptap/vue-3'
 import { BubbleMenu } from '@tiptap/vue-3/menus'
 import { DragHandle } from '@tiptap/extension-drag-handle-vue-3'
@@ -1845,6 +1845,17 @@ const findStatus = computed(() => findText.value.length > MAX_FIND_QUERY_LENGTH 
   ? `${findIndex.value + 1} / ${findMatches.value.length}` : '当前内容未找到')
 let findTimer: ReturnType<typeof setTimeout> | undefined
 let searchCache: { doc: ProseMirrorNode; text: string; caseSensitive: boolean; ranges: EditorSearchRange[] } | null = null
+const MaterialPicker = defineAsyncComponent(() => import('@/components/files/MaterialPicker.vue'))
+const materialPickerOpen = ref(false)
+function insertMaterial(name: string, href: string) {
+  const instance = editor.value
+  if (!instance || instance.isDestroyed || props.readonly) return
+  const inserted = instance.chain().focus().insertContent({
+    type: 'text', text: name, marks: [{ type: 'link', attrs: { href } }],
+  }).unsetLink().run()
+  if (inserted) materialPickerOpen.value = false
+  else toast('请先将光标移到可编辑的正文位置')
+}
 const drawingsOpen = ref(false)
 const drawingsLoading = ref(false)
 const drawingsBusy = ref(false)
@@ -2082,7 +2093,7 @@ function runFileUpload(uploadId: string) {
     if (target.isDestroyed || target !== editor.value) return
     if (position === null) {
       removeFileUpload(uploadId)
-      if (node) toast('附件已上传，原插入位置已改变。可从资源库重新插入。', 'ri-information-line')
+      if (node) toast('附件已上传，原插入位置已改变。可从资料重新插入。', 'ri-information-line')
       runNextFileUpload()
       return
     }
@@ -2274,6 +2285,7 @@ const slashActions = computed<SlashAction[]>(() => [
   { id: 'details', label: '折叠块', hint: '收起补充内容', icon: 'ri-arrow-right-s-line', run: insertDetails, full: true },
   { id: 'screenshot', label: '截图', hint: '框选和标注后插入正文', icon: 'ri-scissors-cut-line', run: insertScreenshot },
   { id: 'image', label: '图片', hint: '上传、粘贴或拖入', icon: 'ri-image-add-line', run: chooseImage },
+  { id: 'materials', label: '从资料引用', hint: '插入已有文件、图片或网页链接', icon: 'ri-folder-3-line', run: () => { materialPickerOpen.value = true }, full: true },
   { id: 'file', label: '附件 / 音视频', hint: '上传到 WAO 文件库', icon: 'ri-attachment-2', run: () => filePicker.value?.click(), full: true },
   { id: 'link-card', label: '链接卡片', hint: '安全展示外部地址', icon: 'ri-links-line', run: insertLinkCard, full: true },
   { id: 'drawing', label: '画板', hint: '引用个人 Excalidraw 草图', icon: 'ri-shape-line', run: openDrawings, full: true },
@@ -2693,13 +2705,13 @@ function insertImages(files: File[]) {
     const position = resolveAnchor()
     if (!images.length || target.isDestroyed || target !== editor.value) return
     if (position === null) {
-      toast('图片已上传，原插入位置已改变。可从资源库重新插入。', 'ri-information-line')
+      toast('图片已上传，原插入位置已改变。可从资料重新插入。', 'ri-information-line')
       return
     }
     // Do not steal focus or replace a selection the user made while the upload was pending.
     target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true })
       .insertContentAt(position, images.map(image => ({ type: 'image', attrs: { src: image.url, alt: image.name } })), { updateSelection: false }).run()
-  }).catch(() => { if (!target.isDestroyed) toast('图片插入失败，已上传图片仍可在资源库找到。', 'ri-error-warning-line') })
+  }).catch(() => { if (!target.isDestroyed) toast('图片插入失败，已上传图片仍可在资料中找到。', 'ri-error-warning-line') })
     .finally(() => { resolveAnchor(); if (version === externalContentVersion) pendingImageCount.value -= files.length })
 }
 
@@ -3189,6 +3201,7 @@ onBeforeUnmount(() => {
         <template v-if="selectedCharacterCount">已选中 {{ selectedCharacterCount.toLocaleString('zh-CN') }} 字 · 全文 </template>{{ characterCount.toLocaleString('zh-CN') }} 字
       </div>
     </Teleport>
+    <MaterialPicker v-if="materialPickerOpen" @close="materialPickerOpen = false" @pick="insertMaterial" />
     <SettingsDialogShell v-if="drawingsOpen" title="插入画板" width="500px" height="auto" icon="ri-shape-line" :close-disabled="drawingsBusy" @close="drawingsOpen = false">
       <div class="drawing-picker">
         <div class="drawing-search">

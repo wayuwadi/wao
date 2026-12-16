@@ -74,3 +74,7 @@ CLI：`wao subtasks status SUB_ID --task-id TASK_ID --status 待验证 --expecte
 ## 个人 Agent 记忆
 
 `search_agent_memories` 和 `propose_agent_memory` 使用各自的逐项授权，旧令牌无此范围。搜索按连接所属成员查询已确认记录，未指定 `project` 时仅返回通用记忆；`startup_only` 只读取选中的通用偏好。候选包含类型、适用范围、正文和来源摘要，同一成员对相同内容的重试返回原记录。设备权限不允许确认、编辑或归档。详见[个人 Agent 记忆](personal-agent-memories.md)。
+
+### 个人资料与会话附件（2026-12-16）
+
+资料整理与手动收录聊天附件仅供登录成员使用。工作区令牌不能由此获得私聊元数据、附件正文、个人网址或对外发布能力。暂不提供 MCP 工具与 CLI 命令，待独立的资料读写、会话授权与发布确认流程确定后再评估。

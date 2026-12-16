@@ -232,6 +232,7 @@ const router = createRouter({
           path: 'files',
           name: 'files',
           component: () => import('@/views/FilesView.vue'),
+          props: { startSection: 'all' },
           meta: { module: 'files', tabKind: 'module' },
         },
         {

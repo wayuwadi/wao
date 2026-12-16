@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { chatFileExtension, chatFileKind } from '@/utils/chatFilePreview'
 import { formatResourceBytes } from '@/utils/resourceLibrary'
+import ChatMaterialButton from './ChatMaterialButton.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 
 const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
@@ -29,6 +30,7 @@ watch(() => props.source, () => { open.value = false })
         <small>{{ meta }}{{ kind === 'html' ? ' · 查看网页' : '' }}</small>
       </span>
     </button>
+    <ChatMaterialButton v-if="url" class="chat-file-download" :url="url" />
     <ChatFileDownload v-if="url" :url="url" :name="name" class="chat-file-download" title="下载" v-slot="{ saving }">
       <i :class="saving ? 'ri-loader-4-line' : 'ri-download-2-line'" aria-hidden="true" />
     </ChatFileDownload>

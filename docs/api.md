@@ -388,3 +388,7 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 ### 桌面界面资源更新
 
 `GET /api/desktop-updates/ui/dev/latest.json` 返回签名清单，接收可选的 `abi` 查询参数以选取兼容版本。空频道返回 204。`GET /api/desktop-updates/ui/dev/{sha256}.zip` 返回不可变桌面资源。两个接口均要求现有桌面更新成员的登录会话。授权用户访问 `/api/desktop-updates/{platform}/download` 可下载当前完整版本。原生端验证清单签名、资源摘要与内置接口指纹后启用。清单包含 Base64 编码的 payload 与 signature，payload 记录频道、发布序号、来源提交、所需后端提交、资源摘要和界面构建信息。
+
+### 个人资料工作区
+
+成员会话使用 `GET /api/materials/chat` 读取本人明确收录的消息附件元信息。用 `PUT /api/materials/chat/{room}/{seq}/{idx}` 收录、`DELETE` 移除引用，首个附件序号为 0。加入、列表、原件读取分别校验原会话资格、入群序号和撤回状态。移除不删除原消息。资料夹、星标与个人网址使用 `/api/preferences/material-library-v1`，PUT 必传上次 GET 的原始 value 作为 expected，冲突返回 409。详见[资料工作区](specs/resource-library.md)。

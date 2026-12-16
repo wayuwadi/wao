@@ -22,8 +22,8 @@ public class MemberPreferenceController {
 
     private static final String FALLBACK_OWNER = "wg";
     private static final int MAX_VALUE_LENGTH = 4000;
-    private static final java.util.Set<String> TASK_ORGANIZATION_KEYS = java.util.Set.of(
-            "todo-named-filters-v1", "todo-list-folders-v1");
+    private static final java.util.Set<String> VERSIONED_KEYS = java.util.Set.of(
+            "todo-named-filters-v1", "todo-list-folders-v1", "material-library-v1");
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private cn.wayuwa.wao.service.NoteAiSettingsService noteSettings;
@@ -37,7 +37,7 @@ public class MemberPreferenceController {
 
     @GetMapping("/{key}")
     public ApiResponse<Map<String, String>> get(@PathVariable String key, HttpServletRequest http) {
-        String value = mapper.find(TASK_ORGANIZATION_KEYS.contains(key) ? taskOrganizationOwner(http)
+        String value = mapper.find(VERSIONED_KEYS.contains(key) ? preferenceOwner(http)
                 : currentMember.idOr(http, FALLBACK_OWNER), key);
         return ApiResponse.ok(Map.of("value", value == null ? "" : value));
     }
@@ -65,15 +65,15 @@ public class MemberPreferenceController {
                 || java.util.Set.of("nav-personal-order", "mobile-bottom-nav-v1", "nav-top-shortcuts-v1", "quick-links").contains(key)) {
             throw new BadRequestException("菜单由开发人员统一维护，不再支持个人配置");
         }
-        int limit = TASK_ORGANIZATION_KEYS.contains(key) || key.startsWith("task-order-v1:") || key.startsWith("project-layout-v1:")
+        int limit = VERSIONED_KEYS.contains(key) || key.startsWith("task-order-v1:") || key.startsWith("project-layout-v1:")
                 ? 60_000 : MAX_VALUE_LENGTH;
         if (value == null || value.length() > limit) {
             throw new BadRequestException("偏好值不能为空且不超过 " + limit + " 字符");
         }
-        if (TASK_ORGANIZATION_KEYS.contains(key)) {
+        if (VERSIONED_KEYS.contains(key)) {
             if (!body.containsKey("expected") || body.get("expected") == null)
                 throw new BadRequestException("请先读取账号配置，再提交 expected 版本以保护跨设备修改");
-            String owner = taskOrganizationOwner(http);
+            String owner = preferenceOwner(http);
             String previous = mapper.find(owner, key);
             // A lost acknowledgement may safely retry the exact same value.
             if (java.util.Objects.equals(previous, value)) return ApiResponse.ok(null);
@@ -90,10 +90,10 @@ public class MemberPreferenceController {
         return ApiResponse.ok(null);
     }
 
-    private String taskOrganizationOwner(HttpServletRequest request) {
+    private String preferenceOwner(HttpServletRequest request) {
         String owner = currentMember.id(request);
         if (owner == null || owner.isBlank())
-            throw new cn.wayuwa.wao.common.UnauthorizedException("请登录后读取或保存个人清单配置");
+            throw new cn.wayuwa.wao.common.UnauthorizedException("请登录后读取或保存个人配置");
         return owner;
     }
 }
