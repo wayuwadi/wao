@@ -366,8 +366,13 @@ function toggleDemoTag(tag: string) {
             <h2>复制与链接 · 示例数据</h2>
             <p>普通复制保留文字与路径；粘贴完整网址后可单击打开。</p>
             <MarkdownEditor v-model="clipboardExample" slash-commands />
+            <h3>小记、文档与任务标签</h3>
+            <p>同名标签在筛选、目录、正文和任务详情中使用相同颜色。小记卡片悬停或聚焦时显示编辑和更多，触屏直接显示这两个入口。</p>
+            <div class="density-examples">
+              <TaskLabelChip v-for="tag in ['阅读', '设计', '工作']" :key="tag" :tag="tag" />
+            </div>
             <h3>统一文档编辑</h3>
-            <p>知识库、小记和任务详情共用工具栏与 / 菜单。插入菜单可搜索，方向键选择、Enter 插入、Esc 关闭；工具栏支持左右方向键。Ctrl/⌘ + F 查找正文，Enter / Shift + Enter 前后定位，全部替换可一次撤销。两栏点 + 添加第三栏；单击链接编辑，Ctrl/⌘ + 点击打开；Ctrl/⌘ + K 插入链接。表格内用 Tab 切换单元格，右键或选中多个单元格可操作行列。本区使用合成内容，不保存到账号。</p>
+            <p>知识库、小记和任务详情共用编辑器与 / 菜单。知识库桌面端默认展开格式栏，小记新建区只展示常用插入工具。插入菜单可搜索，方向键选择、Enter 插入、Esc 关闭；工具栏支持左右方向键。Ctrl/⌘ + F 查找正文，Enter / Shift + Enter 前后定位，全部替换可一次撤销。两栏点 + 添加第三栏；单击链接编辑，Ctrl/⌘ + 点击打开；Ctrl/⌘ + K 插入链接。表格内用 Tab 切换单元格，右键或选中多个单元格可操作行列。本区使用合成内容，不保存到账号。</p>
             <MarkdownEditor v-model="unifiedExample" v-bind="DOCUMENT_EDITOR_FEATURES" />
           </section>
         <section class="reference-section">

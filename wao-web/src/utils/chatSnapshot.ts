@@ -3,7 +3,8 @@ import { apiGetTask, apiShareTask, fetchDoc } from '@/api/board'
 import { documentSearchText } from './contentSearch'
 import { chatCardLink } from './chatCard'
 
-export type ShareSource =
+export type ShareSource = { kind: 'drawing'; id: string } | TextSource
+type TextSource =
   | { kind: 'note' | 'document'; id: string }
   | { kind: 'task'; id: string; subId?: string; openOnly?: boolean }
 
@@ -11,7 +12,7 @@ const labels = { note: '小记', document: '文档', task: '任务' }
 const validId = /^[a-zA-Z0-9_-]{1,128}$/
 const namePattern = /^wao-(note|document|task)-v1-([a-zA-Z0-9_-]{1,128})\.txt$/
 
-function snapshot(kind: ShareSource['kind'], id: string, rawTitle: string, text: string) {
+function snapshot(kind: TextSource['kind'], id: string, rawTitle: string, text: string) {
   const label = labels[kind]
   const title = rawTitle.replace(/\s+/g, ' ').trim() || '未命名' + label
   if (!validId.test(id)) throw new Error('请先保存并同步后重试')
@@ -23,7 +24,9 @@ function snapshot(kind: ShareSource['kind'], id: string, rawTitle: string, text:
   return { kind, title, text, file, body }
 }
 
-export type ChatSnapshot = ReturnType<typeof snapshot>
+export type ChatSnapshot = ReturnType<typeof snapshot> | {
+  kind: 'drawing'; title: string; body: string; file: File; text?: never
+}
 
 export function documentSnapshot(doc: Doc) {
   if (doc.bodyLoaded === false || (doc.pageType && doc.pageType !== 'document')) throw new Error('仅支持已保存的文字文档')
@@ -39,8 +42,19 @@ function stepText(step: TaskStep) {
 }
 
 // 仅从发送人的已保存版本提取预览字段，不序列化整个任务、评论、附件或关联资源。
-export async function loadChatSnapshot(source: ShareSource, member: string) {
+export async function loadChatSnapshot(source: ShareSource, member: string): Promise<ChatSnapshot> {
   if (!member || !validId.test(source.id)) throw new Error('请先登录并选择已保存的内容')
+  if (source.kind === 'drawing') {
+    const { fetchDrawing } = await import('@/api/drawings')
+    const drawing = await fetchDrawing(source.id)
+    if (drawing.id !== source.id || !(drawing.canShare ?? !drawing.docId)) throw new Error('没有分享此草图的权限')
+    const { renderDrawingImage } = await import('./drawingImageExport')
+    const image = await renderDrawingImage(drawing.sceneJson, 'png')
+    if (image.size > 20 * 1024 * 1024) throw new Error('草图图片超过聊天附件的 20 MiB 限制')
+    const title = drawing.title.replace(/\s+/g, ' ').trim() || '未命名草图'
+    const file = new File([image], '草图.png', { type: 'image/png' })
+    return { kind: 'drawing', title, body: '[草图] ' + title, file }
+  }
   if (source.kind !== 'task') {
     const doc = await fetchDoc(source.id)
     if (doc.id !== source.id || (source.kind === 'note' && doc.kbId !== 'kb-notes')) throw new Error('找不到要分享的内容')
@@ -74,7 +88,7 @@ export function sourceForChatLink(body: string, safeHtml: string): ShareSource |
 export function chatSnapshotCard(body: string, fileName: string) {
   const match = namePattern.exec(fileName)
   if (!match) return
-  const kind = match[1] as ShareSource['kind']
+  const kind = match[1] as TextSource['kind']
   const prefix = '[' + labels[kind] + '] '
   if (!body.startsWith(prefix)) return
   const [title, excerpt, extra] = body.slice(prefix.length).split('\n')

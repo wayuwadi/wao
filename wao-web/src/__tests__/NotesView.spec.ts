@@ -19,6 +19,7 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { usePreferenceStore } from '@/stores/preferences'
+import { clearToasts, useToastHost } from '@/composables/toast'
 import { useUiStore } from '@/stores/ui'
 import { apiCreateNoteTag, fetchNoteTags, apiPatchDoc, fetchDoc, fetchDocs, fetchKbs } from '@/api/board'
 import type { Doc } from '@/types'
@@ -73,7 +74,11 @@ async function setNoteBodyHeight(wrapper: Awaited<ReturnType<typeof view>>, id: 
 function composer(note?: Doc) {
   return mount(NoteComposer, { props: { note }, global: { stubs: { MarkdownEditor: Editor } } })
 }
-async function triggerFour(wrapper: ReturnType<typeof mount>) { await wrapper.get('.note-ai-trigger').trigger('click'); wrapper.getComponent(NoteAiStageButton).vm.$emit('four'); await flushPromises() }
+async function openAiTools(trigger: Pick<DOMWrapper<Element>, 'trigger'>) {
+  await trigger.trigger('click')
+  await new DOMWrapper(document.body).get('[role="menu"] [aria-label="AI 工具"]').trigger('click')
+}
+async function triggerFour(wrapper: ReturnType<typeof mount>) { await openAiTools(wrapper.get('.note-more-actions')); wrapper.getComponent(NoteAiStageButton).vm.$emit('four'); await flushPromises() }
 describe('小记集中记录空间', () => {
   it('专注结束后仅带小记编号的入口读取新建小记并展开定位', async () => {
     const data = useDataStore()
@@ -86,7 +91,7 @@ describe('小记集中记录空间', () => {
     expect(wrapper.get('[data-note-id="focus-note"]').classes()).toContain('expanded')
     expect(wrapper.get('[data-note-id="focus-note"]').text()).toContain('番茄钟')
   })
-  it('卡片编辑只保留首行可输入标题，标签位于正文之后且更多操作保留草稿', async () => {
+  it('卡片和全屏编辑直接写正文，标签位于正文之后且更多操作保留草稿', async () => {
     const data = useDataStore(); data.docs.one = { ...doc('one', '单行编辑标题'), tags: ['思考'] }
     const wrapper = await view(document.body)
     await flushPromises()
@@ -94,13 +99,12 @@ describe('小记集中记录空间', () => {
     await flushPromises()
     const card = wrapper.get('[data-note-id="one"]')
     expect(card.find('.note-meta').exists()).toBe(false)
-    expect(card.findAll('[aria-label="小记标题"]')).toHaveLength(1)
+    expect(card.find('.inline-heading input').exists()).toBe(false)
     expect(card.get('.inline-heading').findAll('button').map(b => b.attributes('aria-label') ?? b.text())).toEqual(['画一下', '新增标签', '全屏编辑', '小记操作：单行编辑标题'])
     expect(card.find('.inline-heading .tag-chip').exists()).toBe(false)
     expect(card.get('.composer-editor-layout').element.compareDocumentPosition(card.get('.composer-tags').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(card.find('.editor-space .composer-tags').exists()).toBe(false)
     expect(card.find('.composer-footer [aria-label="快捷标签"]').exists()).toBe(true)
-    await card.get('[aria-label="小记标题"]').setValue('保留手写标题')
     await card.get('textarea').setValue('保留编辑正文')
     await card.get('.note-more-actions').trigger('click')
     await flushPromises()
@@ -108,11 +112,10 @@ describe('小记集中记录空间', () => {
     expect(menu.findAll('button').map(b => b.text())).toEqual(['分享到聊天', '分享设置', '置顶'])
     await menu.findAll('button').find(button => button.text() === '置顶')!.trigger('click'); await flushPromises()
     expect(savePreference).toHaveBeenCalledWith('note-pins-v1', '["one"]')
-    expect(card.get<HTMLInputElement>('[aria-label="小记标题"]').element.value).toBe('保留手写标题')
     expect(card.get<HTMLTextAreaElement>('textarea').element.value).toBe('保留编辑正文')
     await card.get('.inline-heading .fullscreen-toggle').trigger('click')
     expect(card.get('.note-composer').classes()).toContain('fullscreen')
-    expect(card.findAll('[aria-label="小记标题"]')).toHaveLength(1)
+    expect(card.find('.inline-heading input').exists()).toBe(false)
     wrapper.unmount()
   })
   it('阅读目录右键针对目标复制和确认删除，就地编辑保持阅读布局', async () => {
@@ -127,7 +130,7 @@ describe('小记集中记录空间', () => {
     const copy = new DOMWrapper(document.body).get('.note-media-copy-dialog')
     await copy.get('.copy-primary').trigger('click'); await flushPromises()
     expect(copyToClipboard).toHaveBeenCalledWith('菜单目标')
-    expect(reader().get('.reader-article h2').text()).toBe('正在阅读')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('正在阅读')
     await copy.get('[aria-label="关闭图文复制"]').trigger('click'); await flushPromises()
     await target().trigger('keydown', { key: 'F10', shiftKey: true }); await flushPromises()
     menu = new DOMWrapper(document.body).get('[role="menu"]')
@@ -138,7 +141,7 @@ describe('小记集中记录空间', () => {
     menu = new DOMWrapper(document.body).get('[role="menu"]')
     await menu.findAll('button').find(button => button.text() === '就地编辑')!.trigger('click'); await flushPromises()
     expect(reader().find('.reader-article .note-composer.contained').exists()).toBe(true)
-    expect((reader().get('.inline-heading input').element as HTMLInputElement).value).toBe('菜单目标')
+    expect(reader().get<HTMLTextAreaElement>('.reader-article textarea').element.value).toBe('菜单目标')
     expect(wrapper.find('.note-card.editing').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -150,7 +153,7 @@ describe('小记集中记录空间', () => {
     vi.mocked(fetchDiscoveryCurrent).mockClear()
     let wrapper = await view(); await flushPromises()
     expect(wrapper.find('.note-discovery').exists()).toBe(false)
-    expect(wrapper.get('[data-note-id="one"]').text()).toContain('直接浏览的小记')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-note-id="one"] .note-body textarea').element.value).toBe('直接浏览的小记')
     await wrapper.get('[aria-label="刷新小记清单"]').trigger('click'); await flushPromises()
     expect(fetchDiscoveryCurrent).not.toHaveBeenCalled()
     expect(finding.feedback).toEqual({ saved: true, dismissed: false, correction: null, version: 0 })
@@ -301,10 +304,10 @@ describe('小记集中记录空间', () => {
     expect(panel().text()).toContain('7 天内可恢复')
     await panel().get('.card-delete-submit').trigger('click'); await flushPromises()
     expect(panel().text()).toContain('删除失败')
-    expect(reader().get('h2').text()).toBe('待删除')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('待删除')
     await panel().get('.card-delete-submit').trigger('click'); await flushPromises()
     expect(remove).toHaveBeenLastCalledWith('one')
-    expect(reader().get('h2').text()).toBe('保留正文')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('保留正文')
     expect(reader().classes().includes('reader-full')).toBe(mode === 'full')
     wrapper.unmount()
   })
@@ -367,22 +370,22 @@ describe('小记集中记录空间', () => {
     wrapper.unmount()
   })
   it('AI 工具只在当前卡片按需挂载，切换不改卡片布局状态、不触发 AI 或编辑', async () => {
-    useDataStore().docs = { one: doc('one', '第一篇'), two: doc('two', '第二篇') }
+    Object.assign(useDataStore().docs, { one: doc('one', '第一篇'), two: doc('two', '第二篇') })
     const wrapper = await view()
     await flushPromises()
     const one = wrapper.get('[data-note-id="one"]')
     const two = wrapper.get('[data-note-id="two"]')
-    expect(one.get('.note-ai-trigger').attributes('aria-expanded')).toBe('false')
-    await one.get('.note-ai-trigger').trigger('click')
-    expect(one.get('.note-ai-trigger').attributes('aria-expanded')).toBe('true')
+    expect(one.get('.note-more-actions').attributes('aria-controls')).toBeUndefined()
+    await openAiTools(one.get('.note-more-actions'))
+    expect(one.get('.note-more-actions').attributes('aria-controls')).toBeDefined()
     expect(one.findAll('.note-ai-tools button').map(b => b.get('strong').text())).toEqual(['标题', '配图', '润色', '标签', '思考图'])
     expect(one.classes()).toEqual(two.classes())
     expect(one.classes()).not.toContain('editing')
     expect(startSavedNoteStage).not.toHaveBeenCalled()
-    await two.get('.note-ai-trigger').trigger('click')
+    await openAiTools(two.get('.note-more-actions'))
     expect(one.find('.note-ai-tools').exists()).toBe(false)
-    expect(two.get('.note-ai-trigger').attributes('aria-expanded')).toBe('true')
-    await two.get('.note-ai-trigger').trigger('click')
+    expect(two.get('.note-more-actions').attributes('aria-controls')).toBeDefined()
+    await two.get('.note-ai-tools button').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.note-ai-tools').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -390,18 +393,18 @@ describe('小记集中记录空间', () => {
     useDataStore().docs.one = doc('one', '工具浮层')
     const wrapper = await view(document.body)
     const page = new DOMWrapper(document.body)
-    const trigger = wrapper.get('.note-ai-trigger')
-    await trigger.trigger('click')
+    const trigger = wrapper.get('.note-more-actions')
+    await openAiTools(trigger)
     const tools = page.get('[aria-label="小记 AI 工具"]')
     expect(trigger.attributes('aria-controls')).toBe(tools.attributes('id'))
     await tools.get('button').trigger('keydown', { key: 'Escape' })
     expect(document.activeElement).toBe(trigger.element)
-    expect(trigger.attributes('aria-expanded')).toBe('false')
-    await trigger.trigger('click')
+    expect(trigger.attributes('aria-controls')).toBeUndefined()
+    await openAiTools(trigger)
     await page.get('.note-ai-tools').trigger('pointerdown')
-    expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(trigger.attributes('aria-controls')).toBeDefined()
     await page.trigger('pointerdown')
-    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(trigger.attributes('aria-controls')).toBeUndefined()
     expect(startSavedNoteStage).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -856,7 +859,7 @@ describe('小记集中记录空间', () => {
     vi.mocked(fetchNoteAiWorkflows).mockResolvedValue([{ docId: 'one', title: 'SKIPPED', image: 'SKIPPED', polish: 'SKIPPED', message: null }])
     const wrapper = await view()
     await flushPromises()
-    await wrapper.get('.note-ai-trigger').trigger('click')
+    await openAiTools(wrapper.get('.note-more-actions'))
     for (const label of ['标题', '配图', '润色']) {
       expect(wrapper.find(`[data-note-id="one"] button[aria-label^="${label}未生成，点击开始"]`).exists()).toBe(true)
     }
@@ -868,7 +871,7 @@ describe('小记集中记录空间', () => {
     vi.mocked(fetchNoteAiWorkflows).mockResolvedValue([{ docId: 'one', title: 'PENDING', image: 'RUNNING', polish: 'FAILED', message: '润色失败，请重试' }])
     const wrapper = await view()
     await flushPromises()
-    await wrapper.get('.note-ai-trigger').trigger('click')
+    await openAiTools(wrapper.get('.note-more-actions'))
     expect(wrapper.find('[data-note-id="one"] button[aria-label^="标题等待后台处理"]').exists()).toBe(true)
     expect(wrapper.find('[data-note-id="one"] button[aria-label^="配图正在处理"]').exists()).toBe(true)
     expect(wrapper.find('[data-note-id="one"] button[aria-label^="润色失败，点击重试"]').exists()).toBe(true)
@@ -880,7 +883,7 @@ describe('小记集中记录空间', () => {
     vi.mocked(fetchNoteAiWorkflows).mockResolvedValue([{ docId: 'one', title: 'SKIPPED', image: 'SKIPPED', polish: 'SKIPPED', tags: 'RUNNING', message: '后台标签推荐中' }])
     const wrapper = await view()
     await flushPromises()
-    await wrapper.get('.note-ai-trigger').trigger('click')
+    await openAiTools(wrapper.get('.note-more-actions'))
     const tag = wrapper.get('[data-note-id="one"] button[aria-label^="标签正在处理"]')
     expect(tag.classes()).toContain('stage-running')
     expect(tag.attributes('disabled')).toBeDefined()
@@ -1044,7 +1047,7 @@ describe('小记集中记录空间', () => {
     data.apiLive = true
     const remove = vi.spyOn(data, 'deleteDoc').mockImplementation(async id => { delete data.docs[id] })
     const wrapper = await view()
-    await wrapper.get('.note-ai-trigger').trigger('click')
+    await openAiTools(wrapper.get('.note-more-actions'))
     const actions = wrapper.get('[data-note-id="one"] .card-quick-actions')
     const buttons = actions.findAll('button').map(button => button.attributes('aria-label'))
     expect(buttons.indexOf('删除小记：待删除小记')).toBe(buttons.indexOf('复制小记图文') + 1)
@@ -1054,7 +1057,7 @@ describe('小记集中记录空间', () => {
     expect(deletePanel().text()).toContain('7 天内可恢复')
     await deletePanel().get('button').trigger('click')
     expect(remove).not.toHaveBeenCalled()
-    await wrapper.get('.note-ai-trigger').trigger('click')
+    await openAiTools(wrapper.get('.note-more-actions'))
     await wrapper.get('.card-delete-icon').trigger('click')
     await deletePanel().get('.card-delete-submit').trigger('click')
     await flushPromises()
@@ -1081,11 +1084,11 @@ describe('小记集中记录空间', () => {
     document.body.appendChild(wrapper.element)
     await setNoteBodyHeight(wrapper, 'one', 400)
     const card = wrapper.get('[data-note-id="one"]')
-    const trigger = card.get('.note-ai-trigger')
+    const trigger = card.get('.note-more-actions')
     vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue({
       left: 800, right: 824, top: 100, bottom: 124, width: 24, height: 24, x: 800, y: 100, toJSON: () => ({}),
     })
-    await trigger.trigger('click')
+    await openAiTools(trigger)
     await new DOMWrapper(document.body).get('.card-delete-icon').trigger('click')
     await flushPromises()
     const panel = deletePanel()
@@ -1182,7 +1185,7 @@ describe('小记集中记录空间', () => {
     expect(wrapper.get('[aria-label="刷新小记清单"]').attributes('aria-busy')).toBe('true')
     expect(wrapper.get('[aria-label="刷新小记清单"] i').classes()).toContain('spin')
     expect(wrapper.find('[role="status"].empty').exists()).toBe(false)
-    expect(wrapper.get('[data-note-id="one"]').text()).toContain('已有小记')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-note-id="one"] .note-body textarea').element.value).toBe('已有小记')
     expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('未保存的输入')
     data.loadStates.docs = 'loaded'
     finish(true)
@@ -1198,7 +1201,7 @@ describe('小记集中记录空间', () => {
     const wrapper = await view()
     expect(wrapper.text()).not.toContain('正在读取小记')
     expect(wrapper.find('[role="status"].empty').exists()).toBe(false)
-    expect(wrapper.get('[data-note-id="one"]').text()).toContain('已有小记')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-note-id="one"] .note-body textarea').element.value).toBe('已有小记')
     expect(wrapper.get('[aria-label="刷新小记清单"]').attributes('aria-busy')).toBe('true')
     expect(wrapper.get('[aria-label="小记清单"]').attributes('aria-busy')).toBe('true')
   })
@@ -1275,6 +1278,34 @@ describe('小记集中记录空间', () => {
     expect(wrapper.emitted('tag-created')).toEqual([['新分类']])
     expect(JSON.parse(readNoteDraft('wao-quick-note-draft-v1:wg')!).tags).toEqual(['新分类'])
     expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('正文保留')
+    wrapper.unmount()
+  })
+
+  it('普通首行保持段落，卡片和阅读模式仅渲染正文里的 Markdown 标题', async () => {
+    const data = useDataStore()
+    data.docs.plain = { ...doc('plain', '一段普通正文'), title: '独立标题' }
+    const markdown = '# 手写标题\n\n正文\n\n## 第二段'
+    data.docs.md = { ...doc('md', markdown), title: '自动摘要', content: { version: 1, markdown, document: null } }
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/notes', component: NotesView }] })
+    await router.push('/notes')
+    const wrapper = mount(NotesView, { global: { plugins: [router] } })
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    const plain = wrapper.get('[data-note-id="plain"]')
+    expect(plain.get('.note-body p').text()).toBe('一段普通正文')
+    expect(plain.text()).not.toContain('独立标题')
+    expect(plain.find('h1,h2,h3,h4').exists()).toBe(false)
+    const card = wrapper.get('[data-note-id="md"]')
+    expect(card.findAll('h1,h2').map(h => h.text())).toEqual(['手写标题', '第二段'])
+    expect(wrapper.find('.writing-pane .composer-title-input, .writing-pane [aria-label="小记标题"]').exists()).toBe(false)
+    await wrapper.get('.writing-pane .fullscreen-toggle').trigger('click')
+    expect(wrapper.find('.writing-pane .composer-title-input').exists()).toBe(false)
+    await wrapper.get('.writing-pane .fullscreen-toggle').trigger('click')
+    await card.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const article = new DOMWrapper(document.body).get('.reader-article')
+    expect(article.findAll('h1,h2').map(h => h.text())).toEqual(['手写标题', '第二段'])
+    expect(article.text()).not.toContain('自动摘要')
     wrapper.unmount()
   })
 
@@ -1598,11 +1629,11 @@ describe('小记集中记录空间', () => {
     wrapper.get('.notes-list').element.scrollTop = 900
     await wrapper.get('.save-note').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.note-card')[0]!.text()).toContain('保存的独立新段落')
+    expect(wrapper.findAll('.note-card')[0]!.get<HTMLTextAreaElement>('.note-body textarea').element.value).toBe('保存的独立新段落')
     expect(wrapper.get('.notes-list').element.scrollTop).toBe(0)
     await wrapper.get('input[type="search"]').setValue('另一条')
     expect(wrapper.findAll('.note-card')).toHaveLength(1)
-    expect(wrapper.get('.note-card').text()).toContain('另一条记录')
+    expect(wrapper.get<HTMLTextAreaElement>('.note-card .note-body textarea').element.value).toBe('另一条记录')
     wrapper.unmount()
   })
 
@@ -2342,17 +2373,17 @@ describe('小记集中记录空间', () => {
     data.docs.c = doc('c', '后台新增', '2026-09-09T08:00:00')
     data.docs.a = { ...data.docs.a!, updated: '2026-09-10T08:00:00' }
     await flushPromises()
-    expect(reader().get('h2').text()).toBe('合成新篇')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('合成新篇')
     expect(reader().findAll('.reader-directory nav button')).toHaveLength(2)
     await reader().get('[aria-label="下一篇小记（→）"]').trigger('click')
     await flushPromises()
-    expect(reader().get('h2').text()).toBe('合成旧篇')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('合成旧篇')
     await reader().get('[aria-label="上一篇小记（←）"]').trigger('click')
     await flushPromises()
     expect((reader().get('.reader-page').element as HTMLElement).scrollTop).toBe(245)
     delete data.docs.b
     await flushPromises()
-    expect(reader().get('h2').text()).toBe('合成旧篇')
+    expect(reader().get<HTMLTextAreaElement>('.reader-body textarea').element.value).toBe('合成旧篇')
     delete data.docs.a
     await flushPromises()
     expect(document.querySelector('.notes-reader')).toBeNull()
@@ -2380,7 +2411,55 @@ describe('小记集中记录空间', () => {
     wrapper.unmount()
   })
 
-  it('卡片展示标题并支持键盘阅读、左右翻篇和上下滚动', async () => {
+  it('归档遇到草稿时保留卡片，无待保存修改时可撤销归档', async () => {
+    const data = useDataStore()
+    data.docs.a = doc('a', '等待读完')
+    const pending = vi.spyOn(data, 'docPending').mockReturnValue(true)
+    const archive = vi.spyOn(data, 'archiveDoc').mockResolvedValue(true)
+    const restore = vi.spyOn(data, 'unarchiveDoc').mockResolvedValue(true)
+    const wrapper = await view(document.body)
+    const menuArchive = async () => {
+      await wrapper.get('[data-note-id="a"] .note-more-actions').trigger('click')
+      await new DOMWrapper(document.body).get('[role="menu"] [aria-label="归档"]').trigger('click')
+      await flushPromises()
+    }
+    try {
+      await menuArchive()
+      expect(archive).not.toHaveBeenCalled()
+      pending.mockReturnValue(false)
+      await menuArchive()
+      expect(archive).toHaveBeenCalledWith('a')
+      const undo = useToastHost().items.find(item => item.text.includes('已归档'))?.action
+      await undo!.run()
+      expect(restore).toHaveBeenCalledWith('a')
+    } finally { clearToasts() }
+  })
+
+  it('卡片只留编辑和更多两个操作，标签再次点击清除筛选，更多可添加标签', async () => {
+    const data = useDataStore()
+    data.docs.a = { ...doc('a', '阅读新书'), title: '阅读', tags: ['读书'] }
+    data.docs.b = doc('b', '购物')
+    const wrapper = await view(document.body)
+    await flushPromises()
+    const card = wrapper.get('[data-note-id="a"]')
+    expect(card.findAll('.note-card-actions button').map(b => b.attributes('title'))).toEqual(['编辑', '更多'])
+    expect(wrapper.find('.note-card h2').exists()).toBe(false)
+    expect(card.get<HTMLTextAreaElement>('.note-body textarea').element.value).toBe('阅读新书')
+    expect(card.get('.card-tags .label-chip').text()).toBe('读书')
+    const filter = wrapper.get('.tag-filter')
+    await filter.trigger('click')
+    expect(wrapper.findAll('.note-card')).toHaveLength(1)
+    await filter.trigger('click')
+    expect(wrapper.findAll('.note-card')).toHaveLength(2)
+    await card.get('.note-more-actions').trigger('click')
+    const menu = new DOMWrapper(document.body).get('[role="menu"]')
+    expect(menu.text()).toContain('分享到聊天')
+    await menu.get('[aria-label="添加标签"]').trigger('click')
+    await flushPromises()
+    expect(card.get('[aria-label="新标签名称"]').element).toBe(document.activeElement)
+  })
+
+  it('卡片直接展示正文并支持键盘阅读、左右翻篇和上下滚动', async () => {
     useDataStore().docs.a = { ...doc('a', '键盘编辑的记录'), tags: ['工作'] }
     useDataStore().docs.b = doc('b', '下一篇记录', '2026-09-08T08:00:00')
     const wrapper = await view()
@@ -2388,20 +2467,20 @@ describe('小记集中记录空间', () => {
     expect(wrapper.find('.card-quick-actions .full-doc-icon').exists()).toBe(false)
     expect(wrapper.find('.note-actions').exists()).toBe(false)
     expect(wrapper.find('.card-tags').element.parentElement?.classList.contains('note-card-footer')).toBe(true)
-    expect(wrapper.get('[data-note-id="a"] h2').text()).toBe('键盘编辑的记录')
+    expect(wrapper.get<HTMLTextAreaElement>('[data-note-id="a"] .note-body textarea').element.value).toBe('键盘编辑的记录')
     expect(wrapper.get('[data-note-id="a"]').classes()).not.toContain('fixed-height')
     expect(wrapper.find('[data-note-id="a"] .note-read-action').exists()).toBe(false)
     await wrapper.get('[data-note-id="b"]').trigger('keydown', { key: 'Enter' })
-    expect(document.body.querySelector('[role="dialog"][aria-label="小记阅读模式"] h2')?.textContent).toBe('下一篇记录')
+    expect(document.body.querySelector<HTMLTextAreaElement>('.notes-reader .reader-body textarea')?.value).toBe('下一篇记录')
     const readerPage = document.querySelector<HTMLElement>('.reader-page')!
     Object.defineProperty(readerPage, 'scrollBy', { value: vi.fn(), configurable: true })
     const scrollBy = vi.spyOn(readerPage, 'scrollBy').mockImplementation(() => {})
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     expect(scrollBy).toHaveBeenCalled()
-    expect(document.body.querySelector('[role="dialog"][aria-label="小记阅读模式"] h2')?.textContent).toBe('下一篇记录')
+    expect(document.body.querySelector<HTMLTextAreaElement>('.notes-reader .reader-body textarea')?.value).toBe('下一篇记录')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flushPromises()
-    expect(document.body.querySelector('[role="dialog"][aria-label="小记阅读模式"] h2')?.textContent).toBe('键盘编辑的记录')
+    expect(document.body.querySelector<HTMLTextAreaElement>('.notes-reader .reader-body textarea')?.value).toBe('键盘编辑的记录')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()
     expect(document.body.querySelector('[aria-label="小记阅读模式"]')).toBeNull()

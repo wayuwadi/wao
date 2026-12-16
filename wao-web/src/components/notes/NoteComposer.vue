@@ -21,6 +21,7 @@ import { useNoteImageMode } from '@/composables/noteImageMode'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { notePreviewImages, type NotePreviewImage } from '@/utils/notePreviewImages'
 import NoteTagContextMenu from './NoteTagContextMenu.vue'
+import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
 import NoteComposerTags from './NoteComposerTags.vue'
 import { replaceTagNames, useNoteTagChanges } from '@/utils/noteTagChanges'
 import { useNoteWritingWidth } from '@/composables/noteWritingWidth'
@@ -32,14 +33,14 @@ import { hasSketchInk, type NoteSketchDraft } from '@/utils/noteSketch'
 import type { QuickNoteBridge } from './quickNoteBridge'
 import type { NoteSubmission } from '@/api/dayWorkspace'
 
-const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; quickLayout?: boolean; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ note?: Doc; writingPane?: boolean; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; quickLayout?: boolean; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name: string]; 'draft-change': [draft: NoteDraftSnapshot | null]; 'saving-change': [saving: boolean]; 'fullscreen-change': [fullscreen: boolean]; 'exit-cancelled': []; 'image-reference': [index: number] }>()
 const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('div', { 'aria-busy': 'true', class: 'wao-read-placeholder' }) }),
 })
-const noteEditor = ref<{ chooseImage?: () => void; chooseAttachment?: () => void; finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
+const noteEditor = ref<{ toggleTaskList?: () => void; chooseImage?: () => void; chooseAttachment?: () => void; finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -121,6 +122,7 @@ function changePolish(event: Event) {
   draftPolishDisabled.value = disabled === savedSnapshot.value.autoPolishDisabled ? undefined : disabled
 }
 const tags = ref<string[]>(initial.tags ?? props.note?.tags ?? [])
+const showTagChoices = ref(false)
 const tagCreateOpen = ref(false)
 const newTag = ref('')
 const creatingTag = ref(false)
@@ -210,6 +212,7 @@ function imagePreviewKeys(event: KeyboardEvent) {
 }
 
 const fullscreen = ref(!!props.initialFullscreen)
+const simple = computed(() => props.writingPane && !fullscreen.value)
 const quickLayout = computed(() => !fullscreen.value && (props.quickLayout || !!props.quickBridge))
 watch(fullscreen, value => emit('fullscreen-change', value), { flush: 'sync' })
 const composerElement = ref<HTMLElement>()
@@ -705,7 +708,7 @@ async function saveBeforeRefresh() {
   if (dirty.value || error.value || noteEditor.value?.hasNoteUploads?.() || creatingTag.value || tagManaging.value)
     throw new Error(error.value || uploadError.value || '小记仍有变动，输入已保留，请稍后重试')
 }
-defineExpose({ save, dirty, flushDraft, saveBeforeRefresh, appendPlainText, requestExit, focusImageReference, insertImageFiles })
+defineExpose({ toggleTagCreate, save, dirty, flushDraft, saveBeforeRefresh, appendPlainText, requestExit, focusImageReference, insertImageFiles })
 useSaveBeforeRefresh(saveBeforeRefresh)
 
 async function uploadImage(file: File, done: (url: string | null, name: string) => void) {
@@ -737,11 +740,22 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 </script>
 
 <template>
-  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ 'quick-layout': quickLayout, fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
-    <div v-if="!inline && !quickLayout" class="composer-heading"><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" placeholder="小记标题" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ simple, 'quick-layout': quickLayout, fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
+    <div v-if="!inline && !quickLayout" class="composer-heading">
+      <template v-if="simple">
+        <button type="button" title="插入图片" aria-label="插入图片" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseImage?.()"><i class="ri-image-line" /></button>
+        <button type="button" title="任务列表" aria-label="任务列表" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.toggleTaskList?.()"><i class="ri-checkbox-line" /></button>
+        <button type="button" title="添加附件" aria-label="添加附件" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseAttachment?.()"><i class="ri-attachment-2" /></button>
+      </template>
+      <input v-if="!writingPane" v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" placeholder="小记标题" maxlength="80" :disabled="saving" />
+      <button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" :title="sketch ? '继续上次的草图' : '画一下'" :aria-label="sketch ? '继续上次的草图' : '画一下'" @mousedown.prevent @click="openSketch">
+        <i class="ri-pencil-line" aria-hidden="true" /><template v-if="!simple || sketch">{{ sketch ? '继续上次的草图' : '画一下' }}</template>
+      </button>
+      <NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" />
+      <button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button>
+    </div>
     <NoteSketchDialog v-if="sketchOpen && sketch" :draft="sketch" :storage-error="draftError" :insertion-error="error" @change="sketch = $event" @insert="insertSketch" @close="closeSketch" />
     <div v-if="inline && note" class="inline-heading">
-      <input v-model="generatedTitle" type="text" maxlength="80" aria-label="小记标题" :disabled="saving">
       <button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button>
       <button class="add-tag" type="button" :disabled="saving || creatingTag" :aria-label="tagCreateOpen ? '收起新增标签' : '新增标签'" :title="tagCreateOpen ? '收起新增标签' : '新增标签'" @click="toggleTagCreate"><i :class="tagCreateOpen ? 'ri-close-line' : 'ri-add-line'"></i></button>
       <button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button>
@@ -758,12 +772,20 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
         :note-ai-origin="quickBridge ? undefined : { stableId: id, docId: note?.id, sourceRev: baseRev, title: generatedTitle, blocks: note?.blocks ?? [], links: note?.links ?? [] }" note-title-on-image @ai-applied="appliedAiInputs = [...new Set([...appliedAiInputs, $event])]" @generated-title="generatedTitle = $event"
         hide-character-count @character-count="characterCount = $event" :autofocus="autofocus" :focus-request="loading ? 0 : focusRequest" :initial-position="initialPosition" :initial-viewport-top="initialViewportTop" :menu-z-index="fullscreen || contained ? 2200 : compact ? 1200 : 1000"
         :task-source="quickBridge ? undefined : taskSource" @task-opened="fullscreen = false"
-        :readonly="saving" :min-height="quickLayout ? 0 : compact ? 200 : note ? 320 : 360" placeholder="写点什么，输入 / 插入内容"
+        :readonly="saving" :min-height="quickLayout ? 0 : compact ? 200 : note ? 320 : 360" :placeholder="simple ? '记你想记…' : '写点什么，输入 / 插入内容'"
         @content-change="content = $event" @upload-image="uploadImage" @upload-file="uploadFile">
 
       </MarkdownEditor>
       </div><NoteReadingImages v-if="!quickBridge && !contained && imageMode === 'references' && draftImages.length" ref="imagesPanel" class="composer-images" :images="draftImages" :active="activeImage" :editable="!saving && !loading" @rename="renameDraftImage" @return="returnToDraftImage" @fullscreen="openDraftImage" /></div>
-      <NoteComposerTags v-if="!inline" add-button v-model="newTag" :choices="quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
+      <div v-if="simple" class="pane-tags">
+        <button class="tag-trigger" type="button" :aria-expanded="showTagChoices" @click="showTagChoices = !showTagChoices">
+          <i :class="showTagChoices ? 'ri-arrow-up-s-line' : 'ri-add-line'" />{{ showTagChoices ? '收起标签' : '添加标签' }}
+        </button>
+        <template v-if="!showTagChoices">
+          <TaskLabelChip v-for="tag in tags" :key="tag" :tag="tag" removable :disabled="saving || creatingTag" @remove="toggleTag(tag)" />
+        </template>
+      </div>
+      <NoteComposerTags v-if="!inline && (!simple || showTagChoices)" add-button v-model="newTag" :choices="simple ? choices : quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
         <template v-if="quickLayout">
           <button class="quick-insert" type="button" title="插入图片" aria-label="插入图片" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseImage?.()"><i class="ri-image-line" /></button>
           <button class="quick-insert" type="button" title="添加附件" aria-label="添加附件" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseAttachment?.()"><i class="ri-attachment-2" /></button>
@@ -788,8 +810,9 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
       <p v-else-if="draftError && !saving" class="composer-footer-notice error" role="alert">{{ status }}</p>
       <p v-else-if="!note && companionMessageId" class="composer-footer-notice">对话草稿保存后可手动配图。</p>
       <div class="composer-footer-row">
-        <div class="composer-feedback">
-          <span class="composer-word-count" aria-label="当前正文字数" title="正文字符数（含标点，不含空白、格式标记及图片附件地址）">{{ characterCount.toLocaleString('zh-CN') }} 字</span>
+        <div class="composer-feedback" :class="{ idle: !characterCount && !footerStatus }">
+          <span v-show="!simple || characterCount" class="composer-word-count" aria-label="当前正文字数" title="正文字符数（含标点，不含空白、格式标记及图片附件地址）">{{ characterCount.toLocaleString('zh-CN') }} 字</span>
+          <span v-if="simple && !footerStatus" class="save-hint">⌘ / Ctrl + Enter</span>
           <span class="composer-status" role="status" aria-live="polite" aria-atomic="true">{{ footerStatus }}</span>
         </div>
         <WaoButton v-if="note" class="composer-close" variant="ghost" :disabled="saving" @click="contained ? requestExit() : emit('close')">
@@ -806,12 +829,12 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
           </label>
           <WaoButton class="save-note" variant="primary" title="Ctrl / ⌘ + Enter 保存" aria-keyshortcuts="Control+Enter Meta+Enter"
             :aria-busy="saving || undefined" :disabled="!canSave || finishingUploads" @click="save(true)">
-            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : quickLayout ? '记下' : '记下来了' }}
+            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : quickLayout ? '记下' : simple ? '小记一下' : '记下来了' }}
           </WaoButton>
         </div>
       </div>
     </footer>
-    <Teleport to="body"><div v-if="tagSuggestionsOpen" class="tag-suggestion-menu" role="listbox" aria-label="最近常用标签" :style="tagSuggestionStyle"><div>最近常用</div><button v-for="tag in choices.slice(0, 8)" :key="tag" type="button" role="option" :aria-selected="tags.includes(tag)" :disabled="saving || (!tags.includes(tag) && tags.length >= 20)" @mousedown.prevent @click="insertSuggestedTag(tag)"># {{ tag }}<span>{{ tags.includes(tag) ? '已选' : '' }}</span></button><small>按使用频次排序 · Esc 收起</small></div></Teleport>
+    <Teleport to="body"><div v-if="tagSuggestionsOpen" class="tag-suggestion-menu" role="listbox" aria-label="最近常用标签" :style="tagSuggestionStyle"><div>最近常用</div><button v-for="tag in choices.slice(0, 8)" :key="tag" type="button" role="option" :aria-selected="tags.includes(tag)" :disabled="saving || (!tags.includes(tag) && tags.length >= 20)" @mousedown.prevent @click="insertSuggestedTag(tag)"><TaskLabelChip :tag="tag" /><span>{{ tags.includes(tag) ? '已选' : '' }}</span></button><small>按使用频次排序 · Esc 收起</small></div></Teleport>
   </section>
 </template>
 
@@ -849,8 +872,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 .inline-heading { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; margin: 0 0 12px; min-width: 0; }
 .inline-heading .fullscreen-toggle { flex: 0 0 auto; margin-left: auto; padding: 4px 7px; border: 0; color: var(--wao-text-3); }
 .inline-heading .fullscreen-toggle:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
-.new-generated-title input { width: 100%; margin-bottom: 8px; border: 0; border-bottom: 1px solid var(--wao-line-control); padding: 5px 0; background: transparent; color: var(--wao-text-1); font-size: var(--wao-font-card-title); font-weight: 600; }
-.composer-title-input, .inline-heading > input {
+.composer-title-input {
   flex: 1;
   width: 0;
   min-width: 0;
@@ -862,7 +884,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
   outline: none;
 }
 .composer-title-input::placeholder { color: var(--wao-text-3); }
-.composer-title-input:focus-visible, .inline-heading > input:focus-visible { outline: 1px solid var(--wao-line-control); outline-offset: 2px; }
+.composer-title-input:focus-visible { outline: 1px solid var(--wao-line-control); outline-offset: 2px; }
 .inline-heading .tag-chip, .inline-heading .add-tag { padding: 3px 7px; font-size: var(--wao-font-caption); }
 .composer-editor-layout { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .composer-images { flex: 0 0 clamp(180px, 28%, 300px); align-self: stretch; min-height: 0; overflow: auto; margin-left: 16px; padding: 12px; border: 1px solid var(--wao-line); border-radius: 10px; }
@@ -991,7 +1013,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 .composer-heading { flex-wrap: wrap; }
 .inline-heading .note-width-switch { flex: none; }
 @media (max-width: 600px) { .note-composer.fullscreen.has-image-rail { padding: 12px; } }
-.composer-heading .fullscreen-toggle, .inline-heading .fullscreen-toggle { margin-left: 0; }
+.composer-heading .fullscreen-toggle { margin-left: 0; }
 
 @media (max-width: 760px) {
   .note-composer.fullscreen, .note-composer.fullscreen.writing-narrow, .note-composer.fullscreen.has-image-rail, .note-composer.fullscreen.has-image-rail.writing-narrow {
@@ -1018,7 +1040,32 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 <style scoped>
 
 .note-composer.contained { min-height: 60dvh; }
-.note-composer:not(.inline) .composer-tags { order: -1; }
+.note-composer:not(.inline,.simple) .composer-tags { order:-1; }
+.simple .composer-heading { flex-wrap:wrap; gap:4px; padding:0; }
+.simple .composer-heading button { display:inline-grid; place-items:center; min-width:34px; min-height:34px; padding:0; border:0; color:var(--wao-text-2); }
+.simple .composer-heading .fullscreen-toggle { margin-left:auto; }
+.simple .composer-heading button:hover { background:var(--wao-bg-hover); }
+.simple .composer-heading button i { font-size:var(--wao-font-section); color:inherit; }
+.simple .pane-tags { display:flex; flex-wrap:wrap; max-height:30%; overflow:auto; padding:6px; gap:var(--wao-space-1); align-items:center; margin-top:var(--wao-space-1); }
+.simple .tag-trigger { display:inline-flex; align-items:center; gap:4px; padding:6px var(--wao-space-1); font-size:var(--wao-font-help); }
+.simple .editor-space :deep(.composer-tags) { order:0; padding:4px; overflow:auto; max-height:28%; margin:var(--wao-space-1) 0 0; flex:none; }
+.simple .save-hint { font-size:var(--wao-font-caption); }
+.simple .composer-footer-row { display:flex; flex-wrap:wrap; }
+.simple .composer-feedback { flex:1; order:1; }
+.simple .note-save-options { display:contents; }
+.simple .note-polish { order:2; }
+.simple .composer-footer-row :deep(.identity-trigger) { order:3; }
+@container note-footer (max-width:370px) {
+  .simple .composer-feedback { order:4; flex-basis:100%; }
+  .simple .composer-feedback.idle, .simple .save-hint { display:none; }
+  .simple .note-polish { margin-left:auto; gap:4px; font-size:var(--wao-font-help); }
+  .simple .save-note { padding-inline:var(--wao-space-1); }
+  .simple .composer-footer-row { gap:4px; }
+}
+@media (hover:none), (pointer:coarse) {
+  .simple .composer-heading { gap:0; }
+  .simple .composer-heading button, .simple .tag-trigger { min-width:44px; min-height:44px; }
+}
 .note-composer.inline .inline-heading .add-tag { flex: none; min-width: 30px; min-height: 30px; padding: 4px 7px; border: 0; color: var(--wao-text-3); }
 @media (max-width: 600px) { .inline-heading:has(.note-width-switch) { flex-wrap: wrap; } .inline-heading .note-width-switch { flex-basis: 100%; justify-content: flex-end; } }
 @media (pointer: coarse) { .note-composer.inline .inline-heading .add-tag { min-width: 44px; min-height: 44px; } }

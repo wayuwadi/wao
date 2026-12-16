@@ -714,6 +714,11 @@ function removeSubImage(idx: number) {
 const chatSource = ref<ShareSource>()
 watch([() => ui.openTaskId, openSubId], () => { chatSource.value = undefined })
 const shareOpenOnly = ref(false)
+function openChatShare() {
+  if (!task.value) return
+  chatSource.value = { kind: 'task', id: task.value.id, subId: openSubId.value ?? undefined, openOnly: shareOpenOnly.value }
+  menu.value = null
+}
 const shareDoneCount = computed(() => (task.value?.subs ?? []).filter((s) => s.done).length)
 
 /** 复制当前上下文（任务或已展开的子任务）的分享链接。 */
@@ -1120,6 +1125,7 @@ async function uploadAttachment(event: Event) {
         <button class="icon-btn" :disabled="notifyingTask" title="通知到 WAO" @click="notifyTask">
           <i :class="notifyingTask ? 'ri-loader-4-line spin' : 'ri-notification-2-line'"></i>
         </button>
+        <button type="button" class="icon-btn" aria-label="分享到聊天" title="分享到聊天" aria-haspopup="dialog" @click="openChatShare"><i class="ri-chat-forward-line"></i></button>
         <div class="share-wrap">
           <button class="icon-btn" title="复制分享链接" @click="menu = menu === 'share' ? null : 'share'"><i class="ri-links-line"></i></button>
           <div v-if="menu === 'share'" class="menu-mask" @click="menu = null"></div>
@@ -1134,7 +1140,7 @@ async function uploadAttachment(event: Event) {
                 <em>过滤掉已完成的 {{ shareDoneCount }} 条{{ AI_RUN_ENABLED && dispatchedSubIds.size ? `和已单独派给 AI 的 ${dispatchedSubIds.size} 条` : '' }}，避免重复派工</em>
               </span>
             </label>
-            <button class="share-item" @click="chatSource = { kind: 'task', id: task.id, subId: openSubId ?? undefined, openOnly: shareOpenOnly }; menu = null">
+            <button class="share-item" @click="openChatShare">
               <i class="ri-chat-forward-line"></i>
               <span class="share-main"><b>分享到聊天</b><em>会话成员可以直接阅读所选范围的文字副本</em></span>
             </button>

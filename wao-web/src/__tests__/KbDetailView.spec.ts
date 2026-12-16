@@ -143,6 +143,27 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.get('select option[value="成员可编辑"]').text()).toContain('组织内成员')
   })
 
+  it('画板保存失败时留在原画板，重试成功才能切换到首页', async () => {
+    Object.assign(useDataStore().docs.d7!, { pageType: 'drawing', drawingId: 'dr7', author: 'm1' })
+    const flush = vi.fn().mockRejectedValueOnce(new Error('画板保存失败')).mockResolvedValue(undefined)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/kb/:id', component: KbDetailView }] })
+    await router.push('/kb/k3?doc=d7')
+    const wrapper = mount(KbDetailView, { global: { plugins: [pinia, router], stubs: {
+      KnowledgeDrawing: defineComponent({ methods: { flush }, template: '<div class="drawing-stub" />' }),
+    } } })
+    await flushPromises()
+    const drawing = wrapper.get('.drawing-stub').element
+    await wrapper.get('.library-home-link').trigger('click')
+    await flushPromises()
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.drawing-stub').element).toBe(drawing)
+    expect(router.currentRoute.value.query.doc).toBe('d7')
+    await wrapper.get('.library-home-link').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.library-home').exists()).toBe(true)
+    expect(router.currentRoute.value.query.doc).toBeUndefined()
+  })
+
   it('可从知识库目录行右侧直接分享自己创建的画板', async () => {
     const data = useDataStore()
     const doc = data.docs.d7!
@@ -151,6 +172,7 @@ describe('知识库详情目录体验', () => {
     await wrapper.get('[aria-label="展开全部目录"]').trigger('click')
     const row = wrapper.get('[data-node="d:d7"]').element.closest('.directory-row')!
     await wrapper.get(`[aria-label="${doc.title}的更多操作"]`).trigger('click')
+    expect(wrapper.get('[role="menu"]').text()).toContain('分享到聊天')
     await wrapper.get(`[role="menu"][aria-label="${doc.title}的更多操作"]`).get('button:has(.ri-share-forward-line)').trigger('click')
     expect(wrapper.getComponent(DrawingShareDialog).props()).toEqual({ drawingId: 'dr7', title: doc.title })
     expect(listDrawingShares).toHaveBeenCalledWith('dr7', expect.any(AbortSignal))
@@ -211,13 +233,13 @@ describe('知识库详情目录体验', () => {
     vi.mocked(fetchDocTemplates).mockReturnValueOnce(new Promise(resolve => { finishOld = resolve })).mockResolvedValueOnce([])
     const wrapper = await mountView('/kb/k3', true)
     expect(fetchDocTemplates).not.toHaveBeenCalled()
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     expect(fetchDocTemplates).toHaveBeenCalledTimes(1)
     useSessionStore(pinia).account!.accountId = 'another-account'
     await flushPromises()
     expect(wrapper.find('.template-modal.manager').exists()).toBe(false)
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     finishOld([{ id: 'old-template', name: '旧账号私有模板', description: '', blocks: [], sourceDocId: 'd7', createdAt: '', updatedAt: '' }])
     await flushPromises()
@@ -352,7 +374,7 @@ describe('知识库详情目录体验', () => {
     expect(add).toHaveBeenCalledTimes(3)
   })
 
-  it('常驻左栏直接编辑目录，切换面板或收起库名不重建编辑器', async () => {
+  it('知识库清单和单库目录分栏，分别折叠和恢复时保留编辑器及树节点', async () => {
     const data = useDataStore(pinia)
     const library = data.kbById('k3')!
     library.folders.push({ id: 'empty', name: '空分组', docs: [] })
@@ -363,7 +385,12 @@ describe('知识库详情目录体验', () => {
     const libraryButton = wrapper.get('.library-row[title="个人成长"]')
     await libraryButton.trigger('click')
     await flushPromises()
-    const tree = wrapper.get('.libraries .inline-directory')
+    expect(wrapper.find('.libraries .tree').exists()).toBe(false)
+    expect(wrapper.get('#kb-directory').isVisible()).toBe(true)
+    expect(wrapper.get('#kb-directory .library-home-link').text()).toBe('首页')
+    expect(wrapper.get('#kb-directory .directory-heading').text()).toContain('目录')
+    expect(wrapper.find('#kb-directory [aria-label="新增内容"]').exists()).toBe(true)
+    const tree = wrapper.get('#kb-directory .tree')
     expect(tree.get('[data-node="f:empty"]').attributes('aria-level')).toBe('2')
     expect(tree.find('[data-node="d:d8"]').exists()).toBe(false)
     await tree.get('[data-node="f:f5"]').trigger('click')
@@ -371,15 +398,19 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     const editor = wrapper.get('.markdown-editor-stub').element
     expect(tree.get('[data-node="d:d8"]').attributes('aria-current')).toBe('page')
-    await libraryButton.trigger('click')
+    expect(libraryButton.attributes('aria-current')).toBe('true')
+    expect(wrapper.find('.toc').exists()).toBe(false)
+    expect(wrapper.get('.document-pane').element.previousElementSibling).toBe(wrapper.get('#kb-directory').element)
+    await wrapper.get('[aria-label="收起知识库清单"]').trigger('click')
+    expect(tree.isVisible()).toBe(true)
+    await wrapper.get('[aria-label="展开知识库清单"]').trigger('click')
+    await wrapper.get('[aria-label="收起知识库目录"]').trigger('click')
     expect(tree.isVisible()).toBe(false)
-    expect(router.currentRoute.value.query.doc).toBe('d8')
+    expect(libraryButton.isVisible()).toBe(true)
     await libraryButton.trigger('click')
+    expect(router.currentRoute.value.query.doc).toBe('d8')
     expect(tree.get('[data-node="d:d8"]').isVisible()).toBe(true)
-    await wrapper.get('[aria-label="展开知识库目录管理"]').trigger('click')
     expect(wrapper.get('#kb-directory .tree').element).toBe(tree.element)
-    await wrapper.get('[aria-label="收起知识库目录管理"]').trigger('click')
-    expect(wrapper.get('.libraries .tree').element).toBe(tree.element)
     expect(wrapper.get('.markdown-editor-stub').element).toBe(editor)
 
     const row = tree.get('[data-node="f:empty"]').element.closest('.directory-row')!
@@ -400,10 +431,10 @@ describe('知识库详情目录体验', () => {
 
     await wrapper.get('.library-row[title="群聊沉淀"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('.libraries .tree').attributes('aria-label')).toBe('群聊沉淀的目录')
+    expect(wrapper.get('#kb-directory .tree').attributes('aria-label')).toBe('目录 · 群聊沉淀')
     await router.push('/knowledge?kb=k3&doc=d7')
     await flushPromises()
-    expect(wrapper.get('.libraries [data-node="d:d7"]').attributes('aria-current')).toBe('page')
+    expect(wrapper.get('#kb-directory [data-node="d:d7"]').attributes('aria-current')).toBe('page')
   })
   it('左栏右键显示节点操作，拖到空分组保存失败可在原位重试', async () => {
     const data = useDataStore(pinia)
@@ -413,11 +444,12 @@ describe('知识库详情目录体验', () => {
     await router.push('/knowledge?kb=k3&doc=d7')
     const wrapper = mount(KnowledgeWorkspaceView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { MarkdownEditor: MarkdownEditorStub } } })
     await flushPromises()
-    const tree = wrapper.get('.libraries .inline-directory')
+    const tree = wrapper.get('#kb-directory .tree')
     const documentNode = tree.get('[data-node="d:d7"]')
     await documentNode.trigger('contextmenu')
     await flushPromises()
     const menu = document.querySelector('.wao-context-menu')!
+    expect(menu.textContent).toContain('分享到聊天')
     expect(menu.textContent).toEqual(expect.stringContaining('移动…'))
     expect(menu.textContent).toEqual(expect.stringContaining('归档'))
     expect(menu.textContent).toEqual(expect.stringContaining('新建分组'))
@@ -483,6 +515,7 @@ describe('知识库详情目录体验', () => {
     const editor = wrapper.get('.markdown-editor-stub').element
     const before = JSON.stringify(data.docOf('d7'))
     const edit = vi.spyOn(data, 'setDocEdit')
+    await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
     await wrapper.get('[aria-label="文档宽度"] button:last-child').trigger('click')
     expect(wrapper.get('.document-pane').classes()).toContain('content-narrow')
     expect(wrapper.get('.markdown-editor-stub').element).toBe(editor)
@@ -492,6 +525,7 @@ describe('知识库详情目录体验', () => {
     wrapper.unmount()
     const reopened = await mountView('/kb/k3?doc=d7', false, true)
     expect(reopened.get('.document-pane').classes()).toContain('content-narrow')
+    await reopened.get('[aria-label="更多文档操作"]').trigger('click')
     await reopened.get('[aria-label="文档宽度"] button:first-child').trigger('click')
     expect(reopened.get('.document-pane').classes()).not.toContain('content-narrow')
   })
@@ -577,6 +611,7 @@ describe('知识库详情目录体验', () => {
     data.docs.d8!.updated = '2026-10-28T10:00:00Z'
     const before = JSON.stringify(data.kbById('k3')!.folders)
     const wrapper = await mountView()
+    await wrapper.get('[aria-label="搜索目录"]').trigger('click')
     await wrapper.get('.tree-search input').setValue('Beta')
     expect(wrapper.findAll('.home-document-name').map(node => node.text())).toEqual(['Beta 方案'])
     expect(wrapper.get('.home-result-count').text()).toContain('1')
@@ -683,6 +718,7 @@ describe('知识库详情目录体验', () => {
       return saved
     })
     try {
+      await wrapper.get('[aria-label="搜索目录"]').trigger('click')
       await wrapper.get('[aria-label="搜索本知识库文件夹和文档"]').setValue('卡片盒')
       expect(wrapper.findAll('.folder-row')).toHaveLength(1)
       expect(wrapper.get('.tree .doc-node').text()).toContain('卡片盒笔记法')
@@ -690,7 +726,8 @@ describe('知识库详情目录体验', () => {
       await flushPromises()
       expect(wrapper.find('.doc-node.on').exists()).toBe(true)
       const original = (wrapper.get('.markdown-editor-stub').element as HTMLTextAreaElement).value
-      await wrapper.get('[aria-label="移动当前文档到文件夹"]').setValue(target.id)
+      await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
+      await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').setValue(target.id)
       await flushPromises()
       expect(order).toHaveBeenCalledWith('k3', 'd:d7', `f:${target.id}`, expect.any(String), undefined)
       expect(data.kbById('k3')!.folders.find(folder => folder.id === target.id)?.docs).toContain('d7')
@@ -870,6 +907,7 @@ describe('知识库详情目录体验', () => {
     await wrapper.get('.directory-load-more').trigger('click')
     expect(wrapper.findAll('.tree .directory-row')).toHaveLength(521)
     expect(document.activeElement?.getAttribute('data-node')).toBe('d:large-499')
+    await wrapper.get('[aria-label="搜索目录"]').trigger('click')
     await wrapper.get('.tree-search input').setValue('资料 519')
     expect(wrapper.findAll('.tree .doc-node')).toHaveLength(1)
     expect(wrapper.get('.tree .doc-node').text()).toContain('资料 519')
@@ -902,8 +940,31 @@ describe('知识库详情目录体验', () => {
     expect(ordinary.defaultPrevented).toBe(true)
   })
 
+  it('首页与正文共用任务标签，顶栏可分享，切换格式工具栏保留编辑器', async () => {
+    const wrapper = await mountView('/kb/k3?doc=d7', false, true)
+    const data = useDataStore(pinia)
+    data.docs.d7 = { ...data.docs.d7!, tags: ['阅读', '资料', '项目'] }
+    await flushPromises()
+    expect(wrapper.findAll('.document-tags .label-chip').map(n => n.text())).toEqual(['阅读', '资料', '项目'])
+    expect(wrapper.get('.doc-bar [aria-label="分享到聊天"]').attributes('aria-haspopup')).toBe('dialog')
+    const editor = wrapper.get('.markdown-editor-stub').element
+    const tools = wrapper.get('[aria-label="格式工具栏"]')
+    expect(tools.attributes('aria-expanded')).toBe('true')
+    await tools.trigger('click')
+    expect(tools.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('.markdown-editor-stub').element).toBe(editor)
+    await wrapper.get('.library-home-link').trigger('click')
+    await flushPromises()
+    const row = wrapper.get('[data-tree-key="d:d7"]')
+    expect(row.findAll('.label-chip').map(n => n.text())).toEqual(['阅读', '资料'])
+    expect(row.text()).toContain('+1')
+    await wrapper.get('[aria-label="首页文档排序"]').setValue('updated')
+    expect(wrapper.get('.home-documents .tag-summary').text()).toContain('阅读')
+  })
+
   it('窄屏阅读宽度在收起目录后仍有效', async () => {
     const wrapper = await mountView('/kb/k3?doc=d7', false, true)
+    await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
     await wrapper.get('[aria-label="文档宽度"] button:last-child').trigger('click')
     await wrapper.get('[aria-label="收起知识库目录"]').trigger('click')
     expect(wrapper.get('.document-pane').classes()).toContain('content-narrow')
@@ -936,12 +997,19 @@ describe('知识库详情目录体验', () => {
     expect(document.activeElement).toBe(nodes[1]!.element)
     await nodes[1]!.trigger('keydown', { key: 'End' })
     expect(document.activeElement).toBe(nodes[nodes.length - 1]!.element)
+    const trigger = wrapper.get('[aria-label="搜索目录"]')
+    expect(wrapper.find('.tree-search').exists()).toBe(false)
+    await trigger.trigger('click')
     const search = wrapper.get('.tree-search input')
+    expect(document.activeElement).toBe(search.element)
     await search.setValue('健康')
     await search.trigger('keydown', { key: 'ArrowDown' })
     expect(document.activeElement).toBe(wrapper.get('.tree [data-node]').element)
     await search.trigger('keydown', { key: 'Escape' })
-    expect((search.element as HTMLInputElement).value).toBe('')
+    expect(document.activeElement).toBe(trigger.element)
+    expect(wrapper.find('.tree-search').exists()).toBe(false)
+    await trigger.trigger('click')
+    expect(wrapper.get<HTMLInputElement>('.tree-search input').element.value).toBe('')
   })
 
   it('首页按真实父子关系与自定义顺序显示，文件夹搜索保留后代', async () => {
@@ -988,6 +1056,8 @@ describe('知识库详情目录体验', () => {
     ]
     await wrapper.vm.$nextTick()
 
+    expect(wrapper.get('[title="文档大纲"]').attributes('aria-expanded')).toBe('false')
+    await wrapper.get('[title="文档大纲"]').trigger('click')
     expect(wrapper.get('[title="文档大纲"]').attributes('aria-expanded')).toBe('true')
     expect(wrapper.findAll('.toc-item').map((item) => item.text())).toEqual([
       '一级标题',
@@ -1002,18 +1072,17 @@ describe('知识库详情目录体验', () => {
     await wrapper.get('[title="文档大纲"]').trigger('click')
     await wrapper.get('.toc').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.toc').exists()).toBe(false)
-    // 同一篇文档手动关闭后保持关闭，切换文档和刷新重开则默认展示。
+    // 切换文档和刷新重开均默认保留四栏。
     const router = wrapper.vm.$router
     await router.replace('/kb/k3?doc=d8')
     await flushPromises()
-    expect(wrapper.find('.toc').exists()).toBe(true)
-    await wrapper.get('[aria-label="关闭文档大纲"]').trigger('click')
+    expect(wrapper.find('.toc').exists()).toBe(false)
     await router.replace('/kb/k3?doc=d8&find=标题')
     await flushPromises()
     expect(wrapper.find('.toc').exists()).toBe(false)
     wrapper.unmount()
     const reopened = await mountView('/kb/k3?doc=d7')
-    expect(reopened.find('.toc').exists()).toBe(true)
+    expect(reopened.find('.toc').exists()).toBe(false)
   })
 
   it('手机目录与大纲默认收起，临时展开、切换屏幕和跳篇不覆盖桌面选择或编辑器草稿', async () => {
@@ -1032,10 +1101,11 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.get('.markdown-editor-stub').element).toBe(editor)
     await resize(false)
     expect(wrapper.get('#kb-directory').isVisible()).toBe(true)
-    expect(wrapper.find('.toc').exists()).toBe(true)
+    expect(wrapper.find('.toc').exists()).toBe(false)
+    await wrapper.get('[aria-label="文档大纲"]').trigger('click')
     await wrapper.get('[aria-label="收起知识库目录"]').trigger('click')
     await wrapper.get('[aria-label="关闭文档大纲"]').trigger('click')
-    const desktopKey = 'wao-task-view-v1:account-m1:m1:knowledge-library-directory'
+    const desktopKey = 'wao-task-view-v1:account-m1:m1:knowledge-tree-pane'
     const desktopState = sessionStorage.getItem(desktopKey)
     expect(desktopState).toBe('{"collapsed":true}')
     await resize(true)
@@ -1076,12 +1146,15 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.find('.toc').exists()).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
     await wrapper.get('[aria-label="展开知识库目录"]').trigger('click')
+    await wrapper.get('[aria-label="搜索目录"]').trigger('click')
     const search = wrapper.get('[aria-label="搜索本知识库文件夹和文档"]')
     await search.trigger('compositionstart')
     await search.trigger('keydown', { key: 'Escape' })
     expect(wrapper.get('#kb-directory').isVisible()).toBe(true)
     await search.trigger('compositionend')
     await search.trigger('keydown', { key: 'Escape' }); await flushPromises()
+    expect(wrapper.get('#kb-directory').isVisible()).toBe(true)
+    await wrapper.get('[aria-label="搜索目录"]').trigger('keydown', { key: 'Escape' }); await flushPromises()
     expect(wrapper.get('#kb-directory').isVisible()).toBe(false)
     expect(document.activeElement).toBe(wrapper.get('.directory-toggle').element)
   })
@@ -1148,7 +1221,7 @@ describe('知识库详情目录体验', () => {
     const wrapper = await mountView('/kb/k3?doc=d7', true, true)
     await flushPromises()
 
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     expect(wrapper.get('.template-content-preview textarea').attributes('value')).toContain(
       '# 本周进展',
@@ -1204,7 +1277,7 @@ describe('知识库详情目录体验', () => {
     })
     const wrapper = await mountView('/kb/k3?doc=d7', true, true)
 
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     await wrapper.get('.template-row-actions button').trigger('click')
     expect(wrapper.get('.template-edit-status').text()).toContain('其他窗口保存的新版本')
@@ -1283,7 +1356,7 @@ describe('知识库详情目录体验', () => {
     vi.mocked(fetchDocTemplates).mockResolvedValue([template])
     let wrapper = await mountView('/kb/k3?doc=d7', true, true, 'm1')
 
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     await wrapper.get('.template-row-actions button').trigger('click')
     await wrapper.get('textarea.template-content-editor').setValue('只属于成员一的未保存正文')
@@ -1298,7 +1371,7 @@ describe('知识库详情目录体验', () => {
     wrapper.unmount()
 
     wrapper = await mountView('/kb/k3?doc=d7', true, true, 'm1')
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     await wrapper.get('.template-row-actions button').trigger('click')
     expect(wrapper.get('textarea.template-content-editor').attributes('value')).toBe(
@@ -1308,7 +1381,7 @@ describe('知识库详情目录体验', () => {
     wrapper.unmount()
 
     wrapper = await mountView('/kb/k3?doc=d7', true, true, 'm2')
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     await wrapper.get('.template-row-actions button').trigger('click')
     expect(wrapper.get('textarea.template-content-editor').attributes('value')).toBe('服务端正文')
@@ -1338,7 +1411,7 @@ describe('知识库详情目录体验', () => {
       }))
     const wrapper = await mountView('/kb/k3?doc=d7', true, true)
 
-    wrapper.findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
+    wrapper.get('.library-home-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'templates')
     await flushPromises()
     await wrapper.get('.template-row-actions button').trigger('click')
     await wrapper.get('.template-modal.manager input').setValue('失败后仍可重试')

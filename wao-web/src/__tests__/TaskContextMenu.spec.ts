@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useDataStore } from '@/stores/data'
 import { seedDataStore } from './helpers/seedDataStore'
 import { projectWorkItems } from '@/utils/projectWorkItems'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import TaskContextMenu from '@/components/task/TaskContextMenu.vue'
 import { todayIso } from '@/utils/time'
 vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}))
@@ -16,11 +17,18 @@ async function setup(){
  const patch=vi.spyOn(data,'patchTask').mockImplementation(()=>{})
  const update=vi.spyOn(data,'updateSub').mockImplementation(()=>{})
  vi.spyOn(data,'flushTask').mockResolvedValue();vi.spyOn(data,'taskSaveState').mockReturnValue('saved')
- const wrapper=mount(TaskContextMenu,{props:{itemRefs:p.refs},global:{stubs:{Teleport:true}}})
+ const wrapper=mount(TaskContextMenu,{props:{itemRefs:p.refs},global:{stubs:{Teleport:true,ChatShareDialog:true}}})
  await wrapper.vm.openAt(new MouseEvent('contextmenu'),child)
  return {data,child,patch,update,wrapper}
 }
 describe('统一任务菜单',()=>{
+ it('聊天快捷入口保留子项对应的主任务和真实子项编号',async()=>{
+  const {wrapper,patch,update}=await setup()
+  await wrapper.get('[aria-label="分享到聊天"]').trigger('click')
+  expect(wrapper.getComponent(ChatShareDialog).props('source')).toEqual({kind:'task',id:'parent',subId:'child'})
+  expect(patch).not.toHaveBeenCalled()
+  expect(update).not.toHaveBeenCalled()
+ })
  it('日期图标有可访问名称，清除日期只定位右键命中的子项',async()=>{
   const {wrapper,patch,update}=await setup()
   expect(wrapper.findAll('.quick-actions')[0]!.findAll('button').map(b=>b.attributes('aria-label'))).toEqual(['今天','明天','一周后','选择日期','清除日期'])

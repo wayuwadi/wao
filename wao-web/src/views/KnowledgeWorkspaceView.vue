@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, toRefs, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -24,6 +24,8 @@ import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import KnowledgeIconPicker from '@/components/knowledge/KnowledgeIconPicker.vue'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
+import DocumentTagSummary from '@/components/knowledge/DocumentTagSummary.vue'
 import KnowledgeDirectoryTree from '@/components/knowledge/KnowledgeDirectoryTree.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
@@ -34,7 +36,6 @@ import { useNarrowWorkspace } from '@/composables/viewport'
 const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore()
 const now = useNow(60_000)
 const selected = computed(() => String(route.params.id || route.query.kb || ''))
-const activeDocumentId = computed(() => typeof route.query.doc === 'string' ? route.query.doc : '')
 const selectedName = computed(() => data.kbById(selected.value)?.name || '全部内容')
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
@@ -48,12 +49,10 @@ const memory = useTaskViewMemory('knowledge-workspace', () => ({ collapsed: fals
 const directoryMemory = useTaskViewMemory('knowledge-directory', () => ({ collapsed: false }))
 const defaultLibraryWidth = 208
 const libraryWidth = ref(defaultLibraryWidth)
-const directoryWidth = ref(262)
+const directoryWidth = ref(260)
 const documentFocus = ref(false)
 const trashOpen = ref(false)
 const folderOpen = ref<Record<string, Record<string, boolean>>>({})
-const inlineCollapsed = ref(false)
-const inlineHosts = shallowReactive(new Map<string, HTMLElement>())
 const { query, view } = toRefs(useBrowsingState('knowledge-home', { query: '', view: 'directory' }, {
   query: validSearch, view: oneOf('directory', 'recent'),
 }))
@@ -118,17 +117,10 @@ const librariesPanel = ref<HTMLElement | null>(null), directoryPanel = ref<HTMLE
 const mobileNavigationOpen = computed(() => narrow.value && (mobileLibrary.value || mobileDirectory.value))
 const librariesExpanded = computed(() => narrow.value ? mobileLibrary.value : !memory.value.collapsed)
 const directoryExpanded = computed(() => narrow.value ? mobileDirectory.value : !directoryMemory.value.collapsed)
-const inlineTreeLibraryId = computed(() => !narrow.value && librariesExpanded.value && !documentFocus.value
-  && libraries.value.some(library => library.id === selected.value) ? selected.value : undefined)
-const inlineDirectoryHost = computed(() => inlineHosts.get(inlineTreeLibraryId.value ?? ''))
-const managementOpen = ref(false)
-function setInlineHost(id: string, element: unknown) {
-  if (element instanceof HTMLElement) inlineHosts.set(id, element)
-  else inlineHosts.delete(id)
-}
 function selectLibrary(id: string) {
-  if (!narrow.value && id === selected.value) {
-    if (inlineTreeLibraryId.value === id && !managementOpen.value) inlineCollapsed.value = !inlineCollapsed.value
+  if (id === selected.value) {
+    if (narrow.value) closeMobile(true)
+    else detail.value?.showDirectory?.()
     return
   }
   void open(id)
@@ -175,8 +167,10 @@ async function open(kb = '', doc = '') {
   closeMobile()
   await router.push({ path: '/knowledge', query: { ...(kb ? { kb } : { home: '1' }), ...(doc ? { doc } : {}) } })
   if (restoreFocus) await nextTick(restoreNavigationFocus)
+  else if (kb && !doc && selected.value === kb) detail.value?.showDirectory?.()
 }
 const detail = ref<InstanceType<typeof KbDetailView> | null>(null)
+const chatDocument = ref('')
 const libraryMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 async function createInLibrary(id: string, action: string, parent?: string) {
   const generation = createGeneration
@@ -184,7 +178,6 @@ async function createInLibrary(id: string, action: string, parent?: string) {
   else closeMobile()
   await nextTick()
   if (generation !== createGeneration || !pageVisible.value || selected.value !== id) return
-  inlineCollapsed.value = false
   await detail.value?.createFromLibrary(id, action, parent)
 }
 function libraryMenuEvents(library: KnowledgeBase, node?: DirectoryNode) {
@@ -228,13 +221,16 @@ function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeB
   const anchor = event instanceof KeyboardEvent && event.target instanceof HTMLElement ? event.target
     : event.type === 'click' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   void libraryMenu.value?.openAt(event, node?.title || library?.name || '知识库', [
+    ...(node?.kind === 'doc' && (data.docById(node.id)?.pageType ?? 'document') === 'document'
+      ? [{ id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line', run: () => { closeMobile(); chatDocument.value = node.id } }]
+      : []),
     ...items,
     { id: 'library', label: '新增知识库', icon: 'ri-book-add-line', separatorBefore: !!library, run: startCreate },
     { id: 'trash', label: '知识库回收站', icon: 'ri-delete-bin-line', run: () => { closeMobile(); trashOpen.value = true } },
     ...(allowManagement && library && !node ? libraryActions(library) : []),
   ], anchor)
 }
-watch([pageVisible, () => route.fullPath], () => libraryMenu.value?.close())
+watch([pageVisible, () => route.fullPath], () => { libraryMenu.value?.close(); chatDocument.value = '' })
 function onShortcut(event: KeyboardEvent) {
   if (selected.value || creating.value || confirmation.value || event.isComposing || event.altKey || event.shiftKey) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'j') {
@@ -251,13 +247,13 @@ watch(narrow, () => closeMobile())
 watch(query, () => { rowLimit.value = {}; recentLimit.value = 30 })
 watch(pageVisible, () => closeMobile())
 watch(() => route.fullPath, () => closeMobile(true))
-watch(selected, () => { inlineCollapsed.value = false; documentFocus.value = false; closeMobile() })
+watch(selected, () => { documentFocus.value = false; closeMobile() })
 watch(() => data.kbById(selected.value), kb => { if (!kb) documentFocus.value = false }, { flush: 'sync' })
 let createGeneration = 0
 watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
   libraryMenu.value?.close()
   trashOpen.value = false; showRemoved.value = false
-  folderOpen.value = {}; inlineCollapsed.value = false; rowLimit.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
+  folderOpen.value = {}; rowLimit.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
   createGeneration++
   creating.value = false; saving.value = false; name.value = ''; description.value = ''; icon.value = 'wao-kb-icon-notebook'; error.value = ''
 }, { flush: 'sync' })
@@ -305,13 +301,10 @@ async function create() {
         <div v-for="item in libraryEntries" :key="item.kb.id" class="library-entry">
           <div class="library-heading">
             <button type="button" v-on="libraryMenuEvents(item.kb)" class="library-row" :title="item.kb.name" :class="{ active: selected === item.kb.id }"
-              :aria-current="selected === item.kb.id && !activeDocumentId ? 'page' : undefined"
-              :aria-expanded="inlineTreeLibraryId === item.kb.id && !managementOpen ? !inlineCollapsed : undefined"
-              :aria-controls="inlineTreeLibraryId === item.kb.id && !managementOpen ? `${paneId}-inline-directory` : undefined"
-              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><small>{{ item.count }}</small><i v-if="inlineTreeLibraryId === item.kb.id && !managementOpen" :class="inlineCollapsed ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" /></button>
+              :aria-current="selected === item.kb.id ? 'true' : undefined"
+              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><small>{{ item.count }}</small></button>
             <button v-if="narrow" type="button" class="icon-button library-more" :aria-label="`${item.kb.name}的操作`" aria-haspopup="menu" @click="showLibraryMenu($event, item.kb)"><i class="ri-more-line" aria-hidden="true" /></button>
           </div>
-          <div v-if="inlineTreeLibraryId === item.kb.id" v-show="!inlineCollapsed && !managementOpen" :id="`${paneId}-inline-directory`" :ref="element => setInlineHost(item.kb.id, element)" />
         </div>
         <p v-if="!libraries.length && !removed.length && data.loadStates.knowledge === 'loaded'" class="navigation-empty">在这里整理你的知识</p>
         <template v-if="removed.length">
@@ -336,7 +329,7 @@ async function create() {
     <aside v-if="!selected" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
       <header class="directory-header"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
       <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
-        <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="262" :max="520" @resize="directoryWidth = $event" />
+        <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
         <p v-if="keyword" class="tree-search-hint">“{{ query.trim() }}” 的匹配目录</p>
         <section v-for="item in treeGroups" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="tree-library">
           <button type="button" class="tree-library-title" :title="item.kb.name" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
@@ -346,8 +339,8 @@ async function create() {
       </div>
     </aside>
     <main class="workspace-content" :inert="mobileNavigationOpen || undefined">
-      <KbDetailView ref="detail" v-if="selected" directory-initially-collapsed :inline-directory-host="inlineDirectoryHost"
-        :navigation-hidden="mobileNavigationOpen" @focus-change="documentFocus = $event" @directory-pane-change="managementOpen = $event" />
+      <KbDetailView ref="detail" v-if="selected" :narrow="narrow"
+        :navigation-hidden="mobileNavigationOpen" @focus-change="documentFocus = $event" />
       <section v-else v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
         <div class="home-inner">
           <header class="home-header">
@@ -366,7 +359,7 @@ async function create() {
               <header class="index-library-header"><button type="button" class="library-title" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button><span class="library-count">{{ item.count }} 篇文档</span></header>
               <p v-if="item.kb.desc" class="library-description">{{ item.kb.desc }}</p>
               <div v-for="node in visibleRows(item.kb.id, item.rows)" :key="node.key" v-on="libraryMenuEvents(item.kb, node)" class="index-row" :class="{ 'index-folder': node.kind === 'folder' }" :style="{ '--index-depth': Math.min(node.depth, 8) }">
-                <button v-if="node.kind === 'doc'" type="button" :title="node.title" @click="open(item.kb.id, node.id)"><i :class="documentIcon(node.id)" aria-hidden="true" /><span class="index-title">{{ node.title }}</span><span class="row-leader" aria-hidden="true" /><time v-if="documentTime(node.id)" :title="absoluteTime(documentTime(node.id))">{{ relativeTime(documentTime(node.id), now) }}</time></button>
+                <button v-if="node.kind === 'doc'" type="button" :title="node.title" @click="open(item.kb.id, node.id)"><i :class="documentIcon(node.id)" aria-hidden="true" /><span class="index-title">{{ node.title }}</span><DocumentTagSummary :tags="data.docById(node.id)?.tags" /><span class="row-leader" aria-hidden="true" /><time v-if="documentTime(node.id)" :title="absoluteTime(documentTime(node.id))">{{ relativeTime(documentTime(node.id), now) }}</time></button>
                 <span v-else class="index-folder-label" :title="node.title"><i class="ri-folder-line" aria-hidden="true" /><span class="index-title">{{ node.title }}</span></span>
               </div>
               <WaoButton v-if="item.rows.length > (rowLimit[item.kb.id] ?? 80)" variant="ghost" class="show-more" @click="showMore(item.kb.id)">显示更多内容（还有 {{ item.rows.length - (rowLimit[item.kb.id] ?? 80) }} 项）<i class="ri-arrow-down-s-line" aria-hidden="true" /></WaoButton>
@@ -374,7 +367,7 @@ async function create() {
             </section>
           </template>
           <section v-else-if="index.length" class="recent-documents" aria-label="最近更新的文档">
-            <div v-for="item in recentDocuments.slice(0, recentLimit)" :key="`${item.kb.id}:${item.node.id}`" v-on="libraryMenuEvents(item.kb, item.node)" class="recent-row"><button type="button" :title="item.node.title" @click="open(item.kb.id, item.node.id)"><i class="recent-icon" :class="documentIcon(item.node.id)" aria-hidden="true" /><span class="recent-main"><span class="index-title">{{ item.node.title }}</span><small>{{ item.kb.name }}</small></span><time v-if="item.updated" :title="absoluteTime(item.updated)">{{ relativeTime(item.updated, now) }}</time></button></div>
+            <div v-for="item in recentDocuments.slice(0, recentLimit)" :key="`${item.kb.id}:${item.node.id}`" v-on="libraryMenuEvents(item.kb, item.node)" class="recent-row"><button type="button" :title="item.node.title" @click="open(item.kb.id, item.node.id)"><i class="recent-icon" :class="documentIcon(item.node.id)" aria-hidden="true" /><span class="recent-main"><span class="index-title">{{ item.node.title }}</span><small>{{ item.kb.name }}</small></span><DocumentTagSummary :tags="data.docById(item.node.id)?.tags" /><time v-if="item.updated" :title="absoluteTime(item.updated)">{{ relativeTime(item.updated, now) }}</time></button></div>
             <WaoButton v-if="recentDocuments.length > recentLimit" variant="ghost" class="show-more" @click="recentLimit += 50">显示更多文档<i class="ri-arrow-down-s-line" aria-hidden="true" /></WaoButton>
             <p v-if="!recentDocuments.length" class="empty">{{ keyword ? '没有匹配的文档，试试全部内容。' : '还没有文档，从知识库开始记录吧。' }}</p>
           </section>
@@ -382,6 +375,7 @@ async function create() {
       </section>
     </main>
     <ContextActionMenu ref="libraryMenu" />
+    <ChatShareDialog v-if="chatDocument" :key="chatDocument" :source="{ kind: 'document', id: chatDocument }" @close="chatDocument = ''" />
     <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
     <KnowledgeTrashDialog v-if="trashOpen" @close="trashOpen = false" @restored="data.refreshKnowledge()" />
     <SettingsDialogShell v-if="creating" title="新增知识库" width="520px" height="auto" :close-disabled="saving" @close="creating = false">
@@ -396,10 +390,10 @@ async function create() {
 button { color: inherit; font: inherit; cursor: pointer; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 button:disabled { cursor: not-allowed; opacity: .5; }
-.libraries { position: relative; display: flex; flex-direction: column; flex: 0 0 auto; width: var(--library-width); max-width: 40%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-sub); overflow: hidden; }
+.libraries { position: relative; display: flex; flex-direction: column; flex: 0 0 auto; width: var(--library-width); max-width: 32%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-tab); overflow: hidden; }
 .libraries.collapsed { width: 44px; }
-.libraries header, .directory-header { display: flex; align-items: center; gap: 2px; min-height: 40px; padding: 0 var(--wao-space-1); flex-shrink: 0; }
-.libraries header strong, .directory-header strong { flex: 1; font-size: var(--wao-font-body); }
+.libraries header, .directory-header { display: flex; align-items: center; gap: 2px; min-height: 76px; padding: 0 12px 0 var(--wao-space-2); flex-shrink: 0; }
+.libraries header strong, .directory-header strong { flex: 1; font-size: var(--wao-font-section); white-space: nowrap; }
 .libraries.collapsed header, .home-directory.collapsed .directory-header { padding: 0; }
 .icon-button { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 32px; min-width: 32px; min-height: 32px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); }
 .icon-button:hover:not(:disabled) { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
@@ -408,8 +402,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .library-list { overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 0 var(--wao-space-1) var(--wao-space-2); }
 .library-row { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; text-align: left; flex-shrink: 0; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; }
 .library-row:hover { background: var(--wao-bg-hover); }
-.library-row.active { background: var(--wao-primary-soft); color: var(--wao-primary-text); font-weight: var(--wao-weight-heading); }
-.library-row > i { flex-shrink: 0; }
+.library-row.active { background: var(--wao-bg-hover-2); color: var(--wao-text); font-weight: var(--wao-weight-heading); }
+.library-row > i { flex-shrink: 0; font-size: var(--wao-font-section); }
 .library-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-heading { display: flex; align-items: center; }
 .library-heading .library-row { flex: 1; min-width: 0; }
@@ -421,16 +415,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .restore-library small { color: var(--wao-primary-text); flex-shrink: 0; }
 .navigation-label { display: flex; justify-content: space-between; margin: 12px var(--wao-space-1) 4px; }
 .navigation-empty, .tree-search-hint { padding: var(--wao-space-1); overflow-wrap: anywhere; }
-.home-directory { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; max-width: 35%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-card); }
-.all-tree { overflow: auto; min-height: 0; padding: 0 var(--wao-space-1) var(--wao-space-2); }
+.home-directory { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; max-width: 32%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-tab); }
+.all-tree { --knowledge-tree-indent: 24px; overflow: auto; min-height: 0; padding: 0 var(--wao-space-1) var(--wao-space-2); }
 .tree-library + .tree-library { margin-top: var(--wao-space-2); }
 .tree-library-title { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; font-weight: var(--wao-weight-heading); }
 .tree-library-title:hover { background: var(--wao-bg-hover); }
 .tree-library-title span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; container: kb-workspace / inline-size; }
+.workspace-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
 .workspace-content :deep(.kb-detail) { height: 100%; }
-.knowledge-home { height: 100%; overflow: auto; padding: var(--wao-space-2) clamp(16px, 3vw, 48px) var(--wao-space-4); }
-.home-inner { max-width: 1080px; margin-inline: auto; }
+.knowledge-home { height: 100%; overflow: auto; padding: var(--wao-space-2); background: var(--wao-bg-sub); }
+.home-inner { max-width: 1080px; min-height: 100%; margin-inline: auto; background: var(--wao-bg-card); border-radius: var(--wao-radius-card); padding: clamp(16px, 4cqi, 48px) clamp(16px, 6cqi, 72px); }
 .home-title { display: flex; gap: var(--wao-space-2); align-items: center; min-width: 0; }
 h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); margin: 0; }
 .home-title p { margin: 4px 0 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
@@ -456,7 +450,7 @@ h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); m
 .library-title > i { flex-shrink: 0; }
 .library-count { flex-shrink: 0; margin-left: auto; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .library-description { margin: 0 0 var(--wao-space-2); color: var(--wao-text-3); font-size: var(--wao-font-help); overflow-wrap: anywhere; }
-.index-row { padding-inline-start: calc(var(--index-depth) * 20px); min-width: 0; }
+.index-row { padding-inline-start: calc(var(--index-depth) * 24px); min-width: 0; }
 .index-row button, .index-folder-label { display: flex; gap: var(--wao-space-1); align-items: center; width: 100%; min-width: 0; min-height: 38px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; }
 .index-row button:hover, .recent-row button:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
 .index-row i { flex: 0 0 auto; color: var(--wao-text-3); }

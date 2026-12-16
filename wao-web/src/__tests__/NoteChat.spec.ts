@@ -6,11 +6,15 @@ import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import ChatSnapshotCard from '@/components/chat/ChatSnapshotCard.vue'
 import { useSessionStore } from '@/stores/session'
 import { apiGetTask, apiShareTask, fetchDoc } from '@/api/board'
+import { fetchDrawing } from '@/api/drawings'
+import { renderDrawingImage } from '@/utils/drawingImageExport'
 import * as im from '@/api/conversations'
 import { buildMessageSegments } from '@/utils/chatMessageSegments'
 import { documentSnapshot, loadChatSnapshot, sourceForChatLink } from '@/utils/chatSnapshot'
 import type { Doc } from '@/types'
 
+vi.mock('@/api/drawings', () => ({ fetchDrawing: vi.fn() }))
+vi.mock('@/utils/drawingImageExport', () => ({ renderDrawingImage: vi.fn() }))
 vi.mock('@/api/board', async original => ({ ...await original<object>(), fetchDoc: vi.fn(), apiGetTask: vi.fn(), apiShareTask: vi.fn() }))
 vi.mock('@/api/conversations', async original => ({
   ...await original<object>(), contacts: vi.fn(), inbox: vi.fn(), createRoom: vi.fn(), send: vi.fn(),
@@ -43,6 +47,47 @@ beforeEach(async () => {
     rooms: [{ id: 'd', direct: true }, { id: 'g', direct: false, title: '测试组' }],
     people: [{ roomId: 'd', memberId: 'a', name: '甲' }, { roomId: 'g', memberId: 'a', name: '甲' }],
   } as never)
+})
+
+describe('草图分享到聊天', () => {
+  const source = { kind: 'drawing', id: 'sketch' } as const
+  const drawing = { id: source.id, title: '草图样例', sceneJson: '{"elements":[]}', revision: 1, updatedAt: '', createdAt: '' }
+
+  it('仅在确认后发送预览中的 PNG，关闭后释放预览', async () => {
+    const create = vi.fn(() => 'blob:preview'), revoke = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = create
+      static override revokeObjectURL = revoke
+    })
+    try {
+      vi.mocked(fetchDrawing).mockResolvedValue(drawing)
+      vi.mocked(renderDrawingImage).mockResolvedValue(new Blob(['preview'], { type: 'image/png' }))
+      vi.mocked(im.send).mockResolvedValueOnce(4)
+      const wrapper = mount(ChatShareDialog, { props: { source }, global })
+      await vi.waitFor(() => expect(body().get('.drawing-preview').attributes('src')).toBe('blob:preview'))
+      expect(renderDrawingImage).toHaveBeenCalledWith(drawing.sceneJson, 'png')
+      await button('甲').trigger('click')
+      expect(im.send).not.toHaveBeenCalled()
+      await button('发送').trigger('click')
+      await flushPromises()
+      const [room, message, file] = vi.mocked(im.send).mock.calls[0]!
+      expect(room).toBe('d')
+      expect(message.body).toBe('[草图] 草图样例')
+      expect(file).toMatchObject({ name: '草图.png', type: 'image/png', size: 7 })
+      expect(create).toHaveBeenCalledWith(file)
+      wrapper.unmount()
+      expect(revoke).toHaveBeenCalledWith('blob:preview')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('关联画板未授权、权限失效或编号不符时不导出也不发送', async () => {
+    for (const item of [{ docId: 'doc' }, { canShare: false }, { id: 'other', canShare: true }]) {
+      vi.mocked(fetchDrawing).mockResolvedValueOnce({ ...drawing, ...item })
+      await expect(loadChatSnapshot(source, 'me')).rejects.toThrow('权限')
+    }
+    expect(renderDrawingImage).not.toHaveBeenCalled()
+    expect(im.send).not.toHaveBeenCalled()
+  })
 })
 
 describe('从小记分享到成员会话', () => {

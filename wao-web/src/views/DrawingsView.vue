@@ -34,6 +34,7 @@ import WaoLogo from '@/components/WaoLogo.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import DrawingShareDialog from '@/components/drawings/DrawingShareDialog.vue'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 import {
@@ -94,7 +95,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ drawingId?: string; embedded?: boolean; initialSidebarCollapsed?: boolean }>()
+const props = defineProps<{ drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -220,6 +221,7 @@ async function dropOnFile(event: DragEvent, target: DrawingFileSummary, groupId:
 }
 
 const contextMenu = ref<InstanceType<typeof ContextActionMenu>>()
+const chatDrawingId = ref('')
 const sharing = ref<DrawingFileSummary>()
 const dialogMode = ref<'new-group' | 'rename-group' | 'rename-file' | null>(null)
 const dialogName = ref(''), dialogError = ref(''), dialogTarget = ref('')
@@ -345,6 +347,7 @@ function openFileMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
   void contextMenu.value?.openAt(event, file.title, [
     { id: 'new-group', label: '新建分组', icon: 'ri-folder-add-line', disabled: groupLoading.value || !!groupError.value, run: () => showDialog('new-group') },
     { id: 'rename', label: '重命名', icon: 'ri-edit-line', disabled, run: () => showDialog('rename-file', file.id, file.title) },
+    { id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line', disabled, run: () => { chatDrawingId.value = file.id } },
     { id: 'share', label: '分享草图', icon: 'ri-share-forward-line', disabled, run: () => { sharing.value = file } },
     ...exportActions(file, disabled),
     { id: 'copy', label: '复制当前文件', icon: 'ri-file-copy-line', disabled, run: () => duplicateFile(file) },
@@ -1753,6 +1756,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
       :disabled="transitioning || !!deletingId || restoringVersion !== null"
       @close="tidyDialog = undefined"
     />
+    <ChatShareDialog v-if="chatDrawingId" :key="chatDrawingId" :source="{ kind: 'drawing', id: chatDrawingId }" @close="chatDrawingId = ''" />
     <DrawingShareDialog
       v-if="sharing && sameOwner()"
       :key="sharing.id"
@@ -1892,7 +1896,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
         >
           <i class="ri-menu-line"></i>
         </button>
-        <div class="title-block">
+        <div v-if="!externalTitle" class="title-block">
           <input
             v-if="current && editingTitle"
             ref="titleInput"
@@ -1947,7 +1951,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             @click="openTidyMenu"
           ><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
         </div>
-        <div v-if="current" class="drawing-meta">
+        <div v-if="current && !externalTitle" class="drawing-meta">
           <span class="edited-at">编辑于 {{ new Date(current.updatedAt).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) }}</span>
           <button class="icon-button rename-current" :aria-label="`重命名 ${current.title}`" title="重命名" :disabled="renaming || transitioning || !!deletingId" @click="startTitleEdit"><i class="ri-pencil-line" aria-hidden="true" /></button>
           <button v-if="!current.docId && !embedded" class="icon-button" :aria-label="`删除 ${current.title}`" title="删除" :disabled="transitioning || !!deletingId" @click="confirmRemoveFile(current)"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
@@ -2016,6 +2020,11 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
           @click="saveNow"
         >
           <i class="ri-save-3-line"></i>{{ waitingForNetwork ? '重试保存' : '立即保存' }}
+        </button>
+        <button v-if="current && owner && sameOwner() && (current.canShare ?? !current.docId)"
+          type="button" class="icon-button" title="分享到聊天" aria-label="分享到聊天" aria-haspopup="dialog"
+          :disabled="transitioning || !!deletingId || restoringVersion !== null" @click="chatDrawingId = current.id">
+          <i class="ri-chat-forward-line" aria-hidden="true"></i>
         </button>
         <button
           v-if="current && owner && sameOwner() && (current.canShare ?? !current.docId)"
@@ -2424,6 +2433,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-card);
 }
+.drawing-toolbar:not(:has(.title-block)) .drawing-tidy-control { margin-right: auto; }
 .drawing-snap-control {
   display: inline-flex;
   align-items: center;

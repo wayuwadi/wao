@@ -85,6 +85,15 @@ describe('个人草图优化', () => {
       expect(fetchDrawing).toHaveBeenCalled()
     } finally { wrapper.unmount(); vi.unstubAllGlobals() }
   })
+  it('知识库顶栏已经提供标题时不显示第二个标题和改名入口', async () => {
+    const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true, externalTitle: true } })
+    try {
+      await flushPromises()
+      expect(wrapper.find('.title-block').exists()).toBe(false)
+      expect(wrapper.find('.rename-current').exists()).toBe(false)
+      expect(wrapper.find('.drawing-canvas-stub').exists()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
   it('内嵌个人画板支持改名，关闭前保存名称，失败不丢输入', async () => {
     const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true } })
     await flushPromises()
@@ -731,6 +740,7 @@ describe('个人草图优化', () => {
       await flushPromises()
       const share = wrapper.find('[aria-label="分享草图"]')
       expect(share.exists()).toBe(canShare)
+      expect(wrapper.find('[aria-label="分享到聊天"]').exists()).toBe(canShare)
       if (canShare) {
         await share.trigger('click')
         expect(wrapper.getComponent(DrawingShareDialog).props('drawingId')).toBe('dr1')

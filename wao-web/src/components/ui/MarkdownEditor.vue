@@ -2268,7 +2268,7 @@ const slashActions = computed<SlashAction[]>(() => [
   { id: 'paragraph', label: '正文', hint: '普通段落', icon: 'ri-text', run: () => editor.value?.chain().focus().setParagraph().run() },
   { id: 'bullet', label: '无序列表', hint: '项目清单', icon: 'ri-list-unordered', run: () => editor.value?.chain().focus().toggleBulletList().run() },
   { id: 'number', label: '有序列表', hint: '步骤清单', icon: 'ri-list-ordered-2', run: () => editor.value?.chain().focus().toggleOrderedList().run() },
-  { id: 'task', label: '任务列表', hint: '可勾选事项', icon: 'ri-list-check-3', run: () => editor.value?.chain().focus().toggleTaskList().run() },
+  { id: 'task', label: '任务列表', hint: '可勾选事项', icon: 'ri-list-check-3', run: toggleTaskList },
   { id: 'quote', label: '引用', hint: '引用一段文字', icon: 'ri-double-quotes-l', run: () => editor.value?.chain().focus().toggleBlockquote().run() },
   { id: 'callout-info', label: '信息提示块', hint: '补充说明与背景', icon: 'ri-information-line', run: () => insertCallout('info'), full: true },
   { id: 'callout-success', label: '成功提示块', hint: '已完成或推荐做法', icon: 'ri-checkbox-circle-line', run: () => insertCallout('success'), full: true },
@@ -2895,7 +2895,10 @@ function currentContent(): RichDocContent | null {
   const e = editor.value
   return e && editorReady.value ? { version: 1, document: e.getJSON(), markdown: e.getMarkdown() } : null
 }
-defineExpose({ chooseImage, chooseAttachment: () => filePicker.value?.click(), finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
+function toggleTaskList() {
+  editor.value?.chain().focus().toggleTaskList().run()
+}
+defineExpose({ toggleTaskList, chooseImage, chooseAttachment: () => filePicker.value?.click(), finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
 watch(() => props.modelValue, applyExternal)
 watch(() => props.document, applyExternalDocument, { deep: true })
 watch(
@@ -2996,7 +2999,7 @@ onBeforeUnmount(() => {
       <button type="button" title="右对齐" :class="{ active: editor.isActive({ textAlign: 'right' }) }" :aria-pressed="editor.isActive({ textAlign: 'right' })" @click="editor.chain().focus().setTextAlign('right').run()" aria-label="右对齐"><i class="ri-align-right" aria-hidden="true"></i></button>
       <button type="button" title="无序列表" :class="{ active: editor.isActive('bulletList') }" :aria-pressed="editor.isActive('bulletList')" @click="editor.chain().focus().toggleBulletList().run()" aria-label="无序列表"><i class="ri-list-unordered" aria-hidden="true"></i></button>
       <button type="button" title="有序列表" :class="{ active: editor.isActive('orderedList') }" :aria-pressed="editor.isActive('orderedList')" @click="editor.chain().focus().toggleOrderedList().run()" aria-label="有序列表"><i class="ri-list-ordered-2" aria-hidden="true"></i></button>
-      <button type="button" title="任务列表" :class="{ active: editor.isActive('taskList') }" :aria-pressed="editor.isActive('taskList')" @click="editor.chain().focus().toggleTaskList().run()" aria-label="任务列表"><i class="ri-list-check-3" aria-hidden="true"></i></button>
+      <button type="button" title="任务列表" :class="{ active: editor.isActive('taskList') }" :aria-pressed="editor.isActive('taskList')" @click="toggleTaskList" aria-label="任务列表"><i class="ri-list-check-3" aria-hidden="true"></i></button>
       <button type="button" title="链接" @click="toggleLinkFromToolbar" aria-label="链接"><i class="ri-link" aria-hidden="true"></i></button>
       <button type="button" title="截图并插入" @click="insertScreenshot" aria-label="截图并插入"><i class="ri-scissors-cut-line" aria-hidden="true"></i></button>
       <button type="button" title="图片" @click="chooseImage" aria-label="图片"><i class="ri-image-add-line" aria-hidden="true"></i></button>

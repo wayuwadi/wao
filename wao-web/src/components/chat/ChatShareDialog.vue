@@ -17,6 +17,13 @@ type Target = { room?: string; member?: string; name: string; kind: string; deta
 const targets = ref<Target[]>([])
 const selected = ref<Target>()
 const snapshot = shallowRef<ChatSnapshot>()
+const previewUrl = ref('')
+watch(snapshot, (copy, _, onCleanup) => {
+  if (copy?.kind !== 'drawing') return
+  const url = URL.createObjectURL(copy.file)
+  previewUrl.value = url
+  onCleanup(() => URL.revokeObjectURL(url))
+})
 const query = ref('')
 const loading = ref(false)
 const sending = ref(false)
@@ -115,11 +122,18 @@ async function locate() {
         <strong>{{ snapshot?.title }}</strong>
       </template>
       <template v-else-if="snapshot">
-        <details :open="roomTitle !== undefined">
-          <summary><i :class="snapshot.kind === 'task' ? 'ri-checkbox-circle-line' : snapshot.kind === 'document' ? 'ri-file-text-line' : 'ri-sticky-note-line'" /> {{ snapshot.title }} · 预览正文</summary>
-          <p class="snapshot">{{ snapshot.text }}</p>
-        </details>
-        <p><template v-if="roomTitle !== undefined">发送到「{{ roomTitle }}」。</template>会话成员可直接阅读和下载这份文字副本。副本不含草稿、图片和附件，也不会同步后续修改。</p>
+        <template v-if="snapshot.kind === 'drawing'">
+          <strong>{{ snapshot.title }}</strong>
+          <img class="drawing-preview" :src="previewUrl" :alt="snapshot.title">
+          <p>发送已保存画布的 PNG 图片。会话成员可以查看和下载图片，无法通过图片访问原画布。</p>
+        </template>
+        <template v-else>
+          <details :open="roomTitle !== undefined">
+            <summary><i :class="snapshot.kind === 'task' ? 'ri-checkbox-circle-line' : snapshot.kind === 'document' ? 'ri-file-text-line' : 'ri-sticky-note-line'" /> {{ snapshot.title }} · 预览正文</summary>
+            <p class="snapshot">{{ snapshot.text }}</p>
+          </details>
+          <p><template v-if="roomTitle !== undefined">发送到「{{ roomTitle }}」。</template>会话成员可直接阅读和下载这份文字副本。副本不含草稿、图片和附件，也不会同步后续修改。</p>
+        </template>
         <template v-if="!attempted && roomTitle === undefined">
           <input v-model="query" type="search" placeholder="搜索联系人或群聊" aria-label="搜索联系人或群聊">
           <div class="targets" role="group" aria-label="选择一个会话">
@@ -161,6 +175,7 @@ async function locate() {
 p { margin: 0; line-height: 1.65; color: var(--wao-text-2); }
 p[role=alert] { color: var(--wao-danger-strong); }
 summary { cursor: pointer; font-weight: 600; }
+.drawing-preview { width:100%; max-height:min(22dvh, 168px); object-fit:contain; }
 .snapshot { white-space: pre-wrap; max-height: 30vh; overflow: auto; }
 input, details, .targets button { font: inherit; color: inherit; min-height: var(--wao-control-height); background: var(--wao-bg-card); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); padding: var(--wao-space-2); min-width: 0; }
 .targets button { display: flex; align-items: center; text-align: start; gap: var(--wao-space-2); border-color: transparent; cursor: pointer; }

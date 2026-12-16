@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, useId, watch } from 'vue'
+import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
+import type { ShareSource } from '@/utils/chatSnapshot'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -20,6 +22,7 @@ import type { Task, Priority } from '@/types'
 import type { ContextAction } from '@/types/contextAction'
 import type { ProjectItemRefs } from '@/utils/projectWorkItems'
 
+const chatSource = ref<ShareSource>()
 const props=defineProps<{itemRefs?:ProjectItemRefs}>()
 const emit=defineEmits<{ dateChanging:[id:string]; statusChanging:[id:string]; changed:[] }>()
 const data=useDataStore(), session=useSessionStore(), ui=useUiStore()
@@ -123,6 +126,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
   ...extra.filter(item=>item.id==='complete'),
   ...extra.filter(item=>item.id==='add-child'),
   ...(!extra.some(item=>item.id==='add-child')?[{id:'add-child',label:'添加子任务',icon:'ri-node-tree',disabled:disabled||abandoned||!!data.taskConflicts[ref.taskId],run:()=>edit(task,'child')}]:[]),
+  {id:'chat',label:'分享到聊天',icon:'ri-chat-forward-line',run:()=>{chatSource.value={kind:'task',id:ref.taskId,subId:ref.subId}}},
   {id:'abandon',label:abandoned?'重新开始':'放弃',icon:abandoned?'ri-restart-line':'ri-close-circle-line',disabled:disabled||note||task.status==='已完成',run:()=>abandoned?menuAction('restore'):dialog('abandon')},
   ...extra.filter(item=>item.id==='link-document'||item.id==='archive-document'),
   {id:'convert',label:note?'转换为任务':'转换为笔记',icon:note?'ri-checkbox-line':'ri-sticky-note-line',disabled:disabled||hasChildren||abandoned,run:()=>note?menuAction('task'):dialog('note')},
@@ -144,6 +148,7 @@ function edit(task:Task,field:'date'|'child') {
 defineExpose({openAt,close,edit})
 </script>
 <template>
+ <ChatShareDialog v-if="chatSource" :source="chatSource" @close="chatSource = undefined" />
  <ContextActionMenu ref="menu" />
  <TaskQuickActionDialog v-if="quick" v-bind="quick" @close="quick=undefined" />
  <SettingsDialogShell v-if="mode" :title="({date:'选择日期',delete:'删除任务',abandon:'放弃任务',note:'转换为笔记',error:'操作尚未完成'})[mode]" width="440px" height="320px" :close-disabled="saving" @close="mode=''">
