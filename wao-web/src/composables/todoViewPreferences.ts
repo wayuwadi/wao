@@ -7,7 +7,8 @@ export function useTodoViewPreferences(scope: MaybeRefOrGetter<string>) {
   const account = useMemberPreference('todo-display-v1', decodeTodoDisplay, JSON.stringify)
   const shared = useMemberPreference(() => todoViewPreferenceKey(toValue(scope)), decodeTodoView, JSON.stringify)
   const session = useSessionStore()
-  const key = computed(() => `wao-todo-local-view-v1:${session.account?.accountId ?? ''}:${session.userId}:${toValue(scope)}`)
+  const localKey = (id: string) => `wao-todo-local-view-v1:${session.account?.accountId ?? ''}:${session.userId}:${id}`
+  const key = computed(() => localKey(toValue(scope)))
   const local = ref(decodeTodoView(null)), localError = ref<'read' | 'write' | ''>('')
   function readLocal() {
     try { local.value = decodeTodoView(localStorage.getItem(key.value)); localError.value = '' }
@@ -20,6 +21,13 @@ export function useTodoViewPreferences(scope: MaybeRefOrGetter<string>) {
   }
   watch(key, () => { local.value = decodeTodoView(null); readLocal() }, { immediate:true, flush:'sync' })
   const view = computed(() => account.value.value.sync ? shared.value.value : local.value)
+  // 目录中未打开的清单只读本机缓存，避免每次打开待办都为所有清单请求偏好。
+  function layoutFor(id: string) {
+    if (id === toValue(scope)) return view.value.layout
+    if (account.value.value.sync) return shared.cached(todoViewPreferenceKey(id)).layout
+    try { return decodeTodoView(localStorage.getItem(localKey(id))).layout }
+    catch { return 'list' as const }
+  }
   // 初次读取失败或未完成时，默认值不能成为整份账号偏好的写入基线。
   const ready = computed(() => account.loaded.value && (!account.value.value.sync || shared.loaded.value))
   function changeView(patch: Partial<TodoViewSettings>) {
@@ -48,5 +56,5 @@ export function useTodoViewPreferences(scope: MaybeRefOrGetter<string>) {
   }
   onMounted(() => window.addEventListener('focus', refresh))
   onBeforeUnmount(() => window.removeEventListener('focus', refresh))
-  return { view, display: account.value, ready, changeView, changeDisplay, error, retry }
+  return { view, layoutFor, display: account.value, ready, changeView, changeDisplay, error, retry }
 }

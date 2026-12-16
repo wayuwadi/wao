@@ -61,6 +61,7 @@ declare global {
         file(id: string): DrawingFile | undefined
       } | undefined
       savedLogin?: {
+        sessionOnly?: boolean
         hint(): Promise<{ email: string; auto: boolean } | null>
         forget(): Promise<void>
         notice: string

@@ -25,10 +25,24 @@ function setup(subId?: string) {
   vi.spyOn(data, 'updateSub').mockImplementation((id, child, values) => Object.assign(data.subById(id, child)!, values))
   const wrapper = mount(TaskDocuments, { props:{ taskId:task.id, subId, title:'任务记录', description:'## 过程\n\n- [x] 完成\n\n![附件](/images/proof.png)' }, global:{ stubs:{ Teleport:true } } })
   const click = async (text:string) => { await wrapper.findAll('button').find(b => b.text() === text)!.trigger('click'); await flushPromises() }
-  const destination = async () => { await click('归档到知识库'); await wrapper.findAll('select')[0]!.setValue(kb.id); await wrapper.findAll('select')[1]!.setValue(folder.id) }
+  const destination = async () => { await wrapper.vm.show('archive'); await flushPromises(); await wrapper.findAll('select')[0]!.setValue(kb.id); await wrapper.findAll('select')[1]!.setValue(folder.id) }
   return { data, task, kb, folder, doc, state, wrapper, click, destination }
 }
 describe('清单文档关联及归档', () => {
+  it('没有关联时隐藏整个区域，通过更多入口打开，解除最后一个关联后仍可继续选择', async () => {
+    const { wrapper } = setup()
+    expect(wrapper.find('.task-documents').exists()).toBe(false)
+    await wrapper.vm.show('link')
+    await flushPromises()
+    const option = wrapper.get('.document-options button')
+    await option.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.task-documents').text()).toContain('归档记录')
+    await option.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.task-documents').exists()).toBe(false)
+    expect(wrapper.get('.document-options button').attributes('aria-pressed')).toBe('false')
+  })
   it('保存完整正文到所选目录，保留原详情，关联并跳转文档', async () => {
     const { task, kb, folder, wrapper, click, destination } = setup()
     const original = task.desc
@@ -46,13 +60,14 @@ describe('清单文档关联及归档', () => {
     expect(first.wrapper.text()).toContain('文档已保存，任务关联失败')
     first.wrapper.unmount()
     const retry = setup()
-    await retry.click('查看归档'); await retry.click('保存关联')
+    expect(retry.wrapper.vm.archiveLabel).toBe('查看归档')
+    await retry.wrapper.vm.show('archive'); await flushPromises(); await retry.click('保存关联')
     expect(apiCreateDoc).toHaveBeenCalledTimes(1)
     expect(retry.task.docs).toEqual(['archive-doc'])
   })
   it('关联写入失败的重试保持添加意图，不反向解除；子事项不改父任务', async () => {
     const { task, state, wrapper, click } = setup('child')
-    await click('关联文档')
+    await wrapper.vm.show('link'); await flushPromises()
     state.mockReturnValueOnce('saved').mockReturnValueOnce('error')
     await wrapper.get('.document-options button').trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('重试保存关联')
@@ -62,7 +77,7 @@ describe('清单文档关联及归档', () => {
   it('目录读取失败显示重试，任务冲突阻止创建文档', async () => {
     const { state, wrapper, click, kb, folder } = setup()
     vi.mocked(fetchKbs).mockRejectedValueOnce(new Error('offline'))
-    await click('归档到知识库')
+    await wrapper.vm.show('archive'); await flushPromises()
     expect(wrapper.text()).toContain('知识库读取失败')
     await click('刷新列表')
     await wrapper.findAll('select')[0]!.setValue(kb.id); await wrapper.findAll('select')[1]!.setValue(folder.id)

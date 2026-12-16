@@ -319,6 +319,39 @@ describe('知识库详情目录体验', () => {
     expect((wrapper.get('.markdown-editor-stub').element as HTMLTextAreaElement).value).toBe('目录切换期间的草稿')
     expect(wrapper.get('.markdown-editor-stub').element).toBe(editor)
   })
+  it('工作区右键可按目录或库名新建，跨库时只向点选的库提交', async () => {
+    const data = useDataStore(pinia)
+    const add = vi.spyOn(data, 'addDoc').mockResolvedValue(null)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/knowledge', component: KnowledgeWorkspaceView }] })
+    await router.push('/knowledge')
+    const wrapper = mount(KnowledgeWorkspaceView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { MarkdownEditor: MarkdownEditorStub } } })
+    async function choose(label: string) {
+      await flushPromises()
+      const action = document.querySelector<HTMLButtonElement>(`[role="menuitem"][aria-label="${label}"]`)
+      expect(action).toBeTruthy()
+      action!.click()
+      await flushPromises()
+    }
+    await wrapper.get('.library-list').trigger('contextmenu')
+    await choose('新增知识库')
+    expect(document.querySelector('.create-form input[required]')).toBeTruthy()
+    document.querySelector<HTMLButtonElement>('[aria-label="关闭新增知识库"]')?.click()
+    await flushPromises()
+    await wrapper.get('[data-tree-key="f:f4"]').trigger('contextmenu')
+    await choose('新建文档')
+    expect(add).toHaveBeenCalledWith('k3', 'f4', undefined, 'document')
+    expect(router.currentRoute.value.query.kb).toBe('k3')
+    await wrapper.get('.library-row.active').trigger('keydown', { key: 'F10', shiftKey: true })
+    await choose('新建表格')
+    expect(add).toHaveBeenLastCalledWith('k3', expect.any(String), undefined, 'spreadsheet')
+    const other = data.kbById('k4')!
+    await wrapper.get(`.library-row[title="${other.name}"]`).trigger('contextmenu')
+    await choose('新建画板')
+    expect(router.currentRoute.value.query.kb).toBe('k4')
+    expect(add).toHaveBeenLastCalledWith('k4', other.folders[0]!.id, undefined, 'drawing')
+    expect(add).toHaveBeenCalledTimes(3)
+  })
+
   it('常驻左栏直接编辑目录，切换面板或收起库名不重建编辑器', async () => {
     const data = useDataStore(pinia)
     const library = data.kbById('k3')!

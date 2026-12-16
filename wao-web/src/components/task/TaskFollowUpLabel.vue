@@ -17,8 +17,6 @@ const label = computed(() => taskFollowUpLabel(props.task, props.today))
   <TaskCommentPreview
     v-if="label && taskId"
     v-slot="{ triggerAttrs }"
-    trigger-mode="click"
-    auto-focus-composer
     :title="task.title"
     :comments="task.comments"
     :task-id="taskId"
@@ -28,7 +26,6 @@ const label = computed(() => taskFollowUpLabel(props.task, props.today))
       v-bind="triggerAttrs"
       type="button"
       class="follow-up follow-up-trigger"
-      :title="`${label}，点击快速评论`"
     >
       {{ label }}
     </button>

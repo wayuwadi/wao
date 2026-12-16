@@ -6,6 +6,7 @@ import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
+import { useWaterReminder } from '@/stores/waterReminder'
 import { useConversationOutbox } from '@/stores/conversationOutbox'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
@@ -36,6 +37,7 @@ const emit = defineEmits<{
 
 const conversations = useConversations()
 const outbox = useConversationOutbox()
+const water = useWaterReminder()
 const session = useSessionStore()
 const popoverRef = ref<HTMLElement | null>(null)
 const inputs = ref<InstanceType<typeof NavChatInput>[]>([])
@@ -408,6 +410,13 @@ watch(
             </button>
 
             <div class="nav-chat-room-tools">
+              <button v-if="room.direct" :key="JSON.stringify([currentScope(), room.joinedSeq])" type="button" class="nav-chat-tool nav-chat-water"
+                :aria-label="'提醒' + roomName(room) + '喝水'" :title="'给' + roomName(room) + '发送喝水提醒'"
+                :disabled="!!water.waterReminderStatus(room) || session.recoveryRequired"
+                @mousedown.prevent @click="open && water.remindWater(room)">
+                <i class="ri-drop-line" aria-hidden="true" />
+                <span aria-live="polite">{{ water.waterReminderStatus(room) || '提醒喝水' }}</span>
+              </button>
               <button
                 type="button"
                 class="nav-chat-tool"
@@ -517,6 +526,7 @@ watch(
   border-color: var(--wao-primary-line);
 }
 .nav-chat-room-head {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: var(--wao-space-1);
@@ -594,6 +604,17 @@ watch(
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   cursor: pointer;
+}
+.nav-chat-water {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--wao-primary-text);
+  white-space: nowrap;
+}
+.nav-chat-water i { font-size: var(--wao-font-body); }
+@container (max-width: 312px) {
+  .nav-chat-water:not(:disabled) span { display: none; }
 }
 .nav-chat-tool:hover:not(:disabled) {
   background: var(--wao-bg-hover-2);

@@ -79,7 +79,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     ]
   })
 
-  it('悬停有评论的任务可直接回车发送快速评论且不打开任务详情', async () => {
+  it('悬停评论标记可直接回车发送快速评论且不打开任务详情', async () => {
     const data = useDataStore()
     const ui = useUiStore()
     const flushSpy = vi.spyOn(data, 'flushTask')
@@ -88,8 +88,8 @@ describe('任务预览浮层与跟进标签快速评论', () => {
       props: { tasks: data.tasks, selectedIds: [], showDone: false },
     })
 
-    const title = wrapper.get('article .quadrant-title')
-    await title.trigger('mouseenter')
+    const label = wrapper.get('article .follow-up-trigger')
+    await label.trigger('mouseenter')
     await vi.waitFor(() => expect(document.body.querySelector('[aria-label="快速评论"]')).not.toBeNull())
 
     const textarea = document.body.querySelector<HTMLTextAreaElement>('[aria-label="快速评论"]')!
@@ -112,8 +112,8 @@ describe('任务预览浮层与跟进标签快速评论', () => {
       props: { tasks: data.tasks, selectedIds: [], showDone: false },
     })
 
-    const title = wrapper.get('article .quadrant-title')
-    await title.trigger('mouseenter')
+    const label = wrapper.get('article .follow-up-trigger')
+    await label.trigger('mouseenter')
     await vi.waitFor(() => expect(document.body.querySelector('[aria-label="快速评论"]')).not.toBeNull())
 
     const textarea = document.body.querySelector<HTMLTextAreaElement>('[aria-label="快速评论"]')!
@@ -123,7 +123,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     textarea.dispatchEvent(new Event('input'))
     await flushPromises()
 
-    await title.trigger('mouseleave')
+    await label.trigger('mouseleave')
     await flushPromises()
     expect(document.body.querySelector('[aria-label="快速评论"]')).not.toBeNull()
 
@@ -168,6 +168,34 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     expect(data.taskById(`t-has-${serial}`)?.comments.map(c => c.text)).toContain('补上一条进展')
     expect(wrapper.get(`#quadrant-item-t-has-${serial} .follow-up`).text()).toBe('今天有评论')
     expect(ui.openTaskId).toBeNull()
+  })
+
+  it('清单标题不弹出评论，悬停标记保留焦点，点击才聚焦输入框', async () => {
+    const projected = projectWorkItems(useDataStore().tasks)
+    const wrapper = mount(ProjectChecklistView, {
+      attachTo: document.body,
+      props: {
+        items: projected.items, contextItems: projected.items, itemRefs: projected.refs,
+        showDone: false, collapsed: [], query: '', hideGroups: true,
+      },
+    })
+    const row = wrapper.get('.checklist-row')
+    const title = row.get<HTMLButtonElement>('.task-select')
+    title.element.focus()
+    await title.trigger('mouseenter')
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(document.querySelector('.comment-preview')).toBeNull()
+    await title.trigger('mouseleave')
+    const label = row.get('.follow-up-trigger')
+    await label.trigger('mouseenter')
+    await vi.waitFor(() => expect(document.querySelector('.comment-preview')?.textContent).toContain('旧进展'))
+    expect(document.activeElement).toBe(title.element)
+    await label.trigger('mouseleave')
+    await vi.waitFor(() => expect(document.querySelector('.comment-preview')).toBeNull())
+    await label.trigger('mouseenter')
+    await vi.waitFor(() => expect(document.querySelector('.comment-preview')).not.toBeNull())
+    await label.trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('快速评论'))
   })
 
   it('子任务与 @提及 Esc 交互：按 Esc 先收起提及菜单，且子任务快速评论写入对应子项', async () => {
@@ -225,7 +253,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
       props: { tasks: data.tasks, selectedIds: [], showDone: false },
     })
 
-    await wrapper.get('article .quadrant-title').trigger('mouseenter')
+    await wrapper.get('article .follow-up-trigger').trigger('mouseenter')
     await vi.waitFor(() => expect(document.body.querySelector('[aria-label="快速评论"]')).not.toBeNull())
 
     const box = document.body.querySelector<HTMLTextAreaElement>('[aria-label="快速评论"]')!

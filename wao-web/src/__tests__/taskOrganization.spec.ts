@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Project, Task } from '@/types'
-import { decodeTaskFilters, decodeTaskFolders, emptyTaskOrganizationFilter, matchesOrganizedTask, normalizeTaskOrganizationFilter, organizedProjectGroups } from '@/utils/taskOrganization'
+import { decodeTaskFilters, decodeTaskFolders, emptyTaskOrganizationFilter, matchesOrganizedTask, normalizeTaskOrganizationFilter, moveDirectoryRow, taskDirectory } from '@/utils/taskOrganization'
 const task = (patch: Partial<Task> = {}): Task => ({ id:'t1', title:'计划', project:'p1', status:'待办', pr:'P1', start:'2026-11-07', due:'2026-11-10', ...patch } as Task)
 
 describe('组合筛选与个人清单组织', () => {
@@ -27,12 +27,31 @@ describe('组合筛选与个人清单组织', () => {
     expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({name:'工作',filter:{date:'week'}})
     expect(decodeTaskFilters('broken')).toEqual([])
   })
-  it('文件夹只投影当前授权清单，失效归属回到未分组且不修改业务项目', () => {
+  it('文件夹只投影当前授权清单，失效归属回到根目录且不修改业务项目', () => {
     const projects=[{id:'p1',name:'可见'},{id:'p2',name:'新清单'}] as Project[]
     const settings=decodeTaskFolders(JSON.stringify({folders:[{id:'work',name:'工作'}],assignments:{p1:'work',p2:'deleted',secret:'work'}}))
-    const groups=organizedProjectGroups(projects,settings)
-    expect(groups.map(group=>group.projects.map(p=>p.id))).toEqual([['p1'],['p2']])
+    const rows=taskDirectory(projects,settings)
+    expect(rows.map(row=>[row.key,row.parent])).toEqual([['folder:work',''],['project:p1','work'],['project:p2','']])
     expect(projects).toEqual([{id:'p1',name:'可见'},{id:'p2',name:'新清单'}])
     expect(settings.assignments).toEqual({p1:'work',secret:'work'})
   })
+})
+
+it('文件夹和独立清单混排，拖入和拖回根目录后可还原顺序', () => {
+  const lists = ['a','b','c'].map(id=>({id,name:id})) as Project[]
+  const folder = { id:'f', name:'收纳' }
+  let settings = decodeTaskFolders(JSON.stringify({folders:[folder],assignments:{a:'f'}}))
+  const rows = () => taskDirectory(lists, settings)
+  function move(key:string, target:string, side:'before'|'inside'|'after') {
+    settings = decodeTaskFolders(JSON.stringify(moveDirectoryRow(settings, rows(), key, target, side)))
+  }
+  move('project:b','folder:f','before')
+  move('project:c','folder:f','inside')
+  move('project:c','project:a','before')
+  expect(rows().map(row=>row.key)).toEqual(['project:b','folder:f','project:c','project:a'])
+  expect(settings.assignments).toEqual({a:'f',c:'f'})
+  expect(moveDirectoryRow(settings,rows(),'folder:f','project:a','after')).toBeUndefined()
+  move('project:c','project:b','after')
+  expect(rows().map(row=>row.key)).toEqual(['project:b','project:c','folder:f','project:a'])
+  expect(settings.assignments).toEqual({a:'f'})
 })

@@ -177,6 +177,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
  source.value={taskId:ref.taskId,subId:ref.subId}
  const today=todayIso(), note=task.workItemType==='note', abandoned=task.status==='已放弃'
  const hasChildren=task.subs.length>0||data.tasks.some(t=>t.parentTaskId===task.id)
+ const documentActions=extra.filter(item=>item.id==='link-document'||item.id==='archive-document')
  const items:ContextAction[]=[
   {id:'today',label:'今天',icon:'ri-sun-line',quickGroup:'日期',disabled,run:()=>setDate(today)},
   {id:'tomorrow',label:'明天',icon:'ri-sun-foggy-line',quickGroup:'日期',disabled,run:()=>setDate(shiftDay(today,1))},
@@ -193,6 +194,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
   {id:'move',label:'移动到',icon:'ri-folder-transfer-line',disabled:disabled||!actions.canMoveToList(task.id),run:()=>dialog('move')},
   {id:'tags',label:'标签',icon:'ri-price-tag-3-line',run:()=>{quick.value={...ref,mode:'tags'}}},
   ...(!ref.subId?[{id:'attachment',label:'上传附件',icon:'ri-attachment-line',disabled:disabled||uploading.value,run:chooseAttachment}]:[]),
+  ...documentActions,
   {id:'activity',label:'任务动态',icon:'ri-list-check-2',run:()=>dialog('activity')},
   {id:'template',label:'保存为模板',icon:'ri-save-line',run:()=>{templateTarget.value={...ref}}},
   {id:'duplicate',label:'创建副本',icon:'ri-file-copy-line',separatorBefore:true,disabled,run:()=>menuAction('duplicate')},
@@ -202,7 +204,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
   {id:'print',label:'打印',icon:'ri-printer-line',run:()=>outputTask('print')},
   {id:'id',label:'复制任务编号',icon:'ri-hashtag',run:()=>copyText(String(task.number??ref.subId??ref.taskId),'任务编号已复制')},
   {id:'open',label:'打开任务详情',icon:'ri-file-list-3-line',run:()=>actions.open(task.id)},
-  ...extra.filter(item=>item.id!=='add-child'),
+  ...extra.filter(item=>item.id!=='add-child' && !documentActions.includes(item)),
   ...(!extra.some(item=>item.id==='delete')?[{id:'delete',label:ref.subId?'删除子任务':'删除任务',icon:'ri-delete-bin-line',danger:true,separatorBefore:true,disabled,run:()=>dialog('delete')}]:[]),
  ]
  for(const item of items) if(note && ['today','tomorrow','week','date','clear-date','P0','P1','P2','P3','add-child','focus'].includes(item.id))item.disabled=true

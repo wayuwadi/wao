@@ -152,9 +152,9 @@ function requestClose() {
       <MarkdownEditor
         v-model="text"
         :document="content?.document"
-        advanced
+        advanced bare hide-toolbar
         compact
-        placeholder="随手记点什么…敲 ## 变标题、- 变列表，可直接粘贴截图"
+        placeholder="写点什么，输入 / 插入内容"
         :min-height="180"
         :readonly="saveState === 'submitting'"
         @content-change="onContentChange"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import { isTaskNlActiveStatus, useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { useUiStore } from '@/stores/ui'
@@ -12,30 +12,20 @@ const emit = defineEmits<{
 
 const queue = useTaskNlQueueStore()
 const ui = useUiStore()
-const anchorEl = ref<HTMLElement | null>(null)
-const open = ref(false)
+const anchorEl = shallowRef<HTMLElement | null>(null)
 const dismissingId = ref('')
 
-const recentJobs = computed(() => queue.jobs.slice(0, 10))
-const showButton = computed(() => queue.jobs.length > 0 || queue.pending.length > 0)
-
-const buttonLabel = computed(() => {
-  if (queue.pending.some(([, item]) => item.error)) return 'AI 待处理'
-  if (queue.pending.length) return `AI 提交中 (${queue.pending.length})`
-  if (queue.activeCount > 0) return `AI 处理中 (${queue.activeCount})`
-  if (queue.conflictCount > 0) return `AI 需核对 (${queue.conflictCount})`
-  if (queue.failedCount > 0) return `AI 失败 (${queue.failedCount})`
-  return `AI 队列 (${queue.jobs.length})`
-})
-
+const recentJobs = computed(() => queue.jobs.filter((job, index) =>
+  index < 10 || job.status === 'CONFLICT' || job.status === 'FAILED'))
 onMounted(() => {
   void queue.load()
 })
 
-function toggleMenu() {
-  open.value = !open.value
-  if (open.value) void queue.load()
+function openAt(anchor: HTMLElement) {
+  anchorEl.value = anchor
+  void queue.load()
 }
+defineExpose({ openAt })
 
 function statusLabel(job: TaskNlJobResult): string {
   switch (job.status) {
@@ -65,12 +55,12 @@ function statusTone(job: TaskNlJobResult): string {
 }
 
 function openTaskTarget(taskId: string) {
-  open.value = false
+  anchorEl.value = null
   ui.openTask(taskId)
 }
 
 function onResolveConflict(job: TaskNlJobResult) {
-  open.value = false
+  anchorEl.value = null
   emit('resolve-conflict', job)
 }
 
@@ -85,38 +75,18 @@ async function onDismissConflict(job: TaskNlJobResult) {
 }
 
 function onRetry(job: TaskNlJobResult) {
-  open.value = false
+  anchorEl.value = null
   emit('retry', job)
 }
 </script>
 
 <template>
-  <span v-if="showButton" ref="anchorEl" class="nl-queue-anchor">
-    <button
-      type="button"
-      class="nl-queue-trigger"
-      :class="{
-        'is-active': queue.activeCount > 0,
-        'is-attention': queue.activeCount === 0 && queue.attentionCount > 0,
-      }"
-      :aria-expanded="open"
-      aria-label="查看 AI 后台处理队列"
-      @click="toggleMenu"
-    >
-      <i
-        :class="queue.activeCount > 0 ? 'ri-loader-4-line spin' : queue.conflictCount > 0 ? 'ri-error-warning-line' : 'ri-sparkling-2-line'"
-        aria-hidden="true"
-      />
-      <span>{{ buttonLabel }}</span>
-    </button>
-
     <CellMenu
-      v-if="open"
+      v-if="anchorEl"
       :anchor="anchorEl"
       :min-width="340"
       custom-content
-      align-end
-      @close="open = false"
+      @close="anchorEl = null"
     >
       <div class="nl-queue-panel">
         <div class="nl-queue-head">
@@ -232,45 +202,9 @@ function onRetry(job: TaskNlJobResult) {
         </div>
       </div>
     </CellMenu>
-  </span>
 </template>
 
 <style scoped>
-.nl-queue-anchor {
-  display: inline-flex;
-  align-items: center;
-}
-
-.nl-queue-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px var(--wao-space-1);
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nl-queue-trigger:hover {
-  background: var(--wao-bg-hover);
-}
-
-.nl-queue-trigger.is-active {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-}
-
-.nl-queue-trigger.is-attention {
-  border-color: var(--wao-warning-line);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
-}
-
 .nl-queue-panel {
   width: min(380px, calc(100vw - 32px));
   max-height: 440px;
@@ -464,19 +398,4 @@ function onRetry(job: TaskNlJobResult) {
   background: var(--wao-primary-hover);
 }
 
-.spin {
-  animation: task-nl-queue-spin 1s linear infinite;
-}
-
-@keyframes task-nl-queue-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
-  }
-}
 </style>

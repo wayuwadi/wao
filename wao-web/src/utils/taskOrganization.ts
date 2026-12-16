@@ -8,7 +8,7 @@ export interface TaskOrganizationFilter extends TaskWorkspaceFilter {
 }
 export interface SavedTaskFilter { id: string; name: string; filter: TaskOrganizationFilter }
 export interface TaskFolder { id: string; name: string }
-export interface TaskFolderSettings { folders: TaskFolder[]; assignments: Record<string, string> }
+export interface TaskFolderSettings { folders: TaskFolder[]; assignments: Record<string, string>; order?: string[] }
 const dates = new Set(['all', 'today', 'tomorrow', 'week', 'overdue', 'undated'])
 const strings = (raw: unknown, max = 100): string[] => Array.isArray(raw)
   ? [...new Set(raw.filter((v): v is string => typeof v === 'string' && v.length <= 100))].slice(0, max) : []
@@ -67,23 +67,58 @@ export function decodeTaskFolders(raw: string | null): TaskFolderSettings {
     const value = JSON.parse(raw || '{}')
     const ids = new Set<string>()
     const folders: TaskFolder[] = Array.isArray(value.folders) ? value.folders.filter((item: TaskFolder) => item
-      && typeof item.id === 'string' && item.id.length <= 100 && !ids.has(item.id)
+      && typeof item.id === 'string' && item.id && item.id.length <= 100 && !ids.has(item.id)
       && typeof item.name === 'string' && item.name.trim() && (ids.add(item.id), true))
       .slice(0, 30).map((item: TaskFolder) => ({ id: item.id, name: item.name.trim().slice(0, 40) })) : []
     const valid = new Set(folders.map(item => item.id))
     const assignments = Object.fromEntries(Object.entries(value.assignments && typeof value.assignments === 'object' ? value.assignments : {})
       .filter(([key, folder]) => key.length <= 100 && typeof folder === 'string' && valid.has(folder))) as Record<string, string>
-    return { folders, assignments }
+    const order = Array.isArray(value.order) ? [...new Set(value.order.filter((key: unknown): key is string =>
+      typeof key === 'string' && /^(folder|project):.{1,100}$/.test(key)) as string[])] : undefined
+    return { folders, assignments, order }
   } catch { return { folders: [], assignments: {} } }
 }
-export function organizedProjectGroups(projects: readonly Project[], settings: TaskFolderSettings) {
-  const groups = settings.folders.map(folder => ({ ...folder, projects: [] as Project[] }))
-  const byId = new Map(groups.map(group => [group.id, group]))
-  const ungrouped: Project[] = []
-  for (const project of projects) {
-    const group = byId.get(settings.assignments[project.id] || '')
-    if (group) group.projects.push(project)
-    else ungrouped.push(project)
+
+export type DirectoryRow =
+  | { kind: 'folder'; key: string; item: TaskFolder; parent: ''; count: number }
+  | { kind: 'project'; key: string; item: Project; parent: string }
+export type DropSide = 'before' | 'after' | 'inside'
+
+// 旧配置只有文件夹与归属，首次拖动前保持已有顺序。只投影当前有权查看的清单。
+export function taskDirectory(projects: readonly Project[], settings: TaskFolderSettings): DirectoryRow[] {
+  const order = new Map(settings.order?.map((key, index) => [key, index]))
+  const compare = (a: DirectoryRow, b: DirectoryRow) =>
+    (order.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.key) ?? Number.MAX_SAFE_INTEGER)
+  const children = new Map(settings.folders.map(folder => [folder.id, [] as DirectoryRow[]]))
+  const roots: DirectoryRow[] = []
+  for (const item of projects) {
+    const folder = settings.assignments[item.id]
+    const parent = folder && children.has(folder) ? folder : ''
+    const siblings = children.get(parent) ?? roots
+    siblings.push({ kind: 'project', item, key: 'project:' + item.id, parent })
   }
-  return [...groups, { id: '', name: groups.length ? '未分组' : '', projects: ungrouped }]
+  for (const item of settings.folders) {
+    roots.push({ kind: 'folder', item, key: 'folder:' + item.id, parent: '', count: children.get(item.id)!.length })
+  }
+  if (!order.size) roots.sort((a, b) => Number(a.kind === 'project') - Number(b.kind === 'project'))
+  else roots.sort(compare)
+  return roots.flatMap(row => row.kind === 'folder' ? [row, ...children.get(row.item.id)!.sort(compare)] : [row])
+}
+
+export function moveDirectoryRow(settings: TaskFolderSettings, rows: DirectoryRow[], key: string, target: string, side: DropSide) {
+  const source = rows.find(row => row.key === key)
+  const dest = rows.find(row => row.key === target)
+  if (!source || key === target || (target && !dest)) return
+  if (dest && side === 'inside' && (dest.kind !== 'folder' || source.kind !== 'project')) return
+  const parent = dest && side === 'inside' ? dest.item.id : dest?.parent ?? ''
+  if (source.kind === 'folder' && parent) return
+  const assignments = { ...settings.assignments }
+  if (source.kind === 'project') {
+    if (parent) assignments[source.item.id] = parent
+    else delete assignments[source.item.id]
+  }
+  const order = rows.map(row => row.key).filter(id => id !== key)
+  const index = !dest || side === 'inside' ? order.length : order.indexOf(target) + Number(side === 'after')
+  order.splice(index, 0, key)
+  return { ...settings, assignments, order }
 }

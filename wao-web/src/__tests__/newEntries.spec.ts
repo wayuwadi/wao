@@ -22,13 +22,6 @@ vi.mock('@/components/ui/MarkdownEditor.vue', () => ({
   default: { name: 'MarkdownEditor', template: '<div class="markdown-editor-stub" />' },
 }))
 
-/**
- * 新建入口与任务视图：右上角只留两个按钮、普通入口首次默认表格并记忆选择、看板「待办」列自带加号。
- *
- * 这些都是「少点一次」的交互，断言必须落在真实渲染出来的 DOM 上，
- * 光验证 store 的状态说明不了按钮到底在不在。
- */
-
 function router() {
   return createRouter({
     history: createMemoryHistory(),
@@ -75,36 +68,33 @@ describe('右上角新建入口', () => {
     vi.spyOn(useDataStore(), 'hydrate').mockResolvedValue(undefined as never)
   })
 
-  it('只有「新建任务」和「新建小记」两个按钮，不用再点开下拉', async () => {
+  it('右上角仅留动态铃铛', async () => {
     const wrapper = await mountLayout()
-
-    const labels = wrapper.findAll('.header .plus').map((b) => b.text())
-    expect(labels).toEqual(['任务', '小记'])
-    expect(wrapper.findAll('.header .plus').map((button) => button.attributes('aria-label')))
-      .toEqual(['新建任务', '新建小记'])
-    // 二级菜单整体下线
-    expect(wrapper.find('.plus-menu').exists()).toBe(false)
+    expect(wrapper.find('.header .tools-trigger').exists()).toBe(true)
+    expect(wrapper.find('.header .header-clock, .header .plus, .header [data-desktop-action="new-note"], .header [data-desktop-action="new-task"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('新建任务打开弹窗，小记原地记录并保留当前任务和页面', async () => {
+  it('Mac 快速操作保留任务和小记入口，记录小记不影响当前任务和页面', async () => {
+    vi.stubGlobal('waoDesktop', {})
     const ui = useUiStore()
     const wrapper = await mountLayout()
-
-    await wrapper.findAll('.header .plus')[0]!.trigger('click')
-    expect(ui.modal).toBe('task')
-
-    ui.closeModal()
-    ui.openTask('existing-task')
-    await wrapper.findAll('.header .plus')[1]!.trigger('click')
-    await flushPromises()
-    expect(ui.modal).toBe('note')
-    expect(ui.openTaskId).toBe('existing-task')
-    expect(wrapper.vm.$router.currentRoute.value.path).toBe('/')
-    ui.closeModal()
-    expect(ui.modal).toBeNull()
-    expect(ui.openTaskId).toBe('existing-task')
-    wrapper.unmount()
+    try {
+      window.dispatchEvent(new CustomEvent('wao-local-quick', {detail:'task'}))
+      expect(ui.modal).toBe('task')
+      ui.closeModal()
+      ui.openTask('existing-task')
+      window.dispatchEvent(new CustomEvent('wao-local-quick', {detail:'note'}))
+      await flushPromises()
+      expect(ui.modal).toBe('note')
+      expect(ui.openTaskId).toBe('existing-task')
+      expect(wrapper.vm.$router.currentRoute.value.path).toBe('/')
+      ui.closeModal()
+      expect(ui.openTaskId).toBe('existing-task')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('手机悬浮新建入口仍可直接打开任务表单', async () => {

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import TaskHashLabels from './TaskHashLabels.vue'
 import TaskCaptureFields from './TaskCaptureFields.vue'
 import { emptyCapture, capturePayload } from '@/utils/taskCapture'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
@@ -100,6 +101,7 @@ onMounted(() => { if (!props.navigation) input.value?.focus() })
       <button v-else :disabled="saving || !title.trim()">{{ saving ? '保存中…' : confirmed ? '重试标签' : error ? '重试' : '添加' }}</button>
       <button v-if="!navigation" type="button" aria-label="收起添加任务" :disabled="saving" @click="emit('close')"><i class="ri-close-line" aria-hidden="true" /></button>
     </div>
+    <TaskHashLabels :anchor="input" v-model:tags="fields.tags" :disabled="saving || confirmed" />
     <TaskCaptureFields :projects="projects" v-model="fields" :title="title" :saved="confirmed" :disabled="saving" @title="title=$event;protect()" />
     <p v-if="error" role="alert">{{ error }}</p>
   </form>

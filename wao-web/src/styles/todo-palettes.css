@@ -11,25 +11,26 @@
 }
 .task-workspace[data-todo-palette] .task-navigation { background:var(--wao-todo-nav-bg); }
 .task-workspace[data-todo-palette] .checklist-tasks { background:transparent; }
-.task-workspace[data-todo-palette] .checklist-detail { background:var(--wao-todo-detail-bg); }
 .task-workspace[data-todo-palette] .workspace-main { padding:0; }
 .task-workspace[data-todo-palette]:not(.bounded-workspace) .workspace-main { padding:var(--wao-space-3); }
-.task-workspace[data-todo-palette] .checklist-list-pane { padding:var(--wao-space-2) var(--wao-space-2) 0; }
-.task-workspace[data-todo-palette] .checklist-detail { padding:var(--wao-space-2) var(--wao-space-3); }
-.task-workspace[data-todo-palette] .checklist-layout.is-compact .checklist-detail { padding:var(--wao-space-2); }
+.task-workspace[data-todo-palette] .checklist-list-pane { padding:var(--wao-space-1) 12px 0; }
 .task-workspace[data-todo-palette] .checklist-tasks { padding-right:0; }
 .task-workspace[data-todo-palette].matrix-workspace .workspace-main { padding:var(--wao-space-2); }
 .task-workspace[data-todo-palette] .checklist-layout { gap:0; }
 .task-workspace[data-todo-palette] .task-select { gap:4px; }
 .task-workspace[data-todo-palette] .row-more { width:20px; padding:0; }
 .task-workspace[data-todo-palette] .checklist-row.selected { background:var(--wao-primary-soft); }
-.task-workspace[data-todo-palette] .child-composer { margin-top:var(--wao-space-1); }
-.task-workspace[data-todo-palette] .detail-secondary-actions { margin-bottom:var(--wao-space-2); }
 .task-workspace[data-todo-palette='midnight'] {
   --wao-todo-nav-bg:linear-gradient(180deg,var(--wao-todo-gradient-start),var(--wao-todo-gradient-end));
   --wao-todo-list-bg:var(--wao-bg-page);
   --wao-todo-detail-bg:var(--wao-bg-card);
   --wao-primary-soft:color-mix(in srgb,var(--wao-primary) 14%,var(--wao-bg-card));
 }
+@media(pointer:fine) {
+  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] { margin-inline-end:-12px; }
+  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .checklist-row { margin-inline-end:20px; }
+  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .row-actions {
+    display:flex; align-items:center; flex-shrink:0; margin-inline-end:-20px;
+  }
+}
 @media(pointer:coarse) { .task-workspace[data-todo-palette] .row-more { min-width:44px; } }
-@media(max-width:600px) { .task-workspace[data-todo-palette] .checklist-detail { padding:var(--wao-space-2); } }

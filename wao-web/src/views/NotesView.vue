@@ -59,6 +59,7 @@ import { readNoteDraft, removeNoteDraft } from '@/utils/noteDraftStorage'
 import { fetchNoteAiWorkflows, retryNoteAiWorkflow, type NoteAiWorkflowStatus } from '@/api/noteAiWorkflows'
 import { noteAiRecoveryMessage } from '@/utils/noteAiRecoveryMessage'
 import { useNoteReaderWidths } from '@/composables/noteReaderWidths'
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { useNotesPaneWidth } from '@/composables/notesPaneWidth'
 import { writingFocusPending } from '@/composables/writingJourney'
 
@@ -114,7 +115,7 @@ async function appendExistingCompanion(id: string, text: string, messageId: stri
 }
 const contentWidth = useNoteWritingWidth()
 const workspace = ref<HTMLElement | null>(null)
-const { percentage: writingPercentage, style: writingStyle, resizing, start: startWritingResize, stop: stopWritingResize, reset: resetWritingWidth, keydown: resizeWritingByKey } = useNotesPaneWidth(workspace)
+const { percentage: writingPercentage, style: writingStyle, resizing, start: startWritingResize, stop: stopWritingResize, reset: resetWritingWidth, keydown: resizeWritingByKey, heightPercentage, minHeight, heightKeydown, setHeight } = useNotesPaneWidth(workspace)
 watch(writingOpen, () => stopWritingResize())
 
 const pinnedIds = ref<string[]>([])
@@ -1347,9 +1348,13 @@ onMounted(() => void loadPins())
     <div ref="workspace" class="notes-workspace" :inert="readerCompanionOpen ? true : undefined" :style="writingStyle" :class="{ 'writing-collapsed': !writingOpen, resizing }">
       <aside v-show="writingOpen" id="notes-writing-pane" class="writing-pane" aria-label="新建小记区">
         <NoteComposer sketch-enabled ref="newComposer" :key="`${session.currentUser.id}:new`" :focus-request="writingFocusRequest" :loading="loading" :tag-options="availableTags" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="onCreated" />
+        <div class="height-resizer" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整记录区高度"
+          aria-controls="notes-writing-pane" :aria-valuenow="heightPercentage" :aria-valuemin="minHeight" aria-valuemax="100"
+          :aria-valuetext="`记录区高度 ${heightPercentage}%`" title="拖动调整高度，双击恢复默认高度，上下方向键微调"
+          @pointerdown="startWritingResize($event, true)" @keydown="heightKeydown" @dblclick="setHeight(100)"><span /></div>
       </aside>
       <div v-show="writingOpen" class="writing-resizer" role="separator" tabindex="0" aria-label="调整记录区宽度" aria-orientation="vertical" aria-controls="notes-writing-pane" :aria-valuenow="writingPercentage" aria-valuemin="25" aria-valuemax="60" :aria-valuetext="`记录区宽度 ${writingPercentage}%`" title="拖拽调整宽度，双击恢复默认宽度；方向键微调" @pointerdown="startWritingResize" @keydown="resizeWritingByKey" @dblclick="resetWritingWidth"><span aria-hidden="true"></span></div>
-      <section ref="notesList" class="notes-list" aria-label="小记清单" :aria-busy="loading || refreshing" @scroll.passive="onNotesScroll">
+      <section v-scroll-indicator ref="notesList" class="notes-list" aria-label="小记清单" :aria-busy="loading || refreshing" @scroll.passive="onNotesScroll">
         <div class="list-toolbar">
           <label class="search"><i class="ri-search-line"></i><input v-model="query" type="search" placeholder="搜索内容或标签" aria-label="搜索小记内容"><button v-if="query" type="button" aria-label="清除小记查找" @click="query = ''">清除</button></label>
           <div class="filter-control">
@@ -1528,7 +1533,7 @@ onMounted(() => void loadPins())
 .focus-note-preview > button { padding-left:0; }
 
 .notes-page { width: 100%; max-width: none; margin: 0 auto; padding: 12px 28px 24px; box-sizing: border-box; color: var(--wao-text-2); }
-.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--wao-space-1); margin-bottom: 6px; }
 .heading-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; }
 .daily-note-count { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--wao-line); border-radius: 8px; color: var(--wao-text-2); background: var(--wao-bg-card); font-size: var(--wao-font-caption); white-space: nowrap; }
 .daily-note-count i { color: var(--wao-primary-text); }
@@ -1542,12 +1547,36 @@ h1 i { color: #7a5cc6; }
 .writing-toggle { margin: 0; white-space: nowrap; border: 1px solid var(--wao-line-control); }
 .writing-toggle i { margin-right: 6px; }
 .notes-workspace { display: grid; grid-template-columns: clamp(240px, var(--notes-writing-width, clamp(25%, 440px, 40%)), calc(100% - 340px)) 20px minmax(0, 1fr); gap: 0; align-items: stretch; }
+.height-resizer { display: none; }
+@container app-main (min-width: 1101px) {
+  .writing-pane { align-self: start; height: var(--notes-writing-height, 100%); }
+  .height-resizer { display: grid; flex: 0 0 10px; place-items: center; cursor: row-resize; touch-action: none; }
+  .height-resizer span { width: 48px; height: 3px; background: var(--wao-line-control); border-radius: var(--wao-radius-pill); }
+  .height-resizer:hover span, .height-resizer:focus-visible span { background: var(--wao-primary); }
+  .height-resizer:focus-visible { outline: 1px solid var(--wao-primary); outline-offset: -1px; }
+}
+@media (pointer: fine) and (min-width: 761px) {
+  .page-heading h1 { font-size: var(--wao-font-section); gap: 6px; }
+  .heading-title .daily-note-count { padding: 2px 4px; background: transparent; border: 0; }
+  .heading-title .writing-toggle, .list-toolbar :is(.search, .filter-toggle, .reader-toggle), .list-toolbar > button {
+    min-height: 30px;
+    padding: 3px var(--wao-space-1);
+    font-size: var(--wao-font-help);
+  }
+  .heading-title .writing-toggle { border-color: transparent; }
+  .list-toolbar .search input { font-size: inherit; }
+  .writing-pane :deep(.note-composer:not(.fullscreen)) { padding-block: var(--wao-space-1); }
+  .writing-pane :deep(.note-composer:not(.fullscreen) .composer-heading) { margin-bottom: 4px; }
+  .writing-pane :deep(.note-composer:not(.fullscreen) .composer-title-input) { padding-block: 0; font-size: var(--wao-font-section); }
+  .writing-pane :deep(.note-composer:not(.fullscreen) .composer-tags) { gap: 4px; margin-block: 4px; }
+  .writing-pane :deep(.note-composer:not(.fullscreen) .composer-tags button) { padding: 2px 6px; min-height: 24px; }
+}
 .writing-resizer { display: flex; align-items: center; justify-content: center; min-height: 80px; cursor: col-resize; touch-action: none; outline: none; }
 .writing-resizer span { width: 3px; height: 48px; border-radius: 3px; background: var(--wao-line-control); transition: background .15s, height .15s; }
 .writing-resizer:hover span, .writing-resizer:focus-visible span, .resizing .writing-resizer span { height: 80px; background: var(--wao-primary); }
 .writing-resizer:focus-visible { box-shadow: inset 0 0 0 2px var(--wao-primary); border-radius: 6px; }
-.notes-workspace.resizing { cursor: col-resize; user-select: none; }
-.resizing .writing-pane, .resizing .notes-list { pointer-events: none; }
+.notes-workspace.resizing { user-select: none; }
+.resizing .writing-pane :deep(.note-composer), .resizing .notes-list { pointer-events: none; }
 .notes-workspace.writing-collapsed { grid-template-columns: minmax(0, 1fr); }
 .writing-collapsed .notes-list { border-left: 0; }
 .writing-pane { min-width: 0; position: sticky; top: 20px; }
@@ -1586,7 +1615,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .new-tag-form button { background: var(--wao-primary); color: white; }
 .new-tag-form .error { flex-basis: 100%; }
 .tag-status { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
-.list-summary { display: flex; justify-content: space-between; gap: 10px; margin: 9px 0 12px; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+.list-summary { display: flex; justify-content: space-between; gap: 10px; margin: 4px 0 var(--wao-space-1); font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 .note-card { position: relative; box-sizing: border-box; background: var(--wao-bg-card); border: 1px solid var(--wao-line-control); border-radius: 12px; padding: 17px 19px; margin-bottom: 16px; transition: border-color .18s, box-shadow .18s, transform .18s; }
 .note-card.system-generated { background: color-mix(in srgb, var(--note-system-color) 3%, var(--wao-bg-card)); border-color: color-mix(in srgb, var(--note-system-color) 12%, var(--wao-line-control)); }
 .author.system-author { display: inline-flex; align-items: center; gap: 4px; color: var(--wao-primary-text); background: color-mix(in srgb, var(--wao-primary) 13%, var(--wao-bg-card)); padding: 3px 7px; border-radius: 6px; }
@@ -1642,6 +1671,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-card:not(.expanded) .note-content :deep(.drawing-preview img) { max-height: 140px; }
 .note-content.has-images { display: grid; grid-template-columns: minmax(0, 1fr) minmax(90px, 24%); gap: 12px; align-items: start; }
 .note-card.expanded .note-content.has-images { align-items: stretch; }
+.note-body :deep(.md-body .tiptap) { font-size: var(--wao-font-reading); }
 .note-body { min-height: 0; overflow-wrap: anywhere; line-height: 1.75; font-size: var(--wao-font-body); }
 .note-card.fixed-height .note-body { max-height: 170px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.6em), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.6em), transparent); }
 .note-body :deep(img.md-img) { display: none; }
@@ -1862,7 +1892,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 <style scoped>
 .writing-pane { display:flex; flex-direction:column; gap:0; }
 .writing-pane :deep(.note-composer:not(.fullscreen)) { flex:1; }
-.list-toolbar { position:sticky; top:0; z-index:20; margin-top:0; padding:16px 0 12px; background:var(--wao-bg-sub); }
+.list-toolbar { position:sticky; top:0; z-index:20; margin-block:0; padding:var(--wao-space-1) 0 4px; background:var(--wao-bg-sub); }
 .note-meta { position:relative; flex-wrap:nowrap; min-width:0; height:28px; margin-bottom:8px; gap:6px; }
 .note-meta > time { min-width:0; flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .note-meta > .author { flex:none; }

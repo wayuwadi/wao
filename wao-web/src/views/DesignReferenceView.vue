@@ -56,6 +56,8 @@ import TaskCommentPreview from '@/components/task/TaskCommentPreview.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
+import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
+import TaskLabelChoices from '@/components/task/TaskLabelChoices.vue'
 import TaskCaptureFields from '@/components/task/TaskCaptureFields.vue'
 import TodoAppearance from '@/components/todo/TodoAppearance.vue'
 import type { TodoPalette } from '@/utils/todoAppearance'
@@ -295,7 +297,15 @@ const sampleAnchor = ref<HTMLElement>()
 function toggleSample(event: MouseEvent) {
   sampleAnchor.value = sampleAnchor.value ? undefined : event.currentTarget as HTMLElement
 }
-const detailLabels = ref('')
+const detailLabels = ref(['验收'])
+const demoTagQuery = ref('')
+const demoTags = ref(['验收', '设计', '周会', '联调', '回访'])
+function toggleDemoTag(tag: string) {
+  if (!tag) return
+  if (!demoTags.value.includes(tag)) demoTags.value.push(tag)
+  detailLabels.value = detailLabels.value.includes(tag) ? detailLabels.value.filter(t => t !== tag) : [...detailLabels.value, tag]
+  demoTagQuery.value = ''
+}
 </script>
 
 <template>
@@ -637,7 +647,16 @@ const detailLabels = ref('')
             <div class="palette-preview" :data-todo-palette="todoPaletteExample"><TodoAppearance v-model="todoPaletteExample" /><span>待办分层背景 · 示例</span></div>
             <TaskDetailLayout context-key="design-reference" :description="detailDemoDescription" :subtask-count="detailDemoSubtasks.length">
               <template #heading><h2 class="detail-demo-title">把一个想法拆成可执行的行动</h2></template>
-              <template #tools><button ref="detailLabelAnchor" class="detail-demo-label-trigger" type="button" aria-haspopup="dialog" :aria-expanded="detailLabelsOpen" @click="detailLabelsOpen = !detailLabelsOpen"><i class="ri-price-tag-3-line" aria-hidden="true"></i>标签</button><CellMenu v-if="detailLabelsOpen" :anchor="detailLabelAnchor" :min-width="300" custom-content @close="detailLabelsOpen = false" @ready="detailLabelInput?.focus({ preventScroll: true })"><form class="detail-demo-labels" role="dialog" aria-label="标签演示" @submit.prevent="detailLabelsOpen = false"><strong>标签</strong><input ref="detailLabelInput" v-model="detailLabels" aria-label="演示标签" placeholder="输入标签，用逗号分隔" /><footer><WaoButton variant="ghost" @click="detailLabelsOpen = false">取消</WaoButton><WaoButton type="submit">保存</WaoButton></footer></form></CellMenu></template>
+              <template #tools>
+                <TaskLabelChip v-for="tag in detailLabels" :key="tag" :tag="tag" removable @remove="toggleDemoTag(tag)" />
+                <button ref="detailLabelAnchor" class="detail-demo-label-trigger" type="button" aria-haspopup="dialog" :aria-expanded="detailLabelsOpen" @click="detailLabelsOpen = !detailLabelsOpen"><i class="ri-add-line" />标签</button>
+                <CellMenu v-if="detailLabelsOpen" :anchor="detailLabelAnchor" :min-width="300" custom-content @close="detailLabelsOpen = false" @ready="detailLabelInput?.focus({ preventScroll: true })">
+                  <form class="detail-demo-labels" role="dialog" aria-label="标签演示" @submit.prevent="toggleDemoTag(demoTagQuery.trim())">
+                    <input ref="detailLabelInput" v-model="demoTagQuery" aria-label="演示标签" placeholder="搜索或新建标签，回车添加" maxlength="40" />
+                    <TaskLabelChoices :query="demoTagQuery" :catalog="demoTags" :selected="detailLabels" @choose="toggleDemoTag" />
+                  </form>
+                </CellMenu>
+              </template>
               <template #summary="{ propertiesOpen }"><span v-if="!propertiesOpen">进行中 · P2 · 演示成员</span></template>
               <template #description="{ compact }"><MarkdownEditor v-model="detailDemoDescription" :min-height="compact ? 144 : 240" :hide-character-count="compact" placeholder="添加描述…支持 / 命令和粘贴图片" slash-commands /></template>
               <template #subtasks><h3>子任务</h3><label v-for="item in detailDemoSubtasks" :key="item.title" class="detail-demo-row"><input v-model="item.done" type="checkbox" />{{ item.title }}</label></template>
@@ -897,7 +916,6 @@ const detailLabels = ref('')
 .detail-demo-label-trigger { border: 0; background: transparent; color: var(--wao-text-3); min-height: 44px; font: inherit; cursor: pointer; }
 .detail-demo-labels { box-sizing: border-box; width: 288px; max-width: calc(100vw - 26px); display: grid; gap: var(--wao-space-1); padding: var(--wao-space-1); color: var(--wao-text); font: 400 var(--wao-font-body)/1.5 var(--wao-font); }
 .detail-demo-labels input { min-width: 0; width: 100%; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: inherit; }
-.detail-demo-labels footer { display: flex; justify-content: flex-end; gap: var(--wao-space-1); }
 .detail-demo-row input { accent-color: var(--wao-primary); }
 .design-reference {
   min-height: 100dvh;

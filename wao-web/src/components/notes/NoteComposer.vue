@@ -694,7 +694,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 
 <template>
   <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ 'quick-layout': quickLayout, fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
-    <div v-if="!inline && !quickLayout" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+    <div v-if="!inline && !quickLayout" class="composer-heading"><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" placeholder="小记标题" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
     <NoteSketchDialog v-if="sketchOpen && sketch" :draft="sketch" :storage-error="draftError" :insertion-error="error" @change="sketch = $event" @insert="insertSketch" @close="closeSketch" />
     <div v-if="inline && note" class="inline-heading">
       <input v-model="generatedTitle" type="text" maxlength="80" aria-label="小记标题" :disabled="saving">
@@ -714,7 +714,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
         :note-ai-origin="quickBridge ? undefined : { stableId: id, docId: note?.id, sourceRev: baseRev, title: generatedTitle, blocks: note?.blocks ?? [], links: note?.links ?? [] }" note-title-on-image @ai-applied="appliedAiInputs = [...new Set([...appliedAiInputs, $event])]" @generated-title="generatedTitle = $event"
         hide-character-count @character-count="characterCount = $event" :autofocus="autofocus" :focus-request="loading ? 0 : focusRequest" :initial-position="initialPosition" :initial-viewport-top="initialViewportTop" :menu-z-index="fullscreen || contained ? 2200 : compact ? 1200 : 1000"
         :task-source="quickBridge ? undefined : taskSource" @task-opened="fullscreen = false"
-        :readonly="saving" :min-height="quickLayout ? 0 : compact ? 200 : note ? 320 : 360" :placeholder="quickLayout ? '写点什么，或粘贴图片、拖入文件…' : focusRequest ? '先写一句，就很好。想法、点子、提示词、想建设的功能……' : '想法、灵感、工作备忘…随手记在这里，也可以粘贴图片'"
+        :readonly="saving" :min-height="quickLayout ? 0 : compact ? 200 : note ? 320 : 360" placeholder="写点什么，输入 / 插入内容"
         @content-change="content = $event" @upload-image="uploadImage" @upload-file="uploadFile">
 
       </MarkdownEditor>
@@ -772,7 +772,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 </template>
 
 <style scoped>
-.note-sketch-button { display:inline-flex; align-items:center; gap:4px; flex:none; min-height:36px; padding:0 var(--wao-space-1); border:0; border-radius:var(--wao-radius-control); background:var(--wao-primary-soft); color:var(--wao-primary-text); font:inherit; cursor:pointer; }
+.note-sketch-button { display:inline-flex; align-items:center; gap:4px; flex:none; min-height:36px; padding:0 var(--wao-space-1); border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-text-3); font:inherit; cursor:pointer; }
+.note-sketch-button:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
 
 .note-exit-mask { position:fixed; inset:0; z-index:2500; display:grid; place-items:center; background:rgb(24 28 46 / .28); padding:20px; }
 .note-exit-dialog { width:min(380px,100%); box-sizing:border-box; padding:26px; border-radius:16px; background:var(--wao-bg-card); box-shadow:0 20px 70px rgb(20 24 45 / .18); }
@@ -784,21 +785,40 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 .note-exit-dialog .exit-save { background:var(--wao-primary); border-color:var(--wao-primary); color:white; }
 .note-exit-dialog button:focus-visible { outline:2px solid var(--wao-primary); outline-offset:3px; }
 .note-exit-dialog button:disabled { opacity:.55; cursor:wait; }
-.note-composer { position: relative; display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; border: 1px solid var(--wao-line-control); border-radius: 14px; padding: 18px; background: var(--wao-bg-card); }
+.note-composer { position: relative; display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); padding: var(--wao-space-2); background: var(--wao-bg-card); }
 .note-composer.inline:not(.fullscreen) { padding: 0; border: 0; border-radius: 0; }
 .inline:not(.fullscreen) .editor-space { min-height: 200px; max-height: 460px; }
 .inline.expanded:not(.fullscreen) .editor-space { max-height: none; }
 .inline.expanded:not(.fullscreen) .editor-space :deep(.md-body) { overflow: visible; flex-basis: auto; }
 .inline .composer-heading { flex-wrap: wrap; }
-.note-composer:focus-within { border-color: var(--wao-primary); }
+.note-composer:focus-within { border-color: var(--wao-line-strong); }
+.note-composer { --editor-outset: 14px; }
+.note-composer.inline { --editor-outset: 0px; }
+.note-composer.fullscreen { --editor-outset: 22px; }
+.note-composer.quick-layout { --editor-outset: 10px; }
+@media (hover: hover) and (min-width: 601px) {
+  .composer-heading, .inline-heading { padding-inline-start: calc(44px - var(--editor-outset)); }
+  .note-composer:not(.inline) .editor-space :deep(.composer-tags) { padding-inline-start: calc(44px - var(--editor-outset)); }
+}
 .composer-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.composer-heading i { color: var(--wao-primary-text); font-size: 20px; }
+.composer-heading i { color: var(--wao-text-3); font-size: var(--wao-font-section); }
 .inline-heading { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; margin: 0 0 12px; min-width: 0; }
 .inline-heading .fullscreen-toggle { flex: 0 0 auto; margin-left: auto; padding: 4px 7px; border: 0; color: var(--wao-text-3); }
 .inline-heading .fullscreen-toggle:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
-.inline-heading > input { flex: 1; width: 0; min-width: 0; border: 0; border-bottom: 1px solid var(--wao-line-control); padding: 3px 0; background: transparent; color: var(--wao-text-1); font-size: var(--wao-font-section); font-weight: 600; }
-.inline-heading input:focus { outline: none; border-bottom-color: var(--wao-primary); }
 .new-generated-title input { width: 100%; margin-bottom: 8px; border: 0; border-bottom: 1px solid var(--wao-line-control); padding: 5px 0; background: transparent; color: var(--wao-text-1); font-size: var(--wao-font-card-title); font-weight: 600; }
+.composer-title-input, .inline-heading > input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font: var(--wao-weight-heading) var(--wao-font-title) / var(--wao-line-heading) var(--wao-font);
+  outline: none;
+}
+.composer-title-input::placeholder { color: var(--wao-text-3); }
+.composer-title-input:focus-visible, .inline-heading > input:focus-visible { outline: 1px solid var(--wao-line-control); outline-offset: 2px; }
 .inline-heading .tag-chip, .inline-heading .add-tag { padding: 3px 7px; font-size: var(--wao-font-caption); }
 .composer-editor-layout { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .composer-images { flex: 0 0 clamp(180px, 28%, 300px); align-self: stretch; min-height: 0; overflow: auto; margin-left: 16px; padding: 12px; border: 1px solid var(--wao-line); border-radius: 10px; }
@@ -848,7 +868,8 @@ button { border: 1px solid var(--wao-line-control); background: var(--wao-bg-car
   min-height: var(--wao-control-height);
 }
 .composer-close, .save-note { white-space: nowrap; }
-.save-note { font-weight: 600; }
+.save-note.wao-button { font-weight: 600; color: var(--wao-bg-card); background: var(--wao-text); border-color: transparent; }
+.save-note.wao-button:hover:not(:disabled) { background: var(--wao-text-2); }
 .note-save-options {
   grid-column: -2;
   display: flex;
@@ -869,7 +890,7 @@ button { border: 1px solid var(--wao-line-control); background: var(--wao-bg-car
 .note-polish input:disabled { cursor: default; }
 .note-polish-track { display: flex; align-items: center; width: 32px; height: 18px; padding: 2px; flex: none; border-radius: var(--wao-radius-pill); background: var(--wao-text-weak); }
 .note-polish-track::after { content: ''; width: 14px; height: 14px; border-radius: var(--wao-radius-pill); background: var(--wao-bg-card); }
-.note-polish input:checked + .note-polish-track { justify-content: flex-end; background: var(--wao-primary); }
+.note-polish input:checked + .note-polish-track { justify-content: flex-end; background: var(--wao-text); }
 .note-polish input:focus-visible + .note-polish-track { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 @container note-footer (max-width: 390px) {
   .composer-footer-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -904,7 +925,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 .editor-space :deep(.md) { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .editor-space :deep(.md-editor-wrap) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .editor-space :deep(.md-body) { flex: 1 1 0; min-height: 0 !important; overflow: auto; display: flex; flex-direction: column; cursor: text; }
-.editor-space :deep(.tiptap) { flex: 1 0 auto; min-height: 100%; box-sizing: border-box; cursor: text; }
+.editor-space :deep(.md-body .tiptap) { font-size: var(--wao-font-reading); line-height: var(--wao-line-body); flex: 1 0 auto; min-height: 100%; box-sizing: border-box; cursor: text; }
 .new-tag-form { display: flex; flex-wrap: wrap; gap: 7px; width: 100%; }
 .new-tag-form input { min-width: 0; flex: 1; border: 1px solid var(--wao-line-control); border-radius: 6px; padding: 6px; background: var(--wao-bg-card); color: var(--wao-text-2); }
 .new-tag-form .error { width: 100%; }
@@ -964,7 +985,6 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 
 <style scoped>
 
-.composer-title-input{flex:1;min-width:0;width:100%;font:inherit;font-size:var(--wao-font-body);font-weight:600;border:0;border-bottom:1px solid var(--wao-line-control);padding:7px 0;background:transparent;color:var(--wao-text-1);outline:none}.composer-title-input::placeholder{color:var(--wao-text-2);opacity:1}.composer-title-input:focus{border-bottom-color:var(--wao-primary)}@media(max-width:600px){.composer-title-input{font-size:var(--wao-font-card-title)}}
 </style>
 
 <style scoped>

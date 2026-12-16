@@ -7,14 +7,18 @@ type SyncState = 'idle' | 'loading' | 'saving' | 'saved' | 'error'
 export function useMemberPreference<T>(preferenceKey: MaybeRefOrGetter<string>, decode: (raw: string | null) => T, encode: (value: T) => string) {
   const session = useSessionStore()
   const owner = computed(() => `${session.account?.accountId ?? ''}:${session.userId}:${toValue(preferenceKey)}`)
-  const cachePrefix = 'wao-member-preference-v1'
+  const cacheKey = (member: string) => 'wao-member-preference-v1:' + member
+  const pendingKey = (member: string) => 'wao-member-preference-pending-v1:' + member
+  function cached(key: string) {
+    const member = [session.account?.accountId ?? '', session.userId, key].join(':')
+    try { return decode(localStorage.getItem(pendingKey(member)) ?? localStorage.getItem(cacheKey(member))) }
+    catch { return decode(null) }
+  }
   function field() {
     const value = ref<T>(decode(null))
     const state = ref<SyncState>('idle'), error = ref(''), loaded = ref(false)
     let epoch = 0, version = 0, pending = false
     let queue = Promise.resolve()
-    const cacheKey = (member: string) => `${cachePrefix}:${member}`
-    const pendingKey = (member: string) => `wao-member-preference-pending-v1:${member}`
     const currentValue = () => value.value as T
     function readLocal(member: string) {
       try {
@@ -97,7 +101,7 @@ export function useMemberPreference<T>(preferenceKey: MaybeRefOrGetter<string>, 
       state.value = 'idle'; error.value = ''
       void load()
     }, { immediate: true, flush: 'sync' })
-    return { value, state, error, loaded, set, retry, load, hasPending: () => pending }
+    return { value, state, error, loaded, cached, set, retry, load, hasPending: () => pending }
   }
 
   return field()

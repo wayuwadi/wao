@@ -69,7 +69,7 @@ export const useTaskNlQueueStore = defineStore('task-nl-queue', () => {
     if (!item) return
     item.error = message
     try { outbox.save(item) } catch { /* 已保存的原文仍可恢复 */ }
-    toast(message + '，请在待办 AI 队列中查看', 'ri-error-warning-line')
+    toast(message + '，请右键待办目录，选择「处理失败与冲突」', 'ri-error-warning-line')
   }
 
   function forget(id: string) {
@@ -204,11 +204,11 @@ export const useTaskNlQueueStore = defineStore('task-nl-queue', () => {
         toast(
           job.summary
             ? `检测到版本冲突，请核对：${job.summary}`
-            : '任务在 AI 处理期间已被其他编辑修改，请在队列中核对应用',
+            : '任务在 AI 处理期间已被其他编辑修改，请右键待办目录，选择「处理失败与冲突」',
           'ri-error-warning-line',
         )
       } else if (job.status === 'FAILED') {
-        toast(job.error || 'AI 后台处理失败，可在队列中重试', 'ri-error-warning-line')
+        toast(job.error || 'AI 后台处理失败，请右键待办目录，选择「处理失败与冲突」', 'ri-error-warning-line')
       }
     }
     if (appliedAny) {

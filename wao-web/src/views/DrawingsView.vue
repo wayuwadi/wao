@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { desktopHost } from '@/utils/desktopHost'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
@@ -146,7 +147,8 @@ const groups = ref<DrawingGroup[]>(initialGroups?.groups.slice() ?? [])
 const assignments = ref<Record<string, string>>(Object.fromEntries((initialGroups?.assignments ?? []).map(item => [item.fileId, item.groupId])))
 const groupError = ref(''), groupLoading = ref(false), actionBusy = ref(false), backgroundNotice = ref('')
 const groupCollapsed = ref<Record<string, boolean>>({})
-const sidebarWidth = ref(280)
+const defaultSidebarWidth = 248
+const sidebarWidth = ref(defaultSidebarWidth)
 const order = ref<string[]>(initialGroups?.order?.slice() ?? []), orderRevision = ref(initialGroups?.revision ?? 0)
 const dragging = ref<{ kind: 'file' | 'group'; id: string } | null>(null)
 const dropKey = ref('')
@@ -842,12 +844,14 @@ function resetActiveDrawing() {
 
 async function closeDrawingTab(id: string) {
   if (!sameOwner() || tabsBusy.value) return
+  const restoreTitleFocus = tabs.value.length === 2 && !!page.value?.querySelector('.drawing-tabs :focus')
   if (id !== activeId.value) {
     if (await readDrawingDraft(owner, id).catch(() => null)) {
       backgroundNotice.value = '这张草图还有本机修改，同步完成后可以关闭页签。'
       return
     }
     releaseTab(id)
+    if (restoreTitleFocus) await nextTick(() => page.value?.querySelector<HTMLButtonElement>('.title-trigger')?.focus())
     if (openFailure.value?.id === id) openFailure.value = undefined
     return
   }
@@ -860,8 +864,10 @@ async function closeDrawingTab(id: string) {
     resetActiveDrawing()
     transitioning.value = false
     if (!nextId) syncDrawingLink('')
-    if (nextId) await openFile(nextId)
-    else await nextTick(() => page.value?.querySelector<HTMLButtonElement>('.file-open, button[aria-label="展开文件列表"]')?.focus())
+    if (nextId) {
+      await openFile(nextId)
+      if (restoreTitleFocus && document.activeElement === document.body) page.value?.querySelector<HTMLButtonElement>('.title-trigger')?.focus()
+    } else await nextTick(() => page.value?.querySelector<HTMLButtonElement>('.file-open, button[aria-label="展开文件列表"]')?.focus())
   } finally {
     transitioning.value = false
   }
@@ -1772,21 +1778,21 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
     ></button>
     <aside
       v-if="!embedded && sidebarOpen"
-      class="file-sidebar"
+      v-scroll-indicator class="file-sidebar"
       :style="{ width: `${sidebarWidth}px`, flexBasis: `${sidebarWidth}px` }"
       aria-label="草图文件列表"
       @keydown.esc="sidebarOpen = false"
     >
-      <PaneResizeHandle :storage-key="`wao:drawing-sidebar-width:${owner}`" label="草图目录宽度" :default-width="280" :min="220" :max="560" @resize="sidebarWidth = $event" />
+      <PaneResizeHandle :storage-key="`wao:drawing-sidebar-width:${owner}`" label="草图目录宽度" :default-width="defaultSidebarWidth" :min="220" :max="560" @resize="sidebarWidth = $event" />
       <div class="sidebar-head">
         <div>
           <strong>我的草图</strong>
-          <span>{{
+          <span title="拖动文件调整顺序">{{
             loadingList && !files.length
               ? '正在读取…'
               : listError
                 ? '暂时无法读取'
-                : `${files.length} 个文件 · 拖动排序`
+                : `${files.length} 个文件`
           }}</span>
         </div>
         <button v-if="owner && !embedded" type="button" title="草图回收站" aria-label="草图回收站" @click="trashOpen = true">
@@ -1837,7 +1843,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
       <div v-if="groupError" class="group-error" role="alert">{{ groupError }} <button type="button" @click="loadGroups">重试</button></div>
       <div v-else-if="groupLoading && !initialGroups && !files.length" class="list-state" aria-busy="true"></div>
       <button type="button" class="group-create" :disabled="groupLoading || !!groupError || actionBusy" @click="showDialog('new-group')"><i class="ri-folder-add-line"></i>新建分组</button>
-      <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
+      <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" v-scroll-indicator class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
        <section v-for="group in fileGroups" :key="group.id || 'ungrouped'" class="drawing-group">
         <div class="group-header" :class="{ 'drop-target': dropKey === `g:${group.id}` }" :draggable="!!group.id && !search.trim()" @dragstart.stop="group.id && startDrag($event, 'group', group.id)" @dragend.stop="endDrag" @dragover.stop="dragOver($event, `g:${group.id}`)" @drop.stop="dropOnGroup($event, group.id)" @contextmenu.prevent.stop="group.id && openGroupMenu($event, group)">
           <button type="button" class="group-toggle" :aria-expanded="groupCollapsed[group.id] !== true || !!search.trim()" @click="groupCollapsed[group.id] = !groupCollapsed[group.id]"><i :class="groupCollapsed[group.id] && !search.trim() ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i><i class="ri-folder-line"></i>{{ group.name }} <span>{{ group.files.length }}</span></button>
@@ -1874,7 +1880,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
     </aside>
 
     <main class="drawing-workspace">
-      <DrawingWorkspaceTabs v-if="tabs.length" :tabs="tabs" :active-id="activeId" :panel-id="tabPanelId"
+      <DrawingWorkspaceTabs v-if="tabs.length > 1" :tabs="tabs" :active-id="activeId" :panel-id="tabPanelId"
         :busy="tabsBusy" @select="openFile" @close="closeDrawingTab" />
       <header class="drawing-toolbar">
         <button
@@ -1902,6 +1908,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             v-else-if="current"
             type="button"
             class="title-trigger"
+            :aria-keyshortcuts="tabs.length === 1 ? 'Delete' : undefined"
+            @keydown.delete.prevent="tabs.length === 1 && closeDrawingTab(activeId)"
             title="点击修改草图名称"
             @click="startTitleEdit"
           >
@@ -1909,6 +1917,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
           </button>
           <strong v-else>个人草图</strong>
           <span v-if="current">{{ renaming ? '正在保存名称' : `版本 ${revision}` }}</span>
+          <button v-if="tabs.length === 1 && current" type="button" class="icon-button close-current"
+            :aria-label="'关闭 ' + current.title" :title="'关闭 ' + current.title" :disabled="tabsBusy"
+            @click="closeDrawingTab(activeId)"><i class="ri-close-line" aria-hidden="true" /></button>
         </div>
         <label v-if="current" class="drawing-snap-control">
           <i class="ri-focus-3-line" aria-hidden="true"></i>
@@ -1938,12 +1949,12 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
         </div>
         <div v-if="current" class="drawing-meta">
           <span class="edited-at">编辑于 {{ new Date(current.updatedAt).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) }}</span>
-          <button class="icon-button" :aria-label="`重命名 ${current.title}`" title="重命名" :disabled="renaming || transitioning || !!deletingId" @click="startTitleEdit"><i class="ri-pencil-line" aria-hidden="true" /></button>
+          <button class="icon-button rename-current" :aria-label="`重命名 ${current.title}`" title="重命名" :disabled="renaming || transitioning || !!deletingId" @click="startTitleEdit"><i class="ri-pencil-line" aria-hidden="true" /></button>
           <button v-if="!current.docId && !embedded" class="icon-button" :aria-label="`删除 ${current.title}`" title="删除" :disabled="transitioning || !!deletingId" @click="confirmRemoveFile(current)"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
           <a v-if="current.docId && current.kbId && !embedded" :href="`/kb/${current.kbId}?doc=${current.docId}`" title="在知识库查看" aria-label="在知识库查看"><i class="ri-book-open-line" aria-hidden="true" /></a>
         </div>
         <details v-if="current" :key="current.id" ref="versionMenu" class="version-menu" @toggle="loadVersions()">
-          <summary :title="loadingVersions ? '正在读取版本' : '查看最近三个版本'">
+          <summary aria-label="版本" :title="loadingVersions ? '正在读取版本' : '查看最近三个版本'">
             <i :class="loadingVersions ? 'ri-loader-4-line spin' : 'ri-history-line'"></i>
             <span>版本</span>
           </summary>
@@ -2088,9 +2099,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
         <button v-else @click="error = ''">关闭提示</button>
       </div>
 
-      <div class="canvas-shell" :id="tabs.length ? tabPanelId : undefined"
-        :role="activeId && tabs.length ? 'tabpanel' : undefined"
-        :aria-labelledby="activeId && tabs.length ? `${tabPanelId}-${activeId}` : undefined"
+      <div class="canvas-shell" :id="tabs.length > 1 ? tabPanelId : undefined"
+        :role="activeId && tabs.length > 1 ? 'tabpanel' : undefined"
+        :aria-labelledby="activeId && tabs.length > 1 ? `${tabPanelId}-${activeId}` : undefined"
         :aria-busy="openingCanvas">
           <div
             v-for="layer in (canvasVisited ? canvasLayers : [])"
@@ -2187,7 +2198,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .sync-popover span { flex-basis: 100%; }
 .sync-popover button { background: transparent; border: 0; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 
-.drawing-meta { display:flex; align-items:center; gap:var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
+.drawing-meta { display:flex; align-items:center; gap:2px; color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 .drawing-meta a { color:var(--wao-primary-text); }
 .edited-at { white-space:nowrap; }
 
@@ -2213,12 +2224,11 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   box-sizing: border-box;
   min-height: 0;
   overflow: auto;
-  width: 280px;
-  flex: 0 0 280px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-2);
-  padding: var(--wao-space-2);
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-1);
   border-right: 1px solid var(--wao-line);
   background: var(--wao-bg-card);
 }
@@ -2231,11 +2241,13 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .sidebar-head > div {
   min-width: 0;
   flex: 1;
-  display: grid;
-  gap: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--wao-space-1);
 }
 .sidebar-head strong {
-  font-size: var(--wao-font-card-title);
+  font-size: var(--wao-font-body);
 }
 .sidebar-head span,
 .title-block > span {
@@ -2244,8 +2256,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 }
 .sidebar-head button,
 .icon-button {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -2279,7 +2291,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   display: flex;
   align-items: center;
   gap: var(--wao-space-1);
-  min-height: 38px;
+  min-height: 32px;
   padding: 0 var(--wao-space-1);
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
@@ -2303,7 +2315,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .name-dialog input { width:100%; min-height:40px; border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); padding:var(--wao-space-1); background:var(--wao-bg-card); color:var(--wao-text); }
 .name-dialog [role=alert], .group-error { color:var(--wao-danger-strong); }
 .group-create,.group-toggle,.group-menu,.file-menu { border:0; background:transparent; color:var(--wao-text-3); cursor:pointer; font:inherit; min-height:36px; }
-.group-create { text-align:left; padding:var(--wao-space-1); }
+.group-create { text-align:left; padding:2px var(--wao-space-1); }
 .group-header { display:flex; align-items:center; }
 .group-toggle { flex:1; min-width:0; display:flex; align-items:center; gap:4px; text-align:left; }
 .group-toggle span { margin-left:auto; }
@@ -2321,8 +2333,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 }
 .file-row {
   box-sizing: border-box;
-  width: calc(100% - 18px);
-  margin-left: 18px;
+  width: calc(100% - 12px);
+  margin-left: 12px;
   display: flex;
   align-items: center;
   border: 1px solid transparent;
@@ -2401,13 +2413,14 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 }
 @container drawing-workspace (max-width: 1030px) {
   .edited-at { display: none; }
-  .drawing-toolbar { gap: 4px; }
+  .title-block > span { display: none; }
 }
 .drawing-toolbar {
-  min-height: 54px;
+  min-height: 38px;
   flex-shrink: 0;
   flex-wrap: wrap;
-  padding: var(--wao-space-1) var(--wao-space-2);
+  gap: 4px;
+  padding: 3px var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-card);
 }
@@ -2431,26 +2444,36 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .drawing-tidy-control .icon-button { width: 30px; }
 .drawing-tidy-control button:disabled { opacity: 0.5; cursor: not-allowed; }
 .drawing-snap-control select {
-  min-height: 34px;
+  min-height: 28px;
   padding-inline-end: var(--wao-space-1);
   border: 0;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font: inherit;
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
   cursor: pointer;
 }
 .title-block {
-  min-width: 0;
+  min-width: min(120px, 100%);
   flex: 1;
-  display: grid;
-  gap: 4px;
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.title-block > span { flex-shrink: 0; }
+.title-block input { min-width: 0; }
+@container drawing-workspace (max-width: 720px) {
+  .drawing-snap-control > i, .version-menu summary span { display: none; }
+  .drawing-meta .rename-current { display: none; }
+}
+@container drawing-workspace (max-width: 625px) {
+  .title-block { flex-basis: calc(100% - 52px); }
 }
 .title-block > strong,
 .title-trigger strong {
   overflow: hidden;
-  font-size: var(--wao-font-card-title);
+  font-size: var(--wao-font-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2490,7 +2513,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   position: relative;
 }
 .version-menu summary {
-  min-height: 36px;
+  min-height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2564,7 +2587,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 }
 .sync-pill {
   min-width: 0;
-  min-height: 32px;
+  min-height: 26px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2813,6 +2836,16 @@ summary:focus-visible {
     transform: rotate(360deg);
   }
 }
+@media (pointer: fine) {
+  .sidebar-create button, .drawing-tidy-control :deep(.wao-button) {
+    min-height: 30px;
+    padding-block: 3px;
+    gap: 4px;
+    font-size: var(--wao-font-help);
+  }
+  .group-create, .group-toggle, .group-menu, .file-menu, .file-open, .save-button { min-height: 30px; }
+  .group-menu, .file-menu { min-width: 30px; }
+}
 @container app-main (max-width: 760px) {
   .file-sidebar {
     position: absolute;
@@ -2867,7 +2900,8 @@ summary:focus-visible {
   }
 }
 @media (pointer: coarse) {
-  .file-open { min-height:44px; }
+  .file-open, .group-create, .group-toggle, .group-menu, .file-menu, .file-search { min-height:44px; }
+  .icon-button, .sidebar-head button, .version-menu summary { min-width:44px; min-height:44px; }
   .drawing-snap-control select { min-height:44px; }
   .drawing-tidy-control .icon-button { min-width: 44px; min-height: 44px; }
 }

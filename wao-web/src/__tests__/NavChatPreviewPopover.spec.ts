@@ -3,7 +3,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import * as im from '@/api/conversations'
-import * as board from '@/api/board'
 import type { AuthSession } from '@/api/auth'
 import SideNav from '@/components/nav/SideNav.vue'
 import CommunicationView from '@/views/CommunicationView.vue'
@@ -23,6 +22,7 @@ function createTestRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' }, meta: { module: 'home' } },
+      { path: '/notes', component: { template: '<div />' }, meta: { module: 'notes' } },
       { path: '/todo', component: { template: '<div />' }, meta: { module: 'todo' } },
       { path: '/communication', name: 'communication', component: { template: '<div />' }, meta: { module: 'communication' } },
     ],
@@ -173,6 +173,44 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('快捷消息直接发一条喝水提醒，保留草稿和未读，群聊无入口（有未读 %s）', async unread => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    if (!unread) for (const room of store.state.rooms) room.unread = 0
+    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
+    vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
+    const read = vi.spyOn(im, 'read').mockResolvedValue()
+    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get(unread ? '[aria-label="消息，3 条未读"]' : '[aria-label="消息"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(180)
+      await flushPromises()
+      const input = document.querySelector<HTMLTextAreaElement>('[data-reply-input="room-latest"]')!
+      input.value = '保留草稿'
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+      expect(document.querySelectorAll('.nav-chat-water')).toHaveLength(1)
+      const button = document.querySelector<HTMLButtonElement>('[aria-label="提醒娃弟喝水"]')!
+      button.click()
+      button.click()
+      await flushPromises()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith('room-latest', expect.objectContaining({
+        body: '[喝水]记得喝水呀～', richBody: expect.stringContaining('WAO_WATER'),
+      }), undefined)
+      expect(button.textContent).toContain('已提醒')
+      expect(button.disabled).toBe(true)
+      expect(input.value).toBe('保留草稿')
+      expect(read).not.toHaveBeenCalled()
+      expect(store.unread).toBe(unread ? 3 : 0)
+      expect(router.currentRoute.value.path).toBe('/todo')
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(button.disabled).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('零未读时可选最近会话发消息，新未读不切走输入也不被标为已读', async () => {
     const router = createTestRouter()
     await router.push('/todo')
@@ -247,53 +285,25 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('快捷小记和任务互斥，切换后恢复正文，账号切换隔离输入', async () => {
+  it('侧栏小记仅导航，任意页面悬停和方向键都不打开快写框', async () => {
     const router = createTestRouter()
-    await router.push('/todo')
-    const { session } = seedUnreadConversations()
-    const data = useDataStore()
-    data.apiLive = true
-    vi.spyOn(board, 'fetchNoteTags').mockResolvedValue(['阅读'])
-    const add = vi.spyOn(data, 'addNote').mockRejectedValueOnce(new Error('网络中断')).mockResolvedValue('note-id')
-    const editor = { props: ['modelValue'], template: `<textarea class="tiptap" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />` }
-    const wrapper = mount(SideNav, { global: { plugins: [router], stubs: { MarkdownEditor: editor } } })
+    await router.push('/')
+    seedUnreadConversations()
+    const wrapper = mount(SideNav, { attachTo: document.body, global: { plugins: [router] } })
     try {
-      async function open(label: string) {
-        await wrapper.get('[aria-label="' + label + '"]').trigger('mouseenter')
-        await vi.advanceTimersByTimeAsync(160)
-        await vi.dynamicImportSettled()
-        expect(document.querySelectorAll('.nav-quick-popover[data-active]')).toHaveLength(1)
-      }
-      const input = () => document.querySelector<HTMLTextAreaElement>('[data-active] .tiptap')!
-      await open('小记')
-      expect(document.querySelector('[data-active].wide .quick-layout')).toBeTruthy()
-      expect(document.querySelector('[data-active] .composer-title-input')).toBeNull()
-      for (const label of ['插入图片', '添加附件', '添加标签 阅读', '全屏编辑']) {
-        expect(document.querySelector('[data-active] [aria-label="' + label + '"]')).toBeTruthy()
-      }
-      input().value = '这是一条小记'
-      input().dispatchEvent(new Event('input'))
-      await open('待办')
-      expect(input()).toBeNull()
-      await open('小记')
-      expect(input().value).toBe('这是一条小记')
-      const save = () => document.querySelector<HTMLButtonElement>('[data-active] .save-note')!.click()
-      save()
+      const button = wrapper.get('[aria-label="小记"]')
+      await button.trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      await button.trigger('keydown', {key:'ArrowDown'})
+      expect(document.querySelector('.nav-quick-popover[data-active]')).toBeNull()
+      await button.trigger('click')
       await flushPromises()
-      expect(input().value).toBe('这是一条小记')
-      expect(document.querySelector('[role=alert]')?.textContent).toContain('网络中断')
-      save()
-      await flushPromises()
-      expect(input()).toBeNull()
-      expect(add.mock.calls[0]?.[2]).toBe(add.mock.calls[1]?.[2])
-      expect(router.currentRoute.value.path).toBe('/todo')
-      await open('小记')
-      input().value = '未提交'
-      input().dispatchEvent(new Event('input'))
-      session.account = { accountId: 'acc-2', member: { id: 'other', name: '乙' } } as AuthSession
-      await flushPromises()
-      await open('小记')
-      expect(input().value).toBe('')
+      expect(router.currentRoute.value.path).toBe('/notes')
+      await button.trigger('mouseenter')
+      await button.trigger('keydown', { key: 'ArrowDown' })
+      await vi.advanceTimersByTimeAsync(160)
+      expect(document.querySelector('.nav-quick-popover[data-active]')).toBeNull()
+      expect(button.attributes('aria-haspopup')).toBeUndefined()
     } finally { wrapper.unmount() }
   })
 

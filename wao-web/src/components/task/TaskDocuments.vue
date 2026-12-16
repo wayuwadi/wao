@@ -44,7 +44,11 @@ async function load() {
   } catch { error.value = '知识库读取失败，请重试' }
   finally { loading.value = false }
 }
+const blocked = computed(() => saving.value || !!pendingLink.value)
+const archiveLabel = computed(() => receipt.value ? '查看归档' : '归档到知识库')
+defineExpose({ show, blocked, archiveLabel })
 async function show(mode: 'link' | 'archive') {
+  if (blocked.value || !current()) return
   if (mode === 'link') picker.value = true
   else archive.value = true
   await load()
@@ -110,44 +114,44 @@ onMounted(() => { if (ids.value.some(id => !data.docById(id))) void load() })
 </script>
 
 <template>
-  <section class="task-documents" aria-label="关联文档">
-    <header><span>关联文档</span><WaoButton variant="ghost" :disabled="saving || !!pendingLink" @click="show('link')"><i class="ri-link" aria-hidden="true"></i>关联文档</WaoButton><WaoButton variant="ghost" :disabled="saving || !!pendingLink" @click="show('archive')"><i class="ri-book-2-line" aria-hidden="true"></i>{{ receipt ? '查看归档' : '归档到知识库' }}</WaoButton></header>
+  <section v-if="linked.length || (pendingLink && !picker)" class="task-documents" aria-label="关联文档">
+    <header><span>关联文档</span><WaoButton variant="ghost" :disabled="blocked" @click="show('link')"><i class="ri-link" aria-hidden="true"></i>关联文档</WaoButton><WaoButton variant="ghost" :disabled="blocked" @click="show('archive')"><i class="ri-book-2-line" aria-hidden="true"></i>{{ archiveLabel }}</WaoButton></header>
     <WaoButton v-for="doc in linked" :key="doc.id" class="document-link" variant="ghost" @click="openDoc(doc.id, doc.kbId)"><i class="ri-file-text-line" aria-hidden="true"></i><span>{{ doc.title }}</span><i class="ri-arrow-right-up-line" aria-hidden="true"></i></WaoButton>
-    <p v-if="!linked.length" class="muted">还没有关联文档</p>
     <p v-if="error && !picker && !archive" role="alert">{{ error }}</p>
     <WaoButton v-if="pendingLink && !picker" variant="ghost" :loading="saving" @click="retryLink">重试保存关联</WaoButton>
-    <SettingsDialogShell v-if="picker" title="关联文档" description="选择已有知识库文档；再次点击可解除关联。" width="560px" height="min(600px, calc(100dvh - 48px))" @close="!saving && (picker = false)">
-      <div class="document-form">
-        <WaoField label="搜索文档" v-slot="field"><input :id="field.id" v-model="query" placeholder="标题或知识库名称" /></WaoField>
-        <p v-if="loading" role="status">读取中…</p>
-        <p v-if="error" role="alert">{{ error }}<WaoButton v-if="pendingLink" variant="ghost" :loading="saving" @click="retryLink">重试保存关联</WaoButton><WaoButton v-else variant="ghost" @click="load">刷新列表</WaoButton></p>
-        <div class="document-options"><WaoButton v-for="doc in candidates" :key="doc.id" variant="ghost" :class="{ linked:ids.includes(doc.id) }" :aria-pressed="ids.includes(doc.id)" :disabled="saving || !!pendingLink || loading" @click="toggleLink(doc.id)"><i :class="ids.includes(doc.id) ? 'ri-checkbox-circle-line' : 'ri-file-text-line'" aria-hidden="true"></i><span>{{ doc.title || '未命名文档' }}<small>{{ libraries.find(kb => kb.id === doc.kbId)?.name }}</small></span></WaoButton></div>
-        <p v-if="!loading && !error && !candidates.length" class="muted">没有可关联的文档</p>
-      </div>
-      <template #footer><WaoButton :disabled="saving" @click="picker = false">完成</WaoButton></template>
-    </SettingsDialogShell>
-    <SettingsDialogShell v-if="archive" title="归档到知识库" description="保存任务标题与详情，并自动关联文档。原任务详情会保留。" width="520px" height="auto" @close="!saving && (archive = false)">
-      <div class="document-form">
-        <template v-if="receipt"><p>此任务已有归档，重试关联不会重复创建文档。</p><WaoButton variant="ghost" @click="openDoc(receipt.id, receipt.kbId)">{{ receipt.title }}<i class="ri-arrow-right-up-line"></i></WaoButton></template>
-        <template v-else>
-          <p class="archive-title">{{ title || '未命名任务' }}</p>
-          <WaoField label="知识库" v-slot="field"><select :id="field.id" v-model="kbId" :disabled="loading || saving" @change="folderId = ''"><option value="" disabled>请选择知识库</option><option v-for="kb in libraries" :key="kb.id" :value="kb.id">{{ kb.name }}</option></select></WaoField>
-          <WaoField label="目录" v-slot="field"><select :id="field.id" v-model="folderId" :disabled="!kbId || loading || saving"><option value="" disabled>请选择目录</option><option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ '　'.repeat(folder.depth) }}{{ folder.title }}</option></select></WaoField>
-          <p v-if="kbId && !folders.length" class="muted">该知识库还没有目录，请先在知识库创建目录。</p>
-        </template>
-        <p v-if="loading" role="status">读取中…</p><p v-if="error" role="alert">{{ error }}<WaoButton v-if="!receipt" variant="ghost" :disabled="saving" @click="load">刷新列表</WaoButton></p>
-      </div>
-      <template #footer><WaoButton :disabled="saving" @click="archive = false">取消</WaoButton><WaoButton variant="primary" :loading="saving" :disabled="loading || (!receipt && !folderId)" @click="saveArchive">{{ receipt ? '保存关联' : '保存并关联' }}</WaoButton></template>
-    </SettingsDialogShell>
   </section>
+  <SettingsDialogShell v-if="picker" title="关联文档" description="选择已有知识库文档；再次点击可解除关联。" width="560px" height="min(600px, calc(100dvh - 48px))" @close="!saving && (picker = false)">
+    <div class="document-form">
+      <WaoField label="搜索文档" v-slot="field"><input :id="field.id" v-model="query" placeholder="标题或知识库名称" /></WaoField>
+      <p v-if="loading" role="status">读取中…</p>
+      <p v-if="error" role="alert">{{ error }}<WaoButton v-if="pendingLink" variant="ghost" :loading="saving" @click="retryLink">重试保存关联</WaoButton><WaoButton v-else variant="ghost" @click="load">刷新列表</WaoButton></p>
+      <div class="document-options"><WaoButton v-for="doc in candidates" :key="doc.id" variant="ghost" :class="{ linked:ids.includes(doc.id) }" :aria-pressed="ids.includes(doc.id)" :disabled="saving || !!pendingLink || loading" @click="toggleLink(doc.id)"><i :class="ids.includes(doc.id) ? 'ri-checkbox-circle-line' : 'ri-file-text-line'" aria-hidden="true"></i><span>{{ doc.title || '未命名文档' }}<small>{{ libraries.find(kb => kb.id === doc.kbId)?.name }}</small></span></WaoButton></div>
+      <p v-if="!loading && !error && !candidates.length" class="muted">没有可关联的文档</p>
+    </div>
+    <template #footer><WaoButton :disabled="saving" @click="picker = false">完成</WaoButton></template>
+  </SettingsDialogShell>
+  <SettingsDialogShell v-if="archive" title="归档到知识库" description="保存任务标题与详情，并自动关联文档。原任务详情会保留。" width="520px" height="auto" @close="!saving && (archive = false)">
+    <div class="document-form">
+      <template v-if="receipt"><p>此任务已有归档，重试关联不会重复创建文档。</p><WaoButton variant="ghost" @click="openDoc(receipt.id, receipt.kbId)">{{ receipt.title }}<i class="ri-arrow-right-up-line"></i></WaoButton></template>
+      <template v-else>
+        <p class="archive-title">{{ title || '未命名任务' }}</p>
+        <WaoField label="知识库" v-slot="field"><select :id="field.id" v-model="kbId" :disabled="loading || saving" @change="folderId = ''"><option value="" disabled>请选择知识库</option><option v-for="kb in libraries" :key="kb.id" :value="kb.id">{{ kb.name }}</option></select></WaoField>
+        <WaoField label="目录" v-slot="field"><select :id="field.id" v-model="folderId" :disabled="!kbId || loading || saving"><option value="" disabled>请选择目录</option><option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ '　'.repeat(folder.depth) }}{{ folder.title }}</option></select></WaoField>
+        <p v-if="kbId && !folders.length" class="muted">该知识库还没有目录，请先在知识库创建目录。</p>
+      </template>
+      <p v-if="loading" role="status">读取中…</p><p v-if="error" role="alert">{{ error }}<WaoButton v-if="!receipt" variant="ghost" :disabled="saving" @click="load">刷新列表</WaoButton></p>
+    </div>
+    <template #footer><WaoButton :disabled="saving" @click="archive = false">取消</WaoButton><WaoButton variant="primary" :loading="saving" :disabled="loading || (!receipt && !folderId)" @click="saveArchive">{{ receipt ? '保存关联' : '保存并关联' }}</WaoButton></template>
+  </SettingsDialogShell>
 </template>
 
 <style scoped>
-.task-documents { margin-top:var(--wao-space-3); padding-top:var(--wao-space-2); border-top:1px solid var(--wao-line); }
+.task-documents { margin-top:var(--wao-space-1); padding-top:4px; border-top:1px solid var(--wao-line); }
 header { display:flex; align-items:center; flex-wrap:wrap; gap:var(--wao-space-1); color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 header > span { margin-right:auto; }
-header .wao-button { padding:var(--wao-space-1); font-size:var(--wao-font-caption); }
-.document-link { display:flex; justify-content:flex-start; width:100%; padding:var(--wao-space-1); text-align:left; }
+header .wao-button,.document-link { color:var(--wao-text-3); padding:2px 4px; gap:4px; font-size:var(--wao-font-caption); }
+@media (pointer:fine) { header .wao-button,.document-link { min-height:28px; } }
+.document-link { display:flex; justify-content:flex-start; width:100%; font-size:var(--wao-font-help); color:var(--wao-text-2); text-align:left; }
 .document-link span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .document-form { display:grid; gap:var(--wao-space-3); padding:var(--wao-space-3); }
 .document-options { display:grid; gap:var(--wao-space-1); }

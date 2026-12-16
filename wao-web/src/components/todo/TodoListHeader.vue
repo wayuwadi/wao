@@ -1,24 +1,32 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
 import { useInputComposition } from '@/composables/inputComposition'
+import TaskHashLabels from '@/components/task/TaskHashLabels.vue'
+import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
+import { splitTaskTags } from '@/utils/taskLabelText'
 import TodayDates from '@/components/routines/TodayDates.vue'
 import TodoViewControls from './TodoViewControls.vue'
 import type { TodoViewSettings, TodoDisplaySettings } from '@/utils/todoViewSettings'
-const props=withDefaults(defineProps<{ saved?:boolean; batchMode?:boolean; heading:string; count:number; selection:string; navigationCollapsed:boolean; creating:boolean; error:string; view:TodoViewSettings; display:TodoDisplaySettings; syncError:string; destination:string; preferencesReady?:boolean }>(),{preferencesReady:true})
+const props=withDefaults(defineProps<{ saved?:boolean; heading:string; count:number; selection:string; navigationCollapsed:boolean; creating:boolean; error:string; view:TodoViewSettings; display:TodoDisplaySettings; syncError:string; destination:string; preferencesReady?:boolean }>(),{preferencesReady:true})
 const query=defineModel<string>('query',{default:''})
-const completed=defineModel<boolean>('completed',{default:false})
+const tags=defineModel<string>('tags',{default:''})
 const quick=defineModel<string>('quick',{required:true})
-const emit=defineEmits<{ batch:[]; navigation:[]; add:[]; templates:[]; 'ai-create':[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[] }>()
+const emit=defineEmits<{ navigation:[]; add:[]; protect:[]; view:[Partial<TodoViewSettings>]; display:[Partial<TodoDisplaySettings>]; retry:[] }>()
 const composition=useInputComposition(),quickInput=ref<HTMLInputElement>(),quickForm=ref<HTMLFormElement>()
 const searchInput=ref<HTMLInputElement>()
 const searchComposition=useInputComposition()
+const searchButton=ref<HTMLButtonElement>()
+function focusSearch(){
+  searchInput.value?.focus({preventScroll:true})
+  searchInput.value?.select()
+}
 function clearSearch(){query.value='';void nextTick(()=>searchInput.value?.focus({preventScroll:true}))}
 function onSearchEscape(event: KeyboardEvent) {
   if (searchComposition.active(event)) { event.stopPropagation(); return }
-  if (!query.value) return
   event.preventDefault()
   event.stopPropagation()
-  clearSearch()
+  if (query.value) return clearSearch()
+  void nextTick(()=>searchButton.value?.focus())
 }
 watch(()=>props.selection,()=>{ composition.end(); searchComposition.end() })
 let restoreInput=false
@@ -38,63 +46,76 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
  <div class="todo-list-header">
   <header>
    <div class="heading-line">
-    <button class="navigation-toggle" :aria-label="navigationCollapsed?'展开待办导航':'收起待办导航'" :aria-expanded="!navigationCollapsed" aria-controls="todo-navigation" @click="$emit('navigation')"><i class="ri-layout-left-line" aria-hidden="true" /></button>
-    <h1>{{heading}}</h1><span class="count">{{count}}</span>
-    <button v-if="!['completed','abandoned'].includes(selection)" class="completed-toggle" :aria-pressed="completed" @click="completed=!completed"><i class="ri-checkbox-circle-line" aria-hidden="true" />{{completed?'返回未完成':'已完成'}}</button>
-    <button v-if="!['completed','abandoned'].includes(selection)" type="button" aria-label="使用任务模板" title="使用任务模板" @click="$emit('templates')"><i class="ri-file-copy-line" aria-hidden="true" /></button>
-    <button v-if="!['completed','abandoned'].includes(selection)" type="button" class="ai-create-toggle" aria-label="AI 自然语言新建任务" title="用自然语言让 AI 解析并新建任务" @click="$emit('ai-create')"><i class="ri-sparkling-2-line" aria-hidden="true" /><span>AI 新建</span></button>
-    <slot name="ai-queue" />
+    <button v-if="navigationCollapsed" class="navigation-toggle" aria-label="展开待办导航" :aria-expanded="false" aria-controls="todo-navigation" @click="$emit('navigation')"><i class="ri-layout-left-line" aria-hidden="true" /></button>
+    <h1 :title="heading">{{heading}}</h1><span class="count">{{count}}</span>
    </div>
    <div class="toolbar-line">
     <div class="task-search" role="search" aria-label="待办任务">
-     <i class="ri-search-line" aria-hidden="true" />
      <input ref="searchInput" v-model="query" type="search" aria-label="搜索任务" placeholder="搜索任务" @compositionstart="searchComposition.start" @compositionend="searchComposition.end" @keydown.esc="onSearchEscape" />
      <button v-if="query" aria-label="清空搜索" title="清空搜索" @click="clearSearch" type="button"><i class="ri-close-line" aria-hidden="true" /></button>
     </div>
-    <slot name="appearance" />
-    <button class="batch-toggle" type="button" aria-label="批量选择" :title="batchMode?'退出批量选择':'批量选择'" :aria-pressed="!!batchMode" :aria-controls="batchMode?'todo-batch-toolbar':undefined" @click="$emit('batch')"><i class="ri-checkbox-multiple-line" aria-hidden="true" /><span class="batch-label">批量选择</span></button>
-    <div class="view-options"><TodoViewControls :ready="preferencesReady" :selection="selection" :view="view" :display="display" :sync-error="syncError" @view="$emit('view',$event)" @display="$emit('display',$event)" @retry="$emit('retry')" /></div>
+    <button v-if="!['completed','abandoned'].includes(selection)" type="button" class="completed-toggle" :aria-pressed="view.showDone" :disabled="!preferencesReady"
+      aria-label="显示已完成" :title="view.showDone?'隐藏已完成':'显示已完成'" @click="$emit('view',{showDone:!view.showDone})">
+      <i class="ri-checkbox-circle-line" aria-hidden="true" /><span>显示已完成</span>
+    </button>
+    <TodoViewControls :ready="preferencesReady" :selection="selection" :view="view" :display="display" :sync-error="syncError" @view="$emit('view',$event)" @display="$emit('display',$event)" @retry="$emit('retry')" />
+    <button type="button" ref="searchButton" class="search-toggle" aria-label="聚焦搜索框" title="聚焦搜索框" @click="focusSearch"><i class="ri-search-line" aria-hidden="true" /></button>
    </div>
   </header>
   <TodayDates v-if="selection==='today'" />
-  <form v-if="view.layout!=='quadrant' && !completed && !['completed','abandoned'].includes(selection)" ref="quickForm" class="quick-add" @submit.prevent="submit"><i class="ri-add-line" aria-hidden="true" /><input ref="quickInput" v-model="quick" aria-label="添加任务" :placeholder="`添加任务到「${destination}」`" :disabled="creating || saved" @input="$emit('protect')" @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" /><button :disabled="creating||!quick.trim()">{{creating?'保存中…':saved?'重试标签':'添加'}}</button></form>
+  <form v-if="view.layout!=='quadrant' && !['completed','abandoned'].includes(selection)" ref="quickForm" class="quick-add" @submit.prevent="submit"><i class="ri-add-line" aria-hidden="true" /><input ref="quickInput" v-model="quick" aria-label="添加任务" :placeholder="`添加任务到「${destination}」`" :disabled="creating || saved" @input="$emit('protect')" @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" /><button :disabled="creating||!quick.trim()">{{creating?'保存中…':saved?'重试标签':'添加'}}</button></form>
+  <TaskHashLabels :anchor="quickInput" v-model:tags="tags" :disabled="creating || saved" />
+  <div v-if="quickInput && tags" class="quick-tags">
+    <TaskLabelChip v-for="tag in splitTaskTags(tags)" :key="tag" :tag="tag" removable :disabled="creating"
+      @remove="tags=splitTaskTags(tags).filter(t=>t!==tag).join('，')" />
+  </div>
   <p v-if="error" role="alert">{{error}}</p>
  </div>
 </template>
 <style scoped>
-.completed-toggle,.ai-create-toggle { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
-.ai-create-toggle { color:var(--wao-primary-text); }
-.ai-create-toggle:hover { background:var(--wao-primary-soft); }
+.completed-toggle,.search-toggle { display:inline-flex; align-items:center; justify-content:center; gap:4px; flex-shrink:0; white-space:nowrap; min-width:30px; }
+.toolbar-line i { font-size:var(--wao-font-card-title); }
 .task-search {
- display:flex; align-items:center; gap:calc(var(--wao-space-1) / 2); flex:0 1 240px; min-width:0;
- min-height:var(--wao-control-height); margin-inline-end:auto; padding-inline:var(--wao-space-1);
+ display:flex; align-items:center; gap:calc(var(--wao-space-1) / 2); flex:1 1 auto; width:clamp(108px,32cqw,180px); min-width:86px; box-sizing:border-box;
+ min-height:var(--wao-control-height); padding-inline:var(--wao-space-1);
  color:var(--wao-text-3); background:var(--wao-bg-sub); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control);
 }
-.task-search:focus-within { border-color:var(--wao-primary); outline:1px solid var(--wao-primary); }
+.task-search:focus-within { border-color:var(--wao-primary); }
 .task-search input { min-height:0; padding-block:calc(var(--wao-space-1) / 2); appearance:none; }
 .task-search input:focus-visible { outline:none; }
 .task-search input::placeholder { color:var(--wao-text-3); }
 .task-search input::-webkit-search-cancel-button { display:none; }
 .task-search button { flex-shrink:0; padding:0; min-width:28px; min-height:28px; }
 
-.todo-list-header { container-type:inline-size; flex-shrink:0; min-width:0; padding-bottom:var(--wao-space-2); font:400 var(--wao-font-body)/1.5 var(--wao-font); }
-header { display:flex; align-items:center; gap:var(--wao-space-1); min-height:44px; margin-bottom:var(--wao-space-2); flex-wrap:wrap; }
-.heading-line,.toolbar-line { display:flex; align-items:center; gap:var(--wao-space-1); min-width:0; }
-.heading-line { flex:0 1 auto; }.toolbar-line { flex:1 1 380px; }
-.batch-toggle,.view-options { flex-shrink:0; }
-.view-options :deep(.view-controls) { margin:0; }
-.batch-toggle { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
-h1 { margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--wao-font-title); font-weight:var(--wao-weight-heading); line-height:var(--wao-line-heading); }
-.count { color:var(--wao-text-3); }
+.todo-list-header { container-type:inline-size; flex-shrink:0; min-width:0; padding-bottom:var(--wao-space-1); font:400 var(--wao-font-body)/1.5 var(--wao-font); }
+header { display:flex; align-items:center; gap:4px var(--wao-space-1); margin-bottom:6px; }
+.heading-line,.toolbar-line { display:flex; align-items:center; gap:4px; min-width:0; }
+.heading-line { flex:1 0 90px; }
+.toolbar-line { flex:0 1 auto; margin-left:auto; justify-content:flex-end; }
+h1 { max-width:100%; margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--wao-font-section); font-weight:var(--wao-weight-heading); line-height:var(--wao-line-heading); }
+.count { color:var(--wao-text-3); font-size:var(--wao-font-caption); margin-inline:2px 6px; }
 button { border:0; border-radius:var(--wao-radius-control); background:transparent; padding:var(--wao-space-1); color:var(--wao-text); font:inherit; cursor:pointer; }
 button:hover { background:var(--wao-bg-hover); }button[aria-pressed=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }button:disabled { opacity:.5; cursor:default; }
 .quick-add { display:flex; align-items:center; gap:var(--wao-space-1); padding-inline:var(--wao-space-1); min-width:0; border-radius:var(--wao-radius-control); }
+.quick-tags { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:6px var(--wao-space-1) 0; }
 .quick-add { background:var(--wao-bg-sub); }
 input { flex:1; width:0; min-width:0; padding:var(--wao-space-1) 0; min-height:24px; border:0; background:transparent; color:var(--wao-text); font:inherit; }
 .quick-add button { color:var(--wao-primary-text); }.navigation-toggle { flex-shrink:0; }
 button:focus-visible,input:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 p { margin:var(--wao-space-1) 0 0; color:var(--wao-danger-strong); }
-@container(max-width:520px) { .heading-line,.toolbar-line { flex-basis:100%; }.heading-line h1 { flex:1; }.toolbar-line { gap:4px; flex-wrap:wrap; }.batch-label { display:none; }.batch-toggle { justify-content:center; min-width:36px; }.task-search { flex:1 1 100px; }.heading-line>button { flex-shrink:0; } }
-@container(max-width:340px) { .task-search { flex-basis:100%; } }
-@media(pointer:coarse) { button,.task-search button { min-height:44px; } .task-search { min-height:46px; } .task-search button { min-width:44px; } }
+@container(max-width:430px) { .completed-toggle span { display:none; } }
+@container(max-width:340px) {
+ header { flex-wrap:wrap; }
+ .toolbar-line { flex-basis:100%; }
+}
+@media (pointer:fine) {
+ header { color:var(--wao-text-2); font-size:var(--wao-font-help); }
+ h1 { color:var(--wao-text); }
+ button { padding:2px 6px; min-height:30px; color:inherit; }
+ .task-search,.toolbar-line :deep(.control) { min-height:30px; }
+ .toolbar-line :deep(.control) { width:30px; }
+ .quick-add input { padding-block:4px; min-height:32px; }
+ .quick-add button { font-size:var(--wao-font-help); }
+}
+@media(pointer:coarse) { button,.task-search button { min-height:44px; min-width:44px; } .task-search { min-height:46px; } .task-search button { min-width:44px; } }
 </style>

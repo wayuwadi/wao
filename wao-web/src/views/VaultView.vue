@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { vDialogFocus } from '@/utils/dialogFocus'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
@@ -302,7 +303,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   <div ref="workspace" class="vault wao-page-frame">
     <div class="vault-workspace">
-    <div class="group-col" :class="{ managing: managingGroups }">
+    <div v-scroll-indicator class="group-col" :class="{ managing: managingGroups }">
         <div class="vault-heading"><div class="vtitle">密码库</div><button class="group-manage" :class="{ on: managingGroups }" @click="managingGroups = !managingGroups"><i class="ri-settings-4-line"></i>{{ managingGroups ? '完成分组管理' : '分组管理' }}</button></div>
         <div class="col-label">分组</div>
         <template v-for="g in groups" :key="g.id">
@@ -354,7 +355,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
     <div class="cols">
 
-      <div class="item-col">
+      <div v-scroll-indicator class="item-col">
         <button v-for="it in visibleItems" :key="it.id" class="item-btn" :class="{ on: sel?.id === it.id, dragging: draggedItemId === it.id }" :draggable="!managingGroups && !movingItem" title="拖到左侧分组可移动条目" @dragstart="startItemDrag($event, it.id)" @dragend="endItemDrag" @click="selId = it.id">
           <div class="item-icon"><i :class="it.icon"></i></div>
           <div class="item-main">
@@ -373,7 +374,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         <WaoPagination v-if="vaultPageCount > 1" v-model:page="vaultPage" :page-count="vaultPageCount" :total="filtered.length" aria-label="密码条目查询结果分页" />
       </div>
 
-      <div v-if="detailOpen" class="detail-col" :class="{ 'detail-page': isMobile }">
+      <div v-if="detailOpen" v-scroll-indicator class="detail-col" :class="{ 'detail-page': isMobile }">
         <div v-if="isMobile" class="dp-head">
           <button class="dp-back" title="返回列表" @click="selId = null"><i class="ri-arrow-left-line"></i></button>
           <div class="dp-title">{{ sel?.name ?? '条目详情' }}</div>
@@ -403,7 +404,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
               </button>
               <button class="f-btn" @click="copyPassword">复制</button>
             </div>
-            <div class="field-row last">
+            <div v-if="sel.site" class="field-row">
               <span class="f-key">网址</span>
               <span class="f-site">{{ sel.site }}</span>
             </div>
@@ -470,7 +471,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 <style scoped>
 .vault-workspace { display:flex; flex:1; min-height:0; min-width:0; }
 .vault-main { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
-.vault-heading { display:flex; align-items:center; justify-content:space-between; min-height:52px; gap:var(--wao-space-1); padding:0 var(--wao-space-1); }
+.vault-heading { display:flex; align-items:center; justify-content:space-between; min-height:40px; gap:var(--wao-space-1); padding:0 var(--wao-space-1); }
 .vault { height: 100%; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden; }
 .vtop, .banner { flex-shrink: 0; }
 .vault .cols { flex: 1; min-height: 0; }
@@ -491,14 +492,15 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   flex: 1;
 }
 .vtop {
-  min-height: 52px;
-  padding: 0 var(--wao-space-2);
+  min-height: 40px;
+  padding: 4px 12px;
   display: flex;
   align-items: center;
   gap: 10px;
 }
+.vtop .vault-search { min-height: 32px; padding-block: 4px; }
 .vtitle {
-  font-size: var(--wao-font-title);
+  font-size: var(--wao-font-card-title);
   font-weight: var(--wao-weight-heading);
   line-height: var(--wao-line-heading);
 }
@@ -584,11 +586,11 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   min-height: 420px;
 }
 .group-col {
-  width: 208px;
+  width: 186px;
   flex-shrink: 0;
   border-right: 1px solid var(--wao-divider);
   background: var(--wao-bg-sub);
-  padding: 10px 8px;
+  padding: 0 6px var(--wao-space-1);
 }
 .col-label {
   padding: 2px 8px 6px;
@@ -603,7 +605,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   gap: 7px;
   border: none;
   border-radius: 7px;
-  padding: 7px 9px;
+  padding: 5px var(--wao-space-1);
+  overflow-wrap: anywhere;
   cursor: pointer;
   background: transparent;
   color: var(--wao-text-2);
@@ -663,11 +666,21 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 
 .item-col {
-  width: 252px;
+  width: clamp(260px, 24cqi, 360px);
+  container: vault-items / inline-size;
   flex-shrink: 0;
   border-right: 1px solid var(--wao-divider);
   overflow-y: auto;
   padding: 6px;
+}
+@container vault-items (max-width: 560px) {
+  .item-col :deep(.wao-pagination) { padding-block: var(--wao-space-1); }
+  .item-col :deep(.wao-pagination__direction span),
+  .item-col :deep(.wao-pagination__pages) { display: none; }
+  .item-col :deep(.wao-pagination__compact) { display: block; }
+  .item-col :deep(.wao-pagination__navigation),
+  .item-col :deep(.wao-pagination__meta) { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .item-col :deep(.wao-pagination__direction) { justify-content: center; }
 }
 .item-btn {
   width: 100%;
@@ -676,7 +689,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   gap: 10px;
   border: none;
   border-radius: 9px;
-  padding: 9px 10px;
+  padding: 5px var(--wao-space-1);
   cursor: pointer;
   background: transparent;
   text-align: left;
@@ -726,7 +739,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .detail-col {
   flex: 1;
   min-width: 0;
-  padding: 20px 24px;
+  padding: 12px var(--wao-space-2);
+  overflow-wrap: anywhere;
 }
 .d-head {
   display: flex;
@@ -734,8 +748,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   gap: 12px;
 }
 .d-icon {
-  width: 42px;
-  height: 42px;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
   border-radius: 11px;
   background: var(--wao-bg-tab);
   display: flex;
@@ -756,7 +771,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-text-weak);
 }
 .fields {
-  margin-top: 16px;
+  margin-top: 10px;
   border: 1px solid var(--wao-divider);
   border-radius: 10px;
   overflow: hidden;
@@ -765,10 +780,11 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 14px;
+  padding: 6px 10px;
+  min-height: 38px;
   border-bottom: 1px solid var(--wao-divider-2);
 }
-.field-row.last {
+.field-row:last-child {
   border-bottom: none;
 }
 .f-key {
@@ -798,6 +814,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   font-size: var(--wao-font-body);
   color: var(--wao-primary-text);
 }
+.f-btn, .f-icon { flex-shrink: 0; }
 .f-btn {
   height: 26px;
   padding: 0 10px;
@@ -1029,17 +1046,19 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .vault { padding: 16px 12px 28px; }
   /* 三栏并排在手机上放不下：分组变成横向胶囊，条目占满整宽，详情走盖屏页 */
   .vault-workspace { flex-direction:column; }
-  .vault-heading { min-height:44px; }
-  .vtop { padding:var(--wao-space-1); }
+  .vault-heading { min-height:44px; flex-shrink:0; white-space:nowrap; gap:4px; padding:0; }
+  .vtop { padding:4px var(--wao-space-1); }
+  .vtop .spacer { display:none; }
   .cols { flex-direction: column; min-height: 0; }
   .group-col {
     width: auto;
-    padding: 8px;
+    padding: 4px var(--wao-space-1);
     border-right: 0;
     border-bottom: 1px solid var(--wao-divider);
   }
   .group-col:not(.managing) {
     display: flex;
+    align-items: center;
     gap: 6px;
     overflow-x: auto;
     scrollbar-width: none;
@@ -1058,7 +1077,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .group-action { width: 34px; height: 34px; }
 
   .item-col { width: auto; border-right: 0; padding: 6px 6px 10px; }
-  .item-btn { min-height: 56px; }
+  .item-btn { min-height: 50px; }
   .item-go { display: block; }
 
   /* 名字已经写在顶栏上，滚动时也一直看得见，正文里不再重复一遍 */

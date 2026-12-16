@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { computed, nextTick, ref, watch } from 'vue'
 
 const props = defineProps<{
@@ -57,7 +58,7 @@ watch(() => props.tabs, async (tabs, previous) => {
 </script>
 
 <template>
-  <div ref="strip" class="drawing-tabs" role="tablist" aria-label="草图页签"
+  <div ref="strip" v-scroll-indicator class="drawing-tabs" role="tablist" aria-label="草图页签"
     @focusout="!strip?.contains($event.relatedTarget as Node | null) && (focusedId = '')">
     <div v-for="(tab, index) in tabs" :key="tab.id" class="drawing-tab" role="presentation"
       :class="{ selected: activeId === tab.id }">
@@ -80,11 +81,10 @@ watch(() => props.tabs, async (tabs, previous) => {
   display: flex;
   flex-shrink: 0;
   gap: 4px;
-  padding: 4px var(--wao-space-1);
+  padding: 2px var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 .drawing-tab {
   display: flex;
@@ -101,21 +101,21 @@ watch(() => props.tabs, async (tabs, previous) => {
   align-items: center;
   gap: 4px;
   min-inline-size: 0;
-  min-block-size: 32px;
+  min-block-size: 28px;
   padding: 0 var(--wao-space-1);
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
   cursor: pointer;
 }
 .drawing-tab button:hover { background: var(--wao-bg-hover); }
 .drawing-tab button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .drawing-tab button[aria-disabled='true'] { cursor: wait; }
 .drawing-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drawing-tab .tab-close { flex-shrink: 0; justify-content: center; inline-size: 32px; }
+.drawing-tab .tab-close { flex-shrink: 0; justify-content: center; inline-size: 28px; }
 @media (pointer: coarse) {
   .drawing-tab button { min-block-size: 44px; }
   .drawing-tab .tab-close { inline-size: 44px; }

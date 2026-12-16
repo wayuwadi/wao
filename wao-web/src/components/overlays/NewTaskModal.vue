@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
+import TaskHashLabels from '@/components/task/TaskHashLabels.vue'
 import TaskCaptureFields from '@/components/task/TaskCaptureFields.vue'
 import { capturePayload } from '@/utils/taskCapture'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
@@ -80,6 +81,7 @@ const start = ref(ui.modalScheduleDate || draft.start || '')
 const startAt = ref(ui.modalStartAt || draft.startAt || '')
 const endAt = ref(ui.modalEndAt || draft.endAt || '')
 const taskSaved=ref(!!draft.taskSaved)
+const titleInput = ref<HTMLInputElement>()
 const tags=ref(draft.tags??'')
 const labels=useTaskLabelsStore()
 const capture=computed({get:()=>({project:project.value,pr:pr.value,due:dueDate(due.value),start:scheduleMode.value==='date'?start.value:'',startAt:scheduleMode.value==='range'?startAt.value:'',endAt:scheduleMode.value==='range'?endAt.value:'',tags:tags.value}),set:v=>{project.value=v.project;pr.value=v.pr;due.value=v.due;start.value=v.start;startAt.value=v.startAt;endAt.value=v.endAt;tags.value=v.tags;scheduleMode.value=v.startAt?'range':v.start?'date':'deadline'}})
@@ -272,12 +274,13 @@ useOverlayDismiss(() => true, requestClose)
     </div>
     <div class="modal-body">
     <input
-      v-model="title"
+      ref="titleInput" v-model="title"
       class="title-input"
       enterkeyhint="done"
       placeholder="要完成什么？例如：整理证件盒"
       @keydown.enter.prevent="!$event.isComposing && create()" :disabled="taskSaved || createState==='submitting'" aria-label="任务名称"
     />
+    <TaskHashLabels :anchor="titleInput" v-model:tags="tags" :disabled="taskSaved || createState==='submitting'" />
     <p v-if="legacyDraftAvailable" class="source-note">旧版草稿仍保存在此浏览器，因缺少账号标识未自动加载。
       <button type="button" :disabled="!!title || !!desc || !!pendingTaskId" @click="restoreLegacyDraft">恢复旧版草稿</button>
     </p>
@@ -296,7 +299,8 @@ useOverlayDismiss(() => true, requestClose)
         ref="descriptionEditor"
         v-model="desc"
         :readonly="taskSaved || createState==='submitting'"
-        placeholder="补充背景、目标与边界…可直接 Ctrl/Cmd+V 粘贴截图"
+        advanced compact bare hide-toolbar allow-h1
+        placeholder="添加描述，输入 / 插入内容"
         :min-height="110"
         @upload-image="onUploadImage"
       />

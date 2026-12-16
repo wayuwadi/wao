@@ -74,17 +74,13 @@
     --wao-page-gutter: clamp(12px, 2cqi, var(--wao-space-3));
   }
 
-  .shell.native-app .page-body .wao-page-frame.notes-page {
-    padding-block: var(--wao-space-2) 12px;
+  .shell[data-page-layout] .page-body .wao-page-frame.notes-page,
+  .tab-page-window.floating[data-page-layout] .window-content .wao-page-frame.notes-page {
+    padding-block: var(--wao-space-1) 4px;
   }
 
   .shell.native-app .bounded-workspace .todo-list-header { padding-bottom: var(--wao-space-1); }
   .shell.native-app .bounded-workspace .todo-list-header > header { margin-bottom: var(--wao-space-1); }
-  .shell.native-app .drawings-page:not(.embedded, :fullscreen) .drawing-toolbar {
-    padding-block: 4px;
-    min-height: 46px;
-  }
-
   /* A hidden, cached tab must not set the height of the current page. */
   .shell.native-app .page-stage:has(.tab-visible > .window-content > :is(.kb-detail, .quick-link-host, .external-host, .chat-page)) {
     flex: 1 1 0;

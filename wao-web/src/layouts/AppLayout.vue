@@ -27,7 +27,6 @@ import TaskDrawer from '@/components/task/TaskDrawer.vue'
 import NewTaskModal from '@/components/overlays/NewTaskModal.vue'
 import QuickNotePopover from '@/components/overlays/QuickNotePopover.vue'
 import GlobalToolsMenu from '@/components/nav/GlobalToolsMenu.vue'
-import HeaderClock from '@/components/nav/HeaderClock.vue'
 import QuietCompanionHost from '@/components/companions/QuietCompanionHost.vue'
 import NewProjectModal from '@/components/overlays/NewProjectModal.vue'
 import GlobalSearch from '@/components/overlays/GlobalSearch.vue'
@@ -540,18 +539,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
         <!-- 「问问 AI」入口按用户要求从顶栏移除；Ctrl/⌘ + J 快捷键仍可打开助手 -->
         <div class="quick-actions" :class="{ relocated: desktopToolbar }" role="group" aria-label="全局快捷操作">
-          <!-- 两个最高频的新建动作直接摆在这里，点一次就到位；新建项目留在项目页和 Shift+N。 -->
-          <button class="plus ghost" data-desktop-action="new-task" :disabled="ui.taskComposerLocked" aria-label="新建任务" title="新建任务" @click="ui.openNewTask()">
-            <i class="ri-play-list-add-line" aria-hidden="true"></i><span class="action-label">任务</span>
-          </button>
-          <button class="plus ghost" data-desktop-action="new-note" :disabled="ui.taskComposerLocked" aria-label="新建小记" title="新建小记" @click="newNote">
-            <i class="ri-file-add-line" aria-hidden="true"></i><span class="action-label">小记</span>
-          </button>
-
           <GlobalToolsMenu />
           <FloatingChat :show-trigger="false" />
         </div>
-        <HeaderClock v-if="!isMobile && !desktopToolbar" />
       </header>
       </Teleport>
 
@@ -826,40 +816,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   max-width: 180px;
 }
 
-.plus {
-  white-space: nowrap;
-  flex: none;
-  height: 32px;
-  padding: 0 12px;
-  background: var(--wao-primary);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  font-size: var(--wao-font-body);
-  font-weight: 500;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.plus:hover {
-  background: var(--wao-primary-hover);
-}
-.plus i {
-  font-size: 15px;
-}
-.plus.ghost {
-  background: var(--wao-bg-card);
-  border: 1px solid var(--wao-line-strong);
-  color: var(--wao-text-2);
-}
-.plus.ghost:hover {
-  background: var(--wao-bg-hover-2);
-}
-.plus.ghost i {
-  color: var(--wao-area-finance);
-}
-
 .bell {
   width: 32px;
   height: 32px;
@@ -1013,9 +969,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     color: var(--wao-text);
   }
   .fold,
-  .bell,
-  .plus,
-  .plus.ghost {
+  .bell {
     width: 27px;
     min-width: 27px;
     height: 27px;
@@ -1025,8 +979,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     justify-content: center;
   }
   .fold i,
-  .bell i,
-  .plus i {
+  .bell i {
     font-size: 14px;
   }
   .bell {
@@ -1050,9 +1003,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 @container app-main (max-width: 560px) {
   .header { gap: 4px; padding-inline: 8px; }
   .quick-actions { gap: 4px; }
-  .plus, .plus.ghost, .fold, .bell { width: 32px; min-width: 32px; height: 32px; padding: 0; flex: 0 0 32px; justify-content: center; }
-  .plus .action-label { display: inline; }
-  .plus i, .fold i, .bell i { font-size: 16px; }
+  .fold, .bell { width: 32px; min-width: 32px; height: 32px; padding: 0; flex: 0 0 32px; justify-content: center; }
+  .fold i, .bell i { font-size: 16px; }
   .header :deep(.top-menu-bar.empty-target) { flex-basis: 26px; min-width: 26px; }
   .header :deep(.top-menu-bar.has-items) { flex-basis: 100px; }
 }
@@ -1062,18 +1014,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   .header :deep(.top-menu-bar.empty-target) { display: none; }
   .header :deep(.tabbar-shell) { order: 10; flex: 0 0 100%; min-width: 0; height: 36px; }
   .header .quick-actions { flex-wrap: wrap; gap: 8px; }
-  .header .bell, .header .plus, .header .plus.ghost { width: 36px; min-width: 36px; height: 36px; }
+  .header .bell { width: 36px; min-width: 36px; height: 36px; }
   .mobile-main-nav > button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -3px; }
 }
 </style>
 
 <style scoped>
-.header .quick-actions .plus, .header .quick-actions .plus.ghost { width:auto; min-width:0; flex:none; height:30px; padding:0 8px; gap:5px; border:0; border-radius:7px; background:transparent; color:var(--wao-text-2); font-size:var(--wao-font-body); }
-.quick-actions .plus .action-label { display:inline; }
-.quick-actions .plus i, .quick-actions .plus.ghost i { font-size:16px; color:var(--wao-primary-text); }
-.quick-actions .plus:hover, .quick-actions .plus.ghost:hover { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
-@media(pointer:coarse) { .header .quick-actions .plus, .header .quick-actions .plus.ghost { min-height:44px; min-width:44px; } }
-
 /* 页签与操作分区，保持桌面原有的单行高度。 */
 @media (min-width: 761px) {
   .header { gap: 12px; padding: 0 16px; }
@@ -1098,16 +1044,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   .header :deep(.tab.active) { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
   .header :deep(.scroll-btn) { width: 22px; flex-basis: 22px; border-radius: 7px; padding: 0; }
   .header :deep(.scroll-btn:disabled) { opacity: .28; }
-  .header .quick-actions {
-    margin-left: 0;
-    padding-left: 12px;
-    border-left: 1px solid var(--wao-line-control);
-    gap: 6px;
-  }
-  .header .quick-actions .plus { background: var(--wao-primary-soft); color: var(--wao-primary-text); border-radius: 8px; padding: 0 10px; }
-  .header .quick-actions .plus.ghost { background: transparent; color: var(--wao-text-2); }
-  .header .quick-actions .plus:hover { background: var(--wao-primary-soft-2); }
-  .header .quick-actions :deep(.tools-trigger) { border-radius: 8px; }
-  .header .quick-actions :deep(.tools-trigger:not(.has-update)) { border-color: transparent; }
 }
 </style>

@@ -32,6 +32,7 @@ const router = useRouter(),
 const titleId = useId()
 const formId = useId()
 const desktop = desktopHost()
+const sessionOnly = desktop?.savedLogin?.sessionOnly
 const localDevelopment = !!desktop && import.meta.env.DEV && import.meta.env.VITE_WAO_DESKTOP_DEV_ONLINE === '0'
 const method = ref<'feishu' | 'email'>('feishu')
 const authorizationFirst = ref(false)
@@ -56,7 +57,7 @@ async function loadSavedLogin() {
     passwordRequired.value = !!desktop.savedLogin.passwordRequired
     error.value = desktop.savedLogin.notice
   } catch {
-    error.value = '无法访问系统凭据库，仍可手动登录。'
+    error.value = sessionOnly ? '未能读取上次会话，请用 WAO 账号登录。' : '无法访问系统凭据库，仍可手动登录。'
   } finally { busy.value = false }
 }
 function changeEmail() {
@@ -75,7 +76,7 @@ async function forgetLogin() {
     email.value = ''
     changeEmail()
     error.value = ''
-  } catch { error.value = '无法清除已保存的密码，请检查系统凭据库权限。' }
+  } catch { error.value = sessionOnly ? '未能清除开发版会话，请检查本机目录权限。' : '无法清除已保存的密码，请检查系统凭据库权限。' }
   finally { busy.value = false }
 }
 const busy = ref(false),
@@ -261,7 +262,7 @@ async function submitEmail() {
     if (desktop?.savedLogin) {
       const credentials = canReuse.value ? { saved: true } : { password: password.value }
       session.accept(await desktop.open({
-        email: email.value, ...credentials, remember: remember.value, auto: remember.value && automatic.value,
+        email: email.value, ...credentials, remember: !sessionOnly && remember.value, auto: (sessionOnly || remember.value) && automatic.value,
       }))
     } else await session.emailLogin(email.value, password.value)
     rememberLoginMethod('email')
@@ -475,7 +476,7 @@ onBeforeUnmount(() => {
                 minlength="8"
                 :disabled="working"
                 :required="!canReuse"
-                :placeholder="canReuse ? '已保存密码，可直接登录' : '输入账号密码'"
+                :placeholder="canReuse ? (sessionOnly ? '继续上次会话' : '已保存密码，可直接登录') : '输入账号密码'"
               />
               <button
                 v-if="!canReuse"
@@ -492,9 +493,9 @@ onBeforeUnmount(() => {
             </div>
           </WaoField>
           <div v-if="desktop?.savedLogin" class="login-options">
-            <label><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
+            <label v-if="!sessionOnly"><input v-model="remember" type="checkbox" :disabled="working" @change="!remember && (automatic = false)" />记住密码</label>
             <label><input v-model="automatic" type="checkbox" :disabled="working" @change="automatic && (remember = true)" />下次自动登录</label>
-            <button v-if="savedEmail" class="switch forget-login" type="button" :disabled="working" @click="forgetLogin">清除已存密码</button>
+            <button v-if="savedEmail" class="switch forget-login" type="button" :disabled="working" @click="forgetLogin">{{ sessionOnly ? '清除会话' : '清除已存密码' }}</button>
           </div>
         </form>
       </div>
@@ -532,7 +533,7 @@ onBeforeUnmount(() => {
             <i class="ri-mail-line"></i>邮箱
           </button>
         </div>
-        <p v-if="desktop && !recovery && !localDevelopment" class="foot">独立本地空间的数据仅保存在此设备。</p>
+        <p v-if="desktop && !recovery && !localDevelopment" class="foot">{{ sessionOnly ? '开发版只在本机保留登录会话，不保存密码。' : '独立本地空间的数据仅保存在此设备。' }}</p>
         <p v-else-if="!desktop && !recovery" class="foot">请选择已绑定的登录方式。首次使用飞书时，按提示确认成员身份。</p>
       </footer>
     </section>

@@ -56,10 +56,9 @@ function go(id: NavItemId) {
   const target = id === 'communication' ? conversations.unreadTarget : undefined
   void router.push(target ? { path: meta.path, query: target } : meta.path)
 }
-type QuickItem = 'communication' | 'notes' | 'todo'
+type QuickItem = 'communication' | 'todo'
 const preview = ref<QuickItem>()
 const anchor = ref<HTMLElement | null>(null)
-const noteMounted = ref(false)
 const held = ref(false)
 const busy = ref(false)
 let pointerInAnchor = false
@@ -68,7 +67,7 @@ let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
 let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
 
 function canPreview(id: NavItemId): id is QuickItem {
-  return !isMobile.value && (id === 'notes' || id === 'todo' ||
+  return !isMobile.value && (id === 'todo' ||
     (id === 'communication' && activeItem.value !== id && conversations.visibleRooms.length > 0))
 }
 function clearPreviewTimers() {
@@ -91,7 +90,6 @@ function showPreview(id: QuickItem, button: HTMLElement) {
   if (preview.value === id) return
   held.value = pointerInPopover = false
   anchor.value = button
-  if (id === 'notes') noteMounted.value = true
   preview.value = id
 }
 async function openQuick(id: NavItemId, event: KeyboardEvent) {
@@ -134,10 +132,7 @@ function openChatRoom(roomId?: string) {
   void router.push(roomId ? { path: '/communication', query: { room: roomId } } : '/communication')
 }
 const identity = computed(() => JSON.stringify([session.account?.accountId, session.userId]))
-watch(identity, () => {
-  closePreview()
-  noteMounted.value = false
-})
+watch(identity, closePreview)
 watch([isMobile, activeItem, () => conversations.visibleRooms.length], () => {
   if (preview.value && !canPreview(preview.value)) closePreview()
 })
@@ -282,13 +277,10 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       @open-room="openChatRoom"
       @hold-change="onHoldChange('communication', $event)"
     />
-    <template v-for="kind in (['notes', 'todo'] as const)" :key="kind">
-      <NavCapturePopover v-if="preview === kind || (kind === 'notes' && noteMounted)" :key="identity"
-        :kind="kind" :open="preview === kind" :anchor-el="anchor"
-        @pointer-enter="onPopoverEnter" @pointer-leave="onPopoverLeave"
-        @hold-change="onHoldChange(kind, $event)" @busy-change="busy = $event"
-        @close="closePreview" @navigate="closePreview(); go(kind)" />
-    </template>
+    <NavCapturePopover v-if="preview === 'todo'" :key="identity" open :anchor-el="anchor"
+      @pointer-enter="onPopoverEnter" @pointer-leave="onPopoverLeave"
+      @hold-change="onHoldChange('todo', $event)" @busy-change="busy = $event"
+      @close="closePreview" @navigate="closePreview(); go('todo')" />
     <ContextActionMenu ref="linkMenu" />
   </aside>
 </template>

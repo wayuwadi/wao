@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { watch } from 'vue'
 import NotificationCenter from '@/components/notifications/NotificationCenter.vue'
 import VersionUpdateNotice from '@/components/ui/VersionUpdateNotice.vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
@@ -45,6 +44,10 @@ const unread = ref(false)
 const updateAvailable = ref(false)
 const justUpdated = ref(false)
 const updateArriving = ref(false)
+const triggerLabel = computed(() => [
+  '动态', chats.unread && ('消息未读 ' + chats.unread), unread.value && '有未读通知',
+  updateAvailable.value ? '有新版本可更新' : justUpdated.value && '已更新',
+].filter(Boolean).join('，'))
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const position = ref({ right: '12px', top: '60px' })
@@ -71,8 +74,8 @@ onBeforeUnmount(() => { window.removeEventListener('resize', place); window.remo
 
 <template>
   <div class="global-tools">
-    <button ref="trigger" class="tools-trigger" :class="{ 'has-update': updateAvailable, 'update-arriving': updateArriving }" type="button" :aria-label="updateAvailable ? '动态，有新版本可更新' : '动态'" aria-haspopup="dialog" :aria-expanded="open" aria-controls="global-tools-panel" @click="toggle">
-      <i class="ri-notification-3-line" aria-hidden="true"></i><span>动态</span><span v-if="unread || updateAvailable || chats.unread" class="tools-dot" :aria-label="[chats.unread && ('消息未读 ' + chats.unread), unread && '有未读通知', updateAvailable && '有新版本'].filter(Boolean).join('，')"></span><span v-if="updateAvailable || justUpdated" class="tools-update-label">{{ updateAvailable ? '可更新' : '已更新' }}</span>
+    <button ref="trigger" class="tools-trigger" :class="{ 'has-update': updateAvailable, 'update-arriving': updateArriving }" type="button" :title="triggerLabel" :aria-label="triggerLabel" aria-haspopup="dialog" :aria-expanded="open" aria-controls="global-tools-panel" @click="toggle">
+      <i class="ri-notification-3-line" aria-hidden="true"></i><span v-if="unread || updateAvailable || chats.unread" class="tools-dot" aria-hidden="true"></span>
     </button>
     <Teleport to="body">
       <section v-show="open" id="global-tools-panel" ref="panel" class="tools-panel" :style="position" role="dialog" aria-label="动态">
@@ -92,11 +95,10 @@ onBeforeUnmount(() => { window.removeEventListener('resize', place); window.remo
 </template>
 
 <style scoped>
-.tools-trigger { display:inline-flex; align-items:center; gap:6px; height:30px; padding:0 10px; border:1px solid var(--wao-line); border-radius:16px; background:var(--wao-bg-card); color:var(--wao-text-2); font-size:12px; white-space:nowrap; cursor:pointer; }
+.tools-trigger { position:relative; display:inline-grid; place-items:center; width:32px; height:32px; padding:0; border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-text-2); font-size:var(--wao-font-section); cursor:pointer; }
 .tools-trigger:hover, .tools-trigger[aria-expanded=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
-.tools-dot { width:6px; height:6px; border-radius:50%; background:var(--wao-primary); }
-.tools-trigger.has-update { color:var(--wao-primary-text); background:var(--wao-primary-soft); border-color:var(--wao-primary); }
-.tools-update-label { border-left:1px solid var(--wao-line-control); padding-left:6px; font-size:11px; }
+.tools-dot { position:absolute; top:4px; right:4px; width:6px; height:6px; border-radius:50%; background:var(--wao-primary); }
+.tools-trigger.has-update { color:var(--wao-primary-text); }
 .tools-trigger.update-arriving { animation:tools-update-signal 2s ease-out 5; }
 .tools-trigger.update-arriving > i { animation:tools-update-knock 2s ease-in-out 5; }
 @keyframes tools-update-signal { 0%,100% { box-shadow:0 0 0 0 transparent; } 25% { box-shadow:0 0 0 3px color-mix(in srgb,var(--wao-primary) 35%,transparent); } 90% { box-shadow:0 0 0 18px transparent; } }
@@ -110,5 +112,5 @@ onBeforeUnmount(() => { window.removeEventListener('resize', place); window.remo
 .tools-row:hover, .tools-panel > header button:hover { background:var(--wao-bg-hover); }
 .activity-hint { padding:0 10px; color:var(--wao-text-weak); font-size:11px; }
 hr { border:0; border-top:1px solid var(--wao-line); margin:8px 4px; }
-@media(pointer:coarse) { .tools-trigger, .tools-row, .tools-panel > header button { min-height:44px; } .tools-panel > header button { min-width:44px; } }
+@media(pointer:coarse) { .tools-trigger, .tools-row, .tools-panel > header button { min-height:44px; } .tools-trigger, .tools-panel > header button { min-width:44px; } }
 </style>

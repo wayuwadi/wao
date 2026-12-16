@@ -1,5 +1,13 @@
 import type { KnowledgeBase } from '@/types'
 
+export const knowledgeCreateItems = [
+  { id: 'doc', label: '新建文档', icon: 'ri-file-text-line' },
+  { id: 'spreadsheet', label: '新建表格', icon: 'ri-table-line' },
+  { id: 'drawing', label: '新建画板', icon: 'ri-artboard-line' },
+  { id: 'template', label: '从模板新建…', icon: 'ri-file-copy-2-line' },
+  { id: 'folder', label: '新建分组', icon: 'ri-folder-add-line' },
+] as const
+
 export interface DirectoryNode { key: string; id: string; kind: 'folder' | 'doc'; parent: string; title: string; depth: number; hasChildren: boolean }
 export interface DirectorySearchOptions { includeMatchedDescendants?: boolean }
 

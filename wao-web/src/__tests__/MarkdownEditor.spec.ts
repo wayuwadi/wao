@@ -66,6 +66,7 @@ async function mountEditor(props: {
   slashCommands?: boolean
   advanced?: boolean
   markdownLayout?: boolean
+  hideImageButton?: boolean
   articleImageKey?: string
   noteTitleOnImage?: boolean
   compact?: boolean
@@ -644,6 +645,7 @@ describe('正文选区安全缩进', () => {
     await tab(w)
     expect(e.state.doc.firstChild?.textContent).toBe('alpha()\n  beta()\n  gamma()')
     expect(e.state.doc.lastChild?.textContent).toBe(indent + '后文')
+    expect(e.state.doc.childCount).toBe(2)
     expect(e.state.doc.lastChild?.type.name).toBe('paragraph')
     w.unmount()
   })
@@ -2113,8 +2115,9 @@ describe('MarkdownEditor（所见即所得）', () => {
     w.unmount()
   })
 
-  it('粘贴图片时抛 upload-image，并把返回的地址插进正文', async () => {
-    const w = await mountEditor({ modelValue: '' })
+  it('隐藏图片按钮后仍可粘贴图片，把上传返回的地址插进正文', async () => {
+    const w = await mountEditor({ modelValue: '', hideImageButton: true, markdownLayout: true })
+    expect(w.find('.image-upload').exists()).toBe(false)
     const file = new File([new Uint8Array(4)], 'a.png', { type: 'image/png' })
 
     pasteInto(w.find('.md-body [contenteditable]').element, [file])
@@ -2840,7 +2843,7 @@ it('工具栏插入菜单可搜索并用键盘选择，取消不会改正文', a
 describe('拖入文档附件', () => {
   it('空文档图片先上传完成不会使同次拖入附件的锚点失效', async () => {
     setActivePinia(createPinia())
-    const w = await mountEditor({ modelValue: '', advanced: true })
+    const w = await mountEditor({ modelValue: '', advanced: true, hideImageButton: true, markdownLayout: true })
     const e = (w.vm as unknown as { editor: Editor }).editor
     vi.spyOn(e.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 })
     const files = [new File(['file'], '说明.pdf', { type: 'application/pdf' }), new File(['image'], '图.png', { type: 'image/png' })]
@@ -3219,6 +3222,39 @@ describe('块旁插入入口', () => {
     await nextTick()
     expect(e.getJSON().content?.map(n => n.type)).toEqual(['paragraph', 'heading', 'paragraph'])
     expect(e.state.doc.textContent).toBe('第一段第二段')
+    w.unmount()
+  })
+})
+
+describe('段落写作', () => {
+  it('空行点加号后复用当前段落，支持键盘选择，不留下多余的空行', async () => {
+    const w = await mountEditor({ modelValue: '', advanced: true })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    expect(w.find('.block-grip').exists()).toBe(true)
+    w.findComponent({ name: 'DragHandleVue' }).props('onNodeChange')({ pos: 0 })
+    await w.get('[aria-label="在此块后插入内容"]').trigger('click')
+    const input = document.querySelector<HTMLInputElement>('.slash-search input')!
+    input.value = 'h2'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(e.state.doc.firstChild?.type.name).toBe('heading')
+    expect(e.state.doc.firstChild?.attrs.level).toBe(2)
+    expect(e.state.doc.childCount).toBe(2)
+    expect(e.state.doc.lastChild?.type.name).toBe('paragraph')
+    w.unmount()
+  })
+  it('中文全角斜线能选块，光标离开命令行后不会误删其他段落', async () => {
+    const w = await mountEditor({ modelValue: '保留正文', advanced: true })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.commands.setTextSelection(e.state.doc.content.size - 1)
+    e.commands.splitBlock()
+    e.commands.insertContent('／h2')
+    await nextTick()
+    expect(document.querySelector('.slash-option')?.textContent).toContain('二级标题')
+    e.commands.setTextSelection(4)
+    document.querySelector<HTMLButtonElement>('.slash-option')?.click()
+    expect(e.state.doc.textContent).toBe('保留正文／h2')
     w.unmount()
   })
 })

@@ -58,7 +58,7 @@ describe('TODO 四象限', () => {
     wrapper.unmount()
   })
 
-  it('悬停和聚焦标题预览本项最新评论，跟随修改和删除并保留详情入口', async () => {
+  it('仅悬停和聚焦评论标记预览本项最新评论，跟随修改和删除并保留详情入口', async () => {
     const task = useDataStore().tasks[0]!
     task.comments = [
       { who: task.owner, time: '昨天', text: '先确认排期' },
@@ -67,8 +67,13 @@ describe('TODO 四象限', () => {
     const wrapper = mountQuadrants(document.body)
     try {
       const title = wrapper.get('.quadrant-title')
-      await title.trigger('mouseenter')
       const preview = () => document.body.querySelector('.comment-preview')?.textContent
+      await title.trigger('mouseenter')
+      await title.trigger('focus')
+      expect(preview()).toBeUndefined()
+      await title.trigger('mouseleave')
+      const label = wrapper.get('.follow-up-trigger')
+      await label.trigger('mouseenter')
       await vi.waitFor(() => expect(preview()).toContain('已开始联调'))
       const texts = () => Array.from(document.querySelectorAll('.comment-preview li p'), node => node.textContent)
       expect(texts()).toEqual(['已开始联调', '先确认排期'])
@@ -92,12 +97,12 @@ describe('TODO 四象限', () => {
         else Reflect.deleteProperty(prototype, 'close')
       }
 
-      await title.trigger('mouseleave')
-      await vi.waitFor(() => expect(title.attributes('aria-describedby')).toBeUndefined())
-      const button = title.element as HTMLButtonElement
+      await label.trigger('mouseleave')
+      await vi.waitFor(() => expect(label.attributes('aria-describedby')).toBeUndefined())
+      const button = label.element as HTMLButtonElement
       button.blur()
       button.focus()
-      await vi.waitFor(() => expect(wrapper.get('.quadrant-title').attributes('aria-describedby')).toBeTruthy())
+      await vi.waitFor(() => expect(label.attributes('aria-describedby')).toBeTruthy())
       task.comments[1]!.text = '联调完成'
       await vi.waitFor(() => expect(preview()).toContain('联调完成'))
       task.comments.pop()

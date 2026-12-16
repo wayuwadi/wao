@@ -14,7 +14,8 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
-#[path = "saved_login.rs"]
+#[cfg_attr(all(target_os = "macos", feature = "live-dev"), path = "dev_login.rs")]
+#[cfg_attr(not(all(target_os = "macos", feature = "live-dev")), path = "saved_login.rs")]
 mod saved_login;
 
 #[path = "ui_update.rs"]
@@ -63,9 +64,13 @@ mod windows_alarm;
 #[cfg(windows)]
 #[path = "windows_vault.rs"]
 mod windows_vault;
+#[cfg(not(all(target_os = "macos", feature = "live-dev")))]
 #[path = "keychain.rs"]
 mod keychain;
+#[cfg(not(all(target_os = "macos", feature = "live-dev")))]
 use keychain::Keychain;
+#[cfg(all(target_os = "macos", feature = "live-dev"))]
+use saved_login::Keychain;
 #[cfg(windows)]
 fn cloud_status(_: &Path) -> Result<i32> {
     Ok(0)
@@ -75,8 +80,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[cfg(target_os = "macos")]
 #[cfg(not(feature = "live-dev"))]
 const SERVICE: &str = "cn.wayuwa.wao.mac.v1";
-#[cfg(all(target_os = "macos", feature = "live-dev"))]
-const SERVICE: &str = "cn.wayuwa.wao.livedev.v1";
 const HOST: &str = "https://wao.wayuwa.cn/api";
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -664,6 +667,13 @@ fn open(
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(45))
             .build()?;
+        #[cfg(all(target_os = "macos", feature = "live-dev"))]
+        let auth = if let Some(record) = args.get("resume") {
+            saved_login::resume(&c, &cookies, record)?
+        } else {
+            request(&c, "auth/email/login", args)?
+        };
+        #[cfg(not(all(target_os = "macos", feature = "live-dev")))]
         let auth = request(&c, "auth/email/login", args)?;
         let account = text(&auth, "accountId")?;
         let member = text(&auth["member"], "id")?;
@@ -690,8 +700,16 @@ fn open(
     if profile != "local" && client.is_none() && !file.exists() {
         return Err("请先联网登录".into());
     }
-    // Only native Keychain data can supply this key. Authenticate the account
-    // and validate its profile before opening or creating any database.
+    // Authenticate the account before opening or creating any database.
+    #[cfg(all(target_os = "macos", feature = "live-dev"))]
+    let secret = {
+        debug_assert!(remembered.is_none());
+        if args["email"].is_string() && args.get("resume").is_some_and(|record| record["profile"] != profile) {
+            return Err("账号身份已变化，请重新输入 WAO 账号密码".into());
+        }
+        keychain.local_secret(&root, &profile, !file.exists())?
+    };
+    #[cfg(not(all(target_os = "macos", feature = "live-dev")))]
     let secret = saved_login::workspace_key(&profile, remembered, || {
         keychain.secret(&profile, !file.exists())
     })?;
@@ -845,7 +863,7 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             return Ok(json!(STANDARD.encode(bytes)));
         }
         "recovery" => {
-            let key = Keychain::Once.secret(&format!("recovery-{}", v.profile), true)?;
+            let key = Keychain::Once.local_secret(&v.root, &format!("recovery-{}", v.profile), true)?;
             return Ok(json!(key));
         }
         "folder" => {
@@ -912,7 +930,7 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
             };
             let password = text(a, "password")?;
             let key = if password.is_empty() {
-                Keychain::Once.secret(&format!("recovery-{}", v.profile), false)?
+                Keychain::Once.local_secret(&v.root, &format!("recovery-{}", v.profile), false)?
             } else {
                 password.to_string()
             };
@@ -1091,6 +1109,8 @@ async fn workspace(
             .map_err(|_| "暂时无法获取或验证更新，请稍后重试".to_owned());
     }
     let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    #[cfg(all(target_os = "macos", feature = "live-dev"))]
+    let root = root.join("dev-session-v1");
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         #[cfg(target_os = "macos")]
         if action == "quick_note" {
@@ -1467,7 +1487,7 @@ async fn workspace(
             } else {
                 Keychain::Silent
             };
-            let key = keychain.secret(&format!("recovery-{}", v.profile), false)?;
+            let key = keychain.local_secret(&v.root, &format!("recovery-{}", v.profile), false)?;
             let temp = Scratch(v.root.join(format!("{}.partial", random()?)));
             snapshot(&v.db, &temp.0, &key)?;
             if client.is_some() {

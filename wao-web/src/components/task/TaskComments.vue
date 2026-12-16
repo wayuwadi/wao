@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
+import CommentComposerBox from './CommentComposerBox.vue'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import CommentImageDialog from './CommentImageDialog.vue'
 import { commentParts } from '@/utils/taskCommentContent'
@@ -51,7 +53,6 @@ const {
 const newestFirst = computed(() => [...comments.value].reverse())
 const previewImage = ref('')
 watch(() => [session.account?.accountId, session.userId, props.taskId, props.subId], () => { previewImage.value = '' })
-const imageInput = ref<HTMLInputElement | null>(null)
 
 const editing = ref<Comment | null>(null)
 const editingText = ref('')
@@ -148,20 +149,17 @@ function requestDelete(comment: Comment) {
 <template>
   <section class="task-comments" aria-label="任务评论">
     <h3>评论 <span v-if="comments.length">{{ comments.length }}</span></h3>
-    <div class="comment-compose">
-      <textarea ref="compose" v-model="draft" @input="findMention" @click="findMention" @keydown.esc="dismissMention" rows="1" aria-label="评论内容" placeholder="写条评论，记录最新进展…" :disabled="busy || imageUploading || awaitingTaskSave" @keydown="onKey" @paste="pasteImage" />
+    <CommentComposerBox class="comment-compose" :busy="busy" :uploading="imageUploading" :pending="awaitingTaskSave" :empty="!draft.trim()" @image="chooseImage" @send="send">
+      <textarea ref="compose" v-model="draft" @input="findMention" @click="findMention" @keydown.esc="dismissMention" rows="1" aria-label="评论内容" placeholder="留下评论…" :disabled="busy || imageUploading || awaitingTaskSave" @keydown="onKey" @paste="pasteImage" />
       <div v-if="mentionPeople.length" class="comment-mentions" aria-label="提及成员">
         <button v-for="person in mentionPeople" :key="person.id" type="button" @mousedown.prevent @click="chooseMention(person.name)">@{{ person.name }}</button>
       </div>
-      <input ref="imageInput" type="file" accept="image/*" hidden @change="chooseImage" />
-      <button type="button" class="comment-image-button" aria-label="添加评论图片" :disabled="busy || imageUploading || awaitingTaskSave" @click="imageInput?.click()"><i :class="imageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'" aria-hidden="true"></i></button>
-      <WaoButton variant="primary" :loading="busy" :disabled="!draft.trim() || imageUploading || awaitingTaskSave" @click="send">{{ busy ? '处理中' : '发送' }}</WaoButton>
-    </div>
+    </CommentComposerBox>
     <div v-if="draft && commentParts(draft).some(part => part.image)" class="comment-draft-preview" aria-label="评论图片预览"><template v-for="(part, index) in commentParts(draft)" :key="index"><CommentImageThumbnail v-if="part.image" :src="part.image" @preview="previewImage = $event" /></template></div>
     <p v-if="draft" class="comment-help">Enter 发送 · Shift + Enter 换行 · @成员名 发送私聊提醒</p>
     <p v-if="errorMessage" class="comment-error" role="alert">{{ errorMessage }}</p>
     <WaoButton v-if="hasTaskSaveError" variant="ghost" :disabled="busy" @click="data.taskConflicts[taskId] ? ui.openTask(taskId, subId) : retryTask()">{{ data.taskConflicts[taskId] ? '查看保存问题' : '重试保存任务' }}</WaoButton>
-    <div v-if="comments.length" class="comment-list">
+    <div v-scroll-indicator v-if="comments.length" class="comment-list">
       <article v-for="(comment, index) in newestFirst" :key="comment.id ?? comments.length - 1 - index" class="comment">
         <div class="comment-heading"><strong>{{ session.memberById(comment.who).name }}</strong><time :title="absoluteTime(comment.time)">{{ relativeTime(comment.time, now) }}</time>
           <template v-if="comment.who === member && !editing">
@@ -196,26 +194,22 @@ function requestDelete(comment: Comment) {
 .comment-mentions button { padding: 6px 12px; text-align: left; border: 0; background: transparent; color: var(--wao-text); cursor: pointer; }
 .comment-mentions button:hover, .comment-mentions button:focus-visible { background: var(--wao-primary-soft); }
 
-.task-comments { margin-block: var(--wao-space-2); padding-bottom: var(--wao-space-2); border-bottom: 1px solid var(--wao-line); }
-h3 { margin: 0 0 var(--wao-space-1); font-size: var(--wao-font-section); font-weight: var(--wao-weight-heading); }
+.task-comments { margin-block: var(--wao-space-1); }
+h3 { margin: 0 0 4px; color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: var(--wao-weight-heading); }
 h3 span, time, .comment-help { color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
 .comment-list { margin-top: var(--wao-space-2); max-height: 38dvh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--wao-space-2); }
 .comment-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
 .comment-heading button { border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 .comment p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 .comment-draft-preview { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin-top: var(--wao-space-1); }
-.comment-image-button { flex: none; min-width: 42px; min-height: 42px; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-primary-text); cursor: pointer; font-size: var(--wao-font-section); }
-.comment-image-button:disabled { opacity: .5; cursor: not-allowed; }
-.comment-compose { position: relative; display: flex; align-items: flex-end; gap: var(--wao-space-1); }
-.comment-compose > .wao-button { flex-shrink: 0; white-space: nowrap; }
-textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; padding: var(--wao-space-1); resize: vertical; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
-textarea:focus-visible, button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-.comment-compose textarea:focus, .comment-compose textarea:not(:placeholder-shown) { min-height: 72px; }
+.comment textarea, .missing-comment-edit textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; padding: var(--wao-space-1); resize: vertical; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
+.comment textarea:focus-visible, .missing-comment-edit textarea:focus-visible { outline: none; border-color: var(--wao-line-strong); }
+button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+
 .comment-help, .comment-error { margin: var(--wao-space-1) 0 0; }
 .comment-error { color: var(--wao-danger-strong); font-size: var(--wao-font-help); }
 .comment-edit-actions { display: flex; justify-content: flex-end; gap: var(--wao-space-1); }
 .missing-comment-edit p { color: var(--wao-text-3); }
 @media (max-width: 760px) { textarea { font-size: var(--wao-font-card-title); } }
-@media (max-width: 390px) { .comment-compose { flex-wrap: wrap; } .comment-compose textarea { flex-basis: 100%; } }
 @media (pointer: coarse) { .comment-heading button { min-height: 44px; } }
 </style>

@@ -81,7 +81,9 @@ const busy = ref(false),
   settings = ref(false),
   // Commits replace the array. Keep large immutable record payloads out of deep reactivity.
   rows = shallowRef<Row[]>([]);
-const last = ref(localStorage.getItem("mac-profile") || "");
+const sessionOnly = import.meta.env.DEV && !windows;
+const profileStorageKey = sessionOnly ? "mac-dev-session-profile" : "mac-profile";
+const last = ref(localStorage.getItem(profileStorageKey) || "");
 const popup = ref<HTMLDialogElement>();
 const account = computed<Account | undefined>(() => {
   const s = session.value;
@@ -448,6 +450,7 @@ function cacheDrawingGroups(index: DrawingGroupIndex) {
 }
 type LoginHint = { email: string; auto: boolean };
 const savedLogin = {
+  sessionOnly,
   hint: () => call<LoginHint | null>("login_hint"),
   forget: () => call("forget_login"),
   notice: "",
@@ -515,7 +518,7 @@ async function open(args: object) {
     nowTick.value = seconds();
     if (s.profile !== "local") {
       last.value = s.profile;
-      localStorage.setItem("mac-profile", s.profile);
+      localStorage.setItem(profileStorageKey, s.profile);
     }
     drawingGroups = undefined;
     const groups = preference("drawing-groups-v1").catch(() => null);

@@ -1,6 +1,7 @@
 import {computed,defineComponent,h,ref} from 'vue'
 import TaskQuadrantView from '@/components/task/TaskQuadrantView.vue'
 import {projectWorkItems} from '@/utils/projectWorkItems'
+import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import {useTaskLabelsStore} from '@/stores/taskLabels'
 import { beforeEach,describe,expect,it,vi } from 'vitest'
 import { mount,flushPromises,type VueWrapper } from '@vue/test-utils'
@@ -14,7 +15,7 @@ import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import { shiftTaskDate } from '@/utils/taskWorkspaceFilter'
 import { saveTaskLabels } from '@/api/taskLabels'
-import { savePreference } from '@/api/favorites'
+import { fetchPreference, savePreference } from '@/api/favorites'
 const testRoute = vi.hoisted(() => ({ query: {} as Record<string,string> }))
 vi.mock('vue-router',()=>({useRoute:()=>testRoute,useRouter:()=>({push:vi.fn(),replace:vi.fn()})}))
 vi.mock('@/api/taskLabels',()=>({fetchTaskLabels:vi.fn(async()=>[{taskId:'parent',subId:'child',revision:1,tags:['联调']}]),saveTaskLabels:vi.fn(async(v)=>({...v,revision:v.revision+1}))}))
@@ -39,7 +40,7 @@ function taskTransfer() {
  }
 }
 async function switchView(w:VueWrapper, name:string) {
- await w.get('[aria-label="更多视图选项"]').trigger('click')
+ await w.get('.task-navigation .active').trigger('contextmenu')
  await buttonText(w,'[role="menuitemradio"]',name).trigger('click')
  await flushPromises()
 }
@@ -53,7 +54,121 @@ beforeEach(()=>{
  data.tasks=[{...source,id:'parent',title:'主任务',owner:'wg',status:'待办',subs:[{id:'child',text:'独立子任务',done:false,due:data.today}]},{...source,id:'other',title:'其他任务',owner:'wg',status:'待办',subs:[]}]
 })
 describe('task workspace',()=>{
- it('清单中点另一行加号，聚焦所选任务并在保存后保留清单',async()=>{
+ it('文件夹汇总可见清单的完整任务，折叠只隐藏目录行，空文件夹不回退到所有',async()=>{
+  const data=useDataStore()
+  const [first,second]=data.projects
+  const raw=JSON.stringify({folders:[{id:'work',name:'工作'},{id:'empty',name:'空目录'}],assignments:{[first!.id]:'work',[second!.id]:'work',hidden:'work'}})
+  vi.mocked(fetchPreference).mockImplementation(async id=>id==='todo-list-folders-v1'?raw:'')
+  data.tasks[0]!.project=first!.id
+  data.tasks[1]!.project=second!.id
+  data.tasks[1]!.owner='someone'
+  data.tasks.push({...data.tasks[1]!,id:'outside',title:'目录外',project:'',owner:'wg'},
+   {...data.tasks[1]!,id:'missing',title:'不可见',project:'hidden',owner:'wg'},
+   {...data.tasks[1]!,id:'completed',title:'已经处理',status:'已完成'})
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   await w.get('.folder-heading').trigger('click')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe('工作')
+   const ids=()=>w.findAll('.checklist-row').map(row=>row.attributes('data-task-id'))
+   expect(ids()).toEqual(expect.arrayContaining(['parent','other']))
+   expect(ids()).not.toContain('outside')
+   expect(ids()).not.toContain('missing')
+   expect(ids()).not.toContain('completed')
+   await w.get('.fold').trigger('click')
+   expect(w.findAll('.nested.list-entry')).toHaveLength(0)
+   expect(ids()).toContain('other')
+   await w.get('.completed-toggle').trigger('click')
+   await flushPromises()
+   expect(ids()).toContain('completed')
+   await w.get('[data-scope="folder:empty"] .folder-heading').trigger('click')
+   await flushPromises()
+   expect(ids()).toEqual([])
+   expect(w.get('h1').text()).toBe('空目录')
+  } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
+ })
+
+ it('右键未打开清单只修改目标视图，保留迟到的排序和分组，并在切走后保留图标',async()=>{
+  const project=useDataStore().projects[0]!
+  const key='todo-view-v1:project:'+project.id
+  let resolve!:(value:string)=>void
+  const reading=new Promise<string>(done=>{resolve=done})
+  vi.mocked(fetchPreference).mockImplementation(async id=>id===key ? reading : '')
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   const row=w.get('.list-entry')
+   await row.get('span').trigger('contextmenu')
+   expect(w.get('h1').text()).toBe('所有')
+   expect(w.get('[aria-label="列表视图"]').attributes('aria-checked')).toBe('true')
+   await w.get('[aria-label="看板视图"]').trigger('click')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe(project.name)
+   expect(savePreference).not.toHaveBeenCalledWith(key,expect.anything())
+   resolve(JSON.stringify({sort:'priority',direction:'desc',group:'time',showDone:true}))
+   await flushPromises()
+   const saved=vi.mocked(savePreference).mock.calls.find(([id])=>id===key)
+   expect(JSON.parse(saved![1])).toMatchObject({layout:'board',sort:'priority',direction:'desc',group:'time',showDone:true})
+   await buttonText(w,'.task-navigation button','所有').trigger('click')
+   await flushPromises()
+   expect(row.find('.ri-kanban-view').exists()).toBe(true)
+   expect(w.find('.task-navigation .active .smart-icon').exists()).toBe(true)
+   await row.get('button').trigger('keydown',{key:'F10',shiftKey:true})
+   expect(w.get('[aria-label="看板视图"]').attributes('aria-checked')).toBe('true')
+   expect(w.find('[aria-label="重命名清单"]').exists()).toBe(true)
+   expect(w.find('[aria-label="清单设置"]').exists()).toBe(true)
+  } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
+ })
+ it('切换清单取消尚未读取完的视图修改，目录空白处和已放弃清单菜单各自独立',async()=>{
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   await w.get('.task-navigation').trigger('contextmenu')
+   expect(w.find('[role="menuitem"][aria-label="新建清单"]').exists()).toBe(true)
+   expect(w.find('[role="menuitem"][aria-label="新建文件夹"]').exists()).toBe(true)
+   await buttonText(w,'.task-navigation button','已放弃').trigger('contextmenu')
+   expect(w.find('[aria-label="四象限"]').exists()).toBe(false)
+   let resolve!:(value:string)=>void
+   const reading=new Promise<string>(done=>{resolve=done})
+   vi.mocked(fetchPreference).mockImplementation(async id=>id==='todo-view-v1:abandoned' ? reading : '')
+   await w.get('[aria-label="时间线视图"]').trigger('click')
+   await buttonText(w,'.task-navigation button','收集箱').trigger('click')
+   resolve('{}')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe('收集箱')
+   expect(w.find('.task-navigation .active .smart-icon').exists()).toBe(true)
+   expect(savePreference).not.toHaveBeenCalledWith(expect.stringContaining('todo-view-v1:'),expect.anything())
+  } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
+ })
+ it('AI 历史记录不产生顶部入口，出现失败才提供右键恢复',async()=>{
+  const queue=useTaskNlQueueStore()
+  vi.spyOn(queue,'load').mockResolvedValue()
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   queue.jobs=[{id:'demo',mode:'UPDATE',status:'APPLIED'} as typeof queue.jobs[number]]
+   await w.get('.task-navigation .active').trigger('contextmenu')
+   expect(w.find('[aria-label="处理失败与冲突"]').exists()).toBe(false)
+   queue.jobs[0]!.status='FAILED'
+   await w.get('.task-navigation .active').trigger('contextmenu')
+   expect(w.find('.nl-queue-trigger,.ai-create-toggle').exists()).toBe(false)
+   await w.get('[aria-label="处理失败与冲突"]').trigger('click')
+   expect(w.get('.nl-queue-panel').text()).toContain('重新提交')
+  } finally { w.unmount() }
+ })
+ it('目录菜单保留批量选择，退出后移除工具栏',async()=>{
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   await w.get('.task-navigation .active').trigger('contextmenu')
+   await w.get('[aria-label="批量选择"]').trigger('click')
+   expect(w.find('#todo-batch-toolbar').exists()).toBe(true)
+   await w.get('[aria-label="退出批量选择"]').trigger('click')
+   expect(w.find('#todo-batch-toolbar').exists()).toBe(false)
+  } finally { w.unmount() }
+ })
+ it('清单中通过另一行的菜单添加子任务，聚焦所选任务并在保存后保留清单',async()=>{
   const data=useDataStore(), project=data.projects[0]!
   for(const task of data.tasks) task.project=project.id
   vi.spyOn(data,'flushTask').mockResolvedValue()
@@ -64,7 +179,9 @@ describe('task workspace',()=>{
    const list=buttonText(wrapper,'.task-navigation button',project.name)
    await list.trigger('click');await flushPromises()
    await wrapper.get('[data-task-id="parent"] .task-select').trigger('click')
-   await wrapper.get('[aria-label="为 其他任务 添加子任务"]').trigger('click');await flushPromises()
+   expect(wrapper.find('[aria-label="为 其他任务 添加子任务"]').exists()).toBe(false)
+   await wrapper.get('[aria-label="任务操作 其他任务"]').trigger('click');await flushPromises()
+   await wrapper.get('[role="menuitem"][aria-label="添加子任务"]').trigger('click');await flushPromises()
    expect(list.classes()).toContain('active')
    const input=wrapper.get('[aria-label="子任务名称"]')
    expect(document.activeElement).toBe(input.element)
@@ -182,6 +299,24 @@ describe('task workspace',()=>{
   expect(wrapper.get('.task-list-name').text()).toBe('收集箱')
   wrapper.unmount()
  })
+ it('清单行先显示评论，再显示描述图标，最后保留更多操作',async()=>{
+  const data=useDataStore()
+  data.tasks[1]!.desc='说明'
+  data.tasks[1]!.comments=[{who:'成员',text:'确认说明',time:data.today+'T10:00:00+08:00'}]
+  const wrapper=mount(TodoView,options)
+  try {
+   await flushPromises()
+   const row=wrapper.get('[data-task-id="other"]')
+   expect(row.findAll('.follow-up, .row-description, .row-more').map(item=>item.classes()[0])).toEqual(['follow-up','row-description','row-more'])
+   expect(row.findAll('.ri-file-text-line')).toHaveLength(1)
+   await row.get('.row-description').trigger('click')
+   expect(wrapper.get('[aria-label="任务标题"]').element).toHaveProperty('value','其他任务')
+   await wrapper.get('[aria-label="分组与排序"]').trigger('click')
+   await buttonText(wrapper,'[role="menuitemcheckbox"]','显示详细').trigger('click')
+   expect(row.find('.row-description').exists()).toBe(false)
+   expect(row.get('.row-preview').text()).toBe('说明')
+  } finally { wrapper.unmount() }
+ })
  it('清单和四象限按跟进时间排序，发布新评论后立即更新', async () => {
   const data = useDataStore(), base = data.tasks[0]!
   const comment = { who: '成员', text: '最新进展', time: data.today + 'T09:00:00+08:00' }
@@ -200,7 +335,7 @@ describe('task workspace',()=>{
   await switchView(wrapper, '四象限')
   const titles = () => wrapper.findAll('.quadrant-title').map(button=>button.text())
   expect(titles()).toEqual(['等待首次跟进','新任务'])
-  await wrapper.get('[aria-label="更多视图选项"]').trigger('click')
+  await wrapper.get('[aria-label="分组与排序"]').trigger('click')
   const toggle = buttonText(wrapper, '[role="menuitemcheckbox"]', '最久未跟进')
   expect(toggle.attributes('aria-checked')).toBe('true')
   await toggle.trigger('click')
@@ -232,8 +367,7 @@ describe('task workspace',()=>{
   await wrapper.get('[data-section="group"]').trigger('click')
   await buttonText(wrapper,'[role="menuitemradio"]','优先级').trigger('click')
   expect(wrapper.findAll('.group-heading').map(group=>group.text())).toEqual(['最高优先级 1','低优先级 1'])
-  await wrapper.get('[aria-label="更多视图选项"]').trigger('click')
-  await buttonText(wrapper,'[role="menuitemcheckbox"]','显示已完成').trigger('click')
+  await wrapper.get('.completed-toggle').trigger('click')
   await buttonText(wrapper,'[role="menuitemcheckbox"]','显示详细').trigger('click')
   expect(ids()).toContain('done')
   expect(wrapper.get('[data-task-id="low"]').text()).toContain('详细描述')
@@ -383,7 +517,7 @@ describe('task workspace',()=>{
   const wrapper=mount(TodoView,options);await flushPromises()
   expect(wrapper.get('h1').text()).toBe(project.name)
   expect(wrapper.find('.checklist-layout').exists()).toBe(true)
-  await wrapper.get('[aria-label="更多视图选项"]').trigger('click')
+  await wrapper.get('.task-navigation .active').trigger('contextmenu')
   expect(wrapper.findAll('[role="menuitemradio"]').map(b=>b.text().trim())).toEqual(['列表视图','看板视图','时间线视图','四象限'])
   expect(wrapper.find('[aria-label="添加任务"]').exists()).toBe(true)
   expect(wrapper.get('.checklist-row').attributes('draggable')).toBe('true')
@@ -485,12 +619,15 @@ describe('task workspace',()=>{
   expect(wrapper.text()).not.toContain('保存筛选')
   expect(wrapper.get('.task-navigation').text()).not.toContain('筛选器')
   expect(wrapper.find('[aria-label="搜索任务"]').exists()).toBe(true)
+  await wrapper.get('.search-toggle').trigger('click')
   await wrapper.get('[aria-label="搜索任务"]').setValue('历史搜索')
   expect(rows()).toContain('历史搜索子任务')
   await wrapper.get('[aria-label="清空搜索"]').trigger('click')
   expect(rows()).not.toContain('历史搜索')
   await wrapper.get('.completed-toggle').trigger('click')
   expect(rows()).toContain('历史搜索子任务')
+  expect(rows()).toContain('主任务')
+  expect(wrapper.find('[data-task-id="parent"]').exists()).toBe(true)
   await wrapper.get('.completed-toggle').trigger('click')
   expect(rows()).not.toContain('历史搜索')
   wrapper.unmount()
@@ -539,21 +676,19 @@ describe('task workspace',()=>{
   wrapper.unmount();vi.useRealTimers()
  })
 
- it('标签浮层可取消勾选，失败保留草稿并允许重试',async()=>{
+ it('标签色块直接移除子项标签，失败后保留修改并允许重试',async()=>{
   const wrapper=mount(TodoView,options);await flushPromises()
-  await wrapper.findAll('.task-navigation>button').find(b=>b.text().includes('联调'))!.trigger('click');await flushPromises()
+  await wrapper.get('.nav-tags [data-scope="tag:联调"]').trigger('click');await flushPromises()
   const editor=wrapper.findComponent(TaskLabelEditor)
-  await editor.get('button').trigger('click');await flushPromises()
+  await editor.get('button[aria-haspopup="dialog"]').trigger('click');await flushPromises()
   expect(editor.get('[role="dialog"]').attributes('aria-label')).toBe('编辑任务标签')
-  await editor.get('.suggestions button').trigger('click')
-  expect(editor.get('input').element).toHaveProperty('value','')
-  await editor.get('input').setValue('会议')
+  expect(editor.find('.save-labels').exists()).toBe(false)
   vi.mocked(saveTaskLabels).mockRejectedValueOnce(new Error('offline'))
-  await editor.get('form').trigger('submit');await flushPromises()
+  await editor.get('.suggestions button').trigger('click');await flushPromises()
   expect(editor.get('[role="alert"]').text()).toContain('草稿已保留')
-  expect(editor.get('input').element).toHaveProperty('value','会议')
-  await editor.get('form').trigger('submit');await flushPromises()
-  expect(vi.mocked(saveTaskLabels).mock.calls.slice(-1)[0]?.[0]).toMatchObject({taskId:'parent',subId:'child',tags:['会议']})
+  expect(saveTaskLabels).toHaveBeenLastCalledWith({taskId:'parent',subId:'child',revision:1,tags:[]})
+  await editor.get('.label-error button').trigger('click');await flushPromises()
+  expect(useTaskLabelsStore().get('parent','child').tags).toEqual([])
   wrapper.unmount()
  })
  it('收集箱和今天入口新增均不强制填入截止日期',async()=>{
@@ -608,7 +743,7 @@ describe('task workspace',()=>{
  })
  it('filters child labels while retaining ancestry and selecting the matching child',async()=>{
   const wrapper=mount(TodoView,options);await flushPromises()
-  const tag=wrapper.findAll('.task-navigation>button').find(b=>b.text().includes('联调'))!
+  const tag=wrapper.findAll('.nav-tags button').find(b=>b.text().includes('联调'))!
   await tag.trigger('click');await flushPromises()
   expect(wrapper.findAll('.checklist-row')).toHaveLength(2)
   expect(wrapper.get('[aria-label="任务标题"]').element).toHaveProperty('value','独立子任务')
@@ -683,7 +818,8 @@ it('当前共享清单的已完成入口保留范围，搜索与四象限均覆�
  expect(w.find('[data-task-id="shared-done"]').exists()).toBe(true)
  expect(w.find('[data-task-id="outside-done"]').exists()).toBe(false)
  await w.get('.completed-toggle').trigger('click')
- await w.get('[aria-label="搜索任务"]').setValue('共享完成记录')
+ await w.get('.search-toggle').trigger('click')
+  await w.get('[aria-label="搜索任务"]').setValue('共享完成记录')
  expect(w.find('[data-task-id="shared-done"]').exists()).toBe(true)
  await switchView(w,'四象限')
  expect(w.findAll('.quadrant-task').map(r=>r.text()).join(' ')).toContain('共享完成记录')

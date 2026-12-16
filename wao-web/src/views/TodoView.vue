@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import TodoAppearance from '@/components/todo/TodoAppearance.vue'
-import { useMemberPreference } from '@/composables/memberPreference'
-import { decodeTodoPalette } from '@/utils/todoAppearance'
+import { vScrollIndicator } from '@/utils/scrollbar'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import type { ContextAction } from '@/types/contextAction'
 import '@/styles/todo-palettes.css'
-const appearance = useMemberPreference('todo-palette-v1', decodeTodoPalette, value => value)
-const palette = computed({ get: () => appearance.value.value, set: value => { void appearance.set(value) } })
 import TodoFolderNavigation from '@/components/todo/TodoFolderNavigation.vue'
+import TaskNlCommandDialog from '@/components/task/TaskNlCommandDialog.vue'
+import TaskNlQueueMenu from '@/components/task/TaskNlQueueMenu.vue'
+import type { TaskNlJobResult } from '@/api/taskNl'
+import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import TaskBatchActions from '@/components/task/TaskBatchActions.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { emptyCapture, capturePayload, type CaptureFields } from '@/utils/taskCapture'
@@ -28,15 +30,14 @@ import { personalWorkItems } from '@/utils/personalWorkItems'
 import ProjectChecklistView from '@/components/task/ProjectChecklistView.vue'
 import TaskQuadrantView from '@/components/task/TaskQuadrantView.vue'
 import TaskTemplatePicker from '@/components/task/TaskTemplatePicker.vue'
-import TaskNlCommandDialog from '@/components/task/TaskNlCommandDialog.vue'
-import TaskNlQueueMenu from '@/components/task/TaskNlQueueMenu.vue'
 import TodoDayView from '@/components/todo/TodoDayView.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
+import TodoSmartIcon from '@/components/todo/TodoSmartIcon.vue'
+import TodoTagDialog from '@/components/todo/TodoTagDialog.vue'
 import TaskListDialog from '@/components/todo/TaskListDialog.vue'
 import ProjectSettingsModal from '@/components/overlays/ProjectSettingsModal.vue'
-import type { TaskNlJobResult } from '@/api/taskNl'
 import type { Project } from '@/types'
-import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import TodoListHeader from '@/components/todo/TodoListHeader.vue'
 import OverdueRescheduleDialog from '@/components/todo/OverdueRescheduleDialog.vue'
 import { toast } from '@/composables/toast'
@@ -47,13 +48,14 @@ watch(batchMode,()=>{batchToolsOpen.value=false})
 function toggleBatch(id:string){batchSelected.value=batchSelected.value.includes(id)?batchSelected.value.filter(v=>v!==id):[...batchSelected.value,id]}
 const reschedule = ref(false)
 const templatePicker = ref(false)
-const aiCreateOpen = ref(false)
-const aiCreateInitialInstruction = ref('')
-const aiReviewJob = ref<TaskNlJobResult | null>(null)
-const aiRetryUpdateJob = ref<TaskNlJobResult | null>(null)
-const aiRetryUpdateInstruction = ref('')
 const data = useDataStore(), session = useSessionStore(), labels = useTaskLabelsStore(), route = useRoute(), router = useRouter()
-const taskNlQueue = useTaskNlQueueStore()
+const navigationWidth = ref(210)
+const navigationKey = computed(() => ['wao:todo-navigation-width', session.account?.accountId ?? '', session.userId].join(':'))
+const queue = useTaskNlQueueStore()
+const recoveryMenu = ref<InstanceType<typeof TaskNlQueueMenu>>()
+const recoveryJob = ref<TaskNlJobResult>()
+watch(navigationKey, () => { recoveryJob.value = undefined })
+const folders = ref<InstanceType<typeof TodoFolderNavigation>>()
 const listVisibility = useSmartListVisibility()
 const memory = useTaskViewMemory('todo', () => ({ navigationCollapsed: typeof window !== 'undefined' && window.innerWidth <= 600, selection: 'all' }))
 const routeLayout = ref<TodoLayout>()
@@ -71,7 +73,7 @@ const selection = computed({
  },
 })
 const navigationCollapsed = computed({get:()=>!!memory.value.navigationCollapsed,set:v=>{memory.value.navigationCollapsed=v}})
-const { view, display, ready: preferencesReady, changeView, changeDisplay, error: preferenceError, retry: retryPreferences } = useTodoViewPreferences(selection)
+const { view, layoutFor, display, ready: preferencesReady, changeView, changeDisplay, error: preferenceError, retry: retryPreferences } = useTodoViewPreferences(selection)
 watch(() => route.query.layout, value => { routeLayout.value = value === 'table' ? 'list' : TODO_VIEWS.find(item => item.id === value)?.id }, { immediate:true })
 const layout = computed(() => {
  const mode = routeLayout.value ?? view.value.layout
@@ -87,24 +89,28 @@ function updateView(patch: Partial<TodoViewSettings>) {
 }
 const scopeMemory = useTaskViewMemory(() => `todo:${selection.value}`, () => ({collapsed:[] as string[]}))
 const query = ref('')
-const completedOnly = ref(false)
-watch([selection, () => session.userId], () => { query.value=''; completedOnly.value=false })
-const showingCompleted = computed(() => selection.value==='completed' || completedOnly.value)
+watch([selection, () => session.userId], () => { query.value='' })
+const showingCompleted = computed(() => selection.value==='completed')
 const collapsed = computed({get:()=>scopeMemory.value.collapsed,set:v=>{scopeMemory.value.collapsed=v}})
 const listDialog = ref(false), editingList = ref<Project>(), settingsList = ref<Project>()
-const listMenu = ref<InstanceType<typeof ContextActionMenu>>()
-function openListMenu(project: Project, event: MouseEvent) {
- void listMenu.value?.openAt(event, project.name, [
-  {id:'rename',label:'重命名清单',run:()=>editList(project)},
-  {id:'settings',label:'清单设置',run:()=>{settingsList.value=project}},
- ], event.currentTarget as HTMLElement)
+const tagAction = ref<{ mode:'rename' | 'delete'; source:string }>()
+function tagSaved(target:string | null, count:number) {
+ const source = tagAction.value?.source
+ tagAction.value = undefined
+ if (!source) return
+ if (selection.value === 'tag:' + source && !visibleTags.value.includes(source)) {
+  selection.value = target && visibleTags.value.includes(target) ? 'tag:' + target : 'all'
+ }
+ if (count) toast((target ? '已重命名标签，更新了 ' : '已移除标签，更新了 ') + count + ' 项待办', 'ri-check-line')
+ else toast('标签已发生变化，已刷新待办', 'ri-information-line')
 }
+const listMenu = ref<InstanceType<typeof ContextActionMenu>>()
 function editList(project?: Project) { editingList.value = project; listDialog.value = true }
 function listSaved(id: string) { listDialog.value = false; selection.value = 'project:' + id }
 watch(() => route.query.list, id => { if (typeof id === 'string' && id) memory.value.selection = 'project:' + id }, { immediate:true })
 const selectedDay = ref(data.today)
-const nav = [{id:'all',name:'所有',icon:'ri-inbox-line'},{id:'today',name:'今天',icon:'ri-sun-line'},{id:'tomorrow',name:'明天',icon:'ri-sun-foggy-line'},{id:'week',name:'最近 7 天',icon:'ri-calendar-2-line'},{id:'inbox',name:'收集箱',icon:'ri-inbox-archive-line'}]
-watch(() => route.query.scope, value => { if(!route.query.list && typeof value==='string' && (nav.some(item=>item.id===value) || ['completed','abandoned'].includes(value) || value.startsWith('tag:'))) memory.value.selection=value }, { immediate:true })
+const nav = [{id:'all',name:'所有'},{id:'today',name:'今天'},{id:'tomorrow',name:'明天'},{id:'week',name:'最近 7 天'},{id:'inbox',name:'收集箱'}]
+watch(() => route.query.scope, value => { if(!route.query.list && typeof value==='string' && (nav.some(item=>item.id===value) || ['completed','abandoned'].includes(value) || value.startsWith('tag:') || value.startsWith('folder:'))) memory.value.selection=value }, { immediate:true })
 watch(() => labels.identity, () => { void labels.load() }, { immediate:true })
 watch(() => route.query.date, date => { if(typeof date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) { selectedDay.value=date; memory.value.selection='review' } }, {immediate:true})
 const order = useTaskOrderStore()
@@ -124,8 +130,35 @@ async function move(source:string,target:string|null,side:'before'|'inside'|'aft
 // 共享权限决定能否打开项目，个人工作台另按归属收敛，避免将可见任务当成本人待办。
 const personal = computed(()=>personalWorkItems(projection.value.items, projection.value.refs, session.userId))
 const isSmartList = computed(() => ['all','today','tomorrow','week'].includes(selection.value))
-const contextItems = computed(() => isSmartList.value ? projection.value.items.filter(task => listVisibility.isVisible(task.project)) : projection.value.items)
-const scope = computed(()=>selection.value.startsWith('project:') ? projection.value.items.filter(t=>t.project===selection.value.slice(8)) : isSmartList.value ? personal.value.filter(task=>listVisibility.isVisible(task.project)) : personal.value)
+const smartItems = computed(() => personal.value.filter(task => listVisibility.isVisible(task.project)))
+const dateScopes = new Set(['today', 'tomorrow', 'week'])
+const visibleNav = computed(() => nav.filter(item => !dateScopes.has(item.id) || (
+ listVisibility.ready && smartItems.value.some(task =>
+  !isTaskFinished(task) && matchesTaskDate(task, item.id as TaskDateFilter, data.today))
+)))
+const isFolder = computed(() => selection.value.startsWith('folder:'))
+const activeFolder = computed(() => isFolder.value
+ ? folders.value?.settings?.folders.find(folder => folder.id === selection.value.slice(7))
+ : undefined)
+watch([isFolder, activeFolder, () => folders.value?.loaded], ([selected, folder, loaded]) => {
+ if (selected && loaded && !folder) selection.value = 'all'
+})
+const folderItems = computed(() => {
+ const folder = activeFolder.value
+ const assignments = folders.value?.settings?.assignments
+ if (!folder || !assignments) return []
+ const ids = new Set(data.projects.filter(project => assignments[project.id] === folder.id).map(project => project.id))
+ return projection.value.items.filter(task => task.project && ids.has(task.project))
+})
+const contextItems = computed(() => {
+ if (isFolder.value) return folderItems.value
+ return isSmartList.value ? projection.value.items.filter(task => listVisibility.isVisible(task.project)) : projection.value.items
+})
+const scope = computed(() => {
+ if (isFolder.value) return folderItems.value
+ if (selection.value.startsWith('project:')) return projection.value.items.filter(task => task.project === selection.value.slice(8))
+ return isSmartList.value ? smartItems.value : personal.value
+})
 const hiddenPendingProjects = computed(() => {
  const ids = new Set(personal.value.filter(task => task.project && !listVisibility.isVisible(task.project)
    && ['saving','error'].includes(data.taskSaveState(projection.value.refs[task.id]?.taskId ?? task.id))).map(task => task.project))
@@ -145,11 +178,11 @@ const filtered = computed(() => scope.value.filter(task => {
  if(selection.value==='inbox' && task.project) return false
  if(selection.value.startsWith('project:') && task.project!==selection.value.slice(8)) return false
  if(selection.value.startsWith('tag:') && !tagsFor(task.id).includes(selection.value.slice(4))) return false
- if(['today','tomorrow','week'].includes(selection.value) && !matchesTaskDate(task,selection.value as TaskDateFilter,data.today)) return false
+ if(dateScopes.has(selection.value) && !matchesTaskDate(task,selection.value as TaskDateFilter,data.today)) return false
  return true
 }))
 const searched = computed(()=>query.value.trim() ? searchProjectTasks(filtered.value,query.value).map(hit=>hit.task) : filtered.value)
-const heading = computed(() => nav.find(x=>x.id===selection.value)?.name ?? (selection.value.startsWith('project:') ? data.projects.find(p=>p.id===selection.value.slice(8))?.name : selection.value.startsWith('tag:') ? '# '+selection.value.slice(4) : ({completed:'已完成',abandoned:'已放弃',review:'每日回顾',legacy:'所有'} as Record<string,string>)[selection.value]) ?? '任务')
+const heading = computed(() => activeFolder.value?.name ?? nav.find(x=>x.id===selection.value)?.name ?? (selection.value.startsWith('project:') ? data.projects.find(p=>p.id===selection.value.slice(8))?.name : selection.value.startsWith('tag:') ? '# '+selection.value.slice(4) : ({completed:'已完成',abandoned:'已放弃',review:'每日回顾',legacy:'所有'} as Record<string,string>)[selection.value]) ?? '任务')
 const destinationProject = computed(() => selection.value.startsWith('project:') ? data.projectById(selection.value.slice(8)) : undefined)
 const hideListName = computed(() => selection.value === 'inbox' || !!destinationProject.value)
 const destinationName = computed(() => destinationProject.value?.name ?? (selection.value.startsWith('project:') ? '当前清单' : '收集箱'))
@@ -188,49 +221,148 @@ async function add() {
  finally { if(active()) creating.value=false }
 }
 function toggle(id:string) { collapsed.value=collapsed.value.includes(id)?collapsed.value.filter(x=>x!==id):[...collapsed.value,id] }
-function openAiCreate(initial = '') {
- aiCreateInitialInstruction.value = initial
- aiCreateOpen.value = true
-}
-function onAiSubmitted() {
- aiCreateOpen.value = false
- aiCreateInitialInstruction.value = ''
- toast('指令已存本机，正在后台提交', 'ri-sparkling-2-line')
-}
-function onResolveNlConflict(job: TaskNlJobResult) {
- aiReviewJob.value = job
-}
-function onRetryNlJob(job: TaskNlJobResult) {
- const text = taskNlQueue.retryInstruction(job)
- if (job.mode === 'CREATE') {
-  openAiCreate(text)
+const headerProps = computed(() => ({
+ saved:quickSaved.value, view:activeView.value, display:display.value, syncError:preferenceError.value,
+ preferencesReady:preferencesReady.value, destination:destinationName.value, heading:heading.value,
+ count:searched.value.length, selection:selection.value, navigationCollapsed:navigationCollapsed.value,
+ creating:creating.value, error:quickError.value,
+}))
+const footer = [{ id:'abandoned', name:'已放弃' }, { id:'completed', name:'已完成' }]
+const directoryViews = computed(() => {
+ const ids = [...nav, ...footer].map(item => item.id)
+ ids.push(...data.projects.map(p => 'project:' + p.id), ...visibleTags.value.map(tag => 'tag:' + tag))
+ return Object.fromEntries(ids.map(id => {
+  const mode = id === selection.value ? layout.value : layoutFor(id)
+  return [id, TODO_VIEWS.find(v => v.id === mode && !(id === 'abandoned' && mode === 'quadrant')) ?? TODO_VIEWS[0]]
+ }))
+})
+
+// 右键可以指向未打开的清单。先读取目标偏好，再只合并本次选择的布局。
+const pendingLayout = ref<TodoLayout>()
+watch([selection, navigationKey], () => {
+ pendingLayout.value = undefined
+ listMenu.value?.close()
+}, { flush:'sync' })
+watch([preferencesReady, pendingLayout, preferenceError], ([ready, mode, error]) => {
+ if (!mode || (!ready && !error)) return
+ pendingLayout.value = undefined
+ if (ready) changeView({ layout:mode })
+})
+function selectLayout(id:string, mode:TodoLayout) {
+ if (id === selection.value && preferencesReady.value) {
+  pendingLayout.value = undefined
+  updateView({ layout:mode })
   return
  }
- aiRetryUpdateInstruction.value = text
- aiRetryUpdateJob.value = job
+ selection.value = id
+ routeLayout.value = undefined
+ pendingLayout.value = mode
+}
+function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
+ if (!(event.target instanceof HTMLElement) || event.target.closest('input,textarea,select,[contenteditable]')) return
+ if (event instanceof KeyboardEvent && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+ event.preventDefault()
+ event.stopPropagation()
+ const row = event.target.closest<HTMLElement>('[data-scope]')
+ const id = project ? 'project:' + project.id : row?.dataset.scope
+ const label = project?.name ?? row?.dataset.name ?? '任务目录'
+ const items:ContextAction[] = []
+ if (id) {
+  for (const item of TODO_VIEWS) {
+   if (id === 'abandoned' && item.id === 'quadrant') continue
+   items.push({ ...item, checked:directoryViews.value[id]?.id === item.id, run:() => selectLayout(id, item.id) })
+  }
+  if (id.startsWith('tag:')) {
+   const source = id.slice(4)
+   items.push({id:'rename-tag', label:'重命名标签', icon:'ri-pencil-line', separatorBefore:true,
+    run:()=>{tagAction.value={mode:'rename',source}}})
+  }
+  const list = project ?? (id.startsWith('project:') ? data.projectById(id.slice(8)) : undefined)
+  if (list) {
+   const anchor = row ?? event.target
+   if (folders.value?.canMove) items.push({ id:'move-folder', label:'移动清单到…', icon:'ri-folder-transfer-line', separatorBefore:true,
+    run:()=>folders.value?.moveMenu(list, event, anchor) })
+   items.push({id:'rename', label:'重命名清单', icon:'ri-pencil-line', separatorBefore:true, run:()=>editList(list)},
+    {id:'settings', label:'清单设置', icon:'ri-settings-3-line', run:()=>{settingsList.value=list}})
+  }
+  items.push({id:'batch', label:batchMode.value && id===selection.value ? '退出批量选择' : '批量选择',
+   icon:'ri-checkbox-multiple-line', separatorBefore:true, run:async()=>{
+    const enable = id!==selection.value || !batchMode.value
+    if (selection.value!==id) { selection.value=id; await nextTick() }
+    if (selection.value===id) { batchMode.value=enable; batchSelected.value=[] }
+   }})
+  if (!['completed','abandoned'].includes(id)) items.push({id:'template', label:'使用任务模板', icon:'ri-file-copy-line',
+   run:()=>{ if(selection.value!==id) selection.value=id; templatePicker.value=true }})
+ } else {
+  items.push({id:'create', label:'新建清单', icon:'ri-add-line', run:()=>editList()},
+   {id:'folders', label:'新建文件夹', icon:'ri-folder-add-line', run:()=>folders.value?.newFolder()})
+ }
+ // 只有失败或冲突时才提供恢复入口，已完成的历史记录不占用界面。
+ const targetButton = event.target.closest('button') ?? row ?? event.target
+ if (queue.attentionCount || queue.pending.some(([, item]) => item.error)) {
+  items.push({ id:'recover', label:'处理失败与冲突', icon:'ri-error-warning-line', separatorBefore:true,
+   run:()=>recoveryMenu.value?.openAt(targetButton) })
+ }
+ // 窄屏目录可能仍在滚动，锚定行可让菜单跟随可见入口。
+ const anchored = event instanceof KeyboardEvent || window.innerWidth <= 760
+ const anchor = event.type==='click' ? event.currentTarget as HTMLElement
+  : anchored ? targetButton : undefined
+ if (id?.startsWith('tag:')) {
+  items.push({id:'delete-tag', label:'删除标签', icon:'ri-delete-bin-line', danger:true, separatorBefore:true,
+   run:()=>{tagAction.value={mode:'delete',source:id.slice(4)}}})
+ }
+ void listMenu.value?.openAt(event, label, items, anchor)
 }
 </script>
 <template>
- <div :data-todo-palette="palette" class="task-workspace" :class="{'navigation-collapsed':navigationCollapsed,'bounded-workspace':selection!=='review','matrix-workspace':layout==='quadrant' && selection!=='review'}" @dragend="clearSidebarDrag">
-  <nav v-show="!navigationCollapsed" id="todo-navigation" class="task-navigation" aria-label="任务导航" @dragover="overSidebar" @dragleave="leaveSidebar" @drop="dropOnSidebar">
-   <button v-for="item in nav" :key="item.id" :data-todo-drop="item.id==='inbox' ? item.id : undefined" :class="{active:selection===item.id,'task-drop-target':item.id===sidebarTarget}" @click="selection=item.id"><i :class="item.icon" aria-hidden="true"></i>{{ item.name }}</button>
-   <TodoFolderNavigation :projects="data.projects" :selection="selection" :drop-target="sidebarTarget" @select="selection=$event" @menu="openListMenu" @create="editList()" />
-   <p>标签</p><button v-for="tag in visibleTags" :key="tag" :data-todo-drop="'tag:'+tag" :class="{active:selection==='tag:'+tag,'task-drop-target':sidebarTarget==='tag:'+tag}" @click="selection='tag:'+tag"><i class="ri-price-tag-3-line" aria-hidden="true"></i>{{ tag }}</button>
-   <small v-if="labels.error" role="alert">{{ labels.error }}<button @click="labels.load()">重试</button></small>
-   <div class="nav-footer"><button :class="{active:selection==='abandoned'}" @click="selection='abandoned'"><i class="ri-close-circle-line"></i>已放弃</button><button :class="{active:selection==='completed'}" @click="selection='completed'"><i class="ri-checkbox-circle-line"></i>已完成</button><button :class="{active:selection==='review'}" @click="selection='review'"><i class="ri-history-line"></i>每日回顾</button></div>
-  </nav>
+ <div data-todo-palette="default" :style="{'--todo-nav-width':navigationWidth+'px'}" class="task-workspace" :class="{'navigation-collapsed':navigationCollapsed,'bounded-workspace':selection!=='review','matrix-workspace':layout==='quadrant' && selection!=='review'}" @dragend="clearSidebarDrag">
+  <div v-show="!navigationCollapsed" class="navigation-pane">
+   <nav v-scroll-indicator id="todo-navigation" class="task-navigation" aria-label="任务导航"
+     @contextmenu="openDirectoryMenu($event)" @keydown="openDirectoryMenu($event)"
+     @dragover="overSidebar" @dragleave="leaveSidebar" @drop="dropOnSidebar">
+    <div class="directory-heading">
+     <span>待办</span>
+     <button v-if="selection!=='review'" class="touch-menu" :data-scope="selection" :data-name="heading" aria-label="当前清单操作" aria-haspopup="menu" @click="openDirectoryMenu($event)"><i class="ri-more-line" /></button>
+     <button class="navigation-toggle" aria-label="收起待办导航" title="收起待办导航" :aria-expanded="true" aria-controls="todo-navigation" @click="navigationCollapsed=true"><i class="ri-layout-left-line" aria-hidden="true" /></button>
+    </div>
+    <button v-for="item in visibleNav" :key="item.id" :data-scope="item.id" :data-name="item.name" :data-todo-drop="item.id==='inbox' ? item.id : undefined" :class="{active:selection===item.id,'task-drop-target':item.id===sidebarTarget}" @click="selection=item.id">
+     <TodoSmartIcon :scope="item.id" :today="data.today" :title="directoryViews[item.id]?.label" />{{ item.name }}
+    </button>
+    <TodoFolderNavigation ref="folders" :projects="data.projects" :selection="selection" :views="directoryViews" :drop-target="sidebarTarget" @select="selection=$event" @menu="(project,event)=>openDirectoryMenu(event,project)" @create="editList()" />
+    <template v-if="visibleTags.length">
+      <p>标签</p>
+      <div class="nav-tags" role="group" aria-label="任务标签">
+        <button v-for="tag in visibleTags" :key="tag" :data-scope="'tag:'+tag" :data-name="'# '+tag"
+          :data-todo-drop="'tag:'+tag" :aria-pressed="selection==='tag:'+tag"
+          :class="{active:selection==='tag:'+tag,'task-drop-target':sidebarTarget==='tag:'+tag}" @click="selection='tag:'+tag">
+          <TaskLabelChip :tag="tag" />
+        </button>
+      </div>
+    </template>
+    <small v-if="labels.error" role="alert">{{ labels.error }}<button @click="labels.load()">重试</button></small>
+    <div class="nav-footer">
+     <button v-for="item in footer" :key="item.id" :data-scope="item.id" :data-name="item.name" :class="{active:selection===item.id}" @click="selection=item.id">
+      <i :class="directoryViews[item.id]?.icon" :title="directoryViews[item.id]?.label" aria-hidden="true" />{{ item.name }}
+     </button>
+     <button :class="{active:selection==='review'}" @click="selection='review'"><i class="ri-history-line"></i>每日回顾</button>
+    </div>
+   </nav>
+   <PaneResizeHandle label="调整待办目录宽度" :storage-key="navigationKey" :default-width="210" :min="150" :max="480" @resize="navigationWidth=$event" />
+  </div>
   <main class="workspace-main">
-   <button v-if="selection==='review'" :aria-expanded="!navigationCollapsed" aria-controls="todo-navigation" @click="navigationCollapsed=!navigationCollapsed">{{navigationCollapsed ? '展开待办导航' : '收起待办导航'}}</button>
+   <button v-if="selection==='review' && navigationCollapsed" aria-controls="todo-navigation" @click="navigationCollapsed=false">展开待办导航</button>
    <TodoDayView v-if="selection==='review'" v-model:date="selectedDay" @all="selection='all'" />
    <template v-else>
-    <TodoListHeader :saved="quickSaved" :batch-mode="batchMode" @batch="batchMode=!batchMode;batchSelected=[]" v-model:query="query" v-model:completed="completedOnly" v-if="layout==='quadrant' || data.taskLoadState==='error'" v-model:quick="quick" :view="activeView" :display="display" :sync-error="preferenceError" :preferences-ready="preferencesReady" :destination="destinationName" :heading="heading" :count="searched.length" :selection="selection" :navigation-collapsed="navigationCollapsed" :creating="creating" :error="quickError" @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=!navigationCollapsed" @add="add" @templates="templatePicker=true" @ai-create="openAiCreate()" @protect="protect"><template #appearance><TodoAppearance v-model="palette" :ready="appearance.loaded.value" :error="appearance.error.value" @retry="appearance.retry()" /></template><template #ai-queue><TaskNlQueueMenu @resolve-conflict="onResolveNlConflict" @retry="onRetryNlJob" /></template></TodoListHeader>
+    <TodoListHeader v-if="layout==='quadrant' || data.taskLoadState==='error'" v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
+      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" />
     <p v-if="preferenceError" class="move-error" role="status">{{preferenceError}} <button @click="retryPreferences()">重试同步视图</button></p>
     <p v-if="isSmartList && listVisibility.error" class="move-error" role="status">{{listVisibility.error}} <button @click="listVisibility.retry()">重新读取</button></p>
     <p v-if="isSmartList && hiddenPendingProjects.length" class="move-error" role="status">已隐藏的清单中有任务正在保存或保存失败：<button v-for="project in hiddenPendingProjects" :key="project.id" @click="selection='project:'+project.id">打开{{project.name}}</button></p>
     <p v-if="moving.error.value || order.state(orderScope).error || order.state(orderScope).dirty" class="move-error" role="alert">{{moving.error.value || order.state(orderScope).error || '顺序尚未保存'}}<button v-if="order.state(orderScope).error || order.state(orderScope).dirty" @click="order.retry(orderScope)">重试保存顺序</button></p>
     <p v-if="data.taskLoadState==='error'" role="alert">任务读取失败<button @click="data.hydrate()">重试</button></p>
-    <ProjectChecklistView :palette="palette" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :selection-mode="batchMode" :selected-ids="batchSelected" @select="toggleBatch" :hide-list-name="hideListName" hide-groups keep-scope-on-child-add :group-overdue="selection==='today'" v-else-if="layout!=='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:list`" :busy="moving.busy.value" @move="move" :items="filtered" :show-abandoned="selection==='abandoned'" :context-items="contextItems" :item-refs="projection.refs" :show-done="showDone" :collapsed="collapsed" :todo-view="activeView" :todo-display="display" :todo-tags="tagsFor" :query="query" @toggle="toggle" @reveal="selection='all'">
-     <template #list-header><TodoListHeader :saved="quickSaved" :batch-mode="batchMode" @batch="batchMode=!batchMode;batchSelected=[]" v-model:query="query" v-model:completed="completedOnly" v-model:quick="quick" :view="activeView" :display="display" :sync-error="preferenceError" :preferences-ready="preferencesReady" :destination="destinationName" :heading="heading" :count="searched.length" :selection="selection" :navigation-collapsed="navigationCollapsed" :creating="creating" :error="quickError" @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=!navigationCollapsed" @add="add" @templates="templatePicker=true" @ai-create="openAiCreate()" @protect="protect"><template #appearance><TodoAppearance v-model="palette" :ready="appearance.loaded.value" :error="appearance.error.value" @retry="appearance.retry()" /></template><template #ai-queue><TaskNlQueueMenu @resolve-conflict="onResolveNlConflict" @retry="onRetryNlJob" /></template></TodoListHeader></template>
+    <ProjectChecklistView palette="default" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :selection-mode="batchMode" :selected-ids="batchSelected" @select="toggleBatch" :hide-list-name="hideListName" hide-groups keep-scope-on-child-add :group-overdue="selection==='today'" v-else-if="layout!=='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:list`" :busy="moving.busy.value" @move="move" :items="filtered" :show-abandoned="selection==='abandoned'" :context-items="contextItems" :item-refs="projection.refs" :show-done="showDone" :collapsed="collapsed" :todo-view="activeView" :todo-display="display" :todo-tags="tagsFor" :query="query" @toggle="toggle" @reveal="selection='all'">
+     <template #list-header><TodoListHeader v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
+      @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" /></template>
      <template #section-action="{section}"><button v-if="selection==='today' && section.id==='overdue'" class="reschedule-button" @click="reschedule=true">顺延</button></template>
     </ProjectChecklistView>
     <TaskQuadrantView :searching="!!query.trim()" :oldest-follow-up-first="activeView.sort==='followUp'" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :add-project-id="destinationProject?.id ?? ''" :hide-list-name="hideListName" :selected-ids="batchSelected" :selection-mode="batchMode" @select="toggleBatch" v-else-if="layout==='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:quadrant`" :tasks="searched" :tag-options="[...new Set(scope.flatMap(task=>tagsFor(task.id)))]" :context-tasks="contextItems" :item-refs="projection.refs" :show-done="showDone" />
@@ -238,6 +370,7 @@ function onRetryNlJob(job: TaskNlJobResult) {
   </main>
   <Teleport to="body">
    <section v-if="batchMode" id="todo-batch-toolbar" class="batch-toolbar" aria-label="批量操作">
+    <WaoButton variant="ghost" aria-label="退出批量选择" title="退出批量选择" @click="batchMode=false;batchSelected=[]"><i class="ri-close-line" aria-hidden="true" /></WaoButton>
     <span class="batch-count" role="status">已选择 {{batchSelected.length}} 项</span>
     <WaoButton class="batch-expand" variant="ghost" :aria-expanded="batchToolsOpen" aria-controls="todo-batch-tools" @click="batchToolsOpen=!batchToolsOpen">
      批量操作 <i :class="batchToolsOpen?'ri-arrow-down-s-line':'ri-arrow-up-s-line'" aria-hidden="true" />
@@ -253,10 +386,15 @@ function onRetryNlJob(job: TaskNlJobResult) {
   </Teleport>
   <OverdueRescheduleDialog v-if="reschedule" :items="searched" :item-refs="projection.refs" @close="reschedule=false" @saved="reschedule=false;toast(`已处理 ${$event} 项逾期任务`,'ri-check-line')" />
   <TaskTemplatePicker v-if="templatePicker" :project-id="destinationProject?.id ?? ''" :destination="destinationName" :invalid-destination="selection.startsWith('project:') && !destinationProject" @close="templatePicker=false" />
-  <TaskNlCommandDialog v-if="aiCreateOpen" mode="CREATE" :default-project-id="destinationProject?.id ?? ''" :default-project-name="destinationName" :initial-instruction="aiCreateInitialInstruction" @close="aiCreateOpen=false; aiCreateInitialInstruction=''" @submitted="onAiSubmitted" />
-  <TaskNlCommandDialog v-if="aiReviewJob" mode="UPDATE" :review-job="aiReviewJob" @close="aiReviewJob=null" @applied="aiReviewJob=null; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
-  <TaskNlCommandDialog v-if="aiRetryUpdateJob" mode="UPDATE" :task-id="aiRetryUpdateJob.taskId ?? ''" :sub-id="aiRetryUpdateJob.subId ?? ''" :initial-instruction="aiRetryUpdateInstruction" @close="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''" @submitted="aiRetryUpdateJob=null; aiRetryUpdateInstruction=''; toast('指令已存本机，正在重新提交', 'ri-sparkling-2-line')" />
+  <TaskNlQueueMenu ref="recoveryMenu" :key="navigationKey" @resolve-conflict="recoveryJob=$event" @retry="recoveryJob=$event" />
+  <TaskNlCommandDialog v-if="recoveryJob" :mode="recoveryJob.mode" :task-id="recoveryJob.taskId ?? ''" :sub-id="recoveryJob.subId ?? ''"
+    :review-job="recoveryJob.status==='CONFLICT' ? recoveryJob : null" :initial-instruction="queue.retryInstruction(recoveryJob)"
+    :default-project-id="destinationProject?.id ?? ''" :default-project-name="destinationName"
+    @close="recoveryJob=undefined" @submitted="recoveryJob=undefined; toast('指令已存本机，正在重新提交', 'ri-sparkling-2-line')"
+    @applied="recoveryJob=undefined; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
   <ContextActionMenu ref="listMenu" />
+  <TodoTagDialog v-if="tagAction" v-bind="tagAction" :items="personal" :item-refs="projection.refs"
+    @close="tagAction=undefined" @saved="tagSaved" />
   <TaskListDialog v-if="listDialog" :project="editingList" @close="listDialog=false" @saved="listSaved" />
   <ProjectSettingsModal v-if="settingsList" :project="settingsList" @close="settingsList=undefined" @deleted="settingsList=undefined;selection='all'" />
  </div>
@@ -266,15 +404,24 @@ function onRetryNlJob(job: TaskNlJobResult) {
 .task-workspace.navigation-collapsed {grid-template-columns:minmax(0,1fr);}
 .navigation-toggle {display:inline-flex;align-items:center;justify-content:center;min-width:var(--wao-control-height);min-height:var(--wao-control-height);color:var(--wao-text-3);}
 
-.list-heading,.list-entry { display:flex; align-items:center; gap:var(--wao-space-1); }
-.list-heading { justify-content:space-between; margin-top:var(--wao-space-2); padding-inline:var(--wao-space-1); min-height:var(--wao-control-height); }
-.task-navigation .list-heading p { margin:0; }
-.list-heading>button { display:inline-flex; align-items:center; justify-content:center; width:var(--wao-control-height); height:var(--wao-control-height); padding:0; }
-.list-entry>button:first-child { display:flex; align-items:center; gap:var(--wao-space-1); flex:1; min-width:0; text-align:left; }
-.list-entry>button:first-child span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.list-entry>button { min-height:38px; padding:var(--wao-space-1); }
-
-.task-workspace { display:grid; grid-template-columns:210px minmax(0,1fr); min-height:calc(100dvh - 110px); color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-body); }
+.navigation-pane { position:relative; min-width:0; min-height:0; }
+.navigation-pane .pane-resize-handle { right:-3px; width:8px; }
+.navigation-pane .pane-resize-handle::after { right:3px; }
+@media(pointer:fine) {
+ .navigation-pane .task-navigation { padding:var(--wao-space-1); }
+ .navigation-pane .task-navigation :deep(button) { min-height:32px; padding-block:4px; }
+ .navigation-pane .task-navigation :deep(.active) { background:var(--wao-bg-hover-2); color:var(--wao-text); font-weight:var(--wao-weight-heading); }
+}
+.task-navigation {
+  --wao-bg-hover:color-mix(in srgb,var(--wao-text) 4%,transparent);
+  box-sizing:border-box; height:100%;
+}
+.directory-heading { display:flex; align-items:center; color:var(--wao-text-3); padding-left:var(--wao-space-1); font-size:var(--wao-font-help); }
+.directory-heading span { margin-right:auto; }
+.directory-heading button { font-size:var(--wao-font-body); }
+.touch-menu { display:none; }
+@media(pointer:coarse) { .touch-menu { display:block; } .directory-heading button { min-width:44px; min-height:44px; } }
+.task-workspace { display:grid; grid-template-columns:min(var(--todo-nav-width),40cqi) minmax(0,1fr); min-height:calc(100dvh - 110px); color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-body); }
 .task-navigation { padding:var(--wao-space-2); border-right:1px solid var(--wao-line); overflow:auto; max-height:calc(100dvh - 110px); }
 button { font:inherit; color:inherit; border:0; border-radius:var(--wao-radius-control); background:transparent; cursor:pointer; }
 .task-navigation>button,.nav-footer>button { display:flex; gap:var(--wao-space-1); align-items:center; text-align:left; width:100%; min-height:38px; padding:var(--wao-space-1); overflow-wrap:anywhere; }
@@ -284,6 +431,15 @@ button:hover { background:var(--wao-bg-hover); }
 .task-navigation > .task-drop-target,.task-navigation :deep(.task-drop-target > button:first-child) {
   outline:1px solid var(--wao-primary); outline-offset:-1px; background:var(--wao-primary-soft); color:var(--wao-primary-text);
 }
+.nav-tags { display:flex; flex-wrap:wrap; gap:6px; padding:2px var(--wao-space-1); }
+.navigation-pane .task-navigation .nav-tags button {
+  display:inline-flex; align-items:center; min-width:0; max-width:100%; min-height:0; padding:0;
+  background:transparent; border-radius:var(--wao-radius-pill);
+}
+.nav-tags .label-chip { padding:2px var(--wao-space-1); font-size:var(--wao-font-help); }
+.nav-tags button:is(:hover,.active,.task-drop-target) .label-chip { outline:1px solid var(--wao-text-3); outline-offset:1px; }
+.nav-tags button:is(.active,.task-drop-target) .label-chip { outline-color:var(--wao-text); font-weight:var(--wao-weight-heading); }
+@media(pointer:coarse) { .navigation-pane .task-navigation .nav-tags button { min-height:44px; min-width:44px; } }
 .nav-footer { border-top:1px solid var(--wao-line); margin-top:var(--wao-space-2); padding-top:var(--wao-space-2); }
 .workspace-main { min-width:0; padding:var(--wao-space-3); }
 .batch-toolbar {
@@ -308,32 +464,30 @@ button:hover { background:var(--wao-bg-hover); }
  }
  .batch-tools.is-open { display:flex; }
 }
-header { display:flex; flex-wrap:wrap; align-items:center; gap:var(--wao-space-1); margin-bottom:var(--wao-space-2); }
-h1 { margin:0; font-size: var(--wao-font-title);  font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading);}
-.count { color:var(--wao-text-3); }
-.layout-switch { display:flex; flex-wrap:wrap; gap:var(--wao-space-1); flex-shrink:0; max-width:100%; }
-.layout-switch button,.workspace-tools button { padding:var(--wao-space-1); }
-.workspace-tools { display:flex; gap:var(--wao-space-1); margin-left:auto; min-width:0; }
-input { min-width:0; color:var(--wao-text); background:var(--wao-bg-sub); font:inherit; padding:var(--wao-space-1); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); }
-.workspace-tools input { width:200px; max-width:100%; }
-.quick-add { display:flex; align-items:center; gap:var(--wao-space-1); background:var(--wao-bg-sub); border-radius:var(--wao-radius-control); margin-bottom:var(--wao-space-2); padding:0 var(--wao-space-1); }
-.quick-add input { border:0; background:transparent; flex:1; }
-.quick-add button { color:var(--wao-primary-text); }
 button:focus-visible,input:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 .bounded-workspace { flex:1; width:100%; min-height:0; overflow:hidden; }
 .bounded-workspace .workspace-main { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
-.bounded-workspace .workspace-main>header,.bounded-workspace .quick-add { flex-shrink:0; }
 .bounded-workspace .task-navigation { min-height:0; max-height:none; }
 .bounded-workspace :deep(.checklist-layout) { flex:1; min-height:0; overflow:hidden; align-items:stretch; grid-template-rows:minmax(0,1fr); }
 .bounded-workspace :deep(.checklist-tasks),.bounded-workspace :deep(.checklist-detail) { min-height:0; max-height:none; overflow:auto; overscroll-behavior:contain; }
-.bounded-workspace :deep(.checklist-detail) { position:static; }
+.bounded-workspace :deep(.checklist-detail) { position:static; overflow:hidden; }
 .bounded-workspace :deep(.checklist-divider) { min-height:0; }
 .bounded-workspace :deep(.checklist-layout.is-compact) { display:flex; flex-direction:column; overflow:auto; }
 .bounded-workspace :deep(.is-compact .checklist-list-pane) { flex:0 0 auto; min-height:320px; height:50dvh; }
 .bounded-workspace :deep(.is-compact .checklist-detail) { flex:1 0 320px; }
 @container app-main (max-width:760px) { .bounded-workspace :deep(.checklist-layout) {display:flex;flex-direction:column;overflow:auto;} .bounded-workspace :deep(.checklist-list-pane) {flex:0 0 auto;min-height:320px;height:50dvh;} .bounded-workspace :deep(.checklist-detail) {flex:1 0 320px;} }
-@container app-main (max-width:1000px) { .task-workspace { grid-template-columns:160px minmax(0,1fr); }.workspace-main {padding:var(--wao-space-2);} }
-@container app-main (max-width:600px) { .task-workspace {display:block;} .task-navigation {max-height:200px; border-right:0;border-bottom:1px solid var(--wao-line);} header {flex-wrap:wrap;} .workspace-tools {margin-left:0;flex:1;} .workspace-tools input {width:140px;} .workspace-tools button {display:none;} .layout-switch {margin-left:auto;} .bounded-workspace {display:flex;flex-direction:column;} .bounded-workspace .task-navigation {max-height:120px;flex-shrink:0;} .bounded-workspace .workspace-main {flex:1;}button {min-height:44px;} }
+@container app-main (max-width:1000px) { .workspace-main {padding:var(--wao-space-2);} }
+@container app-main (max-width:600px) {
+ .task-workspace {display:block;}
+ .navigation-pane {flex:none;}
+ .directory-heading {position:sticky; top:0; z-index:1; background:var(--wao-bg-card);}
+ .navigation-pane .pane-resize-handle {display:none;}
+ .task-navigation {max-height:200px; border-right:0; border-bottom:1px solid var(--wao-line);}
+ .bounded-workspace {display:flex;flex-direction:column;}
+ .bounded-workspace .task-navigation {max-height:min(36dvh,220px);flex-shrink:0;padding-top:0;}
+ .bounded-workspace .workspace-main {flex:1;}
+ button {min-height:44px;}
+}
 .bounded-workspace :deep(.checklist-layout.popup-detail) { display:grid; overflow:hidden; }
 .bounded-workspace :deep(.popup-detail .checklist-list-pane) { height:auto; min-height:0; }
 .bounded-workspace :deep(.checklist-layout.detail-collapsed) { display:grid; overflow:hidden; }

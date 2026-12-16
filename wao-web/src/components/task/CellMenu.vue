@@ -9,7 +9,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
  * 第一次按 Esc、点菜单外任意处或滚动页面都会收起，Esc 不会再冒泡去关掉外层弹框。
  */
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ anchor: HTMLElement | null; minWidth?: number; customContent?: boolean; alignEnd?: boolean }>()
+const props = defineProps<{ anchor: HTMLElement | null; minWidth?: number; customContent?: boolean; alignEnd?: boolean; fitContent?: boolean }>()
 const emit = defineEmits<{ close: []; ready: [] }>()
 const menu = ref<HTMLElement | null>(null)
 const theme = ref<string | undefined>()
@@ -23,7 +23,7 @@ function place() {
   theme.value = anchor.closest('[data-wao-theme]')?.getAttribute('data-wao-theme') ?? undefined
   const rect = anchor.getBoundingClientRect()
   const height = el.offsetHeight
-  const minWidth = Math.min(Math.max(rect.width, props.minWidth ?? 0), window.innerWidth - 16)
+  const minWidth = Math.min(Math.max(props.fitContent ? 0 : rect.width, props.minWidth ?? 0), window.innerWidth - 16)
   const width = Math.min(Math.max(el.offsetWidth, minWidth), window.innerWidth - 16)
   const below = rect.bottom + 4
   const preferredTop = below + height > window.innerHeight - 8 && rect.top - height - 4 > 8 ? rect.top - height - 4 : below
@@ -41,7 +41,7 @@ function onKey(event: KeyboardEvent) {
     buttons[next]?.focus()
     return
   }
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   event.stopPropagation()
   emit('close')

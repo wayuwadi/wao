@@ -166,9 +166,11 @@ describe('useTaskNlQueueStore & TaskNlQueueMenu', () => {
     await flushPromises()
 
     expect(toastMock).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('AI 需核对 (1)')
+    expect(wrapper.find('.nl-queue-trigger').exists()).toBe(false)
+    expect(wrapper.find('.nl-queue-panel').exists()).toBe(false)
+    const anchor = document.createElement('button')
 
-    await wrapper.get('.nl-queue-trigger').trigger('click')
+    wrapper.vm.openAt(anchor)
     await flushPromises()
 
     expect(wrapper.text()).toContain('延后到周五')
@@ -177,13 +179,13 @@ describe('useTaskNlQueueStore & TaskNlQueueMenu', () => {
     await wrapper.get('.nl-task-link').trigger('click')
     expect(uiStore.openTask).toHaveBeenCalledWith('t-done')
 
-    await wrapper.get('.nl-queue-trigger').trigger('click')
+    wrapper.vm.openAt(anchor)
     await flushPromises()
     const conflictBtn = wrapper.findAll('button').find((b) => b.text() === '核对并应用')!
     await conflictBtn.trigger('click')
     expect(wrapper.emitted('resolve-conflict')?.[0]?.[0]).toEqual(conflictJob)
 
-    await wrapper.get('.nl-queue-trigger').trigger('click')
+    wrapper.vm.openAt(anchor)
     await flushPromises()
     const retryBtn = wrapper.findAll('button').find((b) => b.text() === '重新提交')!
     await retryBtn.trigger('click')

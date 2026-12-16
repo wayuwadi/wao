@@ -136,7 +136,7 @@ describe('TaskDrawer', () => {
     const props = w.get('.detail-properties')
     const rows = () => props.findAll('.prop-row').map(row => row.get('.prop-key').text())
     const before = rows()
-    for (const label of ['状态', '优先级', '负责人', '分组']) {
+    for (const label of ['状态', '优先级', '负责人']) {
       const row = props.findAll('.prop-row').find(row => row.get('.prop-key').text() === label)!
       await row.get('button').trigger('click')
       expect(props.find('.menu-mask').exists()).toBe(true)
@@ -1397,17 +1397,14 @@ describe('TaskDrawer', () => {
   })
 
 
-  it('属性栏能改任务分组——手机上拖不动，只能从这里挪', async () => {
+  it('属性栏保留所属清单，隐藏旧表格分组', async () => {
     ui.openTask(taskId)
     await data.setTaskGroups(data.tasks[0]!.project, [{ id: 'g1', name: '证件' }, { id: 'g2', name: '装修' }])
     const w = mountDrawer()
     await w.vm.$nextTick()
 
-    const groupRow = w.findAll('.prop-row').find((r) => r.text().startsWith('分组'))!
-    await groupRow.find('.owner-btn').trigger('click')
-    document.querySelectorAll<HTMLButtonElement>('.cell-menu .pmenu-item')[1]!.click()
-    await flushPromises()
-
-    expect(data.taskById(taskId)!.groupId).toBe('g2')
+    const keys = w.findAll('.prop-key').map(r => r.text())
+    expect(keys).toContain('所属清单')
+    expect(keys).not.toContain('分组')
   })
 })

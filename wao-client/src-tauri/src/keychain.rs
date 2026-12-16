@@ -14,6 +14,15 @@ pub(super) enum Keychain {
 }
 
 impl Keychain {
+    pub(super) fn local_secret(
+        &mut self,
+        _root: &std::path::Path,
+        id: &str,
+        new: bool,
+    ) -> Result<String> {
+        self.secret(id, new)
+    }
+
     pub(super) fn secret(&mut self, id: &str, new: bool) -> Result<String> {
         #[cfg(windows)]
         return super::windows_vault::secret(id, new);

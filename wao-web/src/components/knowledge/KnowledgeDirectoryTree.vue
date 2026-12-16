@@ -16,6 +16,7 @@ const emit = defineEmits<{
   open: [id: string]
   toggle: [key: string, expanded: boolean]
   preload: [id: string]
+  context: [event: MouseEvent | KeyboardEvent, node: DirectoryNode]
 }>()
 const tree = ref<HTMLElement | null>(null)
 const focused = ref('')
@@ -67,6 +68,12 @@ function preload(node: DirectoryNode) { if (node.kind === 'doc') emit('preload',
 function onFocus(node: DirectoryNode) { focused.value = node.key; preload(node) }
 function onKey(event: KeyboardEvent, node: DirectoryNode) {
   if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    event.stopPropagation()
+    emit('context', event, node)
+    event.preventDefault()
+    return
+  }
   const index = visibleNodes.value.findIndex(item => item.key === node.key)
   let target: DirectoryNode | undefined
   switch (event.key) {
@@ -105,7 +112,7 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
       :aria-posinset="siblingPositions.get(node.key)?.position" :aria-setsize="siblingPositions.get(node.key)?.size"
       :tabindex="focused === node.key ? 0 : -1" :data-tree-key="node.key" :title="node.title"
       :style="{ '--tree-depth': Math.min(node.depth, 8) }"
-      @focus="onFocus(node)" @pointerenter="preload(node)" @click="activate(node)" @keydown="onKey($event, node)">
+      @contextmenu.stop="emit('context', $event, node)" @focus="onFocus(node)" @pointerenter="preload(node)" @click="activate(node)" @keydown="onKey($event, node)">
       <span class="tree-caret" aria-hidden="true" @click.stop="toggle(node)">
         <i v-if="node.hasChildren" :class="isExpanded(node) ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" />
       </span>

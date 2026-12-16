@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watchEffect } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
+import CommentComposerBox from './CommentComposerBox.vue'
 import CommentImageThumbnail from './CommentImageThumbnail.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { useTaskCommentComposer } from '@/composables/taskCommentComposer'
@@ -10,7 +11,6 @@ import { commentParts } from '@/utils/taskCommentContent'
 const props = defineProps<{
   taskId: string
   subId?: string
-  autoFocus?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,7 +42,6 @@ const {
 } = useTaskCommentComposer(props.taskId, props.subId)
 
 const focused = ref(false)
-const imageInput = ref<HTMLInputElement | null>(null)
 const draftImages = computed(() =>
   commentParts(draft.value).flatMap(part => (part.image ? [part.image] : [])),
 )
@@ -60,11 +59,7 @@ watchEffect(() => {
   )
 })
 
-onMounted(() => {
-  if (props.autoFocus) {
-    void nextTick(() => compose.value?.focus({ preventScroll: true }))
-  }
-})
+defineExpose({ focus: () => compose.value?.focus({ preventScroll: true }) })
 
 async function handleSend() {
   if (await send()) {
@@ -95,7 +90,7 @@ function openProblemDetail() {
 
 <template>
   <div class="quick-composer" @click.stop>
-    <div class="quick-compose-box">
+    <CommentComposerBox class="quick-compose-box" :busy="busy" :uploading="imageUploading" :pending="awaitingTaskSave" :empty="!draft.trim()" @image="chooseImage" @send="handleSend">
       <div v-if="mentionPeople.length" class="quick-mentions" aria-label="提及成员">
         <button
           v-for="person in mentionPeople"
@@ -110,9 +105,9 @@ function openProblemDetail() {
       <textarea
         ref="compose"
         v-model="draft"
-        rows="2"
+        rows="1"
         aria-label="快速评论"
-        placeholder="快速写条评论… Enter 发送，@提及"
+        placeholder="留下评论…" title="Enter 发送，Shift + Enter 换行，@ 提及成员"
         :disabled="busy || imageUploading || awaitingTaskSave"
         @focus="focused = true"
         @blur="focused = false"
@@ -130,31 +125,7 @@ function openProblemDetail() {
           @preview="emit('preview-image', $event)"
         />
       </div>
-      <div class="quick-compose-bar">
-        <input ref="imageInput" type="file" accept="image/*" hidden @change="chooseImage" />
-        <button
-          type="button"
-          class="quick-image-button"
-          aria-label="添加评论图片"
-          title="添加评论图片"
-          :disabled="busy || imageUploading || awaitingTaskSave"
-          @click="imageInput?.click()"
-        >
-          <i :class="imageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'" aria-hidden="true" />
-        </button>
-        <span class="quick-compose-hint">Shift+Enter 换行</span>
-        <WaoButton
-          class="quick-send-button"
-          variant="primary"
-          aria-label="发送评论"
-          :loading="busy"
-          :disabled="!draft.trim() || imageUploading || awaitingTaskSave"
-          @click="handleSend"
-        >
-          {{ busy ? '发送中' : '发送' }}
-        </WaoButton>
-      </div>
-    </div>
+    </CommentComposerBox>
     <p v-if="errorMessage" class="quick-error" role="alert">{{ errorMessage }}</p>
     <div v-if="hasTaskSaveError" class="quick-retry">
       <WaoButton
@@ -174,19 +145,6 @@ function openProblemDetail() {
   margin-top: var(--wao-space-2);
   padding-top: var(--wao-space-2);
   border-top: 1px solid var(--wao-line);
-}
-.quick-compose-box {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
-}
-.quick-compose-box:focus-within {
-  border-color: var(--wao-primary);
 }
 .quick-mentions {
   position: absolute;
@@ -214,62 +172,10 @@ function openProblemDetail() {
 .quick-mentions button:focus-visible {
   background: var(--wao-primary-soft);
 }
-.quick-compose-box textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  max-height: 120px;
-  padding: 2px 0;
-  border: 0;
-  resize: vertical;
-  background: transparent;
-  color: var(--wao-text);
-  font: 400 var(--wao-font-body)/1.5 var(--wao-font);
-  outline: none;
-}
 .quick-draft-images {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-.quick-compose-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.quick-image-button {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  background: transparent;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-section);
-  cursor: pointer;
-}
-.quick-image-button:hover:not(:disabled),
-.quick-image-button:focus-visible {
-  background: var(--wao-bg-hover);
-  color: var(--wao-primary-text);
-}
-.quick-image-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.quick-compose-hint {
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-caption);
-  margin-right: auto;
-  user-select: none;
-}
-.quick-send-button {
-  min-height: 28px;
-  padding: 2px 12px;
-  font-size: var(--wao-font-caption);
 }
 .quick-error {
   margin: 4px 0 0;
@@ -283,16 +189,5 @@ function openProblemDetail() {
   min-height: 28px;
   padding: 2px 8px;
   font-size: var(--wao-font-caption);
-}
-@media (max-width: 760px) {
-  .quick-compose-box textarea {
-    font-size: var(--wao-font-card-title);
-  }
-}
-@media (pointer: coarse) {
-  .quick-image-button,
-  .quick-send-button {
-    min-height: 36px;
-  }
 }
 </style>

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { recordWater, type Participant, type Room } from '@/api/conversations'
 import { useWallClock } from '@/composables/now'
 import { toast } from '@/composables/toast'
-import { useConversationOutbox } from '@/stores/conversationOutbox'
+import { useWaterReminder } from '@/stores/waterReminder'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { absoluteTime, clockTime } from '@/utils/time'
@@ -13,25 +13,15 @@ const session = useSessionStore()
 const member = session.userId
 const account = session.account?.accountId
 const store = useConversations()
-const outbox = useConversationOutbox()
+const water = useWaterReminder()
+const reminder = computed(() => water.waterReminderStatus(props.room))
 const saving = ref(false)
-const reminder = ref('')
-const reminderLabel = computed(() => {
-  if (!reminder.value) return '提醒喝水'
-  const entry = outbox.entries.find(item => item.draft.nonce === reminder.value)
-  if (entry?.status === 'failed') return '发送失败'
-  return entry && !entry.seq ? '发送中…' : '已提醒'
-})
 const confirmed = ref(0)
 const now = ref(new Date())
 useWallClock(now)
 
 let alive = true
-let cooldown: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => {
-  alive = false
-  clearTimeout(cooldown)
-})
+onBeforeUnmount(() => { alive = false })
 const active = () => alive && props.room.direct && member && member === session.userId &&
   account === session.account?.accountId && !session.recoveryRequired
 
@@ -61,17 +51,6 @@ async function drink() {
   }
 }
 
-function remind() {
-  if (!active() || reminder.value) return
-  // 单独入队，不借用输入框的草稿、附件、回复或发送标识。
-  reminder.value = crypto.randomUUID()
-  outbox.enqueue(props.room, {
-    nonce: reminder.value,
-    body: '[喝水]记得喝水呀～',
-    richBody: '<p><span data-chat-emoji="WAO_WATER" aria-label="喝水">[喝水]</span>记得喝水呀～</p>',
-  }, undefined, 'send')
-  cooldown = setTimeout(() => { reminder.value = '' }, 10_000)
-}
 </script>
 
 <template>
@@ -82,7 +61,7 @@ function remind() {
         <span class="water-who">对方</span><span>{{ other.text }}</span>
       </template>
       <button type="button" class="water-action" :disabled="!!reminder" aria-label="提醒对方喝水"
-        :title="'给' + peer.name + '发送喝水提醒'" @click="remind">{{ reminderLabel }}</button>
+        :title="'给' + peer.name + '发送喝水提醒'" @click="active() && water.remindWater(room)">{{ reminder || '提醒喝水' }}</button>
     </div>
     <div v-if="mine?.lastWaterAt != null" class="water-person" :title="'我 · ' + own.title">
       <i class="ri-drop-fill" aria-hidden="true" />

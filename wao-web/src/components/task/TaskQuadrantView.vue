@@ -2,8 +2,8 @@
 import TaskBranchToggle from '@/components/task/TaskBranchToggle.vue'
 import { useQuadrantFolds } from '@/composables/quadrantFolds'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
+import TaskRowLabels from './TaskRowLabels.vue'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
-import TaskCommentPreview from './TaskCommentPreview.vue'
 import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
 import { useToday } from '@/composables/now'
 import { useTaskPinsStore } from '@/stores/taskPins'
@@ -213,10 +213,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 @click="locateParent($event, task.id)">↳</button>
               <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                 :count="task.descendantCount" @toggle="toggleFold(task.id)" />
-              <TaskCommentPreview v-slot="{ triggerAttrs }" :title="task.title" :comments="task.comments"
-                :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId">
-                <button v-bind="triggerAttrs" class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
-              </TaskCommentPreview>
+              <button class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
                 :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
               <TaskFollowUpLabel :task="task" :today="today"
@@ -225,6 +222,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <span v-if="task.contextOnly" class="save-hint" title="仅展示父子关系，不计入本象限数量">父任务</span>
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>
               <div class="quadrant-meta">
+                <TaskRowLabels :tags="labels.get(itemActions.source(task.id).taskId, itemActions.source(task.id).subId).tags" />
                 <span v-if="task.start || task.startAt" class="quadrant-execution">{{ taskExecutionLabel(task, data.today) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
                 <span v-if="task.status !== '待办' && task.status !== '已完成'" class="quadrant-status">{{ task.status }}</span>

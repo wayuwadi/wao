@@ -183,6 +183,20 @@ it('Mac 选择自动登录会启用钥匙串，账号和密码不落入网页存
   expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('sample-password')
   expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('demo@example.invalid')
 })
+it('Mac 开发版只提供会话续用，不要求记住账号密码', async () => {
+  const open = vi.fn().mockResolvedValue(account)
+  vi.stubGlobal('waoDesktop', { open, savedLogin: { sessionOnly: true, hint: async () => null, notice: '' } })
+  await setup()
+  expect(wrapper!.text()).not.toContain('记住密码')
+  await wrapper!.get('input[type=email]').setValue('demo@example.invalid')
+  await wrapper!.get('input[type=password]').setValue('sample-password')
+  await wrapper!.get('input[type=checkbox]').setValue(true)
+  await wrapper!.get('form').trigger('submit')
+  await flushPromises()
+  expect(open).toHaveBeenCalledWith({ email: 'demo@example.invalid', password: 'sample-password', remember: false, auto: true })
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('sample-password')
+})
+
 it('Mac 旧凭据不可用时保留账号和偏好，明确要求输入且不再次提交已存凭据', async () => {
   const open = vi.fn().mockResolvedValue(account)
   const email = 'demo@example.invalid'

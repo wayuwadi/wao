@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CommentComposerBox from './CommentComposerBox.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import type { ShareSource } from '@/utils/chatSnapshot'
 import TaskAlarmButton from './TaskAlarmButton.vue'
@@ -19,6 +20,7 @@ import { toast } from '@/composables/toast'
 // 不该压在首屏包里。
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
 import InlineSubtasks from '@/components/task/InlineSubtasks.vue'
+import TaskHashLabels from './TaskHashLabels.vue'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 import TaskTimeSettings from './TaskTimeSettings.vue'
@@ -89,10 +91,10 @@ async function copyLocalTask() {
   toast(ok ? '本机任务内容已复制' : '复制失败，请重试')
 }
 
-const menu = ref<'status' | 'pr' | 'owner' | 'participants' | 'prop' | 'share' | 'group' | 'type' | null>(null)
+const menu = ref<'status' | 'pr' | 'owner' | 'participants' | 'prop' | 'share' | 'type' | null>(null)
 const typeAnchor = ref<HTMLButtonElement | null>(null)
 const propertyMenuAnchor = ref<HTMLElement | null>(null)
-function togglePropertyMenu(kind: 'status' | 'pr' | 'owner' | 'group', event: MouseEvent) {
+function togglePropertyMenu(kind: 'status' | 'pr' | 'owner', event: MouseEvent) {
   propertyMenuAnchor.value = event.currentTarget as HTMLElement
   menu.value = menu.value === kind ? null : kind
 }
@@ -109,7 +111,6 @@ function leaveCommentSection(event: FocusEvent) {
     composerExpanded.value = false
   }
 }
-const commentImageInput = ref<HTMLInputElement | null>(null)
 const commentImageUploading = ref(false)
 async function uploadCommentImage(file: File) {
   if (commentImageUploading.value || !task.value) return
@@ -567,6 +568,7 @@ function editTitle(e: Event) {
   if (task.value) data.patchTask(task.value.id, { title: (e.target as HTMLTextAreaElement).value })
   growTaskTitle()
 }
+const labelEditor = ref<InstanceType<typeof TaskLabelEditor>>()
 const taskTitleArea = ref<HTMLTextAreaElement | null>(null)
 function growTaskTitle() {
   const el = taskTitleArea.value
@@ -874,18 +876,6 @@ function toggleParticipant(id: string) {
   }, `${selected ? '移除了' : '添加了'}参与人「${memberName}」`)
 }
 
-// ---- 任务分组 ----
-// 手机上没法拖拽，分组只能在这里改；桌面上从属性栏改也比拖回列表快。
-const taskGroups = computed(() => (task.value ? data.taskGroupsOf(task.value.project) : []))
-const currentGroup = computed(() => {
-  const id = task.value?.groupId
-  return taskGroups.value.find((g) => g.id === id) ?? taskGroups.value[0]
-})
-function setGroup(id: string) {
-  const t = task.value
-  if (t) data.moveTaskToGroup(t.id, id)
-  menu.value = null
-}
 /**
  * 改开始 / 截止日期。
  *
@@ -1199,6 +1189,7 @@ async function uploadAttachment(event: Event) {
           <div class="main detail-title">
             <textarea v-if="openSub" ref="subTitleArea" class="title-input" :class="{ done: openSub.done }" rows="1" :value="openSub.text" aria-label="子任务名称" placeholder="子任务名称" @input="editSubTitle" @keydown.enter.prevent></textarea>
             <textarea v-else ref="taskTitleArea" class="title-input" rows="1" :value="task.title" aria-label="任务名称" @input="editTitle"></textarea>
+            <TaskHashLabels :key="detailContextKey" :anchor="openSub ? subTitleArea : taskTitleArea" :editor="labelEditor" />
           </div>
         </template>
         <template #tools>
@@ -1213,7 +1204,7 @@ async function uploadAttachment(event: Event) {
                 </CellMenu>
               </div>
               <TaskAlarmButton v-if="!detailIsNote" :task-id="task.id" :sub-id="openSubId" />
-              <TaskLabelEditor :key="task.id + (openSubId ?? '')" :task-id="task.id" :sub-id="openSubId ?? undefined" inline />
+              <TaskLabelEditor ref="labelEditor" :key="task.id + (openSubId ?? '')" :task-id="task.id" :sub-id="openSubId ?? undefined" inline />
               <WaoButton class="ai-update-trigger" variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
             </div>
         </template>
@@ -1232,10 +1223,10 @@ async function uploadAttachment(event: Event) {
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
-              <MarkdownEditor markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar
+              <MarkdownEditor hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare
                 v-model="subDesc"
                 slash-commands
-                placeholder="添加描述…支持 / 命令和粘贴图片"
+                placeholder="添加描述，输入 / 插入内容"
                 :min-height="compact ? 144 : 240"
                 :hide-character-count="compact"
                 @upload-image="onSubImage"
@@ -1260,10 +1251,10 @@ async function uploadAttachment(event: Event) {
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
-              <MarkdownEditor markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar
+              <MarkdownEditor hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare
                 v-model="desc"
                 slash-commands
-                placeholder="添加描述…支持 / 命令和粘贴图片"
+                placeholder="添加描述，输入 / 插入内容"
                 :min-height="compact ? 144 : 240"
                 :hide-character-count="compact"
                 @upload-image="onTaskImage"
@@ -1354,19 +1345,15 @@ async function uploadAttachment(event: Event) {
           <!-- 评论：跟着当前查看的任务 / 子任务 -->
           <div class="task-comments" :class="{ 'composer-expanded': composerExpanded || commentText.length > 0 }" @focusout="leaveCommentSection">
             <h3 class="comments-title">评论<span v-if="comments.length" class="side-count wao-tabular">{{ comments.length }}</span></h3>
-            <div class="comment-input" @focusin="composerExpanded = true">
-              <div class="ci-wrap">
-                <textarea ref="compose" v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="写条评论，记录最新进展…" @focus="findMention" @input="findMention" @click="findMention" @keydown.esc="dismissMention" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
+            <CommentComposerBox class="comment-input" :busy="sendingComment" :uploading="commentImageUploading" :empty="!commentText.trim()"
+              @focusin="composerExpanded = true" @image="chooseCommentImage" @send="sendComment">
+                <textarea ref="compose" v-model="commentText" rows="1" aria-label="评论内容" :disabled="sendingComment" placeholder="留下评论…" @focus="findMention" @input="findMention" @click="findMention" @keydown.esc="dismissMention" @keydown="commentKey" @paste="pasteCommentImage"></textarea>
                 <div v-if="mentionPeople.length" class="mention-menu">
                   <button v-for="member in mentionPeople" :key="member.id" type="button" @mousedown.prevent @click="chooseMention(member.name)">
                     <span :style="{ background: member.color }">{{ member.initial }}</span>{{ member.name }}
                   </button>
                 </div>
-                <input ref="commentImageInput" type="file" accept="image/*" hidden @change="chooseCommentImage" />
-                <button type="button" class="text-btn" aria-label="添加评论图片" :disabled="sendingComment || commentImageUploading" @click="commentImageInput?.click()"><i :class="commentImageUploading ? 'ri-loader-4-line spin' : 'ri-image-add-line'"></i></button>
-                <button type="button" class="send" :disabled="!commentText.trim() || sendingComment || commentImageUploading" :aria-label="sendingComment ? '发送中' : '发送评论'" @click="sendComment"><i :class="sendingComment ? 'ri-loader-4-line spin' : 'ri-send-plane-2-line'"></i>{{ sendingComment ? '发送中' : '发送' }}</button>
-              </div>
-            </div>
+            </CommentComposerBox>
             <p class="comment-help">Enter 发送 · Shift + Enter 换行<span> · @成员名 通知对方</span></p>
             <div v-if="comments.length" ref="commentList" class="comment-list">
               <div v-for="cm in comments" :key="cm.comment.id ?? cm.index" class="comment"
@@ -1550,18 +1537,6 @@ async function uploadAttachment(event: Event) {
           <div class="prop-row">
             <span class="prop-key">所属清单</span>
             <button class="proj-btn" @click="gotoProject"><span class="pdot" :style="{ background: tv.projColor }"></span><span class="ellip">{{ tv.projName }}</span></button>
-          </div>
-          <div class="prop-row">
-            <span class="prop-key">分组</span>
-            <button class="owner-btn" title="分组视图里这条任务归在哪一堆" @click="togglePropertyMenu('group', $event)">
-              <i class="ri-folder-2-line group-ico"></i><span class="ellip">{{ currentGroup?.name ?? '未分组' }}</span><i class="ri-arrow-down-s-line"></i>
-            </button>
-            <CellMenu v-if="menu === 'group'" :anchor="propertyMenuAnchor" :min-width="150" @close="menu = null">
-              <button v-for="g in taskGroups" :key="g.id" class="pmenu-item" :aria-pressed="currentGroup?.id === g.id" @click="setGroup(g.id)">
-                <span class="pmenu-name">{{ g.name }}</span>
-                <i v-if="currentGroup?.id === g.id" class="ri-check-line chk"></i>
-              </button>
-            </CellMenu>
           </div>
           <!-- 关联：任务与子任务都能关联文档，放在属性栏里随手可见 -->
           <div class="prop-section side-relations">
@@ -1784,10 +1759,7 @@ async function uploadAttachment(event: Event) {
   outline: none;
   font-family: inherit;
 }
-.c-edit-input:focus {
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.12);
-}
+.c-edit-input:focus { border-color: var(--wao-line-strong); }
 .c-edit-ops {
   margin-top: 4px;
   display: flex;
@@ -2435,51 +2407,6 @@ async function uploadAttachment(event: Event) {
   color: var(--wao-text-2);
   line-height: 1.7;
 }
-.comment-input {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-}
-.ci-wrap {
-  flex: 1;
-  display: flex;
-  gap: 8px;
-  position: relative;
-}
-.ci-wrap input {
-  flex: 1;
-  height: 34px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 9px;
-  padding: 0 11px;
-  font-size: var(--wao-font-body);
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  outline: none;
-}
-.ci-wrap input:focus {
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 3px rgba(67, 88, 214, 0.12);
-}
-.send {
-  height: 34px;
-  padding: 0 13px;
-  background: var(--wao-primary);
-  color: #fff;
-  border: none;
-  border-radius: 9px;
-  font-size: var(--wao-font-body);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.send:hover:not(:disabled) {
-  background: var(--wao-primary-hover);
-}
-.send i {
-  font-size: 13px;
-}
 .mention-menu { font: 400 var(--wao-font-body)/1.5 var(--wao-font); position: absolute; z-index: 8; left: 0; right: 62px; bottom: 38px; background: var(--wao-bg-card); border: 1px solid var(--wao-line-control); border-radius: 8px; box-shadow: var(--wao-shadow-pop); padding: 4px; }
 .mention-menu button { font: inherit; color: var(--wao-text-2); min-height: 34px; width: 100%; border: 0; background: transparent; text-align: left; padding: 6px; display:flex; align-items:center; gap: 7px; border-radius: 6px; cursor:pointer; }
 .mention-menu button:hover { background: var(--wao-primary-soft); }
@@ -2933,25 +2860,14 @@ async function uploadAttachment(event: Event) {
   .check-row {
     min-height: 32px;
   }
-  .comment-input {
-    align-items: flex-start;
-  }
-  .ci-wrap {
-    flex-wrap: wrap;
-  }
-  .ci-wrap input {
-    min-width: 0;
-  }
-  .send {
-    margin-left: auto;
-  }
+
 }
 .side-relations .attach-list { margin: 4px 0 2px; }
 .side-relations .attach { padding: 6px 8px; }
 .detail-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
 .detail-kicker .ai-update-trigger { flex-shrink: 0; white-space: nowrap; }
 .detail-kicker .type-line { margin: 0; flex-shrink: 0; font-size: var(--wao-font-body); color: var(--wao-text-3); }
-.detail-kicker :deep(.task-labels) { flex: 0 1 auto; min-width: 0; margin: 0; flex-wrap: nowrap; }
+.detail-kicker :deep(.task-labels) { flex: 0 1 auto; min-width: 0; margin: 0; flex-wrap: wrap; }
 .detail-kicker :deep(.task-labels > button) { color: var(--wao-text-3); }
 .detail-kicker :deep(.label-chip) { font-size: var(--wao-font-help, 13px); }
 .work-item-type { min-height: 32px; padding: 4px var(--wao-space-1); border-color: transparent; background: transparent; font-size: var(--wao-font-body); }
@@ -2984,12 +2900,6 @@ async function uploadAttachment(event: Event) {
 .task-comments .c-text img { display: block; max-width: min(100%, 360px); max-height: 360px; object-fit: contain; }
 .task-comments .c-text { font-size: var(--wao-font-body); line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
 .task-comments .c-av { width: 32px; height: 32px; font-size: var(--wao-font-help, 13px); }
-.task-comments .ci-wrap { min-width: 0; align-items: flex-end; }
-.task-comments .ci-wrap textarea { box-sizing: border-box; flex: 1; min-width: 0; min-height: 42px; resize: vertical; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: 400 var(--wao-font-body)/1.7 var(--wao-font); }
-.task-comments.composer-expanded .ci-wrap textarea { min-height: 88px; }
-.task-comments .ci-wrap textarea:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-.task-comments .ci-wrap textarea::placeholder { color: var(--wao-text-3); }
-.task-comments .send { min-height: 36px; font-size: var(--wao-font-body); border-radius: var(--wao-radius-control); }
 .task-comments .mention-menu { right: 0; bottom: 100%; max-height: 200px; overflow: auto; }
 .comment-help { margin: var(--wao-space-1) 0 0; color: var(--wao-text-3); font-size: var(--wao-font-help, 13px); }
 .task-comments:not(.composer-expanded) .comment-help { display: none; }
@@ -3048,7 +2958,7 @@ async function uploadAttachment(event: Event) {
 @media (pointer: coarse) {
   .detail-kicker :deep(button), .props .prop-row > :is(button, input) { min-height: 44px; }
   .c-op { opacity: 1; min-width: 44px; min-height: 44px; }
-  .task-comments .send, .work-item-type, .props button, .props :deep(select), .props :deep(input), .detail-subtasks :deep(button), .detail-subtasks :deep(form input) { min-height: 44px; }
+  .work-item-type, .props button, .props :deep(select), .props :deep(input), .detail-subtasks :deep(button), .detail-subtasks :deep(form input) { min-height: 44px; }
 }
 .state-pill.sm { cursor: inherit; }
 .task-hierarchy-links { padding: 8px 24px; border-bottom: 1px solid var(--wao-line); font-size: var(--wao-font-body); }

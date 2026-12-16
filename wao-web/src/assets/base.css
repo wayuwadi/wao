@@ -91,6 +91,14 @@ button:disabled {
   background: transparent;
 }
 
+[data-scroll-indicator='idle']::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  [data-scroll-indicator] { scrollbar-color: var(--wao-line-strong) transparent; }
+  [data-scroll-indicator='idle'] { scrollbar-color: transparent transparent; }
+}
+
 /* 手机使用滑动浏览，避免桌面滚动条挤占正文和快捷标签。 */
 @media (max-width: 760px) {
   * {

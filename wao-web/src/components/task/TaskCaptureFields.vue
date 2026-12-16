@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { recognizeTaskTime, type CaptureFields } from '@/utils/taskCapture'
 import type { Project } from '@/types'
+import TaskLabelChip from './TaskLabelChip.vue'
+import { splitTaskTags } from '@/utils/taskLabelText'
 import WaoButton from '@/components/ui/WaoButton.vue'
 const props = defineProps<{ title: string; disabled?: boolean; saved?: boolean; projects?: Pick<Project, 'id' | 'name'>[] }>()
 const fields = defineModel<CaptureFields>({ required: true })
@@ -31,10 +33,15 @@ function apply() {
       <label>开始时间<input aria-label="开始时间" :value="fields.startAt" @input="update('startAt',$event)" type="datetime-local" :disabled="disabled || saved" /></label><label>结束时间<input aria-label="结束时间" :value="fields.endAt" @input="update('endAt',$event)" type="datetime-local" :disabled="disabled || saved" /></label>
       <label class="tags">标签<input :value="fields.tags" @input="update('tags',$event)" placeholder="用逗号分隔" :disabled="disabled" maxlength="820" /></label>
     </div><small>执行安排与截止日期独立；时间按上海时间记录。</small></details>
-    <small v-if="fields.start || fields.startAt || fields.due || fields.tags">{{ fields.startAt.replace('T',' ') || fields.start }}{{ fields.due ? ` · 截止 ${fields.due}` : '' }}{{ fields.tags ? ` · ${fields.tags}` : '' }}</small>
+    <small v-if="fields.start || fields.startAt || fields.due">{{ fields.startAt.replace('T',' ') || fields.start }}{{ fields.due ? ' · 截止 ' + fields.due : '' }}</small>
+    <div v-if="fields.tags" class="capture-tags">
+      <TaskLabelChip v-for="tag in splitTaskTags(fields.tags)" :key="tag" :tag="tag" removable :disabled="disabled"
+        @remove="fields={ ...fields, tags: splitTaskTags(fields.tags).filter(t=>t!==tag).join('，') }" />
+    </div>
   </div>
 </template>
 <style scoped>
+.capture-tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
 .capture-fields { font:400 var(--wao-font-help)/1.5 var(--wao-font); color:var(--wao-text-3); padding:var(--wao-space-1); }
 summary { cursor:pointer; min-height:28px; } .time-preview { display:flex; align-items:center; flex-wrap:wrap; gap:var(--wao-space-1); color:var(--wao-primary-text); }
 .field-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--wao-space-1); margin-block:var(--wao-space-1); }

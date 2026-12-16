@@ -362,10 +362,11 @@ h3 {
   border-top: 1px solid var(--wao-line);
 }
 /* Task descriptions use the same body size as subtasks, properties and comments. */
+.detail-scroll :deep(.writing) { --editor-outset: var(--wao-space-2); }
 .detail-scroll :deep(.md-body .tiptap) {
   font-size: var(--wao-font-body);
   line-height: var(--wao-line-body);
-  color: var(--wao-text-2);
+  color: var(--wao-text);
   overflow-wrap: anywhere;
 }
 .detail-scroll :deep(.md-body h1) { font-size: 1.5em; }
@@ -373,15 +374,7 @@ h3 {
 .detail-scroll :deep(.md-body h3) { font-size: 1.125em; }
 .detail-scroll :deep(.md-body h4) { font-size: 1em; }
 .detail-scroll :deep(.md-body p.is-editor-empty:first-child::before) { color: var(--wao-text-3); }
-.detail-scroll :deep(.image-actions) { position: static; justify-content: flex-end; padding: var(--wao-space-1); }
-.detail-scroll :deep(.image-upload) { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }
-/* 概览里正文和图片入口共用一行；上传错误仍独占整行，编辑器从不卸载。 */
-.overview-description :deep(.md-editor-wrap) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--wao-space-1); }
-.overview-description :deep(.md-body) { grid-area: 1 / 1; min-width: 0; }
-.overview-description :deep(.image-actions) { grid-column: 2; grid-row: 1; padding: 0; align-self: start; }
-.overview-description :deep(.image-upload) { min-height: 40px; border-color: transparent; background: transparent; }
-.overview-description :deep(.upload-queue) { grid-column: 1 / -1; }
-.overview-description :deep(.md-body .tiptap) { box-sizing: border-box; padding: var(--wao-space-1); }
+.overview-description :deep(.md-body .tiptap) { box-sizing: border-box; padding-block: var(--wao-space-1); }
 .detail-properties {
   box-sizing: border-box;
   flex: 0 0 clamp(264px, 26%, 320px);

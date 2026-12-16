@@ -50,14 +50,31 @@ it.each(['', '保存失败，输入已保留'])('保存结束恢复快速输入�
 it('保存期间主动切换到搜索后，不抢回快速输入焦点', async () => {
   const wrapper = header(), input = wrapper.get<HTMLInputElement>('[aria-label="添加任务"]')
   input.element.focus(); await wrapper.setProps({ creating: true })
+  await wrapper.get('.search-toggle').trigger('click')
   const search = wrapper.get<HTMLInputElement>('[aria-label="搜索任务"]')
   search.element.focus()
   await wrapper.setProps({ creating: false, quick: '' }); await flushPromises()
   expect(document.activeElement).toBe(search.element)
 })
 
+it('放大镜聚焦并选中已有关键词，失焦或按 Escape 不隐藏搜索框',async()=>{
+  const wrapper = header()
+  const search = wrapper.get<HTMLInputElement>('input[type="search"]')
+  await search.setValue('计划')
+  await wrapper.get('.search-toggle').trigger('click')
+  expect(document.activeElement).toBe(search.element)
+  expect([search.element.selectionStart,search.element.selectionEnd]).toEqual([0,2])
+  await search.trigger('keydown',{key:'Escape'})
+  expect(search.element.value).toBe('')
+  search.element.blur()
+  await flushPromises()
+  expect(wrapper.get('input[type="search"]').element).toBe(search.element)
+})
+
 it('清空任务搜索后焦点回到搜索框，可直接继续输入', async () => {
-  const wrapper = header(), search = wrapper.get<HTMLInputElement>('[aria-label="搜索任务"]')
+  const wrapper = header()
+  await wrapper.get('.search-toggle').trigger('click')
+  const search = wrapper.get<HTMLInputElement>('[aria-label="搜索任务"]')
   await search.setValue('旧关键词')
   const clear = wrapper.get<HTMLButtonElement>('[aria-label="清空搜索"]')
   clear.element.focus(); await clear.trigger('click'); await flushPromises()

@@ -229,6 +229,7 @@ const props = withDefaults(
     /** 保留斜线与选区能力，但不显示顶部格式工具栏。 */
     hideToolbar?: boolean
     /** 宿主在自己的操作栏显示字数时，避免编辑器重复占用一行。 */
+    hideImageButton?: boolean
     hideCharacterCount?: boolean
     /** 挂到 body 的菜单层级；全屏容器需显式提升，避免菜单被遮挡。 */
     menuZIndex?: number
@@ -906,7 +907,12 @@ const editor = useEditor({
     DocumentImage.configure({ inline: false, previewImages: props.previewImages, contextControls: props.imageContextControls, HTMLAttributes: { class: 'md-img' } }),
     IndentableTaskList,
     TaskItem.configure({ nested: true }),
-    Placeholder.configure({ placeholder: () => props.placeholder }),
+    Placeholder.configure({
+      placeholder: ({ node, editor }) => {
+        if (node.type.name === 'heading') return ['一级标题', '二级标题', '三级标题', '四级标题'][node.attrs.level - 1] ?? '标题'
+        return editor.isEmpty ? props.placeholder : '输入 / 插入内容'
+      },
+    }),
     DocumentMarkdown,
     TabIndent,
     WholeTableDeletion,
@@ -1812,7 +1818,8 @@ function dismissSlashMenu(event: Event) {
   if (!slashOpen.value) return
   const target = event.target as Node | null
   if (target && slashMenuEl.value?.contains(target)) return
-  if (event.type === 'pointerdown' && target && (shell.value?.contains(target) || props.toolbarTarget?.contains(target))) return
+  if (event.type === 'pointerdown' && target instanceof Element && target.closest('.block-drag-handle, [aria-label="插入内容块"]')
+    && (shell.value?.contains(target) || props.toolbarTarget?.contains(target))) return
   slashOpen.value = false
 }
 
@@ -2328,7 +2335,7 @@ function updateSlashMenu(e: Editor) {
   }
   const { $from } = e.state.selection
   const text = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
-  const match = /^\/([^\s/]*)$/.exec(text)
+  const match = e.state.selection.empty ? /^[／/]([^\s／/]*)$/.exec(text) : null
   if (match) positionSlashMenu()
   slashOpen.value = !!match
   slashFromInput.value = !!match
@@ -2339,6 +2346,14 @@ function updateSlashMenu(e: Editor) {
 function chooseSlash(action: SlashAction) {
   const e = editor.value
   if (!e || e.isDestroyed || props.readonly) return
+  if (slashFromInput.value) {
+    const { $from, empty } = e.state.selection
+    const prefix = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
+    if (!empty || !/^[／/]/.test(prefix) || prefix.slice(1) !== slashQuery.value) {
+      slashOpen.value = false
+      return
+    }
+  }
   if (blockInsertPosition.value !== null) {
     const pos = blockInsertPosition.value
     blockInsertPosition.value = null
@@ -2359,8 +2374,12 @@ function insertAtBlock(event: MouseEvent) {
   const e = editor.value, pos = blockPosition.value
   const node = e && pos >= 0 ? e.state.doc.nodeAt(pos) : null
   if (!e || !node || props.readonly) return
+  // An empty paragraph already provides the insertion point. Reuse it
+  // without creating a second blank line or changing content on dismissal.
+  const reuse = node.type.name === 'paragraph' && node.content.size === 0
+  if (reuse) e.commands.setTextSelection(pos + 1)
   toggleInsertMenu(event)
-  blockInsertPosition.value = pos + node.nodeSize
+  if (!reuse) blockInsertPosition.value = pos + node.nodeSize
 }
 
 function toggleInsertMenu(event?: MouseEvent) {
@@ -2897,7 +2916,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="shell" class="md" :class="{ ro: readonly, collab: peers.length > 0, bare }" @contextmenu="openImageMenu">
+  <div ref="shell" class="md" :class="{ ro: readonly, collab: peers.length > 0, bare, writing: advanced || slashCommands }" @contextmenu="openImageMenu">
     <ImageCopyMenu v-if="imageMenu" v-bind="imageMenu" @close="imageMenu = null">
       <form v-if="imageContextControls && imageControls && !readonly" class="note-image-menu" @submit.prevent="saveImageName">
         <header><b>图片操作</b><button type="button" aria-label="关闭图片操作" @click="imageMenu = null"><i class="ri-close-line"></i></button></header>
@@ -3027,6 +3046,16 @@ onBeforeUnmount(() => {
           :options="{ strategy: 'fixed', placement: 'top', offset: 8, flip: true, shift: { padding: 8 } }"
         >
           <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="hideSelectionMenu(); editor.commands.focus()">
+            <template v-if="advanced && selectedText && !linkSelectionActive">
+            <button type="button" title="粗体" aria-label="粗体" :aria-pressed="editor.isActive('bold')" @mousedown.prevent @click="editor.chain().focus().toggleBold().run()"><i class="ri-bold" aria-hidden="true"></i></button>
+            <button type="button" title="斜体" aria-label="斜体" :aria-pressed="editor.isActive('italic')" @mousedown.prevent @click="editor.chain().focus().toggleItalic().run()"><i class="ri-italic" aria-hidden="true"></i></button>
+            <button type="button" title="下划线" aria-label="下划线" :aria-pressed="editor.isActive('underline')" @mousedown.prevent @click="editor.chain().focus().toggleUnderline().run()"><i class="ri-underline" aria-hidden="true"></i></button>
+            <button type="button" title="删除线" aria-label="删除线" :aria-pressed="editor.isActive('strike')" @mousedown.prevent @click="editor.chain().focus().toggleStrike().run()"><i class="ri-strikethrough" aria-hidden="true"></i></button>
+            <button type="button" title="行内代码" aria-label="行内代码" :aria-pressed="editor.isActive('code')" @mousedown.prevent @click="editor.chain().focus().toggleCode().run()"><i class="ri-code-line" aria-hidden="true"></i></button>
+            <button type="button" class="selection-highlight" title="高亮背景颜色" aria-label="高亮背景颜色" :aria-pressed="editor.isActive('highlight')" @mousedown.prevent @click="editor.chain().focus().toggleHighlight({ color: '#fde2e2' }).run()"><i class="ri-mark-pen-line" aria-hidden="true"></i></button>
+            <button type="button" title="清除格式" aria-label="清除格式"  @mousedown.prevent @click="clearFormatting"><i class="ri-format-clear" aria-hidden="true"></i></button>
+            <span class="selection-divider" aria-hidden="true"></span>
+            </template>
             <button v-if="selectedText && !linkSelectionActive && !composing" type="button" title="查词或翻译" aria-label="查词或翻译" @mousedown.prevent @click="lookupSelection"><i class="ri-translate-2" aria-hidden="true"></i></button>
             <button type="button" title="添加到待办" aria-label="添加到待办" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" class="selection-task" @mousedown.prevent @click="addSelectionTask"><i class="ri-checkbox-circle-line" aria-hidden="true"></i></button>
             <button type="button" title="润色选中文字" aria-label="润色选中文字" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" @mousedown.prevent @click="startPolish"><i class="ri-magic-line" aria-hidden="true"></i></button>
@@ -3035,15 +3064,6 @@ onBeforeUnmount(() => {
             <button type="button" title="在新窗口打开链接" aria-label="在新窗口打开链接" v-if="selectionCanLink && linkSelectionActive" @mousedown.prevent @click="openActiveLink"><i class="ri-external-link-line" aria-hidden="true"></i></button>
             <button v-if="selectionCanLink && linkSelectionActive" type="button" aria-label="复制链接" title="复制链接" @mousedown.prevent @click="copyText(editor.getAttributes('link').href)"><i class="ri-file-copy-line" /></button>
             <button type="button" title="移除链接" aria-label="移除链接" v-if="selectionCanLink && linkSelectionActive" @mousedown.prevent @click="removeActiveLink"><i class="ri-link-unlink-m" aria-hidden="true"></i></button>
-            <template v-if="advanced && selectedText && !linkSelectionActive"><span class="selection-divider" aria-hidden="true"></span>
-            <button type="button" title="粗体" aria-label="粗体" :aria-pressed="editor.isActive('bold')" @mousedown.prevent @click="editor.chain().focus().toggleBold().run()"><i class="ri-bold" aria-hidden="true"></i></button>
-            <button type="button" title="斜体" aria-label="斜体" :aria-pressed="editor.isActive('italic')" @mousedown.prevent @click="editor.chain().focus().toggleItalic().run()"><i class="ri-italic" aria-hidden="true"></i></button>
-            <button type="button" title="下划线" aria-label="下划线" :aria-pressed="editor.isActive('underline')" @mousedown.prevent @click="editor.chain().focus().toggleUnderline().run()"><i class="ri-underline" aria-hidden="true"></i></button>
-            <button type="button" title="删除线" aria-label="删除线" :aria-pressed="editor.isActive('strike')" @mousedown.prevent @click="editor.chain().focus().toggleStrike().run()"><i class="ri-strikethrough" aria-hidden="true"></i></button>
-            <button type="button" title="行内代码" aria-label="行内代码" :aria-pressed="editor.isActive('code')" @mousedown.prevent @click="editor.chain().focus().toggleCode().run()"><i class="ri-code-line" aria-hidden="true"></i></button>
-            <button type="button" class="selection-highlight" title="高亮背景颜色" aria-label="高亮背景颜色" :aria-pressed="editor.isActive('highlight')" @mousedown.prevent @click="editor.chain().focus().toggleHighlight({ color: '#fde2e2' }).run()"><i class="ri-mark-pen-line" aria-hidden="true"></i></button>
-            <button type="button" title="清除格式" aria-label="清除格式"  @mousedown.prevent @click="clearFormatting"><i class="ri-format-clear" aria-hidden="true"></i></button>
-            </template>
             <template v-if="advanced && multipleCells(editor)"><span class="selection-divider" aria-hidden="true"></span>
             <button v-for="action in tableActions" :key="action.command" type="button" :title="action.label" :aria-label="action.label" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i></button>
             </template>
@@ -3115,6 +3135,7 @@ onBeforeUnmount(() => {
       />
       <DragHandle v-if="editor && advanced && !readonly" :editor="editor" :on-node-change="({ pos }) => blockPosition = pos" class="block-drag-handle">
         <button type="button" aria-label="在此块后插入内容" title="插入内容" @mousedown.prevent @click.stop="insertAtBlock"><i class="ri-add-line" aria-hidden="true"></i></button>
+        <span class="block-grip" title="拖动调整段落顺序" aria-hidden="true"><i class="ri-draggable"></i></span>
       </DragHandle>
       <Teleport to="body">
       <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
@@ -3137,7 +3158,7 @@ onBeforeUnmount(() => {
           <button v-if="upload.state === 'failed'" type="button" @click="removeFileUpload(upload.id)">移除</button>
         </div>
       </div>
-      <div v-if="!readonly && !articleImageKey" class="image-actions">
+      <div v-if="!readonly && !articleImageKey && !hideImageButton" class="image-actions">
         <button type="button" class="image-upload" title="从图册选择图片"
           aria-label="从图册选择图片" @mousedown.prevent @click="chooseImage">
           <i class="ri-image-add-line"></i><span>图片</span>
@@ -3582,7 +3603,7 @@ onBeforeUnmount(() => {
 @media (pointer: coarse) { .find-field input, .find-panel .find-icon, .find-panel :deep(.wao-button) { min-height: 44px; } }
 .selection-menu { display: flex; align-items: center; gap: 2px; width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--wao-line-strong) transparent; padding: 4px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
 .selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; width: 32px; height: 34px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
 .selection-menu button.selection-generate { flex-basis: auto; width: auto; gap: 4px; padding: 0 var(--wao-space-1); font-size: var(--wao-font-help); }
 .selection-menu :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .selection-divider { flex: 0 0 1px; height: 17px; background: var(--wao-line); margin: 0 4px; }
@@ -3607,11 +3628,12 @@ onBeforeUnmount(() => {
   font: var(--wao-font-body) / 1.5 var(--wao-font);
 }
 .slash-options { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
-.slash-option { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); font: inherit; text-align: left; cursor: pointer; }
-.slash-option:hover,.slash-option.active { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.slash-option { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); font: inherit; text-align: left; cursor: pointer; }
+.slash-option:hover,.slash-option.active { background: var(--wao-bg-hover); color: var(--wao-text); }
 .slash-option > i { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); font-size: var(--wao-font-section); }
-.slash-option span { min-width: 0; display: flex; flex-direction: column; }
-.slash-option b { font-size: var(--wao-font-body); font-weight: 500; }
+.slash-option span { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: var(--wao-space-1); }
+.slash-option small { text-align: right; }
+.slash-option b { flex: none; font-size: var(--wao-font-body); font-weight: 500; }
 .slash-option small,.slash-empty { color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .slash-empty { padding: var(--wao-space-2); text-align: center; }
 .slash-search { display: flex; flex-shrink: 0; align-items: center; gap: var(--wao-space-1); padding: 4px var(--wao-space-1); margin-bottom: 4px; border-bottom: 1px solid var(--wao-line); color: var(--wao-text-3); }
@@ -3621,7 +3643,6 @@ onBeforeUnmount(() => {
 .slash-footer { border-top: 1px solid var(--wao-line); }
 @media (pointer: coarse) { .advanced-toolbar button, .advanced-toolbar select, .tool-palette summary, .selection-menu button, .selection-language { min-height: 44px; min-width: 44px; } }
 .upload-queue { margin:8px 0; display:grid; gap:6px; }.upload-queue > div { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--wao-line); border-radius:8px; background:var(--wao-bg-sub); }.upload-queue > div.failed { border-color:color-mix(in srgb,var(--wao-danger-strong) 35%,var(--wao-line)); }.upload-queue span { min-width:0; flex:1; display:flex; flex-direction:column; }.upload-queue b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }.upload-queue small { color:var(--wao-text-weak); font-size:10px; }.upload-queue button { border:0; background:transparent; color:var(--wao-primary-text); font-size:11px; cursor:pointer; }
-.block-drag-handle { z-index: 9; display: flex; align-items: center; gap: 3px; padding: 3px; border: 1px solid var(--wao-line-control); border-radius: 7px; background: var(--wao-bg-card); color: var(--wao-text-weak); box-shadow: 0 4px 12px rgba(20,23,35,.1); cursor: grab; }
 .drawing-picker { padding: var(--wao-space-2); }
 .drawing-search { display: flex; align-items: center; gap: var(--wao-space-1); padding: 0 var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); color: var(--wao-text-3); }
 .drawing-search:focus-within { border-color: var(--wao-primary); }
@@ -4235,7 +4256,9 @@ onBeforeUnmount(() => {
   padding: 7px 9px;
   font-size: var(--wao-font-body);
   line-height: var(--wao-line-body);
-  color: var(--wao-text-2);
+  color: var(--wao-text);
+  caret-color: var(--wao-text);
+  overflow-wrap: anywhere;
   min-height: inherit;
 }
 .md.ro .md-body :deep(.tiptap) {
@@ -4248,21 +4271,27 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
 }
 .md-body :deep(p) {
-  margin: 0 0 8px;
+  margin: 0 0 .45em;
 }
-/* 空文档时显示 placeholder */
-.md-body :deep(p.is-editor-empty:first-child::before) {
+/* Tiptap decorates just the active block. Hints never enter the document. */
+.md-body :deep(p.is-editor-empty:first-child::before),
+.writing .md-body :deep(.tiptap.ProseMirror-focused > :is(p,h1,h2,h3,h4).is-empty::before) {
   content: attr(data-placeholder);
   float: left;
   height: 0;
   pointer-events: none;
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
+  font-weight: 400;
+  max-width: 100%;
+  white-space: nowrap;
+  clip-path: inset(0 0 -2em);
 }
 .md-body :deep(h2),
 .md-body :deep(h1),
 .md-body :deep(h3),
 .md-body :deep(h4) {
-  margin: 1.4em 0 0.5em;
+  margin: 1.2em 0 .4em;
+  letter-spacing: -.015em;
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
   line-height: var(--wao-line-heading);
@@ -4326,24 +4355,26 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  height: 1.8em;
+  height: 1.7em;
 }
 .md-body :deep(li[data-checked] > label input[type='checkbox']) {
   margin: 0;
   width: 1em;
   height: 1em;
+  accent-color: var(--wao-text);
   font: inherit;
 }
 .md-body :deep(li[data-checked] > div) { min-width: 0; flex: 1; }
 /* Strike only this item's paragraphs, not unfinished nested tasks. */
 .md-body :deep(li[data-checked][data-checked='true'] > div > p) {
   text-decoration: line-through;
+  color: var(--wao-text-3);
 }
 .md-body :deep(code) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  background: var(--wao-divider);
-  border-radius: 4px;
+  font-size: .9em;
+  background: var(--wao-bg-hover);
+  border-radius: var(--wao-radius-control);
   padding: 1px 5px;
 }
 .md-body :deep(pre:not(.code-block-pre)) {
@@ -4361,11 +4392,12 @@ onBeforeUnmount(() => {
   line-height: 1.7;
 }
 .md-body :deep(blockquote) {
-  margin: 0 0 8px;
-  padding: 2px 0 2px 12px;
-  border-left: 3px solid var(--wao-line);
-  color: var(--wao-text-3);
+  margin: .9em 0;
+  padding: .15em 0 .15em 1em;
+  border-left: 3px solid var(--wao-text);
+  color: var(--wao-text);
 }
+.md-body :deep(blockquote > :last-child) { margin-bottom: 0; }
 .md-body :deep(a) {
   color: var(--wao-primary-text);
   text-decoration: none;
@@ -4384,8 +4416,8 @@ onBeforeUnmount(() => {
 }
 .md-body :deep(hr) {
   border: none;
-  border-top: 1px solid var(--wao-divider);
-  margin: 12px 0;
+  border-top: 1px solid var(--wao-line);
+  margin: 1.5em 0;
 }
 .md-body :deep(aside[data-callout]) { margin: 12px 0; padding: 10px 13px; border-left: 4px solid var(--wao-primary); border-radius: 8px; background: var(--wao-primary-soft); }
 .md-body :deep(aside[data-callout='success']) { border-color:var(--wao-success); background:var(--wao-success-bg); }.md-body :deep(aside[data-callout='warning']) { border-color:var(--wao-warning); background:var(--wao-warning-bg); }.md-body :deep(aside[data-callout='danger']) { border-color:var(--wao-danger); background:var(--wao-danger-bg); }
@@ -4422,8 +4454,33 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
-.md-editor-wrap.block-controls { padding-inline:26px 6px; }
-.block-drag-handle { padding:0; border:0; box-shadow:none; background:transparent; }
-.block-drag-handle button { display:grid; place-items:center; width:22px; height:24px; padding:0; border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-3); cursor:pointer; }
-.block-drag-handle button:hover { color:var(--wao-primary-text); background:var(--wao-primary-soft); }
+/* Keep the handle inside the scrolling body. Use the host's existing margin
+   where possible, so a change of focus never moves the text. */
+.md-editor-wrap.block-controls { margin-inline-start: calc(-1 * var(--editor-outset, 0px)); }
+.block-controls .md-body { position: relative; padding-inline-start: 44px; }
+.block-drag-handle { display: flex; align-items: center; padding-right: 2px; color: var(--wao-text-3); cursor: grab; }
+.block-drag-handle button, .block-grip {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: inherit;
+  font-size: var(--wao-font-section);
+}
+.block-drag-handle button { cursor: pointer; }
+.block-grip { pointer-events: none; }
+.block-drag-handle button:hover, .block-drag-handle:hover .block-grip { color: var(--wao-text); background: var(--wao-bg-hover); }
+.block-drag-handle:active { cursor: grabbing; }
+.writing .image-upload { border: 0; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-help); }
+.writing .image-upload:hover { color: var(--wao-text); background: var(--wao-bg-hover); }
+@media (hover: none), (max-width: 600px) {
+  .md-editor-wrap.block-controls { margin-inline-start: 0; }
+  .block-controls .md-body { padding-inline-start: 0; }
+  .block-drag-handle { display: none; }
+  .writing .md-body :deep(.tiptap[contenteditable="true"]) { font-size: var(--wao-font-reading); }
+}
 </style>

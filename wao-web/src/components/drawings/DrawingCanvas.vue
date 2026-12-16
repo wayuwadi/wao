@@ -1139,7 +1139,16 @@ onBeforeUnmount(() => {
   background: var(--wao-primary-soft); color: var(--wao-primary-text);
 }
 .drawing-host :deep(.wao-drawing-text-format:focus-visible) { outline: 2px solid var(--wao-primary); }
-@container drawing-surface ((min-width: 1021px) and (max-width: 1350px)) or (max-width: 620px) {
+@media (pointer: fine) {
+  .drawing-host :deep(.wao-drawing-text-format),
+  .drawing-host :deep(.wao-drawing-selection-tools + .sidebar-trigger__label-element),
+  .drawing-host :deep(.wao-drawing-selection-tools + .sidebar-trigger__label-element .default-sidebar-trigger) {
+    min-width: 30px;
+    height: 30px;
+    padding-inline: 4px;
+  }
+}
+@container drawing-surface (max-width: 1350px) {
   .drawing-host :deep(.wao-drawing-text-format span), .drawing-host :deep(.wao-drawing-selection-tools + label .sidebar-trigger__label) { display: none; }
 }
 @container drawing-surface (min-width: 1100px) and (max-width: 1350px) {
@@ -1148,6 +1157,9 @@ onBeforeUnmount(() => {
 @container drawing-surface (max-width: 1020px) {
   .drawing-host :deep(.App-menu_top:has(.shapes-section) .layer-ui__wrapper__top-right:has(.wao-drawing-selection-tools)) {
     position: absolute; top: 52px; right: 0;
+  }
+  .drawing-host :deep(.App-menu_top:has(.wao-drawing-selection-tools) .App-toolbar .HintViewer) {
+    translate: 0 44px;
   }
   .flow-menu { top: 118px; max-height: calc(100% - 132px); z-index: 6; }
 }

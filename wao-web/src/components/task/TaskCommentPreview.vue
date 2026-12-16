@@ -10,20 +10,12 @@ import TaskCommentQuickComposer from './TaskCommentQuickComposer.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 import { absoluteTime, parseTimestamp } from '@/utils/time'
 
-const props = withDefaults(
-  defineProps<{
-    title: string
-    comments?: Comment[] | null
-    taskId?: string
-    subId?: string
-    triggerMode?: 'hover' | 'click'
-    autoFocusComposer?: boolean
-  }>(),
-  {
-    triggerMode: 'hover',
-    autoFocusComposer: false,
-  },
-)
+const props = defineProps<{
+  title: string
+  comments?: Comment[] | null
+  taskId?: string
+  subId?: string
+}>()
 
 const data = useDataStore()
 const session = useSessionStore()
@@ -41,9 +33,7 @@ const liveComments = computed(() => {
   }
   return props.comments
 })
-const hasComments = computed(() => !!liveComments.value?.length)
-const allowEmpty = computed(() => props.triggerMode === 'click' && canComment.value)
-const enabled = computed(() => hasComments.value || allowEmpty.value)
+const enabled = computed(() => !!liveComments.value?.length)
 
 const recent = computed(() =>
   (liveComments.value ?? [])
@@ -74,6 +64,8 @@ const listRef = ref<HTMLElement | null>(null)
 const pointerInPanel = ref(false)
 const composerActive = ref(false)
 const composerPending = ref(false)
+const composer = ref<InstanceType<typeof TaskCommentQuickComposer>>()
+const focusRequested = ref(false)
 let anchor: HTMLElement | null = null
 const id = useId()
 
@@ -82,25 +74,31 @@ function rememberAnchor(event: Event) {
 }
 function show(event: FocusEvent) {
   rememberAnchor(event)
-  if (props.triggerMode === 'hover' && !image.value) open.value = true
+  if (!image.value) open.value = true
 }
 function close() {
   open.value = false
+  focusRequested.value = false
   pointerInPanel.value = false
 }
 function onTriggerClick(event: MouseEvent) {
+  event.stopPropagation()
   rememberAnchor(event)
-  if (props.triggerMode === 'click') {
-    event.stopPropagation()
-    return
-  }
-  close()
+  open.value = true
+  focusRequested.value = canComment.value
 }
+// 首次点击要等浮层挂载，已悬停时可直接聚焦。只预览时保留原输入焦点。
+watch([composer, focusRequested], ([box, requested]) => {
+  if (box && requested) {
+    box.focus()
+    focusRequested.value = false
+  }
+}, { flush: 'post' })
 function onBlur(event: FocusEvent) {
   const next = event.relatedTarget as Node | null
   if (panel.value?.contains(next) || next === anchor) return
   if (pointerInPanel.value || composerPending.value || composerActive.value) return
-  if (props.triggerMode === 'hover') close()
+  close()
 }
 function enterImages(event: KeyboardEvent) {
   const first = panel.value?.querySelector<HTMLElement>('button:not(:disabled), textarea:not(:disabled)')
@@ -133,17 +131,9 @@ function onPanelKeydown(event: KeyboardEvent) {
 }
 function openChanged(value: boolean) {
   if (image.value) return
-  if (!value) {
-    if (composerPending.value) return
-    if (
-      props.triggerMode === 'hover' &&
-      (composerActive.value || document.activeElement === anchor || panel.value?.contains(document.activeElement))
-    ) {
-      return
-    }
-  }
-  open.value = value
-  if (!value) pointerInPanel.value = false
+  if (value) open.value = true
+  else if (!composerPending.value && !composerActive.value && document.activeElement !== anchor &&
+    !panel.value?.contains(document.activeElement)) close()
 }
 function preview(src: string) {
   image.value = src
@@ -191,33 +181,25 @@ watch(open, (visible, _, onCleanup) => {
   })
 })
 
-const triggerAttrs = computed(() =>
-  props.triggerMode === 'click'
-    ? {
-        'aria-describedby': open.value ? id : undefined,
-        'aria-expanded': open.value,
-        onClick: onTriggerClick,
-        onDragstart: close,
-      }
-    : {
-        'aria-describedby': open.value ? id : undefined,
-        onFocus: show,
-        onBlur,
-        onKeydown: enterImages,
-        onMouseenter: rememberAnchor,
-        onClick: onTriggerClick,
-        onDragstart: close,
-      },
-)
+const triggerAttrs = computed(() => ({
+  'aria-describedby': open.value ? id : undefined,
+  'aria-expanded': open.value,
+  onFocus: show,
+  onBlur,
+  onKeydown: enterImages,
+  onMouseenter: rememberAnchor,
+  onClick: onTriggerClick,
+  onDragstart: close,
+}))
 </script>
 
 <template>
   <Popover
     v-if="enabled"
     :open="open"
-    :trigger="triggerMode"
+    trigger="hover"
     placement="bottomLeft"
-    :mouse-enter-delay="triggerMode === 'hover' ? 0.3 : 0"
+    :mouse-enter-delay="0.3"
     :arrow="false"
     destroy-tooltip-on-hide
     @update:open="openChanged"
@@ -247,13 +229,12 @@ const triggerAttrs = computed(() =>
             </div>
           </li>
         </ol>
-        <p v-else class="comment-empty">暂无评论，写条跟进吧</p>
         <TaskCommentQuickComposer
           v-if="canComment && taskId"
           :key="`${taskId}:${subId ?? ''}`"
           :task-id="taskId"
           :sub-id="subId"
-          :auto-focus="autoFocusComposer"
+          ref="composer"
           @active-change="composerActive = $event"
           @pending-change="composerPending = $event"
           @preview-image="preview"
@@ -317,10 +298,5 @@ const triggerAttrs = computed(() =>
   margin: 0;
   white-space: pre-wrap;
   -webkit-line-clamp: 6;
-}
-.comment-empty {
-  margin: var(--wao-space-1) 0 0;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
 }
 </style>

@@ -20,19 +20,15 @@ beforeEach(()=>{
 })
 const viewOptions={global:{stubs:{ProjectChecklistView:{template:'<div><slot name="list-header" /></div>'},TodoOrganization:{template:'<button aria-label="筛选入口">筛选</button>'},TodoFolderNavigation:true,TaskQuadrantView:true,TaskTimeSettings:true,MarkdownEditor:true,TaskDocuments:true}}}
 
-it('移除顶部筛选和快速属性行，外观、搜索、批量与视图菜单仍可操作',async()=>{
+it('搜索框常驻在显示已完成、排序和放大镜之前，可直接输入',async()=>{
   const wrapper=mount(TodoListHeader,{props:{heading:'所有',count:3,selection:'all',navigationCollapsed:false,creating:false,error:'',view:defaultTodoView(),display:decodeTodoDisplay(null),syncError:'',destination:'收集箱',quick:''},slots:{appearance:'<button aria-label="待办背景颜色">外观</button>',filters:'<button aria-label="示例筛选">筛选</button>'}})
   expect(wrapper.find('[aria-label="示例筛选"]').exists()).toBe(false)
-  expect(wrapper.find('header [aria-label="待办背景颜色"]').exists()).toBe(true)
+  expect(wrapper.findAll('header input,header button').map(b=>b.attributes('aria-label'))).toEqual(['搜索任务','显示已完成','分组与排序','聚焦搜索框'])
   expect(wrapper.find('.capture-fields').exists()).toBe(false)
+  await wrapper.get('.completed-toggle').trigger('click')
+  expect(wrapper.emitted('view')).toEqual([[{showDone:true}]])
   await wrapper.get('[aria-label="搜索任务"]').setValue('名称')
   expect(wrapper.emitted('update:query')?.[0]).toEqual(['名称'])
-  await wrapper.get('[aria-label="批量选择"]').trigger('click');expect(wrapper.emitted('batch')).toHaveLength(1)
-  await wrapper.get('[aria-label="AI 自然语言新建任务"]').trigger('click');expect(wrapper.emitted('ai-create')).toHaveLength(1)
-  await wrapper.setProps({batchMode:true})
-  expect(wrapper.get('[aria-label="批量选择"]').attributes('aria-pressed')).toBe('true')
-  expect(wrapper.get('.batch-label').text()).toBe('批量选择')
-  expect(wrapper.get('header [aria-label="更多视图选项"]').text()).toBe('视图')
 })
 
 it('任务搜索在中文组字结束后才响应 Escape，清空时保留焦点',async()=>{
@@ -66,4 +62,22 @@ it('桌面首次保留导航，已有明确收起设置不受默认值影响',as
   sessionStorage.setItem('wao-task-view-v1:header-account:me:todo',JSON.stringify({navigationCollapsed:true,selection:'all'}))
   wrapper=mount(TodoView,viewOptions);await flushPromises()
   expect(wrapper.find('[aria-label="展开待办导航"]').exists()).toBe(true)
+})
+
+it('目录分隔线支持方向键、记忆宽度、双击复位和成员隔离',async()=>{
+  const selector='[role="separator"][aria-label="调整待办目录宽度"]'
+  let w=mount(TodoView,viewOptions)
+  await flushPromises()
+  await w.get(selector).trigger('keydown',{key:'ArrowRight'})
+  expect(w.get('.task-workspace').attributes('style')).toContain('226px')
+  w.unmount()
+  w=mount(TodoView,viewOptions)
+  await flushPromises()
+  expect(w.get(selector).attributes('aria-valuenow')).toBe('226')
+  await w.get(selector).trigger('dblclick')
+  expect(w.get(selector).attributes('aria-valuenow')).toBe('210')
+  await w.get(selector).trigger('keydown',{key:'ArrowLeft'})
+  useSessionStore().accept({accountId:'other',member:{id:'other',name:'其他成员',initial:'乙',role:'',color:''},identities:[],createdAt:''})
+  await flushPromises()
+  expect(w.get(selector).attributes('aria-valuenow')).toBe('210')
 })
