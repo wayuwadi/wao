@@ -165,7 +165,9 @@ async function manageShots(action: string) {
 async function refreshScreenshotPermissions() {
   if (!isTauri()) return;
   try {
-    screenshotPerms.value = await getDesktopScreenshotPermissions();
+    const current = session.value;
+    const permissions = await getDesktopScreenshotPermissions();
+    if (current === session.value) screenshotPerms.value = permissions;
   } catch {
     /* ignore */
   }
@@ -497,8 +499,8 @@ async function open(args: object) {
     communicationBadge.value = { count: 0 };
     releaseQuickNote();
     session.value = s;
-    if (!windows && s.online && localStorage.getItem("lookup-bar:" + s.profile) === "1")
-      void call("lookup_toolbar", { enabled: true }).catch(fail);
+    lookupEnabled.value = !windows && s.online && localStorage.getItem("lookup-bar:" + s.profile) !== "0";
+    screenshotPerms.value = null;
     void refreshScreenshotPermissions();
     offline.value = !s.online;
     rows.value = [];
@@ -562,6 +564,7 @@ async function lock() {
   updater.reset();
   communicationBadge.value = { count: 0 };
   session.value = undefined;
+  lookupEnabled.value = false;
   taskCopies = new Map();
   drawingGroups = undefined;
   rows.value = [];
@@ -1151,23 +1154,50 @@ async function quick(kind: string) {
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 const lookupIndex = commands.findIndex(item => item.id === "lookup");
+const lookupEnabled = ref(false);
+let lookupChange = Promise.resolve();
+const awaitingLookupPermission = computed(() =>
+  session.value?.online && lookupEnabled.value && !screenshotPerms.value?.accessibility,
+);
+watch([session, lookupEnabled, () => screenshotPerms.value?.accessibility], ([current, enabled, granted], _, cleanup) => {
+  if (!current?.online || windows || granted === undefined) return;
+  if (enabled && !granted) {
+    const notice = toast("跨应用划词需要辅助功能权限。授权后，拖选或双击文字即可显示工具条。", "ri-cursor-line", {
+      duration: 10000,
+      action: { label: "打开系统设置", run: () => openDesktopScreenshotPermissions("accessibility") },
+    });
+    cleanup(() => dismissToast(notice));
+  }
+  // Apply permission changes and explicit toggles in order, only to this login.
+  lookupChange = lookupChange.catch(() => {}).then(async () => {
+    if (current === session.value) await call("lookup_toolbar", { enabled: enabled && granted });
+  });
+  void lookupChange.catch(e => {
+    if (current === session.value) toast(String(e), "ri-error-warning-line");
+  });
+});
 const lookupSettings = windows ? undefined : {
   read() {
     return {
-      enabled: localStorage.getItem("lookup-bar:" + session.value?.profile) === "1",
+      enabled: lookupEnabled.value,
       shortcut: readShortcuts()[lookupIndex] || "",
     };
   },
   async toggle(enabled: boolean) {
-    const profile = session.value?.profile;
-    if (!profile) throw Error("请先登录");
-    const key = "lookup-bar:" + profile;
-    const previous = localStorage.getItem(key);
-    localStorage.setItem(key, enabled ? "1" : "0");
+    const current = session.value;
+    if (!current?.profile) throw Error("请先登录");
+    if (!current.online) throw Error("请先联网登录再启用跨应用划词");
+    if (enabled) await refreshScreenshotPermissions();
+    if (session.value !== current) throw Error("账号已切换");
+    const previous = lookupEnabled.value;
+    lookupEnabled.value = enabled;
     try {
-      await call("lookup_toolbar", { enabled });
+      await nextTick();
+      await lookupChange;
+      if (session.value !== current) throw Error("账号已切换");
+      localStorage.setItem("lookup-bar:" + current.profile, enabled ? "1" : "0");
     } catch (e) {
-      localStorage.setItem(key, previous || "0");
+      if (session.value === current) lookupEnabled.value = previous;
       throw e;
     }
   },
@@ -1312,7 +1342,7 @@ onMounted(() => {
   const onFocus = () => {
     // Refresh the Dock even when the latest unread count remains zero.
     if (!windows) communicationBadge.value = { ...communicationBadge.value };
-    if (settings.value) void refreshScreenshotPermissions();
+    if (settings.value || lookupEnabled.value) void refreshScreenshotPermissions();
     void sync("focus");
     void updater.check(); void checkUi();
   };
@@ -1325,6 +1355,7 @@ onMounted(() => {
     if (session.value) { void updater.check(); void checkUi(); }
   }, updateInterval);
   const tSync = setInterval(() => {
+    if (awaitingLookupPermission.value) void refreshScreenshotPermissions();
     today.value = new Date().toLocaleDateString("sv-SE");
     nowTick.value = seconds();
     if (

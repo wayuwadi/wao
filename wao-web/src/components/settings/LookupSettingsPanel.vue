@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
           title="在其他 App 中划词"
           control-label="在其他 App 中划词"
           icon="ri-mac-line"
-          description="拖选或双击文字后显示浮条。仅在本机读取选区，点击翻译、解释或保存才发送给 AI。"
+          description="授权后默认开启。拖选或双击文字显示浮条，仅在本机读取选区，点击翻译、解释或保存才发送给 AI。"
           :model-value="current.enabled"
           :disabled="busy"
           @update:model-value="apply(() => mac!.toggle($event))"
@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
               >辅助功能权限 ·
               {{ granted === undefined ? '待检测' : granted ? '已授权' : '未授权' }}</strong
             >
-            <p>系统设置 → 隐私与安全性 → 辅助功能，允许当前 WAO 读取选区。</p>
+            <p>{{ granted ? '支持提供文字选区的应用，密码框不会触发。' : '请在系统设置 → 隐私与安全性 → 辅助功能中允许当前 WAO。授权后自动生效。' }}</p>
           </div>
           <WaoButton
             v-if="!granted"

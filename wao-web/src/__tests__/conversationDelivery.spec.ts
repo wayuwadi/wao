@@ -158,11 +158,29 @@ describe('聊天发送与阅读', () => {
     await w.get('[aria-label="预览任务评论"]').trigger('click')
     await flushPromises()
     expect(read).toHaveBeenCalledWith('r', 3, expect.any(AbortSignal))
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('请验收')
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('h3')?.textContent).toBe(source.title)
+    expect(dialog.querySelector('.task-heading span')?.textContent).toBe(source.status)
+    expect(dialog.querySelector('blockquote')?.textContent).toBe(source.text)
+    expect(Array.from(dialog.querySelectorAll('.preview-actions button'), b => b.textContent?.trim())).toEqual(['关闭', '跳转到原评论'])
     expect(w.emitted('open')).toBeUndefined()
     Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === '跳转到原评论')!.click()
     await flushPromises()
     expect(w.emitted('open')).toEqual([[source]])
+  })
+
+  it('评论预览读取失败可在原位重试，权限失效不显示跳转', async () => {
+    const read = vi.spyOn(api, 'taskCommentPreview').mockRejectedValueOnce(Error('timeout')).mockRejectedValueOnce({ status: 404 })
+    w = mount(TaskCommentMentionCard, { attachTo: document.body, props: { room: 'r', seq: 3, mine: false } })
+    await w.get('[aria-label="预览任务评论"]').trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('请重试')
+    dialog.querySelector<HTMLButtonElement>('.preview-actions button:last-child')!.click()
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('无法访问')
+    expect(dialog.textContent).not.toContain('跳转到原评论')
   })
 
   it('原位编辑长消息，保存失败保留修改，重试沿用原消息版本', async () => {

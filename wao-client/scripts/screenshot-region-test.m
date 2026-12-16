@@ -17,6 +17,12 @@ static void testScroll(void) {
     (__bridge NSString *)kCGWindowAlpha: @1,
     (__bridge NSString *)kCGWindowBounds: CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(-800, 100, 600, 500)))
   } mutableCopy];
+  info[(__bridge NSString *)kCGWindowLayer] = @(NSPopUpMenuWindowLevel);
+  assert(!wao_match_scroll_window(region, @[info], YES));
+  info[(__bridge NSString *)kCGWindowLayer] = @(NSFloatingWindowLevel);
+  assert(wao_match_scroll_window(region, @[info], YES));
+  assert(wao_match_scroll_window(region, @[info], NO));
+  info[(__bridge NSString *)kCGWindowLayer] = @(NSNormalWindowLevel);
   assert(wao_match_scroll_window(region, @[info], YES));
   assert(wao_match_scroll_window(region, @[info], NO));
   assert(!wao_match_scroll_window(region, @[], NO));

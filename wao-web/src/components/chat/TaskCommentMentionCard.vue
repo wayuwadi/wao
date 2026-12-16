@@ -55,36 +55,57 @@ onBeforeUnmount(close)
     action="查看评论" action-label="预览任务评论" @preview="load" />
   <SettingsDialogShell v-if="open" title="任务评论预览" icon="ri-chat-quote-line"
     width="520px" height="auto" appearance="compact" @close="close">
-    <p v-if="loading" aria-busy="true"></p>
-    <p v-else-if="error" role="alert">{{ error }}</p>
-    <template v-else-if="preview">
-      <h3 class="task-comment-preview-title">{{ preview.title }}</h3>
-      <p class="task-comment-preview-state">{{ preview.status }}</p>
-      <p class="task-comment-preview-text">{{ excerpt }}</p>
-    </template>
+    <div class="comment-preview" :aria-busy="loading">
+      <p v-if="loading" role="status">正在读取评论…</p>
+      <p v-else-if="error" role="alert">{{ error }}</p>
+      <template v-else-if="preview">
+        <div class="task-heading">
+          <h3>{{ preview.title }}</h3>
+          <span v-if="preview.status">{{ preview.status }}</span>
+        </div>
+        <blockquote dir="auto">{{ excerpt || '暂无文字内容' }}</blockquote>
+      </template>
+    </div>
     <template #footer>
-      <WaoButton @click="close">关闭</WaoButton>
-      <WaoButton v-if="error" @click="load">重试</WaoButton>
-      <WaoButton v-if="preview" variant="primary" @click="jump">跳转到原评论</WaoButton>
+      <div class="preview-actions">
+        <WaoButton @click="close">关闭</WaoButton>
+        <WaoButton v-if="error" variant="primary" @click="load">重试</WaoButton>
+        <WaoButton v-if="preview" variant="primary" @click="jump">跳转到原评论</WaoButton>
+      </div>
     </template>
   </SettingsDialogShell>
 </template>
 
 <style scoped>
-.task-comment-preview-title {
-  margin: 0;
-  font-size: var(--wao-font-section);
+.comment-preview {
+  padding: 0 var(--wao-space-3) var(--wao-space-3);
   overflow-wrap: anywhere;
 }
-.task-comment-preview-state {
-  color: var(--wao-text-3);
-  margin: var(--wao-space-1) 0;
+.comment-preview :is(p, h3, blockquote) { margin: 0; }
+.task-heading, .preview-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
 }
-.task-comment-preview-text {
+.task-heading { align-items: baseline; }
+.task-heading h3 { flex: 1; min-width: 0; font-size: var(--wao-font-body); }
+.task-heading span {
+  padding: 2px var(--wao-space-1);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  border-radius: var(--wao-radius-pill);
+}
+.comment-preview blockquote {
+  margin-top: var(--wao-space-2);
+  padding: var(--wao-space-2);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 38vh;
-  overflow: auto;
-  margin: 0;
+  user-select: text;
+}
+.preview-actions { justify-content: flex-end; flex-wrap: wrap; }
+@media (max-width: 650px) {
+  .comment-preview { padding-inline: var(--wao-space-2); }
 }
 </style>

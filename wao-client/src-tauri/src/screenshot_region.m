@@ -108,7 +108,8 @@ static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bi
     NSDictionary *rect = info[(__bridge NSString *)kCGWindowBounds];
     if (!rect || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) ||
         !CGRectContainsPoint(bounds, region.scrollPoint)) continue;
-    if ([info[(__bridge NSString *)kCGWindowLayer] intValue] != 0) return NO;
+    NSInteger layer = [info[(__bridge NSString *)kCGWindowLayer] integerValue];
+    if (layer != NSNormalWindowLevel && layer != NSFloatingWindowLevel) return NO;
     pid_t pid = [info[(__bridge NSString *)kCGWindowOwnerPID] intValue];
     if (!number || pid <= 0) return NO;
     if (bind) {
@@ -180,10 +181,11 @@ int wao_region_scroll(void *ptr, int alternate) {
   @autoreleasepool {
     WaoRegion *region = (__bridge WaoRegion *)ptr;
     if (!region.scrollStep || !CGPreflightScreenCaptureAccess()) return 0;
-    if (!CGPreflightPostEventAccess()) return -1;
+    BOOL canPost = CGPreflightPostEventAccess();
+    if (!canPost && !AXIsProcessTrusted()) return -1;
     // AX calls can wait on another process. Keep them off AppKit's main queue
     // and recheck the original window after resolving the element.
-    id bar = alternate ? wao_scroll_bar(region) : nil;
+    id bar = alternate || !canPost ? wao_scroll_bar(region) : nil;
     __block BOOL valid = NO;
     wao_run_on_main_sync(^{
       valid = region.window.visible && region.border.visible && wao_scroll_target(region, NO);
@@ -194,6 +196,7 @@ int wao_region_scroll(void *ptr, int alternate) {
       // An unresponsive application may still handle the action later.
       if (status == kAXErrorSuccess || status == kAXErrorCannotComplete) return 1;
     }
+    if (!canPost) return -1;
     CGEventRef event = wao_scroll_event(region, alternate);
     if (!event) return 0;
     CGEventPostToPid(region.scrollOwner, event);
@@ -267,8 +270,11 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         if (bottom < NSMinY(screen)) bottom = NSMaxY(screen)-height;
         [win setFrame:NSMakeRect(left,bottom,width,height) display:YES];
         if (!format) {
+          [win displayIfNeeded];
+          [CATransaction flush];
           region.horizontal = horizontal != 0;
-          region.scrollPoint = CGPointMake(dx + x + w/2, CGDisplayBounds(displayId).origin.y + y + h/2);
+          CGRect displayBounds = CGDisplayBounds(displayId);
+          region.scrollPoint = CGPointMake(displayBounds.origin.x + x + w/2, displayBounds.origin.y + y + h/2);
           region.scrollStep = MIN(100, MAX(1, floor((horizontal ? w : h) * 0.18)));
           wao_scroll_target(region, YES);
         }

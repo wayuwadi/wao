@@ -3,6 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { it, expect, vi, afterEach } from "vitest";
 import Workspace from "./Workspace.vue";
+import { clearToasts, useToastHost } from "../../../wao-web/src/composables/toast";
 import { clone, type Row } from "./sync";
 import { readLocal, writeLocal, type Host } from "./transport";
 const native = vi.hoisted(() => vi.fn(() => false));
@@ -715,5 +716,54 @@ it.each([false, true])("升级后重新读取已卡住的任务，原子保留�
     fetch.mockRestore();
     vi.useRealTimers();
     view.unmount();
+  }
+});
+
+it.each([true, false])("跨应用划词按权限启用，保留手动关闭设置，初始授权 %s", async (granted) => {
+  native.mockReturnValue(true);
+  let rejectEnable = false;
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (cmd === "screenshot_permission_status") return { platform: "macos", accessibility: granted };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (action === "sync/status") return { protocol: 1 };
+    if (action === "sync/bootstrap" || action === "sync/pull") return { items: [], removed: [], more: false, total: 0 };
+    if (action === "lookup_toolbar" && args.enabled && rejectEnable) throw Error("启用失败");
+  });
+  const view = mount(Workspace);
+  const calls = () => remote.mock.calls.filter(([, p]) => p?.action === "lookup_toolbar").map(([, p]) => p.args.enabled);
+  const notices = () => useToastHost().items.filter(t => t.text.includes("跨应用划词"));
+  try {
+    await view.vm.open({});
+    await flushPromises();
+    const settings = view.vm.lookupSettings!;
+    expect(settings.read().enabled).toBe(true);
+    expect(calls()).toEqual([granted]);
+    expect(notices()).toHaveLength(granted ? 0 : 1);
+    if (!granted) {
+      await notices()[0]!.action!.run();
+      expect(remote).toHaveBeenCalledWith("screenshot_open_permission_settings", { kind: "accessibility" });
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(notices()).toHaveLength(1);
+      granted = true;
+      window.dispatchEvent(new Event("focus"));
+      await flushPromises();
+      expect(notices()).toHaveLength(0);
+      expect(calls()).toEqual([false, true]);
+    }
+    await settings.toggle(false);
+    expect(calls().at(-1)).toBe(false);
+    await view.vm.open({});
+    await flushPromises();
+    expect(settings.read().enabled).toBe(false);
+    expect(calls().at(-1)).toBe(false);
+    rejectEnable = true;
+    await expect(settings.toggle(true)).rejects.toThrow("启用失败");
+    expect(settings.read().enabled).toBe(false);
+    expect(localStorage.getItem("lookup-bar:p1")).toBe("0");
+  } finally {
+    view.unmount();
+    clearToasts();
   }
 });

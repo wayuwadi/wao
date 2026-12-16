@@ -50,6 +50,7 @@ describe('任务与项目里的 AI Run 入口已隐藏', () => {
     const wrapper = mount(TaskDrawer, { global: { plugins: [router] }, attachTo: document.body })
     await flushPromises()
 
+    expect(wrapper.find('[aria-label="AI 指令更新任务"]').exists()).toBe(false)
     expect(wrapper.find('.ai-run-btn').exists()).toBe(false)
     expect(wrapper.find('.pause-ai-btn').exists()).toBe(false)
     expect(wrapper.find('.ai-archive').exists()).toBe(false)
@@ -58,6 +59,7 @@ describe('任务与项目里的 AI Run 入口已隐藏', () => {
 
     useUiStore().openTask(taskId, subId)
     await flushPromises()
+    expect(wrapper.find('[aria-label="AI 指令更新任务"]').exists()).toBe(false)
     expect(wrapper.find('.props').text()).not.toContain('交给 AI 跑')
   })
 
@@ -92,6 +94,8 @@ describe('项目表格按分组查看与修改', () => {
     await flushPromises()
 
     expect(wrapper.find('.table-group-row').exists()).toBe(false)
+    // 分组方式与分组列的显示是独立偏好。先显示可编辑的分组列。
+    await wrapper.findAll('.column-choices label').find(label => label.text() === '分组')!.get('input').setValue(true)
     await wrapper.findAll('.table-seg button').find((b) => b.text() === '按分组')!.trigger('click')
 
     const heads = wrapper.findAll('.table-group-row')

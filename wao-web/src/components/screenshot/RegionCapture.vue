@@ -33,6 +33,7 @@ const thumbnail = ref<HTMLCanvasElement>()
 let awaitingMove = false
 let unchanged = 0
 let pendingSamples = 0
+let uncertain = false
 let alternateScroll = false
 function switchMode(auto: boolean) {
   automatic.value = auto
@@ -41,6 +42,7 @@ function switchMode(auto: boolean) {
   awaitingMove = false
   unchanged = 0
   pendingSamples = 0
+  uncertain = false
   alternateScroll = false
   if (!auto) status.value = '在选区内' + direction.value + '滚动'
 }
@@ -115,18 +117,19 @@ function start(auto = false) {
 }
 
 // A missed join never authorizes another step. Only the first step can be
-// retried, after four stationary samples, using the original window's scrollbar.
+// retried, after five stationary samples, using the original window's scrollbar.
 async function advance(state: 'added' | 'still' | 'lost', misses: number, first: boolean) {
   if (state === 'added') {
     awaitingMove = false
     unchanged = 0
     pendingSamples = 0
+    uncertain = false
     needsPermission.value = false
   }
   if (paused.value || stopped || cancelled || disposed) return
   // Alternating motion and stillness can reset both consecutive counters.
   // Bound the entire wait, including the one optional retry.
-  if (automatic.value && state !== 'added' && ++pendingSamples > 8) {
+  if (automatic.value && state !== 'added' && ++pendingSamples > (first ? 12 : 8)) {
     switchMode(false)
     status.value = '未识别到滚动，请手动小幅滚动'
     return
@@ -134,10 +137,8 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number, first:
   if (state === 'lost') {
     unchanged = 0
     if (first) {
-      if (automatic.value && misses >= 4) {
-        switchMode(false)
-        status.value = '未识别到滚动，请手动小幅滚动'
-      }
+      uncertain = true
+      if (automatic.value) status.value = '正在等待首段画面稳定…'
       return
     }
     if (misses >= 3) {
@@ -151,7 +152,7 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number, first:
     return
   }
   if (awaitingMove) {
-    if (++unchanged < 4) return
+    if (uncertain || ++unchanged < (first ? 5 : 4)) return
     if (!first || alternateScroll) {
       switchMode(false)
       status.value = first ? '页面未移动，请在框内手动滚动' : '已到边缘或页面未移动'
@@ -160,7 +161,7 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number, first:
     alternateScroll = true
     unchanged = 0
   }
-  status.value = '正在' + direction.value + '滚动'
+  status.value = first ? alternateScroll ? '正在尝试备用滚动方式…' : '正在启动自动滚动…' : '正在' + direction.value + '滚动'
   awaitingMove = true
   try {
     await request('scroll')
@@ -184,6 +185,12 @@ async function capture() {
     opened = true
     const startTime = performance.now()
     stage.value = 'live'
+    // The full-screen selector just shrank into a toolbar. Let the surface
+    // underneath repaint before taking the reference used for every join.
+    if (!gif && automatic.value) {
+      status.value = '正在准备首屏…'
+      await new Promise(resolve => window.setTimeout(resolve, 220))
+    }
     let count = 0
     let limit = false
     let misses = 0
@@ -218,7 +225,7 @@ async function capture() {
       }
       if (stopped || cancelled || disposed) break
       const interval = gif ? 1000 / fps.value : automatic.value ? 300 : 100
-      await new Promise(resolve => window.setTimeout(resolve, Math.max(0, interval - (performance.now() - now))))
+      await new Promise(resolve => window.setTimeout(resolve, Math.max(!gif && automatic.value ? 180 : 0, interval - (performance.now() - now))))
     } while ((!stopped || !gif) && !cancelled && !disposed)
     if (cancelled || disposed) return
     stage.value = 'finishing'

@@ -138,7 +138,9 @@ describe('TaskDrawer', () => {
     const before = rows()
     for (const label of ['状态', '优先级', '负责人']) {
       const row = props.findAll('.prop-row').find(row => row.get('.prop-key').text() === label)!
+      expect(row.get('button').attributes('aria-expanded')).toBe('false')
       await row.get('button').trigger('click')
+      expect(row.get('button').attributes('aria-expanded')).toBe('true')
       expect(props.find('.menu-mask').exists()).toBe(true)
       expect(document.querySelector('.cell-menu')).not.toBeNull()
       expect(props.findAll('.props > .props-label')).toHaveLength(0)

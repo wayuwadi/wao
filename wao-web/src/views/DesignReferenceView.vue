@@ -660,7 +660,14 @@ function toggleDemoTag(tag: string) {
               <template #summary="{ propertiesOpen }"><span v-if="!propertiesOpen">进行中 · P2 · 演示成员</span></template>
               <template #description="{ compact }"><MarkdownEditor v-model="detailDemoDescription" :min-height="compact ? 144 : 240" :hide-character-count="compact" placeholder="添加描述…支持 / 命令和粘贴图片" slash-commands /></template>
               <template #subtasks><h3>子任务</h3><label v-for="item in detailDemoSubtasks" :key="item.title" class="detail-demo-row"><input v-model="item.done" type="checkbox" />{{ item.title }}</label></template>
-              <template #properties><p>编号 #演示 · 状态 进行中</p><p>负责人 演示成员</p></template>
+              <template #properties>
+                <dl class="detail-demo-properties">
+                  <dt>编号</dt><dd>#演示</dd>
+                  <dt>状态</dt><dd><i aria-hidden="true" class="ri-circle-fill"></i><strong>进行中</strong></dd>
+                  <dt>优先级</dt><dd><i aria-hidden="true" class="ri-flag-fill"></i><strong>P2</strong></dd>
+                  <dt>负责人</dt><dd><i aria-hidden="true" class="ri-user-line"></i>演示成员</dd>
+                </dl>
+              </template>
               <template #comments><WaoField v-slot="{ id }" label="评论草稿（演示）"><textarea :id="id" v-model="detailDemoComment" rows="1" placeholder="写条评论，记录最新进展…" class="detail-demo-input"></textarea></WaoField></template>
             </TaskDetailLayout>
           </div>
@@ -911,6 +918,10 @@ function toggleDemoTag(tag: string) {
 .task-detail-demo { height: 620px; display: flex; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-modal); overflow: hidden; background: var(--wao-bg-card); }
 .detail-demo-input { box-sizing: border-box; width: 100%; min-height: 42px; padding: var(--wao-space-1); resize: vertical; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: inherit; }
 .detail-demo-input:focus, .detail-demo-input:not(:placeholder-shown) { min-height: 88px; }
+.detail-demo-properties { display: grid; grid-template-columns: 60px 1fr; align-items: center; gap: var(--wao-space-1); }
+.detail-demo-properties dt { color: var(--wao-text-3); font-size: var(--wao-font-help); }
+.detail-demo-properties dd { display: flex; gap: var(--wao-space-1); align-items: center; margin: 0; padding: var(--wao-space-1); font-size: var(--wao-font-body); }
+.detail-demo-properties i { color: var(--wao-primary); text-align: center; width: 20px; }
 .detail-demo-row { display: flex; align-items: center; gap: var(--wao-space-1); padding: var(--wao-space-1) 0; min-height: 44px; border-bottom: 1px solid var(--wao-line); }
 .density-examples { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin-bottom: var(--wao-space-1); }
 .detail-demo-label-trigger { border: 0; background: transparent; color: var(--wao-text-3); min-height: 44px; font: inherit; cursor: pointer; }

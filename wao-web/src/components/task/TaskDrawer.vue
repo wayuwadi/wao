@@ -1378,12 +1378,11 @@ async function uploadAttachment(event: Event) {
             <button
               ref="subStateAnchor"
               class="state-pill"
-              :style="{ color: SUBTASK_STATE_COLOR[subtaskState(openSub)], borderColor: SUBTASK_STATE_COLOR[subtaskState(openSub)] }"
               aria-haspopup="menu"
               :aria-expanded="subStateOpen"
               @click="subStateOpen = !subStateOpen"
             >
-              {{ subtaskState(openSub) }}<i class="ri-arrow-down-s-line"></i>
+              <i class="value-icon ri-circle-fill" :style="{ color: SUBTASK_STATE_COLOR[subtaskState(openSub)] }" aria-hidden="true"></i>{{ subtaskState(openSub) }}<i class="ri-arrow-down-s-line"></i>
             </button>
             <CellMenu v-if="subStateOpen" :anchor="subStateAnchor" :min-width="110" @close="subStateOpen = false">
               <button v-for="state in SUBTASK_STATES" :key="state" role="menuitemradio" :aria-checked="subtaskState(openSub) === state" :class="{ on: subtaskState(openSub) === state }" @click="setSubState(state)">
@@ -1458,7 +1457,7 @@ async function uploadAttachment(event: Event) {
 
           <div v-if="!detailIsNote" class="prop-row" data-companion-action>
             <span class="prop-key">状态</span>
-            <button class="pill" data-companion-anchor :style="{ background: tv.stBg, color: tv.stColor }" @click="togglePropertyMenu('status', $event)">{{ tv.status }}<i class="ri-arrow-down-s-line"></i></button>
+            <button class="pill" data-companion-anchor aria-haspopup="menu" :aria-expanded="menu === 'status'" @click="togglePropertyMenu('status', $event)"><i class="value-icon ri-circle-fill" :style="{ color: tv.stColor }" aria-hidden="true"></i>{{ tv.status }}<i class="ri-arrow-down-s-line"></i></button>
             <CellMenu v-if="menu === 'status'" :anchor="propertyMenuAnchor" :min-width="150" @close="menu = null">
               <button v-for="o in statusOptions" :key="o" class="pmenu-item" :aria-pressed="task.status === o" @click="setStatus(o)">
                 <span class="mini pill-mini" :style="{ background: statusMeta(o).bg, color: statusMeta(o).color }">{{ o }}</span>
@@ -1470,7 +1469,7 @@ async function uploadAttachment(event: Event) {
 
           <div v-if="!detailIsNote" class="prop-row">
             <span class="prop-key">优先级</span>
-            <button class="pill sq" :style="{ background: tv.prBg, color: tv.prColor }" @click="togglePropertyMenu('pr', $event)">{{ tv.pr }}<i class="ri-arrow-down-s-line"></i></button>
+            <button class="pill sq" aria-haspopup="menu" :aria-expanded="menu === 'pr'" @click="togglePropertyMenu('pr', $event)"><i class="value-icon ri-flag-fill" :style="{ color: tv.prColor }" aria-hidden="true"></i>{{ tv.pr }}<i class="ri-arrow-down-s-line"></i></button>
             <CellMenu v-if="menu === 'pr'" :anchor="propertyMenuAnchor" :min-width="190" @close="menu = null">
               <button v-for="o in PR_OPTS" :key="o.key" class="pmenu-item" :aria-pressed="task.pr === o.key" @click="setPriority(o.key)">
                 <span class="mini" :style="{ background: priorityMeta(o.key).bg, color: priorityMeta(o.key).color }">{{ o.key }}</span>
@@ -1482,7 +1481,7 @@ async function uploadAttachment(event: Event) {
 
           <div class="prop-row">
             <span class="prop-key">负责人</span>
-            <button class="owner-btn" @click="togglePropertyMenu('owner', $event)">
+            <button class="owner-btn" aria-haspopup="menu" :aria-expanded="menu === 'owner'" @click="togglePropertyMenu('owner', $event)">
               <span class="mini-av" :style="{ background: tv.ownerColor }">{{ tv.ownerInitial }}</span><span class="ellip" :title="tv.ownerName">{{ tv.ownerName }}</span><i class="ri-arrow-down-s-line"></i>
             </button>
             <CellMenu v-if="menu === 'owner'" :anchor="propertyMenuAnchor" :min-width="150" @close="menu = null">
@@ -1499,6 +1498,7 @@ async function uploadAttachment(event: Event) {
             <span class="prop-key">截止</span>
             <input
               class="date-input due"
+              aria-label="截止日期"
               type="date"
               :value="task.due || ''"
               :style="{ color: tv.dueColor }"
@@ -1510,7 +1510,7 @@ async function uploadAttachment(event: Event) {
           <h4 class="property-section-title">归属</h4>
           <div class="prop-row">
             <span class="prop-key">所属清单</span>
-            <button class="proj-btn" @click="gotoProject"><span class="pdot" :style="{ background: tv.projColor }"></span><span class="ellip">{{ tv.projName }}</span></button>
+            <button class="proj-btn" :title="tv.projName" @click="gotoProject"><i class="value-icon ri-folder-3-fill" :style="{ color: tv.projColor }" aria-hidden="true"></i><span class="ellip">{{ tv.projName }}</span><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
           </div>
           <!-- 关联：任务与子任务都能关联文档，放在属性栏里随手可见 -->
           <div class="prop-section side-relations">
@@ -1541,17 +1541,20 @@ async function uploadAttachment(event: Event) {
           <details class="optional-props"><summary>更多属性 · 参与人、排期与自定义</summary>
           <div class="prop-row">
             <span class="prop-key">参与人</span>
-            <span class="parts">
-              <span v-for="(p, i) in parts" :key="i" class="mini-av bordered" :title="p.name" :style="{ background: p.color }">{{ p.initial }}</span>
-              <span v-if="parts.length === 0" class="parts-empty">未添加</span>
-            </span>
             <button
               class="add-part"
               type="button"
               title="管理参与人"
               aria-label="管理参与人"
+              :aria-expanded="menu === 'participants'"
               @click="menu = menu === 'participants' ? null : 'participants'"
-            ><i class="ri-add-line"></i></button>
+            >
+              <span class="parts">
+                <span v-for="(p, i) in parts" :key="i" class="mini-av bordered" :title="p.name" :style="{ background: p.color }">{{ p.initial }}</span>
+                <span v-if="parts.length === 0" class="parts-empty">未添加</span>
+              </span>
+              <i class="ri-add-line" aria-hidden="true"></i>
+            </button>
             <div v-if="menu === 'participants'" class="pmenu w190 participant-menu">
               <div v-if="session.members.length === 0" class="pmenu-empty">没有可选成员</div>
               <button
@@ -2541,28 +2544,15 @@ async function uploadAttachment(event: Event) {
 }
 .parts {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
 }
 .parts-empty { color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .add-part {
-  width: 20px;
-  height: 20px;
-  border: 1px dashed var(--wao-line-control);
-  background: none;
-  border-radius: 50%;
-  cursor: pointer;
-  color: var(--wao-text-weak);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  margin-left: 6px;
-}
-.add-part:hover {
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
-}
-.add-part i {
-  font-size: 11px;
+  cursor: pointer;
 }
 .proj-btn {
   display: inline-flex;
@@ -2866,7 +2856,8 @@ async function uploadAttachment(event: Event) {
 .prop-row { display: grid; grid-template-columns: 60px minmax(0, 1fr); justify-items: start; min-height: 40px; padding: 4px 0; }
 .prop-row > button, .prop-val { min-width: 0; max-width: 100%; }
 .prop-row .date-input, .prop-row .datetime-input { box-sizing: border-box; width: 100%; font-size: var(--wao-font-body); }
-.prop-row .due-hint { grid-column: 2; font-size: var(--wao-font-help, 13px); }
+.prop-row:has(.due-hint) { row-gap: 0; }
+.prop-row .due-hint { grid-column: 2; padding-inline: var(--wao-space-1); font-size: var(--wao-font-help, 13px); }
 .property-section-title, .relation-title {
   margin: 0 0 4px;
   color: var(--wao-text-2);
@@ -2878,19 +2869,39 @@ async function uploadAttachment(event: Event) {
   padding-top: var(--wao-space-1);
   border-top: 1px solid var(--wao-divider);
 }
-.props .prop-row > :is(.owner-btn, .proj-btn, .pill, .job-id-copy, .date-input, .datetime-input, .state-pill, .wao-button) {
-  box-sizing: border-box;
-  min-height: 30px;
-  margin-inline: 0;
-  padding-inline: var(--wao-space-1);
-  border-radius: var(--wao-radius-control);
-}
-.prop-row > .wao-button { justify-content: flex-start; background: transparent; color: var(--wao-text-2); }
-.props .prop-row > :is(button, input):hover { background-color: var(--wao-bg-hover); }
-.props .prop-row > :is(button, input):focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
-.prop-row .owner-btn { max-width: 100%; }
 .props .prop-row { min-height: 36px; padding-block: 2px; }
-.prop-val, .props .pill, .props .owner-btn, .props .proj-btn, .props .text-btn { font-size: var(--wao-font-body); }
+.props .prop-row > :is(.owner-btn, .proj-btn, .add-part, .pill, .job-id-copy, .date-input, .datetime-input, .state-pill, .prop-val) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  margin-inline: 0;
+  padding: 2px var(--wao-space-1);
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  font-weight: 500;
+  justify-content: flex-start;
+  gap: var(--wao-space-1);
+}
+.props .prop-row > :is(.pill, .state-pill) { font-weight: var(--wao-weight-heading); }
+.props .prop-row .value-icon, .props .prop-row .mini-av {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 20px;
+}
+.props .prop-row .ri-circle-fill { font-size: var(--wao-font-caption); }
+.props .prop-row .ri-flag-fill { font-size: var(--wao-font-section); }
+.props .prop-row :is(.ri-arrow-down-s-line, .ri-arrow-right-s-line, .ri-add-line), .props .job-id-copy i {
+  margin-inline-start: auto;
+  color: var(--wao-text-3);
+}
+.props .prop-row > .job-id-copy { color: var(--wao-text-2); }
+.props .prop-row > :is(button, input):hover, .props .prop-row > button[aria-expanded="true"] { background-color: var(--wao-bg-hover); }
+.props .prop-row > :is(button, input):focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
 .props :deep(.subtask-properties label), .props :deep(.subtask-properties summary) { font-size: var(--wao-font-help, 13px); color: var(--wao-text-3); }
 .props :deep(.subtask-properties input), .props :deep(.subtask-properties select) { min-height: 32px; font-size: var(--wao-font-body); }
 .field-label { color: var(--wao-text); font-size: var(--wao-font-section); font-weight: 600; letter-spacing: normal; }
