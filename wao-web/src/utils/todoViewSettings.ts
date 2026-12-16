@@ -1,6 +1,7 @@
+import { SELECTABLE_TASK_STATUSES } from '@/config/features'
 import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
 import type { Task } from '@/types'
-import { PROJECT_PRIORITY_LABELS, projectStatusLabel } from '@/utils/projectStatusPresentation'
+import { PROJECT_PRIORITY_LABELS, projectStatusLabel, taskProgressStatus } from '@/utils/projectStatusPresentation'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 
 export const TODO_VIEWS = [
@@ -81,11 +82,14 @@ export function sortTodoTasks(tasks: Task[], sort: TodoSort, direction: TodoDire
 }
 
 export function todoTaskGroups(tasks: Task[], group: TodoGroup, meta: TaskMeta, todayOnly = false) {
-  const statusOrder = ['待办', '收集中', '进行中', 'AI 进行中', '待验证', '已完成', '已放弃']
+  const statusOrder = [...SELECTABLE_TASK_STATUSES, '已放弃']
   function entries(t: Task): { id: string; name: string; rank?: number }[] {
     switch (group) {
       case 'list': return [{ id: 'list:' + t.project, name: meta.list(t), rank: t.project ? 1 : 0 }]
-      case 'status': return [{ id: t.status, name: projectStatusLabel(t.status), rank: statusOrder.indexOf(t.status) }]
+      case 'status': {
+        const id = taskProgressStatus(t.status)
+        return [{ id, name: projectStatusLabel(id), rank: statusOrder.indexOf(id) }]
+      }
       case 'priority': return [{ id: t.pr + priorityRank(t, meta), name: meta.priorityUnset(t.id) ? '无优先级' : PROJECT_PRIORITY_LABELS[t.pr], rank: priorityRank(t, meta) }]
       case 'tags': return tagsFor(t, meta).map(tag => ({ id: 'tag:' + tag, name: tag })).concat(meta.tags(t.id).length ? [] : [{ id: 'untagged', name: '无标签' }])
       case 'created': {

@@ -7,7 +7,7 @@ describe('待办子事项阅读与操作边界', () => {
     const wrapper = mount(TodoTaskChecklist, { props: { taskId: 'task', order: ['task#1', 'task#0'], subs: [
       { text: '原来第一项', done: false }, { text: '个人排到最前的项', done: false },
     ] } })
-    expect(wrapper.findAll('label span').map(item => item.text())).toEqual(['个人排到最前的项', '原来第一项'])
+    expect(wrapper.findAll('.sub-title').map(item => item.text())).toEqual(['个人排到最前的项', '原来第一项'])
     await wrapper.findAll('input')[0]!.setValue(true)
     expect(wrapper.emitted('toggle')).toEqual([['task#1']])
     wrapper.unmount()
@@ -20,6 +20,8 @@ describe('待办子事项阅读与操作边界', () => {
     ] } })
     expect(wrapper.text()).toContain('已标完成的上级')
     expect(wrapper.text()).toContain('下级仍待验证')
+    expect(wrapper.find('.ri-progress-6-line').exists()).toBe(true)
+    expect(wrapper.find('.ri-checkbox-circle-fill').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('真正收尾的另一项')
     expect(wrapper.findAll('input')).toHaveLength(2)
     await wrapper.get('button').trigger('click')

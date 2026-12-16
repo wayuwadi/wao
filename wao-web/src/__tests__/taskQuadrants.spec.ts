@@ -55,6 +55,26 @@ describe('TODO 四象限', () => {
     wrapper.unmount()
   })
 
+  it('同一象限中的父子项按各自优先级和进度显示，不再重复状态文字', async () => {
+    const data = useDataStore()
+    Object.assign(data.tasks[0]!, { status: '收集中' })
+    Object.assign(data.tasks[1]!, { parentTaskId: 'q0', status: '进行中' })
+    const wrapper = mountQuadrants()
+    const circle = (id: string) => wrapper.get('#quadrant-item-' + id + ' .quadrant-complete .task-progress-circle')
+    expect(circle('q0').find('.ri-checkbox-blank-circle-line').exists()).toBe(true)
+    expect(circle('q1').find('.ri-progress-4-line').exists()).toBe(true)
+    expect(circle('q1').attributes('title')).toBe('进行中 · P1 · 高优先级')
+    const color = circle('q1').attributes('style')
+    expect(color).not.toBe(circle('q0').attributes('style'))
+    data.tasks[1]!.status = '待验证'
+    await flushPromises()
+    expect(circle('q1').find('.ri-progress-6-line').exists()).toBe(true)
+    expect(circle('q1').attributes('style')).toBe(color)
+    expect(wrapper.find('.quadrant-status').exists()).toBe(false)
+    expect(data.tasks[0]!.status).toBe('收集中')
+    wrapper.unmount()
+  })
+
   it('P0–P3 分别且唯一归属四个象限，截止日期不改变映射', () => {
     const data = useDataStore()
     data.tasks[0]!.due = '2099-01-01'

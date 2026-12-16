@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { projectStatusLabel } from '@/utils/projectStatusPresentation'
+import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
 import { computed, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
@@ -116,16 +118,14 @@ const writings = computed(() =>
       <ul v-else-if="todayTasks.length" class="task-list">
         <li v-for="task in todayTasks.slice(0, 5)" :key="task.id">
           <button class="task-row" @click="ui.openTask(task.id)">
-            <span class="task-mark" :class="{ overdue: task.due < today }"
-              ><i class="ri-checkbox-blank-circle-line"
-            /></span>
+            <TaskProgressCircle :status="task.status" :priority="task.pr" />
             <span class="row-main"
               ><b>{{ task.title }}</b
               ><small
                 >{{
                   data.projects.find((project) => project.id === task.project)?.name || '任务'
                 }}
-                · {{ task.status }}</small
+                · {{ projectStatusLabel(task.status) }}</small
               ></span
             >
             <span class="due" :class="{ overdue: task.due < today }">{{
@@ -336,10 +336,6 @@ button {
   margin-top: 5px;
   color: var(--wao-text-3);
   font-size: 11px;
-}
-.task-mark {
-  color: var(--wao-primary);
-  font-size: 18px;
 }
 .due {
   font-size: 11px;

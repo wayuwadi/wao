@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { projectStatusLabel } from '@/utils/projectStatusPresentation'
+import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
 import TaskBranchToggle from '@/components/task/TaskBranchToggle.vue'
 import { useQuadrantFolds } from '@/composables/quadrantFolds'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
@@ -325,14 +327,15 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
                 <div class="day-task-main">
                   <div class="task-heading">
                     <span v-if="taskView === 'quadrant' && !childInQuadrant(entry) && !past && group.id !== 'records'" class="task-drag-handle" :class="{ 'drag-ready': canDrag(entry) }" :draggable="canDrag(entry)" title="拖到其他象限，自动保存优先级" aria-hidden="true" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag"><i class="ri-draggable"></i></span>
-                    <button v-if="!past && !future" type="button" class="task-check" :aria-label="`完成或重新打开：${shown(entry).title}`" :aria-pressed="isTaskFinished(current(entry))" @click="toggle(entry)">{{ isTaskFinished(current(entry)) ? '✓' : '○' }}</button>
+                    <button v-if="!past && !future" type="button" class="task-check" :aria-label="`完成或重新打开：${shown(entry).title}`" :aria-pressed="isTaskFinished(current(entry))" @click="toggle(entry)"><TaskProgressCircle :status="shown(entry).status" :priority="shown(entry).pr" /></button>
+                    <TaskProgressCircle v-else :status="shown(entry).status" :priority="shown(entry).pr" />
                     <button v-if="taskView === 'quadrant' && childInQuadrant(entry) && !familyFor(entry)?.showRootName"
                       type="button" class="parent-arrow" :aria-label="`打开主任务：${data.taskById(familyFor(entry)!.rootId)?.title || '主任务'}`"
                       :title="data.taskById(familyFor(entry)!.rootId)?.title" @click="ui.openTask(familyFor(entry)!.rootId)">↳</button>
                     <TaskBranchToggle v-if="taskView === 'quadrant' && familyFor(entry)?.descendantCount" :title="shown(entry).title"
                       :collapsed="familyFor(entry)!.collapsed" :count="familyFor(entry)!.descendantCount" @toggle="toggleFold(entry.task.id)" />
                     <button class="task-title" type="button" :draggable="canDrag(entry)" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag" @click="ui.openTask(entry.task.id)">{{ shown(entry).title }}</button>
-                    <span class="task-status">{{ shown(entry).status }}</span>
+                    <span class="task-status">{{ projectStatusLabel(shown(entry).status) }}</span>
                     <WaoButton class="task-more" variant="ghost" :aria-label="`更多操作：${shown(entry).title}`" aria-haspopup="menu" @click="openTaskMenu($event, entry)"><i class="ri-more-line" aria-hidden="true"></i></WaoButton>
                   </div>
                   <div class="task-meta">
@@ -424,7 +427,6 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 .parent-arrow { flex: none; padding: 0; border: 0; background: transparent; color: var(--wao-text-3); font: inherit; }
 .parent-arrow:hover, .task-title:hover { color: var(--wao-primary-text); }
 .task-check { flex: none; min-width: 24px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1.4; }
-.task-check[aria-pressed='true'] { color: var(--wao-success-strong); }
 .task-finished .task-title { font-weight: 500; color: var(--wao-text-2); }
 .task-status { flex: none; padding-top: 4px; font-size: var(--wao-font-help); color: var(--wao-text-3); }
 .task-more { flex: none; min-width: 32px; min-height: 32px; padding: 4px; }

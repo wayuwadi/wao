@@ -1,14 +1,8 @@
-import { TASK_STATUSES } from '@/utils/domain'
+import { TASK_MENU_STATUSES } from '@/utils/projectStatusPresentation'
 import type { TaskStatus } from '@/types'
 
 /** 项目和任务的 AI Run 已永久下线；历史状态继续可读，不提供新的执行入口。 */
 export const AI_RUN_ENABLED = false
 
-/**
- * 可供手动选择的任务状态。AI Run 下线后「AI 进行中」不再是人能选的状态；
- * 历史上已处于该状态的任务仍展示它，避免当前值在下拉里凭空消失。
- */
-export function selectableTaskStatuses(current?: TaskStatus | null): TaskStatus[] {
-  if (AI_RUN_ENABLED) return TASK_STATUSES
-  return TASK_STATUSES.filter((status) => status !== 'AI 进行中' || status === current)
-}
+// 主任务和子事项使用相同的进度选项，完成在快捷菜单中有独立入口。
+export const SELECTABLE_TASK_STATUSES: readonly TaskStatus[] = [...TASK_MENU_STATUSES.map(item => item.status), '已完成']

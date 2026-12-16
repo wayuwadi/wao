@@ -58,25 +58,30 @@ describe('统一任务菜单',()=>{
   expect(vi.mocked(data.flushTask).mock.calls.map(call=>call[0])).toEqual(['parent','parent'])
   expect(wrapper.find('form').exists()).toBe(false)
  })
- it('状态图标紧跟优先级，默认未开始，切换收集只保存一次',async()=>{
+ it('状态图标紧跟优先级，默认未开始，切换进行中只保存一次',async()=>{
   const {data,wrapper,patch}=await setup()
   const task=data.tasks[0]!
   task.status='待办'
   await wrapper.vm.openAt(new MouseEvent('contextmenu'),task)
   expect(wrapper.findAll('.quick-section .wao-context-label').map(el=>el.text())).toEqual(['日期','优先级','状态'])
   const buttons=wrapper.findAll('.quick-actions')[2]!.findAll('[role=menuitemradio]')
-  expect(buttons.map(b=>b.attributes('aria-label'))).toEqual(['未开始','收集','进行中','待验证'])
-  expect(buttons.map(b=>b.attributes('aria-checked'))).toEqual(['true','false','false','false'])
+  expect(buttons.map(b=>b.attributes('aria-label'))).toEqual(['未开始','进行中','待验证'])
+  expect(buttons.map(b=>b.attributes('aria-checked'))).toEqual(['true','false','false'])
+  expect(buttons.map(b=>b.get('i').attributes('class'))).toEqual(['ri-checkbox-blank-circle-line','ri-progress-4-line','ri-progress-6-line'])
   for(const b of buttons){
+   expect(b.get('i').attributes('style')).toBeUndefined()
    expect(b.text()).toBe('')
    expect(b.get('i').attributes('class')).toMatch(/^ri-/)
    expect(b.attributes('title')).toBe(b.attributes('aria-label'))
   }
   await buttons[1]!.trigger('click');await flushPromises()
-  expect(patch).toHaveBeenCalledExactlyOnceWith('parent',{status:'收集中'})
+  expect(patch).toHaveBeenCalledExactlyOnceWith('parent',{status:'进行中'})
   expect(data.flushTask).toHaveBeenCalledExactlyOnceWith('parent')
   await wrapper.vm.openAt(new MouseEvent('contextmenu'),{...task,status:'收集中'})
-  expect(wrapper.get('[aria-label="收集"]').attributes('aria-checked')).toBe('true')
+  expect(wrapper.find('[aria-label="收集"]').exists()).toBe(false)
+  expect(wrapper.get('[aria-label="未开始"]').attributes('aria-checked')).toBe('true')
+  await wrapper.get('[aria-label="未开始"]').trigger('click');await flushPromises()
+  expect(patch).toHaveBeenCalledTimes(1)
  })
  it('主任务和内嵌子项都不再提供已移除的操作',async()=>{
   const {data,child,wrapper}=await setup()
@@ -92,6 +97,7 @@ describe('统一任务菜单',()=>{
  it('子项只显示支持的状态，保存失败可查看原任务的保存问题',async()=>{
   const {data,wrapper,patch}=await setup()
   const set=vi.spyOn(data,'setSubState')
+  expect(wrapper.findAll('.quick-actions')[1]!.find('[aria-checked=true]').exists()).toBe(false)
   expect(wrapper.findAll('.quick-actions')[2]!.findAll('button').map(b=>b.attributes('title'))).toEqual(['未开始','进行中','待验证'])
   vi.mocked(data.flushTask).mockImplementationOnce(async()=>{vi.mocked(data.taskSaveState).mockReturnValue('error')})
   await wrapper.get('[aria-label="待验证"]').trigger('click');await flushPromises()

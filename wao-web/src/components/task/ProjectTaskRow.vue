@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { PROJECT_STATUS_COLORS, PROJECT_PRIORITY_COLORS, projectStatusLabel } from '@/utils/projectStatusPresentation'
+import { PROJECT_STATUS_COLORS, PROJECT_PRIORITY_COLORS, projectStatusLabel, taskProgressStatus } from '@/utils/projectStatusPresentation'
 import { computed, nextTick, ref } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useDeco } from '@/composables/deco'
 import { toast } from '@/composables/toast'
-import { selectableTaskStatuses } from '@/config/features'
+import { SELECTABLE_TASK_STATUSES } from '@/config/features'
 import { fmtDate } from '@/utils/domain'
+import TaskProgressCircle from './TaskProgressCircle.vue'
 import WorkItemIcon from '@/components/task/WorkItemIcon.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import type { Priority, TaskGroup, TaskStatus } from '@/types'
@@ -50,7 +51,6 @@ const prCell = ref<HTMLElement | null>(null)
 const ownerCell = ref<HTMLElement | null>(null)
 const saving = ref(false)
 const failed = ref(false)
-const statusOptions = computed(() => selectableTaskStatuses(props.task.status))
 const doneSubs = computed(() => props.task.subs.filter((sub) => sub.done).length)
 const creator = computed(() => (props.task.createdBy ? session.memberById(props.task.createdBy) : null))
 /** 创建日期只展示年月日；极早期没有可靠创建时间的历史任务显示占位。 */
@@ -62,16 +62,17 @@ function toggle(kind: 'status' | 'pr' | 'owner') {
 }
 async function changeStatus(status: TaskStatus) {
   menu.value = null
-  if (saving.value || (status === props.task.status && !failed.value)) return
+  const changed = taskProgressStatus(status) !== taskProgressStatus(props.task.status)
+  if (saving.value || (!changed && !failed.value)) return
   saving.value = true
-  if (status !== props.task.status) {
-    data.patchTask(props.task.id, { status }, `将状态改为「${status}」`)
+  if (changed) {
+    data.patchTask(props.task.id, { status }, `将状态改为「${statusLabel(status)}」`)
     if (status === '已完成') emit('completed')
   }
   await data.flushTask(props.task.id)
   failed.value = data.taskSaveState(props.task.id) === 'error'
   toast(
-    failed.value ? '状态保存失败，本地修改已保留；点击状态可重试' : `状态已改为「${status}」`,
+    failed.value ? '状态保存失败，本地修改已保留；点击状态可重试' : `状态已改为「${statusLabel(status)}」`,
     failed.value ? 'ri-error-warning-line' : 'ri-check-line',
   )
   saving.value = false
@@ -127,7 +128,8 @@ function commitRename() {
           <i :class="expanded ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
         </button>
         <span v-else class="tree-spacer"></span>
-        <WorkItemIcon :kind="task.workItemType || 'task'" />
+        <WorkItemIcon v-if="task.workItemType && task.workItemType !== 'task'" :kind="task.workItemType" />
+        <TaskProgressCircle v-else :status="task.status" :priority="task.pr" />
         <input
           v-if="editingTitle"
           ref="titleInput"
@@ -190,15 +192,15 @@ function commitRename() {
       </button>
       <CellMenu v-if="menu === 'status'" :anchor="statusCell" class="task-status-menu" @close="menu = null">
         <button
-          v-for="status in statusOptions"
+          v-for="status in SELECTABLE_TASK_STATUSES"
           :key="status"
           role="menuitemradio"
-          :aria-checked="task.status === status"
-          :class="{ on: task.status === status }"
+          :aria-checked="taskProgressStatus(task.status) === status"
+          :class="{ on: taskProgressStatus(task.status) === status }"
           @click="changeStatus(status)"
         >
           <span class="status-pill sm" :style="{ color: statusColor(status), borderColor: statusColor(status) }">{{ statusLabel(status) }}</span>
-          <i v-if="task.status === status" class="ri-check-line"></i>
+          <i v-if="taskProgressStatus(task.status) === status" class="ri-check-line"></i>
         </button>
       </CellMenu>
     </td>

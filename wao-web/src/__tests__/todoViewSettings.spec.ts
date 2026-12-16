@@ -5,6 +5,13 @@ import { defaultTodoView, decodeTodoView, sortTodoTasks, todoTaskGroups, todoTim
 const task = (id:string, fields:Partial<Task>={}) => ({ id, title:id, pr:'P2', due:'', project:'', status:'待办', ...fields }) as Task
 const meta = { tags:(id:string) => id==='tagged' ? ['乙','甲'] : [], list:(t:Task) => t.project || '收集箱', priorityUnset:(id:string) => id==='unset', today:'2026-11-04' }
 describe('todo presentation rules',()=>{
+  it('按状态分组时合并历史进度，不重写原任务', () => {
+    const collected = task('old', { status:'收集中' })
+    const running = task('run', { status:'AI 进行中' })
+    const groups = todoTaskGroups([running, task('work', {status:'进行中'}), collected, task('new')], 'status', meta)
+    expect(groups.map(group => [group.name, group.tasks.length])).toEqual([['未开始', 2], ['进行中', 2]])
+    expect([collected.status, running.status]).toEqual(['收集中', 'AI 进行中'])
+  })
   it('按真实时刻排序，未知时间始终放最后，并支持反向与稳定相等顺序',()=>{
     const early=task('a',{createdAt:'2026-11-04T09:00:00+08:00'})
     const late=task('b',{createdAt:'2026-11-04T02:00:00Z'})

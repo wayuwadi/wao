@@ -11,7 +11,7 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useProjectItemActions } from '@/composables/projectItemActions'
-import { PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, PROJECT_STATUS_COLORS, TASK_MENU_STATUSES } from '@/utils/projectStatusPresentation'
+import { PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, TASK_MENU_STATUSES, taskProgressStatus } from '@/utils/projectStatusPresentation'
 import { shareUrl } from '@/utils/share'
 import { copyText } from '@/utils/clipboard'
 import { shiftDay } from '@/utils/taskDeadline'
@@ -105,12 +105,11 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
  const today=todayIso(), note=task.workItemType==='note', abandoned=task.status==='已放弃'
  const hasChildren=task.subs.length>0||data.tasks.some(t=>t.parentTaskId===task.id)
  const statuses: ContextAction[] = note || abandoned ? [] : TASK_MENU_STATUSES
-   .filter(({ status }) => !ref.subId || status !== '收集中')
    .map(({ status, label, icon }) => ({
-     id: 'status-' + status, quickGroup: '状态', label, icon, color: PROJECT_STATUS_COLORS[status],
-     checked: task.status === status, disabled,
+     id: 'status-' + status, quickGroup: '状态', label, icon,
+     checked: taskProgressStatus(task.status) === status, disabled,
      run: async () => {
-       await run(() => task.status !== status ? actions.status(task.id, status) : undefined, 'status')
+       await run(() => taskProgressStatus(task.status) !== status ? actions.status(task.id, status) : undefined, 'status')
      },
    }))
  const items:ContextAction[]=[
@@ -119,7 +118,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
   {id:'week',label:'一周后',icon:'ri-calendar-event-line',quickGroup:'日期',disabled,run:()=>setDate(shiftDay(today,7))},
   {id:'date',label:'选择日期',icon:'ri-calendar-2-line',quickGroup:'日期',disabled,run:()=>dialog('date')},
   {id:'clear-date',label:'清除日期',icon:'ri-calendar-close-line',quickGroup:'日期',disabled:disabled||!task.due,run:()=>setDate('')},
-  ...(['P0','P1','P2','P3'] as Priority[]).map(pr=>({id:pr,label:`${pr} · ${PROJECT_PRIORITY_LABELS[pr]}`,icon:pr==='P3'?'ri-flag-line':'ri-flag-fill',color:PROJECT_PRIORITY_COLORS[pr],quickGroup:'优先级',checked:task.pr===pr,disabled,run:async()=>{await run(()=>actions.priority(task.id,pr),'priority')}})),
+  ...(['P0','P1','P2','P3'] as Priority[]).map(pr=>({id:pr,label:`${pr} · ${PROJECT_PRIORITY_LABELS[pr]}`,icon:pr==='P3'?'ri-flag-line':'ri-flag-fill',color:PROJECT_PRIORITY_COLORS[pr],quickGroup:'优先级',checked:!props.itemRefs?.[task.id]?.priorityUnset && task.pr===pr,disabled,run:async()=>{await run(()=>actions.priority(task.id,pr),'priority')}})),
   ...statuses,
   ...extra.filter(item=>item.id==='complete'),
   ...extra.filter(item=>item.id==='add-child'),

@@ -198,6 +198,27 @@ describe('项目清单详情', () => {
     await input.trigger('keydown', { key: 'Enter' })
     expect(blur).toHaveBeenCalledTimes(1)
   })
+  it('清单、详情与子任务的圆圈按优先级着色，勾选和撤销不改变原进度', async () => {
+    const { data, wrapper } = setup()
+    const task = data.tasks[0]!
+    task.pr = 'P0'
+    task.status = '待验证'
+    task.subs[0]!.status = '进行中'
+    task.subs[0]!.pr = 'P2'
+    const p = projectWorkItems(data.tasks)
+    await wrapper.setProps({ items: p.items, contextItems: p.items, itemRefs: p.refs })
+    const row = wrapper.get('[data-task-id="parent"]')
+    expect(row.get('.task-progress-circle').attributes('title')).toBe('待验证 · P0 · 最高优先级')
+    expect(row.find('.ri-progress-6-line').exists()).toBe(true)
+    expect(wrapper.find('.detail-completion .ri-progress-6-line').exists()).toBe(true)
+    expect(wrapper.find('.detail-subtask .ri-progress-4-line').exists()).toBe(true)
+    expect(wrapper.get('[data-task-id="sub:parent:child"] .task-progress-circle').attributes('title')).toBe('进行中 · P2 · 中优先级')
+    await row.get('input[type=checkbox]').setValue(true)
+    expect(row.find('.ri-checkbox-circle-fill').exists()).toBe(true)
+    await wrapper.get('.detail-completion input').setValue(false)
+    expect(row.find('.ri-progress-6-line').exists()).toBe(true)
+    expect(task.status).toBe('待验证')
+  })
   it('单个更多菜单保留子任务状态操作并保存到真实子项', async () => {
     const { data, wrapper } = setup()
     const update = vi.spyOn(data, 'setSubState')
@@ -228,9 +249,9 @@ describe('项目清单详情', () => {
       await wrapper.get('.more-actions').trigger('click')
       await flushPromises()
       expect(document.querySelector('[role=menu] [aria-label="重新打开任务"]')).toBeTruthy()
-      document.querySelector<HTMLButtonElement>('[role=menu] [aria-label="收集"]')!.click()
+      document.querySelector<HTMLButtonElement>('[role=menu] [aria-label="待验证"]')!.click()
       await vi.advanceTimersByTimeAsync(3500)
-      expect(patch).toHaveBeenCalledExactlyOnceWith('parent', { status: '收集中' })
+      expect(patch).toHaveBeenCalledExactlyOnceWith('parent', { status: '待验证' })
     } finally { vi.useRealTimers() }
   })
   it('行内完成沿用可撤销等待，保存失败原位重试', async () => {

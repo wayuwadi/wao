@@ -67,7 +67,8 @@ const captureExampleTitle = ref('明天下午三点整理阅读笔记')
 const captureExample = ref(emptyCapture())
 const captureExampleProjects = [{ id: 'design-reading', name: '阅读计划 · 示例' }, { id: 'design-life', name: '生活安排 · 示例' }]
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
-import { PROJECT_STATUS_COLORS, TASK_MENU_STATUSES } from '@/utils/projectStatusPresentation'
+import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
+import { TASK_MENU_STATUSES } from '@/utils/projectStatusPresentation'
 const statusExample = ref<(typeof TASK_MENU_STATUSES)[number]['status']>('待办')
 const deadlineExample = ref('2026-10-20')
 const taskMenuExample = ref<InstanceType<typeof ContextActionMenu>>()
@@ -78,7 +79,7 @@ function showTaskMenuExample(event:MouseEvent) {
   {id:'clear',label:'清除日期',icon:'ri-calendar-close-line',quickGroup:'日期',run:()=>{deadlineExample.value=''}},
   {id:'priority',label:'P1 · 高优先级',icon:'ri-flag-fill',quickGroup:'优先级',run:()=>{feedback.value='演示优先级已选择，不保存账号'}},
   ...TASK_MENU_STATUSES.map(({status,label,icon})=>({
-    id:'status-'+status, label, icon, quickGroup:'状态', color:PROJECT_STATUS_COLORS[status],
+    id:'status-'+status, label, icon, quickGroup:'状态',
     checked:statusExample.value===status, run:()=>{statusExample.value=status;feedback.value='演示状态已切换为'+label},
   })),
   {id:'complete',label:'完成任务',icon:'ri-checkbox-circle-line',run:()=>{feedback.value='演示完成操作，不修改真实任务'}},
@@ -638,6 +639,7 @@ function toggleDemoTag(tag: string) {
           <p class="demonstration-note">演示数据 · 下方输入只保留在本页，不写入账号。</p>
           <TaskDueDate :due="deadlineExample" today="2026-10-28" @change="deadlineExample = $event" />
           <p class="demonstration-note">日期弹层支持清除截止日期；未完成的逾期任务同时出现在「今天」，保留原日期和延期提示。</p>
+          <TaskProgressCircle :status="statusExample" priority="P2" />
           <WaoButton variant="ghost" @click="showTaskMenuExample">任务快捷菜单 · 演示</WaoButton><ContextActionMenu ref="taskMenuExample" />
           <p class="demonstration-note">今天按「已过期／今天」分组，顺延先确认当前筛选范围，失败可重试。列表标题、搜索和新增留在左栏，详情日期与正文从右栏顶部开始；打开菜单不挤动内容。原生对话框内的右键菜单跟随对话框显示，支持方向键选择和 Esc 收起。</p>
           <p class="demonstration-note">悬停任务行显示写评论图标，点击直接输入。悬停或聚焦「有评论」可预览最近三条。四象限在所点任务的对侧显示清单详情，Esc 返回。</p>

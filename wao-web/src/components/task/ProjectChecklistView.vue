@@ -21,8 +21,9 @@ import { useSessionStore } from '@/stores/session'
 import { isTaskFinished } from '@/utils/projectCompletion'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
-import { PROJECT_STATUS_COLORS, PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, projectStatusLabel } from '@/utils/projectStatusPresentation'
-import { selectableTaskStatuses } from '@/config/features'
+import TaskProgressCircle from './TaskProgressCircle.vue'
+import { TASK_MENU_STATUSES, taskProgressStatus, PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, projectStatusLabel } from '@/utils/projectStatusPresentation'
+import { SELECTABLE_TASK_STATUSES } from '@/config/features'
 import type { Task, TaskStatus, Priority } from '@/types'
 import { useDataStore } from '@/stores/data'
 import { useProjectItemActions } from '@/composables/projectItemActions'
@@ -135,12 +136,14 @@ function toggleCompletion(id: string) {
   completionTimers.set(id, setTimeout(() => { void commitCompletion(id) }, 3000))
 }
 const isComplete = (task: Task) => task.status === '已完成' || pendingCompletion.value.has(task.id)
-function rowStatuses(task?: Task): TaskStatus[] {
-  return task && actions.isSub(task.id) ? ['待办', '进行中', '待验证', '已完成'] : selectableTaskStatuses(task?.status)
-}
+const progressStatus = (task: Task) => isComplete(task) ? '已完成' : taskProgressStatus(task.status)
+const taskPriority = (task: Task) => props.itemRefs[task.id]?.priorityUnset ? undefined : task.pr
 async function setTaskStatus(id: string | undefined, status: TaskStatus) {
-  if (!id || actions.busy(id) || props.contextItems.find(task => task.id === id)?.status === status) return
+  if (!id || actions.busy(id)) return
+  const task = props.contextItems.find(task => task.id === id)
+  if (!task) return
   cancelCompletion(id)
+  if (taskProgressStatus(task.status) === status) return
   if (status === '已完成') { toggleCompletion(id); return }
   await actions.status(id, status)
 }
@@ -392,10 +395,11 @@ const groupedRows = computed(() => {
     if (group === 'none' && !board.value) return [{ id:'all', name:'任务', header:false, collapsed:false, rows:rows.value, count:matches.value.length, expandable:expandableIds.value }]
     const groups = todoTaskGroups(rows.value.map(row => row.task), group, todoMeta.value, props.groupOverdue)
     if (boardStatusDrag.value) {
-      for (const status of ['待办', '进行中', '待验证', ...(props.showDone ? ['已完成'] : [])] as TaskStatus[]) {
+      for (const status of SELECTABLE_TASK_STATUSES) {
+        if (status === '已完成' && !props.showDone) continue
         if (!groups.some(g => g.id === status)) groups.push({ id:status, name:projectStatusLabel(status), tasks:[] })
       }
-      const statuses: TaskStatus[] = ['待办', '收集中', '进行中', 'AI 进行中', '待验证', '已完成', '已放弃']
+      const statuses: TaskStatus[] = [...SELECTABLE_TASK_STATUSES, '已放弃']
       groups.sort((a,b) => statuses.indexOf(a.id as TaskStatus) - statuses.indexOf(b.id as TaskStatus))
     }
     return groups.map(g => ({
@@ -446,7 +450,7 @@ function drop(target: string | null, event: DragEvent) {
 const boardDrop = ref<string>()
 function boardDropAllowed(section: string) {
   const item = props.items.find(task => task.id === dragging.value)
-  return !!item && canDragStatus(item) && rowStatuses(item).includes(section as TaskStatus) && item.status !== section
+  return !!item && canDragStatus(item) && SELECTABLE_TASK_STATUSES.includes(section as TaskStatus) && taskProgressStatus(item.status) !== section
     && ['待办','进行中','待验证','已完成'].includes(section)
 }
 function overBoard(event: DragEvent, section: string) {
@@ -485,7 +489,7 @@ const source = computed(() => actions.source(selectedId.value))
 const propertyMenu = ref<'status' | 'priority' | null>(null)
 const priorityAnchor = ref<HTMLElement | null>(null)
 const priorities: Priority[] = ['P0', 'P1', 'P2', 'P3']
-const priorityColor = (task: Task) => props.itemRefs[task.id]?.priorityUnset ? PROJECT_PRIORITY_COLORS.P3 : PROJECT_PRIORITY_COLORS[task.pr]
+const priorityColor = (task: Task) => PROJECT_PRIORITY_COLORS[taskPriority(task) ?? 'P3']
 const directChildren = computed(() => {
   const pending: Task[] = [], completed: Task[] = []
   for (const task of props.contextItems) {
@@ -524,9 +528,8 @@ const labelEditor = ref<InstanceType<typeof TaskLabelEditor>>()
 watch(selectedId, () => { propertyMenu.value = null })
 async function changeStatus(status: TaskStatus) {
   propertyMenu.value = null
-  if (selected.value) await actions.status(selected.value.id, status)
+  await setTaskStatus(selected.value?.id, status)
 }
-const statusOptions = computed(() => (source.value.subId ? ['待办', '进行中', '待验证'] : selectableTaskStatuses(selected.value?.status ?? '待办').filter(status => status !== '已完成')) as TaskStatus[])
 const description = computed({
   get: () => source.value.subId ? data.subById(source.value.taskId, source.value.subId)?.desc ?? '' : data.taskById(source.value.taskId)?.desc ?? '',
   set: desc => {
@@ -793,7 +796,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <span v-else-if="!board" class="tree-spacer"></span>
         <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
         <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
-        <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(task) }" :checked="isComplete(task)" :disabled="!pendingCompletion.has(task.id) && actions.busy(task.id)" :aria-label="`完成 ${task.title}`" @change="toggleCompletion(task.id)" />
+        <TaskProgressCircle v-else :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && actions.busy(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
         <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
           <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
           <TaskRowLabels v-if="todoTags && !timeline" :tags="todoTags(task.id)" />
@@ -842,10 +845,20 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
     <WaoCard class="checklist-detail" @keydown="returnToRow" padding="roomy" aria-label="任务详情卡片">
       <div class="detail-header">
         <div v-if="selected" class="detail-caption">
-          <span v-if="selected.workItemType==='note'"><i class="ri-sticky-note-line" /> 笔记</span><span v-else-if="selected.status==='已放弃'">已放弃</span><label v-else class="detail-completion"><input type="checkbox" :aria-label="`完成 ${selected.title}`" :style="{ '--task-priority-color': priorityColor(selected) }" :checked="isComplete(selected)" :disabled="!pendingCompletion.has(selected.id) && actions.busy(selected.id)" @change="toggleCompletion(selected.id)" /><span v-if="!hideGroups || pendingCompletion.has(selected.id)">{{ pendingCompletion.has(selected.id) ? '3 秒内可取消' : selected.status === '已完成' ? '已完成' : '未完成' }}</span></label>
+          <span v-if="selected.workItemType==='note'"><i class="ri-sticky-note-line" /> 笔记</span>
+          <span v-else-if="selected.status==='已放弃'">已放弃</span>
+          <label v-else class="detail-completion">
+            <TaskProgressCircle :status="progressStatus(selected)" :priority="taskPriority(selected)" :checkbox-label="`完成 ${selected.title}`" :disabled="!pendingCompletion.has(selected.id) && actions.busy(selected.id)" @toggle="toggleCompletion(selected.id)" />
+            <span v-if="!hideGroups || pendingCompletion.has(selected.id)">{{ pendingCompletion.has(selected.id) ? '3 秒内可取消' : selected.status === '已完成' ? '已完成' : '未完成' }}</span>
+          </label>
           <span v-if="selected.status !== '已完成' && selected.status!=='已放弃' && selected.workItemType!=='note'" ref="statusAnchor" class="property-anchor">
-            <button class="status-pill" aria-label="任务状态" aria-haspopup="menu" :aria-expanded="propertyMenu === 'status'" :style="{ color: PROJECT_STATUS_COLORS[selected.status], borderColor: PROJECT_STATUS_COLORS[selected.status] }" :disabled="actions.busy(selected.id)" @click="propertyMenu = propertyMenu === 'status' ? null : 'status'">{{ projectStatusLabel(selected.status) }}</button>
-            <CellMenu v-if="propertyMenu === 'status'" :anchor="statusAnchor" @close="propertyMenu = null"><button v-for="status in statusOptions" :key="status" role="menuitemradio" :aria-checked="status === selected.status" @click="changeStatus(status)"><span class="status-pill" :style="{ color: PROJECT_STATUS_COLORS[status], borderColor: PROJECT_STATUS_COLORS[status] }">{{ projectStatusLabel(status) }}</span><i v-if="status === selected.status" class="ri-check-line"></i></button></CellMenu>
+            <button class="status-pill" aria-label="任务状态" aria-haspopup="menu" :aria-expanded="propertyMenu === 'status'" :disabled="actions.busy(selected.id)" @click="propertyMenu = propertyMenu === 'status' ? null : 'status'">{{ projectStatusLabel(selected.status) }}</button>
+            <CellMenu v-if="propertyMenu === 'status'" :anchor="statusAnchor" @close="propertyMenu = null">
+              <button v-for="{ status, icon, label } in TASK_MENU_STATUSES" :key="status" role="menuitemradio"
+                :aria-checked="status === taskProgressStatus(selected.status)" @click="changeStatus(status)">
+                <i :class="icon" aria-hidden="true" />{{ label }}<i v-if="status === taskProgressStatus(selected.status)" class="ri-check-line" />
+              </button>
+            </CellMenu>
           </span>
           <TaskDueDate v-if="selected.workItemType!=='note'" :key="selected.id" :due="selected.due" :today="today" :completed="selected.status === '已完成'" :disabled="actions.busy(selected.id)" :missing-count="deadlineDefaults.missingCount.value" :bulk-busy="deadlineDefaults.busy.value" @fill-missing="deadlineDefaults.fill" @change="changeDue" /><span v-if="selected.workItemType!=='note'" ref="priorityAnchor" class="priority-anchor">
             <button class="priority-flag" aria-label="任务优先级" :title="props.itemRefs[selected.id]?.priorityUnset ? '设置优先级' : selected.pr + ' · ' + PROJECT_PRIORITY_LABELS[selected.pr]" aria-haspopup="menu" :aria-expanded="propertyMenu === 'priority'" :style="{ color: priorityColor(selected) }" :disabled="actions.busy(selected.id)" @click="propertyMenu = propertyMenu === 'priority' ? null : 'priority'"><i :class="props.itemRefs[selected.id]?.priorityUnset ? 'ri-flag-line' : 'ri-flag-fill'"></i></button>
@@ -905,7 +918,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           <WaoButton v-else-if="canAddChild" class="add-child-button" variant="ghost" :disabled="childBlocked" @click="startChild(selected.id)"><i class="ri-add-line" aria-hidden="true"></i>添加子任务</WaoButton>
           <div v-for="child in directChildren" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
             <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
-            <input v-else type="checkbox" :style="{ '--task-priority-color': priorityColor(child) }" :checked="isComplete(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :aria-label="`完成子任务 ${child.title}`" @change="toggleCompletion(child.id)" />
+            <TaskProgressCircle v-else :status="progressStatus(child)" :priority="taskPriority(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :checkbox-label="`完成子任务 ${child.title}`" @toggle="toggleCompletion(child.id)" />
             <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
             <TaskAlarmButton v-if="child.workItemType!=='note'" compact v-bind="actions.source(child.id)" />
             <TaskDueDate v-if="child.due && child.workItemType!=='note'" compact :due="child.due" :today="today" :label="relativeDate(child)" :completed="isComplete(child)" :accessible-label="`修改 ${child.title} 的截止日期`" :disabled="actions.busy(child.id)" @change="changeDue($event,child.id)" />
@@ -1049,7 +1062,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 }
 .detail-caption .property-anchor { max-width:100%; overflow-wrap:anywhere; min-width:0; }
 .property-anchor { display:inline-flex; align-items:center; }
-.status-pill { display:inline-flex; align-items:center; height:20px; padding:0 var(--wao-space-1); border:1px solid; border-radius:var(--wao-radius-pill); background:transparent; font:inherit; font-size:var(--wao-font-caption); line-height:1; white-space:nowrap; cursor:pointer; }
+.status-pill { display:inline-flex; align-items:center; height:20px; padding:0 var(--wao-space-1); color:var(--wao-text-2); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-pill); background:transparent; font:inherit; font-size:var(--wao-font-caption); line-height:1; white-space:nowrap; cursor:pointer; }
 .detail-due { display:inline-flex; align-items:center; gap:var(--wao-space-1); white-space:nowrap; }
 .detail-completion { display:flex; align-items:center; gap:var(--wao-space-1); cursor:pointer; }
 .priority-anchor { margin-left:auto; display:inline-flex; }
@@ -1067,8 +1080,8 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .checklist-row { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); border-radius:var(--wao-radius-control); min-height:40px; }
 .checklist-row::after { content:""; position:absolute; inset-inline:32px 8px; bottom:0; height:1px; background:var(--wao-line); pointer-events:none; }
 .checklist-row:hover,.checklist-row.selected { background:var(--wao-bg-sub); }
-input[type=checkbox] { appearance:none; box-sizing:border-box; border:1px solid var(--task-priority-color, var(--wao-text-weak)); border-radius:var(--wao-radius-checkbox); background:var(--wao-bg-card); display:grid; place-content:center; flex-shrink:0; accent-color:var(--wao-primary); width:14px; height:14px; margin:0; }
-input[type=checkbox]:checked { background:var(--task-priority-color, var(--wao-primary)); border-color:var(--task-priority-color, var(--wao-primary)); }
+input[type=checkbox] { appearance:none; box-sizing:border-box; border:1px solid var(--wao-text-weak); border-radius:var(--wao-radius-checkbox); background:var(--wao-bg-card); display:grid; place-content:center; flex-shrink:0; accent-color:var(--wao-primary); width:14px; height:14px; margin:0; }
+input[type=checkbox]:checked { background:var(--wao-primary); border-color:var(--wao-primary); }
 input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary); font-size:var(--wao-font-caption); line-height:1; }
 .group-header { display:flex; align-items:center; min-height:40px; margin-top:var(--wao-space-1); }
 .group-heading { flex:1; min-width:0; border:0; background:transparent; color:var(--wao-text); text-align:left; padding:var(--wao-space-1); font:inherit; cursor:pointer; }

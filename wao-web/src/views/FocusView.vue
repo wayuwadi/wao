@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskProgressCircle from '@/components/task/TaskProgressCircle.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFocusStore } from '@/stores/focus'
@@ -80,7 +81,7 @@ async function retry() { focus.error = ''; await focus.load() }
             <p v-if="data.taskLoadState==='error'" role="alert">任务未能完整读取。<WaoButton variant="ghost" @click="data.hydrate()">重试</WaoButton></p>
             <div ref="pickerOptions" class="task-options" role="group" aria-label="可关联任务">
               <button :aria-pressed="!task" @click="selectTask('')">自由专注 · 不关联任务</button>
-              <button v-for="item in visibleChoices" :key="item.id" :aria-pressed="task===item.id" @click="selectTask(item.id)"><i :class="items.refs[item.id]?.subId ? 'ri-node-tree' : 'ri-checkbox-blank-circle-line'"></i><span>{{ item.title }}</span><i v-if="task===item.id" class="ri-check-line"></i></button>
+              <button v-for="item in visibleChoices" :key="item.id" :aria-pressed="task===item.id" @click="selectTask(item.id)"><TaskProgressCircle :status="item.status" :priority="items.refs[item.id]?.priorityUnset ? undefined : item.pr" /><span>{{ item.title }}</span><i v-if="task===item.id" class="ri-check-line"></i></button>
               <p v-if="!choices.length">没有匹配的任务</p>
             </div>
             <WaoButton v-if="choices.length>visibleChoices.length" variant="ghost" @click="choiceLimit+=40">显示更多（{{ visibleChoices.length }}/{{ choices.length }}）</WaoButton>
@@ -144,7 +145,7 @@ button,input,textarea { font: inherit; } button { cursor: pointer; } button:disa
 .task-popover { position: absolute; z-index: 30; inset-inline: 0; top: 100%; text-align: left; padding: var(--wao-space-2); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
 .task-options { max-height: 240px; overflow: auto; margin-block: var(--wao-space-1); }
 .task-options button { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 40px; border: 0; border-radius: var(--wao-radius-control); padding: var(--wao-space-1); text-align: left; background: transparent; color: var(--wao-text); }
-.task-options button span { flex: 1; overflow-wrap: anywhere; } .task-options button:hover,.task-options button[aria-pressed=true] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.task-options button > span:last-of-type { flex: 1; overflow-wrap: anywhere; } .task-options button:hover,.task-options button[aria-pressed=true] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
 .dial-space { container-type: size; flex: 1 0 auto; min-height: 180px; width: 100%; display: grid; place-items: center; padding-block: var(--wao-space-2); }
 .dial-space :deep(.focus-dial) { width: min(100%, 340px, 100cqh); margin: 0; }
 .dial-space :deep(svg) { display: block; }

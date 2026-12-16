@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import TaskDrawer from '@/components/task/TaskDrawer.vue'
 import ProjectDetailView from '@/views/ProjectDetailView.vue'
-import { AI_RUN_ENABLED, selectableTaskStatuses } from '@/config/features'
+import { AI_RUN_ENABLED, SELECTABLE_TASK_STATUSES } from '@/config/features'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { seedDataStore } from './helpers/seedDataStore'
@@ -34,10 +34,9 @@ describe('任务与项目里的 AI Run 入口已隐藏', () => {
     seedDataStore(useDataStore())
   })
 
-  it('开关默认关闭，「AI 进行中」不再作为可选状态，已处于该状态的任务仍能看到当前值', () => {
+  it('开关默认关闭，手动选择只提供四种任务进度', () => {
     expect(AI_RUN_ENABLED).toBe(false)
-    expect(selectableTaskStatuses('待办')).not.toContain('AI 进行中')
-    expect(selectableTaskStatuses('AI 进行中')).toContain('AI 进行中')
+    expect(SELECTABLE_TASK_STATUSES).toEqual(['待办', '进行中', '待验证', '已完成'])
   })
 
   it('任务弹框不展示 AI run、停止 AI 与执行档案，也不轮询运行记录', async () => {

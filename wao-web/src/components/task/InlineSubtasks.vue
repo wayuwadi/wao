@@ -11,6 +11,7 @@ import { useSessionStore } from '@/stores/session'
 import {
   subtaskRows, subtaskState, SUBTASK_DRAG_TYPE, SUBTASK_STATE_COLOR, SUBTASK_STATES, readSubtaskDrag,
 } from '@/utils/subtaskTree'
+import TaskProgressCircle from './TaskProgressCircle.vue'
 import WorkItemIcon from '@/components/task/WorkItemIcon.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import { priorityMeta } from '@/utils/domain'
@@ -315,7 +316,7 @@ function add() {
               @click.stop="toggleCollapse(item.row.key)"
             ><i :class="collapsed.includes(item.row.key) ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i></button>
             <span v-else class="tree-spacer"></span>
-            <WorkItemIcon kind="subtask" /><input
+            <WorkItemIcon v-if="item.row.sub.workItemType==='note'" kind="note" /><TaskProgressCircle v-else :status="subtaskState(item.row.sub)" :priority="item.row.sub.pr" /><input
               v-if="renamingId === item.row.key"
               ref="renameInput"
               v-model="renameDraft"
@@ -444,7 +445,8 @@ function add() {
       class="inline-sub" :class="{ 'is-done': sub.done, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
     >
       <i class="ri-draggable grip" title="拖拽调整个人顺序"></i>
-      <WorkItemIcon kind="subtask" />
+      <WorkItemIcon v-if="sub.workItemType==='note'" kind="note" />
+      <TaskProgressCircle v-else :status="subtaskState(sub)" :priority="sub.pr" />
       <span class="number wao-tabular">{{ sub.number ?? '…' }}</span>
       <button class="sub-open" :class="{ done: sub.done }" :title="sub.text" @click="ui.openTask(taskId, subId)">{{ sub.text }}</button>
       <TaskAlarmButton v-if="!hideAlarms && sub.workItemType!=='note'" compact :task-id="taskId" :sub-id="subId" />

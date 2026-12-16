@@ -27,8 +27,10 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SubtaskProperties from '@/components/task/SubtaskProperties.vue'
+import TaskProgressCircle from './TaskProgressCircle.vue'
+import { projectStatusLabel, taskProgressStatus } from '@/utils/projectStatusPresentation'
 import WorkItemIcon from '@/components/task/WorkItemIcon.vue'
-import { AI_RUN_ENABLED, selectableTaskStatuses } from '@/config/features'
+import { AI_RUN_ENABLED, SELECTABLE_TASK_STATUSES } from '@/config/features'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import { shareMarkdownUrl, shareUrl } from '@/utils/share'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -45,7 +47,7 @@ import { useFavoritesStore } from '@/stores/favorites'
 import { nextTaskAiRunPollDelay, taskAiRunFingerprint } from '@/utils/taskAiRunPolling'
 import { apiGetTask, apiUploadTaskCommentImage, notifyTaskManually } from '@/api/board'
 import CellMenu from '@/components/task/CellMenu.vue'
-import { subtaskRows, subtaskState, SUBTASK_STATE_COLOR, SUBTASK_STATES } from '@/utils/subtaskTree'
+import { subtaskRows, subtaskState, SUBTASK_STATES } from '@/utils/subtaskTree'
 import type { AiEngine, AiRun, Comment, Priority, SubtaskState, TaskStatus, TaskStep } from '@/types'
 
 const ui = useUiStore()
@@ -476,7 +478,6 @@ const saveState = computed(() => (task.value ? data.taskSaveState(task.value.id)
 /** 上一次写透成功的时刻，给「自动保存成功 14:32」用。 */
 const savedAt = computed(() => (task.value ? data.taskSavedAt(task.value.id) : null))
 
-const statusOptions = computed<TaskStatus[]>(() => selectableTaskStatuses(task.value?.status))
 const PR_OPTS: { key: Priority; sub: string }[] = [
   { key: 'P0', sub: '当天必须处理' },
   { key: 'P1', sub: '影响里程碑' },
@@ -836,7 +837,7 @@ function commentKey(e: KeyboardEvent) {
 function setStatus(s: TaskStatus) {
   const t = task.value
   if (!t) return
-  data.patchTask(t.id, { status: s }, `将状态改为「${s}」`)
+  if (taskProgressStatus(t.status) !== s) data.patchTask(t.id, { status: s }, `将状态改为「${projectStatusLabel(s)}」`)
   menu.value = null
 }
 function setPriority(p: Priority) {
@@ -1187,7 +1188,7 @@ async function uploadAttachment(event: Event) {
             </div>
         </template>
         <template #summary="{ propertiesOpen }">
-          <button v-if="!propertiesOpen && !detailIsNote" type="button" class="detail-meta" aria-label="编辑状态" @click="detailLayout?.openProperties()">{{ openSub ? subtaskState(openSub) : task.status }}</button>
+          <button v-if="!propertiesOpen && !detailIsNote" type="button" class="detail-meta" aria-label="编辑状态" @click="detailLayout?.openProperties()">{{ openSub ? subtaskState(openSub) : projectStatusLabel(task.status) }}</button>
           <button v-if="!propertiesOpen" type="button" class="detail-meta" aria-label="编辑优先级" @click="detailLayout?.openProperties()">{{ openSub ? openSub.pr || '未设置优先级' : task.pr }}</button>
           <button v-if="!propertiesOpen" type="button" class="detail-meta" aria-label="编辑负责人" @click="detailLayout?.openProperties()">负责人 {{ session.memberById(openSub ? openSub.owner || '' : task.owner).name || '未设置' }}</button>
           <span v-if="data.taskRetrying(task.id)" role="status">{{ data.taskSaveError(task.id) }}</span>
@@ -1300,7 +1301,7 @@ async function uploadAttachment(event: Event) {
         <template #subtasks>
           <div v-if="!openSub && fullChildren.length" class="full-child-tasks">
             <div class="field-label">下级任务</div>
-            <button v-for="child in fullChildren" :key="child.id" type="button" class="full-child-link" @click="ui.openTask(child.id)"><WorkItemIcon :kind="child.workItemType || 'task'" /><span>#{{ child.number ?? '…' }} {{ child.title }}</span></button>
+            <button v-for="child in fullChildren" :key="child.id" type="button" class="full-child-link" @click="ui.openTask(child.id)"><WorkItemIcon v-if="child.workItemType==='note'" kind="note" /><TaskProgressCircle v-else :status="child.status" :priority="child.pr" /><span>#{{ child.number ?? '…' }} {{ child.title }}</span></button>
           </div>
           <div class="main detail-subtasks">
             <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" hide-alarms :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" @menu="openSubtaskMenu" /></KeepAlive>
@@ -1382,11 +1383,11 @@ async function uploadAttachment(event: Event) {
               :aria-expanded="subStateOpen"
               @click="subStateOpen = !subStateOpen"
             >
-              <i class="value-icon ri-circle-fill" :style="{ color: SUBTASK_STATE_COLOR[subtaskState(openSub)] }" aria-hidden="true"></i>{{ subtaskState(openSub) }}<i class="ri-arrow-down-s-line"></i>
+              <TaskProgressCircle :status="subtaskState(openSub)" :priority="openSub.pr" />{{ subtaskState(openSub) }}<i class="ri-arrow-down-s-line"></i>
             </button>
             <CellMenu v-if="subStateOpen" :anchor="subStateAnchor" :min-width="110" @close="subStateOpen = false">
               <button v-for="state in SUBTASK_STATES" :key="state" role="menuitemradio" :aria-checked="subtaskState(openSub) === state" :class="{ on: subtaskState(openSub) === state }" @click="setSubState(state)">
-                <span class="state-pill sm" :style="{ color: SUBTASK_STATE_COLOR[state], borderColor: SUBTASK_STATE_COLOR[state] }">{{ state }}</span>
+                <TaskProgressCircle :status="state" :priority="openSub.pr" />{{ state }}
                 <i v-if="subtaskState(openSub) === state" class="ri-check-line"></i>
               </button>
             </CellMenu>
@@ -1457,12 +1458,12 @@ async function uploadAttachment(event: Event) {
 
           <div v-if="!detailIsNote" class="prop-row" data-companion-action>
             <span class="prop-key">状态</span>
-            <button class="pill" data-companion-anchor aria-haspopup="menu" :aria-expanded="menu === 'status'" @click="togglePropertyMenu('status', $event)"><i class="value-icon ri-circle-fill" :style="{ color: tv.stColor }" aria-hidden="true"></i>{{ tv.status }}<i class="ri-arrow-down-s-line"></i></button>
+            <button class="pill" data-companion-anchor aria-haspopup="menu" :aria-expanded="menu === 'status'" @click="togglePropertyMenu('status', $event)"><TaskProgressCircle :status="task.status" :priority="task.pr" />{{ projectStatusLabel(task.status) }}<i class="ri-arrow-down-s-line"></i></button>
             <CellMenu v-if="menu === 'status'" :anchor="propertyMenuAnchor" :min-width="150" @close="menu = null">
-              <button v-for="o in statusOptions" :key="o" class="pmenu-item" :aria-pressed="task.status === o" @click="setStatus(o)">
-                <span class="mini pill-mini" :style="{ background: statusMeta(o).bg, color: statusMeta(o).color }">{{ o }}</span>
+              <button v-for="o in SELECTABLE_TASK_STATUSES" :key="o" class="pmenu-item" :aria-pressed="taskProgressStatus(task.status) === o" @click="setStatus(o)">
+                <TaskProgressCircle :status="o" :priority="task.pr" />{{ projectStatusLabel(o) }}
                 <span class="spacer"></span>
-                <i v-if="task.status === o" class="ri-check-line chk"></i>
+                <i v-if="taskProgressStatus(task.status) === o" class="ri-check-line chk"></i>
               </button>
             </CellMenu>
           </div>

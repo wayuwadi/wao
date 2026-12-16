@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskProgressCircle from './TaskProgressCircle.vue'
 import TaskBranchToggle from '@/components/task/TaskBranchToggle.vue'
 import { useQuadrantFolds } from '@/composables/quadrantFolds'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
@@ -248,7 +249,9 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <button v-else class="quadrant-complete" :aria-label="`${task.status === '已完成' ? '重新打开' : '完成任务'} ${task.title}`"
-              :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)"><i :class="task.status === '已完成' ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
+              :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)">
+              <TaskProgressCircle :status="task.status" :priority="itemRefs?.[task.id]?.priorityUnset ? task.quadrantPriority : task.pr" />
+            </button>
             <div class="quadrant-task-body" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
               <button v-if="task.depth > 0 && itemRefs?.[task.id]?.parentKey" type="button" class="parent-arrow"
                 :aria-label="`定位父任务：${itemRefs[task.id]!.parentTitle}`" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`"
@@ -267,7 +270,6 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 <TaskRowLabels :tags="labels.get(itemActions.source(task.id).taskId, itemActions.source(task.id).subId).tags" />
                 <span v-if="task.start || task.startAt" class="quadrant-execution">{{ taskExecutionLabel(task, data.today) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
-                <span v-if="task.status !== '待办' && task.status !== '已完成'" class="quadrant-status">{{ task.status }}</span>
                 <button v-if="task.depth === 0 && itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent($event, task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
                 <span v-else-if="task.depth === 0 && !hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
               </div>
@@ -386,7 +388,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .done .quadrant-title { text-decoration: line-through; color: var(--wao-text-weak); }
 .quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 40%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
 .quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
-.quadrant-due, .quadrant-status { flex-shrink: 0; }
+.quadrant-due { flex-shrink: 0; }
 .quadrant-project { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quadrant-project i { margin-right: 3px; }
 .quadrant-move { position: relative; flex: 0 0 26px; height: 26px; display: grid; place-items: center; color: var(--wao-text-weak); border-radius: 5px; opacity: .4; }
@@ -430,9 +432,9 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   .quadrant-meta, .quadrant-task-body > .save-hint { display:none; }
   .quadrants.expanded .quadrant-meta, .quadrants.expanded .quadrant-task-body > .save-hint { display:flex; }
   .quadrant-project { margin-left: 0; }
-  .quadrant-due, .quadrant-status { display: none; }
+  .quadrant-due { display: none; }
   .quadrants.expanded .quadrant-meta { max-width: 40%; }
-  .quadrants.expanded .quadrant-due, .quadrants.expanded .quadrant-status { display: inline; }
+  .quadrants.expanded .quadrant-due { display: inline; }
   .quadrant-task-body { gap: 3px; }
   .quadrant-task { min-height: 44px; }
   .quadrant-more { width: 24px; min-height: 32px; }
