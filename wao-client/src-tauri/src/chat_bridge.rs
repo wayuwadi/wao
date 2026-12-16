@@ -376,6 +376,18 @@ fn handle_bridge_action(
         }
         return json_reply(200, json!({ "code": 0, "data": true }));
     }
+    if path == "/_wao_bridge/emoji_history" {
+        if body.len() > 48 * 1024 {
+            return text_reply(413, "表情记录过大");
+        }
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        return match super::chat_emoji::history(app, label, &args) {
+            Ok(entries) => json_reply(200, entries),
+            Err(_) => text_reply(400, "无法读取表情记录"),
+        };
+    }
     if path == "/_wao_bridge/receipt_confirmed" {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.emit("quick", "chat-receipt-confirmed");

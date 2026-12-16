@@ -767,3 +767,33 @@ it.each([true, false])("跨应用划词按权限启用，保留手动关闭设�
     clearToasts();
   }
 });
+
+it("独立消息窗口确认已读时只刷新未读数，不显示、恢复或聚焦主窗口", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const refresh = vi.fn();
+  window.addEventListener("wao-local-quick", refresh);
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({});
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+    const receipt = () => trigger({ event: "quick", id: 1, payload: "chat-receipt-confirmed" });
+    receipt();
+    receipt();
+    await flushPromises();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ detail: "chat-receipt-confirmed" }));
+    await view.vm.lock();
+    receipt();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+  } finally {
+    window.removeEventListener("wao-local-quick", refresh);
+    view.unmount();
+  }
+});

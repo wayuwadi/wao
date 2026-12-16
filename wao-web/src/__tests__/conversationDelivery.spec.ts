@@ -1,3 +1,4 @@
+import { chatToolPlacement } from '@/utils/chatToolPlacement'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -1817,8 +1818,16 @@ describe('聊天发送与阅读', () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const css = readFileSync(resolve(process.cwd(), 'src/styles/communication.css'), 'utf8')
-    expect(css).toContain('left: calc(100% + 6px);')
-    expect(css).toContain('.own .im-bubble-line:has(.im-receipt) .im-hover-tools { right: calc(100% + 26px); }')
+    const stream = { left: 257, right: 1034, top: 120, bottom: 727 }
+    const tools = { width: 254, height: 28 }
+    const short = { left: 749, right: 955, top: 379, bottom: 416 }
+    expect(chatToolPlacement(stream, short, tools, true, true, false)).toEqual({ left: -280, top: 0, beside: true })
+    const long = { ...short, left: 365 }
+    expect(chatToolPlacement(stream, long, tools, true, true, false)).toEqual({ left: 336, top: -32, beside: false })
+    const received = { left: 322, right: 835, top: 128, bottom: 280 }
+    expect(chatToolPlacement(stream, received, tools, false, false, false)).toEqual({ left: 0, top: 156, beside: false })
+    const tall = { ...received, top: -240, bottom: 890 }
+    expect(chatToolPlacement(stream, tall, tools, false, false, true).top + tall.top).toBe(124)
     expect(css).toContain('@container message-stream (max-width: 560px)')
     expect(css).toContain('.im-bubble .im-image-open.is-loading')
   })

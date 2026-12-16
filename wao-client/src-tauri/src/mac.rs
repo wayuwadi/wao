@@ -48,6 +48,10 @@ mod windows_screenshot;
 mod chat_bridge;
 
 #[cfg(target_os = "macos")]
+#[path = "chat_emoji.rs"]
+mod chat_emoji;
+
+#[cfg(target_os = "macos")]
 #[path = "cli_grant.rs"]
 mod cli_grant;
 #[cfg(target_os = "macos")]
@@ -1116,6 +1120,10 @@ async fn workspace(
         if action == "quick_note" {
             quick_note::toggle(&app, &profile, args["token"].as_str().unwrap_or_default())?;
             return Ok(Value::Null);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "chat_emoji_history" {
+            return chat_emoji::history(&app, &label, &args);
         }
         #[cfg(target_os = "macos")]
         if action == "lookup_toolbar" {

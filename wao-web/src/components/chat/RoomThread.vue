@@ -42,6 +42,7 @@ import { safeChatHtml } from '@/utils/chatFormatting'
 import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
+import { chatToolPlacement } from '@/utils/chatToolPlacement'
 import { isChatEmoji, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
@@ -1261,7 +1262,30 @@ function resetIntent() {
   intentUntil = 0
   clearTimeout(readTimer)
 }
+let activeBubble: HTMLElement | undefined
+function placeTools(event?: Event) {
+  if (event?.currentTarget instanceof HTMLElement) activeBubble = event.currentTarget
+  const line = activeBubble
+  const list = stream.value
+  if (!line || !list) return
+  if (!event && (!line.isConnected || !line.matches(':hover, :focus-within, :has(.im-hover-tools [aria-expanded="true"])'))) {
+    activeBubble = undefined
+    return
+  }
+  const tools = line.querySelector<HTMLElement>('.im-hover-tools')
+  if (!tools || !tools.offsetWidth) return
+  const rect = list.getBoundingClientRect()
+  const pos = chatToolPlacement(
+    { left: rect.left, right: rect.left + list.clientWidth, top: rect.top, bottom: rect.bottom },
+    line.getBoundingClientRect(), tools.getBoundingClientRect(),
+    !!line.closest('.own'), !!line.querySelector('.im-receipt, .im-send-status'), !!line.querySelector('.chat-message-card'),
+  )
+  tools.style.setProperty('--tools-left', pos.left + 'px')
+  tools.style.setProperty('--tools-top', pos.top + 'px')
+  tools.classList.toggle('beside', pos.beside)
+}
 function scrolled() {
+  placeTools()
   const el = stream.value
   if (!el) return
   // A queued scroll event can arrive after an image grows, before its load handler.
@@ -2203,7 +2227,7 @@ watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => 
 let streamResize: ResizeObserver | undefined
 onMounted(() => {
   if (stream.value && typeof ResizeObserver !== 'undefined') {
-    streamResize = new ResizeObserver(() => { syncStreamVisibility(); followLatest() })
+    streamResize = new ResizeObserver(() => { syncStreamVisibility(); followLatest(); placeTools() })
     streamResize.observe(stream.value)
   }
   void prepareChatEmoji()
@@ -2395,7 +2419,7 @@ onBeforeUnmount(() => {
               @change="changeMessageEdit"
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
             <template v-else>
-              <div class="im-bubble-line">
+              <div class="im-bubble-line" @pointerenter="placeTools" @focusin="placeTools">
                 <WaterMessageEffect v-if="room.direct && !pending && m.body === drinkBody && m.richBody === drinkHtml"
                   :scope="JSON.stringify([account, me, id, room.joinedSeq])" :seq="m.seq"
                   :visible="visible && !expanded && !call && !previewSource && !urgentOpen && !streamCovered" />
@@ -2466,8 +2490,8 @@ onBeforeUnmount(() => {
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event, m, pending) : (closeReactions(), reactTo(m, '👍', pending))"><i class="ri-thumb-up-fill" /></button>
-                  <button type="button" class="im-quick-reply" @click="quote(m, pending)">
-                    <i class="ri-reply-line" aria-hidden="true" /> 引用回复
+                  <button type="button" class="im-quick-reply" title="引用回复" aria-label="引用回复" @click="quote(m, pending)">
+                    <i class="ri-reply-line" aria-hidden="true" /> <span>引用回复</span>
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
                   <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
@@ -2808,7 +2832,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
   </aside>
-  <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me"
+  <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me" :history-scope="emojiHistoryScope"
     :selected="paletteSelected"
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />

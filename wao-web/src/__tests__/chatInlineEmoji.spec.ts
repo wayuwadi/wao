@@ -1,7 +1,9 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import ReactionPalette from '@/components/chat/ReactionPalette.vue'
+import { useChatEmojiHistory } from '@/composables/chatEmojiHistory'
 import ChatEmojiPicker from '@/components/chat/ChatEmojiPicker.vue'
 import { chatEmojiPack } from '@/utils/chatEmoji'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { safeChatHtml } from '@/utils/chatFormatting'
 
 describe('聊天行内表情', () => {
@@ -44,6 +46,87 @@ describe('聊天行内表情', () => {
       reopened.unmount()
       other.unmount()
       localStorage.removeItem('wao.im.composer-emoji.' + historyScope)
+    }
+  })
+
+  it('从独立窗加载本机记录，旧数据中的重复和失效项不影响当前选择', async () => {
+    const scope = JSON.stringify(['demo', 'member'])
+    const storage = 'wao.im.composer-emoji.' + scope
+    localStorage.setItem(storage, JSON.stringify(['BLUSH','BLUSH','STALE','WAO_WATER']))
+    const native = vi.fn().mockResolvedValueOnce([['OK', 1], ['BLUSH', 1]])
+      .mockResolvedValueOnce([['SMILE', 1], ['OK', 1], ['BLUSH', 1]])
+    vi.stubGlobal('waoChatEmojiHistory', native)
+    try {
+      const picker = useChatEmojiHistory(scope, 'composer')
+      await flushPromises()
+      expect(native).toHaveBeenCalledWith({ scope, kind: 'composer', seed: [['BLUSH', 1]] })
+      expect(picker.recent.value.map(e => e.key)).toEqual(['OK', 'BLUSH'])
+      picker.remember('SMILE')
+      await flushPromises()
+      expect(native.mock.calls[1]![0]).toMatchObject({ scope, pick: 'SMILE' })
+      vi.unstubAllGlobals()
+      expect(useChatEmojiHistory(scope,'composer').recent.value.map(e => e.key)).toEqual(['SMILE','OK','BLUSH'])
+    } finally {
+      vi.unstubAllGlobals()
+      localStorage.removeItem(storage)
+    }
+  })
+
+  it('快速重开并连选时，较早的窗口响应不能覆盖新选择', async () => {
+    const scope = 'rapid'
+    const storage = 'wao.im.composer-emoji.' + scope
+    const native = vi.fn().mockResolvedValueOnce([['OK', 1]])
+      .mockResolvedValueOnce([['BLUSH', 1], ['OK', 1]])
+      .mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('waoChatEmojiHistory', native)
+    try {
+      useChatEmojiHistory(scope, 'composer').remember('BLUSH')
+      useChatEmojiHistory(scope, 'composer').remember('SMILE')
+      await flushPromises()
+      expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(['SMILE', 'BLUSH'])
+    } finally {
+      vi.unstubAllGlobals()
+      localStorage.removeItem(storage)
+    }
+  })
+
+  it('本机写入失败时保留内存中的新选择，恢复写入后继续保存', () => {
+    const scope = 'storage-failure'
+    const storage = 'wao.im.composer-emoji.' + scope
+    localStorage.setItem(storage, JSON.stringify(['OK']))
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw Error('quota') })
+    try {
+      useChatEmojiHistory(scope, 'composer').remember('SMILE')
+      const reopened = useChatEmojiHistory(scope, 'composer')
+      expect(reopened.recent.value.map(item => item.key)).toEqual(['SMILE', 'OK'])
+      reopened.remember('BLUSH')
+      expect(JSON.parse(localStorage.getItem(storage)!)).toEqual(['BLUSH', 'SMILE', 'OK'])
+    } finally {
+      write.mockRestore()
+      localStorage.removeItem(storage)
+    }
+  })
+
+  it('旧版回应次数按表情标识迁移，常用在顶部展示并保留使用次数', async () => {
+    const member = 'demo'
+    const historyScope = JSON.stringify(['demo-account', member])
+    const old = 'wao.im.reactions.' + member
+    const key = 'wao.im.reactions.v2.' + historyScope
+    localStorage.setItem(old, JSON.stringify(['fs|OK|OK', 'fs|BLUSH|旧称']))
+    localStorage.setItem(old + '.count', JSON.stringify({ 'fs|OK|OK': 3, 'fs|BLUSH|旧称': 2 }))
+    const palette = mount(ReactionPalette, { props: { member, historyScope, anchor: document.createElement('button') } })
+    try {
+      expect(document.querySelector('.im-reaction-palette small')?.textContent).toBe('最常使用')
+      const first = () => document.querySelector<HTMLButtonElement>('.im-frequent button')!
+      expect(first().title).toBe('OK')
+      document.querySelector<HTMLButtonElement>('.im-frequent [aria-label="呲牙"]')!.click()
+      await flushPromises()
+      expect(first().title).toBe('呲牙')
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual([['BLUSH',3],['OK',3]])
+      expect(palette.emitted('choose')?.[0]).toEqual(['fs|BLUSH|呲牙'])
+    } finally {
+      palette.unmount()
+      for (const k of [old,old+'.count',key]) localStorage.removeItem(k)
     }
   })
 

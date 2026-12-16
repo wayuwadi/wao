@@ -1,30 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { chatEmojiPack, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
+import { useChatEmojiHistory } from '@/composables/chatEmojiHistory'
 import { reactionLabel } from '@/utils/chatReactions'
-const props = defineProps<{ anchor: HTMLElement; member: string; selected?: string[] }>()
+const props = defineProps<{ anchor: HTMLElement; member: string; historyScope: string; selected?: string[] }>()
 const emit = defineEmits<{ choose: [value: string]; close: []; enter: []; leave: [] }>()
 const panel = ref<HTMLElement>(),
   pos = ref({ left: 0, top: 0 }),
   positioned = ref(false)
-const key = 'wao.im.reactions.' + props.member
-const recent = ref<string[]>([])
-const countKey = key + '.count'
-let counts: Record<string, number> = {}
-try {
-  counts = JSON.parse(localStorage.getItem(countKey) || '{}') || {}
-} catch {
-  /* 无使用次数 */
-}
-try {
-  const saved = JSON.parse(localStorage.getItem(key) || '[]')
-  if (Array.isArray(saved)) recent.value = saved.filter((x) => typeof x === 'string').slice(0, 14)
-} catch {
-  /* 无本地记录 */
-}
-const sprites = new Map(
-  chatEmojiPack.items.map((e) => ['fs|' + e.key + '|' + e.label.replace(/\|/g, '').slice(0, 48), e] as const),
-)
+const { recent: frequent, remember } = useChatEmojiHistory(props.historyScope, 'reaction', props.member)
+const reaction = (e: ChatEmoji) => 'fs|' + e.key + '|' + e.label.replace(/\|/g, '').slice(0, 48)
+const sprites = new Map(chatEmojiPack.items.map(e => [reaction(e), e] as const))
+const recent = computed(() => frequent.value.map(reaction))
 const choices = Array.from(sprites.keys())
 function style(emoji?: ChatEmoji) {
   return emoji && spriteStyle(chatEmojiPack, emoji, 23)
@@ -43,20 +30,8 @@ function place() {
   positioned.value = true
 }
 function choose(value: string) {
-  try {
-    counts[value] = (counts[value] || 0) + 1
-    localStorage.setItem(countKey, JSON.stringify(counts))
-    localStorage.setItem(
-      key,
-      JSON.stringify(
-        [value, ...Object.keys(counts).filter((r) => r !== value)]
-          .sort((a, b) => (counts[b] || 0) - (counts[a] || 0))
-          .slice(0, 14),
-      ),
-    )
-  } catch {
-    /* 本次仍能回应 */
-  }
+  const item = sprites.get(value)
+  if (item) remember(item.key)
   emit('choose', value)
 }
 function outside(e: Event) {
@@ -69,6 +44,7 @@ function esc(e: KeyboardEvent) {
     props.anchor.focus()
   }
 }
+watch(recent, place, { flush: 'post' })
 onMounted(() => {
   place()
   window.addEventListener('resize', place)
@@ -84,8 +60,8 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <Teleport to="body"
-    ><div
+  <Teleport to="body">
+    <div
       ref="panel"
       class="im-reaction-palette"
       role="dialog"
@@ -99,6 +75,23 @@ onBeforeUnmount(() => {
       @pointerleave="emit('leave')"
       @focusin="emit('enter')"
     >
+      <template v-if="recent.length">
+        <small>最常使用</small>
+        <div class="im-reaction-grid im-frequent">
+          <button
+            v-for="value in recent"
+            :key="value"
+            :title="reactionLabel(value)"
+            :aria-label="reactionLabel(value)"
+            :aria-pressed="selected?.includes(value) || false"
+            @click="choose(value)"
+          >
+            <span :style="style(sprites.get(value))">{{
+              sprites.has(value) ? '' : reactionLabel(value)
+            }}</span>
+          </button>
+        </div>
+      </template>
       <small>默认表情</small>
       <div class="im-reaction-grid">
         <button
@@ -112,22 +105,6 @@ onBeforeUnmount(() => {
           <span :style="style(sprites.get(value))">{{ sprites.has(value) ? '' : value }}</span>
         </button>
       </div>
-      <template v-if="recent.length"
-        ><small>最常使用</small>
-        <div class="im-reaction-grid im-frequent">
-          <button
-            v-for="value in recent"
-            :key="value"
-            :title="reactionLabel(value)"
-            :aria-pressed="selected?.includes(value) || false"
-            @click="choose(value)"
-          >
-            <span :style="style(sprites.get(value))">{{
-              sprites.has(value) ? '' : reactionLabel(value)
-            }}</span>
-          </button>
-        </div></template
-      >
-    </div></Teleport
-  >
+    </div>
+  </Teleport>
 </template>

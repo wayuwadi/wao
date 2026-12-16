@@ -1,37 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useChatEmojiHistory } from '@/composables/chatEmojiHistory'
 import { chatEmojiPack as pack, spriteStyle, type ChatEmoji } from '@/utils/chatEmoji'
 
 const props = withDefaults(defineProps<{ id?: string; historyScope?: string }>(), { id: 'chat-emoji-picker' })
 const emit = defineEmits<{ select: [ChatEmoji]; close: [returnFocus?: boolean] }>()
 const query = ref('')
 const dialog = ref<HTMLElement>()
-const itemsByKey = new Map(pack.items.map(item => [item.key, item]))
-const itemLimit = 8
-const key = props.historyScope && ('wao.im.composer-emoji.' + props.historyScope)
-function readHistory(): string[] {
-  if (!key) return []
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (!Array.isArray(saved)) return []
-    return [...new Set(saved.filter((item): item is string => typeof item === 'string' && itemsByKey.has(item)))].slice(0, itemLimit)
-  } catch {
-    return []
-  }
-}
-const history = ref(readHistory())
+const { recent, remember } = useChatEmojiHistory(props.historyScope, 'composer')
 const daily = pack.items.filter(item => item.daily)
 const standard = pack.items.filter(item => !item.daily)
-const recent = computed(() => history.value.flatMap(key => itemsByKey.get(key) ?? []).filter(item => !item.daily))
 function select(item: ChatEmoji) {
-  if (key && !item.daily) {
-    history.value = [...new Set([item.key, ...readHistory(), ...history.value])].slice(0, itemLimit)
-    try {
-      localStorage.setItem(key, JSON.stringify(history.value))
-    } catch {
-      // Storage can be unavailable while composing.
-    }
-  }
+  remember(item.key)
   emit('select', item)
 }
 function outside(event: PointerEvent) {

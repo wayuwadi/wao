@@ -1087,6 +1087,12 @@ async function recover(row: Row) {
   }
 }
 async function quick(kind: string) {
+  // Read receipts arrive from the separate chat process, including on scroll.
+  // Refresh unread badges without activating the workspace or changing Spaces.
+  if (kind === "chat-receipt-confirmed") {
+    if (session.value) window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
+    return;
+  }
   if (kind.startsWith("file-")) {
     window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
     return

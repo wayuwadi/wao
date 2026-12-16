@@ -15,6 +15,7 @@ declare global {
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number
+    waoChatEmojiHistory?: (request: import('@/composables/chatEmojiHistory').EmojiHistoryRequest) => Promise<[string, number][]>
     waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoOpenCaptureSettings?: () => Promise<void>

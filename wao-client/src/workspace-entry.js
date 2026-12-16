@@ -63,6 +63,16 @@ async function chatLinkAction(action, url) {
   }
   return invoke('workspace', { action, profile: '', args: { url } })
 }
+if (isBridgeChat || /Mac/.test(navigator.platform)) {
+  window.waoChatEmojiHistory = async args => {
+    if (!isBridgeChat) return invoke('workspace', { action: 'chat_emoji_history', profile: '', args })
+    const response = await fetch('/_wao_bridge/emoji_history', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args),
+    })
+    if (!response.ok) throw Error('暂时无法读取表情记录')
+    return response.json()
+  }
+}
 window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)
 window.waoPreviewLinkHead = url => chatLinkAction('preview_link_head', url)
 if (isBridgeChat) {
