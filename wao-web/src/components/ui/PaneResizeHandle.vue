@@ -46,6 +46,7 @@ function keydown(event: KeyboardEvent) {
   event.preventDefault()
   setWidth(value)
 }
+defineExpose({ setWidth })
 onBeforeUnmount(stop)
 </script>
 

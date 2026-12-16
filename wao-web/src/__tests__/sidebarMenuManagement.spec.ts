@@ -11,13 +11,39 @@ import { FIXED_NAV_IDS } from '@/config/nav'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
-vi.mock('@/components/WaoLogo.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['首页', '消息', '小记', '待办', '知识库', '资料', '草图', '密码本', '日程', '全部功能', '查词']
+const labels = ['消息', '小记', '待办', '知识库', '资料', '草图', '密码本', '日程', '全部功能', '查词']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  })
+  it('左上角品牌在两种宽度都回首页，按钮收起再展开恢复自选宽度', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+    await router.push('/todo')
+    const view = mount(SideNav, { global: { plugins: [router] } })
+    expect(view.find('.wao-logo-symbol').exists()).toBe(true)
+    expect(view.find('.wao-logo-name').exists()).toBe(false)
+    expect(view.find('.user-name').exists()).toBe(false)
+    expect(view.find('.item[aria-label="首页"]').exists()).toBe(false)
+    await view.get('.side-brand').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    await view.get('[aria-label="展开侧栏"]').trigger('click')
+    expect(view.find('.wao-logo-name').exists()).toBe(true)
+    expect(view.find('.user-name').exists()).toBe(true)
+    const resize = view.get('[role="separator"]')
+    await resize.trigger('keydown', { key: 'ArrowRight' })
+    expect(resize.attributes('aria-valuenow')).toBe('252')
+    await view.get('[aria-label="收起侧栏"]').trigger('click')
+    expect(resize.attributes('aria-valuenow')).toBe('68')
+    await view.get('[aria-label="展开侧栏"]').trigger('click')
+    expect(resize.attributes('aria-valuenow')).toBe('252')
+    await router.push('/todo')
+    await view.get('.side-brand').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    view.unmount()
   })
   it('消息未读数附着在图标内，清零后移除角标', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
@@ -100,7 +126,7 @@ describe('统一主菜单', () => {
       vi.unstubAllGlobals()
     }
   })
-  it('桌面版的升级按钮紧邻头像上方，切换侧栏时保持位置', async () => {
+  it('桌面版的升级按钮始终留在菜单下方，切换侧栏时保持可用', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
     await router.push('/')
     const host = { update: { phase: 'ready', version: '2.0.1', notes: '', message: '' }, restartUpdate: vi.fn() }
@@ -109,7 +135,7 @@ describe('统一主菜单', () => {
       const view = mount(SideNav, { global: { plugins: [router], stubs: { Popover: { template: '<slot />' } } } })
       for (const compact of [true, false]) {
         const button = view.get('.update-trigger')
-        expect(button.element.nextElementSibling).toBe(view.get('.user-row').element)
+        expect(button.element.previousElementSibling).toBe(view.get('.menu').element)
         expect(button.classes().includes('compact')).toBe(compact)
         await view.get('[role=separator]').trigger('keydown', { key: 'End' })
       }
@@ -136,7 +162,7 @@ describe('统一主菜单', () => {
     favorites.items = []; knowledge.ids = []; await flushPromises()
     expect(w.findAll('.favorite-link')).toHaveLength(0)
     expect(w.findAll('.item').map(item => item.attributes('aria-label'))).toEqual(labels)
-    expect(w.findAll('.item').map(item => item.text())).toEqual(labels)
+    expect(w.findAll('.compact-label').map(label => label.text())).toEqual(labels)
     await w.get('[role=separator]').trigger('keydown', { key: 'End' })
     expect(w.findAll('.item').map(item => item.text())).toEqual(labels)
     w.unmount()

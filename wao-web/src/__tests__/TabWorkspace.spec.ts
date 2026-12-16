@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView, useRoute, useRouter } from 'vue-router'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
-import TabBar from '@/components/tabs/TabBar.vue'
+import SideNav from '@/components/nav/SideNav.vue'
 import { useTabsStore } from '@/stores/tabs'
 import { useSessionStore } from '@/stores/session'
 import { useDrawingWindow } from '@/stores/drawingWindow'
@@ -41,7 +41,7 @@ async function setup() {
   const session = useSessionStore(pinia)
   const windows = useFloatingTabsStore(pinia)
   const Shell = defineComponent({
-    components: { TabWorkspace, TabBar },
+    components: { TabWorkspace, SideNav },
     setup() {
       const route = useRoute()
       watch(
@@ -53,7 +53,7 @@ async function setup() {
         { immediate: true },
       )
     },
-    template: '<TabBar /><main><TabWorkspace /></main>',
+    template: '<SideNav /><main><TabWorkspace /></main>',
   })
   const router = createRouter({
     history: createMemoryHistory(),
@@ -76,6 +76,16 @@ async function setup() {
   await flushPromises()
   return { router, tabs, windows, session }
 }
+async function floatFromMenu(label: string, keyboard = false) {
+  const button = wrapper.get(`[aria-label="${label}"]`)
+  if (keyboard) await button.trigger('keydown', { key: 'F10', shiftKey: true })
+  else await button.trigger('contextmenu')
+  await flushPromises()
+  const action = document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="设为悬浮"]')
+  expect(action).toBeTruthy()
+  action!.click()
+  await flushPromises()
+}
 describe('悬浮页面工作区', () => {
   beforeEach(() => localStorage.clear())
   afterEach(() => {
@@ -83,7 +93,7 @@ describe('悬浮页面工作区', () => {
     wrapper?.unmount()
     document.body.innerHTML = ''
   })
-  it('拖出主窗口交接当前画板，重复点击复用窗口，收回后恢复页签', async () => {
+  it('右键交接当前画板，重复点击复用窗口，收回后恢复主窗口', async () => {
     const { router, session, windows } = await setup()
     session.accept({ accountId: 'a', member: { id: 'm', name: '测试', initial: '测', color: '', role: '' }, identities: [], createdAt: '' })
     const drawings = useDrawingWindow()
@@ -96,12 +106,10 @@ describe('悬浮页面工作区', () => {
     vi.stubGlobal('waoDesktop', { drawingWindow: control })
     await router.push('/drawings?drawing=old')
     await flushPromises()
-    const tab = wrapper.get('[aria-label="切换到草图"]')
+    const tab = wrapper.get('[aria-label="草图"]')
     const original = wrapper.get('article input').element
     try {
-      await tab.trigger('dragstart')
-      await tab.trigger('dragend', { clientX: -20, clientY: 90 })
-      await flushPromises()
+      await floatFromMenu('草图')
       expect(save).toHaveBeenCalledOnce()
       expect(await peer!.context()).toMatchObject({ drawing: 'current', accountId: 'a', sidebar: false })
       expect(original.isConnected).toBe(true)
@@ -132,11 +140,7 @@ describe('悬浮页面工作区', () => {
     const draft = wrapper.get('article input')
     await draft.setValue('尚未保存')
     const unbind = useDrawingWindow().bind(async () => { throw Error('保存失败') })
-    const menu = async () => {
-      await wrapper.get('[aria-label="切换到草图"]').trigger('contextmenu')
-      await wrapper.get('.menu-item').trigger('click')
-      await flushPromises()
-    }
+    const menu = () => floatFromMenu('草图')
     await menu()
     expect(control).not.toHaveBeenCalled()
     expect(windows.keys).toEqual([])
@@ -153,9 +157,7 @@ describe('悬浮页面工作区', () => {
     const { router, windows } = await setup()
     await router.push('/drawings')
     await flushPromises()
-    await wrapper.get('[aria-label="切换到草图"]').trigger('dragstart')
-    await wrapper.get('main').trigger('drop')
-    await flushPromises()
+    await floatFromMenu('草图')
     expect(windows.keys).toEqual(['drawings'])
     expect(document.querySelector('.window-title')?.textContent).not.toContain('在独立窗口打开')
   })
@@ -308,36 +310,35 @@ describe('悬浮页面工作区', () => {
     expect(wrapper.get('article input').element).toBe(original)
     expect((original as HTMLInputElement).value).toBe('不能丢失的草稿')
   })
-  it('右键悬浮并允许两个页面同时参考，关闭页签清理窗口', async () => {
+  it('首次从侧栏悬浮消息和草图无需切走当前页面，点击已悬浮项将其置前', async () => {
     const { router, tabs, windows } = await setup()
-    await wrapper.get('.tabbar .tab').trigger('contextmenu')
-    await wrapper
-      .findAll('.menu-item')
-      .find((button) => button.text() === '设为悬浮')!
-      .trigger('click')
-    await flushPromises()
-    expect(windows.keys).toEqual(['proj:one'])
-    await router.push('/projects/two')
-    windows.float('proj:two')
-    await flushPromises()
+    const original = router.currentRoute.value.fullPath
+    await floatFromMenu('消息')
+    await floatFromMenu('草图', true)
+    expect(windows.keys).toEqual(['communication', 'drawings'])
     expect(document.querySelectorAll('.floating')).toHaveLength(2)
-    tabs.close('proj:one')
+    expect(tabs.activeKey).toBe('proj:one')
+    await wrapper.get('[aria-label="消息"]').trigger('click')
+    expect(windows.front).toBe('communication')
+    expect(router.currentRoute.value.fullPath).toBe(original)
+    tabs.close('communication')
     await flushPromises()
-    expect(windows.keys).toEqual(['proj:two'])
+    expect(windows.keys).toEqual(['drawings'])
     expect(document.querySelectorAll('.floating')).toHaveLength(1)
   })
-  it('拖出栏外悬浮，栏内落点仍排序', async () => {
-    const { tabs, windows } = await setup()
-    tabs.open({ key: 'proj:two', label: 'two', path: '/projects/two', icon: '', closable: true })
+  it('右键消息优先独立打开可见会话，原生打开失败时回退到悬浮窗', async () => {
+    const openCommunication = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(Error('打开失败'))
+    vi.stubGlobal('waoDesktop', { openCommunication })
+    const { router, windows } = await setup()
+    await router.push('/communication?room=old')
     await flushPromises()
-    const items = wrapper.findAll('.tabbar .tab')
-    await items[0]!.trigger('dragstart')
-    await items[1]!.trigger('drop')
-    expect(windows.keys).toHaveLength(0)
-    expect(tabs.tabs[tabs.tabs.length - 1]?.key).toBe('proj:one')
-    await items[0]!.trigger('dragstart')
-    await wrapper.get('main').trigger('drop')
-    await flushPromises()
-    expect(windows.keys).toEqual(['proj:one'])
+    const current = wrapper.get('article')
+    current.element.setAttribute('data-active-room', 'current')
+    await floatFromMenu('消息')
+    expect(openCommunication).toHaveBeenCalledWith('current')
+    expect(windows.keys).toEqual([])
+    await floatFromMenu('消息')
+    expect(windows.keys).toEqual(['communication'])
+    expect(document.querySelector('.floating article')).toBe(current.element)
   })
 })

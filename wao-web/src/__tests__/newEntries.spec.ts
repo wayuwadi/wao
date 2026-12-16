@@ -42,8 +42,6 @@ async function mountLayout() {
     global: {
       plugins: [r],
       stubs: {
-        SideNav: true,
-        TabBar: true,
         TaskDrawer: true,
         NewTaskModal: true,
         NewProjectModal: true,
@@ -117,10 +115,11 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
-  it('右上角仅留动态铃铛', async () => {
+  it('主内容直接从顶部开始，动态铃铛移到侧栏', async () => {
     const wrapper = await mountLayout()
-    expect(wrapper.find('.header .tools-trigger').exists()).toBe(true)
-    expect(wrapper.find('.header .header-clock, .header .plus, .header [data-desktop-action="new-note"], .header [data-desktop-action="new-task"]').exists()).toBe(false)
+    expect(wrapper.find('.side .tools-trigger').exists()).toBe(true)
+    expect(wrapper.find('.main > .content:first-child').exists()).toBe(true)
+    expect(wrapper.find('.main > header, .tabbar-shell').exists()).toBe(false)
     wrapper.unmount()
   })
 

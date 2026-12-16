@@ -78,7 +78,13 @@ describe("release artifacts", () => {
     const main = config.app.windows.find((window: { label: string }) => window.label === "main");
     expect(config.app.security.csp).not.toContain("https:");
     expect(config.identifier).toBe("cn.wayuwa.wao.mac");
-    expect(main).toMatchObject({ decorations: true, visible: true });
+    const dev = JSON.parse(readFileSync(resolve("src-tauri/tauri.dev.conf.json"), "utf8"));
+    for (const window of [main, dev.app.windows[0]]) {
+      expect(window).toMatchObject({
+        label: "main", decorations: true, visible: true, titleBarStyle: "Overlay", hiddenTitle: true,
+        trafficLightPosition: { x: 7, y: 16 },
+      });
+    }
   });
   it("allows only Feishu and Lark in Windows frames and preserves the local script and IPC policy", () => {
     const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.windows.conf.json"), "utf8"));

@@ -50,16 +50,19 @@ const triggerLabel = computed(() => [
 ].filter(Boolean).join('，'))
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
-const position = ref({ right: '12px', top: '60px' })
+const position = ref({ left: '12px', top: '12px' })
 function place() {
   const rect = trigger.value?.getBoundingClientRect()
   if (!rect) return
-  position.value = { right: `${Math.max(12, window.innerWidth - rect.right)}px`, top: `${Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 310))}px` }
+  const height = panel.value?.offsetHeight ?? 0
+  const width = panel.value?.offsetWidth ?? 0
+  const left = Math.min(rect.left, window.innerWidth - width - 12)
+  const top = rect.bottom + 8 + height <= window.innerHeight - 12 ? rect.bottom + 8 : rect.top - height - 8
+  position.value = { left: `${Math.max(12, left)}px`, top: `${Math.max(12, top)}px` }
 }
 async function toggle() {
-  place()
   open.value = !open.value
-  if (open.value) { await nextTick(); panel.value?.querySelector<HTMLButtonElement>('button')?.focus() }
+  if (open.value) { await nextTick(); place(); panel.value?.querySelector<HTMLButtonElement>('button')?.focus() }
 }
 function close() { open.value = false; trigger.value?.focus() }
 function outside(event: PointerEvent) {

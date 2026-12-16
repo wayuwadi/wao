@@ -154,7 +154,7 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
     <div v-if="key === 'drawings' && drawings.detached" class="drawing-window-actions">
       <p>草图已在独立窗口打开</p>
       <WaoButton @click="drawings.show()">显示独立窗口</WaoButton>
-      <WaoButton @click="drawings.show({ type: 'close' })">收回 Tab</WaoButton>
+      <WaoButton @click="drawings.show({ type: 'close' })">收回主窗口</WaoButton>
     </div>
     <TabPage
       v-else-if="pages.has(key)"
@@ -169,7 +169,7 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
     <div v-else aria-busy="true"></div>
   </TabWindow>
   <p v-if="windows.keys.includes(active)">
-    此页面已在悬浮窗口打开。<button @click="dock(active)">收回 Tab</button>
+    此页面已在悬浮窗口打开。<button @click="dock(active)">收回主窗口</button>
   </p>
 </template>
 

@@ -4,7 +4,7 @@ import type { Tab, ModuleId } from '@/types'
 import { externalAppItemId, externalAppPath, moduleTab, MODULES, RETIRED_MODULE_IDS, RETIRED_EXTERNAL_APP_IDS } from '@/config/nav'
 
 /**
- * 页签 store：多页签栏的可视化路由栈。
+ * 工作区路由记录，供页面缓存、悬浮窗口和关闭快捷键使用。
  * 「首页」固定不可关闭且恒在最左；页签列表 + 激活项持久化到 localStorage。
  * 成员手动置顶的页签会在批量关闭时保留，仍可通过单独关闭明确移除。
  * 关闭操作返回「应导航到的新激活页签」，由调用方（AppLayout）执行 router.push。
@@ -90,6 +90,13 @@ export const useTabsStore = defineStore('tabs', () => {
       tabs.value.push(tab)
     }
     activeKey.value = tab.key
+    persist()
+  }
+
+  /** 从侧栏直接悬浮未访问的页面时，主窗口仍保留当前路由。 */
+  function ensureBackground(tab: Tab) {
+    if (tabs.value.some(item => item.key === tab.key)) return
+    tabs.value.push(tab)
     persist()
   }
 
@@ -243,6 +250,7 @@ export const useTabsStore = defineStore('tabs', () => {
     tabs,
     activeKey,
     open,
+    ensureBackground,
     activate,
     move,
     togglePin,

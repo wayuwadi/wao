@@ -311,7 +311,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
 }
 /** 全体用户共用的主菜单；顺序和名称只随代码发布变更。 */
 export const FIXED_NAV_IDS = [
-  'home', 'communication', 'notes', 'todo', 'knowledge', 'files', 'drawings', 'vault',
+  'communication', 'notes', 'todo', 'knowledge', 'files', 'drawings', 'vault',
   'calendar', 'navigation', 'lookup',
 ] as const satisfies readonly ModuleId[]
 export const FIXED_BUILTIN_MENUS: BuiltinMenuConfig[] = FIXED_NAV_IDS.map((id, index) => ({

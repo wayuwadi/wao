@@ -116,6 +116,8 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
   const host = createApp(Workspace, { serveQuickNote }).mount(document.body.appendChild(document.createElement('div')))
   window.waoDesktop = host
   if (getCurrentWindow().label === 'main' && /Mac/.test(navigator.platform)) {
+    // Only the main Mac window extends under the native traffic lights.
+    document.documentElement.style.setProperty('--wao-window-controls-h', '28px')
     window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
     window.waoLocalFile = host.localFile
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')

@@ -15,12 +15,10 @@ import { chatLinkTabKey, useChatLinkTabs } from '@/stores/chatLinkTabs'
 import { CHAT_LINK_CHANNEL, chatLinkUrl, isChatLinkIcon, type ChatLinkTarget } from '@/utils/chatLinks'
 import SideNav from '@/components/nav/SideNav.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
-import WaoLogo from '@/components/WaoLogo.vue'
 import UploadQueueStatus from '@/components/files/UploadQueueStatus.vue'
 import DataLoadStatus from '@/components/ui/DataLoadStatus.vue'
 import { pageDataDomains } from '@/utils/pageDataDomains'
 import MobileShellMenu from '@/components/nav/MobileShellMenu.vue'
-import TabBar from '@/components/tabs/TabBar.vue'
 import TaskAlarmDialog from '@/components/task/TaskAlarmDialog.vue'
 import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { provideTaskAlarms } from '@/composables/taskAlarms'
@@ -282,12 +280,6 @@ const crumbA = computed(() => {
   const mod = nav.itemMeta(route.meta.module as ModuleId)
   return mod?.label ?? '首页'
 })
-const crumbB = computed(() => {
-  const kind = route.meta.tabKind as string
-  if (kind === 'project' || kind === 'kb') return tabs.activeTab()?.label ?? ''
-  return ''
-})
-
 /** 路由变化即同步页签（覆盖点击导航 / 直接 URL / 前进后退）。 */
 watch(
   () => route.fullPath,
@@ -526,32 +518,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   >
     <MobileShellMenu :open="isMobile && mobileMenuOpen" @close="closeMobileMenu" />
     <Teleport defer to="#mobile-navigation-slot" :disabled="!isMobile">
-      <SideNav @open-search="openSearch" @navigate="mobileMenuOpen = false" />
+      <SideNav @open-search="openSearch" @navigate="mobileMenuOpen = false">
+        <template #tools>
+          <GlobalToolsMenu />
+        </template>
+      </SideNav>
     </Teleport>
 
+    <!-- 旧桌面桥仍读取当前模块，不占用工作区高度。 -->
+    <div v-if="desktopToolbar || legacyDesktopToolbar" ref="toolbarRef" hidden>
+      <NavigationContext :label="crumbA" />
+    </div>
+    <FloatingChat :show-trigger="false" />
     <main class="main" :inert="isMobile && mobileMenuOpen">
-      <Teleport defer to="#mobile-tools-slot" :disabled="!isMobile">
-      <header ref="toolbarRef" class="header">
-        <template v-if="desktopToolbar || legacyDesktopToolbar">
-          <NavigationContext class="crumb-a" :label="crumbA" />
-          <template v-if="crumbB">
-            <i class="ri-arrow-right-s-line crumb-sep"></i>
-            <div class="crumb-b">{{ crumbB }}</div>
-          </template>
-        </template>
-        <RouterLink v-if="nav.collapsed && !isMobile && !desktopToolbar" class="header-brand" to="/" aria-label="WAO 首页">
-          <WaoLogo wordmark />
-        </RouterLink>
-        <TabBar />
-
-        <!-- 「问问 AI」入口按用户要求从顶栏移除；Ctrl/⌘ + J 快捷键仍可打开助手 -->
-        <div class="quick-actions" :class="{ relocated: desktopToolbar }" role="group" aria-label="全局快捷操作">
-          <GlobalToolsMenu />
-          <FloatingChat :show-trigger="false" />
-        </div>
-      </header>
-      </Teleport>
-
       <div ref="contentRef" class="content" :class="{ 'focus-content': route.path === '/focus' }">
         <UploadQueueStatus />
         <DataLoadStatus :states="data.loadStates" :recovering="data.recoveringDomains" :active-domains="visibleDataDomains" @retry="data.retryDomain" />
@@ -598,33 +577,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 <style scoped>
 .mobile-main-nav {
   display: none;
-}
-.legacy-desktop-shell .header {
-  height: 32px;
-  min-height: 32px;
-}
-.legacy-desktop-shell .quick-actions {
-  display: none;
-}
-.desktop-shell .header {
-  background: var(--wao-bg-side);
-  border-bottom: 0;
-}
-.desktop-shell .header {
-  display: none;
-}
-@media (min-width: 761px) {
-  .desktop-shell :deep(.side) {
-    border-right: 0;
-  }
-  .desktop-shell :deep(.item) {
-    min-height: 32px;
-    padding-top: 6px;
-    padding-bottom: 6px;
-  }
-  .desktop-shell :deep(.group-title) {
-    margin-top: 10px;
-  }
 }
 @media (max-width: 760px) {
   .mobile-main-nav {
@@ -681,19 +633,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     bottom: calc(66px + env(safe-area-inset-bottom));
   }
 }
-.quick-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  margin-left: auto;
-}
-.quick-actions > * {
-  flex-shrink: 0;
-}
-.quick-actions.relocated {
-  display: none;
-}
 .shell {
   display: flex;
   height: 100vh;
@@ -745,102 +684,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   to {
     transform: rotate(360deg);
   }
-}
-.header {
-  height: var(--wao-header-h);
-  background: var(--wao-bg-card);
-  border-bottom: 1px solid var(--wao-line);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  flex-shrink: 0;
-}
-.header :deep(.tabbar-shell) {
-  flex: 1 1 0;
-  width: auto;
-  min-width: 160px;
-  height: 38px;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-}
-.header :deep(.tabbar) {
-  padding: 0 4px;
-}
-.fold {
-  width: 30px;
-  height: 30px;
-  border: none;
-  background: none;
-  border-radius: 7px;
-  cursor: pointer;
-  color: var(--wao-text-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.fold:hover {
-  background: var(--wao-bg-hover-2);
-}
-.fold i {
-  font-size: 17px;
-}
-.crumb-a {
-  font-size: var(--wao-font-body);
-  color: var(--wao-text-weak);
-  white-space: nowrap;
-}
-.crumb-sep {
-  color: var(--wao-text-faint-2);
-  font-size: var(--wao-font-body);
-}
-.crumb-b {
-  font-size: var(--wao-font-body);
-  color: var(--wao-text);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.header > :not(.top-menu-bar):not(.tabbar-shell) {
-  flex-shrink: 0;
-}
-.header-brand {
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 6px;
-  color: var(--wao-primary-text);
-  text-decoration: none;
-  border-radius: 6px;
-}
-.header-brand:hover { background: var(--wao-primary-soft); }
-.header-brand :deep(.wao-logo) { gap: 6px; }
-.header-brand :deep(.wao-logo-symbol) { width: 28px; height: 28px; }
-.header-brand :deep(.wao-logo-name) { font-size: var(--wao-font-body); font-weight: 600; }
-.crumb-b {
-  max-width: 180px;
-}
-
-.bell {
-  width: 32px;
-  height: 32px;
-  border: none;
-  background: none;
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--wao-text-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-}
-.bell:hover {
-  background: var(--wao-bg-hover-2);
-}
-.bell i {
-  font-size: 16px;
 }
 /* Cached tabs stay mounted. Only the visible tab may lock outer scrolling. */
 .content:has(.tab-visible :is(.cal, .drawings-page, .vault, .bounded-workspace, .detail-quadrant)) {
@@ -920,15 +763,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   min-height: 0;
 }
 
-/* 悬浮新建按钮只在手机上出现；桌面顶栏已经有「新建任务」了 */
+/* 悬浮新建按钮只在手机上出现。 */
 .fab {
   display: none;
 }
 
 @media (max-width: 760px) {
-  .header :deep(.tabbar) {
-    padding: 0 2px;
-  }
   .fab {
     position: fixed;
     right: 12px;
@@ -962,36 +802,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     min-width: 0;
     padding-bottom: 0;
   }
-  .crumb-sep,
-  .crumb-b {
-    display: none;
-  }
-  .crumb-a {
-    min-width: 34px;
-    max-width: 52px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: var(--wao-font-caption);
-    font-weight: 600;
-    color: var(--wao-text);
-  }
-  .fold,
-  .bell {
-    width: 27px;
-    min-width: 27px;
-    height: 27px;
-    padding: 0;
-    border-radius: 6px;
-    font-size: 0;
-    justify-content: center;
-  }
-  .fold i,
-  .bell i {
-    font-size: 14px;
-  }
-  .bell {
-    flex: 0 0 27px;
-  }
   .content {
     font-size: var(--wao-font-caption);
     overscroll-behavior: contain;
@@ -1004,52 +814,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     font-size: var(--wao-font-help);
   }
 }
-</style>
-
-<style scoped>
-@container app-main (max-width: 560px) {
-  .header { gap: 4px; padding-inline: 8px; }
-  .quick-actions { gap: 4px; }
-  .fold, .bell { width: 32px; min-width: 32px; height: 32px; padding: 0; flex: 0 0 32px; justify-content: center; }
-  .fold i, .bell i { font-size: 16px; }
-  .header :deep(.top-menu-bar.empty-target) { flex-basis: 26px; min-width: 26px; }
-  .header :deep(.top-menu-bar.has-items) { flex-basis: 100px; }
-}
-
 @media (max-width: 760px) {
-  .header { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 8px; background: var(--wao-bg-card); }
-  .header :deep(.top-menu-bar.empty-target) { display: none; }
-  .header :deep(.tabbar-shell) { order: 10; flex: 0 0 100%; min-width: 0; height: 36px; }
-  .header .quick-actions { flex-wrap: wrap; gap: 8px; }
-  .header .bell { width: 36px; min-width: 36px; height: 36px; }
   .mobile-main-nav > button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -3px; }
-}
-</style>
-
-<style scoped>
-/* 页签与操作分区，保持桌面原有的单行高度。 */
-@media (min-width: 761px) {
-  .header { gap: 12px; padding: 0 16px; }
-  .header :deep(.top-menu-bar.has-items) { flex: 0 1 28%; min-width: 100px; max-width: 320px; }
-  .header :deep(.tabbar-shell) {
-    min-width: 0;
-    height: 38px;
-    padding: 4px;
-    gap: 2px;
-    background: var(--wao-bg-tab);
-    border-radius: 12px;
-  }
-  .header :deep(.tabbar) { padding: 0 2px; gap: 5px; }
-  .header :deep(.tab) {
-    margin: 0;
-    padding: 0 8px 0 10px;
-    gap: 6px;
-    border: 0;
-    border-radius: 8px;
-  }
-  .header :deep(.home-tab) { margin-left: 0; }
-  .header :deep(.tab.active) { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-  .header :deep(.scroll-btn) { width: 22px; flex-basis: 22px; border-radius: 7px; padding: 0; }
-  .header :deep(.scroll-btn:disabled) { opacity: .28; }
 }
 </style>

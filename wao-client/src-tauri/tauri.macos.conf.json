@@ -8,6 +8,9 @@
       {
         "label": "main", "title": "WAO Life OS",
         "width": 1250, "height": 820, "minWidth": 800, "minHeight": 540,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 7, "y": 16 },
         "backgroundThrottling": "disabled", "center": true, "decorations": true, "visible": true, "dragDropEnabled": false
       }
     ],

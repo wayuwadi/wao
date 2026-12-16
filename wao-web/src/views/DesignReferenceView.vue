@@ -447,6 +447,7 @@ function toggleDemoTag(tag: string) {
                   <WaoActionIcon icon="ri-task-fill" v-bind="todoArtwork ?? {}" tone="success" variant="tile" :selected="true" />
                 </span>
                 <small>菜单图标 · 未选中与选中</small>
+                <p>侧栏展开时名称在图标右侧，收起时移到图标下方。点击左上角 WAO 标志返回首页。</p>
               </div>
               <WaoCard><span>内容卡片</span><small>1px · 12px 圆角</small></WaoCard
               ><WaoField label="输入与按钮"

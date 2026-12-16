@@ -84,8 +84,8 @@ function startDrag(event: PointerEvent) {
         <i class="ri-drag-move-2-line" aria-hidden="true"></i>
         <span :title="label">{{ label }}</span>
         <button v-if="canDetach" type="button" :disabled="opening" @click="detach">在独立窗口打开</button>
-        <button type="button" title="收回 Tab，保留页面内容" @click="$emit('dock')">
-          <i class="ri-login-box-line"></i>收回 Tab
+        <button type="button" title="收回主窗口，保留页面内容" @click="$emit('dock')">
+          <i class="ri-login-box-line"></i>收回主窗口
         </button>
       </header>
       <p v-if="floating && openFailed" role="status">独立窗口打开失败，可重试。</p>

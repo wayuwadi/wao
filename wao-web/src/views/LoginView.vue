@@ -156,7 +156,7 @@ onMounted(async () => {
     ]"
     :data-entry-theme="theme.effective.value"
   >
-    <header class="rainbow-header" :inert="gameImmersive || gameMemoryOpen">
+    <header class="rainbow-header" data-tauri-drag-region :inert="gameImmersive || gameMemoryOpen">
       <button class="home-link" :aria-pressed="selectedPage === 'home'" @click="breatheHome">
         <WaoLogo wordmark tone="current" /><small class="rest-brand-title">· 一呼一吸</small>
       </button>
@@ -298,7 +298,7 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 18px 28px;
+  padding: max(18px, var(--wao-window-controls-h, 0px)) 28px 18px;
   border-bottom: 1px solid #8882;
   z-index: 12;
   color: var(--world-fg);

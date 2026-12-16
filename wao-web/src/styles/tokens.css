@@ -134,8 +134,8 @@
   /* 尺寸常量 */
   --wao-side-w: 236px;
   --wao-side-w-collapsed: 68px;
-  --wao-header-h: 52px;
-  --wao-tabbar-h: 39px;
+  --wao-header-h: 0px;
+  --wao-tabbar-h: 0px;
   /* 页面铺满可用宽度（与项目表格、小记一致），不再居中留白 */
   --wao-content-max: none;
 
@@ -259,10 +259,6 @@
   :root,
   [data-wao-theme='light'] {
     --wao-font-title: 20px;
-  }
-  :root {
-    --wao-header-h: 36px;
-    --wao-tabbar-h: 29px;
   }
 }
 

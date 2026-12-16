@@ -13,8 +13,12 @@ import WaoLogo from '@/components/WaoLogo.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
-import { hasDesktopToolbar } from '@/utils/desktopToolbar'
-import { FIXED_NAV_IDS, type NavItemId } from '@/config/nav'
+import { useDrawingWindow } from '@/stores/drawingWindow'
+import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import { useConversations } from '@/stores/conversations'
+import { avatarUrl } from '@/api/conversations'
+import type { ContextAction } from '@/types/contextAction'
+import { FIXED_NAV_IDS, moduleTab, type NavItemId } from '@/config/nav'
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
 import { useTabsStore } from '@/stores/tabs'
@@ -23,24 +27,48 @@ import { focusDialog } from '@/utils/dialogFocus'
 import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
 const tabs = useTabsStore()
-const linkMenu = ref<InstanceType<typeof ContextActionMenu>>()
+const contextMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
 const nav = useNavStore()
-import { useConversations } from '@/stores/conversations'
 const session = useSessionStore()
 const conversations = useConversations()
 const route = useRoute()
 const router = useRouter()
 const isMobile = useIsMobile()
 const localHost = desktopHost()
-const desktopToolbar = hasDesktopToolbar()
+const drawings = useDrawingWindow()
+const windows = useFloatingTabsStore()
+const avatar = computed(() => {
+  const version = conversations.state.people.find(person => person.memberId === session.userId)?.avatarVersion
+  return version ? conversations.resolveAvatar(avatarUrl(session.userId, version)) : undefined
+})
+const failedAvatar = ref<string>()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
+const widthKey = computed(() => `wao:navigation-width:${session.currentUser.id}`)
+const handle = ref<InstanceType<typeof PaneResizeHandle>>()
 const navigationWidth = ref(236)
+const compactWidth = 68
+const expandThreshold = 140
+const toggleLabel = computed(() => isCollapsed.value ? '展开侧栏' : '收起侧栏')
 function resizeNavigation(width: number) {
-  navigationWidth.value = width
-  const compact = width < 140
+  const compact = width < expandThreshold
+  if (!compact) navigationWidth.value = width
   if (nav.collapsed !== compact) nav.toggleCollapse()
+}
+function toggleNavigation() {
+  let width = compactWidth
+  const savedWidth = widthKey.value + ':expanded'
+  if (isCollapsed.value) {
+    width = 236
+    try {
+      const saved = Number(localStorage.getItem(savedWidth))
+      if (Number.isFinite(saved) && saved >= expandThreshold) width = saved
+    } catch { /* 使用默认展开宽度 */ }
+  } else {
+    try { localStorage.setItem(savedWidth, String(navigationWidth.value)) } catch { /* 仍可收起 */ }
+  }
+  handle.value?.setWidth(width)
 }
 const menuRef = ref<HTMLElement | null>(null)
 const activeLink = computed(() => linkTabs.links.find(link => link.path === route.fullPath))
@@ -52,6 +80,8 @@ watch([isMobile, activeItem], () => {
 function go(id: NavItemId) {
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
+  if (id === 'drawings' && drawings.detached) return void drawings.show()
+  if (windows.keys.includes(id)) return windows.float(id)
   emit('navigate')
   const target = id === 'communication' ? conversations.unreadTarget : undefined
   void router.push(target ? { path: meta.path, query: target } : meta.path)
@@ -144,6 +174,48 @@ function selectItem(id: NavItemId, event: MouseEvent) {
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
   if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
+type WindowItem = 'communication' | 'drawings'
+function floatInWorkspace(id: WindowItem) {
+  tabs.ensureBackground(moduleTab(id))
+  windows.float(id)
+}
+async function openWindow(id: WindowItem) {
+  const owner = identity.value
+  const path = tabs.tabs.find(tab => tab.key === id)?.path
+  const query = path ? router.resolve(path).query : {}
+  try {
+    if (id === 'drawings' && window.waoDesktop?.drawingWindow) {
+      await drawings.open(typeof query.drawing === 'string' ? query.drawing : undefined)
+      return
+    }
+    if (id === 'communication' && window.waoDesktop?.openCommunication) {
+      const room = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
+      await window.waoDesktop.openCommunication(room || (typeof query.room === 'string' ? query.room : undefined))
+      return
+    }
+  } catch { /* 原生窗口不可用时仍可在工作区内悬浮。 */ }
+  if (owner === identity.value) floatInWorkspace(id)
+}
+function showWindowMenu(event: MouseEvent | KeyboardEvent, id: NavItemId) {
+  if (isMobile.value || (id !== 'communication' && id !== 'drawings')) return
+  event.preventDefault()
+  if (busy.value) return
+  clearTimeout(clickTimer)
+  closePreview()
+  const detached = id === 'drawings' && drawings.detached
+  const floating = windows.keys.includes(id)
+  const actions: ContextAction[] = [{
+    id: 'float', icon: 'ri-picture-in-picture-line',
+    label: detached ? '显示独立窗口' : floating ? '显示悬浮窗口' : '设为悬浮',
+    disabled: id === 'drawings' && drawings.moving,
+    run: () => floating ? windows.float(id) : openWindow(id),
+  }]
+  if (detached) actions.push({
+    id: 'dock', label: '收回主窗口', icon: 'ri-login-box-line',
+    run: () => drawings.show({ type: 'close' }),
+  })
+  void contextMenu.value?.openAt(event, moduleTab(id).label, actions)
+}
 function detach() {
   if (busy.value) return
   closePreview()
@@ -179,7 +251,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     run: () => linkTabs.setIcon(link.path, icon),
   }))
   const anchor = event.type === 'contextmenu' ? undefined : event.currentTarget as HTMLElement
-  void linkMenu.value?.openAt(event, link.title, [
+  void contextMenu.value?.openAt(event, link.title, [
     ...icons,
     { id: 'reset-icon', label: '恢复默认图标', icon: 'ri-restart-line', disabled: !link.customIcon, run: () => linkTabs.setIcon(link.path) },
     { id: 'close', label: '关闭链接', icon: 'ri-close-line', separatorBefore: true, run: () => closeLink(link) },
@@ -188,12 +260,32 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 </script>
 
 <template>
-  <aside class="side" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
-    <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:navigation-width:${session.currentUser.id}`" label="全局导航宽度" :default-width="nav.collapsed ? 68 : 236" :min="68" :max="420" @resize="resizeNavigation" />
-    <div v-if="!isCollapsed && !desktopToolbar" class="side-heading">
-      <RouterLink v-if="!desktopToolbar && !isCollapsed" class="side-brand" to="/" aria-label="WAO 首页" @click="emit('navigate')">
-        <WaoLogo wordmark />
+  <aside class="side" data-tauri-drag-region="deep" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
+    <template v-if="!isMobile">
+      <PaneResizeHandle ref="handle" :storage-key="widthKey" label="全局导航宽度"
+        :default-width="nav.collapsed ? compactWidth : 236" :min="compactWidth" :max="420" @resize="resizeNavigation" />
+      <button class="side-toggle" type="button" :aria-label="toggleLabel" :title="toggleLabel"
+        :aria-expanded="!isCollapsed" @click="toggleNavigation">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+          <path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </template>
+    <div class="side-heading">
+      <RouterLink class="side-brand" to="/" aria-label="WAO 首页" title="首页" @click="emit('navigate')">
+        <WaoLogo :wordmark="!isCollapsed" />
       </RouterLink>
+    </div>
+    <div class="user-row">
+      <button class="user" type="button" :class="{ center: isCollapsed }"
+        :aria-label="`${session.currentUser.name}，成员、权限与系统设置`" title="成员、权限与系统设置" @click="goSettings">
+        <span class="avatar" :style="{ background: session.currentUser.color }">
+          <img v-if="avatar && failedAvatar !== avatar" :src="avatar" alt="" @error="failedAvatar = avatar" />
+          <template v-else>{{ session.currentUser.initial }}</template>
+        </span>
+        <span v-if="!isCollapsed" class="user-name">{{ session.currentUser.name }}</span>
+      </button>
+      <slot name="tools" />
     </div>
 
     <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
@@ -217,6 +309,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
           :aria-current="activeItem === id ? 'page' : undefined"
           :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
           :title="id === 'communication' && !isMobile ? '消息（悬停快捷发送，双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          @contextmenu="showWindowMenu($event, id)" @keydown.shift.f10="showWindowMenu($event, id)"
           @keydown.down="openQuick(id, $event)"
           @mouseenter="onItemEnter(id, $event)" @mouseleave="onItemLeave()"
           @click="selectItem(id, $event)" @dblclick="id === 'communication' && detach()">
@@ -247,26 +340,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       </div>
     </nav>
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
-    <div class="user-row">
-      <button
-        class="user"
-        :class="{ center: isCollapsed }"
-        title="成员、权限与系统设置"
-        @click="goSettings"
-      >
-        <span class="avatar" :style="{ background: session.currentUser.color }">{{
-          session.currentUser.initial
-        }}</span>
-        <template v-if="!isCollapsed">
-          <span class="user-meta">
-            <span class="user-name">{{ session.currentUser.name }}</span>
-            <span class="user-role">{{ session.currentUser.role }}</span>
-          </span>
-          <WaoActionIcon icon="ri-settings-4-line" />
-        </template>
-      </button>
-    </div>
-
     <NavChatPreviewPopover
       :open="preview === 'communication'"
       :anchor-el="anchor"
@@ -281,7 +354,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       @pointer-enter="onPopoverEnter" @pointer-leave="onPopoverLeave"
       @hold-change="onHoldChange('todo', $event)" @busy-change="busy = $event"
       @close="closePreview" @navigate="closePreview(); go('todo')" />
-    <ContextActionMenu ref="linkMenu" />
+    <ContextActionMenu ref="contextMenu" />
   </aside>
 </template>
 
@@ -291,10 +364,9 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 .custom-link-row .custom-link { flex: 1; min-width: 0; text-decoration: none; }
 .custom-link-options { display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); cursor: pointer; }
 .custom-link-options:hover, .custom-link-options:focus-visible { background: var(--wao-bg-hover); }
-.side.collapsed .custom-link { padding-inline: 4px; }
-.favorite-drop-target { outline: 1px solid var(--wao-primary); background: var(--wao-primary-soft); }
-.favorite-order-status { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-.favorite-children { margin-left: 22px; border-left: 1px solid var(--wao-line); padding-left: 4px; }
+.side.collapsed .custom-link-row { position: relative; }
+.side.collapsed .custom-link { justify-content: center; padding-inline: 0; min-height: 44px; }
+.side.collapsed .custom-link-options { position: absolute; right: 0; top: 0; }
 @media (hover: hover) and (pointer: fine) {
   .custom-link-options { opacity: 0; pointer-events: none; }
   .custom-link-row:hover .custom-link-options, .custom-link-row:focus-within .custom-link-options { opacity: 1; pointer-events: auto; }
@@ -307,7 +379,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 }
 .side.collapsed .items {
   padding: 0 7px;
-  gap: 3px;
 }
 .side.collapsed .item.center {
   height: auto;
@@ -339,22 +410,48 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   color: var(--wao-primary-text);
   font-weight: 600;
 }
-.side-heading {
-  display: flex;
+.side-heading { display: flex; align-items: center; flex: none; padding: var(--wao-window-controls-h, 8px) 14px 4px; }
+.collapsed .side-heading { justify-content: center; padding-inline: 0; padding-bottom: 0; }
+.side-brand {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
-  min-height: 36px;
-  flex-shrink: 0;
-}
-.collapsed .side-heading {
   justify-content: center;
-  padding: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--wao-primary-text);
+  text-decoration: none;
+  border-radius: var(--wao-radius-nav);
 }
-.side-brand { display: inline-flex; color: var(--wao-primary-text); text-decoration: none; border-radius: 6px; }
-.side-brand :deep(.wao-logo-name) { font-weight: 600; }
-
-
+.side-brand:hover { background: var(--wao-nav-hover-bg); }
+.side-toggle {
+  position: absolute;
+  z-index: 12;
+  top: 30%;
+  right: 0;
+  transform: translate(50%, -50%);
+  width: 16px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  padding: 0;
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+  cursor: pointer;
+  transition: opacity 0.16s ease;
+}
+.side-toggle::before { content: ''; position: absolute; inset: -4px -6px; }
+.collapsed .side-toggle svg { transform: rotate(180deg); }
+.side-toggle:hover, .side-toggle:focus-visible {
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .side-toggle { opacity: 0; }
+  .side:hover .side-toggle, .side-toggle:hover, .side-toggle:focus-visible { opacity: 1; }
+}
 .side-nav-icon {
   position: relative;
   width: 20px;
@@ -385,35 +482,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 .item.active .side-chat-unread {
   box-shadow: var(--wao-nav-badge-ring-active);
 }
-.all-functions {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 4px 12px 8px;
-  padding: 9px 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: 8px;
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  cursor: pointer;
-  font-size: 12px;
-}
-.nav-save-error {
-  margin: 0 12px 8px;
-  padding: 8px;
-  border-radius: 6px;
-  background: var(--wao-danger-bg);
-  color: var(--wao-danger-strong);
-  font-size: 11px;
-}
-.nav-save-error button {
-  border: 0;
-  background: none;
-  color: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
 .side {
   position: relative;
   width: min(var(--navigation-width, var(--wao-side-w)), 30vw);
@@ -422,55 +490,9 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  overflow: hidden;
 }
 .side.collapsed {
   width: var(--wao-side-w-collapsed);
-}
-
-.brand-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 14px 14px 10px;
-  min-width: 0;
-}
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--wao-primary);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 10px;
-  flex-shrink: 0;
-}
-.org {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 6px;
-  min-width: 0;
-}
-.org:hover {
-  background: var(--wao-bg-hover-2);
-}
-.org-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--wao-text);
-  white-space: nowrap;
-}
-.org i {
-  color: var(--wao-text-weak);
-  font-size: 14px;
 }
 
 .search-row {
@@ -537,7 +559,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   width: 32px;
   height: 32px;
   padding: 7px;
-  border-radius: 50%;
+  border-radius: var(--wao-radius-pill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -586,31 +608,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   overflow-x: hidden;
   padding: 4px 0 8px;
 }
-.group-label {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: none;
-  padding: 14px 18px 5px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-  letter-spacing: 1.5px;
-  cursor: pointer;
-  text-align: left;
-}
-.group-label:hover {
-  color: var(--wao-text-3);
-}
-.group-label i {
-  font-size: 13px;
-}
-.group-gap {
-  height: 12px;
-  border-bottom: 1px solid var(--wao-line);
-  margin: 0 12px 12px;
-}
 .items {
   display: flex;
   flex-direction: column;
@@ -628,7 +625,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   border-radius: var(--wao-radius-nav);
   background: transparent;
   color: var(--wao-text-2);
-  font-size: 13px;
+  font-size: var(--wao-font-body);
   cursor: pointer;
   justify-content: flex-start;
   transition:
@@ -652,19 +649,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.fav-remove {
-  display: inline-flex;
-  padding: 4px;
-  color: var(--wao-warning-strong);
-  border-radius: 5px;
-}
-.fav-remove:hover {
-  background: var(--wao-warning-bg);
-}
-.fav-remove i {
-  color: inherit;
-  font-size: 14px;
 }
 .item:hover {
   background: var(--wao-nav-hover-bg);
@@ -702,203 +686,23 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 .item.active .item-label {
   font-weight: 600;
 }
-.item.dragging {
-  opacity: 0.45;
-}
-.item.drag-over {
-  outline: 2px dashed var(--wao-primary);
-  outline-offset: -2px;
-}
-.item[draggable='true'] {
-  cursor: grab;
-}
-
-.quick-row {
-  padding: 4px 10px;
-  border-top: 1px solid var(--wao-line);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 40px;
-  transition:
-    background 0.15s ease,
-    box-shadow 0.15s ease;
-}
-.quick-row.drag-over {
-  background: var(--wao-primary-soft);
-  box-shadow: inset 0 0 0 2px var(--wao-primary);
-}
-.dock-item {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  flex: none;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--wao-text-3);
-  cursor: grab;
-}
-.dock-item:hover {
-  background: var(--wao-bg-hover-2);
-}
-.dock-item.active {
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
-}
-.dock-item.dragging {
-  opacity: 0.42;
-}
-.dock-item.drag-over {
-  outline: 2px dashed var(--wao-primary);
-  outline-offset: -2px;
-}
-.dock-item i {
-  font-size: 16px;
-}
-.dock-hint {
-  color: var(--wao-text-faint);
-  font-size: 11px;
-}
-.dock-saving {
-  margin-left: auto;
-  color: var(--wao-primary-text);
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.menu-action-mask,
-.rename-mask,
-.group-dialog-mask {
-  position: fixed;
-  z-index: 1300;
-  inset: 0;
-}
-.group-dialog-mask { z-index: 1310; display: grid; place-items: center; padding: 18px; background: rgba(14, 18, 32, .38); }
-.group-dialog { width: min(420px, 100%); max-height: min(78dvh, 680px); box-sizing: border-box; padding: 18px; overflow: hidden; border: 1px solid var(--wao-line); border-radius: 14px; background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop-2); }
-.group-dialog h2 { margin: 0 0 14px; color: var(--wao-text); font-size: 16px; }
-.group-dialog > label { display: block; margin-bottom: 7px; color: var(--wao-text-2); font-size: 12px; font-weight: 600; }
-.group-dialog > input { width: 100%; height: 38px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-page); color: var(--wao-text); outline: none; }
-.group-dialog > input:focus { border-color: var(--wao-primary); box-shadow: 0 0 0 2px var(--wao-primary-soft); }
-.group-dialog > p { margin: 9px 0 0; color: var(--wao-text-weak); font-size: 12px; line-height: 1.5; }
-.group-dialog > p[role='alert'] { color: var(--wao-danger-strong); }
-.group-dialog > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.group-dialog > div > button { min-height: 34px; padding: 0 12px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text-2); cursor: pointer; }
-.group-dialog > div > button.primary { border-color: var(--wao-primary); background: var(--wao-primary); color: #fff; }
-.group-dialog button:disabled { opacity: .58; cursor: wait; }
-.menu-actions {
-  position: fixed;
-  width: 170px;
-  box-sizing: border-box;
-  padding: 6px;
-  border: 1px solid var(--wao-line);
-  border-radius: 10px;
-  background: var(--wao-bg-card);
-  box-shadow: var(--wao-shadow-pop-2);
-  display: grid;
-  gap: 2px;
-}
-.menu-actions button {
-  min-height: 34px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--wao-text);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-.menu-actions button:hover:not(:disabled) {
-  background: var(--wao-bg-hover-2);
-}
-.menu-actions button.danger {
-  color: var(--wao-danger-strong);
-}
-.menu-actions button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.menu-actions p {
-  margin: 5px;
-  color: var(--wao-danger-strong);
-  font-size: var(--wao-font-caption);
-  line-height: 1.4;
-}
-.rename-menu {
-  position: fixed;
-  width: 260px;
-  box-sizing: border-box;
-  padding: 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: 10px;
-  background: var(--wao-bg-card);
-  box-shadow: 0 12px 36px rgba(16, 18, 28, 0.2);
-}
-.rename-menu label {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--wao-text-2);
-  font-size: 12px;
-  font-weight: 600;
-}
-.rename-menu input {
-  width: 100%;
-  height: 34px;
-  box-sizing: border-box;
-  padding: 0 9px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 7px;
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  outline: none;
-}
-.rename-menu input:focus {
-  border-color: var(--wao-primary);
-  box-shadow: 0 0 0 2px var(--wao-primary-soft);
-}
-.rename-menu p {
-  margin: 8px 0 0;
-  color: var(--wao-danger-strong);
-  font-size: var(--wao-font-caption);
-}
-.rename-menu > div {
-  display: flex;
-  justify-content: flex-end;
-  gap: 7px;
-  margin-top: 10px;
-}
-.rename-menu button {
-  min-height: 30px;
-  padding: 0 11px;
-  border: 1px solid var(--wao-line);
-  border-radius: 7px;
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
-  cursor: pointer;
-}
-.rename-menu button.primary {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary);
-  color: #fff;
-}
-.rename-menu button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 .user-row {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex: none;
+  padding: 0 10px 10px;
+}
+.collapsed .user-row {
+  order: 1;
+  flex-direction: column-reverse;
+  padding: 6px 8px;
   border-top: 1px solid var(--wao-line);
-  padding: 10px;
 }
 .user {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -914,6 +718,8 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     box-shadow 0.16s ease;
 }
 .user.center {
+  width: 44px;
+  min-height: 44px;
   justify-content: center;
 }
 .user:hover {
@@ -924,9 +730,9 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 .avatar {
   width: 26px;
   height: 26px;
-  border-radius: 50%;
-  color: #fff;
-  font-size: 12px;
+  border-radius: var(--wao-radius-pill);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
   font-weight: 600;
   box-shadow: var(--wao-nav-avatar-ring);
   display: flex;
@@ -934,25 +740,14 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   justify-content: center;
   flex-shrink: 0;
 }
-.user-meta {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-}
+.avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
 .user-name {
-  font-size: 12.5px;
+  font-size: var(--wao-font-body);
   font-weight: 500;
   color: var(--wao-text);
-}
-.user-role {
-  font-size: 11px;
-  color: var(--wao-text-weak);
-}
-.user-row i {
-  color: var(--wao-text-weak);
-  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -960,6 +755,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .compact-search-icon,
   .item,
   .user,
+  .side-toggle,
   .side.collapsed .item .compact-label {
     transition: none;
   }
@@ -981,12 +777,11 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .search-row { padding: 8px 12px; }
   .kbd { display: none; }
   .menu { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  .item { min-height: 40px; }
+  .item { min-height: 44px; }
   .item:hover { background: var(--wao-bg-hover); border-color: transparent; box-shadow: none; }
   .item.active,
   .item.active:hover { background: var(--wao-primary-soft); border-color: var(--wao-primary-line); box-shadow: none; }
   .item-label { font-size: 13px; }
-  .group-label { font-size: var(--wao-font-caption); }
   .user { min-height: 44px; }
 }
 </style>
