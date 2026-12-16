@@ -43,6 +43,8 @@ const archive = [...confirmedGuides, ...releaseHistory].filter((item, index, all
 
 // https://vite.dev/config/
 export default defineConfig({
+  // 网页和 Mac 开发版可同时运行。共用预构建缓存会让懒加载的编辑器与主界面加载不同的 Vue 实例。
+  cacheDir: desktop ? 'node_modules/.vite-desktop' : 'node_modules/.vite',
   base: buildCommitSha ? `/releases/${buildCommitSha}/` : '/',
   build: { rollupOptions: { input: { index: 'index.html', offlineDrawings: 'src/offlineDrawingsEntry.ts' } } },
   plugins: [

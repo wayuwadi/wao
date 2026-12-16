@@ -3051,14 +3051,6 @@ onBeforeUnmount(() => {
           </div>
         </BubbleMenu>
       </div>
-      <BubbleMenu v-if="editor && advanced" :editor="editor" plugin-key="documentTableMenu" :append-to="selectionMenuParent" :should-show="() => !!editor && editor.isFocused && !readonly && editor.state.selection.empty && editor.isActive('table') && !multipleCells(editor) && !tableMenu && !linkDialog" :options="{ strategy: 'fixed', placement: 'top', offset: 12, flip: true, shift: { padding: 8 } }">
-        <div class="editor-table-toolbar" role="toolbar" aria-label="表格快捷操作" :style="{ zIndex: menuZIndex }">
-          <button type="button" aria-label="单元格加粗" :aria-pressed="editor.isActive('bold')" @mousedown.prevent @click="editor.chain().focus().toggleBold().run()"><i class="ri-bold" /></button>
-          <button type="button" aria-label="单元格居中" @mousedown.prevent @click="editor.chain().focus().setTextAlign('center').run()"><i class="ri-align-center" /></button>
-          <button v-for="action in tableActions.filter(a => ['addRowAfter','addColumnAfter','toggleHeaderRow','mergeCells','splitCell'].includes(a.command))" :key="action.command" type="button" :aria-label="action.label" :title="action.label" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" /></button>
-          <span>Tab 切换单元格</span>
-        </div>
-      </BubbleMenu>
       <div v-if="editor && imageControls && !imageContextControls" class="bubble-menu-anchor">
         <BubbleMenu
           :editor="editor"
@@ -4420,13 +4412,8 @@ onBeforeUnmount(() => {
 .link-editor-popover { position:fixed; width:min(368px,calc(100vw - 16px)); }
 .link-editor-popover .link-dialog { width:100%; box-sizing:border-box; padding:var(--wao-space-2); border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); box-shadow:var(--wao-shadow-pop); }
 .link-editor-popover .link-dialog h2 { font-size:var(--wao-font-section); }
-.selection-menu.link-actions,.editor-table-toolbar { background:var(--wao-bg-card); color:var(--wao-text); border:1px solid var(--wao-line-control); box-shadow:var(--wao-shadow-pop); border-radius:var(--wao-radius-control); }
+.selection-menu.link-actions { background:var(--wao-bg-card); color:var(--wao-text); border:1px solid var(--wao-line-control); box-shadow:var(--wao-shadow-pop); border-radius:var(--wao-radius-control); }
 .selection-menu.link-actions button:hover { background:var(--wao-bg-hover); }
-.editor-table-toolbar { display:flex; align-items:center; gap:4px; padding:4px; max-width:calc(100vw - 24px); overflow-x:auto; }
-.editor-table-toolbar button { flex-shrink:0; min-width:32px; min-height:36px; border:0; border-radius:var(--wao-radius-control); color:inherit; background:transparent; cursor:pointer; }
-.editor-table-toolbar button:hover { background:var(--wao-bg-hover); }
-.editor-table-toolbar button:disabled { opacity:.4; cursor:default; }
-.editor-table-toolbar span { color:var(--wao-text-3); font-size:var(--wao-font-caption); white-space:nowrap; padding-inline:var(--wao-space-1); }
 .md-body :deep(table) { color:var(--wao-text); }
 .md-body :deep(td),.md-body :deep(th) { position:relative; padding:var(--wao-space-1); border-color:var(--wao-line); }
 .md-body :deep(td p),.md-body :deep(th p) { margin:0; min-height:1.5em; }

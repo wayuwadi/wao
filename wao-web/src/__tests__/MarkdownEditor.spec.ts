@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
+import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { http } from '@/api/http'
 import ImageCopyMenu from '@/components/ui/ImageCopyMenu.vue'
 import { polishDocumentText } from '@/api/assistant'
@@ -1316,6 +1317,28 @@ describe('MarkdownEditor（所见即所得）', () => {
     w.unmount()
   })
 
+  it('任务详情与空白快捷小记同时挂载时都能编辑，内容互不覆盖', async () => {
+    const task = await mountEditor({ ...DOCUMENT_EDITOR_FEATURES, markdownLayout: true, modelValue: '已有**描述**' })
+    const note = await mountEditor({ ...DOCUMENT_EDITOR_FEATURES, compact: true, modelValue: '' })
+    try {
+      const body = '.md-body .tiptap[contenteditable="true"]'
+      expect(task.get(body).text()).toBe('已有描述')
+      expect(note.get(body).text()).toBe('')
+      for (const [wrapper, text] of [[task, '任务补充'], [note, '小记正文']] as const) {
+        const editor = (wrapper.vm as unknown as { editor: Editor }).editor
+        expect(editor.view.dom).toBe(wrapper.get(body).element)
+        editor.commands.insertContent(text)
+        await nextTick()
+        expect(wrapper.emitted('update:modelValue')?.slice(-1)[0]?.[0]).toContain(text)
+      }
+      expect(task.get(body).text()).toBe('任务补充已有描述')
+      expect(note.get(body).text()).toBe('小记正文')
+    } finally {
+      note.unmount()
+      task.unmount()
+    }
+  })
+
   async function tableEditor() {
     const w = await mountEditor({ modelValue: '', advanced: true, linkControls: true })
     const instance = w.vm as unknown as { editor: Editor; shouldShowSelection: (context: unknown) => boolean }
@@ -1333,6 +1356,7 @@ describe('MarkdownEditor（所见即所得）', () => {
 
   it('单元格光标及单格选择保持安静，空白多单元格选择才显示表格操作', async () => {
     const { w, e, cells, show } = await tableEditor()
+    expect(w.findAllComponents(BubbleMenu).map(menu => menu.props('pluginKey'))).not.toContain('documentTableMenu')
     e.commands.setTextSelection(cells[0]! + 2)
     expect(show()).toBe(false)
     e.commands.setCellSelection({ anchorCell: cells[0]! })
