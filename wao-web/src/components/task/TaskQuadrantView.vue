@@ -211,7 +211,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
     if (event.target instanceof Element && event.target.closest('input:not([type=checkbox]), textarea, [contenteditable="true"]')) return
   }
   contextMenu.value?.openAt(event, task, [
-    { id:'complete',label:task.status==='已完成'?'重新打开任务':'完成任务',icon:'ri-checkbox-circle-line',separatorBefore:true,disabled:completionLocked(id),run:()=>toggleComplete(id) },
+    { id:'complete',label:task.status==='已完成'?'重新打开任务':'完成任务',icon:task.status==='已完成'?'ri-restart-line':'ri-checkbox-circle-line',disabled:completionLocked(id),run:()=>toggleComplete(id) },
   ])
 }
 </script>

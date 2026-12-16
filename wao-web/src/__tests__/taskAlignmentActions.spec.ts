@@ -124,16 +124,15 @@ describe('任务操作完整流程',()=>{
     expect(useToastHost().items).toHaveLength(1)
     expect(data.taskById('b')?.due).toBe('2026-11-20')
   })
-  it('复制任务的旧异步回执在账号ABA后不弹通知、不打开旧副本',async()=>{
+  it('重新开始任务的旧异步回执在账号 ABA 后不发通知或刷新',async()=>{
     const data=useDataStore(), session=useSessionStore(), ui=useUiStore()
     let finish!:(id:string)=>void
     vi.spyOn(data,'taskMenuOperation').mockImplementationOnce(()=>new Promise<string>(resolve=>{finish=resolve}))
     const w=mount(TaskContextMenu,{global:{stubs:{...stubs,Teleport:true}}})
-    await w.vm.openAt(new MouseEvent('contextmenu'),data.taskById('b')!)
-    await w.get('[aria-label="创建副本"]').trigger('click');await flushPromises()
+    await w.vm.openAt(new MouseEvent('contextmenu'),{...data.taskById('b')!,status:'已放弃'})
+    await w.get('[aria-label="重新开始"]').trigger('click');await flushPromises()
     session.account={...session.account!,accountId:'other'};session.account={...session.account!,accountId:'alignment'}
-    finish('old-copy');await flushPromises()
-    expect(w.emitted('created')).toBeUndefined()
+    finish('b');await flushPromises()
     expect(w.emitted('changed')).toBeUndefined()
     expect(ui.openTaskId).toBeNull()
     expect(useToastHost().items).toHaveLength(0)

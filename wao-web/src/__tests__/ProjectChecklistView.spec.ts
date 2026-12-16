@@ -206,12 +206,32 @@ describe('项目清单详情', () => {
     expect(wrapper.find('.row-status').exists()).toBe(false)
     await wrapper.get('[data-task-id="sub:parent:child"] .row-more').trigger('click')
     await flushPromises()
-    const option = Array.from(document.querySelectorAll('button[role=menuitem]')).find(button => button.textContent?.trim() === '状态 · 进行中')!
+    expect(document.querySelector('[role=menuitemradio][aria-label="已完成"]')).toBeNull()
+    const option = document.querySelector('[role=menuitemradio][aria-label="进行中"]')!
     await new DOMWrapper(option).trigger('click')
     await flushPromises()
     expect(update).toHaveBeenCalledWith('parent', 'child', '进行中')
     expect(flush).toHaveBeenCalledWith('parent')
     expect((wrapper.get('[aria-label="任务标题"]').element as HTMLTextAreaElement).value).toBe('子任务')
+  })
+  it('右键完成后从详情菜单改状态会取消延迟完成', async () => {
+    vi.useFakeTimers()
+    const { data, wrapper } = setup()
+    const patch = vi.spyOn(data, 'patchTask')
+    vi.spyOn(data, 'flushTask').mockResolvedValue()
+    try {
+      await wrapper.get('[data-task-id="parent"]').trigger('contextmenu')
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('[role=menu] [aria-label="完成任务"]')!.click()
+      await flushPromises()
+      expect(patch).not.toHaveBeenCalled()
+      await wrapper.get('.more-actions').trigger('click')
+      await flushPromises()
+      expect(document.querySelector('[role=menu] [aria-label="重新打开任务"]')).toBeTruthy()
+      document.querySelector<HTMLButtonElement>('[role=menu] [aria-label="收集"]')!.click()
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(patch).toHaveBeenCalledExactlyOnceWith('parent', { status: '收集中' })
+    } finally { vi.useRealTimers() }
   })
   it('行内完成沿用可撤销等待，保存失败原位重试', async () => {
     vi.useFakeTimers()

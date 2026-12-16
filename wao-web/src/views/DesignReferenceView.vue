@@ -67,6 +67,8 @@ const captureExampleTitle = ref('明天下午三点整理阅读笔记')
 const captureExample = ref(emptyCapture())
 const captureExampleProjects = [{ id: 'design-reading', name: '阅读计划 · 示例' }, { id: 'design-life', name: '生活安排 · 示例' }]
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import { PROJECT_STATUS_COLORS, TASK_MENU_STATUSES } from '@/utils/projectStatusPresentation'
+const statusExample = ref<(typeof TASK_MENU_STATUSES)[number]['status']>('待办')
 const deadlineExample = ref('2026-10-20')
 const taskMenuExample = ref<InstanceType<typeof ContextActionMenu>>()
 function showTaskMenuExample(event:MouseEvent) {
@@ -75,6 +77,11 @@ function showTaskMenuExample(event:MouseEvent) {
   {id:'tomorrow',label:'明天',icon:'ri-sun-foggy-line',quickGroup:'日期',run:()=>{deadlineExample.value='2026-10-29'}},
   {id:'clear',label:'清除日期',icon:'ri-calendar-close-line',quickGroup:'日期',run:()=>{deadlineExample.value=''}},
   {id:'priority',label:'P1 · 高优先级',icon:'ri-flag-fill',quickGroup:'优先级',run:()=>{feedback.value='演示优先级已选择，不保存账号'}},
+  ...TASK_MENU_STATUSES.map(({status,label,icon})=>({
+    id:'status-'+status, label, icon, quickGroup:'状态', color:PROJECT_STATUS_COLORS[status],
+    checked:statusExample.value===status, run:()=>{statusExample.value=status;feedback.value='演示状态已切换为'+label},
+  })),
+  {id:'complete',label:'完成任务',icon:'ri-checkbox-circle-line',run:()=>{feedback.value='演示完成操作，不修改真实任务'}},
   {id:'child',label:'添加子任务',icon:'ri-node-tree',run:()=>{feedback.value='演示子任务入口，不创建真实任务'}},
  ],event.currentTarget as HTMLElement)
 }

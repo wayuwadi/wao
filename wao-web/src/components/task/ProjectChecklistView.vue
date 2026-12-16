@@ -731,7 +731,11 @@ function openChecklistMenu(event: MouseEvent | KeyboardEvent, id: string, fromDe
       { id:'link-document', label:'关联文档', icon:'ri-link', disabled:documents.blocked, run:()=>showDocuments('link') },
       { id:'archive-document', label:documents.archiveLabel, icon:'ri-book-2-line', disabled:documents.blocked, run:()=>showDocuments('archive') },
     ] : []),
-    ...(task.workItemType !== 'note' && task.status !== '已放弃' ? rowStatuses(task).map(status => ({ id:'status-'+status, label:'状态 · '+projectStatusLabel(status), icon:status === task.status ? 'ri-check-line' : 'ri-checkbox-blank-circle-line', disabled:actions.busy(id), run:()=>setTaskStatus(id,status) })) : []),
+    ...(task.workItemType !== 'note' && task.status !== '已放弃' ? [{
+      id: 'complete', label: isComplete(task) ? '重新打开任务' : '完成任务',
+      icon: isComplete(task) ? 'ri-restart-line' : 'ri-checkbox-circle-line',
+      disabled: !pendingCompletion.value.has(id) && actions.busy(id), run: () => toggleCompletion(id),
+    }] : []),
     ...(!popupDetail.value ? [{ id:'add-child', label:'添加子任务', icon:'ri-node-tree', disabled:childBlocked.value, run:()=>startChild(id) }] : []),
     { id:'delete', label:actions.isSub(id)?'删除子任务':'删除任务', icon:'ri-delete-bin-line', danger:true, separatorBefore:true,
       disabled:deleting.value || props.busy || actions.busy(id), run:()=>requestDelete(id,task.title||'未命名任务') },
@@ -923,7 +927,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
     </div>
     </Teleport>
   </div>
-  <TaskContextMenu ref="contextMenu" :inline-selection="!popupDetail" @changed="detailOnlySelection=false" @created="selectedId=$event;detailOnlySelection=!popupDetail" :item-refs="itemRefs" @date-changing="pendingDateChanges.add($event)" />
+  <TaskContextMenu ref="contextMenu" @changed="detailOnlySelection=false" @status-changing="cancelCompletion" :item-refs="itemRefs" @date-changing="pendingDateChanges.add($event)" />
   <SettingsDialogShell v-if="deleteTarget" :title="deleteTarget.subId ? '删除子任务' : '删除任务'" icon="ri-delete-bin-line" width="460px" height="auto" :close-disabled="deleting" @close="deleteTarget = null">
     <div class="delete-content">
       <p class="delete-description">确定删除「{{ deleteTarget.title }}」？</p>

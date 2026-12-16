@@ -6,7 +6,6 @@ import { seedDataStore } from './helpers/seedDataStore'
 import { projectWorkItems } from '@/utils/projectWorkItems'
 import TaskContextMenu from '@/components/task/TaskContextMenu.vue'
 import { todayIso } from '@/utils/time'
-import * as taskOutput from '@/utils/taskSelectionExport'
 vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}))
 enableAutoUnmount(afterEach)
 beforeEach(()=>{localStorage.clear();sessionStorage.clear();setActivePinia(createPinia());seedDataStore()})
@@ -59,64 +58,65 @@ describe('统一任务菜单',()=>{
   expect(vi.mocked(data.flushTask).mock.calls.map(call=>call[0])).toEqual(['parent','parent'])
   expect(wrapper.find('form').exists()).toBe(false)
  })
- it('关联主任务调用子树迁移接口，不通过全文修改父任务字段',async()=>{
+ it('状态图标紧跟优先级，默认未开始，切换收集只保存一次',async()=>{
   const {data,wrapper,patch}=await setup()
-  data.tasks.push({...data.tasks[0]!,id:'destination',title:'目标主任务',subs:[]})
-  const move=vi.spyOn(data,'moveSubtask').mockResolvedValue()
-  await wrapper.get('[aria-label="调整主任务"]').trigger('click')
-  await wrapper.get('select').setValue('destination')
-  await wrapper.get('form').trigger('submit');await flushPromises()
-  expect(move).toHaveBeenCalledExactlyOnceWith('parent','child','destination','')
+  const task=data.tasks[0]!
+  task.status='待办'
+  await wrapper.vm.openAt(new MouseEvent('contextmenu'),task)
+  expect(wrapper.findAll('.quick-section .wao-context-label').map(el=>el.text())).toEqual(['日期','优先级','状态'])
+  const buttons=wrapper.findAll('.quick-actions')[2]!.findAll('[role=menuitemradio]')
+  expect(buttons.map(b=>b.attributes('aria-label'))).toEqual(['未开始','收集','进行中','待验证'])
+  expect(buttons.map(b=>b.attributes('aria-checked'))).toEqual(['true','false','false','false'])
+  for(const b of buttons){
+   expect(b.text()).toBe('')
+   expect(b.get('i').attributes('class')).toMatch(/^ri-/)
+   expect(b.attributes('title')).toBe(b.attributes('aria-label'))
+  }
+  await buttons[1]!.trigger('click');await flushPromises()
+  expect(patch).toHaveBeenCalledExactlyOnceWith('parent',{status:'收集中'})
+  expect(data.flushTask).toHaveBeenCalledExactlyOnceWith('parent')
+  await wrapper.vm.openAt(new MouseEvent('contextmenu'),{...task,status:'收集中'})
+  expect(wrapper.get('[aria-label="收集"]').attributes('aria-checked')).toBe('true')
+ })
+ it('主任务和内嵌子项都不再提供已移除的操作',async()=>{
+  const {data,child,wrapper}=await setup()
+  for(const task of [child,data.tasks[0]!]){
+   await wrapper.vm.openAt(new MouseEvent('contextmenu'),task)
+   const labels=wrapper.findAll('[role=menu] button').map(b=>b.attributes('aria-label'))
+   for(const removed of ['已完成','置顶','取消置顶','重试同步置顶','关联主任务','调整主任务','移动到','标签','上传附件','任务动态','保存为模板','创建副本','导出 Markdown','打印','复制任务编号','打开任务详情']){
+    expect(labels).not.toContain(removed)
+   }
+   expect(labels).toEqual(expect.arrayContaining(['添加子任务','复制链接','放弃','转换为笔记']))
+  }
+ })
+ it('子项只显示支持的状态，保存失败可查看原任务的保存问题',async()=>{
+  const {data,wrapper,patch}=await setup()
+  const set=vi.spyOn(data,'setSubState')
+  expect(wrapper.findAll('.quick-actions')[2]!.findAll('button').map(b=>b.attributes('title'))).toEqual(['未开始','进行中','待验证'])
+  vi.mocked(data.flushTask).mockImplementationOnce(async()=>{vi.mocked(data.taskSaveState).mockReturnValue('error')})
+  await wrapper.get('[aria-label="待验证"]').trigger('click');await flushPromises()
+  expect(set).toHaveBeenCalledExactlyOnceWith('parent','child','待验证')
   expect(patch).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('查看保存问题')
  })
- it('任务动态从命中的主任务读取，子项明确说明动态范围',async()=>{
+ it('已完成任务不勾选未完成状态，笔记和已放弃任务不展示状态行',async()=>{
   const {data,wrapper}=await setup()
-  data.taskById('parent')!.activity=[{icon:'ri-add-line',color:'',text:'添加了子任务',time:'2026-11-06T10:00:00+08:00',by:'me'}]
-  await wrapper.get('[aria-label="任务动态"]').trigger('click')
-  expect(wrapper.text()).toContain('所属主任务及其子任务的动态')
-  expect(wrapper.text()).toContain('添加了子任务')
-  expect(wrapper.find('button[type="submit"]').exists()).toBe(false)
- })
- it('主任务更多菜单上传后关联到命中的任务并保存，子项不冒充支持独立附件',async()=>{
-  const {data,wrapper,child,patch}=await setup()
-  expect(wrapper.find('[aria-label="上传附件"]').exists()).toBe(false)
-  await wrapper.vm.openAt(new MouseEvent('contextmenu'),data.tasks[0]!)
-  const uploaded={...data.files[0]!,id:'uploaded-file',name:'brief.txt'}
-  const upload=vi.spyOn(data,'uploadFile').mockResolvedValue(uploaded)
-  patch.mockImplementation((id,fields)=>{Object.assign(data.taskById(id)!,fields)})
-  await wrapper.get('[aria-label="上传附件"]').trigger('click')
-  const input=wrapper.get('input[type="file"]')
-  Object.defineProperty(input.element,'files',{configurable:true,value:[new File(['test'],'brief.txt',{type:'text/plain'})]})
-  await input.trigger('change');await flushPromises()
-  expect(upload).toHaveBeenCalledTimes(1)
-  expect(data.taskById('parent')!.files.some(file=>file.id==='uploaded-file')).toBe(true)
-  expect(data.flushTask).toHaveBeenCalledWith('parent')
-  await wrapper.vm.openAt(new MouseEvent('contextmenu'),child)
-  expect(wrapper.find('[aria-label="上传附件"]').exists()).toBe(false)
- })
- it('导出和打印使用当前子任务范围',async()=>{
-  const {wrapper,child}=await setup()
-  const download=vi.spyOn(taskOutput,'downloadTaskMarkdown').mockImplementation(()=>{})
-  const print=vi.spyOn(taskOutput,'printTaskMarkdown').mockImplementation(()=>{})
-  await wrapper.get('[aria-label="导出 Markdown"]').trigger('click')
-  expect(download).toHaveBeenCalledOnce()
-  expect(download.mock.calls[0]![0]).toBe('测试子项')
-  expect(download.mock.calls[0]![1]).toContain('/api/share/tasks/parent/subs/child.md')
-  await wrapper.vm.openAt(new MouseEvent('contextmenu'),child)
-  await wrapper.get('[aria-label="打印"]').trigger('click')
-  expect(print.mock.calls[0]![0]).toBe('测试子项')
+  const task=data.tasks[0]!
+  await wrapper.vm.openAt(new MouseEvent('contextmenu'),{...task,status:'已完成'})
+  expect(wrapper.findAll('.quick-actions')[2]!.find('[aria-checked=true]').exists()).toBe(false)
+  for(const item of [{status:'已放弃'},{workItemType:'note'}] as const){
+   await wrapper.vm.openAt(new MouseEvent('contextmenu'),{...task,...item})
+   expect(wrapper.findAll('.quick-actions')).toHaveLength(2)
+  }
  })
 })
 
-it('放弃先确认再保存命中的子项，转换和复制沿用统一事务',async()=>{
+it('放弃先确认再保存命中的子项，转换沿用统一事务',async()=>{
  const {wrapper,data,child}=await setup()
  const operation=vi.spyOn(data,'taskMenuOperation').mockResolvedValue('parent')
  await wrapper.get('[aria-label="放弃"]').trigger('click');expect(operation).not.toHaveBeenCalled()
  await wrapper.get('form').trigger('submit');await flushPromises()
  expect(operation).toHaveBeenCalledWith('parent','child','abandon')
- await wrapper.vm.openAt(new MouseEvent('contextmenu'),child)
- await wrapper.get('[aria-label="创建副本"]').trigger('click');await flushPromises()
- expect(operation).toHaveBeenCalledWith('parent','child','duplicate')
  await wrapper.vm.openAt(new MouseEvent('contextmenu'),child)
  await wrapper.get('[aria-label="转换为笔记"]').trigger('click');await wrapper.get('form').trigger('submit');await flushPromises()
  expect(operation).toHaveBeenCalledWith('parent','child','note')
