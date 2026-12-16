@@ -29,7 +29,7 @@ function normalizedPath(raw: string | undefined): string | null {
     if (!path.startsWith('/api/') || path.startsWith('/api/request-metrics')) return null
     if (path === '/api/hello' || PUBLIC_PREFIXES.some((prefix) => path.startsWith(prefix)))
       return null
-    return path.slice(0, 255)
+    return path.replace(/^\/api\/materials\/shares\/[^/]+/, '/api/materials/shares/:token').slice(0, 255)
   } catch {
     return null
   }

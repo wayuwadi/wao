@@ -41,8 +41,12 @@ public class MaterialChatService {
     @Transactional
     public void save(String me, String room, long seq, int idx) {
         var count = db.queryForObject("""
-            SELECT COUNT(*) FROM (SELECT CAST(? AS CHAR(32)) AS member_id, CAST(? AS CHAR(32)) AS room_id, CAST(? AS DECIMAL(19)) AS seq, CAST(? AS DECIMAL(10)) AS idx) c
-            """ + VISIBLE + " WHERE " + PRESENT, Integer.class, me, room, seq, idx);
+            SELECT COUNT(*) FROM im_participant p
+            JOIN im_message m ON m.room_id=p.room_id AND m.seq>p.joined_seq AND NOT m.recalled
+            LEFT JOIN im_attachment first_file ON first_file.room_id=m.room_id AND first_file.seq=m.seq AND ?=0
+            LEFT JOIN im_message_attachment extra ON extra.room_id=m.room_id AND extra.seq=m.seq AND extra.idx=? AND ?>0
+            WHERE p.member_id=? AND p.room_id=? AND m.seq=? AND
+            """ + PRESENT, Integer.class, idx,idx,idx,me,room,seq);
         if (count == null || count != 1) throw new NotFoundException("附件已撤回或无法访问");
         db.update("""
             INSERT INTO material_chat_reference(member_id,room_id,seq,idx,saved_at)

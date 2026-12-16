@@ -1047,7 +1047,7 @@ onBeforeUnmount(() => {
         <li v-for="item in uploadAttempts" :key="item.id">
           <strong>{{ item.file.name }}</strong>
           <span
-            >{{ item.kind === 'img' ? '图床' : '文件库' }} ·
+            >{{ item.kind === 'private' ? '个人资料' : item.kind === 'img' ? '图床' : '文件库' }} ·
             {{
               item.state === 'success'
                 ? '已上传'
@@ -1091,9 +1091,9 @@ onBeforeUnmount(() => {
     </section>
 
     <MaterialDesk v-if="!catalog" :key="session.readOwner"
-      :limits="fileSettingsLoaded ? '文件上限 '+fileSettings.fileMaxMb+' MB，图片上限 '+fileSettings.imageMaxMb+' MB' : '上传时检查大小限制'"
-      @manage="manage" @add="unifiedInput?.click()" @settings="settingsOpen=true"
-      @local="localOpen" @upload="autoClassifyUploads" @action="materialAction" />
+      :limits="fileSettingsLoaded ? '文件上限 '+fileSettings.fileMaxMb+' MB' : '上传时检查大小限制'"
+      @manage="manage" @settings="settingsOpen=true"
+      @local="localOpen" @upload="files => uploadBatch(Array.from(files), 'private')" @action="materialAction" />
     <template v-else>
     <div class="resource-toolbar" :class="{ 'file-tools': tab === 'files' }">
       <label class="resource-search">

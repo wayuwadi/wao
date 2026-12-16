@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue'
+import { uploadPrivate, privateChanged, fetchPrivateFiles } from '@/api/materials'
 import { defineStore } from 'pinia'
 import { useDataStore } from './data'
 import { useSessionStore } from './session'
@@ -8,7 +9,7 @@ export interface UploadAttempt {
   id: number
   /** Keep display metadata after completion, without retaining the file's byte contents. */
   file: Pick<File, 'name' | 'size' | 'type' | 'lastModified'>
-  kind: 'img' | 'files'
+  kind: 'img' | 'files' | 'private'
   state: 'waiting' | 'uploading' | 'success' | 'failed'
   reason: string
   retryable: boolean
@@ -106,8 +107,9 @@ export const useUploadStore = defineStore('uploads', () => {
               item.progress = Math.max(item.progress ?? 0, Math.min(100, Math.floor(loaded / total * 100)))
             }
           }
-          const result =
-            item.kind === 'img'
+          const result = item.kind === 'private'
+            ? await uploadPrivate(file, controller.signal, onProgress)
+            : item.kind === 'img'
               ? await data.uploadImage(file, item.source || '图床', {
                 requirePersisted: true, throwOnError: true, onProgress, signal: controller.signal,
                 ...(item.projectId ? { projectId: item.projectId } : {}),
@@ -115,6 +117,7 @@ export const useUploadStore = defineStore('uploads', () => {
               : await data.uploadFile(file, item.projectId, false, { throwOnError: true, onProgress, signal: controller.signal })
           if (current !== generation) return
           if (!result) throw new Error('未收到上传成功确认。请先核对列表；若未出现该文件，再重试。')
+          if (item.kind === 'private') privateChanged()
           item.state = 'success'
           item.retryable = false
           item.progress = 100
@@ -180,10 +183,12 @@ export const useUploadStore = defineStore('uploads', () => {
     checkingUploads.value = true
     uploadCheckMessage.value = ''
     try {
-      const results = await Promise.all([data.refreshFiles(), data.refreshImages()])
+      const personal = uploadAttempts.value.some(item => item.kind === 'private')
+      const results = await Promise.all([data.refreshFiles(), data.refreshImages(), personal ? fetchPrivateFiles().then(() => true) : true])
+      if (personal && current === generation) privateChanged()
       if (current !== generation) return
       uploadCheckMessage.value = results.every(Boolean)
-        ? '列表已刷新，请在文件或图床中核对后再重试。'
+        ? personal ? '已重新读取，请在个人资料中核对后再重试。' : '列表已刷新，请在文件或图床中核对后再重试。'
         : '部分列表读取失败，暂不能确认上传结果，请稍后重新核对。'
     } catch {
       if (current === generation) uploadCheckMessage.value = '列表读取失败，请重新核对。'

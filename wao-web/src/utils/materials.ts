@@ -1,11 +1,17 @@
 import type { FileItem, ImageItem, HostedPage } from '@/types'
-import type { ChatMaterial } from '@/api/materials'
+import { versionUrl, type PrivateFile, type ChatMaterial } from '@/api/materials'
 import { fileUrl } from '@/api/conversations'
 import { fileDisplayName } from '@/utils/files'
-import { fileCategory, normalizedResourceText, resourceBytes } from '@/utils/resourceLibrary'
+import {
+  formatResourceBytes,
+  fileCategory,
+  normalizedResourceText,
+  resourceBytes,
+} from '@/utils/resourceLibrary'
 import { absoluteUrl } from '@/utils/share'
 
 export type MaterialSource =
+  | { kind: 'private'; personal: PrivateFile }
   | { file: FileItem; kind: 'file' }
   | { image: ImageItem; kind: 'image' }
   | { page: HostedPage; kind: 'page' }
@@ -88,6 +94,7 @@ export function materialRows(
   links: SavedLink[],
   projects: Map<string, string>,
   members: Map<string, string>,
+  personal: PrivateFile[] = [],
 ): Material[] {
   const rows: Material[] = []
   function make(
@@ -129,6 +136,14 @@ export function materialRows(
       projectId,
       thumb,
     })
+  }
+  for (const f of personal) {
+    if (f.trashed) continue
+    make({ kind: 'private', personal: f }, f.id, f.name, '个人资料', versionUrl(f), f.updatedAt)
+    const row = rows[rows.length - 1]!
+    row.size = formatResourceBytes(f.byteSize)
+    row.bytes = f.byteSize
+    row.category = /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(f.name) ? 'image' : fileCategory(f)
   }
   for (const f of files)
     make(

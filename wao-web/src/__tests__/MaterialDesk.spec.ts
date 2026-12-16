@@ -4,7 +4,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
-import { fetchChatMaterials, chatLocation } from '@/api/materials'
+import {
+  fetchChatMaterials,
+  chatLocation,
+  fetchPrivateFiles,
+  createShare,
+  uploadPrivate,
+} from '@/api/materials'
 import { fetchPreference } from '@/api/favorites'
 import { saveTaskOrganizationPreference } from '@/api/taskOrganization'
 import { safeLink, decodeLibrary, materialMarkdown, materialRows } from '@/utils/materials'
@@ -14,6 +20,9 @@ import { fetchTextAsset } from '@/api/board'
 vi.mock('@/api/materials', async (load) => ({
   ...(await load<typeof import('@/api/materials')>()),
   fetchChatMaterials: vi.fn(),
+  fetchPrivateFiles: vi.fn(async () => []),
+  createShare: vi.fn(),
+  uploadPrivate: vi.fn(),
 }))
 vi.mock('@/api/board', async (load) => ({
   ...(await load<typeof import('@/api/board')>()),
@@ -42,6 +51,14 @@ const attachment = {
   icon: '',
   link: '/api/files/a/download',
   size: '9 B',
+}
+const personal = {
+  id: 'a'.repeat(32),
+  name: '手册.zip',
+  revision: 2,
+  byteSize: 20,
+  updatedAt: '2026-12-01T10:12:00',
+  trashed: false,
 }
 const login = (id: string) =>
   useSessionStore().accept({
@@ -91,6 +108,60 @@ beforeEach(() => {
   vi.mocked(fetchTextAsset).mockResolvedValue(new Blob(['文件内容']))
 })
 describe('资料工作区', () => {
+  it('混合选择只发个人原件，不向接收者传递来源、资料夹或回收站项', async () => {
+    vi.mocked(fetchPrivateFiles).mockResolvedValue([
+      personal,
+      { ...personal, id: 'b'.repeat(32), name: '已删除.zip', trashed: true },
+    ])
+    vi.mocked(createShare).mockResolvedValue('a'.repeat(64))
+    const { wrapper: w } = await setup()
+    expect(w.findAll('article')).toHaveLength(4)
+    expect(w.text()).not.toContain('已删除.zip')
+    await w.get('.heading input').setValue(true)
+    await w
+      .findAll('.batch button')
+      .find((b) => b.text() === '分享')!
+      .trigger('click')
+    expect(w.get('.bundle').text()).toContain('已排除 3 项')
+    await w.get('.bundle').trigger('submit')
+    await flushPromises()
+    expect(createShare).toHaveBeenCalledWith('手册.zip', 7, false, [personal])
+    expect(
+      w.get('[aria-label="分享链接"]').attributes('value') ||
+        (w.get('[aria-label="分享链接"]').element as HTMLInputElement).value,
+    ).toContain('/s/m/')
+    w.unmount()
+  })
+  it('添加 HTML 默认只存个人资料，私有上传失败不自动降级到公开文件库', async () => {
+    vi.mocked(uploadPrivate).mockRejectedValue(new Error('个人上传失败'))
+    const { wrapper: w, data } = await setup()
+    const legacy = vi.spyOn(data, 'uploadFile'),
+      pages = vi.spyOn(data, 'saveHostedPage')
+    const input = w.get('.desk input[type=file]')
+    const file = new File(['<html></html>'], 'demo.html', { type: 'text/html' })
+    Object.defineProperty(input.element, 'files', { value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(uploadPrivate).toHaveBeenCalledOnce()
+    expect(legacy).not.toHaveBeenCalled()
+    expect(pages).not.toHaveBeenCalled()
+    expect(w.text()).toContain('个人上传失败')
+    w.unmount()
+  })
+  it('切换账号时丢弃迟到的资料请求，不泄漏历史或个人名称', async () => {
+    let resolve!: (rows: (typeof personal)[]) => void
+    vi.mocked(fetchPrivateFiles).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done
+      }),
+    )
+    const { wrapper: w } = await setup()
+    login('another')
+    resolve([personal])
+    await flushPromises()
+    expect(w.text()).not.toContain(personal.name)
+    w.unmount()
+  })
   it('跨来源检索并按实体类型区分相同编号，只保存引用', async () => {
     const { wrapper: w } = await setup()
     expect(w.findAll('article')).toHaveLength(3)

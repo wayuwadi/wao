@@ -28,3 +28,222 @@ export async function toggleChatMaterial(url: string, save: boolean) {
   else await http.delete(location)
   window.dispatchEvent(new Event('wao-materials-changed'))
 }
+
+export interface VersionInfo {
+  name: string
+  revision: number
+  byteSize: number
+}
+export interface PrivateFile extends VersionInfo {
+  id: string
+  trashed: boolean
+  updatedAt: string
+}
+export interface ShareInfo {
+  title: string
+  followLatest: boolean
+  expiresAt: string
+}
+export interface ManagedShare extends ShareInfo {
+  token: string
+  count: number
+  downloads: number
+  revoked: boolean
+  expired: boolean
+}
+export interface SharedEntry extends VersionInfo {
+  position: number
+}
+export interface Bundle extends ShareInfo {
+  items: SharedEntry[]
+}
+export interface Challenge {
+  challengeId: string
+  question: string
+  captchaEnabled: boolean
+}
+
+const files = '/api/materials/files'
+const shares = '/api/materials/shares'
+const validToken = (token: string) => /^[a-f0-9]{64}$/.test(token)
+function check(ok: unknown): asserts ok {
+  if (!ok) throw new Error('未收到资料服务确认，请刷新核对后重试')
+}
+function version(v: VersionInfo) {
+  return (
+    typeof v?.name === 'string' &&
+    Number.isSafeInteger(v.revision) &&
+    v.revision > 0 &&
+    Number.isSafeInteger(v.byteSize) &&
+    v.byteSize > 0
+  )
+}
+function validFile(f: PrivateFile) {
+  return (
+    version(f) &&
+    /^[a-f0-9]{32}$/.test(f.id) &&
+    typeof f.trashed === 'boolean' &&
+    typeof f.updatedAt === 'string'
+  )
+}
+function versions(id: string) {
+  return files + '/' + encodeURIComponent(id) + '/versions'
+}
+export function versionUrl(f: PrivateFile) {
+  return versions(f.id) + '/' + f.revision
+}
+export async function fetchPrivateFiles(signal?: AbortSignal, id?: string) {
+  const {
+    data: { data },
+  } = await http.get<ApiResponse<PrivateFile[]>>(id ? versions(id) : files, { signal })
+  check(Array.isArray(data) && data.every(validFile))
+  return data
+}
+export function privateChanged() {
+  window.dispatchEvent(new Event('wao-private-materials-changed'))
+}
+export async function uploadPrivate(
+  file: File,
+  signal: AbortSignal,
+  onProgress?: (p: { loaded: number; total?: number }) => void,
+  current?: PrivateFile,
+) {
+  const body = new FormData()
+  body.append('file', file)
+  const {
+    data: { data },
+  } = await http.post<ApiResponse<PrivateFile>>(current ? versions(current.id) : files, body, {
+    params: current ? { expected: current.revision } : undefined,
+    signal,
+    timeout: 300000,
+    onUploadProgress: onProgress,
+  })
+  check(
+    validFile(data) &&
+      (!current || (data.id === current.id && data.revision === current.revision + 1)),
+  )
+  return data
+}
+export async function trashPrivate(f: PrivateFile) {
+  const result = await http.put<ApiResponse<null>>(files + '/' + f.id + '/trash', null, {
+    params: { expected: f.revision, trash: !f.trashed },
+  })
+  check(result.data.code === 0)
+  privateChanged()
+}
+export async function restoreVersion(f: PrivateFile, prior: PrivateFile) {
+  const {
+    data: { data },
+  } = await http.post<ApiResponse<PrivateFile>>(versionUrl(prior) + '/restore', null, {
+    params: { expected: f.revision },
+  })
+  check(validFile(data) && data.id === f.id && data.revision === f.revision + 1)
+  privateChanged()
+}
+export async function fetchShares(fileId?: string, signal?: AbortSignal) {
+  const {
+    data: { data },
+  } = await http.get<ApiResponse<ManagedShare[]>>(shares, { params: { fileId }, signal })
+  check(
+    Array.isArray(data) &&
+      data.every(
+        (s) =>
+          validToken(s?.token) &&
+          typeof s.title === 'string' &&
+          typeof s.expiresAt === 'string' &&
+          typeof s.revoked === 'boolean' &&
+          typeof s.expired === 'boolean',
+      ),
+  )
+  return data
+}
+export async function createShare(
+  title: string,
+  days: number,
+  followLatest: boolean,
+  items: PrivateFile[],
+) {
+  const {
+    data: { data },
+  } = await http.post<ApiResponse<{ token: string }>>(shares, {
+    title,
+    days,
+    followLatest,
+    items: items.map(({ id, revision }) => ({ id, revision })),
+  })
+  check(validToken(data?.token))
+  return data.token
+}
+export async function revokeShare(token: string) {
+  check(validToken(token))
+  const result = await http.delete<ApiResponse<null>>(shares + '/' + token)
+  check(result.data.code === 0)
+}
+function publicPath(token: string, entry?: SharedEntry) {
+  check(validToken(token))
+  return (
+    '/api/share/materials/' + token + (entry ? '/' + entry.position + '/' + entry.revision : '')
+  )
+}
+export async function fetchBundle(token: string, signal: AbortSignal) {
+  const {
+    data: { data },
+  } = await http.get<ApiResponse<Bundle>>(publicPath(token), { signal })
+  check(
+    typeof data?.title === 'string' &&
+      typeof data.expiresAt === 'string' &&
+      Array.isArray(data.items) &&
+      data.items.length &&
+      data.items.every((e) => version(e) && Number.isSafeInteger(e.position)),
+  )
+  return data
+}
+export async function challenge(token: string, item: SharedEntry, signal: AbortSignal) {
+  const {
+    data: { data },
+  } = await http.post<ApiResponse<Challenge>>(publicPath(token, item) + '/challenge', null, {
+    signal,
+  })
+  check(data?.challengeId && typeof data.captchaEnabled === 'boolean')
+  return data
+}
+export async function issueTicket(
+  token: string,
+  item: SharedEntry,
+  challengeId: string,
+  answer: string,
+  signal: AbortSignal,
+) {
+  const url = publicPath(token, item)
+  const {
+    data: { data },
+  } = await http.post<ApiResponse<{ ticket: string }>>(
+    url + '/ticket',
+    { challengeId, answer },
+    { signal },
+  )
+  check(data?.ticket)
+  return url + '?ticket=' + encodeURIComponent(data.ticket)
+}
+export async function readMaterial(url: string, byteSize: number, signal: AbortSignal) {
+  const response = await http.get<Blob>(url, { responseType: 'blob', signal, timeout: 300000 })
+  check(
+    response.data instanceof Blob &&
+      response.data.size === byteSize &&
+      response.data.type.split(';')[0] === 'application/octet-stream',
+  )
+  return response.data
+}
+export function saveMaterial(original: Blob, name: string) {
+  const url = URL.createObjectURL(original)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.append(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
+}

@@ -34,6 +34,16 @@ describe('浏览器请求指标上报', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('个人分享令牌不会进入请求统计',async()=>{
+    const secret='a'.repeat(64)
+    reportBrowserRequest('/api/materials/shares/'+secret,'delete',200,20,Date.now())
+    reportBrowserRequest('/api/share/materials/'+secret+'/1/1','get',200,20,Date.now())
+    await flushRequestMetrics()
+    const body=String(vi.mocked(fetch).mock.calls[0]![1]?.body)
+    expect(body).toContain('/api/materials/shares/:token')
+    expect(body).not.toContain(secret)
+  })
+
   it('批量上报真实 API 耗时并去掉查询参数', async () => {
     reportBrowserRequest('/api/projects?owner=private', 'get', 200, 123.6, Date.now(), 0)
     await flushRequestMetrics()

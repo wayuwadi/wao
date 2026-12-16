@@ -100,11 +100,10 @@ async function submit() {
     <div class="fields">
       <p>
         将写入
-        {{
-          items.length
-        }}
+        {{ items.length }}
         项资料的名称和链接。打开原件需要原访问权限，请确认目标成员可以看到这些名称。
       </p>
+      <p v-if="items.some(r=>r.kind==='private')">个人资料的站内引用仅你能打开。对外交付请单独创建资料包。</p>
       <WaoField label="引用到" v-slot="{ id: field }"
         ><select :id="field" v-model="target" :disabled="!!pendingTask || busy">
           <option value="task">新待办 · 个人收集箱</option>

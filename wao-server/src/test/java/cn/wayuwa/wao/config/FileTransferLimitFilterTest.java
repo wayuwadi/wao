@@ -17,7 +17,8 @@ class FileTransferLimitFilterTest {
         var entered = new MockHttpServletResponse();
         filter.doFilter(new MockHttpServletRequest("POST", "/api/files"), entered, (request, response) -> {
             for (String[] endpoint : new String[][] {
-                    {"POST", "/api/files"}, {"PUT", "/api/files/example/content"},
+                    {"POST", "/api/files"}, {"POST","/api/materials/files"}, {"POST","/api/materials/files/a/versions"},
+                    {"GET","/api/materials/files/a/versions/1"}, {"GET","/api/share/materials/token/1/1"}, {"PUT", "/api/files/example/content"},
                     {"GET", "/api/files/example/download"}, {"GET", "/api/files/example/stream"},
                     {"GET", "/api/files/example/preview"}, {"GET", "/api/files/example/public-preview"},
                     {"HEAD", "/api/files/example/download"}, {"HEAD", "/api/files/example/stream"},

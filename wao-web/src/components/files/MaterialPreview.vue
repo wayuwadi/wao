@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { readMaterial } from '@/api/materials'
 import { fetchTextAsset } from '@/api/board'
 import { readConversationFile } from '@/api/conversations'
 import {
@@ -11,12 +12,30 @@ import type { Material } from '@/utils/materials'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import FileReader from '@/components/reader/FileReader.vue'
 const Pdf = defineAsyncComponent(() => import('@/components/chat/ChatPdfPreview.vue'))
-const props = defineProps<{ item: Material; expanded?: boolean }>()
+type Received = {
+  kind: 'received'
+  key: string
+  name: string
+  bytes: number
+  url: string
+  thumb?: undefined
+  blob: Blob
+}
+const props = defineProps<{ item: Material | Received; expanded?: boolean }>()
+const objectUrl = ref('')
+function release() {
+  if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
+  objectUrl.value = ''
+}
 const doc = shallowRef<ChatDocumentPreview>()
 const error = ref(''),
   loading = ref(false)
 const kind = computed(() => {
   const item = props.item
+  if (item.kind === 'private' || item.kind === 'received')
+    return /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(item.name)
+      ? 'photo'
+      : chatFileKind(item.name, '')
   if (item.thumb) return 'image'
   if (item.kind === 'file') return chatFileKind(item.file.name, item.file.contentType || '')
   if (item.kind === 'chat') return chatFileKind(item.name, item.chat.contentType)
@@ -27,6 +46,7 @@ const imageFailed = ref(false)
 const blocked = computed(() => (props.item.bytes ?? 0) > 32 * 1024 * 1024)
 async function load() {
   request?.abort()
+  release()
   doc.value = undefined
   error.value = ''
   loading.value = imageFailed.value = false
@@ -38,13 +58,22 @@ async function load() {
   loading.value = true
   try {
     const file =
-      item.kind === 'file' && item.file.id
-        ? await fetchTextAsset(item.file.id, controller.signal)
-        : item.kind === 'chat'
-          ? await readConversationFile(item.url, controller.signal)
-          : null
+      item.kind === 'received'
+        ? item.blob
+        : item.kind === 'private'
+          ? await readMaterial(item.url, item.personal.byteSize, controller.signal)
+          : item.kind === 'file' && item.file.id
+            ? await fetchTextAsset(item.file.id, controller.signal)
+            : item.kind === 'chat'
+              ? await readConversationFile(item.url, controller.signal)
+              : null
     if (!file) throw new Error('没有可读取的原件')
     controller.signal.throwIfAborted()
+    if (format === 'photo') {
+      const mime = 'image/' + item.name.split('.').pop()!.toLowerCase().replace(/^jpg$/, 'jpeg')
+      objectUrl.value = URL.createObjectURL(file.slice(0, file.size, mime))
+      return
+    }
     // Source HTML is text. Running a published page requires a separate, explicit action.
     const result = await loadChatDocumentPreview(file, format === 'html' ? 'text' : format)
     if (!controller.signal.aborted) doc.value = result
@@ -59,7 +88,10 @@ watch(
   load,
   { immediate: true },
 )
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(() => {
+  request?.abort()
+  release()
+})
 </script>
 <template>
   <div class="material-preview" :class="{ expanded }" :aria-busy="loading">
@@ -68,8 +100,8 @@ onBeforeUnmount(() => request?.abort())
       {{ error || '图片读取失败' }} <WaoButton @click="load">重试</WaoButton>
     </p>
     <img
-      v-else-if="kind === 'image'"
-      :src="expanded ? item.url : item.thumb"
+      v-else-if="objectUrl || kind === 'image'"
+      :src="objectUrl || (expanded ? item.url : item.thumb)"
       :alt="item.name"
       @error="imageFailed = true"
     />
@@ -77,7 +109,9 @@ onBeforeUnmount(() => request?.abort())
     <template v-else-if="doc && 'text' in doc">
       <small v-if="'truncated' in doc && doc.truncated">仅显示部分内容</small>
       <FileReader
-        v-if="expanded && (doc.kind === 'markdown' || doc.kind === 'text')"
+        v-if="
+          expanded && item.kind !== 'received' && (doc.kind === 'markdown' || doc.kind === 'text')
+        "
         :name="item.name"
         :text="doc.text"
         :markdown="doc.kind === 'markdown'"

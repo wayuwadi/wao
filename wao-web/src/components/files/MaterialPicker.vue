@@ -16,7 +16,7 @@ const matches = computed(() => {
   const terms = searchTerms(query.value)
   return rows.value.filter((r) => r.stable && matchesResourceText(terms, r.text))
 })
-refresh()
+refresh(false)
 </script>
 <template>
   <SettingsDialogShell
@@ -37,7 +37,7 @@ refresh()
         />
       </WaoField>
       <p v-if="failures" role="alert">
-        {{ failures }}读取失败 <WaoButton @click="refresh">重试</WaoButton>
+        {{ failures }}读取失败 <WaoButton @click="refresh()">重试</WaoButton>
       </p>
       <p v-if="ready && !matches.length && !failures">没有匹配的资料</p>
       <button

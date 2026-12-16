@@ -19,9 +19,7 @@ const formats: Record<string, string> = {
   link: 'ri-links-line',
   pdf: 'ri-file-pdf-2-fill',
 }
-const type = computed(() =>
-  props.item.kind === 'file' && /\.pdf$/i.test(props.item.file.name) ? 'pdf' : props.item.category,
-)
+const type = computed(() => (/\.pdf$/i.test(props.item.name) ? 'pdf' : props.item.category))
 </script>
 <template>
   <span class="art" :class="type">

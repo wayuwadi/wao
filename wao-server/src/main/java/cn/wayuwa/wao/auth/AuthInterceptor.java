@@ -34,7 +34,7 @@ public class AuthInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         String path=request.getRequestURI();
-        if(path.startsWith("/api/share/") || path.matches("/api/(?:docs|drawings)/[^/]+/public-shares(?:/[^/]+)?")) {
+        if(path.startsWith("/api/materials/") || path.startsWith("/api/share/") || path.matches("/api/(?:docs|drawings)/[^/]+/public-shares(?:/[^/]+)?")) {
             response.setHeader("Cache-Control","no-store");
             response.setHeader("X-Robots-Tag","noindex, nofollow, noarchive");
         }
@@ -93,7 +93,8 @@ public class AuthInterceptor implements HandlerInterceptor {
                 || path.startsWith("/api/ai/runner/") || path.equals("/api/feishu/events")) return true;
         // 下载确认页要在未登录状态下拿到文件名、出题并兑换票据；下载接口自身再校验票据或会话。
         if ("POST".equals(request.getMethod())
-                && (path.matches("/api/files/[^/]+/challenge") || path.matches("/api/files/[^/]+/ticket"))) return true;
+                && (path.matches("/api/share/materials/[a-f0-9]{64}/[0-9]+/[0-9]+/(challenge|ticket)")
+                    || path.matches("/api/files/[^/]+/challenge") || path.matches("/api/files/[^/]+/ticket"))) return true;
         return "GET".equals(request.getMethod())
                 && (path.matches("/api/images/[^/]+/(?:raw|preview)") || path.matches("/api/files/[^/]+/download")
                     || path.matches("/api/files/[^/]+/meta") || path.matches("/api/files/[^/]+/public-preview") || path.matches("/api/pages/[^/]+(?:/icon)?"));

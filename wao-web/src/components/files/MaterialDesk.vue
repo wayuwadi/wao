@@ -32,6 +32,9 @@ import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import FileDisplayNameEditor from './FileDisplayNameEditor.vue'
 import MaterialIcon from './MaterialIcon.vue'
+import MaterialShareDialog from './MaterialShareDialog.vue'
+import MaterialVersions from './MaterialVersions.vue'
+import MaterialManagement from './MaterialManagement.vue'
 import MaterialPreview from './MaterialPreview.vue'
 import MaterialReferenceDialog from './MaterialReferenceDialog.vue'
 import ChatFileDownload from '@/components/chat/ChatFileDownload.vue'
@@ -39,7 +42,6 @@ import ChatFileDownload from '@/components/chat/ChatFileDownload.vue'
 defineProps<{ limits: string }>()
 const emit = defineEmits<{
   manage: [tab: 'files' | 'img' | 'pages']
-  add: []
   settings: []
   local: [op: 'pick' | 'folder']
   upload: [files: FileList]
@@ -49,21 +51,27 @@ const route = useRoute(),
   router = useRouter(),
   session = useSessionStore(),
   data = useDataStore()
-const { rows, prefs, refresh, refreshChat, failures, ready, chatState } = useMaterials()
+const { rows, prefs, refresh, trash, privateState, failures, ready, chatState } = useMaterials()
 const { value: lib, error, conflict, state, remoteReady } = prefs
 const canEdit = computed(
   () =>
-    prefs.loaded.value && state.value === 'saved' && chatState.value === 'ready' && !error.value,
+    prefs.loaded.value &&
+    state.value === 'saved' &&
+    (chatState.value === 'ready' || privateState.value === 'ready') &&
+    !error.value,
 )
 const hasLocal = !!window.waoLocalFile
 const sections = [
   { id: 'all', label: '全部资料', icon: 'ri-stack-line' },
+  { id: 'private', label: '个人资料', icon: 'ri-lock-2-line' },
   { id: 'stars', label: '星标', icon: 'ri-star-line' },
-  { id: 'page', label: '网页托管', icon: 'ri-global-line' },
+  { id: 'shares', label: '分享管理', icon: 'ri-share-forward-line' },
+  { id: 'page', label: '网页发布', icon: 'ri-global-line' },
+  { id: 'trash', label: '回收站', icon: 'ri-delete-bin-line' },
 ]
 const sources = [
   { id: 'chat', label: '消息', icon: 'ri-chat-3-line' },
-  { id: 'mine', label: '我上传的文件', icon: 'ri-upload-cloud-line' },
+  { id: 'mine', label: '我上传的旧文件', icon: 'ri-upload-cloud-line' },
   { id: 'project', label: '项目资料', icon: 'ri-folder-shared-line' },
   { id: 'image', label: '图片', icon: 'ri-image-line' },
   { id: 'link', label: '收藏链接', icon: 'ri-links-line' },
@@ -101,6 +109,17 @@ const title = computed(
     [...sections, ...sources].find((v) => v.id === browse.scope)?.label ||
     '全部资料',
 )
+const managing = computed(() => ['shares', 'trash'].includes(browse.scope))
+const picker = ref<HTMLInputElement>()
+function upload(files?: FileList | null) {
+  if (!files?.length) return
+  if (privateState.value !== 'ready' && privateState.value !== 'pending') {
+    toast('个人资料尚未就绪，请先刷新再上传', 'ri-error-warning-line')
+    return
+  }
+  emit('upload', files)
+  go('private')
+}
 const index = computed(() => new Map(rows.value.map((r) => [r.key, r])))
 const stars = computed(() => new Set(lib.value.stars))
 const scopes = computed(() => new Set(folder.value?.keys))
@@ -142,6 +161,26 @@ const nav = ref(false),
   drag = ref(false),
   missing = ref(false)
 const item = computed(() => index.value.get(current.value))
+const references = computed(() => {
+  const row = item.value
+  if (!row || !row.stable) return []
+  const href = materialReference(row)
+  const has = (s: string) =>
+    s.includes(href) ||
+    ((row.kind === 'image' || row.kind === 'file') && !!row.url && s.includes(row.url))
+  const tasks = data.tasks
+    .filter((t) => has(t.desc || ''))
+    .map((t) => ({ label: '待办 · ' + t.title, to: { name: 'todo', query: { task: t.id } } }))
+  const docs = Object.values(data.docs)
+    .filter((d) => d.bodyLoaded !== false && has(JSON.stringify([d.blocks, d.content, d.links])))
+    .map((d) => ({
+      label: (d.kbId ? '知识库 · ' : '小记 · ') + d.title,
+      to: d.kbId
+        ? { path: '/kb/' + encodeURIComponent(d.kbId), query: { doc: d.id } }
+        : { name: 'notes', query: { note: d.id } },
+    }))
+  return [...tasks, ...docs]
+})
 const selected = computed(() =>
   selection.value.map((id) => index.value.get(id)).filter((r): r is Material => !!r),
 )
@@ -208,10 +247,16 @@ watch(index, (map) => {
   selection.value = selection.value.filter((k) => map.has(k))
   if (targets.value.some((k) => !map.has(k))) mode.value = ''
 })
+let located = ''
 watch(
   [() => route?.query.material, ready],
   async ([key, loaded]) => {
-    if (!loaded || typeof key !== 'string' || !key) return
+    if (typeof key !== 'string' || !key) {
+      located = ''
+      return
+    }
+    if (!loaded || located === key) return
+    if (!failures.value || index.value.has(key)) located = key
     go('all')
     const n = results.value.findIndex((r) => r.key === key)
     if (n < 0) {
@@ -260,7 +305,7 @@ function paste(e: ClipboardEvent) {
   )
     return
   e.preventDefault()
-  emit('upload', e.clipboardData.files)
+  upload(e.clipboardData.files)
 }
 onMounted(() => {
   window.addEventListener('keydown', shortcut)
@@ -334,7 +379,6 @@ async function forget(r: Material) {
     try {
       await toggleChatMaterial(r.url, false)
       mode.value = ''
-      await refreshChat()
     } catch {
       toast('移除失败，请重试', 'ri-error-warning-line')
     }
@@ -355,7 +399,7 @@ function activate(row: Material) {
 }
 function drop(e: DragEvent) {
   drag.value = false
-  if (e.dataTransfer?.files.length) emit('upload', e.dataTransfer.files)
+  if (!mode.value) upload(e.dataTransfer?.files)
 }
 function refreshAll() {
   refresh()
@@ -370,8 +414,21 @@ function refreshAll() {
     @drop.prevent="drop"
   >
     <div v-if="drag" class="dropzone" @dragleave.prevent="drag = false">
-      松开上传文件与图片，HTML 需确认发布
+      松开存入个人资料 · 默认仅本人可见
     </div>
+    <input
+      ref="picker"
+      type="file"
+      hidden
+      multiple
+      @change="
+        (e) => {
+          const el = e.target as HTMLInputElement
+          upload(el.files)
+          el.value = ''
+        }
+      "
+    />
     <button v-if="nav" class="curtain" aria-label="收起资料导航" @click="nav = false" />
     <nav :class="{ opened: nav }" aria-label="资料导航">
       <h1>
@@ -395,10 +452,12 @@ function refreshAll() {
         @click="go(s.id)"
       >
         <i :class="s.icon" />{{ s.label }}
-        <small v-if="ready">{{
-          s.id === 'all'
-            ? rows.length
-            : rows.filter((r) => (s.id === 'stars' ? stars.has(r.key) : r.kind === s.id)).length
+        <small v-if="ready && s.id !== 'shares'">{{
+          s.id === 'trash'
+            ? trash.length
+            : s.id === 'all'
+              ? rows.length
+              : rows.filter((r) => (s.id === 'stars' ? stars.has(r.key) : r.kind === s.id)).length
         }}</small>
       </button>
       <h4>
@@ -461,149 +520,170 @@ function refreshAll() {
         <WaoButton v-else @click="prefs.retry">重试</WaoButton>
       </div>
       <div v-if="failures" class="notice" role="alert">
-        {{ failures }}读取失败，部分资料可能未显示。<span v-if="chatState === 'error'"
+        {{ failures }}读取失败，部分资料可能未显示。<span
+          v-if="chatState === 'error' && privateState === 'error'"
           >资料整理暂停同步。</span
         ><WaoButton @click="refreshAll">重试</WaoButton>
       </div>
-      <p v-if="missing" role="alert">该资料已移除或无权查看。</p>
-      <section
-        v-if="
-          lib.folders.length && browse.scope === 'all' && !browse.query && browse.category === 'all'
-        "
-        class="quick"
-      >
-        <h3>资料夹</h3>
-        <div class="covers">
-          <button v-for="f in lib.folders.slice(0, 3)" :key="f.id" @click="go(f.id)">
-            <i class="ri-folder-3-fill" /><span class="cut"
-              >{{ f.name }}<small>{{ f.keys.filter((k) => index.has(k)).length }} 项</small></span
-            >
+      <MaterialManagement
+        v-if="managing"
+        :key="browse.scope"
+        :query="browse.query"
+        :trash="browse.scope === 'trash' ? trash : undefined"
+        :ready="privateState === 'ready'"
+        @refresh="refreshAll"
+      />
+      <template v-else>
+        <p v-if="missing" role="alert">该资料已移除或无权查看。</p>
+        <section
+          v-if="
+            lib.folders.length &&
+            browse.scope === 'all' &&
+            !browse.query &&
+            browse.category === 'all'
+          "
+          class="quick"
+        >
+          <h3>资料夹</h3>
+          <div class="covers">
+            <button v-for="f in lib.folders.slice(0, 3)" :key="f.id" @click="go(f.id)">
+              <i class="ri-folder-3-fill" /><span class="cut"
+                >{{ f.name }}<small>{{ f.keys.filter((k) => index.has(k)).length }} 项</small></span
+              >
+            </button>
+          </div>
+        </section>
+        <div class="bar">
+          <h2 class="cut">{{ title }}</h2>
+          <small v-if="ready">{{ results.length }} 项</small>
+          <template v-if="folder"
+            ><button title="重命名资料夹" :disabled="!canEdit" @click="open('rename')">
+              <i class="ri-pencil-line" /></button
+            ><button title="删除资料夹" :disabled="!canEdit" @click="open('dropFolder')">
+              <i class="ri-delete-bin-line" /></button
+          ></template>
+          <span class="push" />
+          <select v-model="browse.category" aria-label="资料类型" @change="reset">
+            <option v-for="f in filters" :key="f.id" :value="f.id">{{ f.label }}</option>
+          </select>
+          <select v-model="browse.sort" aria-label="资料排序" @change="reset">
+            <option value="recent">最近更新</option>
+            <option value="name">名称</option>
+            <option value="size">大小</option>
+          </select>
+          <button
+            :title="browse.grid ? '列表视图' : '网格视图'"
+            @click="browse.grid = !browse.grid"
+          >
+            <i :class="browse.grid ? 'ri-list-check' : 'ri-grid-line'" />
+          </button>
+          <button title="刷新资料" @click="refreshAll"><i class="ri-refresh-line" /></button>
+        </div>
+        <div v-if="selected.length" class="batch">
+          <button title="取消选择" @click="selection = []"><i class="ri-close-line" /></button>已选
+          {{ selected.length }} 项<span class="push" />
+          <button
+            :disabled="!canEdit || selected.some((r) => !r.stable)"
+            @click="open('collect', selection)"
+          >
+            加入资料夹
+          </button>
+          <button
+            v-if="folder"
+            :disabled="!canEdit"
+            @click="
+              () => {
+                if (folder) changeFolder(folder, selection, true)
+                selection = []
+              }
+            "
+          >
+            移出
+          </button>
+          <button @click="open('share', selection)">分享</button>
+          <button :disabled="selected.some((r) => !r.stable)" @click="open('ref', selection)">
+            引用到
           </button>
         </div>
-      </section>
-      <div class="bar">
-        <h2 class="cut">{{ title }}</h2>
-        <small v-if="ready">{{ results.length }} 项</small>
-        <template v-if="folder"
-          ><button title="重命名资料夹" :disabled="!canEdit" @click="open('rename')">
-            <i class="ri-pencil-line" /></button
-          ><button title="删除资料夹" :disabled="!canEdit" @click="open('dropFolder')">
-            <i class="ri-delete-bin-line" /></button
-        ></template>
-        <span class="push" />
-        <select v-model="browse.category" aria-label="资料类型" @change="reset">
-          <option v-for="f in filters" :key="f.id" :value="f.id">{{ f.label }}</option>
-        </select>
-        <select v-model="browse.sort" aria-label="资料排序" @change="reset">
-          <option value="recent">最近更新</option>
-          <option value="name">名称</option>
-          <option value="size">大小</option>
-        </select>
-        <button :title="browse.grid ? '列表视图' : '网格视图'" @click="browse.grid = !browse.grid">
-          <i :class="browse.grid ? 'ri-list-check' : 'ri-grid-line'" />
-        </button>
-        <button title="刷新资料" @click="refreshAll"><i class="ri-refresh-line" /></button>
-      </div>
-      <div v-if="selected.length" class="batch">
-        <button title="取消选择" @click="selection = []"><i class="ri-close-line" /></button>已选
-        {{ selected.length }} 项<span class="push" />
-        <button
-          :disabled="!canEdit || selected.some((r) => !r.stable)"
-          @click="open('collect', selection)"
-        >
-          加入资料夹
-        </button>
-        <button
-          v-if="folder"
-          :disabled="!canEdit"
-          @click="
-            () => {
-              if (folder) changeFolder(folder, selection, true)
-              selection = []
-            }
-          "
-        >
-          移出
-        </button>
-        <button :disabled="selected.some((r) => !r.stable)" @click="open('ref', selection)">
-          引用到
-        </button>
-      </div>
-      <div v-if="visible.length && !browse.grid" class="row heading">
-        <input type="checkbox" aria-label="全选本页" :checked="allChecked" @change="showAll" /><span
-          >名称</span
-        ><span class="from">来源</span><span class="date">时间</span>
-      </div>
-      <div :class="browse.grid ? 'grid' : 'list'">
-        <article
-          v-for="r in visible"
-          :key="r.key"
-          class="row"
-          :class="{ active: r.key === current, checked: selection.includes(r.key) }"
-        >
+        <div v-if="visible.length && !browse.grid" class="row heading">
           <input
             type="checkbox"
-            v-model="selection"
-            :value="r.key"
-            :aria-label="'选择 ' + r.name"
-          />
-          <button class="name" :title="r.name" @click="choose(r)">
-            <MaterialIcon :item="r" /><span class="cut">{{ r.name }}</span>
-          </button>
-          <span class="from cut" :title="r.source"
-            ><i
-              :class="
-                r.kind === 'chat'
-                  ? 'ri-chat-3-line'
-                  : r.projectId
-                    ? 'ri-folder-line'
-                    : r.kind === 'page' || r.kind === 'link'
-                      ? 'ri-global-line'
-                      : 'ri-attachment-line'
-              "
-            /><span class="cut">{{ r.source }}</span></span
+            aria-label="全选本页"
+            :checked="allChecked"
+            @change="showAll"
+          /><span>名称</span><span class="from">来源</span><span class="date">时间</span>
+        </div>
+        <div :class="browse.grid ? 'grid' : 'list'">
+          <article
+            v-for="r in visible"
+            :key="r.key"
+            class="row"
+            :class="{ active: r.key === current, checked: selection.includes(r.key) }"
           >
-          <small class="date cut">{{ r.time }}</small>
-          <button
-            :class="['star', { gold: stars.has(r.key) }]"
-            :disabled="!canEdit || !r.stable"
-            :title="stars.has(r.key) ? '取消星标' : '加星标'"
-            :aria-pressed="stars.has(r.key)"
-            @click="star(r.key)"
-          >
-            <i :class="stars.has(r.key) ? 'ri-star-fill' : 'ri-star-line'" />
-          </button>
-        </article>
-      </div>
-      <WaoEmptyState
-        v-if="!results.length && ready && !failures"
-        :title="browse.query || browse.category !== 'all' ? '没有匹配的资料' : '这里还没有资料'"
-        :description="
-          browse.scope === 'chat'
-            ? '在消息的附件或看图工具栏中选择「加入资料」。'
-            : folder
-              ? '在全部资料中勾选内容，选择「加入资料夹」。'
-              : '可拖入文件或粘贴图片。'
-        "
-      >
-        <WaoButton v-if="browse.query || browse.category !== 'all'" @click="go(browse.scope)"
-          >清除筛选</WaoButton
+            <input
+              type="checkbox"
+              v-model="selection"
+              :value="r.key"
+              :aria-label="'选择 ' + r.name"
+            />
+            <button class="name" :title="r.name" @click="choose(r)">
+              <MaterialIcon :item="r" /><span class="cut">{{ r.name }}</span>
+            </button>
+            <span class="from cut" :title="r.source"
+              ><i
+                :class="
+                  r.kind === 'chat'
+                    ? 'ri-chat-3-line'
+                    : r.projectId
+                      ? 'ri-folder-line'
+                      : r.kind === 'page' || r.kind === 'link'
+                        ? 'ri-global-line'
+                        : 'ri-attachment-line'
+                "
+              /><span class="cut">{{ r.source }}</span></span
+            >
+            <small class="date cut">{{ r.time }}</small>
+            <button
+              :class="['star', { gold: stars.has(r.key) }]"
+              :disabled="!canEdit || !r.stable"
+              :title="stars.has(r.key) ? '取消星标' : '加星标'"
+              :aria-pressed="stars.has(r.key)"
+              @click="star(r.key)"
+            >
+              <i :class="stars.has(r.key) ? 'ri-star-fill' : 'ri-star-line'" />
+            </button>
+          </article>
+        </div>
+        <WaoEmptyState
+          v-if="!results.length && ready && !failures"
+          :title="browse.query || browse.category !== 'all' ? '没有匹配的资料' : '这里还没有资料'"
+          :description="
+            browse.scope === 'chat'
+              ? '在消息的附件或看图工具栏中选择「加入资料」。'
+              : folder
+                ? '在全部资料中勾选内容，选择「加入资料夹」。'
+                : '可拖入文件或粘贴图片。'
+          "
         >
-        <WaoButton v-else-if="browse.scope !== 'all'" @click="go('all')">浏览全部资料</WaoButton>
-        <WaoButton v-else @click="open('add')">添加资料</WaoButton>
-      </WaoEmptyState>
-      <WaoPagination
-        v-if="pageCount > 1"
-        v-model:page="page"
-        :page-count="pageCount"
-        :total="results.length"
-        @update:page="
-          () => {
-            current = ''
-            body?.scrollTo?.(0, 0)
-          }
-        "
-      />
+          <WaoButton v-if="browse.query || browse.category !== 'all'" @click="go(browse.scope)"
+            >清除筛选</WaoButton
+          >
+          <WaoButton v-else-if="browse.scope !== 'all'" @click="go('all')">浏览全部资料</WaoButton>
+          <WaoButton v-else @click="open('add')">添加资料</WaoButton>
+        </WaoEmptyState>
+        <WaoPagination
+          v-if="pageCount > 1"
+          v-model:page="page"
+          :page-count="pageCount"
+          :total="results.length"
+          @update:page="
+            () => {
+              current = ''
+              body?.scrollTo?.(0, 0)
+            }
+          "
+        />
+      </template>
     </section>
     <button v-if="item" class="shade" aria-label="收起资料详情" @click="current = ''" />
     <aside v-if="item" :key="item.key">
@@ -623,6 +703,9 @@ function refreshAll() {
         >
         <WaoButton v-if="item.stable" @click="open('ref', [current])"
           ><i class="ri-attachment-2" />引用到…</WaoButton
+        >
+        <WaoButton v-if="item.kind === 'private'" @click="open('share', [current])"
+          ><i class="ri-share-forward-line" />分享</WaoButton
         >
       </div>
       <h4>来源</h4>
@@ -659,18 +742,28 @@ function refreshAll() {
           加入资料夹
         </button>
       </div>
+      <template v-if="references.length">
+        <h4>已引用到 · 当前已加载内容</h4>
+        <div class="tags">
+          <button v-for="(r, i) in references" :key="i" @click="router.push(r.to)">
+            {{ r.label }}
+          </button>
+        </div>
+      </template>
       <h4>访问与操作</h4>
       <p>
         {{
-          item.kind === 'page'
-            ? '已发布到公网'
-            : item.kind === 'chat'
-              ? '受原会话权限和撤回状态约束'
-              : item.kind === 'link'
-                ? '外部网站自行控制访问权限'
-                : item.kind === 'image'
-                  ? '图片链接沿用原访问权限'
-                  : '站内引用需有原件权限。分享下载页可能允许站外访问。'
+          item.kind === 'private'
+            ? 'v' + item.personal.revision + ' · 站内仅本人可读。外链在分享管理中单独控制。'
+            : item.kind === 'page'
+              ? '已发布到公网'
+              : item.kind === 'chat'
+                ? '受原会话权限和撤回状态约束'
+                : item.kind === 'link'
+                  ? '外部网站自行控制访问权限'
+                  : item.kind === 'image'
+                    ? '图片链接沿用原访问权限'
+                    : '站内引用需有原件权限。分享下载页可能允许站外访问。'
         }}
       </p>
       <div class="actions">
@@ -714,14 +807,36 @@ function refreshAll() {
         >
           移除收藏
         </button>
+        <template v-else-if="item.kind === 'private'">
+          <button @click="open('versions', [current])">版本与下载</button>
+          <button class="danger" @click="open('trash', [current])">移入回收站</button>
+        </template>
         <button v-else-if="item.stable" class="danger" @click="emit('action', 'remove', item)">
           删除
         </button>
       </div>
     </aside>
   </div>
+  <MaterialShareDialog
+    v-if="mode === 'share' && targetsNow.length"
+    :items="targetsNow"
+    @close="mode = ''"
+    @manage="
+      () => {
+        mode = ''
+        go('shares')
+      }
+    "
+  />
+  <MaterialVersions
+    v-else-if="(mode === 'versions' || mode === 'trash') && item?.kind === 'private'"
+    :file="item.personal"
+    :trash="mode === 'trash'"
+    :references="references.map((r) => r.label)"
+    @close="mode = ''"
+  />
   <MaterialReferenceDialog
-    v-if="mode === 'ref' && targetsNow.length"
+    v-else-if="mode === 'ref' && targetsNow.length"
     :items="targetsNow"
     @close="mode = ''"
   />
@@ -741,12 +856,22 @@ function refreshAll() {
         @click="
           () => {
             mode = ''
-            emit('add')
+            picker?.click()
           }
         "
-        >上传文件或图片</WaoButton
+        :disabled="privateState !== 'ready'"
+        >上传到个人资料</WaoButton
       >
-      <p>{{ limits }} · 文件使用原下载规则，图片沿用图床访问规则。HTML 需单独确认后公开。</p>
+      <p>
+        {{
+          privateState === 'ready'
+            ? limits + ' · 默认仅本人可见。也可拖入文件或粘贴图片。'
+            : '个人资料暂不可用，请刷新后重试。'
+        }}
+      </p>
+      <WaoButton @click="emit('manage', 'files')">原文件库上传与管理</WaoButton>
+      <WaoButton @click="emit('manage', 'img')">图床上传与管理</WaoButton>
+      <p>原文件库和图床沿用原访问规则，部分地址可在站外访问。</p>
       <WaoButton :disabled="!canEdit" @click="open('link')">保存网页链接</WaoButton>
       <WaoButton
         @click="
@@ -1202,6 +1327,7 @@ aside > .material-preview {
 }
 .actions,
 .tags,
+.batch,
 .notice {
   flex-wrap: wrap;
   margin-top: 12px;

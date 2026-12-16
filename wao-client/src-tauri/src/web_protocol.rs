@@ -34,9 +34,29 @@ fn chat_file_path(path: &str) -> bool {
         }
 }
 
+fn private_version_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "materials", "files", id, "versions", revision] = parts.as_slice() else {
+        return false;
+    };
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && revision.bytes().all(|b| b.is_ascii_digit())
+        && revision.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+fn collect_chat_attachment(method: &str, path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "materials", "chat", room, seq, idx] = parts.as_slice() else {
+        return false;
+    };
+    method == "PUT" && room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())
+        && seq.bytes().all(|b| b.is_ascii_digit()) && seq.parse::<u64>().is_ok_and(|n| n > 0)
+        && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u8>().is_ok_and(|n| n < 20)
+}
+
 pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {
     let path = text(args, "path")?;
-    if !chat_file_path(path) {
+    if !(chat_file_path(path) || (label == "main" && private_version_path(path))) {
         return Err("附件地址无效".into());
     }
     let name: String = text(args, "name")?
@@ -191,6 +211,7 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
             quick_note::permits_image(label, &v.profile, req.method().as_str(), dest.path()));
         if label != "main" && !note_image && !lookup_request && !(chat && !dest.path().contains('%') && (
             (req.method() == "GET" && dest.path() == "/api/auth/session")
+            || collect_chat_attachment(req.method().as_str(), dest.path())
             || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
         )) {
             return Ok(error(403, "此窗口无权访问该资源"));
@@ -265,7 +286,9 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let asset = req.method() == "GET"
         && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
     let asset_path = req.uri().path().to_owned();
-    if req.method() == "GET" && chat_file_path(&path) {
+    if path.starts_with("/api/materials/files") {
+        remote = remote.timeout(Duration::from_secs(300));
+    } else if req.method() == "GET" && chat_file_path(&path) {
         remote = remote.timeout(Duration::from_secs(120));
     }
     let response = match remote.body(req.into_body()).send() {
@@ -551,7 +574,22 @@ mod tests {
 
 #[cfg(test)]
 mod chat_file_tests {
-    use super::chat_file_path;
+    use super::{chat_file_path, collect_chat_attachment, private_version_path};
+
+    #[test]
+    fn material_paths_keep_private_versions_out_of_chat() {
+        let id = "b38ea07402954070bbbe50dcbdf0d985";
+        let version = format!("/api/materials/files/{id}/versions/2");
+        assert!(private_version_path(&version));
+        assert!(!private_version_path(&format!("{version}?x=1")));
+        assert!(!chat_file_path(&version));
+        assert!(!collect_chat_attachment("PUT", &version));
+        let collect = format!("/api/materials/chat/{id}/7/0");
+        assert!(collect_chat_attachment("PUT", &collect));
+        assert!(!collect_chat_attachment("GET", &collect));
+        assert!(!collect_chat_attachment("PUT", "/api/materials/chat"));
+        assert!(!collect_chat_attachment("PUT", &format!("{collect}/../1")));
+    }
 
     #[test]
     fn only_chat_attachments_can_use_the_save_dialog() {

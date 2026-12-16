@@ -30,10 +30,13 @@ public class FileTransferLimitFilter extends OncePerRequestFilter {
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = org.springframework.web.util.UrlPathHelper.defaultInstance.getPathWithinApplication(request);
         String method = request.getMethod();
-        return !("POST".equals(method) && path.equals("/api/files")
+        return !("POST".equals(method) && (path.equals("/api/files")
+                    || path.matches("/api/materials/files(?:/[^/]+/versions)?"))
                 || "PUT".equals(method) && path.matches("/api/files/[^/]+/content")
                 || ("GET".equals(method) || "HEAD".equals(method))
-                        && path.matches("/api/files/[^/]+/(download|stream|preview|public-preview)"));
+                        && (path.matches("/api/files/[^/]+/(download|stream|preview|public-preview)")
+                            || path.matches("/api/materials/files/[^/]+/versions/[^/]+")
+                            || path.matches("/api/share/materials/[^/]+/[^/]+/[^/]+")));
     }
 
     @Override

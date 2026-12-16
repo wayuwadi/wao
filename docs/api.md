@@ -392,3 +392,18 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 ### 个人资料工作区
 
 成员会话使用 `GET /api/materials/chat` 读取本人明确收录的消息附件元信息。用 `PUT /api/materials/chat/{room}/{seq}/{idx}` 收录、`DELETE` 移除引用，首个附件序号为 0。加入、列表、原件读取分别校验原会话资格、入群序号和撤回状态。移除不删除原消息。资料夹、星标与个人网址使用 `/api/preferences/material-library-v1`，PUT 必传上次 GET 的原始 value 作为 expected，冲突返回 409。详见[资料工作区](specs/resource-library.md)。
+
+个人原件与资料包使用独立地址空间，旧文件下载票据不能读取个人原件。管理接口均要求成员会话。响应元信息使用 ApiResponse，原件以附件形式返回。
+
+| 方法与地址 | 说明 |
+| --- | --- |
+| `GET /api/materials/files` | 本人的文件与回收站元信息，含 id、name、revision、byteSize、trashed、updatedAt |
+| `POST /api/materials/files` | multipart 的 file 字段，默认私有 |
+| `GET /api/materials/files/{id}/versions` | 版本清单，最新在前。追加版本用 POST、file 字段和 expected 查询参数 |
+| `GET /api/materials/files/{id}/versions/{revision}` | 本人下载指定版本。向该路径追加 /restore 并 POST，带 expected，生成新版本 |
+| `PUT /api/materials/files/{id}/trash` | 查询参数 expected 与 trash。true 同时撤销关联资料包，false 不重启外链 |
+| `POST /api/materials/shares` | title、days（1–365）、followLatest 和 items（1–30 项 id、revision），返回 token |
+| `GET /api/materials/shares` | 本人分享记录，可选 fileId 过滤。downloads 为成功读取次数，含预览 |
+| `DELETE /api/materials/shares/{token}` | 本人停用，重复调用安全 |
+
+接收页 `/s/m/{token}` 使用 `GET /api/share/materials/{token}`，只取得标题、期限、版本策略和 position、name、byteSize、revision。每项在该接口后追加 `/{position}/{revision}`。先向条目下的 /challenge 发 POST，再向 /ticket 发 POST 提交 challengeId、answer。GET 条目时用 ticket 查询参数消费一次性票据。验证绑定分享、位置和版本。无效、过期、停用或跟随版已变化时无法读取。个人资料、分享和收录不接受工作区令牌。

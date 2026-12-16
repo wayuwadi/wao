@@ -73,6 +73,12 @@ const router = createRouter({
       component: () => import('@/views/FileDownloadView.vue'),
       meta: { public: true },
     },
+    {
+      path: '/s/m/:token',
+      name: 'material-share',
+      component: () => import('@/views/MaterialShareView.vue'),
+      meta: { public: true },
+    },
     // 任务分享页：公开只读，免登录。/s/t/:id 含子任务；/s/t/:id/:subId 只含该子任务。
     {
       path: '/s/t/:id/:subId?',
