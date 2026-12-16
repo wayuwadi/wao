@@ -18,26 +18,53 @@ static void testScroll(void) {
     (__bridge NSString *)kCGWindowBounds: CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(-800, 100, 600, 500)))
   } mutableCopy];
   info[(__bridge NSString *)kCGWindowLayer] = @(NSPopUpMenuWindowLevel);
-  assert(!wao_match_scroll_window(region, @[info], YES));
-  info[(__bridge NSString *)kCGWindowLayer] = @(NSFloatingWindowLevel);
-  assert(wao_match_scroll_window(region, @[info], YES));
-  assert(wao_match_scroll_window(region, @[info], NO));
+  assert(!wao_match_scroll_window(region, @[info], YES, nil));
+  NSMutableDictionary *dock = info.mutableCopy;
+  dock[(__bridge NSString *)kCGWindowLayer] = @(kCGDockWindowLevel);
+  dock[(__bridge NSString *)kCGWindowNumber] = @12;
+  dock[(__bridge NSString *)kCGWindowOwnerPID] = @32;
   info[(__bridge NSString *)kCGWindowLayer] = @(NSNormalWindowLevel);
-  assert(wao_match_scroll_window(region, @[info], YES));
-  assert(wao_match_scroll_window(region, @[info], NO));
-  assert(!wao_match_scroll_window(region, @[], NO));
+  NSArray *stack = @[dock, info];
+  __block CGWindowID hit = 0;
+  CGWindowID (^dockHit)(pid_t, CGRect) = ^CGWindowID(pid_t pid, CGRect bounds) {
+    return pid == 32 && CGRectEqualToRect(bounds, CGRectMake(-800,100,600,500)) ? hit : 0;
+  };
+  assert(!wao_match_scroll_window(region, stack, YES, dockHit));
+  hit = 12;
+  assert(!wao_match_scroll_window(region, stack, YES, dockHit));
+  hit = 50;
+  assert(!wao_match_scroll_window(region, stack, YES, dockHit));
+  assert(region.scrollWindow == 0);
+  hit = 51;
+  assert(wao_match_scroll_window(region, stack, YES, dockHit));
+  assert(wao_match_scroll_window(region, stack, NO, dockHit));
+  dock[(__bridge NSString *)kCGWindowOwnerPID] = @33;
+  assert(!wao_match_scroll_window(region, stack, NO, dockHit));
+  dock[(__bridge NSString *)kCGWindowOwnerPID] = @32;
+  hit = 12;
+  assert(!wao_match_scroll_window(region, stack, NO, dockHit));
+  info[(__bridge NSString *)kCGWindowLayer] = @(NSFloatingWindowLevel);
+  assert(wao_match_scroll_window(region, @[info], YES, nil));
+  assert(wao_match_scroll_window(region, @[info], NO, nil));
+  info[(__bridge NSString *)kCGWindowLayer] = @(NSNormalWindowLevel);
+  assert(wao_match_scroll_window(region, @[info], YES, nil));
+  assert(wao_match_scroll_window(region, @[info], NO, nil));
+  assert(!wao_match_scroll_window(region, @[], NO, nil));
   info[(__bridge NSString *)kCGWindowNumber] = @52;
-  assert(!wao_match_scroll_window(region, @[info], NO));
+  assert(!wao_match_scroll_window(region, @[info], NO, nil));
+  assert(!wao_match_scroll_window(region, @[info], YES, nil));
+  assert(region.scrollWindow == 51);
   info[(__bridge NSString *)kCGWindowNumber] = @51;
   info[(__bridge NSString *)kCGWindowOwnerPID] = @72;
-  assert(!wao_match_scroll_window(region, @[info], NO));
+  assert(!wao_match_scroll_window(region, @[info], NO, nil));
   info[(__bridge NSString *)kCGWindowOwnerPID] = @71;
   info[(__bridge NSString *)kCGWindowBounds] = CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(-780, 100, 600, 500)));
-  assert(!wao_match_scroll_window(region, @[info], NO));
+  assert(!wao_match_scroll_window(region, @[info], NO, nil));
   for (int axis = 0; axis < 2; axis++) {
     region.horizontal = axis;
     CGEventRef event = wao_scroll_event(region, NO);
     assert(event && CGEventGetType(event) == kCGEventScrollWheel);
+    assert(CGEventGetIntegerValueField(event, kCGEventTargetUnixProcessID) == 71);
     assert(CGPointEqualToPoint(CGEventGetLocation(event), region.scrollPoint));
     assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1) == (axis ? 0 : -127));
     assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2) == (axis ? -127 : 0));
@@ -49,6 +76,45 @@ static void testScroll(void) {
     CFRelease(event);
   }
   puts("scroll target identity, layout and both wheel axes OK");
+}
+
+// Hidden AppKit window with two independent scrolling areas. Test actual
+// WebKit scrolling without posting to the user's desktop or reading pixels.
+static void testWebScroll(void) API_AVAILABLE(macos(14.0)) {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 640, 400)
+      styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+  WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(20, 50, 600, 320)];
+  [window.contentView addSubview:web];
+  [web loadHTMLString:@"<!doctype html><style>body{margin:0;display:flex}section{width:300px;height:320px;overflow:auto}div{width:1200px;height:2000px}</style>"
+      "<section id='left'><div></div></section><section id='right'><div></div></section>" baseURL:nil];
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
+  while (web.loading && deadline.timeIntervalSinceNow > 0)
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  assert(!web.loading);
+  WaoRegion *region = [WaoRegion new];
+  region.scrollOwner = getpid();
+  region.scrollWindow = window.windowNumber;
+  region.scrollStep = 60;
+  NSPoint center = [window convertPointToScreen:NSMakePoint(460,200)];
+  region.scrollPoint = CGPointMake(center.x, NSMaxY(NSScreen.screens.firstObject.frame) - center.y);
+  assert(wao_scroll_webview(region, window));
+  region.horizontal = YES;
+  assert(wao_scroll_webview(region, window));
+  region.scrollWindow++;
+  assert(!wao_scroll_webview(region, window));
+  __block NSArray *positions = nil;
+  [web evaluateJavaScript:@"[left.scrollTop,left.scrollLeft,right.scrollTop,right.scrollLeft]"
+      completionHandler:^(id result, NSError *error) {
+        assert(!error);
+        positions = result;
+      }];
+  while (!positions && deadline.timeIntervalSinceNow > 0)
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  assert(([positions isEqual:@[@0, @0, @60, @60]]));
+  assert(!window.visible);
+  puts("hidden WKWebView: only selected pane scrolled, both axes OK");
 }
 
 // Run with --overlay from a separate full-screen Space. The test only
@@ -94,6 +160,10 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc == 2 && !strcmp(argv[1], "--overlay")) {
       testOverlay();
+      return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--web-scroll")) {
+      if (@available(macOS 14.0, *)) testWebScroll();
       return 0;
     }
     testScroll();

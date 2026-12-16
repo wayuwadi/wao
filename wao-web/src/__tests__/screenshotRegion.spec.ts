@@ -269,13 +269,14 @@ it('首步未生效时只尝试一次备用方式，首段接上后沿用有效�
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
 
-it('两种方式都未推动页面时停止自动滚动，保留手动操作', async () => {
+it('两种方式都未推动页面时不重发滚轮，保留自动模式和手动操作', async () => {
   const { wrapper, actions, click } = await scrollSetup(['added'])
   try {
     await click('自动滚动')
     await vi.advanceTimersByTimeAsync(4200)
     expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
     expect(wrapper.text()).toContain('页面未移动')
+    expect(wrapper.text()).toContain('暂停自动滚动')
     expect(wrapper.text()).not.toContain('回滚')
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
@@ -291,5 +292,49 @@ it('首屏动画持续超过一秒后才出现有效位移，保持自动模式�
     expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
     expect(wrapper.text()).toContain('暂停自动滚动')
     expect(wrapper.text()).toContain('840 × 380')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it.each(['still', 'lost'] as const)('首段持续 %s 后出现有效位移，无需再次点击即可继续自动滚动', async state => {
+  const states: ('added' | 'still' | 'lost')[] = ['added', ...Array(15).fill(state), 'added']
+  const { wrapper, actions, click } = await scrollSetup(states)
+  try {
+    await click('自动滚动')
+    await vi.advanceTimersByTimeAsync(4520)
+    const attempts = state === 'still' ? 2 : 1
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(attempts)
+    expect(wrapper.text()).toContain('自动继续')
+    await click('暂停自动滚动')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(states).toEqual(['added'])
+    await click('继续自动滚动')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(attempts + 1)
+    expect(wrapper.text()).toContain('840 × 380')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('等待首段时切回手动后，后续拼接不会自动滚动', async () => {
+  const { wrapper, actions, click } = await scrollSetup(['added', ...Array(11).fill('still'), 'added'])
+  try {
+    await click('自动滚动')
+    await vi.advanceTimersByTimeAsync(3400)
+    await click('手动滚动')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(wrapper.text()).toContain('840 × 380')
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(2)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('原窗口失效后保留已采内容，不再显示无法生效的自动滚动按钮', async () => {
+  const { wrapper, actions, click } = await scrollSetup(['added'], '目标窗口变化，请重新框选')
+  try {
+    await click('自动滚动')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(wrapper.text()).toContain('目标窗口变化')
+    expect(wrapper.text()).not.toContain('自动滚动')
+    expect(wrapper.text()).toContain('640 × 380')
+    expect(actions().filter(a => a === 'scroll')).toHaveLength(1)
+    expect(actions()).not.toContain('finish')
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })

@@ -30,12 +30,15 @@ const automatic = ref(false)
 const needsPermission = ref(false)
 const size = ref('')
 const thumbnail = ref<HTMLCanvasElement>()
+const unavailable = ref(false)
+let waitingForJoin = false
 let awaitingMove = false
 let unchanged = 0
 let pendingSamples = 0
 let uncertain = false
 let alternateScroll = false
 function switchMode(auto: boolean) {
+  waitingForJoin = false
   automatic.value = auto
   paused.value = false
   needsPermission.value = false
@@ -111,6 +114,7 @@ function clearPreview() {
 let recording: Promise<void> | undefined
 function start(auto = false) {
   if (stage.value !== 'setup') return
+  unavailable.value = false
   switchMode(auto)
   size.value = ''
   recording = capture()
@@ -120,18 +124,24 @@ function start(auto = false) {
 // retried, after five stationary samples, using the original window's scrollbar.
 async function advance(state: 'added' | 'still' | 'lost', misses: number, first: boolean) {
   if (state === 'added') {
+    waitingForJoin = false
     awaitingMove = false
     unchanged = 0
     pendingSamples = 0
     uncertain = false
     needsPermission.value = false
   }
-  if (paused.value || stopped || cancelled || disposed) return
+  if (paused.value || stopped || cancelled || disposed || waitingForJoin) return
   // Alternating motion and stillness can reset both consecutive counters.
   // Bound the entire wait, including the one optional retry.
   if (automatic.value && state !== 'added' && ++pendingSamples > (first ? 12 : 8)) {
-    switchMode(false)
-    status.value = '未识别到滚动，请手动小幅滚动'
+    if (first) {
+      waitingForJoin = true
+      status.value = '请手动小幅滚动，接上后自动继续'
+    } else {
+      switchMode(false)
+      status.value = '未识别到滚动，请手动小幅滚动'
+    }
     return
   }
   if (state === 'lost') {
@@ -153,9 +163,16 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number, first:
   }
   if (awaitingMove) {
     if (uncertain || ++unchanged < (first ? 5 : 4)) return
-    if (!first || alternateScroll) {
+    if (!first) {
       switchMode(false)
-      status.value = first ? '页面未移动，请在框内手动滚动' : '已到边缘或页面未移动'
+      status.value = '已到边缘或页面未移动'
+      return
+    }
+    if (alternateScroll) {
+      // Both methods have been tried. Keep sampling without sending another
+      // wheel until a delayed response or a manual nudge actually joins.
+      waitingForJoin = true
+      status.value = '页面未移动，轻滚一下后自动继续'
       return
     }
     alternateScroll = true
@@ -166,8 +183,10 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number, first:
   try {
     await request('scroll')
   } catch (e) {
+    if (!automatic.value || stopped || cancelled || disposed) return
     switchMode(false)
     needsPermission.value = String(e).includes('辅助功能')
+    unavailable.value = !needsPermission.value
     status.value = needsPermission.value ? '自动滚动需辅助功能权限' : String(e)
   }
 }
@@ -394,7 +413,7 @@ onBeforeUnmount(() => {
         <div class="thumb"><canvas ref="thumbnail" aria-label="已拼接长图"></canvas></div>
         <span aria-live="polite"><strong>{{ size }}</strong>{{ occupied ? '请先完成当前采集' : paused ? '已暂停' : status }}</span>
         <button v-if="needsPermission" class="toggle" @click="openSettings">打开设置</button>
-        <button v-else class="toggle" @click="automatic ? paused = !paused : switchMode(true)">
+        <button v-else-if="!unavailable" class="toggle" @click="automatic ? paused = !paused : switchMode(true)">
           <i aria-hidden="true" :class="automatic && !paused ? 'ri-pause-fill' : 'ri-play-fill'"></i>{{ automatic ? paused ? '继续自动滚动' : '暂停自动滚动' : '自动滚动' }}
         </button>
         <button v-if="automatic" @click="switchMode(false)">手动滚动</button>

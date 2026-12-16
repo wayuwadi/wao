@@ -15,6 +15,7 @@
 @property(nonatomic) CGWindowID scrollWindow;
 @property(nonatomic) pid_t scrollOwner;
 @property(nonatomic) int32_t scrollStep;
+@property(nonatomic) BOOL scrollPrepared;
 @property(nonatomic,strong) WaoMovie *movie;
 @property(nonatomic) double speed;
 @property(nonatomic, strong) NSMutableArray<NSData *> *frames;
@@ -99,7 +100,9 @@ void wao_region_release(void *ptr, int restore);
 
 // Bind the centre of the original crop to one window. Never move the pointer,
 // activate the target, or fall back to posting a system-wide wheel event.
-static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bind) {
+static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bind,
+                                    CGWindowID (^dockHit)(pid_t, CGRect)) {
+  CGWindowID requiredHit = 0;
   for (NSDictionary *info in windows) {
     CGWindowID number = [info[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
     if (number == region.window.windowNumber || number == region.border.windowNumber) continue;
@@ -109,10 +112,18 @@ static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bi
     if (!rect || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) ||
         !CGRectContainsPoint(bounds, region.scrollPoint)) continue;
     NSInteger layer = [info[(__bridge NSString *)kCGWindowLayer] integerValue];
-    if (layer != NSNormalWindowLevel && layer != NSFloatingWindowLevel) return NO;
     pid_t pid = [info[(__bridge NSString *)kCGWindowOwnerPID] intValue];
     if (!number || pid <= 0) return NO;
-    if (bind) {
+    // A full-display Dock surface can precede every application on the
+    // primary screen even though it doesn't receive mouse events.
+    if (layer == kCGDockWindowLevel && dockHit && !requiredHit) {
+      requiredHit = dockHit(pid, bounds);
+      if (!requiredHit || requiredHit == number) return NO;
+      continue;
+    }
+    if (layer != NSNormalWindowLevel && layer != NSFloatingWindowLevel) return NO;
+    if (requiredHit && requiredHit != number) return NO;
+    if (bind && !region.scrollWindow) {
       region.scrollWindow = number;
       region.scrollOwner = pid;
       region.scrollBounds = bounds;
@@ -126,7 +137,71 @@ static BOOL wao_match_scroll_window(WaoRegion *region, NSArray *windows, BOOL bi
 static BOOL wao_scroll_target(WaoRegion *region, BOOL bind) {
   NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
       kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-  return wao_match_scroll_window(region, windows, bind);
+  return wao_match_scroll_window(region, windows, bind, ^CGWindowID(pid_t pid, CGRect bounds) {
+    NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (![owner.bundleIdentifier isEqualToString:@"com.apple.dock"]) return 0;
+    CGDirectDisplayID display = 0;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(region.scrollPoint, 1, &display, &count) != kCGErrorSuccess ||
+        !count || !CGRectEqualToRect(bounds, CGDisplayBounds(display))) return 0;
+    NSPoint point = NSMakePoint(region.scrollPoint.x, NSMaxY(NSScreen.screens.firstObject.frame) - region.scrollPoint.y);
+    NSInteger hit = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
+    if (hit && hit == region.window.windowNumber)
+      hit = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:hit];
+    if (hit && hit == region.border.windowNumber)
+      hit = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:hit];
+    return hit > 0 ? (CGWindowID)hit : 0;
+  });
+}
+
+// Finish resolving the target before taking the reference frame. The window
+// server may still be retiring the selector when the toolbar first appears.
+// Never bind a new target after sampling has begun, even in manual mode.
+static void wao_prepare_scroll(WaoRegion *region) {
+  if (!region.scrollStep || region.scrollPrepared) return;
+  region.scrollPrepared = YES;
+  for (int i = 0; !region.scrollWindow && i < 5; i++) {
+    if (i) [NSThread sleepForTimeInterval:0.06];
+    wao_run_on_main_sync(^{
+      if (region.window.visible && region.border.visible) wao_scroll_target(region, YES);
+    });
+  }
+}
+
+// While the capture panel is key, posting a wheel to our own PID can route it
+// straight back to the toolbar. Hit-test the original WebView in screen points
+// and scroll just its innermost container. No page content leaves WebKit.
+static BOOL wao_scroll_webview(WaoRegion *region, NSWindow *target) API_AVAILABLE(macos(14.0)) {
+  if (!target || target.windowNumber != region.scrollWindow || region.scrollOwner != getpid() ||
+      target == region.window || target == region.border) return NO;
+  NSPoint screen = NSMakePoint(region.scrollPoint.x, NSMaxY(NSScreen.screens.firstObject.frame) - region.scrollPoint.y);
+  NSPoint local = [target convertPointFromScreen:screen];
+  NSView *hit = [target.contentView hitTest:local];
+  while (hit && ![hit isKindOfClass:WKWebView.class]) hit = hit.superview;
+  if (!hit) return NO;
+  WKWebView *web = (WKWebView *)hit;
+  NSPoint point = [web convertPoint:local fromView:nil];
+  if (!NSPointInRect(point, web.bounds)) return NO;
+  CGFloat y = web.isFlipped ? point.y - NSMinY(web.bounds) : NSMaxY(web.bounds) - point.y;
+  NSDictionary *args = @{@"x":@((point.x - NSMinX(web.bounds)) / NSWidth(web.bounds)),
+                         @"y":@(y / NSHeight(web.bounds)), @"horizontal":@(region.horizontal),
+                         @"step":@(region.scrollStep / web.pageZoom)};
+  NSString *script =
+      @"let node = document.elementFromPoint(x * innerWidth, y * innerHeight);"
+       "for (; node; node = node.parentElement) {"
+       "  const style = getComputedStyle(node);"
+       "  const overflow = horizontal ? style.overflowX : style.overflowY;"
+       "  const size = horizontal ? node.clientWidth : node.clientHeight;"
+       "  if ((horizontal ? node.scrollWidth : node.scrollHeight) <= size) continue;"
+       "  if (!['auto','scroll','overlay'].includes(overflow) &&"
+       "      !(node === document.scrollingElement && overflow === 'visible')) continue;"
+       "  const amount = Math.min(step, Math.max(1, Math.floor(size / 4)));"
+       "  node.scrollBy({left: horizontal ? amount : 0, top: horizontal ? 0 : amount, behavior:'instant'});"
+       "  break;"
+       "}";
+  [web callAsyncJavaScript:script arguments:args inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+      completionHandler:nil];
+  return YES;
 }
 
 static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETAINED {
@@ -136,6 +211,7 @@ static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETA
   if (event) {
     CGEventSetFlags(event, 0);
     CGEventSetLocation(event, region.scrollPoint);
+    CGEventSetIntegerValueField(event, kCGEventTargetUnixProcessID, region.scrollOwner);
   }
   return event;
 }
@@ -181,6 +257,18 @@ int wao_region_scroll(void *ptr, int alternate) {
   @autoreleasepool {
     WaoRegion *region = (__bridge WaoRegion *)ptr;
     if (!region.scrollStep || !CGPreflightScreenCaptureAccess()) return 0;
+    if (!region.scrollWindow) return -2;
+    if (region.scrollOwner == getpid()) {
+      __block int status = 0;
+      wao_run_on_main_sync(^{
+        if (@available(macOS 14.0, *)) {
+          if (!region.window.visible || !region.border.visible || !wao_scroll_target(region, NO)) return;
+          NSWindow *target = [NSApp windowWithWindowNumber:region.scrollWindow];
+          status = wao_scroll_webview(region, target) ? 1 : -3;
+        }
+      });
+      return status;
+    }
     BOOL canPost = CGPreflightPostEventAccess();
     if (!canPost && !AXIsProcessTrusted()) return -1;
     // AX calls can wait on another process. Keep them off AppKit's main queue
@@ -332,6 +420,7 @@ int wao_region_read(void *ptr, int finish, uint8_t **bytes, size_t *size) {
         if (!CGPreflightScreenCaptureAccess()) return -2;
         if (region.gif && (region.frames.count >= 200 || region.stored >= WaoGifBudget ||
             (region.times.count && NSProcessInfo.processInfo.systemUptime - region.times[0].doubleValue >= 20))) return 2;
+        wao_prepare_scroll(region);
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         __block id image = nil;
         [SCScreenshotManager captureImageWithFilter:region.filter configuration:region.configuration

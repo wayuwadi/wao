@@ -239,6 +239,8 @@ fn run(
             match unsafe { wao_region_scroll(native.0, alternate) } {
                 1 => {}
                 -1 => return Err("自动滚动需要辅助功能权限".into()),
+                -2 => return Err("未找到选区中心窗口，请手动滚动".into()),
+                -3 => return Err("选区中心不在正文内，请手动滚动".into()),
                 _ => return Err("目标窗口变化，请重新框选".into()),
             }
         }
