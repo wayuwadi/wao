@@ -32,7 +32,7 @@ import { hasSketchInk, type NoteSketchDraft } from '@/utils/noteSketch'
 import type { QuickNoteBridge } from './quickNoteBridge'
 import type { NoteSubmission } from '@/api/dayWorkspace'
 
-const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ note?: Doc; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; quickLayout?: boolean; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name: string]; 'draft-change': [draft: NoteDraftSnapshot | null]; 'saving-change': [saving: boolean]; 'fullscreen-change': [fullscreen: boolean]; 'exit-cancelled': []; 'image-reference': [index: number] }>()
 const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
@@ -208,6 +208,7 @@ function imagePreviewKeys(event: KeyboardEvent) {
 }
 
 const fullscreen = ref(!!props.initialFullscreen)
+const quickLayout = computed(() => !fullscreen.value && (props.quickLayout || !!props.quickBridge))
 watch(fullscreen, value => emit('fullscreen-change', value), { flush: 'sync' })
 const composerElement = ref<HTMLElement>()
 
@@ -219,6 +220,11 @@ watch(fullscreen, value => {
 onBeforeUnmount(() => {
   if (previousOverflow !== undefined) document.body.style.overflow = previousOverflow
 })
+async function expandQuickNote() {
+  fullscreen.value = true
+  await nextTick()
+  noteEditor.value?.focusNoteBody?.()
+}
 function editorKeys(event: KeyboardEvent) {
   if (event.defaultPrevented) return
   if (event.key === 'Escape' && tagSuggestionsOpen.value) { event.preventDefault(); tagSuggestionsOpen.value = false; return }
@@ -687,8 +693,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 </script>
 
 <template>
-  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
-    <div v-if="!inline && !quickBridge" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
+  <section ref="composerElement" class="note-composer" :style="fullscreen ? fullscreenStyle : undefined" :class="{ 'quick-layout': quickLayout, fullscreen, inline, expanded, contained, 'writing-narrow': fullscreen && writingWidth === 'narrow', 'has-image-rail': !quickBridge && !contained && imageMode === 'references' && !!draftImages.length, 'images-stacked': imageRailStacked }" :inert="imagePreview ? true : undefined" @keydown.capture="editorKeys" :aria-label="note ? '编辑小记' : '记录小记'">
+    <div v-if="!inline && !quickLayout" class="composer-heading"><i class="ri-quill-pen-line"></i><input v-model="generatedTitle" class="composer-title-input" aria-label="小记标题（可选）" :placeholder="note ? '小记标题' : '此刻，想记点什么？'" maxlength="80" :disabled="saving" /><button v-if="sketchEnabled || sketch" class="note-sketch-button" type="button" :disabled="saving || loading || !noteEditor" @mousedown.prevent @click="openSketch"><i class="ri-pencil-line" aria-hidden="true" />{{ sketch ? '继续上次的草图' : '画一下' }}</button><NoteWidthSwitch v-if="fullscreen" v-model="writingWidth" /><button v-if="!contained" class="fullscreen-toggle" type="button" :aria-label="fullscreen ? '退出全屏' : '全屏编辑'" :title="fullscreen ? '退出全屏（Esc）' : '全屏编辑'" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><i :class="fullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i></button></div>
     <NoteSketchDialog v-if="sketchOpen && sketch" :draft="sketch" :storage-error="draftError" :insertion-error="error" @change="sketch = $event" @insert="insertSketch" @close="closeSketch" />
     <div v-if="inline && note" class="inline-heading">
       <input v-model="generatedTitle" type="text" maxlength="80" aria-label="小记标题" :disabled="saving">
@@ -708,15 +714,16 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
         :note-ai-origin="quickBridge ? undefined : { stableId: id, docId: note?.id, sourceRev: baseRev, title: generatedTitle, blocks: note?.blocks ?? [], links: note?.links ?? [] }" note-title-on-image @ai-applied="appliedAiInputs = [...new Set([...appliedAiInputs, $event])]" @generated-title="generatedTitle = $event"
         hide-character-count @character-count="characterCount = $event" :autofocus="autofocus" :focus-request="loading ? 0 : focusRequest" :initial-position="initialPosition" :initial-viewport-top="initialViewportTop" :menu-z-index="fullscreen || contained ? 2200 : compact ? 1200 : 1000"
         :task-source="quickBridge ? undefined : taskSource" @task-opened="fullscreen = false"
-        :readonly="saving" :min-height="quickBridge ? 0 : compact ? 200 : note ? 320 : 360" :placeholder="quickBridge ? '写点什么，或粘贴图片、拖入文件…' : focusRequest ? '先写一句，就很好。想法、点子、提示词、想建设的功能……' : '想法、灵感、工作备忘…随手记在这里，也可以粘贴图片'"
+        :readonly="saving" :min-height="quickLayout ? 0 : compact ? 200 : note ? 320 : 360" :placeholder="quickLayout ? '写点什么，或粘贴图片、拖入文件…' : focusRequest ? '先写一句，就很好。想法、点子、提示词、想建设的功能……' : '想法、灵感、工作备忘…随手记在这里，也可以粘贴图片'"
         @content-change="content = $event" @upload-image="uploadImage" @upload-file="uploadFile">
 
       </MarkdownEditor>
       </div><NoteReadingImages v-if="!quickBridge && !contained && imageMode === 'references' && draftImages.length" ref="imagesPanel" class="composer-images" :images="draftImages" :active="activeImage" :editable="!saving && !loading" @rename="renameDraftImage" @return="returnToDraftImage" @fullscreen="openDraftImage" /></div>
       <NoteComposerTags v-if="!inline" add-button v-model="newTag" :choices="quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
-        <template v-if="quickBridge">
+        <template v-if="quickLayout">
           <button class="quick-insert" type="button" title="插入图片" aria-label="插入图片" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseImage?.()"><i class="ri-image-line" /></button>
           <button class="quick-insert" type="button" title="添加附件" aria-label="添加附件" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseAttachment?.()"><i class="ri-attachment-2" /></button>
+          <button v-if="!quickBridge" class="quick-insert fullscreen-toggle" type="button" title="全屏编辑和修改标题" aria-label="全屏编辑" @click="expandQuickNote"><i class="ri-fullscreen-line" /></button>
         </template>
       </NoteComposerTags>
     </div>
@@ -755,7 +762,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
           </label>
           <WaoButton class="save-note" variant="primary" title="Ctrl / ⌘ + Enter 保存" aria-keyshortcuts="Control+Enter Meta+Enter"
             :aria-busy="saving || undefined" :disabled="!canSave || finishingUploads" @click="save(true)">
-            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : '记下来了' }}
+            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : quickLayout ? '记下' : '记下来了' }}
           </WaoButton>
         </div>
       </div>
@@ -961,4 +968,26 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 </style>
 
 <style scoped>
-.composer-image-lightbox > img{max-height:calc(100dvh - 150px)}</style>
+.composer-image-lightbox > img{max-height:calc(100dvh - 150px)}
+.note-composer.quick-layout { height: 100%; padding: 10px 14px; border: 0; border-radius: 0; }
+.quick-layout :deep(.composer-tags) { flex-wrap: nowrap; overflow-x: auto; flex: none; margin: 0; }
+.quick-layout :deep(.composer-tags button) { flex: none; min-height: 26px; }
+.quick-layout :deep(.composer-tags > i) { display: none; }
+.quick-layout :deep(.composer-tags .quick-insert),
+.quick-layout :deep(.composer-tags .add-tag) {
+  order: -2; display: grid; place-items: center; min-width: 30px; height: 30px; padding: 0;
+  font-size: var(--wao-font-card-title); border-radius: var(--wao-radius-control);
+  background: transparent; color: var(--wao-text-2);
+}
+.quick-layout .fullscreen-toggle.quick-insert { order: -1; margin-left: 0; }
+.quick-layout :deep(.composer-tags button:hover) { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.quick-layout :deep(.inline-tag-create) { order: -1; flex: none; }
+.quick-layout :deep(.composer-footer) { margin-top: 6px; padding-top: 6px; }
+.quick-layout .composer-footer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.quick-layout :deep(.composer-feedback) { flex: 1 1 64px; min-width: 0; }
+.quick-layout :deep(.note-save-options) { margin-left: auto; }
+.quick-layout :deep(.save-note) { min-height: 32px; }
+@media (pointer: coarse) {
+  .quick-layout :deep(.composer-tags button), .quick-layout .save-note { min-height: 44px; min-width: 44px; }
+}
+</style>

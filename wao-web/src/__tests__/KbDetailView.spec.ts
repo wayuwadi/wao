@@ -576,11 +576,11 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.find('.home-load-error').exists()).toBe(false)
   })
 
-  it('历史群聊库不伪造最近同步时间和新增条数', async () => {
+  it('普通成员查看原自动归档库时不显示飞书任务或双人私聊设置', async () => {
     const wrapper = await mountView('/kb/k4')
-    expect(wrapper.get('.sync-bar').text()).not.toContain('今天 06:12')
-    expect(wrapper.get('.sync-bar').text()).not.toContain('新增 12 条')
-    expect(wrapper.get('.sync-bar').text()).toContain('历史归档')
+    expect(wrapper.text()).not.toContain('飞书群聊 · 历史归档')
+    expect(wrapper.text()).not.toContain('查看自动化')
+    expect(wrapper.text()).not.toContain('WAO 双人私聊备份')
   })
 
   it('按需加载归档，切换知识库后旧请求失败不污染新库状态', async () => {

@@ -67,7 +67,14 @@ final class Workspace: ObservableObject {
     #if os(iOS)
     let avatars = ChatPictures(megabytes: 6)
     #endif
-    @Published var recentEmoji: [ChatEmoji] = []
+    @Published private(set) var recentEmoji: [ChatEmoji]
+
+    func rememberEmoji(_ emoji: ChatEmoji) {
+        guard emoji.daily != true, recentEmoji.first?.id != emoji.id else { return }
+        recentEmoji = ChatEmoji.recent([emoji.key] + recentEmoji.map(\.key))
+        try? drafts.storeRecentEmoji(recentEmoji.map(\.key))
+    }
+
     @Published var banner: MessageAlert?
     @Published var call: CallRequest?
     @Published var notificationRoom: String?
@@ -88,6 +95,7 @@ final class Workspace: ObservableObject {
         self.api = api
         me = profile.member.id
         drafts = DraftStore(profile: profile, root: root)
+        recentEmoji = ChatEmoji.recent(drafts.recentEmojiKeys())
         refreshDrafts()
     }
 

@@ -5,10 +5,12 @@ import {
   saveConversationDailyArchive,
   type ConversationDailyArchive,
 } from '@/api/system'
+import AiSettingsToggleRow from '@/components/ui/AiSettingsToggleRow.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
+defineProps<{ standalone?: boolean }>()
 const session = useSessionStore(),
   data = useDataStore(),
   owner = session.userId
@@ -19,6 +21,7 @@ const loading = ref(true),
   error = ref(''),
   storageError = ref(false)
 const draftKey = `wao-conversation-daily-archive-draft-v1:${owner}`
+const toggleDisabled = computed(() => saving.value || (!enabled.value && (!state.value?.configured || !state.value.schedulerEnabled)))
 const dirty = computed(() => !!state.value && enabled.value !== state.value.enabled)
 let disposed = false,
   initialized = false
@@ -108,15 +111,18 @@ defineExpose({ confirmLeave, reload: load })
 </script>
 
 <template>
-  <section class="daily-archive" aria-label="双人私聊备份">
-    <h3>私聊备份</h3>
+  <section class="daily-archive" :class="{ standalone }" aria-label="双人私聊备份">
+    <h3 v-if="!standalone">私聊备份</h3>
     <p>
       每天上海时间 00:00，备份娃哥和娃弟前一天的 WAO 私聊。只保存文字和附件引用，跳过已撤回消息，不补扫历史、不同步表情。
     </p>
     <p v-if="loading" aria-busy="true">正在读取备份设置…</p>
     <template v-else-if="state">
-      <div class="im-setting-options">
-        <button type="button" role="switch" :aria-checked="enabled" :disabled="saving || (!enabled && (!state.configured || !state.schedulerEnabled))"
+      <AiSettingsToggleRow v-if="standalone" v-model="enabled" title="启用私聊备份" control-label="启用私聊备份"
+        icon="ri-chat-3-line" description="只备份双方私聊，不包含群聊和机器人消息。"
+        :disabled="toggleDisabled" />
+      <div v-else class="im-setting-options">
+        <button type="button" role="switch" :aria-checked="enabled" :disabled="toggleDisabled"
           @click="enabled = !enabled">
           启用私聊备份<span />
         </button>
@@ -131,6 +137,7 @@ defineExpose({ confirmLeave, reload: load })
       <p v-else-if="state.enabled">
         下次运行：{{ state.nextRunAt?.replace('T', ' ').slice(0, 16) || '等待下一次午夜' }}（上海时间）
       </p>
+      <p v-else>已暂停私聊备份。</p>
       <p v-if="state.latestRun">
         最近归档：{{ state.latestRun.archiveDate }} ·
         {{
@@ -171,6 +178,15 @@ defineExpose({ confirmLeave, reload: load })
   display: grid;
   gap: var(--wao-space-1);
   padding-top: var(--wao-space-1);
+}
+.standalone {
+  padding: var(--wao-space-2);
+}
+.standalone footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--wao-bg-card);
+  padding-block: var(--wao-space-1);
 }
 h3 {
   font-size: var(--wao-font-card-title);

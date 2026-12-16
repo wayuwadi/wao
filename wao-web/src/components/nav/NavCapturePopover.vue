@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { fetchNoteTags } from '@/api/board'
+import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { toast } from '@/composables/toast'
 import QuadrantQuickAdd from '@/components/task/QuadrantQuickAdd.vue'
@@ -21,6 +23,17 @@ const emit = defineEmits<{
 }>()
 const session = useSessionStore()
 const note = props.kind === 'notes'
+const data = useDataStore()
+const tags = ref<string[]>([])
+watch(() => note && props.open && data.apiLive && session.readOwner, async (owner, _, cleanup) => {
+  if (!owner) return
+  let current = true
+  cleanup(() => { current = false })
+  try {
+    const names = await fetchNoteTags()
+    if (current && owner === session.readOwner) tags.value = names
+  } catch { /* 标签建议加载失败时仍可输入和保存正文。 */ }
+}, { immediate: true })
 const title = note ? '快捷小记' : '快捷任务'
 const loading = ref(note)
 const focused = ref(false)
@@ -38,14 +51,15 @@ function saved() {
 </script>
 
 <template>
-  <NavQuickPanel :open="open" :anchor-el="anchorEl" :label="title" :title="title"
+  <NavQuickPanel :open="open" :anchor-el="anchorEl" :wide="note" :label="title" :title="title"
     :page="note ? '小记' : '待办'" :hint="note ? '⌘ / Ctrl + Enter 保存' : 'Enter 添加'"
     :busy="busy" @close="emit('close')" @navigate="emit('navigate')"
     @pointer-enter="emit('pointer-enter')" @pointer-leave="emit('pointer-leave')"
     @focus-change="focused = $event">
-    <div class="nav-capture" :aria-busy="loading">
+    <div class="nav-capture" :class="{ note }" :aria-busy="loading">
       <span v-if="loading" role="status">正在打开小记…</span>
-      <NoteComposer v-if="note" @vue:mounted="loading = false" :draft-scope="'nav:' + session.account?.accountId" compact :active="open"
+      <NoteComposer v-if="note" @vue:mounted="loading = false" :draft-scope="'nav:' + session.account?.accountId" compact quick-layout :active="open"
+        :tag-options="tags" @tag-created="tags.unshift($event)"
         @saving-change="saving = $event" @fullscreen-change="fullscreen = $event" @saved="saved" />
       <QuadrantQuickAdd v-else-if="open" navigation priority="P2" project-id="" label="快捷"
         @saving-change="saving = $event" @close="emit('close')" @saved="saved" />
@@ -60,16 +74,11 @@ function saved() {
   overscroll-behavior: contain;
   padding: 12px;
 }
-.nav-capture :deep(.note-composer:not(.fullscreen)) {
-  border: 0;
+.nav-capture.note {
+  height: 300px;
   padding: 0;
 }
-.nav-capture :deep(.note-composer:not(.fullscreen) .composer-heading) {
-  margin-bottom: var(--wao-space-1);
-}
-.nav-capture :deep(.note-composer:not(.fullscreen) .editor-space) {
-  min-height: 136px;
-  max-height: min(272px, 40dvh);
-  overflow: auto;
+.nav-capture.note :deep(.quick-layout) {
+  min-height: 232px;
 }
 </style>

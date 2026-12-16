@@ -7,6 +7,7 @@ import {
   saveConversationDailyArchive,
   type ConversationDailyArchive,
 } from '@/api/system'
+import ConversationArchiveEntry from '@/components/capabilities/ConversationArchiveEntry.vue'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 vi.mock('@/api/system', () => ({
   fetchConversationDailyArchive: vi.fn(),
@@ -46,6 +47,35 @@ async function render() {
   await flushPromises()
 }
 describe('每日私聊备份', () => {
+  it('仅目标知识库显示入口，切换成员后立即关闭且不再读取', async () => {
+    wrapper = mount(ConversationArchiveEntry, { props: { kbId: 'other' } })
+    await flushPromises()
+    expect(wrapper.find('button').exists()).toBe(false)
+    await wrapper.setProps({ kbId: 'kb' })
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('娃哥和娃弟')
+    expect(document.body.textContent).toContain('已暂停私聊备份')
+    useSessionStore().account = null
+    await flushPromises()
+    expect(document.body.querySelector('[role=dialog]')).toBeNull()
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(fetchConversationDailyArchive).toHaveBeenCalledTimes(3)
+    expect(saveConversationDailyArchive).not.toHaveBeenCalled()
+  })
+  it('自动化入口复用私聊开关，只有保存才更新任务', async () => {
+    wrapper = mount(ConversationArchiveEntry)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLInputElement>('[aria-label="启用私聊备份"]')!.click()
+    await flushPromises()
+    expect(saveConversationDailyArchive).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.daily-archive .save')!.click()
+    await flushPromises()
+    expect(saveConversationDailyArchive).toHaveBeenCalledWith({ enabled: true, expectedEnabled: false })
+    expect(document.body.textContent).toContain('2026-10-08 00:00')
+  })
   it('读取失败不变成空配置，重试后使用娃哥和娃弟', async () => {
     vi.mocked(fetchConversationDailyArchive).mockRejectedValueOnce(new Error('读取失败'))
     await render()

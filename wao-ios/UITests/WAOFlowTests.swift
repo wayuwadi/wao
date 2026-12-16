@@ -476,6 +476,10 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["send"])
         XCTAssertTrue(app.staticTexts["receipt-6"].waitForExistence(timeout: 6))
         XCTAssertEqual(editor.frame.height, height, accuracy: 1)
+        let raised = editor.frame.minY
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.49, dy: 0.31)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 2))
+        XCTAssertGreaterThan(editor.frame.minY, raised + 100)
     }
 
     func testLoginStartChatAndSend() {
@@ -534,9 +538,18 @@ final class WAOFlowTests: XCTestCase {
         let badge = app.buttons["reaction-3-fs|THUMBSUP|赞"]
         XCTAssertTrue(badge.waitForExistence(timeout: 6))
         tap(app.buttons["emojiPicker"])
+        XCTAssertFalse(app.textFields["搜索表情"].exists)
+        let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'recent-'"))
+        XCTAssertEqual(recent.count, 14)
+        XCTAssertEqual(recent.element(boundBy: 0).frame.midY, recent.element(boundBy: 6).frame.midY, accuracy: 1)
+        XCTAssertEqual(recent.element(boundBy: 0).frame.midX, recent.element(boundBy: 7).frame.midX, accuracy: 1)
+        XCTAssertGreaterThan(recent.element(boundBy: 7).frame.midY, recent.element(boundBy: 0).frame.midY)
         tap(app.buttons["emoji-OK"])
+        XCTAssertEqual(recent.element(boundBy: 0).identifier, "recent-OK")
         snapshot("WAOEmoji")
         tap(app.buttons["emoji-THUMBSUP"])
+        XCTAssertEqual(recent.element(boundBy: 0).identifier, "recent-THUMBSUP")
+        XCTAssertEqual(recent.element(boundBy: 1).identifier, "recent-OK")
         snapshot("EmojiPanel")
         tap(app.buttons["send"])
         XCTAssertTrue(app.staticTexts["[OK][赞]"].waitForExistence(timeout: 6))

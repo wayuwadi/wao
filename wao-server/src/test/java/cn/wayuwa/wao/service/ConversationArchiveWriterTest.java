@@ -40,7 +40,8 @@ class ConversationArchiveWriterTest {
             INSERT INTO im_message VALUES
             ('pair',1,'wg','2026-12-14 00:00:00','before join',NULL,false,NULL),
             ('pair',2,'wg','2026-12-14 00:00:00','first',NULL,false,NULL),
-            ('pair',3,'wd','2026-12-14 23:59:59','second','a',false,NULL),
+            ('pair',3,'wd','2026-12-14 23:59:59.999','second','a',false,NULL),
+            ('pair',8,'wg','2026-12-13 23:59:59.999','yesterday',NULL,false,NULL),
             ('pair',4,'wg','2026-12-15 00:00:00','tomorrow',NULL,false,NULL),
             ('pair',5,'wd','2026-12-14 08:00:00','recalled',NULL,true,NULL),
             ('pair',6,'x','2026-12-14 09:00:00','outsider',NULL,false,NULL),
@@ -75,6 +76,8 @@ class ConversationArchiveWriterTest {
                         && rows.get(4).p().contains("c  /api/conversations/pair/files/3/2")),
                 eq("wao-direct:" + key),eq(day),anyLong())).thenReturn(doc);
         assertThat(writer.archive(day)).isEqualTo(new ConversationArchiveWriter.Result("doc",2));
+        assertThat(writer.archive(day.minusDays(2))).isEqualTo(new ConversationArchiveWriter.Result("",0));
+        verify(knowledge, times(1)).ensureAutoFolder(eq("kb"), anyString());
         jdbc.execute("INSERT INTO im_participant VALUES('pair','x',0)");
         assertThat(writer.archive(day).count()).isZero();
         jdbc.execute("UPDATE automation_job SET status='已暂停'");

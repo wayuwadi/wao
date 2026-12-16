@@ -3,6 +3,7 @@ import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, onMounted, ref } from 'vue'
 import { automationResult } from '@/utils/automationResult'
 import { useDataStore } from '@/stores/data'
+import ConversationArchiveEntry from '@/components/capabilities/ConversationArchiveEntry.vue'
 import DemoBanner from '@/components/ui/DemoBanner.vue'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import { useRouter } from 'vue-router'
@@ -46,8 +47,10 @@ function stMeta(a: AutomationJob) {
   return { bg: 'var(--wao-danger-bg)', color: 'var(--wao-danger-strong)', label: '需要处理' }
 }
 
+const archiveJobs = new Set(['feishu-daily-archive', 'conversation-daily-archive'])
+const ordinaryJobs = computed(() => data.autos.filter(job => !archiveJobs.has(job.id) && !archiveJobs.has(job.handler ?? '')))
 const jobs = computed(() =>
-  data.autos.filter(a => !['feishu-chat-sync', 'feishu-daily-archive', 'shared-chat-nightly-sync', 'http-performance-ai-run', 'weknora-content-sync'].includes(a.handler ?? '')).map((a) => {
+  ordinaryJobs.value.filter(a => !['feishu-chat-sync', 'shared-chat-nightly-sync', 'http-performance-ai-run', 'weknora-content-sync'].includes(a.handler ?? '')).map((a) => {
     const st = stMeta(a)
     const dots = a.runs
       .map((r) => ({
@@ -85,7 +88,7 @@ const allRuns = computed(() => {
     order: number
   }[] = []
   let order = 0
-  data.autos.forEach((a) =>
+  ordinaryJobs.value.forEach((a) =>
     a.runs.forEach((r) =>
       rows.push({
         time: r.time,
@@ -263,7 +266,8 @@ onMounted(() => {
       <div class="atop">
         <div class="atitle">自动化 / 定时任务</div>
         <span class="atip">让记录自己发生</span>
-        <button class="btn-ghost" @click="openChatConfig">飞书归档与 @ 记录</button>
+        <ConversationArchiveEntry />
+        <button class="btn-ghost" @click="openChatConfig">飞书 @ 任务收集</button>
         <div class="spacer"></div>
       </div>
       <div class="tabs">
@@ -397,7 +401,7 @@ onMounted(() => {
         />
       </div>
       <div class="foot-note">
-        私聊备份在双方的会话设置中管理。飞书 @ 快捷记录仍在能力中心管理。
+        飞书 @ 只收集任务，不备份群聊记录。
       </div>
     </template>
 

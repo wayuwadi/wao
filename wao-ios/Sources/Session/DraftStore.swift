@@ -67,6 +67,15 @@ struct DraftStore {
         file("chat-" + room).appendingPathExtension("media")
     }
 
+    func recentEmojiKeys() -> [String] {
+        guard let data = try? Data(contentsOf: file("recent-emoji")) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    func storeRecentEmoji(_ keys: [String]) throws {
+        try write(keys, key: "recent-emoji")
+    }
+
     func edit(_ room: String, seq: Int) throws -> ChatEdit? {
         let path = file("edit-\(room)-\(seq)")
         guard FileManager.default.fileExists(atPath: path.path) else { return nil }

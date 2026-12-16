@@ -2,66 +2,40 @@ import SwiftUI
 
 struct EmojiPanel: View {
     @EnvironmentObject var space: Workspace
-    @State private var search = ""
     var selected: Set<String> = []
     var responding = false
     var backspace: (() -> Void)?
     let choose: (String) -> Void
-    private let columns = [GridItem(.adaptive(minimum: 42), spacing: 4)]
-    private var matches: [ChatEmoji] {
-        guard !search.trimmed.isEmpty else { return ChatEmoji.items.filter { $0.daily != true } }
-        return ChatEmoji.items.filter {
-            $0.label.localizedCaseInsensitiveContains(search.trimmed) || $0.key.localizedCaseInsensitiveContains(search.trimmed)
-        }
-    }
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: ChatEmoji.columns)
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索表情", text: $search).autocorrectionDisabled()
-                        .textInputAutocapitalization(.never).submitLabel(.search)
-                    if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("清除搜索")
-                    }
-                }.font(.subheadline).padding(.horizontal, 12).frame(height: 34)
-                 .background(Color(.secondarySystemBackground), in: Capsule())
+        VStack(spacing: 4) {
+            HStack(spacing: 2) {
+                ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
                 if let backspace {
-                    Button(action: backspace) { Image(systemName: "delete.left").frame(width: 38, height: 38) }
+                    Button(action: backspace) { Image(systemName: "delete.left").frame(width: 44, height: 44) }
                         .accessibilityLabel("删除末尾字符")
                 }
-            }.padding(.horizontal, 6)
+            }
             ScrollView {
-                if search.trimmed.isEmpty {
-                    HStack {
-                        ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 6)
-                }
-                if !space.recentEmoji.isEmpty && search.trimmed.isEmpty {
-                    HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近使用").font(.footnote).foregroundStyle(.secondary)
+                    LazyVGrid(columns: columns, spacing: 2) {
                         ForEach(space.recentEmoji) { emoji in tile(emoji, recent: true) }
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 6)
-                    Divider()
+                    }
+                    Text("默认表情").font(.footnote).foregroundStyle(.secondary)
+                    LazyVGrid(columns: columns, spacing: 2) {
+                        ForEach(ChatEmoji.items.filter { $0.daily != true }) { emoji in tile(emoji) }
+                    }
                 }
-                LazyVGrid(columns: columns, spacing: 5) {
-                    ForEach(matches) { emoji in tile(emoji) }
-                }.padding(.horizontal, 6)
-                if matches.isEmpty { Text("没有匹配的表情").font(.footnote).foregroundStyle(.secondary) }
-            }.scrollDismissesKeyboard(.interactively)
+            }
         }
     }
 
     private func tile(_ emoji: ChatEmoji, recent: Bool = false) -> some View {
         let value = responding ? emoji.reaction : emoji.draftToken
         return Button {
-            if emoji.daily != true {
-                space.recentEmoji.removeAll { $0.id == emoji.id }
-                space.recentEmoji = [emoji] + space.recentEmoji.prefix(5)
-            }
+            space.rememberEmoji(emoji)
             choose(value)
         } label: {
             Group {

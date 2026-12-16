@@ -53,6 +53,17 @@ describe('AutomationView 导航', () => {
     wrapper.unmount()
   })
 
+  it('私聊及旧飞书归档不向普通成员提供通用任务、运行记录和开关', async () => {
+    const wrapper = mountView([{ ...job(1), id: 'feishu-daily-archive' }, { ...job(1), handler: 'conversation-daily-archive' }])
+    expect(wrapper.find('.job-name').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('WAO 双人私聊备份')
+    expect(wrapper.text()).not.toContain('飞书归档')
+    expect(wrapper.text()).toContain('飞书 @ 任务收集')
+    await wrapper.findAll('.tab')[1]!.trigger('click')
+    expect(wrapper.find('.grid-runs.row').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('只保留任务列表和运行记录，不再暴露反馈报表', async () => {
     const wrapper = mountView()
     const tabs = wrapper.findAll('.tab')

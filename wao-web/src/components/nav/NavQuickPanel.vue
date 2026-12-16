@@ -8,6 +8,7 @@ const props = defineProps<{
   label: string
   title: string
   hint?: string
+  wide?: boolean
   page: string
   busy?: boolean
 }>()
@@ -54,7 +55,7 @@ useOverlayDismiss(() => props.open, () => {
 
 <template>
   <Teleport to="body">
-    <section v-show="open" ref="panel" :data-active="open || undefined" tabindex="-1" class="nav-quick-popover" role="dialog" :aria-label="label"
+    <section v-show="open" ref="panel" :data-active="open || undefined" tabindex="-1" class="nav-quick-popover" :class="{ wide }" role="dialog" :aria-label="label"
       @mouseenter="emit('pointer-enter')" @mouseleave="emit('pointer-leave')"
       @focusin="emit('focus-change', true)"
       @focusout="emit('focus-change', panel?.contains($event.relatedTarget as Node | null) ?? false)">
@@ -89,6 +90,9 @@ useOverlayDismiss(() => props.open, () => {
   font-size: var(--wao-font-body);
   line-height: var(--wao-line-body);
   animation: waoPop 0.16s ease-out;
+}
+.nav-quick-popover.wide {
+  width: min(600px, calc(100vw - 92px));
 }
 .nav-quick-popover::before {
   content: '';
@@ -136,6 +140,9 @@ useOverlayDismiss(() => props.open, () => {
 }
 .nav-quick-enter-all:hover {
   background: var(--wao-primary-soft);
+}
+@media (max-width: 460px) {
+  .nav-quick-popover.wide .nav-quick-total { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-quick-popover { animation: none; }

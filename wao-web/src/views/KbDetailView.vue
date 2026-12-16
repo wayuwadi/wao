@@ -14,6 +14,7 @@ import NoteWidthSwitch from '@/components/notes/NoteWidthSwitch.vue'
 import { useNoteWritingWidth } from '@/composables/noteWritingWidth'
 import { useDocumentOutline } from '@/composables/documentOutline'
 import { documentMarkdown, downloadDocumentMarkdown } from '@/utils/documentExport'
+import ConversationArchiveEntry from '@/components/capabilities/ConversationArchiveEntry.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -1639,13 +1640,7 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
       </div>
       </Teleport>
 
-      <div v-if="kb.auto" class="sync-bar">
-        <div class="sync-title"><i class="ri-archive-line" aria-hidden="true"></i>飞书群聊 · 历史归档</div>
-        <div class="sync-sub">
-          同步状态请前往自动化查看 ·
-          <button class="link" @click="router.push('/automation')">查看自动化</button>
-        </div>
-      </div>
+      <ConversationArchiveEntry v-if="kb.auto || kb.perm?.startsWith('双人:')" :kb-id="kb.id" />
     </div>
 
     <!-- 文档区 -->
@@ -2377,40 +2372,6 @@ onBeforeUnmount(() => { workspaceGeneration++; emit('directory-pane-change', fal
 .archive-state.error { color: var(--wao-danger-strong); }
 .archive-state button { margin-left: 5px; border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
 .archived-row .doc-node { padding-left: 28px; }
-.sync-bar {
-  border-top: 1px solid var(--wao-line);
-  padding: 10px 12px;
-  background: var(--wao-bg-sub);
-}
-.sync-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--wao-font-body);
-  color: var(--wao-text-2);
-}
-.sync-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--wao-success);
-  animation: waoPulse 2s infinite;
-}
-.sync-sub {
-  margin-top: 3px;
-  padding-left: 14px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-}
-.link {
-  border: none;
-  background: none;
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-  padding: 0;
-}
-
 /* 桌面悬停显示行操作；键盘焦点、已打开菜单和触屏始终有入口。 */
 @media (hover: hover) and (pointer: fine) {
   :is(.folder-row, .doc-row) :deep(.resource-trigger) { opacity: 0; pointer-events: none; }

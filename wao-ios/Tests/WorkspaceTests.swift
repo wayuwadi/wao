@@ -30,6 +30,20 @@ import UIKit
         #expect(card("bot:x", "https://user@example.test/") == nil)
     }
 
+    @Test func noticeDecodesEntitiesOnceAndPreservesLiteralText() throws {
+        let html = """
+        <p><strong>更新 &middot; &ldquo;测试&rdquo;</strong></p><p>**原文** &lt;a&gt; &amp;lt; &#39; &#x1F680; &rarr; &hellip;
+        &unknown;</p><p><a href="https://example.test/?x=1&#38;y=2">查看&nbsp;详情</a> </p>
+        """
+        let message = Message(seq: 1, senderId: "bot:test", author: "通知", body: "摘要", createdAt: "", richBody: html,
+                              quote: nil, quoteAuthor: nil, quoteFileName: nil, fileName: nil, mediaType: nil,
+                              nonce: nil, recalled: false, revision: 0)
+        let notice = try #require(GroupNotice(message))
+        #expect(notice.title == "更新 · “测试”")
+        #expect(notice.parts == [.paragraph("**原文** <a> &lt; ' 🚀 → …\n&unknown;"),
+                                 .link("查看\u{a0}详情", URL(string: "https://example.test/?x=1&y=2")!)])
+    }
+
     @Test func searchCollectEditAndRecall() async throws {
         let api = makeClient()
         let result = try await api.messages("chat", before: 3, query: "书店")
@@ -274,6 +288,26 @@ import UIKit
         #expect(FixtureProtocol.lastRequest?.url?.query == nil)
         let receipt = try await api.post(ChatDraft(media: [DraftMedia(smaller)]), to: "chat", progress: { _ in })
         #expect(receipt == 42)
+    }
+
+    @MainActor @Test func recentEmojiSurvivesWorkspaceRecreation() async throws {
+        let base = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let profile: AuthSession = try await makeClient().get("/api/auth/session")
+        func workspace(_ account: AuthSession) -> Workspace {
+            Workspace(profile: account, api: makeClient(), root: base)
+        }
+        let space = workspace(profile)
+        let initial = space.recentEmoji.map(\.key)
+        #expect(initial.count == 14)
+        #expect(Set(initial).count == 14)
+        #expect(ChatEmoji.recent(["unknown", "WAO_WATER", "OK", "OK"]).map(\.key) == initial)
+        for key in ["HEART", "THUMBSUP", "HEART", "WAO_WORK"] {
+            space.rememberEmoji(try #require(ChatEmoji.byKey[key]))
+        }
+        let saved = workspace(profile).recentEmoji.map(\.key)
+        #expect(saved == ["HEART", "THUMBSUP", "OK"] + initial.dropFirst(2).dropLast())
+        #expect(workspace(AuthSession(accountId: "other", member: profile.member)).recentEmoji.map(\.key) == initial)
     }
 
     @Test func dailyEmoji() throws {

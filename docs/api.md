@@ -305,7 +305,7 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 
 **聊天转任务**使用已有任务写入接口。网页与 Mac 通过任务写入队列提交，支持把多条所选文字合为一个任务。iPhone 通过 `POST /api/tasks` 单条提交。两者都传空 `project`，新任务归登录成员的个人收集箱。标题取首条消息首行或附件名，描述包含署名、时间、正文和首个附件名，不复制文件。创建回执不明确时先核对收集箱。
 
-**WAO 双人私聊备份**仅允许娃哥（`wg`）和娃弟（`wd`）的登录会话。网页或 Mac 在双方私聊的会话设置中管理。原飞书每日归档接口退役。
+**WAO 双人私聊备份**仅允许娃哥（`wg`）和娃弟（`wd`）的登录会话。网页或 Mac 在双方私聊的会话设置、自动化页或目标知识库目录下方管理同一个开关。原飞书每日归档接口退役。
 
 - `GET /api/conversations/daily-archive` 返回 `enabled`、`configured`（原库为双人共享）、`schedulerEnabled`（本服务有调度）、`kbId`、`timezone`、`schedule`、`nextRunAt` 和 `latestRun`。最近一次记录包括日期、状态、时间、耗时和可用的错误码、文档 ID 或消息数，不返回正文。
 - `PUT /api/conversations/daily-archive` 同时提交 `enabled` 与读取时的 `expectedEnabled`，冲突返回 409。原库或调度不可用时仍可暂停。开关不改变库权限，也不触发即时备份。

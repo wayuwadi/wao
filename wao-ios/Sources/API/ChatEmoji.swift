@@ -29,6 +29,23 @@ struct ChatEmoji: Decodable, Identifiable {
     }()
     static let byKey = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0) })
     static let byToken = Dictionary(items.map { ($0.draftToken, $0) }, uniquingKeysWith: { first, _ in first })
+    static let columns = 7
+    private static let defaults = [
+        "OK", "THUMBSUP", "BLUSH", "HUSKY", "DULL", "Yes", "WHIMPER",
+        "FACEPALM", "LOL", "Get", "WAIL", "FINGERHEART", "FISTBUMP", "JIAYI"
+    ]
+
+    static func recent(_ keys: [String]) -> [ChatEmoji] {
+        var seen = Set<String>()
+        var result: [ChatEmoji] = []
+        for key in keys + defaults + items.map(\.key) {
+            guard let item = byKey[key], item.daily != true, seen.insert(key).inserted else { continue }
+            result.append(item)
+            if result.count == columns * 2 { break }
+        }
+        return result
+    }
+
     private static let pattern = try! NSRegularExpression(pattern: #"\[[^\[\]\r\n]{1,48}\]"#)
     private static let keyPattern = try! NSRegularExpression(pattern: #"data-chat-emoji="([A-Za-z0-9_-]{1,64})""#)
 

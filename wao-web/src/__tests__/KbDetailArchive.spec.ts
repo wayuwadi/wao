@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import KbDetailView from '@/views/KbDetailView.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import type { Doc, KnowledgeBase } from '@/types'
 
@@ -23,6 +24,10 @@ describe('知识库详情 · 文档归档', () => {
   })
 
   it('从普通目录归档后仍可打开，并能恢复到原文件夹', async () => {
+    useSessionStore().accept({
+      accountId: 'test', member: { id: 'wg', name: '测试', initial: '测', color: '', role: '成员' },
+      identities: [], createdAt: '',
+    })
     const data = useDataStore()
     const knowledgeBase: KnowledgeBase = {
       id: 'kb-archive', name: '临时资料', icon: 'ri-book-2-line', color: '#4358D6',
@@ -46,7 +51,8 @@ describe('知识库详情 · 文档归档', () => {
     })
     await router.push('/kb/kb-archive?doc=d1')
     await router.isReady()
-    wrapper = shallowMount(KbDetailView, { global: { plugins: [router] } })
+    wrapper = shallowMount(KbDetailView, { global: { plugins: [router], stubs: { teleport: true } } })
+    await flushPromises()
 
     wrapper.find('.doc-row').findComponent({ name: 'ResourceMenu' }).vm.$emit('select', 'archive')
     await flushPromises()

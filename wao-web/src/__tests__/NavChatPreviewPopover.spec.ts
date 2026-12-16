@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import * as im from '@/api/conversations'
+import * as board from '@/api/board'
 import type { AuthSession } from '@/api/auth'
 import SideNav from '@/components/nav/SideNav.vue'
 import CommunicationView from '@/views/CommunicationView.vue'
@@ -252,6 +253,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     const { session } = seedUnreadConversations()
     const data = useDataStore()
     data.apiLive = true
+    vi.spyOn(board, 'fetchNoteTags').mockResolvedValue(['阅读'])
     const add = vi.spyOn(data, 'addNote').mockRejectedValueOnce(new Error('网络中断')).mockResolvedValue('note-id')
     const editor = { props: ['modelValue'], template: `<textarea class="tiptap" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />` }
     const wrapper = mount(SideNav, { global: { plugins: [router], stubs: { MarkdownEditor: editor } } })
@@ -264,6 +266,11 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       }
       const input = () => document.querySelector<HTMLTextAreaElement>('[data-active] .tiptap')!
       await open('小记')
+      expect(document.querySelector('[data-active].wide .quick-layout')).toBeTruthy()
+      expect(document.querySelector('[data-active] .composer-title-input')).toBeNull()
+      for (const label of ['插入图片', '添加附件', '添加标签 阅读', '全屏编辑']) {
+        expect(document.querySelector('[data-active] [aria-label="' + label + '"]')).toBeTruthy()
+      }
       input().value = '这是一条小记'
       input().dispatchEvent(new Event('input'))
       await open('待办')

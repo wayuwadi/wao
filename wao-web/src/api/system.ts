@@ -7,7 +7,7 @@ import type {
 } from '@/config/nav'
 
 /**
- * 系统级配置接口：网站信息、一级导航、飞书通知与飞书群聊同步。
+ * 系统级配置接口：网站信息、一级导航、飞书通知、任务收集与 WAO 私聊备份。
  *
  * 契约见 docs/api/board.yaml。密钥类字段只回脱敏形态（`urlMask` / `appSecretMask`），
  * 明文永远不出服务端；表单里留空即表示「不修改」。
@@ -171,7 +171,7 @@ export interface FeishuSender {
   name: string
 }
 
-/** 飞书群聊同步配置。 */
+/** 飞书任务收集的共用配置。 */
 export interface ChatSyncConfig {
   appId: string
   appSecretMask: string
@@ -223,10 +223,6 @@ export interface ConversationDailyArchive {
 export const fetchConversationDailyArchive = () => get<ConversationDailyArchive>('/api/conversations/daily-archive')
 export const saveConversationDailyArchive = (payload: { enabled: boolean; expectedEnabled: boolean }) =>
   put<ConversationDailyArchive>('/api/conversations/daily-archive', payload)
-/** 手动同步一天（默认今天）或一段连续日期，返回结果摘要。 */
-export const runChatSync = (range?: { day?: string; startDay?: string; endDay?: string }) =>
-  post<string>('/api/feishu/chat-sync/run', range)
-
 /** 群聊快速收集：@机器人 直接建任务，以及「收集中」自动分享时要 @ 的人。 */
 export interface QuickCollectConfig {
   enabled: boolean

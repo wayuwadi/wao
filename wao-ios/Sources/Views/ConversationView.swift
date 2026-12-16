@@ -68,8 +68,8 @@ struct ConversationView: View {
                 Button { audio.problem = nil } label: { ErrorBanner(message: problem + "  ×") }
             }
             if let error = space.outboxError[chat.id] { ErrorBanner(message: error) }
-            composer
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .environmentObject(audio)
         .fullScreenCover(item: $gallery) { group in
             ImageGallery(count: group.photos.count, selection: group.start) { index, selected in
@@ -251,7 +251,16 @@ struct ConversationView: View {
                 .padding(.horizontal, 16).padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { focused = false; emojis = false }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                // Start dismissal in the tap event, before SwiftUI updates the text view.
+                if focused {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                    to: nil, from: nil, for: nil)
+                    focused = false
+                }
+                emojis = false
+            }
             .defaultScrollAnchor(.bottom)
             .overlay {
                 if timeline.messages.isEmpty && pending.isEmpty && error == nil {

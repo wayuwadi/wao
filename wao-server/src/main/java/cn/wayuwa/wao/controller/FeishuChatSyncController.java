@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 飞书群聊同步知识库的配置与手动触发接口。 */
+/** 飞书任务收集共用配置与旧同步接口的停用提示。 */
 @RestController
 @RequestMapping("/api/feishu/chat-sync")
 public class FeishuChatSyncController {
@@ -50,13 +50,7 @@ public class FeishuChatSyncController {
         return ApiResponse.ok(service.members(chatId));
     }
 
-    /**
-     * 手动同步一天或一段连续日期；批量时仍按天写入并覆盖各自当天的文档。
-     *
-     * @param day 形如 2026-07-25，留空即今天
-     * @param startDay 批量同步起始日期，需与 endDay 同时提供
-     * @param endDay 批量同步结束日期，需与 startDay 同时提供
-     */
+    /** 兼容原有地址，拒绝单日和批量归档。 */
     @PostMapping("/run")
     public ApiResponse<String> run(@RequestParam(required = false) String day,
             @RequestParam(required = false) String startDay, @RequestParam(required = false) String endDay) {

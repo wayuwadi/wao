@@ -10,12 +10,20 @@ struct GroupNotice {
         guard message.senderId.hasPrefix("bot:"), !message.recalled, message.fileName == nil,
               let html = message.richBody, html.utf16.count <= 96000,
               let header = html.prefixMatch(of: #/<p><strong>([^<>]+)<\/strong><\/p>/#) else { return nil }
+        // Spring HtmlUtils also emits named entities such as &middot; and &rarr;.
+        // Decode a single reference at a time, never parse the message as Markdown or HTML.
+        var decoded: [String: String] = [:]
         func plain(_ value: Substring) -> String {
-            String(value).replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-                .replacingOccurrences(of: "&#39;", with: "'")
-                .replacingOccurrences(of: "&amp;", with: "&")
+            guard value.contains("&") else { return String(value) }
+            return String(value).replacing(#/&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,8}|#[xX][0-9a-fA-F]{1,8});/#) { match in
+                let entity = String(match.output)
+                if let text = decoded[entity] { return text }
+                guard let parsed = try? AttributedString(markdown: entity,
+                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return entity }
+                let text = String(parsed.characters)
+                decoded[entity] = text
+                return text
+            }
         }
         title = plain(header.1)
         var rest = html[header.range.upperBound...]
@@ -26,8 +34,10 @@ struct GroupNotice {
             if !body.contains("<") { content.append(.paragraph(plain(body))) }
             else {
                 while !body.isEmpty {
-                    guard let button = body.prefixMatch(of: #/<a href="([^"<>]+)">([^<>]+)<\/a>\s*/#),
-                          let url = URL(string: plain(button.1)), url.scheme?.lowercased() == "https",
+                    guard let button = body.prefixMatch(of: #/<a href="([^"<>]+)">([^<>]+)<\/a>\s*/#) else { return nil }
+                    let href = plain(button.1)
+                    guard !href.contains(where: { $0.isWhitespace || $0.isNewline }),
+                          let url = URL(string: href), url.scheme?.lowercased() == "https",
                           url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
                     content.append(.link(plain(button.2), url))
                     body = body[button.range.upperBound...]
