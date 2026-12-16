@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
-const props = defineProps<{ bytes: ArrayBuffer }>()
+const props = defineProps<{ bytes: ArrayBuffer; initialPage?: number }>()
 const canvas = ref<HTMLCanvasElement>()
 const page = ref(1)
 const pages = ref(0)
@@ -52,7 +52,7 @@ onMounted(async () => {
     if (disposed) return
     pages.value = document.numPages
     loading.value = false
-    await render(1)
+    await render(Math.max(1, Math.min(pages.value, props.initialPage || 1)))
   } catch {
     if (!disposed) {
       error.value = '此 PDF 暂时无法预览，请下载原文件。'

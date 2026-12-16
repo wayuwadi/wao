@@ -37,7 +37,7 @@ public class MemberPreferenceController {
 
     @GetMapping("/{key}")
     public ApiResponse<Map<String, String>> get(@PathVariable String key, HttpServletRequest http) {
-        String value = mapper.find(VERSIONED_KEYS.contains(key) ? preferenceOwner(http)
+        String value = mapper.find(VERSIONED_KEYS.contains(key) || cn.wayuwa.wao.service.MaterialRecentService.KEY.equals(key) ? preferenceOwner(http)
                 : currentMember.idOr(http, FALLBACK_OWNER), key);
         return ApiResponse.ok(Map.of("value", value == null ? "" : value));
     }
@@ -46,6 +46,8 @@ public class MemberPreferenceController {
     public ApiResponse<Void> put(@PathVariable String key, @RequestBody Map<String, String> body,
             HttpServletRequest http) {
         String value = body.get("value");
+        if (cn.wayuwa.wao.service.MaterialRecentService.KEY.equals(key))
+            throw new BadRequestException("请使用资料记录接口");
         if (cn.wayuwa.wao.service.ConversationPresence.KEY.equals(key))
             throw new BadRequestException("请使用在线状态设置接口，以保护跨设备修改");
         if (key.startsWith(SmartListVisibilityController.PREFIX)) {

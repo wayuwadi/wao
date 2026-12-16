@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { readMaterial } from '@/api/materials'
-import { fetchTextAsset } from '@/api/board'
-import { readConversationFile } from '@/api/conversations'
+import { materialBlob } from '@/utils/materialSearch'
 import {
   loadChatDocumentPreview,
   chatFileKind,
@@ -21,7 +19,7 @@ type Received = {
   thumb?: undefined
   blob: Blob
 }
-const props = defineProps<{ item: Material | Received; expanded?: boolean }>()
+const props = defineProps<{ item: Material | Received; expanded?: boolean; initialPage?: number }>()
 const objectUrl = ref('')
 function release() {
   if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
@@ -38,7 +36,7 @@ const kind = computed(() => {
       : chatFileKind(item.name, '')
   if (item.thumb) return 'image'
   if (item.kind === 'file') return chatFileKind(item.file.name, item.file.contentType || '')
-  if (item.kind === 'chat') return chatFileKind(item.name, item.chat.contentType)
+  if (item.kind === 'chat') return chatFileKind(item.name, item.chat.contentType || '')
   return 'other'
 })
 let request: AbortController | undefined
@@ -57,18 +55,10 @@ async function load() {
   request = controller
   loading.value = true
   try {
-    const file =
-      item.kind === 'received'
-        ? item.blob
-        : item.kind === 'private'
-          ? await readMaterial(item.url, item.personal.byteSize, controller.signal)
-          : item.kind === 'file' && item.file.id
-            ? await fetchTextAsset(item.file.id, controller.signal)
-            : item.kind === 'chat'
-              ? await readConversationFile(item.url, controller.signal)
-              : null
+    const file = item.kind === 'received' ? item.blob : await materialBlob(item, controller.signal)
     if (!file) throw new Error('没有可读取的原件')
     controller.signal.throwIfAborted()
+    if (file.size > 32 * 1024 * 1024) throw new Error('文件超过 32 MB，请下载查看')
     if (format === 'photo') {
       const mime = 'image/' + item.name.split('.').pop()!.toLowerCase().replace(/^jpg$/, 'jpeg')
       objectUrl.value = URL.createObjectURL(file.slice(0, file.size, mime))
@@ -105,7 +95,7 @@ onBeforeUnmount(() => {
       :alt="item.name"
       @error="imageFailed = true"
     />
-    <Pdf v-else-if="doc?.kind === 'pdf'" :bytes="doc.bytes" />
+    <Pdf v-else-if="doc?.kind === 'pdf'" :bytes="doc.bytes" :initial-page="initialPage" />
     <template v-else-if="doc && 'text' in doc">
       <small v-if="'truncated' in doc && doc.truncated">仅显示部分内容</small>
       <FileReader

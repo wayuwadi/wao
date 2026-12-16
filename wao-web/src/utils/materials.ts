@@ -150,7 +150,7 @@ export function materialRows(
       { kind: 'file', file: f },
       f.id,
       fileDisplayName(f),
-      '文件',
+      members.get(f.by) ? members.get(f.by) + ' 上传' : '文件库',
       f.link,
       f.createdAt,
       members.get(f.by) || f.by,

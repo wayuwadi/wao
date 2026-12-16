@@ -24,8 +24,10 @@ export function chatLocation(url: string) {
 export async function toggleChatMaterial(url: string, save: boolean) {
   const location = chatLocation(url)
   if (!location) throw new Error('无效的会话附件')
-  if (save) await http.put(location)
-  else await http.delete(location)
+  const res = save
+    ? await http.put<ApiResponse<null>>(location)
+    : await http.delete<ApiResponse<null>>(location)
+  check(res.data?.code === 0)
   window.dispatchEvent(new Event('wao-materials-changed'))
 }
 
@@ -246,4 +248,19 @@ export function saveMaterial(original: Blob, name: string) {
     link.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 60000)
   }
+}
+
+export async function recentMaterials(signal: AbortSignal, key?: string) {
+  const url = '/api/materials/recent'
+  const response =
+    key === undefined
+      ? await http.get<ApiResponse<string[]>>(url, { signal })
+      : key
+        ? await http.put<ApiResponse<string[]>>(url, { key }, { signal })
+        : await http.delete<ApiResponse<null>>(url, { signal })
+  check(response.data.code === 0)
+  if (key === '') return []
+  const items = response.data.data
+  check(Array.isArray(items) && items.every((k) => typeof k === 'string'))
+  return items
 }

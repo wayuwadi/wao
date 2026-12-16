@@ -7,7 +7,7 @@ import { useMaterials } from '@/composables/materials'
 import { oneOf, useBrowsingState, validPage, validSearch } from '@/composables/browsingState'
 import { useClientPagination } from '@/composables/clientPagination'
 import { toast } from '@/composables/toast'
-import { toggleChatMaterial } from '@/api/materials'
+import { toggleChatMaterial, readMaterial } from '@/api/materials'
 import {
   fileCategories,
   matchesResourceText,
@@ -32,6 +32,8 @@ import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import FileDisplayNameEditor from './FileDisplayNameEditor.vue'
 import MaterialIcon from './MaterialIcon.vue'
+import MaterialSearchDialog from './MaterialSearchDialog.vue'
+import { useMaterialRecent } from '@/composables/materialRecent'
 import MaterialShareDialog from './MaterialShareDialog.vue'
 import MaterialVersions from './MaterialVersions.vue'
 import MaterialManagement from './MaterialManagement.vue'
@@ -45,6 +47,7 @@ const emit = defineEmits<{
   settings: []
   local: [op: 'pick' | 'folder']
   upload: [files: FileList]
+  host: [file: File, version: number]
   action: [
     action: 'edit' | 'replace' | 'remove' | 'preview' | 'publish',
     row: Material,
@@ -64,9 +67,17 @@ const canEdit = computed(
     (chatState.value === 'ready' || privateState.value === 'ready') &&
     !error.value,
 )
+const {
+  recent,
+  sync: syncRecent,
+  loading: recentLoading,
+  failed: recentFailed,
+} = useMaterialRecent()
+const previewPage = ref(1)
 const hasLocal = !!window.waoLocalFile
 const sections = [
   { id: 'all', label: '全部资料', icon: 'ri-stack-line' },
+  { id: 'recent', label: '最近使用', icon: 'ri-history-line' },
   { id: 'private', label: '个人资料', icon: 'ri-lock-2-line' },
   { id: 'stars', label: '星标', icon: 'ri-star-line' },
   { id: 'shares', label: '分享管理', icon: 'ri-share-forward-line' },
@@ -124,16 +135,28 @@ function upload(files?: FileList | null) {
   emit('upload', files)
   go('private')
 }
+watch(
+  () => browse.scope,
+  (scope) => {
+    if (scope === 'recent') syncRecent()
+  },
+  { immediate: true },
+)
 const index = computed(() => new Map(rows.value.map((r) => [r.key, r])))
 const stars = computed(() => new Set(lib.value.stars))
 const scopes = computed(() => new Set(folder.value?.keys))
 const results = computed(() => {
   const terms = searchTerms(browse.query)
-  const matches = rows.value.filter((r) => {
+  const candidates =
+    browse.scope === 'recent'
+      ? recent.value.map((k) => index.value.get(k)).filter((r): r is Material => !!r)
+      : rows.value
+  const matches = candidates.filter((r) => {
     if (browse.category !== 'all' && r.category !== browse.category) return false
     if (!matchesResourceText(terms, r.text)) return false
     if (folder.value) return scopes.value.has(r.key)
     switch (browse.scope) {
+      case 'recent':
       case 'all':
         return true
       case 'mine':
@@ -203,6 +226,7 @@ const targetsNow = computed(() =>
 )
 const dialogs: Record<string, string> = {
   add: '添加资料',
+  clearRecent: '清空最近使用',
   folder: '新建资料夹',
   rename: '重命名资料夹',
   dropFolder: '删除资料夹',
@@ -233,8 +257,17 @@ function go(scope: string) {
   reset()
 }
 function choose(row: Material) {
+  if (row.stable) syncRecent(row.key)
+  previewPage.value = 1
   current.value = row.key
   missing.value = false
+}
+function openResult(key: string, number: number) {
+  const row = index.value.get(key)
+  if (!row) return
+  choose(row)
+  previewPage.value = number
+  open('preview', [key])
 }
 function showAll() {
   selection.value = allChecked.value
@@ -303,6 +336,7 @@ function shortcut(e: KeyboardEvent) {
 }
 function paste(e: ClipboardEvent) {
   if (
+    e.defaultPrevented ||
     !e.clipboardData?.files.length ||
     mode.value ||
     !body.value?.getClientRects().length ||
@@ -397,6 +431,29 @@ async function forget(r: Material) {
     })
   }
 }
+const preparing = ref(false)
+let preparation: AbortController | undefined
+watch(current, () => preparation?.abort())
+onBeforeUnmount(() => preparation?.abort())
+async function publishCopy(row: Material) {
+  if (row.kind !== 'private' || preparing.value || !session.readOwner) return
+  if (row.personal.byteSize > 10 * 1024 * 1024) {
+    toast('托管网页不能超过 10 MB', 'ri-error-warning-line')
+    return
+  }
+  const request = new AbortController()
+  preparation = request
+  preparing.value = true
+  try {
+    const blob = await readMaterial(row.url, row.personal.byteSize, request.signal)
+    if (request.signal.aborted || item.value?.url !== row.url || mode.value) return
+    emit('host', new File([blob], row.name, { type: 'text/html' }), row.personal.revision)
+  } catch {
+    if (!request.signal.aborted) toast('无法读取此版本，请刷新后重试', 'ri-error-warning-line')
+  } finally {
+    preparing.value = false
+  }
+}
 function activate(row: Material) {
   if (row.kind === 'page') emit('action', 'preview', row)
   else if (row.kind === 'file' && /\.(md|markdown)$/i.test(row.file.name))
@@ -409,6 +466,7 @@ function drop(e: DragEvent) {
 }
 function refreshAll() {
   refresh()
+  if (browse.scope === 'recent') syncRecent()
   missing.value = false
 }
 </script>
@@ -458,7 +516,7 @@ function refreshAll() {
         @click="go(s.id)"
       >
         <i :class="s.icon" />{{ s.label }}
-        <small v-if="ready && s.id !== 'shares'">{{
+        <small v-if="ready && s.id !== 'shares' && s.id !== 'recent'">{{
           s.id === 'trash'
             ? trash.length
             : s.id === 'all'
@@ -559,6 +617,9 @@ function refreshAll() {
             </button>
           </div>
         </section>
+        <p v-if="browse.scope === 'recent' && recentFailed" role="alert">
+          最近使用同步失败，请刷新重试。
+        </p>
         <div class="bar">
           <h2 class="cut">{{ title }}</h2>
           <small v-if="ready">{{ results.length }} 项</small>
@@ -568,12 +629,22 @@ function refreshAll() {
             ><button title="删除资料夹" :disabled="!canEdit" @click="open('dropFolder')">
               <i class="ri-delete-bin-line" /></button
           ></template>
+          <button
+            v-if="browse.scope === 'recent' && recent.length"
+            title="清空最近使用"
+            :disabled="recentLoading"
+            @click="open('clearRecent')"
+          >
+            <i class="ri-eraser-line" />
+          </button>
           <span class="push" />
           <select v-model="browse.category" aria-label="资料类型" @change="reset">
             <option v-for="f in filters" :key="f.id" :value="f.id">{{ f.label }}</option>
           </select>
           <select v-model="browse.sort" aria-label="资料排序" @change="reset">
-            <option value="recent">最近更新</option>
+            <option value="recent">
+              {{ browse.scope === 'recent' ? '最近使用' : '最近更新' }}
+            </option>
             <option value="name">名称</option>
             <option value="size">大小</option>
           </select>
@@ -606,18 +677,21 @@ function refreshAll() {
           >
             移出
           </button>
+          <button @click="open('search', selection)">查正文</button>
           <button @click="open('share', selection)">分享</button>
           <button :disabled="selected.some((r) => !r.stable)" @click="open('ref', selection)">
             引用到
           </button>
         </div>
-        <div v-if="visible.length && !browse.grid" class="row heading">
+        <div v-if="visible.length" :class="['row', 'heading', { compact: browse.grid }]">
           <input
             type="checkbox"
             aria-label="全选本页"
             :checked="allChecked"
             @change="showAll"
-          /><span>名称</span><span class="from">来源</span><span class="date">时间</span>
+          /><span>{{ browse.grid ? '全选本页' : '名称' }}</span
+          ><span v-if="!browse.grid" class="from">来源</span
+          ><span v-if="!browse.grid" class="date">时间</span>
         </div>
         <div :class="browse.grid ? 'grid' : 'list'">
           <article
@@ -638,13 +712,15 @@ function refreshAll() {
             <span class="from cut" :title="r.source"
               ><i
                 :class="
-                  r.kind === 'chat'
-                    ? 'ri-chat-3-line'
-                    : r.projectId
-                      ? 'ri-folder-line'
-                      : r.kind === 'page' || r.kind === 'link'
-                        ? 'ri-global-line'
-                        : 'ri-attachment-line'
+                  r.kind === 'private'
+                    ? 'ri-lock-2-line'
+                    : r.kind === 'chat'
+                      ? 'ri-chat-3-line'
+                      : r.projectId
+                        ? 'ri-folder-line'
+                        : r.kind === 'page' || r.kind === 'link'
+                          ? 'ri-global-line'
+                          : 'ri-attachment-line'
                 "
               /><span class="cut">{{ r.source }}</span></span
             >
@@ -661,7 +737,12 @@ function refreshAll() {
           </article>
         </div>
         <WaoEmptyState
-          v-if="!results.length && ready && !failures"
+          v-if="
+            !results.length &&
+            ready &&
+            !failures &&
+            (browse.scope !== 'recent' || (!recentLoading && !recentFailed))
+          "
           :title="browse.query || browse.category !== 'all' ? '没有匹配的资料' : '这里还没有资料'"
           :description="
             browse.scope === 'chat'
@@ -714,7 +795,7 @@ function refreshAll() {
           ><i class="ri-attachment-2" />引用到…</WaoButton
         >
         <WaoButton v-if="item.kind === 'private'" @click="open('share', [current])"
-          ><i class="ri-share-forward-line" />分享</WaoButton
+          ><i class="ri-share-forward-line" aria-hidden="true" />分享</WaoButton
         >
       </div>
       <h4>来源</h4>
@@ -837,6 +918,13 @@ function refreshAll() {
         </button>
         <template v-else-if="item.kind === 'private'">
           <button @click="open('versions', [current])">版本与下载</button>
+          <button
+            v-if="/\.html?$/i.test(item.name)"
+            :disabled="preparing"
+            @click="publishCopy(item)"
+          >
+            {{ preparing ? '正在准备…' : '发布网页副本…' }}
+          </button>
           <button class="danger" @click="open('trash', [current])">移入回收站</button>
         </template>
         <button v-else-if="item.stable" class="danger" @click="emit('action', 'remove', item)">
@@ -845,8 +933,14 @@ function refreshAll() {
       </div>
     </aside>
   </div>
+  <MaterialSearchDialog
+    v-if="mode === 'search' && targetsNow.length"
+    :items="targetsNow"
+    @show="openResult"
+    @close="mode = ''"
+  />
   <MaterialShareDialog
-    v-if="mode === 'share' && targetsNow.length"
+    v-else-if="mode === 'share' && targetsNow.length"
     :items="targetsNow"
     @close="mode = ''"
     @manage="
@@ -877,7 +971,26 @@ function refreshAll() {
     appearance="compact"
     @close="mode = ''"
   >
-    <MaterialPreview v-if="mode === 'preview' && item" :item="item" expanded />
+    <MaterialPreview
+      v-if="mode === 'preview' && item"
+      :item="item"
+      :initial-page="previewPage"
+      expanded
+    />
+    <div v-else-if="mode === 'clearRecent'" class="fields">
+      <p>清空本账号最近使用的记录？原件、星标和资料夹都会保留。</p>
+      <WaoButton
+        variant="danger"
+        @click="
+          () => {
+            syncRecent('')
+            mode = ''
+            reset()
+          }
+        "
+        >确认清空</WaoButton
+      >
+    </div>
     <div v-else-if="mode === 'add'" class="fields">
       <WaoButton
         variant="primary"
@@ -1460,8 +1573,13 @@ p[role='alert'] {
 @container desk-list (max-width:570px) {
   .create,
   kbd,
-  .heading {
+  .heading .from {
     display: none;
+  }
+  .heading {
+    grid-template-columns: 20px minmax(0, 1fr);
+    padding: 6px;
+    gap: 6px;
   }
   .bar,
   .tools {

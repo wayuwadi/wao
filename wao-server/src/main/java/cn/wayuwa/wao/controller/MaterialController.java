@@ -4,6 +4,7 @@ import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.ApiResponse;
 import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.service.MaterialChatService;
+import cn.wayuwa.wao.service.MaterialRecentService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.web.bind.annotation.*;
@@ -14,7 +15,10 @@ public class MaterialController {
     private final CurrentMember member;
     private final MaterialChatService chat;
 
-    public MaterialController(CurrentMember member, MaterialChatService chat) {
+    private final MaterialRecentService recent;
+
+    public MaterialController(CurrentMember member, MaterialChatService chat, MaterialRecentService recent) {
+        this.recent = recent;
         this.member = member;
         this.chat = chat;
     }
@@ -23,6 +27,24 @@ public class MaterialController {
         String id = member.id(request);
         if (id == null || id.isBlank()) throw new UnauthorizedException("请先登录");
         return id;
+    }
+
+    @GetMapping("/recent")
+    public ApiResponse<List<String>> recent(HttpServletRequest request) {
+        return ApiResponse.ok(recent.list(me(request)));
+    }
+
+    public record Visit(String key) {}
+
+    @PutMapping("/recent")
+    public ApiResponse<List<String>> visit(@RequestBody Visit visit, HttpServletRequest request) {
+        return ApiResponse.ok(recent.visit(me(request),visit.key()));
+    }
+
+    @DeleteMapping("/recent")
+    public ApiResponse<Void> clear(HttpServletRequest request) {
+        recent.clear(me(request));
+        return ApiResponse.ok(null);
     }
 
     @GetMapping("/chat")

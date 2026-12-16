@@ -569,9 +569,11 @@ function setHostedPageHtml(file: File) {
   }
 }
 
-function openPageDialog(page?: HostedPage, html?: File) {
+const copyVersion = ref<number>()
+function openPageDialog(page?: HostedPage, html?: File, version?:number) {
   if (pageSaving.value) return
   pageGeneration++
+  copyVersion.value = version
   editingPage.value = page ? { ...page } : null
   pageExpectedRevision.value = page?.revision
   pageConflict.value = false
@@ -906,7 +908,7 @@ watch(
     const target = `${id}:${route?.query.findRequest ?? ''}:${route?.query.uploads ?? ''}`
     if (target === browse.lastTarget || (!id && !route?.query.uploads)) return
     if (id && data.fileLoadState !== 'loaded') return
-    catalog.value = true
+    if (id || !uploadAttempts.value.some(item => item.kind === 'private')) catalog.value = true
     browse.lastTarget = target
     if (id) {
       tab.value = 'files'
@@ -966,7 +968,7 @@ onBeforeUnmount(() => {
 
 <template>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
-  <div ref="filesRoot" :class="catalog ? 'files wao-page-frame' : 'materials-root'">
+  <div ref="filesRoot" :class="catalog ? 'files wao-page-frame' : 'materials-root bounded-workspace'">
     <template v-if="catalog">
     <div class="ftop">
       <WaoButton variant="ghost" @click="catalog=false"><i class="ri-arrow-left-line" /> 全部资料</WaoButton>
@@ -1113,7 +1115,7 @@ onBeforeUnmount(() => {
 
     <MaterialDesk v-if="!catalog" :key="session.readOwner"
       :limits="fileSettingsLoaded ? '文件上限 '+fileSettings.fileMaxMb+' MB' : '上传时检查大小限制'"
-      @manage="manage" @settings="settingsOpen=true"
+      @manage="manage" @host="(file,version)=>openPageDialog(undefined,file,version)" @settings="settingsOpen=true"
       @local="localOpen" @upload="files => uploadBatch(Array.from(files), 'private')" @action="materialAction" />
     <template v-else>
     <div class="resource-toolbar" :class="{ 'file-tools': tab === 'files' }">
@@ -1538,6 +1540,7 @@ onBeforeUnmount(() => {
       @close="closePageDialog"
     >
       <form :id="pageFormId" class="page-dialog" :aria-busy="pageSaving" @submit.prevent="savePage">
+        <p v-if="copyVersion" role="note">来自个人资料 v{{ copyVersion }}。发布会创建可公开访问的独立网页。后续替换、移除个人原件或停用资料包都不会改变网页，请在「网页发布」中单独下线。</p>
         <section v-if="pageConflict" class="page-conflict" role="alert" aria-label="网页版本冲突">
           <p>网页已在另一处更新，你的输入与所选文件已保留。</p>
           <p v-if="pageReadingLatest">正在读取最新版本…</p>
@@ -1689,7 +1692,7 @@ onBeforeUnmount(() => {
             variant="primary"
             :disabled="pageSaving || pageConflict"
           >
-            {{ editingPage?.published===false ? '保存并保持下线' : pageSaving ? '发布中…' : '发布' }}
+            {{ editingPage?.published===false ? '保存并保持下线' : pageSaving ? '发布中…' : copyVersion ? '确认公开发布' : '发布' }}
           </WaoButton>
         </div>
       </template>

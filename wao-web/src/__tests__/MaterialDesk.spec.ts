@@ -7,12 +7,15 @@ import { useSessionStore } from '@/stores/session'
 import {
   fetchChatMaterials,
   chatLocation,
+  recentMaterials,
+  readMaterial,
   fetchPrivateFiles,
   createShare,
   uploadPrivate,
 } from '@/api/materials'
 import { fetchPreference } from '@/api/favorites'
 import { saveTaskOrganizationPreference } from '@/api/taskOrganization'
+import { matchText, searchDocument } from '@/utils/materialSearch'
 import { safeLink, decodeLibrary, materialMarkdown, materialRows } from '@/utils/materials'
 import FilesView from '@/views/FilesView.vue'
 import { fetchTextAsset } from '@/api/board'
@@ -20,9 +23,11 @@ import { fetchTextAsset } from '@/api/board'
 vi.mock('@/api/materials', async (load) => ({
   ...(await load<typeof import('@/api/materials')>()),
   fetchChatMaterials: vi.fn(),
+  recentMaterials: vi.fn(async () => []),
   fetchPrivateFiles: vi.fn(async () => []),
   createShare: vi.fn(),
   uploadPrivate: vi.fn(),
+  readMaterial: vi.fn(),
 }))
 vi.mock('@/api/board', async (load) => ({
   ...(await load<typeof import('@/api/board')>()),
@@ -184,6 +189,79 @@ describe('资料工作区', () => {
       .find((b) => b.text() === '确认公开')!
       .trigger('click')
     expect(publish).toHaveBeenCalledWith(page)
+    w.unmount()
+  })
+  it('最近使用只显示当前可见的原件，切换成员后丢弃先前记录', async () => {
+    vi.mocked(recentMaterials).mockResolvedValue(['private:gone', 'page:a', 'file:a'])
+    const { wrapper: w } = await setup()
+    await w
+      .findAll('nav button')
+      .find((b) => b.text().includes('最近使用'))!
+      .trigger('click')
+    await flushPromises()
+    expect(w.findAll('article .name').map((b) => b.text())).toEqual(['网页', '资料清单.txt'])
+    await w.get('article .name').trigger('click')
+    await flushPromises()
+    expect(recentMaterials).toHaveBeenCalledWith(expect.any(AbortSignal), 'page:a')
+    vi.mocked(recentMaterials).mockResolvedValue([])
+    login('another')
+    await flushPromises()
+    expect(w.get('nav').text()).not.toContain('gone')
+    expect(w.find('aside').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('查正文只按明确选择读取，限制大小与结果数量，跳过外站', async () => {
+    expect(matchText('ＡBC  计划\nabc 计划', 'abc 计划', 2)).toHaveLength(2)
+    expect(matchText('abcdef', '  ')).toHaveLength(0)
+    expect(matchText('a'.repeat(500), 'a')).toHaveLength(4)
+    const rows = materialRows([attachment], [], [], [], [], new Map(), new Map())
+    const row = rows[0]!
+    const controller = new AbortController()
+    await expect(
+      searchDocument({ ...row, bytes: 34000000 }, '文件', controller.signal),
+    ).rejects.toThrow('32 MB')
+    expect(fetchTextAsset).not.toHaveBeenCalled()
+    const { wrapper: w } = await setup()
+    await w.get('[aria-label="选择 资料清单.txt"]').setValue(true)
+    await w.get('[aria-label="选择 网页"]').setValue(true)
+    await w
+      .findAll('.batch button')
+      .find((b) => b.text() === '查正文')!
+      .trigger('click')
+    expect(w.get('[role=dialog]').text()).toContain('已跳过 1 项')
+    expect(fetchTextAsset).not.toHaveBeenCalled()
+    await w.get('form input').setValue('文件')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(fetchTextAsset).toHaveBeenCalledOnce()
+    expect(w.get('[role=dialog]').text()).toContain('文件内容')
+    w.unmount()
+  })
+
+  it('从私有 HTML 准备网页副本，确认前不发布也不执行脚本', async () => {
+    const source = '<script>window.test=1</script>'
+    vi.mocked(fetchPrivateFiles).mockResolvedValue([
+      { ...personal, name: 'site.html', byteSize: source.length },
+    ])
+    vi.mocked(readMaterial).mockResolvedValue(new Blob([source]))
+    const { wrapper: w, data } = await setup()
+    const save = vi.spyOn(data, 'saveHostedPage')
+    await w
+      .findAll('article .name')
+      .find((b) => b.text() === 'site.html')!
+      .trigger('click')
+    await flushPromises()
+    expect(w.get('aside pre').text()).toContain(source)
+    expect(w.find('iframe').exists()).toBe(false)
+    await w
+      .findAll('aside button')
+      .find((b) => b.text() === '发布网页副本…')!
+      .trigger('click')
+    await flushPromises()
+    expect(w.get('.page-dialog').text()).toContain('来自个人资料 v2')
+    expect(w.text()).toContain('确认公开发布')
+    expect(save).not.toHaveBeenCalled()
     w.unmount()
   })
   it('跨来源检索并按实体类型区分相同编号，只保存引用', async () => {
