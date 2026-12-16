@@ -6,6 +6,11 @@ struct InboxView: View {
     @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
     @State private var search = ""
+    private struct HistoryRequest: Identifiable {
+        let id: String
+        let rooms: [Room]
+    }
+    @State private var history: HistoryRequest?
     private enum Filter: String, CaseIterable {
         case all = "全部", unread = "未读", direct = "私聊", groups = "群聊"
         func includes(_ room: Room) -> Bool {
@@ -34,8 +39,8 @@ struct InboxView: View {
     private var rooms: [Room] {
         space.inbox.rooms.filter { room in
             filter.includes(room) &&
-            (search.isEmpty || space.inbox.title(for: room, me: space.me).localizedCaseInsensitiveContains(search)
-                || room.preview?.localizedCaseInsensitiveContains(search) == true)
+            (search.trimmed.isEmpty || space.inbox.title(for: room, me: space.me).localizedCaseInsensitiveContains(search.trimmed)
+                || room.preview?.localizedCaseInsensitiveContains(search.trimmed) == true)
         }
     }
 
@@ -43,6 +48,14 @@ struct InboxView: View {
         NavigationStack(path: $path) {
             List {
                 if let error = space.inboxError { LoadProblem(message: error, retry: space.refreshInbox) }
+                if !search.trimmed.isEmpty, space.loadedInbox {
+                    Button {
+                        history = HistoryRequest(id: search.trimmed, rooms: space.inbox.rooms.filter(filter.includes))
+                    } label: {
+                        Label(filter == .all ? "搜索全部聊天记录" : "搜索当前筛选下的聊天记录", systemImage: "text.magnifyingglass")
+                            .frame(minHeight: 36)
+                    }.accessibilityIdentifier("searchHistory")
+                }
                 ForEach(rooms) { room in
                     let name = space.inbox.title(for: room, me: space.me)
                     let peer = space.inbox.people.first { $0.roomId == room.id && $0.memberId != space.me }
@@ -93,8 +106,7 @@ struct InboxView: View {
             .overlay {
                 if rooms.isEmpty && space.inboxError == nil {
                     if !space.loadedInbox { ProgressView() }
-                    else if !search.isEmpty { ContentUnavailableView.search(text: search) }
-                    else {
+                    else if search.trimmed.isEmpty {
                         ContentUnavailableView(filter == .unread ? "已读完所有消息" : "还没有对话",
                                                systemImage: "bubble.left.and.bubble.right",
                                                description: Text(filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
@@ -104,7 +116,7 @@ struct InboxView: View {
             .safeAreaInset(edge: .top, spacing: 0) { filters }
             .navigationTitle("消息")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或最近消息")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或聊天记录")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { creating = true } label: { Label("发起聊天", systemImage: "square.and.pencil") }
@@ -114,6 +126,9 @@ struct InboxView: View {
             .refreshable { await space.refreshInbox() }
             .navigationDestination(for: Conversation.self) { chat in
                 ConversationView(chat: chat).id(chat.id).toolbar(.hidden, for: .tabBar)
+            }
+            .sheet(item: $history) { item in
+                InboxHistory(search: InboxHistorySearch(term: item.id, rooms: item.rooms))
             }
             .sheet(isPresented: $creating) {
                 ContactsView { chat in

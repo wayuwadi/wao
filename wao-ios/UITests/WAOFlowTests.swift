@@ -65,6 +65,60 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "ABC")).firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testInboxHistoryAndFilters() {
+        let app = launch("-gallery")
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("书店")
+        tap(app.buttons["searchHistory"])
+        tap(app.buttons["historyRoom-chat"])
+        XCTAssertTrue(app.staticTexts["匹配消息"].waitForExistence(timeout: 5))
+    }
+
+    func testBrowseHistoryWithoutTyping() {
+        let app = launch("-gallery")
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["查找聊天记录"])
+        XCTAssertTrue(app.buttons["historyHit-1"].waitForExistence(timeout: 5))
+        tap(app.buttons["图片与视频"])
+        tap(app.buttons["historyHit-3"])
+        XCTAssertTrue(app.staticTexts["匹配消息"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["historyHit-3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["historyHit-1"].exists)
+    }
+
+    func testTomorrowAndReview() {
+        let app = launch()
+        tap(app.tabBars.buttons["待办"])
+        tap(app.buttons["明天"])
+        tap(app.buttons["addTodo"])
+        let title = app.textFields["todoTitle"]
+        tap(title)
+        title.typeText("Read")
+        tap(app.buttons["savePlan"])
+        XCTAssertTrue(app.staticTexts["Read"].waitForExistence(timeout: 6))
+        tap(app.buttons["今天"])
+        tap(app.buttons["todayReview"])
+        XCTAssertTrue(app.textViews["noteBody"].waitForExistence(timeout: 5))
+        XCTAssertTrue((app.textViews["noteBody"].value as? String)?.contains("Read") == true)
+    }
+
+    func testAgendaAndLockedVault() {
+        let app = launch()
+        tap(app.tabBars.buttons["日程"])
+        tap(app.buttons["addAgenda"])
+        let field = app.textFields["agendaTitle"]
+        tap(field)
+        field.typeText("Meet")
+        tap(app.buttons["savePlan"])
+        XCTAssertTrue(app.staticTexts["Meet"].waitForExistence(timeout: 6))
+        tap(app.tabBars.buttons["设置"])
+        tap(app.buttons["phoneVault"])
+        XCTAssertTrue(app.buttons["解锁密码本"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["图书馆"].exists)
+    }
+
     func testChatSearchAndNotice() {
         let app = launch("-groupNotice")
         tap(app.buttons["room-group"])
@@ -148,6 +202,9 @@ final class WAOFlowTests: XCTestCase {
         snapshot("VideoCall")
         tap(app.buttons["静音"])
         tap(app.buttons["取消静音"])
+        tap(app.buttons["翻转镜头"])
+        tap(app.buttons["免提"])
+        tap(app.buttons["关闭免提"])
         tap(app.buttons["关闭视频"])
         tap(app.buttons["打开视频"])
         tap(app.buttons["挂断"])

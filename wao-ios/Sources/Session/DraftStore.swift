@@ -158,3 +158,19 @@ struct DraftStore {
         }
     }
 }
+
+extension DraftStore {
+    // Each module keeps its own collection under the existing account/member directory.
+    func planning<T: Codable & Identifiable>(_ type: T.Type) throws -> [T] {
+        let path = file("planning-" + String(describing: type))
+        guard FileManager.default.fileExists(atPath: path.path) else { return [] }
+        return try JSONDecoder().decode([T].self, from: Data(contentsOf: path))
+    }
+
+    func keep<T: Codable & Identifiable>(_ value: T, discard: Bool = false) throws {
+        var drafts = try planning(T.self).filter { $0.id != value.id }
+        if !discard { drafts.insert(value, at: 0) }
+        let key = "planning-" + String(describing: T.self)
+        if drafts.isEmpty { try remove(key) } else { try write(drafts, key: key) }
+    }
+}

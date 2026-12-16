@@ -31,6 +31,14 @@ final class FixtureProtocol: URLProtocol {
     private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
+    private static var todos: [Object] = [
+        ["id":"tdemo","title":"整理阅读笔记","owner":"demo","project":"","status":"待办","editVersion":"initial",
+         "due":WorkDate.day(),"comments":[["text":"保留备注"]]],
+        ["id":"hidden","title":"隐藏清单","owner":"demo","project":"hidden","status":"待办"],
+        ["id":"other","title":"他人任务","owner":"other","project":"shared","status":"待办"]
+    ]
+    private static var operations: [String: Object] = [:]
+    private static var agenda: [Object] = []
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
@@ -153,6 +161,20 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
+        case ("GET", "/api/tasks"): return (200, todos)
+        case ("GET", "/api/preferences/smart-list/items"): return (200, ["hidden":"0"])
+        case ("GET", "/api/calendar/agenda"): return (200, agenda)
+        case ("GET", "/api/calendar/agenda/feeds/FEISHU"):
+            return (200, ["events":[["key":"demo", "title":"阅读分享","allDay":false,
+                                     "start":"2026-12-16T14:30:00","end":"2026-12-16T15:30:00"] as Object]])
+        case ("GET", "/api/calendar/agenda/feeds/WECOM"): return (200, NSNull())
+        case ("GET", "/api/vault"):
+            return (200, [["id":"demo", "group":"示例分组", "items":[
+                ["id":"item1", "name":"图书馆", "user":"reader", "hasSecret":true] as Object
+            ]] as Object])
+        case ("POST", "/api/vault/items/item1/reveal"): return (200, ["secret":"fixture-only"])
+        case ("POST", "/api/vault/items"):
+            return (200, ["id":"item2", "name":json["name"] ?? "", "hasSecret":true] as Object)
         case ("POST", "/api/tasks"):
             guard json["project"] as? String == "", json["owner"] == nil, json["title"] is String else { return (400, NSNull()) }
             return (200, ["id":"new", "project":""])
@@ -234,6 +256,34 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if path.hasPrefix("/api/tasks/") {
+            if method == "GET", let todo = todos.first(where: { $0["id"] as? String == path.split(separator: "/").last.map(String.init) }) {
+                return (200, todo)
+            }
+            if method == "PUT", path.contains("/operations/"), json["accountId"] as? String == "fixture",
+               var todo = json["task"] as? Object, let id = todo["id"] as? String {
+                if let receipt = operations[path] { return (200, receipt) }
+                if let previous = todos.first(where: { $0["id"] as? String == id }),
+                   previous["editVersion"] as? String != todo["editVersion"] as? String { return (409, NSNull()) }
+                todo["editVersion"] = String.requestID
+                if todo["status"] as? String == "已完成" { todo["completedAt"] = WorkDate.time(.now) }
+                todos.removeAll { $0["id"] as? String == id }
+                todos.append(todo)
+                operations[path] = todo
+                return (200, todo)
+            }
+        }
+        if method == "PUT", path.hasPrefix("/api/calendar/agenda/"), let id = path.split(separator: "/").last.map(String.init),
+           let revision = json["revision"] as? Int, let change = json["changeId"] as? String {
+            if let receipt = operations[change] { return (200, receipt) }
+            let current = agenda.first { $0["id"] as? String == id }
+            guard (current?["revision"] as? Int ?? 0) == revision else { return (409, NSNull()) }
+            agenda.removeAll { $0["id"] as? String == id }
+            let receipt: Object = ["id":id, "revision":revision + 1]
+            if json["action"] as? String == "SAVE" { agenda.append(json.merging(receipt) { _, new in new }) }
+            operations[change] = receipt
+            return (200, receipt)
         }
         if method == "PUT" && path.contains("/read/") { return (200, NSNull()) }
         if method == "PUT", path.hasSuffix("/reaction"),

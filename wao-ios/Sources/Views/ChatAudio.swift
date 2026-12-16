@@ -11,7 +11,13 @@ final class ChatAudio: ObservableObject {
     @Published private(set) var elapsed = 0
     @Published private(set) var playing: String?
     @Published private(set) var progress = 0.0
+    @Published private(set) var speed: Float = 1
     @Published var problem: String?
+
+    func changeSpeed() {
+        speed = speed == 1 ? 1.5 : speed == 1.5 ? 2 : 1
+        player?.rate = speed
+    }
     private var timer: Task<Void, Never>?
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
@@ -68,6 +74,8 @@ final class ChatAudio: ObservableObject {
         problem = nil
         do {
             let output = try AVAudioPlayer(data: data)
+            output.enableRate = true
+            output.rate = speed
             try session.setCategory(.playback)
             try session.setActive(true)
             guard output.play() else { throw APIError.invalidResponse }

@@ -84,7 +84,7 @@ struct ConversationView: View {
             }
         }
         .alert(item: $cameraProblem) { $0.alert }
-        .sheet(isPresented: $searching) { ChatHistory(room: chat.id) }
+        .sheet(isPresented: $searching) { ChatHistory(room: chat.id, live: timeline.messages) }
         .sheet(item: $editing) { message in
             let current = timeline.messages.first { $0.seq == message.seq } ?? message
             ChatEditView(room: chat.id, message: current, refreshMessage: { await reloadMessage(message.seq) }) { change in
@@ -669,7 +669,7 @@ struct ConversationView: View {
     }
 
     private func markRead() async {
-        guard visible, !reading, phase == .active, atEnd, let seq = timeline.messages.last?.seq, seq > lastRead else { return }
+        guard visible, !searching, !reading, phase == .active, atEnd, let seq = timeline.messages.last?.seq, seq > lastRead else { return }
         do {
             reading = true
             defer { reading = false }

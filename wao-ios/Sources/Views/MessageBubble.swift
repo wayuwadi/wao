@@ -218,6 +218,12 @@ struct FileView: View {
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             await fetch()
         }
+        if isVoice && audio.playing == audioID {
+            Button(action: audio.changeSpeed) {
+                Text(audio.speed == 1 ? "1×" : audio.speed == 1.5 ? "1.5×" : "2×")
+                    .font(.subheadline.monospacedDigit()).frame(minWidth: 44, minHeight: 36)
+            }.buttonStyle(.borderless).accessibilityLabel("切换语音倍速")
+        }
         if let problem, !isImage || image != nil { Text(problem).font(.caption).foregroundStyle(.secondary) }
     }
 

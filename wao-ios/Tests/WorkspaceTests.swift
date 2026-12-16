@@ -44,6 +44,86 @@ import UIKit
                                  .link("查看\u{a0}详情", URL(string: "https://example.test/?x=1&y=2")!)])
     }
 
+    @Test func personalTodoRoundTrip() async throws {
+        let api = makeClient()
+        var draft = TodoDraft(due: WorkDate.day(offset: 1))
+        draft.title = "准备好明天的书"
+        let created = try await api.saveTodo(draft, account: "fixture", me: "demo")
+        let retry = try await api.saveTodo(draft, account: "fixture", me: "demo")
+        #expect(created.editVersion == retry.editVersion && created.inbox)
+        let tasks = try await api.myTodos("demo")
+        #expect(!tasks.contains { $0.id == "other" || $0.id == "hidden" })
+        #expect(tasks.filter { $0.id == draft.id }.count == 1)
+        var edit = TodoDraft(created)
+        edit.status = "已完成"
+        let result = try await api.saveTodo(edit, account: "fixture", me: "demo")
+        #expect(result.done && result.matches(.today, now: .now))
+    }
+
+    @Test func optionalAgendaFeed() async throws {
+        let api = makeClient()
+        let feed = try await api.agendaFeed(.feishu, day: "2026-12-16")
+        #expect(feed?.events.first?.timeLabel == "14:30 – 15:30")
+        #expect(try await api.agendaFeed(.wecom, day: "2026-12-16") == nil)
+    }
+
+    @Test func agendaRoundTripAndConflict() async throws {
+        let api = makeClient()
+        var draft = AgendaDraft(day: .now)
+        draft.title = "读书会"
+        try await api.saveAgenda(draft)
+        try await api.saveAgenda(draft)
+        let items = try await api.agenda(WorkDate.day())
+        let item = try #require(items.first { $0.id == draft.series })
+        #expect(item.revision == 1 && item.entry.title == draft.title)
+        var edit = try AgendaDraft(item)
+        edit.title = "新安排"
+        try await api.saveAgenda(edit)
+        let stale = try AgendaDraft(item)
+        await #expect(throws: APIError.self) { try await api.saveAgenda(stale) }
+        let current = try await api.agenda(WorkDate.day())
+        let saved = try #require(current.first { $0.id == draft.series })
+        try await api.saveAgenda(AgendaDraft(saved), delete: true)
+        #expect(try await api.agenda(WorkDate.day()).allSatisfy { $0.id != draft.series })
+    }
+
+    @Test func vaultLoadsMetadataBeforeExplicitReveal() async throws {
+        let api = makeClient()
+        let groups: [VaultGroup] = try await api.get("/api/vault")
+        let group = try #require(groups.first)
+        #expect(group.matching("reader").count == 1 && group.matching("unrelated").isEmpty)
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/vault")
+        let item = try #require(group.items.first)
+        let value = try await api.revealVault(item)
+        #expect(!value.isEmpty)
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/vault/items/item1/reveal")
+        #expect(FixtureProtocol.lastRequest?.httpMethod == "POST")
+    }
+
+    @Test func searchHistoryAcrossRooms() async throws {
+        let api = makeClient()
+        let inbox: Inbox = try await api.get("/api/conversations")
+        var search = InboxHistorySearch(term: " 书店 ", rooms: inbox.rooms)
+        try await search.load(retrying: false, api: api)
+        #expect(search.pending.isEmpty && search.failed.isEmpty)
+        #expect(search.results.contains { $0.id == "chat" && $0.latest.id == 1 })
+        #expect(FixtureProtocol.lastRequest?.httpMethod == "GET")
+        #expect(FixtureProtocol.lastRequest?.url?.path.hasSuffix("/messages") == true)
+
+        // Missing fixture rooms return 404, as when membership has changed since the inbox loaded.
+        let missing = try (1...12).map { n in
+            let raw = #"{"id":"removed\#(n)","title":"","direct":true,"updatedAt":"","lastSeq":2,"pinned":false,"muted":false,"unread":0,"readSeq":1}"#
+            return try JSONDecoder().decode(Room.self, from: Data(raw.utf8))
+        }
+        var partial = InboxHistorySearch(term: "书店", rooms: missing + [inbox.rooms[0]])
+        try await partial.load(retrying: false, api: api)
+        #expect(partial.pending.count == 1 && partial.failed.count == 12)
+        try await partial.load(retrying: false, api: api)
+        #expect(partial.pending.isEmpty && partial.results.count == 1)
+        try await partial.load(retrying: true, api: api)
+        #expect(partial.failed.count == 12 && partial.results.count == 1)
+    }
+
     @Test func searchCollectEditAndRecall() async throws {
         let api = makeClient()
         let result = try await api.messages("chat", before: 3, query: "书店")

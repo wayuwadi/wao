@@ -54,7 +54,7 @@ python scripts/local-dev.py web
 | `wao-gateway` | API 网关 |
 | `wao-game` | 浏览器放松与练习内容 |
 | `wao-cli` | 工作区命令行工具 |
-| [`wao-ios`](wao-ios/README.md) | iPhone 原生试用版，提供消息和小记 |
+| [`wao-ios`](wao-ios/README.md) | iPhone 原生试用版，提供消息、待办、日程、小记和密码本 |
 | `agent-server` / `agent-web` | 可选内容工作台 |
 | `deploy` | 部署工具和兼容资源接口 |
 | `docs` | 当前有效的说明与规范 |

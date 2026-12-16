@@ -1,5 +1,6 @@
 import SwiftUI
 import WebRTC
+import AVFAudio
 
 private struct VideoSurface: UIViewRepresentable {
     let track: RTCVideoTrack
@@ -25,6 +26,15 @@ private struct VideoSurface: UIViewRepresentable {
 
 struct CallView: View {
     let request: CallRequest
+    @State private var attempt = UUID()
+    var body: some View {
+        CallSession(request: request) { attempt = UUID() }.id(attempt)
+    }
+}
+
+private struct CallSession: View {
+    let request: CallRequest
+    let retry: () -> Void
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
     @StateObject private var call = RoomCall()
@@ -71,10 +81,25 @@ struct CallView: View {
                         }
                     }
                     if let track = call.local, !call.cameraOff {
-                        VideoSurface(track: track).scaleEffect(x: -1, y: 1)
+                        VideoSurface(track: track).scaleEffect(x: call.frontCamera ? -1 : 1, y: 1)
                             .frame(width: 108, height: 144).background(.black)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
+                }
+            }
+            if let error = call.controlError, call.problem == nil {
+                Text(error).font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 26) {
+                if call.problem == nil {
+                    control(call.speaker ? "关闭免提" : "免提", call.speaker ? "speaker.wave.3.fill" : "speaker.fill",
+                            action: call.toggleSpeaker)
+                    if request.video {
+                        control("翻转镜头", "camera.rotate.fill", action: call.flipCamera)
+                            .disabled(call.local == nil || call.cameraOff || call.changingCamera)
+                    }
+                } else {
+                    control("重试", "arrow.clockwise", action: retry)
                 }
             }
             HStack(spacing: 26) {
@@ -91,6 +116,9 @@ struct CallView: View {
             }
         }.padding().preferredColorScheme(.dark)
         .task { await call.run(request, api: space.api, finished: hangUp) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
+            call.updateRoute()
+        }
         .onDisappear { call.stop() }
         .onChange(of: phase) { if phase == .background { hangUp() } }
     }

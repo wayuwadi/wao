@@ -1,0 +1,160 @@
+import SwiftUI
+
+struct PhoneTodosView: View {
+    @EnvironmentObject private var space: Workspace
+    @Environment(\.scenePhase) private var phase
+    @State private var tasks: [PhoneTodo] = []
+    @State private var drafts: [TodoDraft] = []
+    @State private var editing: TodoDraft?
+    @State private var review: NoteDraft?
+    @State private var scope = PhoneTodo.Scope.today
+    @State private var query = ""
+    @State private var now = Date.now
+    @State private var problem: String?
+    @State private var loading = false
+    @State private var loaded = false
+    @State private var request = UUID()
+    @State private var saving: String?
+
+    private var rows: [PhoneTodo] {
+        tasks.filter {
+            $0.matches(scope, now: now) && (query.trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(query.trimmed)
+                || $0.desc?.localizedCaseInsensitiveContains(query.trimmed) == true)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("待办范围", selection: $scope) {
+                ForEach(PhoneTodo.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
+            List {
+                if let problem { LoadProblem(message: problem, retry: load) }
+                Button {
+                    editing = TodoDraft(due: scope.due(.now))
+                } label: {
+                    Label(scope == .tomorrow ? "添加明天的待办" : "添加待办", systemImage: "plus.circle")
+                }.accessibilityIdentifier("addTodo")
+                if !drafts.isEmpty {
+                    Section("本机草稿") {
+                        ForEach(drafts) { draft in
+                            Button(draft.title.trimmed.isEmpty ? "未命名待办" : draft.title) { editing = draft }
+                        }
+                    }
+                }
+                if loading { ProgressView() }
+                if scope == .today && loaded && problem == nil && !loading {
+                    Button {
+                        review = PhoneTodo.review(tasks, now: now)
+                    } label: {
+                        Label("写今日总结", systemImage: "square.and.pencil")
+                    }.accessibilityIdentifier("todayReview")
+                }
+                if rows.isEmpty && !loading && problem == nil {
+                    ContentUnavailableView(query.trimmed.isEmpty ? "暂无待办" : "没有匹配的待办", systemImage: "checklist")
+                }
+                taskSection(rows.filter { !$0.done }, title: "待完成")
+                taskSection(rows.filter(\.done), title: scope == .today ? "今日完成" : "已完成")
+            }.listStyle(.plain).refreshable { await load() }
+        }
+        .navigationTitle("待办").navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "搜索待办")
+        .sheet(item: $editing, onDismiss: { Task { await load() } }) { draft in
+            PlannerEditor(title: draft.version == nil ? "新建待办" : "编辑待办", draft: draft) { value in
+                TodoFields(draft: value)
+            } save: { value in
+                _ = try await space.api.saveTodo(value, account: space.account, me: space.me)
+            }
+        }
+        .sheet(item: $review) { value in NoteEditor(draft: value) {} }
+        .task(id: phase) { if phase == .active { await load() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = .now }
+    }
+
+    @ViewBuilder private func taskSection(_ values: [PhoneTodo], title: String) -> some View {
+        if !values.isEmpty {
+            Section("\(title) · \(values.count)") {
+                ForEach(values) { row in
+                    HStack(spacing: 8) {
+                        Button { Task { await toggle(row) } } label: {
+                            if saving == row.id { ProgressView() }
+                            else {
+                                Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2).foregroundStyle(row.done ? Color.green : Color.secondary)
+                                    .frame(width: 40, height: 44)
+                            }
+                        }.accessibilityLabel(row.done ? "重新打开" : "标为完成")
+                         .disabled(saving != nil || drafts.contains { $0.id == row.id } || row.editVersion == nil)
+                        Button {
+                            editing = drafts.first { $0.id == row.id } ?? TodoDraft(row)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.title).strikethrough(row.done).foregroundStyle(.primary)
+                                if !row.deadline.isEmpty {
+                                    Text("截止 " + row.deadline).font(.caption)
+                                        .foregroundStyle(!row.done && row.deadline < WorkDate.day(now) ? Color.red : Color.secondary)
+                                } else if !row.schedule.isEmpty {
+                                    Text("执行 " + row.schedule).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.disabled(saving == row.id || row.editVersion == nil)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        let key = UUID()
+        request = key
+        now = .now
+        loading = true
+        defer { if key == request { loading = false } }
+        do {
+            drafts = try space.drafts.planning(TodoDraft.self)
+            let result = try await space.api.myTodos(space.me)
+            guard key == request, !Task.isCancelled else { return }
+            tasks = result
+            problem = nil
+            loaded = true
+        } catch { if key == request && !Task.isCancelled { problem = error.localizedDescription } }
+    }
+
+    private func toggle(_ row: PhoneTodo) async {
+        guard saving == nil, row.editVersion != nil else { return }
+        saving = row.id
+        defer { saving = nil }
+        var draft = TodoDraft(row)
+        draft.status = row.done ? "待办" : "已完成"
+        do {
+            let saved = try await space.api.saveTodo(draft, account: space.account, me: space.me)
+            if let i = tasks.firstIndex(where: { $0.id == saved.id }) { tasks[i] = saved }
+            problem = nil
+            if loading { await load() }
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+private struct TodoFields: View {
+    @Binding var draft: TodoDraft
+    var body: some View {
+        Section {
+            TextField("待办标题", text: $draft.title, axis: .vertical).accessibilityIdentifier("todoTitle")
+            TextField("备注", text: $draft.desc, axis: .vertical).lineLimit(3...10)
+            if draft.version == nil { LabeledContent("清单", value: "个人收集箱") }
+        }
+        Section {
+            HStack {
+                Button("今天") { draft.due = WorkDate.day() }
+                Spacer()
+                Button("明天") { draft.due = WorkDate.day(offset: 1) }
+                Spacer()
+                Button("无截止日期") { draft.due = "" }
+            }.buttonStyle(.borderless)
+            DatePicker(draft.due.isEmpty ? "设置截止日期" : "截止日期", selection: Binding(
+                get: { WorkDate.date(draft.due) ?? .now }, set: { draft.due = WorkDate.day($0) }
+            ), displayedComponents: .date)
+            if draft.due.isEmpty { Text("未设置截止日期").font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+}

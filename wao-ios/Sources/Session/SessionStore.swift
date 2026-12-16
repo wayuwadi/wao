@@ -59,6 +59,7 @@ final class SessionStore: ObservableObject {
 final class Workspace: ObservableObject {
     let api: APIClient
     let me: String
+    let account: String
     let drafts: DraftStore
     @Published var outgoing: [String: [OutgoingMessage]] = [:]
     @Published var outboxError: [String: String] = [:]
@@ -94,6 +95,7 @@ final class Workspace: ObservableObject {
     init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory) {
         self.api = api
         me = profile.member.id
+        account = profile.accountId
         drafts = DraftStore(profile: profile, root: root)
         recentEmoji = ChatEmoji.recent(drafts.recentEmojiKeys())
         refreshDrafts()

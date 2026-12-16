@@ -53,6 +53,10 @@ struct RootView: View {
                 .tabItem { Label("消息", systemImage: "bubble.left.and.bubble.right.fill") }
                 .badge(workspace.inbox.badge)
                 .tag(0)
+            NavigationStack { PhoneTodosView() }
+                .tabItem { Label("待办", systemImage: "checklist") }.tag(3)
+            NavigationStack { PhoneAgendaView() }
+                .tabItem { Label("日程", systemImage: "calendar") }.tag(4)
             NavigationStack { NotesView() }
                 .tabItem { Label("小记", systemImage: "note.text") }.tag(1)
             NavigationStack { PhoneSettings(member: profile.member) }

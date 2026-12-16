@@ -71,6 +71,10 @@ final class RoomCall: ObservableObject {
     private var capture: RTCCameraVideoCapturer?
     private var cameraSettings: (AVCaptureDevice, AVCaptureDevice.Format)?
     @Published var changingCamera = false
+    @Published private(set) var frontCamera = true
+    @Published private(set) var speaker = false
+    @Published var controlError: String?
+
     private var audio: RTCAudioTrack?
     private var links: [String: CallLink] = [:]
     private var leave: (() -> Void)?
@@ -81,8 +85,66 @@ final class RoomCall: ObservableObject {
         audio?.isEnabled = !muted
     }
 
+    func updateRoute() {
+        speaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+    }
+
+    func toggleSpeaker() {
+        guard !stopped else { return }
+        controlError = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") { speaker.toggle(); return }
+        #endif
+        let rtc = RTCAudioSession.sharedInstance()
+        rtc.lockForConfiguration()
+        defer { rtc.unlockForConfiguration() }
+        do {
+            try rtc.overrideOutputAudioPort(speaker ? .none : .speaker)
+            updateRoute()
+        } catch { controlError = "音频输出切换失败，请在接通后重试" }
+    }
+
+    private func camera(at position: AVCaptureDevice.Position) -> (AVCaptureDevice, AVCaptureDevice.Format)? {
+        guard let device = RTCCameraVideoCapturer.captureDevices().first(where: { $0.position == position }),
+              let format = RTCCameraVideoCapturer.supportedFormats(for: device)
+                .filter({ $0.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) })
+                .min(by: { abs($0.formatDescription.dimensions.width - 640) < abs($1.formatDescription.dimensions.width - 640) })
+        else { return nil }
+        return (device, format)
+    }
+
+    func flipCamera() {
+        guard !changingCamera, !stopped, !cameraOff, let local else { return }
+        controlError = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") { frontCamera.toggle(); return }
+        #endif
+        guard let capture, let settings = camera(at: frontCamera ? .back : .front) else {
+            controlError = "另一侧摄像头不可用"
+            return
+        }
+        changingCamera = true
+        local.isEnabled = false
+        Task {
+            defer { changingCamera = false }
+            await capture.stopCapture()
+            guard !stopped else { return }
+            do {
+                try await capture.startCapture(with: settings.0, format: settings.1, fps: 30)
+                guard !stopped else { await capture.stopCapture(); return }
+                cameraSettings = settings
+                frontCamera = settings.0.position == .front
+                local.isEnabled = true
+            } catch {
+                cameraOff = true
+                controlError = "切换失败，点打开视频可恢复原摄像头"
+            }
+        }
+    }
+
     func toggleCamera() {
         guard !changingCamera, !stopped, let local else { return }
+        controlError = nil
         cameraOff.toggle()
         local.isEnabled = false
         guard let capture, let (camera, format) = cameraSettings else {
@@ -100,7 +162,7 @@ final class RoomCall: ObservableObject {
                     try await capture.startCapture(with: camera, format: format, fps: 30)
                     if stopped { await capture.stopCapture() }
                     else { local.isEnabled = true }
-                } catch { cameraOff = true }
+                } catch { cameraOff = true; controlError = "无法打开摄像头，请重试" }
             }
         }
     }
@@ -134,8 +196,8 @@ final class RoomCall: ObservableObject {
         }
         guard !stopped else { throw CancellationError() }
         let config = RTCAudioSessionConfiguration.webRTC()
-        if video { config.categoryOptions.insert(.defaultToSpeaker) }
-        else { config.categoryOptions.remove(.defaultToSpeaker) }
+        // Keep the default route available when the caller turns hands-free off.
+        config.categoryOptions.remove(.defaultToSpeaker)
         RTCAudioSessionConfiguration.setWebRTC(config)
         audio = Self.factory.audioTrack(withTrackId: "mic")
         guard video else { return }
@@ -143,11 +205,9 @@ final class RoomCall: ObservableObject {
             throw APIError.server("请在系统设置中允许 WAO 使用摄像头，或改用语音通话")
         }
         guard !stopped else { throw CancellationError() }
-        guard let camera = RTCCameraVideoCapturer.captureDevices().first(where: { $0.position == .front }),
-              let format = RTCCameraVideoCapturer.supportedFormats(for: camera)
-                .filter({ $0.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 30 }) })
-                .min(by: { abs($0.formatDescription.dimensions.width - 640) < abs($1.formatDescription.dimensions.width - 640) })
-        else { throw APIError.server("前置摄像头不可用，请改用语音通话") }
+        guard let (camera, format) = camera(at: .front) else {
+            throw APIError.server("前置摄像头不可用，请改用语音通话")
+        }
         let source = Self.factory.videoSource()
         let capturer = RTCCameraVideoCapturer(delegate: source)
         capture = capturer
@@ -207,7 +267,13 @@ final class RoomCall: ObservableObject {
                         }
                     }
                     if links.values.contains(where: { $0.connection.connectionState == .connected }) {
-                        if connectedAt == nil { connectedAt = .now }
+                        if connectedAt == nil {
+                            connectedAt = .now
+                            updateRoute()
+                            if request.video && AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType == .builtInReceiver {
+                                toggleSpeaker()
+                            }
+                        }
                         disconnected = .now
                         status = "通话中"
                     } else {

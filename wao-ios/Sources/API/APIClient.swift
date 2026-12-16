@@ -245,3 +245,38 @@ actor APIClient {
         return saved
     }
 }
+
+extension APIClient {
+    func saveTodo(_ draft: TodoDraft, account: String, me: String) async throws -> PhoneTodo {
+        guard draft.id.wholeMatch(of: #/[A-Za-z0-9_-]{1,32}/#) != nil,
+              !draft.title.trimmed.isEmpty else { throw APIError.invalidConfiguration }
+        let path = "/api/tasks/" + draft.id
+        let operation = path + "/operations/" + draft.operation
+        var original: [String: Any]?
+        if let version = draft.version {
+            let raw = try await load(path, method: .get)
+            let current = try decode(raw, as: PhoneTodo.self)
+            if current.editVersion != version {
+                struct Receipt: Decodable { let status: String; let task: PhoneTodo? }
+                let receipt: Receipt = try await get(operation)
+                if receipt.status == "COMMITTED", receipt.task?.id == draft.id { return current }
+            }
+            original = (try JSONSerialization.jsonObject(with: raw) as? [String: Any])?["data"] as? [String: Any]
+        }
+        let payload = try draft.payload(original: original, account: account, me: me)
+        let saved = try decode(await load(operation, method: .put, payload: payload), as: PhoneTodo.self)
+        guard saved.id == draft.id, saved.owner == me else { throw APIError.invalidResponse }
+        return saved
+    }
+}
+
+extension APIClient {
+    // A null feed means this member has not connected the selected provider.
+    func agendaFeed(_ source: CalendarSource, day: String) async throws -> CalendarFeed? {
+        let path = "/api/calendar/agenda/feeds/" + source.rawValue + "?from=\(day)&to=\(day)"
+        let raw = try await load(path, method: .get)
+        let envelope = try JSONDecoder().decode(Envelope<CalendarFeed>.self, from: raw)
+        guard envelope.code == 0 else { throw APIError.invalidResponse }
+        return envelope.data
+    }
+}
