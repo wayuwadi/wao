@@ -15,25 +15,41 @@ const label = computed(() => taskFollowUpLabel(props.task, props.today))
 
 <template>
   <TaskCommentPreview
-    v-if="label && taskId"
-    v-slot="{ triggerAttrs }"
+    v-if="taskId"
+    v-slot="{ triggerAttrs, composeAttrs, canComment }"
     :title="task.title"
     :comments="task.comments"
     :task-id="taskId"
     :sub-id="subId"
   >
-    <button
-      v-bind="triggerAttrs"
-      type="button"
-      class="follow-up follow-up-trigger"
-    >
-      {{ label }}
-    </button>
+    <span class="comment-entry">
+      <button v-if="canComment" v-bind="composeAttrs" type="button" class="quick-comment"
+        title="快速评论" :aria-label="`为 ${task.title} 写评论`">
+        <i class="ri-chat-1-line" aria-hidden="true" />
+      </button>
+      <button v-if="label" v-bind="triggerAttrs" type="button" class="follow-up follow-up-trigger">
+        {{ label }}
+      </button>
+    </span>
   </TaskCommentPreview>
   <span v-else-if="label" class="follow-up">{{ label }}</span>
 </template>
 
 <style scoped>
+.comment-entry { display:inline-flex; align-items:center; flex:none; }
+.quick-comment {
+  display:grid; place-items:center; width:26px; height:26px; padding:0;
+  border:0; border-radius:var(--wao-radius-control); background:transparent;
+  color:var(--wao-text-3); font-size:var(--wao-font-section); cursor:pointer;
+}
+.quick-comment:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color:var(--wao-primary-text); background:var(--wao-primary-soft);
+}
+@media (hover:hover) and (pointer:fine) {
+  .quick-comment:not([aria-expanded="true"]) { opacity:0; }
+  :is(.quadrant-task, .checklist-row):is(:hover, :focus-within) .quick-comment { opacity:1; }
+}
+@media (pointer:coarse) { .quick-comment { width:44px; height:44px; } }
 .follow-up {
   color: var(--wao-text-weak);
   font-size: var(--wao-font-caption);

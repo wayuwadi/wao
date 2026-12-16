@@ -82,8 +82,8 @@ function jumpToHeading(index: number) {
 }
 
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
-const props = defineProps<{ palette?: TodoPalette; showAbandoned?: boolean; groupOverdue?: boolean; hideGroups?: boolean; hideListName?: boolean; keepScopeOnChildAdd?: boolean; stateKey?: string; selectedIds?: string[]; selectionMode?: boolean; items: Task[]; contextItems: Task[]; itemRefs: ProjectItemRefs; showDone: boolean; collapsed: string[]; query: string; busy?: boolean; disableHierarchyDrag?: boolean; allowSidebarDrop?: boolean; todoView?: TodoViewSettings; todoDisplay?: TodoDisplaySettings; todoTags?: (id:string)=>readonly string[]; sections?: { id: string; name: string; header: boolean; collapsed: boolean; itemIds: string[] }[] }>()
-const emit = defineEmits<{ select: [id: string]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
+const props = defineProps<{ detailId?: string; palette?: TodoPalette; showAbandoned?: boolean; groupOverdue?: boolean; hideGroups?: boolean; hideListName?: boolean; keepScopeOnChildAdd?: boolean; stateKey?: string; selectedIds?: string[]; selectionMode?: boolean; items: Task[]; contextItems: Task[]; itemRefs: ProjectItemRefs; showDone: boolean; collapsed: string[]; query: string; busy?: boolean; disableHierarchyDrag?: boolean; allowSidebarDrop?: boolean; todoView?: TodoViewSettings; todoDisplay?: TodoDisplaySettings; todoTags?: (id:string)=>readonly string[]; sections?: { id: string; name: string; header: boolean; collapsed: boolean; itemIds: string[] }[] }>()
+const emit = defineEmits<{ 'update:detailId': [id: string]; closeDetail: []; select: [id: string]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
 const pins=useTaskPinsStore()
 const deadlineDefaults = useTaskDeadlineDefaults()
@@ -156,7 +156,9 @@ onBeforeUnmount(() => {
 })
 const layout = ref<HTMLElement | null>(null)
 const layoutWidth = ref(0)
-const split = useMemberPreference('project-checklist-split-v1', raw => {
+// 嵌入象限时仅挂载详情，选择由象限管理，不读取或改写清单分栏偏好。
+const embedded = props.detailId !== undefined
+const split = embedded ? null : useMemberPreference('project-checklist-split-v1', raw => {
   const value = raw == null ? NaN : Number(raw)
   return Number.isFinite(value) ? Math.min(.75, Math.max(.25, value)) : .55
 }, String)
@@ -170,7 +172,7 @@ function boundSplit(value: number) {
   const max = Math.max(min, Math.min(.75, 1 - 280 / width))
   return Math.min(max, Math.max(min, value))
 }
-const splitRatio = computed(() => boundSplit(previewSplit.value ?? split.value.value))
+const splitRatio = computed(() => boundSplit(previewSplit.value ?? split?.value.value ?? .55))
 const popupDetail = computed(() => props.todoDisplay?.detail === 'popup')
 const splitStyle = computed(() => (popupDetail.value || detailCollapsed.value) ? { gridTemplateColumns: 'minmax(0, 1fr)' } : compact.value ? {} : { gridTemplateColumns: `minmax(0, ${splitRatio.value}fr) 9px minmax(0, ${1 - splitRatio.value}fr)` })
 function startSplit(event: PointerEvent) {
@@ -190,7 +192,7 @@ function endSplit(save = true) {
   const pointer = splitPointer.value, target = splitTarget.value, ratio = previewSplit.value
   splitPointer.value = null; splitTarget.value = null
   if (pointer != null && target?.hasPointerCapture(pointer)) target.releasePointerCapture(pointer)
-  if (save && ratio != null) void split.set(ratio)
+  if (save && ratio != null) void split?.set(ratio)
   previewSplit.value = null
 }
 function keySplit(event: KeyboardEvent) {
@@ -198,12 +200,12 @@ function keySplit(event: KeyboardEvent) {
   const delta = event.shiftKey ? .05 : .02
   const next = event.key === 'ArrowLeft' ? splitRatio.value - delta : event.key === 'ArrowRight' ? splitRatio.value + delta : event.key === 'Home' ? .25 : event.key === 'End' ? .75 : null
   if (next == null) return
-  event.preventDefault(); void split.set(boundSplit(next))
+  event.preventDefault(); void split?.set(boundSplit(next))
 }
 let layoutObserver: ResizeObserver | undefined
 let layoutFrame = 0
 onMounted(() => {
-  if (!layout.value) return
+  if (embedded || !layout.value) return
   layoutWidth.value = layout.value.getBoundingClientRect().width
   if (typeof ResizeObserver !== 'undefined') {
     layoutObserver = new ResizeObserver(entries => {
@@ -225,8 +227,14 @@ onBeforeUnmount(() => {
   layoutObserver?.disconnect()
   if (layoutFrame) cancelAnimationFrame(layoutFrame)
 })
-const viewMemory = useTaskViewMemory(() => props.stateKey ?? 'checklist', () => ({ selectedId: '', detailCollapsed: false }))
-const selectedId = computed({ get: () => viewMemory.value.selectedId, set: value => { viewMemory.value.selectedId = value } })
+const viewMemory = embedded ? ref({ selectedId: '', detailCollapsed: false }) : useTaskViewMemory(() => props.stateKey ?? 'checklist', () => ({ selectedId: '', detailCollapsed: false }))
+const selectedId = computed({
+  get: () => props.detailId ?? viewMemory.value.selectedId,
+  set: value => {
+    if (embedded) emit('update:detailId', value)
+    else viewMemory.value.selectedId = value
+  },
+})
 const detailCollapsed = computed({ get: () => viewMemory.value.detailCollapsed, set: value => { viewMemory.value.detailCollapsed = value } })
 const detailFullscreen = ref(false)
 const detailHost = ref<HTMLElement | null>(null)
@@ -457,7 +465,7 @@ function openRow(id: string) {
   detailOnlySelection.value = false; selectedId.value = id
   if (popupDetail.value) actions.open(id)
 }
-watch(displayedRows, (value, previous) => {
+if (!embedded) watch(displayedRows, (value, previous) => {
   if (!value.length && data.taskLoadState !== 'loaded') return
   if (detailOnlySelection.value && props.contextItems.some(t => t.id === selectedId.value)) return
   const visibleMatches = value.filter(row => matches.value.some(t => t.id === row.task.id))
@@ -470,7 +478,7 @@ watch(displayedRows, (value, previous) => {
     if(hadFocus)void nextTick(()=>focusRow(selectedId.value))
   }
 }, { immediate: true })
-const rememberScroll = useTaskScrollMemory(layout, () => `${props.stateKey ?? 'checklist'}:scroll`, () => `${displayedRows.value.length}:${selectedId.value}`)
+const rememberScroll = useTaskScrollMemory(layout, () => `${props.stateKey ?? 'checklist'}:scroll`, () => embedded ? selectedId.value : `${displayedRows.value.length}:${selectedId.value}`)
 const selected = computed(() => props.contextItems.find(t => t.id === selectedId.value))
 watch(selected, task => { if (!task) detailFullscreen.value = false })
 const source = computed(() => actions.source(selectedId.value))
@@ -490,6 +498,7 @@ const directChildren = computed(() => {
 const hasChildren = computed(() => directChildren.value.length > 0)
 async function selectChild(id: string, reveal = true) {
   detailOnlySelection.value = true; selectedId.value = id
+  if (embedded) return nextTick()
   if (reveal) emit('reveal', id)
   let parentId = props.contextItems.find(task => task.id === id)?.parentTaskId
   const seen = new Set<string>()
@@ -696,7 +705,7 @@ function rowKey(event: KeyboardEvent, id:string) {
 }
 function focusRow(id:string){ const row=Array.from(layout.value?.querySelectorAll<HTMLElement>('.checklist-row')??[]).find(el=>el.dataset.taskId===id);row?.focus();row?.scrollIntoView?.({block:'nearest'}) }
 function returnToRow(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' || propertyMenu.value || outlineOpen.value || detailFullscreen.value) return
+  if (embedded || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' || propertyMenu.value || outlineOpen.value || detailFullscreen.value) return
   event.preventDefault()
   event.stopPropagation()
   focusRow(selectedId.value)
@@ -711,7 +720,7 @@ function openChecklistMenu(event: MouseEvent | KeyboardEvent, id: string, fromDe
   if (!task) return
   event.preventDefault()
   event.stopPropagation()
-  detailOnlySelection.value = !displayedRows.value.some(row => row.task.id === id)
+  detailOnlySelection.value = embedded || !displayedRows.value.some(row => row.task.id === id)
   selectedId.value = id
   const documents = fromDetail ? taskDocuments.value : null
   function showDocuments(mode: 'link' | 'archive') {
@@ -736,9 +745,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 </script>
 
 <template>
-  <div v-if="split.error.value && !popupDetail" class="split-sync" role="status">{{ split.error.value }}<button @click="split.retry()">重试布局同步</button></div>
-  <div v-scroll-indicator ref="layout" @scroll.capture="rememberScroll" class="checklist-layout" :class="{ 'is-resizing': splitPointer !== null, 'is-compact': compact && !popupDetail, 'todo-checklist': hideGroups, 'popup-detail':popupDetail, 'detail-collapsed':detailCollapsed }" :style="splitStyle">
-    <div class="checklist-list-pane"><slot name="list-header" />
+  <div v-if="split?.error.value && !popupDetail" class="split-sync" role="status">{{ split.error.value }}<button @click="split.retry()">重试布局同步</button></div>
+  <div v-scroll-indicator ref="layout" @scroll.capture="rememberScroll" :class="{ 'embedded-detail': embedded, 'checklist-layout': !embedded, 'is-resizing': splitPointer !== null, 'is-compact': compact && !popupDetail, 'todo-checklist': hideGroups, 'popup-detail':popupDetail, 'detail-collapsed':detailCollapsed }" :style="embedded ? undefined : splitStyle">
+    <div v-if="!embedded" class="checklist-list-pane"><slot name="list-header" />
     <div v-if="detailCollapsed && !popupDetail && !timeline" class="detail-reopen">
       <WaoButton variant="ghost" aria-label="展开任务详情" @click="expandDetail"><i class="ri-layout-right-line" aria-hidden="true" />展开详情</WaoButton>
     </div>
@@ -811,7 +820,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <p v-if="board && !section.rows.length" class="board-empty">暂无任务</p>
       </div></section></div>
     </WaoCard></div>
-    <div v-if="!popupDetail" v-show="!detailCollapsed" class="checklist-divider" role="separator" tabindex="0" aria-label="调整任务清单和详情宽度" aria-orientation="vertical" :aria-valuenow="Math.round(splitRatio * 100)" :aria-valuemin="Math.round(boundSplit(.25) * 100)" :aria-valuemax="Math.round(boundSplit(.75) * 100)" title="拖动调整宽度；方向键微调，双击恢复默认" @pointerdown="startSplit" @pointermove="moveSplit" @pointerup="endSplit()" @pointercancel="endSplit(false)" @lostpointercapture="splitPointer !== null && endSplit(false)" @keydown="keySplit" @dblclick="split.set(.55)"></div>
+    <div v-if="split && !popupDetail" v-show="!detailCollapsed" class="checklist-divider" role="separator" tabindex="0" aria-label="调整任务清单和详情宽度" aria-orientation="vertical" :aria-valuenow="Math.round(splitRatio * 100)" :aria-valuemin="Math.round(boundSplit(.25) * 100)" :aria-valuemax="Math.round(boundSplit(.75) * 100)" title="拖动调整宽度；方向键微调，双击恢复默认" @pointerdown="startSplit" @pointermove="moveSplit" @pointerup="endSplit()" @pointercancel="endSplit(false)" @lostpointercapture="splitPointer !== null && endSplit(false)" @keydown="keySplit" @dblclick="split.set(.55)"></div>
     <Teleport to="body" :disabled="!detailFullscreen">
     <div
       v-if="!popupDetail"
@@ -850,6 +859,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           </div>
           <WaoButton
             v-if="selected"
+            class="detail-expand"
             variant="ghost"
             :aria-label="detailFullscreen ? '退出任务详情全屏' : '全屏任务详情'"
             :title="detailFullscreen ? '退出全屏（Esc）' : '全屏任务详情'"
@@ -857,7 +867,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           >
             <i :class="detailFullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true" />
           </WaoButton>
-          <WaoButton variant="ghost" aria-label="收起任务详情" title="收起任务详情" @click="collapseDetail">
+          <WaoButton v-if="embedded && !detailFullscreen" variant="ghost" aria-label="关闭任务详情" title="关闭任务详情（Esc）" @click="emit('closeDetail')">
+            <i class="ri-close-line" aria-hidden="true" />
+          </WaoButton>
+          <WaoButton v-else-if="!embedded" variant="ghost" aria-label="收起任务详情" title="收起任务详情" @click="collapseDetail">
             <i class="ri-arrow-right-double-line" aria-hidden="true" />
           </WaoButton>
         </div>
@@ -1173,6 +1186,11 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
   .task-select .task-meta { font-size:var(--wao-font-caption); }
 }
 .task-detail-host { display:contents; }
+.embedded-detail { display:flex; height:100%; font:400 var(--wao-font-body)/1.5 var(--wao-font); }
+.embedded-detail .checklist-detail { position:static; flex:1; min-height:0; max-height:none; border:0; }
+@container detail-header (max-width: 360px) {
+  .embedded-detail .detail-expand, .embedded-detail .priority-anchor { display:none; }
+}
 .detail-view-actions { display:flex; margin-left:auto; flex-shrink:0; }
 .detail-view-actions .wao-button,.detail-caption .more-actions {
   width:28px;

@@ -138,6 +138,32 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     expect((detail.get('[aria-label="评论内容"]').element as HTMLTextAreaElement).value).toBe('正在写半截的草稿')
   })
 
+  it('零评论也能从行内入口直接写第一条评论，Esc 只关闭评论', async () => {
+    const data = useDataStore()
+    const wrapper = mount(TaskQuadrantView, {
+      attachTo: document.body,
+      props: { tasks: data.tasks, selectedIds: [], showDone: false },
+    })
+    const row = wrapper.get('#quadrant-item-t-empty-' + serial)
+    await row.get('.quadrant-title').trigger('click')
+    const button = row.get('.quick-comment')
+    await button.trigger('mouseenter')
+    await new Promise(resolve => setTimeout(resolve, 350))
+    expect(document.querySelector('.comment-preview')).toBeNull()
+    await button.trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('快速评论'))
+    const box = document.activeElement as HTMLTextAreaElement
+    box.value = '第一条反馈'
+    box.dispatchEvent(new Event('input'))
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.waitFor(() => expect(data.tasks[1]!.comments[0]?.text).toBe('第一条反馈'))
+    expect(row.get('.follow-up').text()).toBe('今天有评论')
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('.comment-preview')).toBeNull())
+    expect(wrapper.find('.quadrant-detail').exists()).toBe(true)
+    expect(useUiStore().openTaskId).toBeNull()
+  })
+
   it('无评论时隐藏标签，点击已有评论的标签自动聚焦，发送后标签变为今天有评论', async () => {
     const data = useDataStore()
     const ui = useUiStore()
@@ -216,7 +242,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     })
 
     const subRow = wrapper.get(`[data-task-id="sub:${task.id}:${task.subs[0]!.id}"]`)
-    await subRow.get('button.follow-up-trigger').trigger('click')
+    await subRow.get('button.quick-comment').trigger('click')
     await vi.waitFor(() => expect(document.body.querySelector('[aria-label="快速评论"]')).not.toBeNull())
 
     const box = document.body.querySelector<HTMLTextAreaElement>('[aria-label="快速评论"]')!
@@ -239,6 +265,7 @@ describe('任务预览浮层与跟进标签快速评论', () => {
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await flushPromises()
 
+    expect(document.querySelector('.comment-preview ol')).toBeNull()
     expect(task.subs[0]!.comments?.map(c => c.text)).toEqual(['子任务旧评论', '子任务进展已同步'])
     expect(task.comments.map(c => c.text)).toEqual(['旧进展'])
   })

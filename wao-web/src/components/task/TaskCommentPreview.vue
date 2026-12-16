@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Popover } from 'ant-design-vue'
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import type { Comment } from '@/types'
@@ -33,7 +33,7 @@ const liveComments = computed(() => {
   }
   return props.comments
 })
-const enabled = computed(() => !!liveComments.value?.length)
+const enabled = computed(() => canComment.value || !!liveComments.value?.length)
 
 const recent = computed(() =>
   (liveComments.value ?? [])
@@ -58,6 +58,7 @@ const previews = computed(() =>
 )
 
 const open = ref(false)
+const composeOnly = ref(false)
 const image = ref('')
 const panel = ref<HTMLElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
@@ -72,27 +73,48 @@ const id = useId()
 function rememberAnchor(event: Event) {
   anchor = event.currentTarget as HTMLElement
 }
-function show(event: FocusEvent) {
+// 标记与快捷入口共享同一个浮层，只有标记可触发悬停预览。
+let hoverTimer: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(hoverTimer))
+function hoverLabel(event: MouseEvent) {
+  clearTimeout(hoverTimer)
+  if (open.value || image.value || !enabled.value) return
   rememberAnchor(event)
-  if (!image.value) open.value = true
+  hoverTimer = setTimeout(() => { composeOnly.value = false; open.value = true }, 300)
+}
+function leaveLabel() {
+  clearTimeout(hoverTimer)
+  hoverTimer = setTimeout(() => {
+    if (!pointerInPanel.value) openChanged(false)
+  }, 150)
+}
+function show(event: FocusEvent) {
+  clearTimeout(hoverTimer)
+  rememberAnchor(event)
+  if (!image.value) { composeOnly.value = false; open.value = true }
 }
 function close() {
+  clearTimeout(hoverTimer)
   open.value = false
   focusRequested.value = false
   pointerInPanel.value = false
 }
-function onTriggerClick(event: MouseEvent) {
+function onTriggerClick(event: MouseEvent, quick = false) {
+  composeOnly.value = quick
+  clearTimeout(hoverTimer)
   event.stopPropagation()
   rememberAnchor(event)
   open.value = true
   focusRequested.value = canComment.value
 }
-// 首次点击要等浮层挂载，已悬停时可直接聚焦。只预览时保留原输入焦点。
-watch([composer, focusRequested], ([box, requested]) => {
-  if (box && requested) {
-    box.focus()
+// 浮层第一次挂载时仍可能被定位容器隐藏，等布局完成再聚焦。
+watch([composer, focusRequested], ([box, requested], _, onCleanup) => {
+  if (!box || !requested) return
+  const frame = requestAnimationFrame(() => {
+    if (open.value) box.focus()
     focusRequested.value = false
-  }
+  })
+  onCleanup(() => cancelAnimationFrame(frame))
 }, { flush: 'post' })
 function onBlur(event: FocusEvent) {
   const next = event.relatedTarget as Node | null
@@ -110,6 +132,7 @@ function enterImages(event: KeyboardEvent) {
 function onPanelKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.stopPropagation()
+    if (event.isComposing || event.keyCode === 229) return
     if (panel.value?.contains(document.activeElement)) anchor?.focus({ preventScroll: true })
     close()
     return
@@ -150,18 +173,21 @@ function handleComposerSent() {
 }
 
 watch(
-  () => [session.userId, session.account?.accountId, props.comments, props.taskId, props.subId],
+  [() => session.userId, () => session.account?.accountId, () => props.taskId, () => props.subId],
   () => {
     image.value = ''
+    close()
   },
 )
+watch(() => props.comments, () => { image.value = '' })
 watch(enabled, available => {
   if (!available) close()
 })
 watch(open, (visible, _, onCleanup) => {
   if (!visible) return
   function dismissKey(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !event.defaultPrevented) {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault()
       if (panel.value?.contains(document.activeElement)) anchor?.focus({ preventScroll: true })
       close()
     }
@@ -181,15 +207,22 @@ watch(open, (visible, _, onCleanup) => {
   })
 })
 
-const triggerAttrs = computed(() => ({
-  'aria-describedby': open.value ? id : undefined,
-  'aria-expanded': open.value,
-  onFocus: show,
+const composeAttrs = computed(() => ({
+  'aria-describedby': open.value && composeOnly.value ? id : undefined,
+  'aria-expanded': open.value && composeOnly.value,
   onBlur,
   onKeydown: enterImages,
-  onMouseenter: rememberAnchor,
-  onClick: onTriggerClick,
+  onClick: (event: MouseEvent) => onTriggerClick(event, true),
   onDragstart: close,
+}))
+const triggerAttrs = computed(() => ({
+  ...composeAttrs.value,
+  'aria-describedby': open.value && !composeOnly.value ? id : undefined,
+  'aria-expanded': open.value && !composeOnly.value,
+  onClick: (event: MouseEvent) => onTriggerClick(event),
+  onFocus: show,
+  onMouseenter: hoverLabel,
+  onMouseleave: leaveLabel,
 }))
 </script>
 
@@ -197,14 +230,13 @@ const triggerAttrs = computed(() => ({
   <Popover
     v-if="enabled"
     :open="open"
-    trigger="hover"
+    :trigger="[]"
     placement="bottomLeft"
-    :mouse-enter-delay="0.3"
     :arrow="false"
     destroy-tooltip-on-hide
     @update:open="openChanged"
   >
-    <slot :trigger-attrs="triggerAttrs" />
+    <slot :trigger-attrs="triggerAttrs" :compose-attrs="composeAttrs" :can-comment="canComment" />
     <template #content>
       <div
         :id="id"
@@ -213,12 +245,12 @@ const triggerAttrs = computed(() => ({
         :class="{ 'comment-preview--quick': canComment }"
         @click.stop
         @pointerenter="pointerInPanel = true"
-        @pointerleave="pointerInPanel = false"
+        @pointerleave="pointerInPanel = false; leaveLabel()"
         @focusout="onBlur"
         @keydown="onPanelKeydown"
       >
         <strong>{{ title }}</strong>
-        <ol v-if="previews.length" ref="listRef" aria-label="最近评论">
+        <ol v-if="!composeOnly && previews.length" ref="listRef" aria-label="最近评论">
           <li v-for="{ comment, index, text, images } in previews" :key="comment.id ?? index">
             <div class="comment-meta">
               {{ session.memberById(comment.who).name }} · {{ absoluteTime(comment.time) || comment.time }}
@@ -244,7 +276,7 @@ const triggerAttrs = computed(() => ({
       </div>
     </template>
   </Popover>
-  <slot v-else :trigger-attrs="{ title }" />
+  <slot v-else :trigger-attrs="{ title }" :compose-attrs="composeAttrs" :can-comment="false" />
   <CommentImageDialog v-if="image" :src="image" @close="leavePreview" />
 </template>
 
