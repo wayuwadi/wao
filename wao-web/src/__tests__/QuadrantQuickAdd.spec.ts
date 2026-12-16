@@ -49,12 +49,67 @@ it('空标题不创建，关闭再打开恢复未提交草稿，中文输入确�
   w.unmount()
 })
 
+it('象限默认单行，展开选项后 Esc 收起并保留日期和优先级，回车直接添加', async () => {
+  const data = useDataStore()
+  const add = vi.spyOn(data, 'addTask').mockResolvedValue({ task: data.tasks[0]!, persisted: true })
+  const w = mount(QuadrantQuickAdd, { attachTo: document.body, props: { priority: 'P1', projectId: '', label: '重要不紧急' } })
+  try {
+    const options = w.get('[aria-label="任务选项"]')
+    const due = w.get<HTMLInputElement>('[aria-label="截止日期"]')
+    const title = w.get('input')
+    expect(options.attributes('aria-expanded')).toBe('false')
+    expect(due.isVisible()).toBe(false)
+    expect(w.find('summary').exists()).toBe(false)
+    await options.trigger('click')
+    expect(due.isVisible()).toBe(true)
+    await due.setValue('2030-03-20')
+    await w.get('[aria-label="优先级"]').setValue('P2')
+    await due.trigger('keydown', { key: 'Escape' })
+    expect(due.isVisible()).toBe(false)
+    expect(document.activeElement).toBe(title.element)
+    expect(w.emitted('close')).toBeUndefined()
+    await title.setValue('确认路线')
+    await title.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ title: '确认路线', due: '2030-03-20', pr: 'P2' }), expect.any(String))
+    expect(title.element.value).toBe('')
+    await title.trigger('keydown', { key: 'Escape' })
+    expect(w.emitted('close')).toHaveLength(1)
+  } finally { w.unmount() }
+})
+
+it('空输入框失焦时不挪动下方任务，点外部才收起，有正文时保留', async () => {
+  const w = mount(QuadrantQuickAdd, { attachTo: document.body, props: { priority: 'P1', projectId: '', label: '重要不紧急' } })
+  try {
+    const title = w.get('input')
+    title.element.blur()
+    expect(w.emitted('close')).toBeUndefined()
+    await w.get('.options').trigger('click')
+    expect(w.emitted('close')).toBeUndefined()
+    await title.setValue('保留的草稿')
+    document.body.click()
+    expect(w.emitted('close')).toBeUndefined()
+    await title.setValue('')
+    document.body.click()
+    expect(w.emitted('close')).toHaveLength(1)
+  } finally { w.unmount() }
+})
+
+it('侧栏快捷添加仍使用原有展开入口', () => {
+  const w = mount(QuadrantQuickAdd, { props: { navigation: true, priority: 'P2', projectId: '', label: '快捷' } })
+  try {
+    expect(w.get('details summary').text()).toContain('清单、日期、优先级与标签')
+    expect(w.find('.options').exists()).toBe(false)
+  } finally { w.unmount() }
+})
+
 it('展开属性里的标签输入法确认也不会提交整个象限表单', async () => {
   const data = useDataStore()
   const add = vi.spyOn(data, 'addTask').mockResolvedValue({ task: data.tasks[0]!, persisted: false })
   const w = mountAdd()
   try {
     await w.get('input').setValue('等待填写标签')
+    await w.get('[aria-label="任务选项"]').trigger('click')
     const tags = w.get('input[placeholder="用逗号分隔"]')
     await tags.trigger('compositionstart')
     await tags.trigger('keydown', { key: 'Enter' })

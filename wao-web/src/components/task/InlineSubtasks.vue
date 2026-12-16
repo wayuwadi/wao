@@ -30,6 +30,7 @@ const props = defineProps<{
   table?: boolean
   taskDepth?: number
   parentId?: string | null
+  hideAlarms?: boolean
   hideDone?: boolean
   adding?: boolean
   addParentId?: string | null
@@ -446,7 +447,7 @@ function add() {
       <WorkItemIcon kind="subtask" />
       <span class="number wao-tabular">{{ sub.number ?? '…' }}</span>
       <button class="sub-open" :class="{ done: sub.done }" :title="sub.text" @click="ui.openTask(taskId, subId)">{{ sub.text }}</button>
-      <TaskAlarmButton v-if="sub.workItemType!=='note'" compact :task-id="taskId" :sub-id="subId" />
+      <TaskAlarmButton v-if="!hideAlarms && sub.workItemType!=='note'" compact :task-id="taskId" :sub-id="subId" />
       <i v-if="sub.desc || sub.images?.length" class="ri-file-text-line flag" title="有描述 / 图片"></i>
       <span v-if="sub.due" class="due wao-tabular">{{ sub.due.slice(5) }}</span>
       <span v-if="member(sub.owner)" class="sub-av" :title="member(sub.owner)!.name" :style="{ background: member(sub.owner)!.color }">{{ member(sub.owner)!.initial }}</span>

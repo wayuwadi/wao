@@ -2,7 +2,6 @@
 import CommentComposerBox from './CommentComposerBox.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import type { ShareSource } from '@/utils/chatSnapshot'
-import TaskAlarmButton from './TaskAlarmButton.vue'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { useTaskEditorUpload } from '@/composables/taskEditorUpload'
 const uploadEditorFile = useTaskEditorUpload()
@@ -23,8 +22,6 @@ import InlineSubtasks from '@/components/task/InlineSubtasks.vue'
 import TaskHashLabels from './TaskHashLabels.vue'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import { commentParts } from '@/utils/taskCommentContent'
-import TaskTimeSettings from './TaskTimeSettings.vue'
-import TaskNlCommandDialog from './TaskNlCommandDialog.vue'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -91,18 +88,11 @@ async function copyLocalTask() {
   toast(ok ? '本机任务内容已复制' : '复制失败，请重试')
 }
 
-const menu = ref<'status' | 'pr' | 'owner' | 'participants' | 'prop' | 'share' | 'type' | null>(null)
-const typeAnchor = ref<HTMLButtonElement | null>(null)
+const menu = ref<'status' | 'pr' | 'owner' | 'participants' | 'prop' | 'share' | null>(null)
 const propertyMenuAnchor = ref<HTMLElement | null>(null)
 function togglePropertyMenu(kind: 'status' | 'pr' | 'owner', event: MouseEvent) {
   propertyMenuAnchor.value = event.currentTarget as HTMLElement
   menu.value = menu.value === kind ? null : kind
-}
-const currentWorkItemType = computed(() => task.value?.workItemType || 'task')
-const WORK_ITEM_TYPES = [{ id: 'requirement' as const, label: '需求' }, { id: 'task' as const, label: '任务' }, { id: 'bug' as const, label: '缺陷' }, { id: 'note' as const, label: '笔记' }]
-function setWorkItemType(kind: 'task' | 'requirement' | 'bug') {
-  if (task.value) data.patchTask(task.value.id, { workItemType: kind }, '修改了工作项类型')
-  menu.value = null
 }
 const commentText = ref('')
 const composerExpanded = ref(false)
@@ -142,7 +132,6 @@ const { compose, mentionPeople, chooseMention, findMention, dismissMention } = u
 const sendingComment = ref(false)
 const aiStarting = ref(false)
 const aiLauncherOpen = ref(false)
-const aiUpdateOpen = ref(false)
 const relationOpen = ref(false)
 const attachmentInput = ref<HTMLInputElement | null>(null)
 const attachmentUploading = ref(false)
@@ -177,7 +166,6 @@ watch(
     dismissMention()
     openSubId.value = null
     aiLauncherOpen.value = false
-    aiUpdateOpen.value = false
     aiLauncherSubId.value = null
     relationOpen.value = false
     aiRuns.value = []
@@ -1195,17 +1183,7 @@ async function uploadAttachment(event: Event) {
         <template #tools>
             <div class="detail-kicker">
               <div v-if="openSub" class="type-line"><WorkItemIcon kind="subtask" :size="18" />子任务</div>
-              <div v-else class="type-line">
-                <button ref="typeAnchor" class="work-item-type" type="button" aria-label="工作项类型" aria-haspopup="menu" :aria-expanded="menu === 'type'" @click="menu = menu === 'type' ? null : 'type'">
-                  <WorkItemIcon :kind="task.workItemType || 'task'" :size="18" /><span>{{ WORK_ITEM_TYPES.find(kind => kind.id === currentWorkItemType)?.label }}</span><i class="ri-arrow-down-s-line" aria-hidden="true"></i>
-                </button>
-                <CellMenu v-if="menu === 'type'" :anchor="typeAnchor" :min-width="160" @close="menu = null">
-                  <button v-for="kind in WORK_ITEM_TYPES.filter(item=>item.id!=='note')" :key="kind.id" class="work-item-type-option" type="button" role="menuitemradio" :aria-checked="currentWorkItemType === kind.id" @click="setWorkItemType(kind.id)"><WorkItemIcon :kind="kind.id" /><span class="work-item-type-label">{{ kind.label }}</span></button>
-                </CellMenu>
-              </div>
-              <TaskAlarmButton v-if="!detailIsNote" :task-id="task.id" :sub-id="openSubId" />
               <TaskLabelEditor ref="labelEditor" :key="task.id + (openSubId ?? '')" :task-id="task.id" :sub-id="openSubId ?? undefined" inline />
-              <WaoButton class="ai-update-trigger" variant="ghost" type="button" aria-label="AI 指令更新任务" @click="aiUpdateOpen = true"><i class="ri-sparkling-2-line" aria-hidden="true" />AI 更新</WaoButton>
             </div>
         </template>
         <template #summary="{ propertiesOpen }">
@@ -1325,7 +1303,7 @@ async function uploadAttachment(event: Event) {
             <button v-for="child in fullChildren" :key="child.id" type="button" class="full-child-link" @click="ui.openTask(child.id)"><WorkItemIcon :kind="child.workItemType || 'task'" /><span>#{{ child.number ?? '…' }} {{ child.title }}</span></button>
           </div>
           <div class="main detail-subtasks">
-            <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" @menu="openSubtaskMenu" /></KeepAlive>
+            <KeepAlive :max="30"><InlineSubtasks v-if="!detailIsNote" hide-alarms :key="detailContextKey" :task-id="task.id" :parent-id="openSubId" @menu="openSubtaskMenu" /></KeepAlive>
           </div>
         </template>
         <template #activity>
@@ -1529,10 +1507,6 @@ async function uploadAttachment(event: Event) {
             />
             <span v-if="dueHint" class="due-hint" :style="{ color: tv.dueColor }">{{ dueHint }}</span>
           </div>
-          <div v-if="!detailIsNote" class="prop-row">
-            <span class="prop-key">时间规则</span>
-            <TaskTimeSettings :key="task.id" :task-id="task.id" />
-          </div>
           <h4 class="property-section-title">归属</h4>
           <div class="prop-row">
             <span class="prop-key">所属清单</span>
@@ -1683,24 +1657,10 @@ async function uploadAttachment(event: Event) {
       @close="relationOpen = false"
     />
     <ChatShareDialog v-if="chatSource" :source="chatSource" @close="chatSource = undefined" />
-    <TaskNlCommandDialog
-      v-if="aiUpdateOpen"
-      mode="UPDATE"
-      :task-id="task.id"
-      :sub-id="openSubId ?? undefined"
-      @close="aiUpdateOpen = false"
-      @submitted="aiUpdateOpen = false; toast('指令已存本机，正在后台提交', 'ri-sparkling-2-line')"
-      @applied="aiUpdateOpen = false; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')"
-    />
   </template>
 </template>
 
 <style scoped>
-.work-item-type-label { flex: 1; text-align: left; }
-.work-item-type-option[aria-checked="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-.work-item-type { display: inline-flex; align-items: center; gap: var(--wao-space-1); min-height: 36px; padding: 6px 10px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); color: var(--wao-text); font: inherit; cursor: pointer; }
-.work-item-type:hover, .work-item-type[aria-expanded='true'] { border-color: var(--wao-primary); background: var(--wao-primary-soft); }
-.work-item-type:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .delete-current { color: var(--wao-danger); }
 .delete-confirm-body { padding: var(--wao-space-3); overflow-wrap: anywhere; }
 .detail-title, .detail-subtasks { min-width: 0; }
@@ -2865,15 +2825,11 @@ async function uploadAttachment(event: Event) {
 .side-relations .attach-list { margin: 4px 0 2px; }
 .side-relations .attach { padding: 6px 8px; }
 .detail-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
-.detail-kicker .ai-update-trigger { flex-shrink: 0; white-space: nowrap; }
 .detail-kicker .type-line { margin: 0; flex-shrink: 0; font-size: var(--wao-font-body); color: var(--wao-text-3); }
 .detail-kicker :deep(.task-labels) { flex: 0 1 auto; min-width: 0; margin: 0; flex-wrap: wrap; }
 .detail-kicker :deep(.task-labels > button) { color: var(--wao-text-3); }
 .detail-kicker :deep(.label-chip) { font-size: var(--wao-font-help, 13px); }
-.work-item-type { min-height: 32px; padding: 4px var(--wao-space-1); border-color: transparent; background: transparent; font-size: var(--wao-font-body); }
-.detail-kicker :is(.work-item-type, .ai-update-trigger),
-.detail-kicker :deep(.task-labels > button),
-.detail-kicker :deep(.alarm-button) {
+.detail-kicker :deep(.task-labels > button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2887,7 +2843,7 @@ async function uploadAttachment(event: Event) {
   font: inherit;
   white-space: nowrap;
 }
-.detail-kicker :deep(button:is(:hover, :focus-visible, [aria-expanded="true"], .scheduled)) {
+.detail-kicker :deep(button:is(:hover, :focus-visible, [aria-expanded="true"])) {
   background: var(--wao-bg-hover);
   color: var(--wao-primary-text);
 }
@@ -2958,7 +2914,7 @@ async function uploadAttachment(event: Event) {
 @media (pointer: coarse) {
   .detail-kicker :deep(button), .props .prop-row > :is(button, input) { min-height: 44px; }
   .c-op { opacity: 1; min-width: 44px; min-height: 44px; }
-  .work-item-type, .props button, .props :deep(select), .props :deep(input), .detail-subtasks :deep(button), .detail-subtasks :deep(form input) { min-height: 44px; }
+  .detail-kicker :deep(.task-labels > button), .props button, .props :deep(select), .props :deep(input), .detail-subtasks :deep(button), .detail-subtasks :deep(form input) { min-height: 44px; }
 }
 .state-pill.sm { cursor: inherit; }
 .task-hierarchy-links { padding: 8px 24px; border-bottom: 1px solid var(--wao-line); font-size: var(--wao-font-body); }

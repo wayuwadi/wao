@@ -183,7 +183,8 @@ describe('TaskDrawer', () => {
     await waitFor(w, '.md-body')
     expect(w.get('.inline-subs').isVisible()).toBe(true)
     expect(w.get('[data-section="subtasks"]').text()).toBe('子任务 1')
-    expect(w.find('.detail-properties [aria-label="任务重复与提醒"]').exists()).toBe(true)
+    expect(w.find('.detail-properties [aria-label="任务重复与提醒"]').exists()).toBe(false)
+    expect(w.findComponent({ name: 'TaskAlarmButton' }).exists()).toBe(false)
     expect(w.get('.detail-scroll').element.lastElementChild).toBe(w.get('section[aria-label="评论"]').element)
     expect((w.get('.md-body').element as HTMLElement).style.minHeight).toBe('144px')
     const editor = w.get('.md-body').element
@@ -800,18 +801,18 @@ describe('TaskDrawer', () => {
     expect(ui.openTaskSubId).toBeNull()
     removeTask.mockRestore()
   })
-  it('类型选择器使用带图标的菜单，保存到原任务字段', async () => {
+  it('详情只保留标签和属性入口，原有工作项类型与截止日期不变', async () => {
+    const task = data.taskById(taskId)!
+    task.workItemType = 'requirement'
+    task.due = '2030-01-02'
     ui.openTask(taskId)
-    const w = mountDrawer(); await flushPromises()
-    await w.get('[aria-label="工作项类型"]').trigger('click')
-    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-    expect(options.find(button => button.getAttribute('aria-checked') === 'true')?.textContent).toBe('任务')
-    expect(document.querySelector('[role="menuitemradio"] .ri-check-line')).toBeNull()
-    expect(options.every(button => button.querySelector('.work-item-type-label'))).toBe(true)
-    const requirement = options.find(button => button.textContent?.includes('需求'))!
-    requirement.click(); await flushPromises()
-    expect(data.taskById(taskId)!.workItemType).toBe('requirement')
-    expect(w.get('[aria-label="工作项类型"]').text()).toContain('需求')
+    const w = mountDrawer()
+    await flushPromises()
+    expect(w.find('.detail-kicker .task-labels').exists()).toBe(true)
+    expect(w.find('[aria-label="工作项类型"], [aria-label="AI 指令更新任务"], .alarm-button').exists()).toBe(false)
+    expect(w.get('.detail-properties').text()).not.toMatch(/时间规则|重复与提醒/)
+    expect(w.get('.detail-properties .date-input.due').element).toHaveProperty('value', task.due)
+    expect(task.workItemType).toBe('requirement')
   })
   it('默认展示概览并展开属性，点击子任务后在弹框主区切成子任务详情', async () => {
     const subId = data.addSub(taskId, '扫描身份证')!
@@ -824,7 +825,7 @@ describe('TaskDrawer', () => {
     expect(w.get('.overview-description .md-body').isVisible()).toBe(true)
     // 只看右侧栏——「自定义属性」这几个字也出现在种子数据的评论里，全局断言会误判
     expect(w.find('.props').text()).toContain('自定义属性')
-    expect(w.find('.type-line').text()).toContain('任务')
+    expect(w.find('.type-line').exists()).toBe(false)
     expect(w.findAll('.crumb-item')).toHaveLength(1)
 
     await w.find('.inline-sub .sub-open').trigger('click')
