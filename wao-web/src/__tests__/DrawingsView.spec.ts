@@ -2,15 +2,16 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { routerKey, routeLocationKey } from 'vue-router'
+import { createMemoryHistory, createRouter, routerKey, routeLocationKey } from 'vue-router'
 import { pageVisibleKey } from '@/composables/pageVisibility'
+import { useDataStore } from '@/stores/data'
 import DrawingsView from '@/views/DrawingsView.vue'
 import DrawingCanvas from '@/components/drawings/DrawingCanvas.vue'
 import DrawingShareDialog from '@/components/drawings/DrawingShareDialog.vue'
 import { apiDeleteDoc } from '@/api/board'
 vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ userId: 'member-a' }) }))
 import {
-  fetchDrawing,
+  collectDrawing, fetchDrawing,
   deleteDrawing,
   fetchDrawingGroups, createDrawingGroup, moveDrawing, copyDrawing, createDrawing, saveDrawingOrder,
   fetchDrawings,
@@ -27,7 +28,7 @@ vi.mock('@/api/board', async (importOriginal) => ({
 }))
 
 vi.mock('@/api/drawings', () => ({
-  createDrawing: vi.fn(),
+  collectDrawing: vi.fn(), createDrawing: vi.fn(),
   fetchDrawingGroups: vi.fn().mockResolvedValue({ groups: [], assignments: [] }),
   createDrawingGroup: vi.fn(), renameDrawingGroup: vi.fn(), moveDrawing: vi.fn(), copyDrawing: vi.fn(), saveDrawingOrder: vi.fn(),
   deleteDrawing: vi.fn(),
@@ -137,6 +138,49 @@ describe('个人草图优化', () => {
       { revision: 4, createdAt: '2026-08-12T09:50:00' },
       { revision: 3, createdAt: '2026-08-12T09:40:00' },
     ])
+  })
+
+  it('收录之前保存最后一笔，失败保持选择，成功后两处定位到同一画板', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/drawings', component: DrawingsView }, { path: '/knowledge', component: { template: '<div />' } },
+    ] })
+    await router.push('/drawings?drawing=dr1')
+    const data = useDataStore()
+    data.kbs = [{ id: 'work', name: '设计库', folders: [{ id: 'folder', name: '产品', docs: [] }] }] as never
+    const w = mount(DrawingsView, { attachTo: document.body, props: { inWorkspace: true }, global: { plugins: [router] } })
+    try {
+      await flushPromises()
+      const scene = '{"elements":[{"id":"changed"}]}'
+      w.getComponent(DrawingCanvas).vm.$emit('change', scene)
+      vi.mocked(saveDrawing).mockResolvedValueOnce(drawing({ revision: 6, sceneJson: scene }))
+      vi.mocked(collectDrawing).mockRejectedValueOnce(Error('知识库目录已变更')).mockResolvedValueOnce({
+        id: 'd', title: '测试草图', pageType: 'drawing', drawingId: 'dr1', kbId: 'work', folderId: 'folder', blocks: [],
+      } as never)
+      await w.get('.knowledge-link').trigger('click')
+      await flushPromises()
+      const select = async (index: number, value: string) => {
+        const el = document.querySelectorAll<HTMLSelectElement>('.collect-form select')[index]!
+        el.value = value
+        el.dispatchEvent(new Event('change'))
+        await flushPromises()
+      }
+      await select(0, 'work')
+      await select(1, 'folder')
+      const save = () => document.querySelector<HTMLButtonElement>('.dialog-footer button:last-child')!.click()
+      save()
+      await flushPromises()
+      expect(saveDrawing).toHaveBeenCalledWith('dr1', scene, 5)
+      expect(collectDrawing).toHaveBeenCalledWith('dr1', { kbId: 'work', folderId: 'folder', revision: 6 })
+      expect(document.querySelector('.collect-form [role=alert]')?.textContent).toContain('目录已变更')
+      save()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toMatchObject({ kb: 'work', doc: 'd' })
+      expect(data.kbs[0]!.folders[0]!.docs).toEqual(['d'])
+      expect(data.docById('d')?.drawingId).toBe('dr1')
+      expect(w.get('.knowledge-link').text()).toContain('在知识库定位')
+      expect(w.get('.file-open').text()).toContain('设计库')
+      expect(createDrawing).not.toHaveBeenCalled()
+    } finally { w.unmount() }
   })
 
   it('独立窗口交接前提交最后一笔，遇到冲突则保留画板及本机草稿', async () => {

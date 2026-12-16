@@ -473,7 +473,7 @@ describe('知识库工作区', () => {
     expect(wrapper.get('.libraries').isVisible()).toBe(false)
     expect(wrapper.get('.home-directory').isVisible()).toBe(false)
     await wrapper.get('.mobile-toolbar button:first-child').trigger('click')
-    await wrapper.findAll('.library-list button')[1]!.trigger('click'); await flushPromises()
+    await wrapper.get('.library-entry .library-row').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query.kb).toBeTruthy()
     expect(wrapper.get('.libraries').isVisible()).toBe(false)
     const editor = wrapper.get('.editor').element

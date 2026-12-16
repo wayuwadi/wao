@@ -117,6 +117,13 @@ public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
     int renameOwned(@Param("id") String id, @Param("ownerMemberId") String ownerMemberId,
             @Param("title") String title, @Param("updatedAt") LocalDateTime updatedAt);
 
+    /** 锁定本人未删除的原件，避免并发收录产生多篇文档。 */
+    @Select("""
+            SELECT id, title, revision, knowledge_doc_id AS doc_id FROM drawing_file
+            WHERE id = #{id} AND owner_member_id = #{memberId} AND deleted_at IS NULL FOR UPDATE
+            """)
+    DrawingFileEntity lockOwnedForCollection(@Param("id") String id, @Param("memberId") String memberId);
+
     @Update("UPDATE drawing_file SET knowledge_doc_id = #{docId} WHERE id = #{id} AND owner_member_id = #{memberId} AND knowledge_doc_id IS NULL AND deleted_at IS NULL")
     int linkDocument(@Param("id") String id, @Param("docId") String docId, @Param("memberId") String memberId);
 

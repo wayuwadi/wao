@@ -95,7 +95,7 @@ describe('聊天链接', () => {
     await router.push(key)
     await flushPromises()
     expect(view.get('.custom-link .wao-action-icon').classes()).toContain('is-selected')
-    expect(view.get('button.item[aria-label="小记"]').attributes('aria-current')).toBeUndefined()
+    expect(view.get('button.item[aria-label="知识库"]').attributes('aria-current')).toBeUndefined()
     await router.push('/todo')
     await flushPromises()
     expect(view.get('.custom-link .wao-action-icon').classes()).toContain('is-unselected')

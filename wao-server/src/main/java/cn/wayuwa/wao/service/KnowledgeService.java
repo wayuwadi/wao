@@ -591,6 +591,27 @@ public class KnowledgeService {
      */
     @Transactional
     public DocDto createDoc(CreateDocRequest req, String author) {
+        return createDoc(req, author, null);
+    }
+
+    /** 调用方在同一事务中持有个人草图行锁。重试只返回原位置，不能借收录移动文档。 */
+    DocDto collectDrawing(cn.wayuwa.wao.domain.DrawingFileEntity file, String memberId,
+                          String kbId, String folderId, int revision) {
+        requireEditableDirectory(requireKb(kbId));
+        if (file.getDocId() != null) {
+            var doc = requireDoc(file.getDocId());
+            if (!kbId.equals(doc.getKbId()) || !folderId.equals(doc.getFolderId())
+                    || !file.getId().equals(doc.getDrawingId()) || doc.getArchivedAt() != null)
+                throw new ConflictException("该草图已存入知识库，请刷新后查看原位置");
+            return toDto(doc);
+        }
+        if (file.getRevision() != revision)
+            throw new ConflictException("草图已在其他窗口修改，请重新打开后再存入知识库");
+        return createDoc(new CreateDocRequest(kbId, folderId, file.getTitle(), null, null, null, "drawing"),
+                memberId, file.getId());
+    }
+
+    private DocDto createDoc(CreateDocRequest req, String author, String existingDrawingId) {
         if (noteAssetPrivacy != null) noteAssetPrivacy.requireReferencedAccess(req);
         if(noteAiManaged!=null&&author!=null&&NOTES_KB_ID.equals(req.kbId()))noteAiManaged.lockActor(author);
         KbEntity kb = requireKb(req.kbId());
@@ -630,8 +651,11 @@ public class KnowledgeService {
             DocEntity entity = requireDoc(created.id());
             entity.setPageType(pageType);
             if (KnowledgeSheetContent.isWorkbook(content)) applyRichContent(entity, content);
-            if ("drawing".equals(pageType)) entity.setDrawingId(drawingFiles.create(new cn.wayuwa.wao.dto.CreateDrawingFileRequest(title), author).id());
-            docMapper.updateById(entity);
+            if ("drawing".equals(pageType)) {
+                entity.setDrawingId(existingDrawingId != null ? existingDrawingId
+                        : drawingFiles.create(new cn.wayuwa.wao.dto.CreateDrawingFileRequest(title), author).id());
+            }
+            if (docMapper.updateById(entity) != 1) throw new ConflictException("文档已变化，请刷新后重试");
             if (entity.getDrawingId() != null) drawingFiles.linkDocument(entity.getDrawingId(), entity.getId(), author);
             return toDto(entity);
         }

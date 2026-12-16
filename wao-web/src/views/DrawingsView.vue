@@ -29,6 +29,8 @@ import { useDrawingLibraryStore } from '@/stores/drawingLibrary'
 import { useConfirmAction } from '@/composables/confirmAction'
 import { loadOfficialDrawingLibrary, officialDrawingLibraryUrl } from '@/utils/drawingLibraryCatalog'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import type { Doc } from '@/types'
+import KnowledgeCollectDialog from '@/components/knowledge/KnowledgeCollectDialog.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -95,7 +97,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean }>()
+const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -138,11 +140,18 @@ function localDrawings() {
 const files = ref<DrawingFileSummary[]>(localDrawings()?.list() ?? [])
 const hasNativeDirectory = files.value.length > 0
 const initialGroups = localDrawings()?.groups
-const visibleFiles = computed(() =>
-  files.value.filter((file) =>
-    file.title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase()),
-  ),
-)
+const originFilter = ref('全部')
+function drawingOrigin(file: DrawingFileSummary) {
+  return file.kbId ? data.kbById(file.kbId)?.name || '知识库' : '个人草图'
+}
+const visibleFiles = computed(() => {
+  const term = search.value.trim().toLocaleLowerCase()
+  return files.value.filter(file => {
+    if (originFilter.value !== '全部' && !!file.docId !== (originFilter.value === '知识库')) return false
+    return !term || file.title.toLocaleLowerCase().includes(term)
+      || (props.inWorkspace && drawingOrigin(file).toLocaleLowerCase().includes(term))
+  })
+})
 const recentFiles = computed(() => files.value.slice().sort((a, b) => byOrder('f', a, b)).slice(0, 3))
 const groups = ref<DrawingGroup[]>(initialGroups?.groups.slice() ?? [])
 const assignments = ref<Record<string, string>>(Object.fromEntries((initialGroups?.assignments ?? []).map(item => [item.fileId, item.groupId])))
@@ -268,7 +277,7 @@ async function saveDialog() {
       if (dialogTarget.value === activeId.value && !(await settleEdits())) throw new Error(error.value || '请先保存当前修改')
       const renamed = await renameDrawing(dialogTarget.value, name)
       if (!sameOwner()) return
-      updateSummary(renamed)
+      updateRenamedDrawing(renamed)
       if (current.value?.id === renamed.id) { current.value = { ...current.value, title: renamed.title, updatedAt: renamed.updatedAt }; titleDraft.value = renamed.title }
     }
     if (sameOwner()) dialogMode.value = null
@@ -556,6 +565,12 @@ const syncMeta = computed(
       conflict: { text: '云端已有新版本，未覆盖', icon: 'ri-git-merge-line' },
     })[syncState.value],
 )
+
+function updateRenamedDrawing(file: DrawingFileSummary) {
+  updateSummary(file)
+  // 关联画板改名也会递增文档修订，重新读取以免标题与修订不匹配。
+  if (file.docId && data.apiLive && !data.docPending(file.docId)) void data.ensureDocLoaded(file.docId)
+}
 
 function updateSummary(file: DrawingFile | DrawingFileSummary) {
   const { id, title, revision, createdAt, updatedAt, kbId, docId } = file
@@ -1254,7 +1269,7 @@ async function performSaveTitle() {
   try {
     const renamed = await renameDrawing(current.value.id, title)
     if (!sameOwner()) return
-    updateSummary(renamed)
+    updateRenamedDrawing(renamed)
     if (current.value?.id === renamed.id) {
       current.value = { ...current.value, title: renamed.title, updatedAt: renamed.updatedAt }
       titleDraft.value = renamed.title
@@ -1641,8 +1656,9 @@ async function refreshOnReturn() {
       titleDraft.value = remote.title; updateSummary(remote)
       canvasKey.value = `${id}:${++canvasGeneration}`
       void loadVersions(id)
-    } else if (remote.title !== current.value.title || !current.value.createdAt || remote.canShare !== current.value.canShare) {
-      current.value = { ...current.value, title: remote.title, createdAt: remote.createdAt, updatedAt: remote.updatedAt, canShare: remote.canShare }
+    } else if (remote.title !== current.value.title || !current.value.createdAt || remote.canShare !== current.value.canShare
+      || remote.docId !== current.value.docId || remote.kbId !== current.value.kbId) {
+      current.value = { ...current.value, docId: remote.docId, kbId: remote.kbId, title: remote.title, createdAt: remote.createdAt, updatedAt: remote.updatedAt, canShare: remote.canShare }
       titleDraft.value = remote.title; updateSummary(remote)
     }
   } catch (cause) {
@@ -1664,12 +1680,12 @@ async function refreshOnReturn() {
 async function refreshDirectoryOnReturn() {
   if (props.embedded || !sameOwner() || !pageVisible.value || actionBusy.value || groupLoading.value || groupError.value) return
   const token = backgroundRequest
-  const fileSnapshot = JSON.stringify(files.value.map(file => [file.id, file.title, file.revision, file.updatedAt]))
+  const fileSnapshot = JSON.stringify(files.value.map(file => [file.id, file.title, file.revision, file.updatedAt, file.docId, file.kbId]))
   const groupSnapshot = JSON.stringify([groups.value, assignments.value, order.value, orderRevision.value])
   try {
     const [freshFiles, freshGroups] = await Promise.all([fetchDrawings(), fetchDrawingGroups()])
     if (!sameOwner() || token !== backgroundRequest || !pageVisible.value || actionBusy.value || dragging.value || groupLoading.value || groupError.value
-      || fileSnapshot !== JSON.stringify(files.value.map(file => [file.id, file.title, file.revision, file.updatedAt]))
+      || fileSnapshot !== JSON.stringify(files.value.map(file => [file.id, file.title, file.revision, file.updatedAt, file.docId, file.kbId]))
       || groupSnapshot !== JSON.stringify([groups.value, assignments.value, order.value, orderRevision.value])) return
     files.value = freshFiles.sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     groups.value = freshGroups.groups
@@ -1723,6 +1739,35 @@ async function flushEmbedded() {
   await saveNow()
   if (dirty.value || conflict.value) throw new Error(error.value || '画板尚未保存，请重试')
 }
+const collection = shallowRef<{ kind: 'drawing'; id: string; title: string; flush: () => Promise<number> }>()
+async function openInKnowledge() {
+  const file = current.value
+  if (!file || !sameOwner() || !pageVisible.value) return
+  const flush = async () => {
+    if (!sameOwner() || current.value?.id !== file.id) throw new Error('草图已切换，请重新打开')
+    window.dispatchEvent(new Event('wao-flush-drawing'))
+    await nextTick()
+    await flushEmbedded()
+    if (!sameOwner() || current.value?.id !== file.id || !pageVisible.value) throw new Error('草图已切换，请重新打开')
+    return revision.value
+  }
+  if (!file.docId || !file.kbId) {
+    collection.value = { kind: 'drawing', id: file.id, title: file.title, flush }
+    return
+  }
+  try {
+    await flush()
+    await localRouter?.push({ path: '/knowledge', query: { kb: file.kbId, doc: file.docId, locate: '1' } })
+  } catch (cause) { toast(message(cause, '请先保存草图再跳转')) }
+}
+function onCollected(doc: Doc) {
+  if (!sameOwner() || !current.value || current.value.id !== doc.drawingId) return
+  ++backgroundRequest
+  current.value = { ...current.value, kbId: doc.kbId, docId: doc.id, title: doc.title }
+  titleDraft.value = doc.title
+  updateSummary(current.value)
+}
+watch(pageVisible, visible => { if (!visible) { collection.value = undefined; handledRouteDrawing = '' } })
 async function prepareWindowMove() {
   if (renamePromise) await renamePromise
   if (tabsBusy.value || actionBusy.value || creating.value || reloadingCloud.value || photoOpen.value ||
@@ -1746,8 +1791,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   <section
     ref="page"
     class="drawings-page"
-    :class="{ 'wao-page-frame': !embedded, 'sidebar-open': sidebarOpen, embedded }"
+    :class="{ 'wao-page-frame': !embedded && !inWorkspace, 'in-workspace': inWorkspace, 'sidebar-open': sidebarOpen, embedded }"
   >
+    <KnowledgeCollectDialog v-if="collection" :source="collection" @close="collection = undefined" @saved="onCollected" />
     <ContextActionMenu ref="contextMenu" />
     <DrawingTidyDialog
       v-if="tidyDialog && tidyCanvas"
@@ -1824,6 +1870,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
         ><i class="ri-camera-line create-icon" aria-hidden="true"></i>拍照转草图</WaoButton>
       </div>
 
+      <div v-if="inWorkspace" class="origin-filter" role="group" aria-label="草图来源">
+        <button v-for="label in ['全部', '个人草图', '知识库']" :key="label" type="button" :aria-pressed="originFilter === label" @click="originFilter = label">{{ label }}</button>
+      </div>
       <label class="file-search"
         ><i class="ri-search-line" aria-hidden="true"></i
         ><input v-model="search" type="search" aria-label="搜索草图" placeholder="搜索草图"
@@ -1841,7 +1890,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
       </div>
       <div v-else-if="!visibleFiles.length" class="list-state empty-list">
         <span>没有匹配的草图</span
-        ><WaoButton variant="ghost" @click="search = ''">清除搜索</WaoButton>
+        ><WaoButton variant="ghost" @click="search = ''; originFilter = '全部'">清除搜索</WaoButton>
       </div>
       <div v-if="backgroundNotice" class="group-error" role="status">{{ backgroundNotice }} <button type="button" @click="refreshDirectoryOnReturn">重试</button></div>
       <div v-if="groupError" class="group-error" role="alert">{{ groupError }} <button type="button" @click="loadGroups">重试</button></div>
@@ -1874,7 +1923,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             @click="openFile(file.id)"
           >
             <i class="ri-artboard-line file-icon" aria-hidden="true"></i>
-            <span class="file-main"><strong>{{ file.title }}</strong></span>
+            <span class="file-main"><strong>{{ file.title }}</strong><small v-if="inWorkspace">{{ drawingOrigin(file) }} · {{ new Date(file.updatedAt).toLocaleDateString('zh-CN') }}</small></span>
           </button>
           <button type="button" class="file-menu" :aria-label="`${file.title}的操作`" @click="menuFromButton($event, file)"><i class="ri-more-line"></i></button>
         </div>
@@ -1955,7 +2004,12 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
           <span class="edited-at">编辑于 {{ new Date(current.updatedAt).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) }}</span>
           <button class="icon-button rename-current" :aria-label="`重命名 ${current.title}`" title="重命名" :disabled="renaming || transitioning || !!deletingId" @click="startTitleEdit"><i class="ri-pencil-line" aria-hidden="true" /></button>
           <button v-if="!current.docId && !embedded" class="icon-button" :aria-label="`删除 ${current.title}`" title="删除" :disabled="transitioning || !!deletingId" @click="confirmRemoveFile(current)"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
-          <a v-if="current.docId && current.kbId && !embedded" :href="`/kb/${current.kbId}?doc=${current.docId}`" title="在知识库查看" aria-label="在知识库查看"><i class="ri-book-open-line" aria-hidden="true" /></a>
+          <button v-if="inWorkspace" class="knowledge-link" type="button" :disabled="tabsBusy || !!deletingId"
+            :title="current.docId ? '在知识库定位' : '存入知识库'" :aria-label="current.docId ? '在知识库定位' : '存入知识库'" @click="openInKnowledge">
+            <i :class="current.docId ? 'ri-book-open-line' : 'ri-book-marked-line'" aria-hidden="true" />
+            <span>{{ current.docId ? '在知识库定位' : '存入知识库' }}</span>
+          </button>
+          <a v-else-if="current.docId && current.kbId && !embedded" :href="`/kb/${current.kbId}?doc=${current.docId}`" title="在知识库查看" aria-label="在知识库查看"><i class="ri-book-open-line" aria-hidden="true" /></a>
         </div>
         <details v-if="current" :key="current.id" ref="versionMenu" class="version-menu" @toggle="loadVersions()">
           <summary aria-label="版本" :title="loadingVersions ? '正在读取版本' : '查看最近三个版本'">
@@ -2208,6 +2262,13 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .sync-popover button { background: transparent; border: 0; color: var(--wao-primary-text); font: inherit; cursor: pointer; }
 
 .drawing-meta { display:flex; align-items:center; gap:2px; color:var(--wao-text-3); font-size:var(--wao-font-caption); }
+.origin-filter { display: flex; gap: 4px; }
+.origin-filter button, .knowledge-link { border: 0; padding: 0; background: transparent; cursor: pointer; display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 4px; min-height: 32px; border-radius: var(--wao-radius-control); font-size: var(--wao-font-help); white-space: nowrap; color: var(--wao-text-2); }
+.origin-filter button[aria-pressed=true], .knowledge-link { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+.knowledge-link { min-width: 32px; padding-inline: var(--wao-space-1); }
+.origin-filter button:hover, .knowledge-link:hover { background: var(--wao-bg-hover); }
+.file-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+@container drawing-workspace (max-width: 840px) { .knowledge-link span { display: none; } }
 .drawing-meta a { color:var(--wao-primary-text); }
 .edited-at { white-space:nowrap; }
 

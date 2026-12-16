@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -33,9 +33,17 @@ import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import { useNarrowWorkspace } from '@/composables/viewport'
 
+import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
+const NotesView = defineAsyncComponent(() => import('./NotesView.vue'))
+const DrawingsView = defineAsyncComponent(() => import('./DrawingsView.vue'))
+const shortcuts = [
+  { id: 'notes', label: '小记', icon: 'ri-sticky-note-line' },
+  { id: 'drawings', label: '草图', icon: 'ri-artboard-line' },
+] as const
 const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore()
 const now = useNow(60_000)
-const selected = computed(() => String(route.params.id || route.query.kb || ''))
+const section = computed(() => shortcuts.find(item => item.id === route.name))
+const selected = computed(() => section.value ? '' : String(route.params.id || route.query.kb || ''))
 const selectedName = computed(() => data.kbById(selected.value)?.name || '全部内容')
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
@@ -232,7 +240,7 @@ function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeB
 }
 watch([pageVisible, () => route.fullPath], () => { libraryMenu.value?.close(); chatDocument.value = '' })
 function onShortcut(event: KeyboardEvent) {
-  if (selected.value || creating.value || confirmation.value || event.isComposing || event.altKey || event.shiftKey) return
+  if (!pageVisible.value || section.value || selected.value || creating.value || confirmation.value || event.isComposing || event.altKey || event.shiftKey) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'j') {
     event.preventDefault(); closeMobile()
     void nextTick(() => { searchInput.value?.focus(); searchInput.value?.select() })
@@ -282,8 +290,8 @@ async function create() {
 <template>
   <div ref="workspace" class="knowledge-workspace bounded-workspace" :class="{ 'document-focused': documentFocus }">
     <div v-if="narrow && !documentFocus" class="mobile-workspace-bar mobile-toolbar" role="navigation" aria-label="知识库浏览">
-      <button ref="mobileLibraryButton" type="button" aria-label="选择知识库" :aria-controls="`${paneId}-libraries`" :aria-expanded="mobileLibrary" @click="toggleLibraries"><i class="ri-book-2-line" aria-hidden="true" /><span>{{ selectedName }}</span><i class="ri-arrow-down-s-line" aria-hidden="true" /></button>
-      <button v-if="!selected" ref="mobileDirectoryButton" type="button" aria-label="查看全部目录" :aria-controls="`${paneId}-directory`" :aria-expanded="mobileDirectory" @click="toggleDirectory"><i class="ri-list-check" aria-hidden="true" />目录</button>
+      <button ref="mobileLibraryButton" type="button" aria-label="选择知识库" :aria-controls="`${paneId}-libraries`" :aria-expanded="mobileLibrary" @click="toggleLibraries"><i class="ri-book-2-line" aria-hidden="true" /><span>{{ section?.label || selectedName }}</span><i class="ri-arrow-down-s-line" aria-hidden="true" /></button>
+      <button v-if="!selected && !section" ref="mobileDirectoryButton" type="button" aria-label="查看全部目录" :aria-controls="`${paneId}-directory`" :aria-expanded="mobileDirectory" @click="toggleDirectory"><i class="ri-list-check" aria-hidden="true" />目录</button>
       <button type="button" class="mobile-add" aria-label="新增知识库" @click="startCreate"><i class="ri-add-line" aria-hidden="true" /></button>
       <button type="button" aria-label="知识库回收站" @click="trashOpen = true"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
     </div>
@@ -296,7 +304,9 @@ async function create() {
         <button type="button" class="pane-toggle icon-button" :aria-label="librariesExpanded ? '收起知识库清单' : '展开知识库清单'" :aria-expanded="librariesExpanded" @click="toggleLibraries"><i class="ri-side-bar-line" aria-hidden="true" /></button>
       </header>
       <nav v-show="librariesExpanded" v-scroll-indicator class="library-list" aria-label="选择知识库">
-        <button type="button" class="library-row" @contextmenu="showLibraryMenu($event)" :class="{ active: !selected }" :aria-current="!selected ? 'page' : undefined" @click="open()"><i class="ri-home-4-line" aria-hidden="true" /><span>全部内容</span><small>{{ totalDocuments }}</small></button>
+        <KnowledgeQuickLinks :shortcuts="shortcuts" @navigate="closeMobile()" />
+        <div class="library-separator" />
+        <button type="button" class="library-row" @contextmenu="showLibraryMenu($event)" :class="{ active: !selected && !section }" :aria-current="!selected && !section ? 'page' : undefined" @click="open()"><i class="ri-home-4-line" aria-hidden="true" /><span>全部内容</span><small>{{ totalDocuments }}</small></button>
         <p class="navigation-label">我的知识库 <span>{{ libraries.length }}</span></p>
         <div v-for="item in libraryEntries" :key="item.kb.id" class="library-entry">
           <div class="library-heading">
@@ -326,7 +336,7 @@ async function create() {
       </nav>
       <PaneResizeHandle v-if="!narrow && librariesExpanded && !documentFocus" :storage-key="`wao:knowledge-list-width:${session.account?.accountId ?? ''}:${session.userId}`" label="知识库清单宽度" :default-width="defaultLibraryWidth" :max="520" @resize="libraryWidth = $event" />
     </aside>
-    <aside v-if="!selected" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
+    <aside v-if="!selected && !section" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
       <header class="directory-header"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
       <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
         <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
@@ -339,7 +349,9 @@ async function create() {
       </div>
     </aside>
     <main class="workspace-content" :inert="mobileNavigationOpen || undefined">
-      <KbDetailView ref="detail" v-if="selected" :narrow="narrow"
+      <NotesView v-if="section?.id === 'notes'" gallery />
+      <DrawingsView v-else-if="section?.id === 'drawings'" in-workspace />
+      <KbDetailView ref="detail" v-else-if="selected" :narrow="narrow"
         :navigation-hidden="mobileNavigationOpen" @focus-change="documentFocus = $event" />
       <section v-else v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
         <div class="home-inner">
@@ -400,11 +412,12 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .pane-toggle { min-width: 36px; min-height: 36px; }
 .collapsed .pane-toggle { min-width: 44px; min-height: 44px; }
 .library-list { overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 0 var(--wao-space-1) var(--wao-space-2); }
-.library-row { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; text-align: left; flex-shrink: 0; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; }
-.library-row:hover { background: var(--wao-bg-hover); }
-.library-row.active { background: var(--wao-bg-hover-2); color: var(--wao-text); font-weight: var(--wao-weight-heading); }
-.library-row > i { flex-shrink: 0; font-size: var(--wao-font-section); }
-.library-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-list :deep(.library-row) { font: inherit; color: inherit; cursor: pointer; display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; text-align: left; flex-shrink: 0; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; }
+.library-separator { flex: none; border-top: 1px solid var(--wao-line); margin: var(--wao-space-1); }
+.library-list :deep(.library-row:hover) { background: var(--wao-bg-hover); }
+.library-list :deep(.library-row.active) { background: var(--wao-bg-hover-2); color: var(--wao-text); font-weight: var(--wao-weight-heading); }
+.library-list :deep(.library-row > i) { flex-shrink: 0; font-size: var(--wao-font-section); }
+.library-list :deep(.library-row span) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-heading { display: flex; align-items: center; }
 .library-heading .library-row { flex: 1; min-width: 0; }
 .library-more { flex-basis: 44px; min-height: 44px; }
@@ -421,7 +434,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .tree-library-title { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; font-weight: var(--wao-weight-heading); }
 .tree-library-title:hover { background: var(--wao-bg-hover); }
 .tree-library-title span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
+.workspace-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; container: kb-workspace / inline-size; }
 .workspace-content :deep(.kb-detail) { height: 100%; }
 .knowledge-home { height: 100%; overflow: auto; padding: var(--wao-space-2); background: var(--wao-bg-sub); }
 .home-inner { max-width: 1080px; min-height: 100%; margin-inline: auto; background: var(--wao-bg-card); border-radius: var(--wao-radius-card); padding: clamp(16px, 4cqi, 48px) clamp(16px, 6cqi, 72px); }
@@ -495,5 +508,5 @@ time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink
   .library-count { font-size: var(--wao-font-caption); }
 }
 @container app-main (max-width: 390px) { .recent-row button { flex-wrap: wrap; gap: var(--wao-space-1); } .recent-row time { margin-left: 24px; } }
-@media (pointer: coarse) { .icon-button, .pane-toggle, .library-row, .home-views button, .tree-library-title, .library-title, .index-row button { min-height: 44px; } }
+@media (pointer: coarse) { .icon-button, .pane-toggle, .library-list :deep(.library-row), .home-views button, .tree-library-title, .library-title, .index-row button { min-height: 44px; } }
 </style>

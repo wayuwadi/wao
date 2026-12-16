@@ -91,6 +91,14 @@ public class DrawingFileService {
         return dto(entity, memberId);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public cn.wayuwa.wao.dto.DocDto collect(String id, String memberId, String kbId, String folderId, int revision) {
+        var file = mapper.lockOwnedForCollection(id, memberId);
+        if (file == null) throw notFound();
+        return KnowledgeAccessService.asMember(memberId,
+                () -> knowledge.collectDrawing(file, memberId, kbId, folderId, revision));
+    }
+
     public void linkDocument(String id, String docId, String memberId) {
         if (mapper.linkDocument(id, docId, memberId) != 1) throw new BadRequestException("关联知识库画板失败");
     }

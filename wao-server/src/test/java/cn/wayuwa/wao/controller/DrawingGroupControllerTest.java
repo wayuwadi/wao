@@ -11,6 +11,20 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class DrawingGroupControllerTest {
+    @Test void collectRequiresSignedInOwnerAndForwardsTargetAndRevision() {
+        var files = mock(DrawingFileService.class);
+        var current = mock(CurrentMember.class);
+        var request = mock(HttpServletRequest.class);
+        var controller = new DrawingFileController(files, current);
+        var target = new DrawingFileController.CollectRequest("kb", "folder", 3);
+        assertThatThrownBy(() -> controller.collect("dr1", target, request))
+                .isInstanceOf(cn.wayuwa.wao.common.UnauthorizedException.class);
+        verifyNoInteractions(files);
+        when(current.id(request)).thenReturn("m1");
+        controller.collect("dr1", target, request);
+        verify(files).collect("dr1", "m1", "kb", "folder", 3);
+    }
+
     @Test void movingRequiresBothFileAccessAndMembersOwnGroup() {
         var files = mock(DrawingFileService.class);
         var current = mock(CurrentMember.class);

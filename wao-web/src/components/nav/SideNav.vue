@@ -13,7 +13,6 @@ import WaoLogo from '@/components/WaoLogo.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
-import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useConversations } from '@/stores/conversations'
 import { avatarUrl } from '@/api/conversations'
@@ -36,7 +35,6 @@ const route = useRoute()
 const router = useRouter()
 const isMobile = useIsMobile()
 const localHost = desktopHost()
-const drawings = useDrawingWindow()
 const windows = useFloatingTabsStore()
 const avatar = computed(() => {
   const version = conversations.state.people.find(person => person.memberId === session.userId)?.avatarVersion
@@ -72,7 +70,12 @@ function toggleNavigation() {
 }
 const menuRef = ref<HTMLElement | null>(null)
 const activeLink = computed(() => linkTabs.links.find(link => link.path === route.fullPath))
-const activeItem = computed(() => activeLink.value ? undefined : route.meta.module)
+const menuItems = FIXED_NAV_IDS
+const activeItem = computed(() => {
+  if (activeLink.value) return undefined
+  const id = route.meta.module
+  return id === 'drawings' || id === 'notes' ? 'knowledge' : id
+})
 watch([isMobile, activeItem], () => {
   if (isMobile.value) void nextTick(() => menuRef.value?.querySelector<HTMLElement>('.item.active')
     ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
@@ -80,7 +83,6 @@ watch([isMobile, activeItem], () => {
 function go(id: NavItemId) {
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
-  if (id === 'drawings' && drawings.detached) return void drawings.show()
   if (windows.keys.includes(id)) return windows.float(id)
   emit('navigate')
   const target = id === 'communication' ? conversations.unreadTarget : undefined
@@ -174,7 +176,7 @@ function selectItem(id: NavItemId, event: MouseEvent) {
   if (id !== 'communication' || !event.detail || isMobile.value) return go(id)
   if (event.detail === 1) clickTimer = setTimeout(() => go(id), 240)
 }
-type WindowItem = 'communication' | 'drawings'
+type WindowItem = 'communication'
 function floatInWorkspace(id: WindowItem) {
   tabs.ensureBackground(moduleTab(id))
   windows.float(id)
@@ -184,10 +186,6 @@ async function openWindow(id: WindowItem) {
   const path = tabs.tabs.find(tab => tab.key === id)?.path
   const query = path ? router.resolve(path).query : {}
   try {
-    if (id === 'drawings' && window.waoDesktop?.drawingWindow) {
-      await drawings.open(typeof query.drawing === 'string' ? query.drawing : undefined)
-      return
-    }
     if (id === 'communication' && window.waoDesktop?.openCommunication) {
       const room = document.querySelector<HTMLElement>('[data-active-room]')?.dataset.activeRoom
       await window.waoDesktop.openCommunication(room || (typeof query.room === 'string' ? query.room : undefined))
@@ -197,23 +195,17 @@ async function openWindow(id: WindowItem) {
   if (owner === identity.value) floatInWorkspace(id)
 }
 function showWindowMenu(event: MouseEvent | KeyboardEvent, id: NavItemId) {
-  if (isMobile.value || (id !== 'communication' && id !== 'drawings')) return
+  if (isMobile.value || id !== 'communication') return
   event.preventDefault()
   if (busy.value) return
   clearTimeout(clickTimer)
   closePreview()
-  const detached = id === 'drawings' && drawings.detached
   const floating = windows.keys.includes(id)
   const actions: ContextAction[] = [{
     id: 'float', icon: 'ri-picture-in-picture-line',
-    label: detached ? '显示独立窗口' : floating ? '显示悬浮窗口' : '设为悬浮',
-    disabled: id === 'drawings' && drawings.moving,
+    label: floating ? '显示悬浮窗口' : '设为悬浮',
     run: () => floating ? windows.float(id) : openWindow(id),
   }]
-  if (detached) actions.push({
-    id: 'dock', label: '收回主窗口', icon: 'ri-login-box-line',
-    run: () => drawings.show({ type: 'close' }),
-  })
   void contextMenu.value?.openAt(event, moduleTab(id).label, actions)
 }
 function detach() {
@@ -300,7 +292,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 
     <nav ref="menuRef" class="menu" aria-label="主菜单">
       <div class="items">
-        <template v-for="id in FIXED_NAV_IDS" :key="id">
+        <template v-for="id in menuItems" :key="id">
         <button class="item"
           :aria-expanded="canPreview(id) ? preview === id : undefined"
           :aria-keyshortcuts="canPreview(id) ? 'ArrowDown' : undefined"

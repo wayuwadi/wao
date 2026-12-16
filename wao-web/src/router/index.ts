@@ -219,7 +219,7 @@ const router = createRouter({
         {
           path: 'notes',
           name: 'notes',
-          component: () => import('@/views/NotesView.vue'),
+          component: () => import('@/views/KnowledgeWorkspaceView.vue'),
           meta: { module: 'notes', tabKind: 'module' },
         },
         {
@@ -275,7 +275,7 @@ const router = createRouter({
         {
           path: 'drawings',
           name: 'drawings',
-          component: () => import('@/views/DrawingsView.vue'),
+          component: () => import('@/views/KnowledgeWorkspaceView.vue'),
           meta: { module: 'drawings', tabKind: 'module' },
         },
         {

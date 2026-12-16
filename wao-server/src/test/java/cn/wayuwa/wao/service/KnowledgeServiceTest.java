@@ -1716,6 +1716,7 @@ class KnowledgeServiceTest {
         java.util.concurrent.atomic.AtomicReference<DocEntity> inserted = new java.util.concurrent.atomic.AtomicReference<>();
         org.mockito.Mockito.doAnswer(call -> { inserted.set(call.getArgument(0)); return 1; }).when(docMapper).insert(any(DocEntity.class));
         when(docMapper.selectById(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> inserted.get());
+        when(docMapper.updateById(any(DocEntity.class))).thenReturn(1);
         var result = service.createDoc(new CreateDocRequest("k1", "f1", "", null, null, null, "spreadsheet"), "m1");
         assertThat(result.pageType()).isEqualTo("spreadsheet");
         assertThat(result.content().document().path("content").get(0).path("content").size()).isEqualTo(20);
@@ -1755,6 +1756,7 @@ class KnowledgeServiceTest {
         java.util.concurrent.atomic.AtomicReference<DocEntity> inserted = new java.util.concurrent.atomic.AtomicReference<>();
         org.mockito.Mockito.doAnswer(call -> { inserted.set(call.getArgument(0)); return 1; }).when(docMapper).insert(any(DocEntity.class));
         when(docMapper.selectById(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> inserted.get());
+        when(docMapper.updateById(any(DocEntity.class))).thenReturn(1);
         DrawingFileService drawings = mock(DrawingFileService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "drawingFiles", drawings);
         when(drawings.create(any(), eq("m1"))).thenReturn(new cn.wayuwa.wao.dto.DrawingFileDto("dr1", "画板", "{}", 1, null, null));
@@ -1764,4 +1766,32 @@ class KnowledgeServiceTest {
         verify(drawings).linkDocument("dr1", result.id(), "m1");
     }
 
+
+    @Test
+    void collectsOriginalDrawingOnlyOnceAndChecksRevisionAndDestination() {
+        when(kbMapper.selectById("k1")).thenReturn(kb("k1"));
+        when(folderMapper.selectById("f1")).thenReturn(folder("f1", "k1"));
+        when(folderMapper.selectById("foreign")).thenReturn(folder("foreign", "k2"));
+        when(kbMapper.selectById("kb-notes")).thenReturn(kb("kb-notes"));
+        var inserted = new AtomicReference<DocEntity>();
+        org.mockito.Mockito.doAnswer(call -> { inserted.set(call.getArgument(0)); return 1; }).when(docMapper).insert(any(DocEntity.class));
+        when(docMapper.selectById(anyString())).thenAnswer(call -> inserted.get());
+        when(docMapper.updateById(any(DocEntity.class))).thenReturn(1);
+        var drawings = mock(DrawingFileService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "drawingFiles", drawings);
+        var file = new cn.wayuwa.wao.domain.DrawingFileEntity();
+        file.setId("dr1"); file.setTitle("设计"); file.setRevision(4);
+        assertThatThrownBy(() -> service.collectDrawing(file,"m1","k1","f1",3)).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> service.collectDrawing(file,"m1","k1","foreign",4)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> service.collectDrawing(file,"m1","kb-notes","f1",4)).isInstanceOf(NotFoundException.class);
+        var result = service.collectDrawing(file,"m1","k1","f1",4);
+        assertThat(result.drawingId()).isEqualTo("dr1");
+        assertThat(result.title()).isEqualTo("设计");
+        file.setDocId(result.id());
+        assertThat(service.collectDrawing(file,"m1","k1","f1",4).id()).isEqualTo(result.id());
+        assertThatThrownBy(() -> service.collectDrawing(file,"m1","k1","other",4)).isInstanceOf(ConflictException.class);
+        verify(docMapper).insert(any(DocEntity.class));
+        verify(drawings).linkDocument("dr1", result.id(), "m1");
+        verify(drawings, never()).create(any(), any());
+    }
 }

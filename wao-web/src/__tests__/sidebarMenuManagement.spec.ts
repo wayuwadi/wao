@@ -12,7 +12,7 @@ import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
 vi.mock('@/api/system', () => ({ fetchExternalAppRegistry: vi.fn().mockResolvedValue({ apps: [] }) }))
-const labels = ['消息', '小记', '待办', '知识库', '资料', '草图', '密码本', '日程', '全部功能', '查词']
+const labels = ['消息', '待办', '知识库', '资料', '密码本', '日程', '全部功能', '查词']
 describe('统一主菜单', () => {
   beforeEach(() => {
     localStorage.clear(); setActivePinia(createPinia())

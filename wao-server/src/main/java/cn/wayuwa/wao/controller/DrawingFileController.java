@@ -56,6 +56,18 @@ public class DrawingFileController {
         return ApiResponse.ok(drawings.create(request, member(http)));
     }
 
+    public record CollectRequest(@jakarta.validation.constraints.NotBlank String kbId,
+                                 @jakarta.validation.constraints.NotBlank String folderId,
+                                 @jakarta.validation.constraints.Positive int revision) {}
+
+    @PostMapping("/{id}/knowledge")
+    public ApiResponse<cn.wayuwa.wao.dto.DocDto> collect(@PathVariable String id,
+            @Valid @RequestBody CollectRequest request, HttpServletRequest http) {
+        String memberId = currentMember.id(http);
+        if (memberId == null || memberId.isBlank()) throw new UnauthorizedException("请登录后再存入知识库");
+        return ApiResponse.ok(drawings.collect(id, memberId, request.kbId(), request.folderId(), request.revision()));
+    }
+
     @GetMapping("/{id}")
     public ApiResponse<DrawingFileDto> get(@PathVariable String id,
             @RequestParam(required = false) Integer knownRevision, HttpServletRequest http) {

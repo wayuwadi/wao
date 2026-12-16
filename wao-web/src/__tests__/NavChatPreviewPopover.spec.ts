@@ -22,6 +22,7 @@ function createTestRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' }, meta: { module: 'home' } },
+      { path: '/knowledge', component: { template: '<div />' }, meta: { module: 'knowledge' } },
       { path: '/notes', component: { template: '<div />' }, meta: { module: 'notes' } },
       { path: '/todo', component: { template: '<div />' }, meta: { module: 'todo' } },
       { path: '/communication', name: 'communication', component: { template: '<div />' }, meta: { module: 'communication' } },
@@ -285,20 +286,24 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('侧栏小记仅导航，任意页面悬停和方向键都不打开快写框', async () => {
+  it('知识库主入口只导航，任意页面悬停和方向键都不打开快写框', async () => {
     const router = createTestRouter()
     await router.push('/')
     seedUnreadConversations()
     const wrapper = mount(SideNav, { attachTo: document.body, global: { plugins: [router] } })
     try {
-      const button = wrapper.get('[aria-label="小记"]')
+      expect(wrapper.find('[aria-label="小记"]').exists()).toBe(false)
+      const button = wrapper.get('[aria-label="知识库"]')
       await button.trigger('mouseenter')
       await vi.advanceTimersByTimeAsync(160)
       await button.trigger('keydown', {key:'ArrowDown'})
       expect(document.querySelector('.nav-quick-popover[data-active]')).toBeNull()
       await button.trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/notes')
+      expect(router.currentRoute.value.path).toBe('/knowledge')
+      await router.push('/notes')
+      await flushPromises()
+      expect(button.attributes('aria-current')).toBe('page')
       await button.trigger('mouseenter')
       await button.trigger('keydown', { key: 'ArrowDown' })
       await vi.advanceTimersByTimeAsync(160)

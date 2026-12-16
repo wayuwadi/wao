@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import KnowledgeDocumentTabs from '@/components/knowledge/KnowledgeDocumentTabs.vue'
 import { DOCUMENT_EDITOR_FEATURES } from '@/config/documentEditor'
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useIsMobile } from '@/composables/viewport'
@@ -29,7 +30,7 @@ import { isColoredKnowledgeIcon } from '@/utils/knowledgeIcons'
  * 默认打开就能写（ADR-015）；阅读模式只关闭同一编辑器的输入，不重建正文。
  * 输入停顿即自动保存，右上角显示保存状态与此刻同在这篇文档里的人（ADR-017）。
  */
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
@@ -76,7 +77,13 @@ async function flushEmbeddedEditor() {
 }
 async function canSwitchDocument() {
   try {
+    if (documentEditor.value?.hasPendingUploads?.()) throw new Error('附件正在上传，完成后再切换文档')
     await flushEmbeddedEditor()
+    const id = docId.value
+    if (id && data.apiLive && data.docById(id) && (data.docConflicts[id] ||
+      (data.docPending(id) && (!await data.persistDocNow(id) || data.docPending(id))))) {
+      throw new Error('当前文档尚未保存，请先处理保存失败或版本冲突')
+    }
     return true
   } catch (cause) {
     toast(cause instanceof Error ? cause.message : '尚未保存，请重试后再切换', 'ri-error-warning-line')
@@ -105,6 +112,7 @@ const navigationComposition = useInputComposition()
 const directoryTrigger = ref<HTMLButtonElement | null>(null)
 const directoryPanel = ref<HTMLElement | null>(null)
 const outlinePanel = ref<HTMLElement | null>(null)
+const documentPanelId = useId()
 const documentPane = ref<HTMLElement | null>(null)
 const outlineVisible = computed(() => tocOpen.value && !focused.value)
 let paneObserver: ResizeObserver | undefined
@@ -182,6 +190,9 @@ function closeMobileDirectory() { closeDirectory() }
 const kb = computed(() => data.kbById(kbId.value))
 watch(kb, library => { if (!library) { focused.value = false; reading.value = false } })
 
+watch(() => [route.query.locate, route.query.doc], () => {
+  if (route.query.locate === '1' && route.query.doc) showDirectory()
+}, { immediate: true })
 const docId = ref<string | null>((route.query.doc as string) || null)
 let documentNavigationRequest = 0
 watch(docId, () => { tocOpen.value = false; focused.value = false; characterCount.value = 0; closeDirectory() })
@@ -307,7 +318,7 @@ const pageType = computed(() => base.value?.pageType ?? 'document')
 watch([titleEl, () => doc.value?.title, contentWidth, directoryCollapsed, focused], async () => { await nextTick(); fitTitle() }, { flush: 'post' })
 function pageIcon(id: string) { return ({ spreadsheet: 'ri-table-line', drawing: 'ri-artboard-line', document: 'ri-file-text-line' })[data.docById(id)?.pageType ?? 'document'] }
 const editingPrivateNote = computed(() => kbId.value === 'kb-notes' || base.value?.kbId === 'kb-notes')
-// 同一知识库仍复用一个页签，标题和地址指向当前文档，避免与“小记”模块同名。
+// 工作区路由只记录活动文档，文档页签单独保存在当前窗口。
 watch([() => data.docs[docId.value ?? '']?.title, () => kb.value?.name, docId], () => {
   if (!kb.value) return
   const title = data.docs[docId.value ?? '']?.title
@@ -479,6 +490,7 @@ watch(
       folderOpen[ancestor] = true
       ancestor = parents[ancestor]
     }
+
   },
   { immediate: true },
 )
@@ -521,7 +533,7 @@ async function selectDoc(id: string, recordVisit = false) {
   if (generation !== workspaceGeneration || request !== documentNavigationRequest) return
   flushCurrentDoc()
   docId.value = id
-  const location = { query: { ...route.query, doc: id } }
+  const location = { query: { ...route.query, doc: id, locate: undefined } }
   if (recordVisit) void router.push(location)
   else void router.replace(location)
 }
@@ -980,6 +992,12 @@ async function focusTreeNode(key: string) {
   const target = Array.from(treeElement.value?.querySelectorAll<HTMLElement>('[data-node]') ?? []).find(node => node.dataset.node === key)
   target?.focus({ preventScroll: true }); target?.scrollIntoView?.({ block: 'nearest' })
 }
+watch([docId, kb, () => route.query.locate], ([id, library, locate]) => {
+  if (id && library && locate === '1' && !isMobile.value) {
+    treeQuery.value = ''
+    void focusTreeNode('d:' + id)
+  }
+}, { immediate: true })
 async function showMoreTreeRows() {
   const firstNew = mixedRows.value[treeRenderLimit.value]?.key
   treeRenderLimit.value += 500
@@ -1685,6 +1703,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
     <!-- 文档区 -->
     <div ref="documentPane" class="document-pane" :inert="isMobile && mobileDirectoryOpen ? true : undefined" :class="{ 'content-narrow': contentWidth === 'narrow' && pageType === 'document', 'editor-workspace': pageType === 'spreadsheet' || pageType === 'drawing' }">
+          <KnowledgeDocumentTabs v-if="!editingPrivateNote && !focused" :panel-id="documentPanelId" />
           <div v-if="!docId" class="directory-home-bar">
             <button class="icon-act" title="复制知识库链接，仅有权限的成员可打开" aria-label="复制知识库链接" @click="copyLibraryLink"><i class="ri-links-line" /></button>
           </div>
@@ -1697,6 +1716,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
               <TaskLabelChip v-if="base?.auto" class="tag-auto" tag="自动沉淀" />
               <TaskLabelChip v-if="currentArchived" class="tag-archived" tag="已归档" />
             </div>
+            <button v-if="pageType === 'drawing' && base?.drawingId && !currentArchived" class="icon-act" type="button" title="在草图中查看" aria-label="在草图中查看" @click="router.push({ path: '/drawings', query: { drawing: base.drawingId } })"><i class="ri-artboard-line" /></button>
             <span v-if="saving || saveFailed || docSavedAt" class="document-save-status"><SaveHint :saving="saving" :saved-at="docSavedAt" :failed="saveFailed" /></span>
             <span v-else-if="base?.updated && pageType !== 'drawing'" class="document-save-status" :title="absoluteTime(base.updated)">更新于 {{ updatedLabel }}</span>
             <button v-if="pageType === 'document' && !reading" type="button" class="icon-act" aria-label="格式工具栏" :title="showFormatting ? '收起格式工具栏' : '展开格式工具栏'" :aria-expanded="showFormatting" @mousedown.prevent @click="showFormatting = !showFormatting"><i class="ri-font-size" aria-hidden="true"></i></button>
@@ -1780,7 +1800,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
       <div ref="toolbarHost" v-show="doc && pageType === 'document' && !reading && showFormatting" class="document-toolbar"></div>
       <div class="document-content" :class="{ 'has-outline': doc && outlineVisible && pageType === 'document' }">
-    <div ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId }" @scroll.passive="onDocScroll">
+    <div :id="documentPanelId" ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId }" @scroll.passive="onDocScroll">
       <div class="doc-wrap">
         <div class="doc-col">
           <section v-if="!docId" class="library-home" @contextmenu="openLibraryHomeMenu">
@@ -3113,4 +3133,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   .directory-toggle { z-index: 42; }
 }
 
+</style>
+
+<style scoped>
+.directory-collapsed .knowledge-tabs { padding-left: 52px; }
 </style>

@@ -92,4 +92,18 @@ class KnowledgeDrawingMapperIntegrationTest {
         assertThat(drawings.purgeTrash(deletedAt)).isOne();
         assertThat(drawings.listOwned("m1")).hasSize(1);
     }
+
+    @Test void collectsOnlyPersonalOriginalAndSharesSubsequentEdits() {
+        assertThat(drawings.lockOwnedForCollection("dr2", "m1")).isNull();
+        assertThat(drawings.lockOwnedForCollection("dr2", "m2").getRevision()).isEqualTo(1);
+        jdbc.update("INSERT INTO doc(id,kb_id,title,drawing_id) VALUES('d2','k1','收录的画板','dr2')");
+        assertThat(drawings.linkDocument("dr2","d2","m2")).isOne();
+        assertThat(drawings.lockOwnedForCollection("dr2","m2").getDocId()).isEqualTo("d2");
+        assertThat(drawings.linkDocument("dr2","d1","m2")).isZero();
+        var saved = drawings.findKnowledge("dr2");
+        assertThat(saved.getSceneJson()).isEqualTo("{}");
+        assertThat(drawings.saveScene(saved.getId(),"m2","{\"elements\":[]}",1,LocalDateTime.now())).isOne();
+        assertThat(drawings.findOwned("dr2","m2").getSceneJson()).isEqualTo("{\"elements\":[]}");
+        assertThat(drawings.listOwned("m2")).singleElement().satisfies(x -> assertThat(x.getDocId()).isEqualTo("d2"));
+    }
 }

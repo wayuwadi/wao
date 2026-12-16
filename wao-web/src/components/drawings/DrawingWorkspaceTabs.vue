@@ -3,7 +3,8 @@ import { vScrollIndicator } from '@/utils/scrollbar'
 import { computed, nextTick, ref, watch } from 'vue'
 
 const props = defineProps<{
-  tabs: { id: string; title: string }[]
+  tabs: { id: string; title: string; icon?: string }[]
+  label?: string
   activeId: string
   panelId: string
   busy: boolean
@@ -58,7 +59,7 @@ watch(() => props.tabs, async (tabs, previous) => {
 </script>
 
 <template>
-  <div ref="strip" v-scroll-indicator class="drawing-tabs" role="tablist" aria-label="草图页签"
+  <div ref="strip" v-scroll-indicator class="drawing-tabs" role="tablist" :aria-label="label || '草图页签'"
     @focusout="!strip?.contains($event.relatedTarget as Node | null) && (focusedId = '')">
     <div v-for="(tab, index) in tabs" :key="tab.id" class="drawing-tab" role="presentation"
       :class="{ selected: activeId === tab.id }">
@@ -66,7 +67,7 @@ watch(() => props.tabs, async (tabs, previous) => {
         :title="tab.title" :aria-selected="activeId === tab.id" :aria-controls="panelId" :aria-disabled="busy || undefined"
         :tabindex="tabStop === tab.id ? 0 : -1" aria-keyshortcuts="Delete"
         @focus="focusedId = tab.id" @keydown="onKeydown($event, index, tab.id)" @click="!busy && emit('select', tab.id)">
-        <i class="ri-artboard-line" aria-hidden="true"></i><span>{{ tab.title }}</span>
+        <i :class="tab.icon || 'ri-artboard-line'" aria-hidden="true"></i><span>{{ tab.title }}</span>
       </button>
       <button type="button" class="tab-close" tabindex="-1" :aria-disabled="busy || undefined"
         :aria-label="`关闭 ${tab.title}`" :title="`关闭 ${tab.title}`" @click="close(tab.id)">

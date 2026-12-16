@@ -1,3 +1,4 @@
+import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -41,7 +42,7 @@ async function setup() {
   const session = useSessionStore(pinia)
   const windows = useFloatingTabsStore(pinia)
   const Shell = defineComponent({
-    components: { TabWorkspace, SideNav },
+    components: { TabWorkspace, SideNav, KnowledgeQuickLinks },
     setup() {
       const route = useRoute()
       watch(
@@ -53,7 +54,7 @@ async function setup() {
         { immediate: true },
       )
     },
-    template: '<SideNav /><main><TabWorkspace /></main>',
+    template: `<SideNav /><KnowledgeQuickLinks :shortcuts="[{ id: 'drawings', label: '草图', icon: 'ri-artboard-line' }]" /><main><TabWorkspace /></main>`,
   })
   const router = createRouter({
     history: createMemoryHistory(),
@@ -64,7 +65,7 @@ async function setup() {
         children: [
           { path: '', component: Page, meta: { module: 'home', tabKind: 'module' } },
           { path: 'kb/:id', name: 'kb', component: Page, meta: { tabKind: 'kb' } },
-          { path: 'drawings', component: Page, meta: { module: 'drawings', tabKind: 'module' } },
+          { path: 'drawings', name: 'drawings', component: Page, meta: { module: 'drawings', tabKind: 'module' } },
           { path: 'communication', component: Page, meta: { module: 'communication', tabKind: 'module' } },
           { path: 'projects/:id', name: 'project', component: Page, meta: { tabKind: 'project' } },
         ],

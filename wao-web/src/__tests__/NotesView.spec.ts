@@ -21,7 +21,7 @@ import { useSessionStore } from '@/stores/session'
 import { usePreferenceStore } from '@/stores/preferences'
 import { clearToasts, useToastHost } from '@/composables/toast'
 import { useUiStore } from '@/stores/ui'
-import { apiCreateNoteTag, fetchNoteTags, apiPatchDoc, fetchDoc, fetchDocs, fetchKbs } from '@/api/board'
+import { apiCreateDoc, apiCreateNoteTag, fetchNoteTags, apiPatchDoc, fetchDoc, fetchDocs, fetchKbs } from '@/api/board'
 import type { Doc } from '@/types'
 import { fetchPreference, savePreference } from '@/api/favorites'
 import { copyText, copyToClipboard } from '@/utils/clipboard'
@@ -40,7 +40,7 @@ vi.mock('@/api/notePolishVersions', () => ({ fetchNotePolishVersions: vi.fn().mo
 
 vi.mock('@/api/noteOriginals', () => ({ freezeNoteAiInput: vi.fn().mockResolvedValue({ snapshotId: 'snapshot', overviewImageUrl: null }), retainNoteAiResult: vi.fn().mockResolvedValue(undefined), fetchNoteOriginals: vi.fn().mockResolvedValue({ before: null, initial: null, explanation: '', appliedRev: null }) }))
 vi.mock('@/api/assistant', () => ({ polishDocumentText: vi.fn() }))
-vi.mock('@/api/board', async importOriginal => ({ ...await importOriginal<object>(), apiPatchDoc: vi.fn(), fetchDoc: vi.fn(), fetchDocs: vi.fn().mockResolvedValue([]), fetchNoteTags: vi.fn().mockResolvedValue([]), apiCreateNoteTag: vi.fn(), fetchKbs: vi.fn() }))
+vi.mock('@/api/board', async importOriginal => ({ ...await importOriginal<object>(), apiCreateDoc: vi.fn(), apiPatchDoc: vi.fn(), fetchDoc: vi.fn(), fetchDocs: vi.fn().mockResolvedValue([]), fetchNoteTags: vi.fn().mockResolvedValue([]), apiCreateNoteTag: vi.fn(), fetchKbs: vi.fn() }))
 const Editor = defineComponent({
   props: ['modelValue', 'readonly'], emits: ['update:modelValue'],
   template: '<div><slot name="toolbar-options" /><textarea :value="modelValue" :readonly="readonly" @input="$emit(\'update:modelValue\', $event.target.value)" /><slot name="footer-tags" /></div>',
@@ -60,10 +60,10 @@ async function requestDelete(wrapper: Awaited<ReturnType<typeof view>>, id: stri
   action?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   await flushPromises()
 }
-async function view(attachTo?: HTMLElement, query: Record<string, string> = {}) {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/notes', component: NotesView }, { path: '/kb/:id', component: { template: '<div />' } }] })
+async function view(attachTo?: HTMLElement, query: Record<string, string> = {}, gallery = false) {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/notes', component: NotesView }, { path: '/knowledge', component: { template: '<div />' } }, { path: '/kb/:id', component: { template: '<div />' } }] })
   await router.push({path:'/notes',query})
-  return mount(NotesView, { attachTo, global: { plugins: [router], stubs: { MarkdownEditor: Editor } } })
+  return mount(NotesView, { props: { gallery }, attachTo, global: { plugins: [router], stubs: { MarkdownEditor: Editor } } })
 }
 async function setNoteBodyHeight(wrapper: Awaited<ReturnType<typeof view>>, id: string, height: number) {
   const body = wrapper.get(`[data-note-id="${id}"] .note-body`).element
@@ -80,6 +80,46 @@ async function openAiTools(trigger: Pick<DOMWrapper<Element>, 'trigger'>) {
 }
 async function triggerFour(wrapper: ReturnType<typeof mount>) { await openAiTools(wrapper.get('.note-more-actions')); wrapper.getComponent(NoteAiStageButton).vm.$emit('four'); await flushPromises() }
 describe('小记集中记录空间', () => {
+  it('存入知识库时复制已保存的小记正文，保留原小记和个人标签', async () => {
+    const data = useDataStore()
+    const source = { ...doc('one', '整理素材'), tags: ['个人标签'] }
+    data.docs.one = source
+    data.kbs.push({ ...data.kbs[0]!, id: 'kb', name: '资料库', notes: false, folders: [{ id: 'folder', name: '笔记', docs: [] }] })
+    vi.mocked(apiCreateDoc).mockResolvedValueOnce({ ...doc('copy', '整理素材'), kbId: 'kb', folderId: 'folder' })
+    const w = await view(document.body, {}, true)
+    await flushPromises()
+    await w.get('.note-card [title="存入知识库"]').trigger('click')
+    await flushPromises()
+    const form = new DOMWrapper(document.body)
+    const fields = form.findAll('.collect-form select')
+    expect(fields[0]!.findAll('option')).toHaveLength(2)
+    await fields[0]!.setValue('kb')
+    await fields[1]!.setValue('folder')
+    await form.get('.dialog-footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(apiCreateDoc).toHaveBeenCalledWith({
+      kbId: 'kb', folderId: 'folder', title: '整理素材', blocks: source.blocks, content: expect.objectContaining({ markdown: '整理素材' }),
+    })
+    expect(data.docById('one')).toEqual(source)
+    expect(data.docById('copy')?.kbId).toBe('kb')
+    expect(w.vm.$route.query).toMatchObject({ kb: 'kb', doc: 'copy' })
+  })
+
+  it('知识库内只显示最近九条，快捷弹窗新建，仍可加载早期记录', async () => {
+    const data = useDataStore()
+    for (let i = 1; i <= 11; i++) data.docs['n' + i] = doc('n' + i, '笔记' + i, '2026-09-' + String(i).padStart(2, '0'))
+    const wrapper = await view(undefined, {}, true)
+    await flushPromises()
+    expect(wrapper.find('.writing-pane').exists()).toBe(false)
+    expect(wrapper.find('.writing-resizer').exists()).toBe(false)
+    expect(wrapper.findAll('.note-grid .note-card').map(item => item.attributes('data-note-id')))
+      .toEqual(['n11', 'n10', 'n9', 'n8', 'n7', 'n6', 'n5', 'n4', 'n3'])
+    await wrapper.get('.load-more').trigger('click')
+    expect(wrapper.findAll('.note-grid .note-card')).toHaveLength(11)
+    await wrapper.get('[aria-label="新建小记"]').trigger('click')
+    expect(useUiStore().modal).toBe('note')
+  })
+
   it('专注结束后仅带小记编号的入口读取新建小记并展开定位', async () => {
     const data = useDataStore()
     data.loadStates.docs = 'loaded'; data.loadStates.knowledge = 'loaded'

@@ -4,7 +4,7 @@ import type { FIXED_NAV_IDS } from '@/config/nav'
 import type { NavigationIconArtwork } from '@/config/navigationIcons'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 
-export type NavIconName = (typeof FIXED_NAV_IDS)[number] | 'home' | 'search'
+export type NavIconName = (typeof FIXED_NAV_IDS)[number] | 'home' | 'search' | 'notes' | 'drawings'
 
 const props = withDefaults(
   defineProps<{

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import KbDetailView from '@/views/KbDetailView.vue'
 import KnowledgeWorkspaceView from '@/views/KnowledgeWorkspaceView.vue'
@@ -116,6 +116,42 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('文档跨库多开、去重、切换，保存失败不关页签，关闭最后一项回到库首页', async () => {
+    const data = useDataStore(pinia)
+    const first = { kb: 'k3', doc: 'd7' }, second = { kb: 'k4', doc: 'd9' }
+    data.docs.d7!.kbId = first.kb
+    data.docs.d9!.kbId = second.kb
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/knowledge', component: KnowledgeWorkspaceView }] })
+    const open = (query: typeof first) => router.push({ path: '/knowledge', query })
+    await open(first)
+    const wrapper = mount(RouterView, { global: { plugins: [pinia, router], stubs: { MarkdownEditor: true } } })
+    await flushPromises()
+    await open(second)
+    await flushPromises()
+    const tabs = () => wrapper.findAll('.knowledge-tabs [role=tab]')
+    expect(tabs()).toHaveLength(2)
+    await tabs()[0]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject(first)
+    expect(tabs()).toHaveLength(2)
+    data.apiLive = true
+    data.docConflicts[first.doc] = data.docs[first.doc]!
+    await wrapper.get('.knowledge-tabs .selected .tab-close').trigger('click')
+    await flushPromises()
+    expect(tabs()).toHaveLength(2)
+    expect(router.currentRoute.value.query.doc).toBe(first.doc)
+    delete data.docConflicts[first.doc]
+    data.apiLive = false
+    await tabs()[0]!.trigger('keydown', { key: 'Delete' })
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject(second)
+    expect(tabs()).toHaveLength(1)
+    await wrapper.get('.knowledge-tabs .tab-close').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ kb: second.kb })
+    expect(tabs()).toHaveLength(0)
+  })
 
   it('读取知识库失败时展示恢复状态，成功确认后才判断不存在', async () => {
     const data = useDataStore(pinia)

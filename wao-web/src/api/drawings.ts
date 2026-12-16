@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import type { Doc } from '@/types'
 import type { LibraryItems } from '@excalidraw/excalidraw/types'
 
 import type { DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
@@ -75,6 +76,9 @@ export const restoreDrawingVersion = (id: string, version: number, revision: num
 
 export const renameDrawing = (id: string, title: string) =>
   data(http.patch<ApiResponse<DrawingFileSummary>>(`/api/drawings/${id}`, { title }))
+
+export const collectDrawing = (id: string, target: { kbId: string; folderId: string; revision: number }) =>
+  data(http.post<ApiResponse<Doc>>(`/api/drawings/${encodeURIComponent(id)}/knowledge`, target))
 
 export const deleteDrawing = (id: string) =>
   data(http.post<ApiResponse<null>>(`/api/drawings/${id}/trash`))

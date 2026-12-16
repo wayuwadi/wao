@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useUiStore } from '@/stores/ui'
+import KnowledgeCollectDialog from '@/components/knowledge/KnowledgeCollectDialog.vue'
+import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { usePreferenceStore } from '@/stores/preferences'
 import { useNoteDisplayPreferences } from '@/composables/noteDisplayPreferences'
@@ -75,7 +78,23 @@ const noteDisplay = useNoteDisplayPreferences()
 function openMediaCopy(note: Doc) {
   mediaCopyContent.value = JSON.parse(JSON.stringify(displayedContent(note))) as RichDocContent
 }
-const writingOpen = ref(true)
+const props = defineProps<{ gallery?: boolean }>()
+const ui = useUiStore()
+const writingOpen = ref(!props.gallery)
+const collectNote = ref<Doc>()
+async function openCollection(id: string) {
+  const owner = session.currentUser.id
+  if (!await data.ensureDocLoaded(id) || owner !== session.currentUser.id) {
+    toast('小记暂时无法读取，请稍后重试')
+    return
+  }
+  const note = data.docById(id)
+  if (!note || hasPendingNoteDraft(note) || data.docPending(id) || data.saveState('doc:' + id).failed) {
+    toast('请先保存这条小记，再存入知识库')
+    return
+  }
+  collectNote.value = note
+}
 const visualRecapId = ref('')
 const visualRecapNote = computed(() => notes.value.find(n => n.id === visualRecapId.value))
 const companion = ref<InstanceType<typeof NoteAiCompanion> | null>(null)
@@ -83,7 +102,8 @@ const newComposer = ref<InstanceType<typeof NoteComposer> | null>(null)
 const writingFocusRequest = ref(0)
 watch(writingFocusPending, request => {
   if (!request) return
-  writingOpen.value = true
+  if (props.gallery) ui.openModal('note')
+  else writingOpen.value = true
   writingFocusRequest.value = request
   writingFocusPending.value = 0
 }, { immediate: true })
@@ -101,7 +121,7 @@ async function closeReaderCompanion() {
 function openReaderCompanion() { if (!readingNote.value) return; selectCompanion(readingNote.value.id); readerCompanionOpen.value = true }
 function companionUpdated(doc: Doc) { delete notePolishVersions[doc.id]; data.applyRemoteDoc(doc); void loadServerWorkflows() }
 function companionRun(stage: CompanionStage | 'four') { const note = notes.value.find(n => n.id === companionNoteId.value); if (note) void retryOrStart(note, stage) }
-async function appendCompanion(text: string, messageId: string) { await stopReading(); writingOpen.value = true; await nextTick(); if (!newComposer.value?.appendPlainText(text, messageId)) toast('未能带入草稿，请从伴读复制回答；已有输入仍保留') }
+async function appendCompanion(text: string, messageId: string) { await stopReading(); readerCompanionOpen.value = false; writingOpen.value = true; await nextTick(); if (!newComposer.value?.appendPlainText(text, messageId)) toast('未能带入草稿，请从伴读复制回答；已有输入仍保留') }
 function selectCompanion(id: string, entry: typeof companionEntry.value = 'results') { companionExplicitId.value = id; companionNoteId.value = id; companionEntry.value = entry; readerCompanionOpen.value = true }
 async function editCompanionNote(id: string) { readerCompanionOpen.value = false; if (reading.value && readingId.value === id) await beginReadingEdit(); else await editNote(id) }
 async function appendExistingCompanion(id: string, text: string, messageId: string) {
@@ -147,6 +167,7 @@ const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/Markdo
 const data = useDataStore()
 const pagePreferences = usePreferenceStore()
 const session = useSessionStore()
+watch(() => session.userId, () => { collectNote.value = undefined })
 const now = useNow()
 type NoteEditorHandle = { focusSearch?: (text: string) => Promise<void>; copyFormatted: () => Promise<void>; positionAtPoint: (left: number, top: number) => { position: number; viewportTop: number } | null; focusImageReference: (index: number) => boolean }
 const noteEditors = new Map<string, NoteEditorHandle>()
@@ -216,7 +237,7 @@ const notePreviewBodyIds = new WeakMap<HTMLElement, string>()
 let notePreviewResizeObserver: ResizeObserver | undefined
 let previewFrame = 0
 const resizedNotes = new Set<string>()
-const NOTE_PREVIEW_BODY_MAX_HEIGHT = 170
+const NOTE_PREVIEW_BODY_MAX_HEIGHT = props.gallery ? 100 : 170
 function isNotePreviewExpandable(id: string) { return notePreviewOverflowIds.value.includes(id) }
 function isNotePreviewExpanded(id: string) { return isNotePreviewExpandable(id) && expandedIds.value.includes(id) }
 function measureNotePreview(id: string) {
@@ -675,7 +696,7 @@ function guardReadingEdit(next: () => void) {
   void readingComposer.value?.requestExit()
   return true
 }
-const PAGE_SIZE = 10
+const PAGE_SIZE = props.gallery ? 9 : 10
 const limit = ref(PAGE_SIZE)
 const notesList = ref<HTMLElement>()
 const highlighted = ref('')
@@ -1391,25 +1412,30 @@ onMounted(() => void loadPins())
 </script>
 
 <template>
-  <main class="notes-page wao-page-frame" @contextmenu="openImageMenu">
+  <main class="notes-page" :class="{ gallery, 'wao-page-frame': !gallery }" @contextmenu="openImageMenu">
     <NoteVisualRecap v-if="visualRecapNote" :key="`${session.currentUser.id}:${visualRecapNote.id}`" :note-id="visualRecapNote.id" :rev="visualRecapNote.rev ?? 0" :blocked="hasPendingNoteDraft(visualRecapNote)" @close="visualRecapId = ''" />
     <ImageCopyMenu v-if="imageMenu" v-bind="imageMenu" @close="imageMenu = null" />
     <NoteMediaCopyDialog v-if="mediaCopyContent" :content="mediaCopyContent" @close="mediaCopyContent = null" />
     <ChatShareDialog v-if="chatNoteId" :key="chatNoteId" :source="{ kind: 'note', id: chatNoteId }" @close="chatNoteId = ''" />
     <NoteShareDialog v-if="shareNoteId" :key="shareNoteId" :note-id="shareNoteId" :title="data.docs[shareNoteId]?.title" :can-chat="data.docs[shareNoteId]?.author === session.currentUser.id" @chat="chatNoteId = shareNoteId; shareNoteId = ''" @close="shareNoteId = ''" />
     <KnowledgeTrashDialog v-if="trashOpen" :key="session.currentUser.id" :kb-name="data.kbs.find(kb => kb.id === 'kb-notes')?.name || '小记'" @close="trashOpen = false" @restored="reload" />
+    <KnowledgeCollectDialog v-if="collectNote" :source="{ kind: 'note', note: collectNote }" @close="collectNote = undefined" />
+    <SettingsDialogShell v-if="gallery && writingOpen" title="新建小记" width="680px" height="auto" @close="writingOpen = false">
+      <NoteComposer ref="newComposer" sketch-enabled autofocus :loading="loading" :tag-options="availableTags"
+        @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="writingOpen = false; onCreated($event)" @close="writingOpen = false" />
+    </SettingsDialogShell>
     <div ref="workspace" class="notes-workspace" :inert="readerCompanionOpen ? true : undefined" :style="writingStyle" :class="{ 'writing-collapsed': !writingOpen, resizing }">
-      <header class="page-heading"><div class="heading-title"><h1>小记</h1><span v-if="todayCountError" class="daily-note-count error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i>今日统计读取失败 <button type="button" @click="reload">重试</button></span><span v-else-if="!todayCountLoading" class="daily-note-count" title="今日新建小记的正文字符数，不含空白、格式标记和图片"><i class="ri-quill-pen-line" aria-hidden="true"></i><span class="daily-count-label">今日写字 </span>{{ todayCharacters.toLocaleString('zh-CN') }} 字</span><button class="writing-toggle writing-region-toggle" type="button" :aria-label="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :title="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :aria-expanded="writingOpen" aria-controls="notes-writing-pane" @click="writingOpen = !writingOpen"><i :class="writingOpen ? 'ri-layout-left-line' : 'ri-quill-pen-line'" aria-hidden="true"></i></button><div ref="pageActionsControl" class="notes-page-actions"><button ref="pageActionsButton" type="button" aria-label="小记更多操作" aria-haspopup="true" :aria-expanded="pageActionsOpen" aria-controls="notes-page-actions" @click="pageActionsOpen = !pageActionsOpen"><i class="ri-more-line" aria-hidden="true"></i></button><div v-show="pageActionsOpen" id="notes-page-actions" class="notes-page-actions-panel" role="group" aria-label="小记更多操作"><button class="reader-toggle" type="button" aria-label="阅读模式" :disabled="!matching.length" @click="closePageActions(); startReading()"><i class="ri-book-open-line"></i>阅读模式</button>
+      <header class="page-heading"><div class="heading-title"><h1>小记</h1><span v-if="todayCountError" class="daily-note-count error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i>今日统计读取失败 <button type="button" @click="reload">重试</button></span><span v-else-if="!todayCountLoading" class="daily-note-count" title="今日新建小记的正文字符数，不含空白、格式标记和图片"><i class="ri-quill-pen-line" aria-hidden="true"></i><span class="daily-count-label">今日写字 </span>{{ todayCharacters.toLocaleString('zh-CN') }} 字</span><button v-if="gallery" class="writing-toggle" type="button" aria-label="新建小记" title="新建小记" @click="ui.openModal('note')"><i class="ri-quill-pen-line" aria-hidden="true" /></button><button v-else class="writing-toggle writing-region-toggle" type="button" :aria-label="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :title="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :aria-expanded="writingOpen" aria-controls="notes-writing-pane" @click="writingOpen = !writingOpen"><i :class="writingOpen ? 'ri-layout-left-line' : 'ri-quill-pen-line'" aria-hidden="true"></i></button><div ref="pageActionsControl" class="notes-page-actions"><button ref="pageActionsButton" type="button" aria-label="小记更多操作" aria-haspopup="true" :aria-expanded="pageActionsOpen" aria-controls="notes-page-actions" @click="pageActionsOpen = !pageActionsOpen"><i class="ri-more-line" aria-hidden="true"></i></button><div v-show="pageActionsOpen" id="notes-page-actions" class="notes-page-actions-panel" role="group" aria-label="小记更多操作"><button class="reader-toggle" type="button" aria-label="阅读模式" :disabled="!matching.length" @click="closePageActions(); startReading()"><i class="ri-book-open-line"></i>阅读模式</button>
           <button class="refresh" :disabled="loading || refreshing" :aria-busy="loading || refreshing" aria-label="刷新小记清单" @click="reload"><i :class="loading || refreshing ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>{{ refreshing ? '刷新中…' : '刷新清单' }}</button>
           <button type="button" aria-label="小记设置" @click="choosePageAction('settings')"><i class="ri-settings-3-line" aria-hidden="true"></i>小记设置</button><button type="button" aria-label="小记回收站" @click="choosePageAction('trash')"><i class="ri-delete-bin-line" aria-hidden="true"></i>回收站</button></div></div></div></header>
-      <aside v-show="writingOpen" id="notes-writing-pane" class="writing-pane" aria-label="新建小记区">
+      <aside v-if="!gallery" v-show="writingOpen" id="notes-writing-pane" class="writing-pane" aria-label="新建小记区">
         <NoteComposer writing-pane sketch-enabled ref="newComposer" :key="`${session.currentUser.id}:new`" :focus-request="writingFocusRequest" :loading="loading" :tag-options="availableTags" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="onCreated" />
         <div class="height-resizer" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整记录区高度"
           aria-controls="notes-writing-pane" :aria-valuenow="heightPercentage" :aria-valuemin="minHeight" aria-valuemax="100"
           :aria-valuetext="`记录区高度 ${heightPercentage}%`" title="拖动调整高度，双击恢复默认高度，上下方向键微调"
           @pointerdown="startWritingResize($event, true)" @keydown="heightKeydown" @dblclick="setHeight(100)"><span /></div>
       </aside>
-      <div v-show="writingOpen" class="writing-resizer" role="separator" tabindex="0" aria-label="调整记录区宽度" aria-orientation="vertical" aria-controls="notes-writing-pane" :aria-valuenow="writingPercentage" aria-valuemin="25" aria-valuemax="60" :aria-valuetext="`记录区宽度 ${writingPercentage}%`" title="拖拽调整宽度，双击恢复默认宽度；方向键微调" @pointerdown="startWritingResize" @keydown="resizeWritingByKey" @dblclick="resetWritingWidth"><span aria-hidden="true"></span></div>
+      <div v-if="!gallery" v-show="writingOpen" class="writing-resizer" role="separator" tabindex="0" aria-label="调整记录区宽度" aria-orientation="vertical" aria-controls="notes-writing-pane" :aria-valuenow="writingPercentage" aria-valuemin="25" aria-valuemax="60" :aria-valuetext="`记录区宽度 ${writingPercentage}%`" title="拖拽调整宽度，双击恢复默认宽度；方向键微调" @pointerdown="startWritingResize" @keydown="resizeWritingByKey" @dblclick="resetWritingWidth"><span aria-hidden="true"></span></div>
       <section v-scroll-indicator ref="notesList" class="notes-list" aria-label="小记清单" :aria-busy="loading || refreshing" @scroll.passive="onNotesScroll">
         <div class="list-toolbar">
           <button ref="searchButton" type="button" title="搜索小记" aria-label="搜索小记" :aria-expanded="searchOpen || !!query" @click="query ? searchField?.select() : toggleSearch()"><i class="ri-search-line" /></button>
@@ -1465,6 +1491,7 @@ onMounted(() => void loadPins())
         <p v-if="loadError" class="empty error" role="alert">小记读取失败，已有内容和草稿仍保留。<button @click="reload">重试加载</button></p>
         <p v-if="!loading && !loadError && !visible.length" class="empty">{{ query || activeFilterCount ? '没有找到相关小记，调整筛选条件试试。' : '还没有小记，写下第一条想法吧。' }}</p>
         <p v-if="retainedEdits.length" class="tag-status" role="status">正在编辑的小记会保留在列表中，保存或收起后恢复筛选结果。</p>
+        <div :class="gallery ? 'note-grid' : 'note-stack'">
         <article v-for="note in visible" :key="note.id" class="note-card" :class="{ 'fixed-height': isNotePreviewExpandable(note.id) && !isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), expanded: isNotePreviewExpanded(note.id) && !editingIds.includes(note.id), highlighted: highlighted === note.id, editing: editingIds.includes(note.id), 'delete-confirming': confirmingDeleteId === note.id, 'compact-focus': focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id), 'system-generated': note.systemGenerated && noteDisplay.settings.value.distinguishSystem }" :style="{ '--note-system-color': noteDisplay.settings.value.systemColor }" :data-note-id="note.id"
           tabindex="0" :aria-expanded="isNotePreviewExpandable(note.id) ? isNotePreviewExpanded(note.id) : undefined" :aria-label="`小记：${note.title}，${isNotePreviewExpandable(note.id) ? `单击${isNotePreviewExpanded(note.id) ? '收起' : '展开'}全文，` : ''}按 Enter 开始阅读，双击编辑`"
           @click="scheduleCardPreview(note.id, $event)" @dblclick="editNote(note.id, $event)" @keydown.enter.self.prevent="startReading(note.id, $event)" @keydown.esc="cancelDeleteOnEscape(note.id, $event)" @keydown="openNoteMenu($event, note.id)" @contextmenu="openNoteMenu($event, note.id)">
@@ -1532,7 +1559,9 @@ onMounted(() => void loadPins())
               </figure>
             </aside>
           </div>
-          <div class="note-card-footer"><button v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id)" type="button" class="note-card-text-action" @click.stop="expandedIds.push(note.id)">查看完整记录</button><p v-if="!editingIds.includes(note.id) && (noteDrafts[note.id] || progressVisible(note.id))" :title="workflowMessage(note.id)" class="workflow-status compact-workflow" role="status"><template v-if="noteDrafts[note.id]">草稿已保护 · 有修改待保存</template><button v-else type="button" @click.stop="selectCompanion(note.id)">{{ workflowMessage(note.id) || (serverFailed(note.id) ? '整理未完成 · 查看并重试' : '整理中 · 查看进度') }}</button></p><div v-if="displayedTags(note).length" class="card-tags"><button v-for="tag in displayedTags(note)" :key="tag" :aria-pressed="selectedTag === tag" @click.stop="toggleTagFilter(tag)"><TaskLabelChip :tag="tag" /></button></div><div v-if="isNotePreviewExpandable(note.id)" class="note-read-guide"><button class="note-read-action" type="button" :aria-expanded="isNotePreviewExpanded(note.id)" @click.stop="toggleNotePreview(note.id)"><i :class="isNotePreviewExpanded(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>{{ isNotePreviewExpanded(note.id) ? '收起全文' : '展开全文' }}</button></div></div>
+          <div class="note-card-footer">
+            <button v-if="gallery" class="note-card-text-action" type="button" title="存入知识库" @click.stop="openCollection(note.id)"><i class="ri-book-marked-line" aria-hidden="true" /> 存入知识库</button>
+            <button v-if="focusSummaries.get(note.id) && !expandedIds.includes(note.id) && !editingIds.includes(note.id)" type="button" class="note-card-text-action" @click.stop="expandedIds.push(note.id)">查看完整记录</button><p v-if="!editingIds.includes(note.id) && (noteDrafts[note.id] || progressVisible(note.id))" :title="workflowMessage(note.id)" class="workflow-status compact-workflow" role="status"><template v-if="noteDrafts[note.id]">草稿已保护 · 有修改待保存</template><button v-else type="button" @click.stop="selectCompanion(note.id)">{{ workflowMessage(note.id) || (serverFailed(note.id) ? '整理未完成 · 查看并重试' : '整理中 · 查看进度') }}</button></p><div v-if="displayedTags(note).length" class="card-tags"><button v-for="tag in displayedTags(note)" :key="tag" :aria-pressed="selectedTag === tag" @click.stop="toggleTagFilter(tag)"><TaskLabelChip :tag="tag" /></button></div><div v-if="isNotePreviewExpandable(note.id)" class="note-read-guide"><button class="note-read-action" type="button" :aria-expanded="isNotePreviewExpanded(note.id)" @click.stop="toggleNotePreview(note.id)"><i :class="isNotePreviewExpanded(note.id) ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>{{ isNotePreviewExpanded(note.id) ? '收起全文' : '展开全文' }}</button></div></div>
           </template>
           <Teleport to="body"><div v-if="confirmingDeleteId === note.id && !reading" :ref="setDeleteConfirmation" :id="`note-delete-confirm-${note.id}`" class="card-delete-confirm" :data-delete-note-id="note.id" :style="deleteConfirmationStyle" role="dialog" :aria-label="`确认删除小记：${note.title}`">
             <span>将此小记移入回收站？7 天内可恢复。{{ editingIds.includes(note.id) ? '当前未保存的编辑会丢失。' : '' }}</span>
@@ -1542,6 +1571,7 @@ onMounted(() => void loadPins())
             <button type="button" class="card-delete-submit" :disabled="!!deletingId || !data.apiLive" @click="deleteNote(note.id)">{{ deletingId === note.id ? '删除中…' : '确认删除' }}</button></div>
           </div></Teleport>
         </article>
+        </div>
         <button v-if="matching.length > limit" class="load-more" @click="limit += PAGE_SIZE">加载更多（还有 {{ matching.length - limit }} 条）</button>
         </template>
         <ContextActionMenu ref="contextMenu" />
@@ -1908,6 +1938,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .note-count { margin-left: auto; }
 }
 @container app-main (max-width:600px){.notes-settings-toggle{padding:8px;min-width:40px}.notes-settings-toggle span,.notes-trash-toggle span{display:none}}
+
 </style>
 
 <style scoped>
@@ -2037,4 +2068,29 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .compact-focus .note-card-footer { padding:0; min-height:0; }
 .compact-focus .note-card-footer .card-tags { justify-content:flex-end; }
 @media(min-width:761px) { .compact-focus .note-card-text-action { padding-top:0; padding-bottom:0; } }
+
+.note-stack { display: contents; }
+.notes-page.gallery { height: 100%; padding: 0; overflow: hidden; background: var(--wao-bg-sub); }
+.gallery .notes-workspace { height: 100%; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); gap: 0; }
+.gallery .page-heading { margin: 0; padding: var(--wao-space-1) var(--wao-space-2) 0; }
+.gallery .notes-workspace .notes-list { min-height: 0; overflow-y: auto; padding: 0 var(--wao-space-2) var(--wao-space-3); border: 0; }
+.gallery .list-toolbar { padding-block: var(--wao-space-1); }
+.note-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--wao-space-2); }
+.note-grid .note-card { display: flex; flex-direction: column; margin: 0; padding: var(--wao-space-2); }
+.note-grid .note-card:is(.expanded, .editing) { grid-column: 1 / -1; }
+.note-grid .note-card:not(.expanded,.editing) { min-height: clamp(184px, calc((100dvh - 230px) / 3), 240px); }
+.note-grid .note-meta { margin-bottom: var(--wao-space-1); gap: 4px; }
+.note-grid .note-card-actions { position: static; flex-direction: row; gap: 0; padding: 0; }
+.note-grid .note-card-actions button { border: 0; background: transparent; }
+.note-grid .note-card:not(.expanded) .note-body { max-height: 100px; overflow: hidden; }
+.note-grid .note-card:not(.expanded) .note-images { max-height: 100px; }
+.note-grid .note-body :deep(.md-body .tiptap) { font-size: var(--wao-font-body); line-height: 1.65; }
+.note-grid .note-card-footer:not(:empty) { margin-top: auto; padding-top: var(--wao-space-1); flex-wrap: wrap; }
+.note-grid .note-card-text-action { padding: 0; }
+.note-grid .note-card:not(.expanded) .card-tags { flex: 1; flex-wrap: nowrap; overflow: hidden; }
+@container kb-workspace (max-width: 900px) { .note-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container kb-workspace (max-width: 610px) {
+  .note-grid { grid-template-columns: minmax(0, 1fr); }
+  .gallery .notes-workspace .notes-list { padding-inline: var(--wao-space-1); }
+}
 </style>
