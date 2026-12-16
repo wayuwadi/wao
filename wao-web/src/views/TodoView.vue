@@ -19,6 +19,7 @@ import { useTaskOrderStore } from '@/stores/taskOrder'
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useTodoViewPreferences } from '@/composables/todoViewPreferences'
 import { useRoute, useRouter } from 'vue-router'
+import { withoutTaskLocation } from '@/utils/taskLocation'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
@@ -64,9 +65,9 @@ const selection = computed({
  set:value=>{
   if(value!==memory.value.selection)routeLayout.value=undefined
   memory.value.selection=value
-  if(route.query.list || route.query.layout || route.query.scope || route.query.date) {
+  if(route.query.task || route.query.list || route.query.layout || route.query.scope || route.query.date) {
    // 从日期链接离开回顾后，地址也要指向新选择；刷新和历史导航不能再打开旧日期。
-   void router.replace({query:{...route.query,layout:undefined,date:value==='review' ? route.query.date : undefined,
+   void router.replace({hash:route.hash,query:{...withoutTaskLocation(route.query),layout:undefined,date:value==='review' ? route.query.date : undefined,
     list:value.startsWith('project:') ? value.slice(8) : undefined,
     scope:value==='review' || value.startsWith('project:') ? undefined : value}})
   }
@@ -83,7 +84,7 @@ const activeView = computed(() => ({ ...view.value, layout: layout.value }))
 function updateView(patch: Partial<TodoViewSettings>) {
  if (patch.layout) {
   routeLayout.value = undefined
-  if (route.query.layout) void router.replace({query:{...route.query,layout:undefined}})
+  if (route.query.task || route.query.layout) void router.replace({hash:route.hash,query:{...withoutTaskLocation(route.query),layout:undefined}})
  }
  changeView(patch)
 }

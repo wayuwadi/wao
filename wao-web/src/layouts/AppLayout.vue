@@ -8,6 +8,7 @@ const isMobile = useIsMobile()
 const { keyboardOpen } = useMobileVisualViewport()
 import { computed, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { withoutTaskLocation } from '@/utils/taskLocation'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
 import NavigationContext from '@/components/nav/NavigationContext.vue'
 import { chatLinkTabKey, useChatLinkTabs } from '@/stores/chatLinkTabs'
@@ -447,7 +448,13 @@ async function openLocatedTask() {
     ui.openTask(id, sub)
   }
 }
-watch(() => [route.query.task, route.query.sub, route.query.comment], openLocatedTask)
+// 分别比较定位参数，切换清单或布局不应重新触发打开。
+watch([() => route.query.task, () => route.query.sub, () => route.query.comment, () => route.query.run], openLocatedTask)
+watch(() => ui.openTaskId, (id, previous) => {
+  if (id || !previous || route.query.task !== previous) return
+  // 同步发起清理，让关闭后紧接着的「前往项目 / 文档」导航优先。
+  void router.replace({ query: withoutTaskLocation(route.query), hash: route.hash })
+}, { flush: 'sync' })
 
 // Warm only list metadata, after the initial view. The stores coalesce concurrent navigation.
 if (localHost?.previewRows) {

@@ -23,9 +23,9 @@ const stubs = {
 function clickNavigation(wrapper: VueWrapper, name: string) {
   return wrapper.findAll('.task-navigation button').find(button => button.text().trim() === name)!.trigger('click')
 }
-async function setup() {
+async function setup(path = '/todo?date=2026-11-06') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/todo', component: TodoView }] })
-  await router.push('/todo?date=2026-11-06'); await router.isReady()
+  await router.push(path); await router.isReady()
   const render = () => mount(TodoView, { global: { plugins: [router], stubs } })
   return { router, render, wrapper: render() }
 }
@@ -57,3 +57,17 @@ it.each(['所有', '今天', '清单'])('从日期回顾切换到%s后，刷新�
   router.back(); await flushPromises()
   expect(reloaded.get('h1').text()).toBe(target)
 })
+
+it.each(['task=t1', 'list=p1&layout=quadrant&task=t1&sub=s1&comment=c1&run=r1'])(
+  '切换清单不沿用旧任务链接 %s', async query => {
+    const { router, wrapper } = await setup('/todo?' + query + '&keep=yes')
+    await flushPromises()
+    for (const index of [1, 0]) {
+      const button = wrapper.findAll('.list-entry>button:first-child')[index]!
+      await button.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ list: expect.any(String), keep: 'yes' })
+      expect(wrapper.get('h1').text()).toBe(button.text().trim())
+    }
+  },
+)

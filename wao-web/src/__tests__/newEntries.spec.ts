@@ -68,6 +68,55 @@ describe('右上角新建入口', () => {
     vi.spyOn(useDataStore(), 'hydrate').mockResolvedValue(undefined as never)
   })
 
+  it('清单和视图变化不重复打开任务，新的子任务和评论链接仍能定位', async () => {
+    const wrapper = await mountLayout()
+    const router = wrapper.vm.$router
+    const ui = useUiStore()
+    const open = vi.spyOn(ui, 'openTask')
+    const task = useDataStore().tasks[0]!.id
+    await flushPromises()
+    await router.push({ path: '/todo', query: { task, list: 'work' } })
+    expect(ui.openTaskId).toBe(task)
+    open.mockClear()
+    await router.replace({ query: { task, list: 'wao' } })
+    await router.replace({ query: { task, list: 'work', layout: 'quadrant' } })
+    expect(open).not.toHaveBeenCalled()
+    await router.push({ query: { task, sub: 's1' } })
+    expect(ui.openTaskSubId).toBe('s1')
+    open.mockClear()
+    await router.push({ query: { task, sub: 's1', comment: 'c1' } })
+    await flushPromises()
+    expect(open).toHaveBeenCalledWith(task, 's1')
+    wrapper.unmount()
+  })
+
+  it('关闭详情后清除任务定位，来回切换清单不会重弹，主动点击同一链接可重开', async () => {
+    const wrapper = await mountLayout()
+    const router = wrapper.vm.$router
+    const ui = useUiStore()
+    const task = useDataStore().tasks[0]!.id
+    const link = { path: '/todo', query: { task, sub: 's1', comment: 'c1', run: 'r1', list: 'wao', layout: 'quadrant' }, hash: '#keep' }
+    await router.push(link)
+    await flushPromises()
+    expect(ui.openTaskId).toBe(task)
+    ui.closeTask()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ list: 'wao', layout: 'quadrant' })
+    expect(router.currentRoute.value.hash).toBe('#keep')
+    for (const list of ['work', 'wao']) {
+      await router.replace({ query: { ...router.currentRoute.value.query, list } })
+      expect(ui.openTaskId).toBeNull()
+    }
+    await router.push(link)
+    await flushPromises()
+    expect(ui.openTaskId).toBe(task)
+    ui.closeTask()
+    await router.push('/knowledge')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/knowledge')
+    wrapper.unmount()
+  })
+
   it('右上角仅留动态铃铛', async () => {
     const wrapper = await mountLayout()
     expect(wrapper.find('.header .tools-trigger').exists()).toBe(true)
