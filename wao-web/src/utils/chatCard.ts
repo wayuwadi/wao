@@ -26,7 +26,7 @@ function linkDetail(url: URL): LinkDetail | undefined {
 }
 
 const titles = {
-  task: '待办详情', note: '小记详情', document: '分享的文档', drawing: '分享的草图', event: '日历事项',
+  task: '待办详情', note: '小记详情', document: '分享的文档', drawing: '分享的草图', event: '日程事项',
 }
 
 // 只替换单独的链接。保留图文混排、代码、引用和链接前后的说明。

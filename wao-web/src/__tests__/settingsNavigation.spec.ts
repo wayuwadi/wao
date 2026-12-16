@@ -97,7 +97,7 @@ describe('设置连续分区与独立表单', () => {
   it('账号、通用和提醒连续展示，独立编辑器按需加载', () => {
     expect(wrapper.get('.snav-item[aria-current="page"]').text()).toBe('账号与安全')
     expect(wrapper.findAll('.settings-section h2.s-h1').map(h => h.text())).toEqual([
-      '账号与安全', '通用', '伙伴与动效', '日历', '快捷键', '通知与提醒', '管理与连接',
+      '账号与安全', '通用', '伙伴与动效', '日程', '快捷键', '通知与提醒', '管理与连接',
     ])
     expect(wrapper.findAll('.page-layout-preference')).toHaveLength(1)
     expect(wrapper.get('[data-section="calendar"]').text()).toContain('每周起始日')

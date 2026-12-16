@@ -3,6 +3,10 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import CalendarView from '@/views/CalendarView.vue'
+vi.mock('@/api/agenda', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/agenda')>(),
+  fetchAgenda: vi.fn(async () => []), fetchFeed: vi.fn(async () => null), changeAgenda: vi.fn(),
+}))
 vi.mock('@/api/workdayRhythm', () => ({ fetchWorkdayRhythm: vi.fn(async () => ({ blocks: [] })) }))
 import { fetchAlternateWorkWeek, saveAlternateWorkWeek } from '@/api/workSchedule'
 import { useDataStore } from '@/stores/data'
@@ -158,7 +162,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     let version = 0
     vi.mocked(apiPutTask).mockImplementation(async (_id, task) => ({ ...task, editVersion: `v${++version}` }))
     const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await w.get('[aria-label="选择日历日期"]').setValue('2026-11-06')
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.find('.view-switch button:last-child').trigger('click')
     await flushPromises()
     await w.get('[data-planner-task="unplanned"]').trigger('dragstart')
@@ -186,8 +190,8 @@ describe('日历成员隔离、清单与时间轴', () => {
     session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' }); session.members = [me, other]
     data.tasks = [{ ...data.tasks[0]!, id: 'lookup', title: '虚构检索任务', owner: me.id, status: '待办', start: '2026-11-06', due: '', startAt: null, endAt: null, editVersion: 'v0', subs: [], activity: [] }]
     const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await w.get('[aria-label="选择日历日期"]').setValue('2026-11-06')
-    await w.get('[aria-label="搜索日历事项"]').setValue('虚构检索任务')
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
+    await w.get('[aria-label="搜索日程事项"]').setValue('虚构检索任务')
     expect(w.get('.calendar-search-results').text()).toContain('虚构检索任务')
     await w.get('.event').trigger('contextmenu')
     await flushPromises()
@@ -215,14 +219,14 @@ describe('日历成员隔离、清单与时间轴', () => {
 
   it('离开再返回恢复日历日期、视图与并列面板状态', async () => {
     const first = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await first.get('[aria-label="选择日历日期"]').setValue('2026-12-17')
+    await first.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
     await first.findAll('.view-switch button')[2]!.trigger('click')
     await first.get('.planner-toggle').trigger('click')
     await flushPromises()
     first.unmount()
     const second = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    expect(second.get('[aria-label="选择日历日期"]').element).toHaveProperty('value', '2026-12-17')
+    expect(second.get('[aria-label="选择日程日期"]').element).toHaveProperty('value', '2026-12-17')
     expect(second.get('.view-switch .on').text()).toBe('周')
     expect(second.find('.calendar-task-planner').exists()).toBe(false)
   })
@@ -231,7 +235,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const data=useDataStore(pinia)
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
-    await w.get('[aria-label="选择日历日期"]').setValue('2026-12-17')
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     const card=w.get('.cal-card').element as HTMLElement
     expect(card.scrollTop).toBe(480)
@@ -253,7 +257,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const clock=vi.spyOn(Date,'now').mockReturnValue(Date.parse('2026-11-06T06:30:00Z'))
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
-    await w.get('[aria-label="选择日历日期"]').setValue('2026-11-06')
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.findAll('.view-switch button')[2]!.trigger('click');await flushPromises()
     expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(750)
     await w.findAll('.timeline-locate button').find(b=>b.text()==='当前时间')!.trigger('click');await flushPromises()
@@ -336,12 +340,12 @@ describe('日历成员隔离、清单与时间轴', () => {
     await slots[10]!.trigger('mouseenter')
     await wrapper.find('.timeline').trigger('mouseup')
 
-    expect(document.querySelector('.create-choice-modal')).not.toBeNull()
-    document.querySelector<HTMLButtonElement>('.create-choice-grid button')!.click()
+    expect(document.querySelector('.agenda-editor')).not.toBeNull()
+    document.querySelector<HTMLButtonElement>('.agenda-editor footer button')!.click()
     await flushPromises()
     expect(ui.modal).toBe('task')
     expect(ui.modalStartAt).toBe(`${data.today}T09:00`)
-    expect(ui.modalEndAt).toBe(`${data.today}T11:00`)
+    expect(ui.modalEndAt).toBe(`${data.today}T10:00`)
   })
 
   it('手机菜单保留所选日期的当天记录入口，查看其他成员时隐藏', async () => {
@@ -354,7 +358,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     await wrapper.get('.date-picker').setValue('2026-10-08')
-    expect(wrapper.get('.calendar-settings-menu > summary').attributes('aria-label')).toBe('日历设置')
+    expect(wrapper.get('.calendar-settings-menu > summary').attributes('aria-label')).toBe('日程设置')
     expect(wrapper.get('.mobile-day-records').text()).toContain('2026-10-08')
     await wrapper.get('.mobile-day-records').trigger('click')
     await flushPromises()
@@ -374,7 +378,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     let version = 0
     vi.mocked(apiPutTask).mockImplementation(async (_id, task) => ({ ...task, editVersion: `v${++version}` }))
     const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await w.get('[aria-label="选择日历日期"]').setValue('2026-10-07')
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-10-07')
     await flushPromises()
     async function drag(from: string, to: string) {
       await w.get(`[data-date="${from}"] .event`).trigger('dragstart')
@@ -403,9 +407,9 @@ describe('日历成员隔离、清单与时间轴', () => {
   it('合并日期选择后跨月自动收敛到有效日期，搜索可点击展开', async () => {
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    await wrapper.get('[aria-label="选择日历日期"]').setValue('2026-01-31')
+    await wrapper.get('[aria-label="选择日程日期"]').setValue('2026-01-31')
     await wrapper.get('[aria-label="下一时间段"]').trigger('click')
-    expect((wrapper.get('[aria-label="选择日历日期"]').element as HTMLInputElement).value).toBe('2026-02-28')
+    expect((wrapper.get('[aria-label="选择日程日期"]').element as HTMLInputElement).value).toBe('2026-02-28')
     await wrapper.get('.search-toggle').trigger('click')
     expect(wrapper.get('.search-toggle').attributes('aria-expanded')).toBe('true')
   })
@@ -413,7 +417,7 @@ describe('日历成员隔离、清单与时间轴', () => {
   it('工具栏按所选日期打开创建选择，键盘焦点圈定并在关闭后回到入口', async () => {
     const wrapper = mount(CalendarView, { attachTo: document.body, global: { plugins: [pinia, router] } })
     await flushPromises()
-    await wrapper.get('[aria-label="选择日历日期"]').setValue('2030-10-15')
+    await wrapper.get('[aria-label="选择日程日期"]').setValue('2030-10-15')
     const trigger = wrapper.get<HTMLButtonElement>('.calendar-create')
     expect(trigger.attributes('aria-label')).toContain('2030-10-15')
     trigger.element.focus()
@@ -640,7 +644,7 @@ describe('日历成员隔离、清单与时间轴', () => {
       years: [{ year: 2027, officialScheduleAvailable: false, sourceName: '测试来源', sourceUrl: 'https://example.test/calendar', message: '' }],
     })
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await wrapper.get('[aria-label="选择日历日期"]').setValue('2026-12-15')
+    await wrapper.get('[aria-label="选择日程日期"]').setValue('2026-12-15')
     await flushPromises()
     expect(wrapper.text()).not.toContain('调休安排')
     await wrapper.get('.holiday-settings-entry').trigger('click')
@@ -865,7 +869,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
 
-    await wrapper.find('.day-num').trigger('dblclick')
+    await wrapper.get('.calendar-create').trigger('click')
     const choice = document.querySelector('.create-choice-modal')!
     expect(choice.textContent).toContain('任务')
     expect(choice.textContent).toContain('提醒事项')
@@ -921,7 +925,9 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(fetchAttendance).toHaveBeenCalled()
     expect(wrapper.get('.attendance-sidebar').classes()).toContain('folded')
     expect(wrapper.get('.attendance-sidebar-content').attributes('style')).toContain('display: none')
-    await wrapper.get('.attendance-sidebar-toggle').trigger('click')
+    expect(wrapper.get(`[data-date="${data.today}"] .day-heading`).text()).toContain('11.00 h')
+    expect(wrapper.findAll('.event').some(e => e.text().includes('上班打卡'))).toBe(false)
+    await wrapper.get('.moka-entry').trigger('click')
     expect(wrapper.get('.attendance-sidebar-toggle').attributes('aria-expanded')).toBe('true')
     expect(wrapper.text()).toContain('11.00 h')
     const attendanceEvents = wrapper.findAll('.event').map((event) => event.text())

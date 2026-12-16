@@ -263,7 +263,7 @@ async function savePersonalPreference(
     if (key === 'weekStart') {
       await preferences.setWeekStart(value as WeekStart)
       personalPreferenceForm.weekStart = preferences.weekStart
-      toast('每周起始日已保存并应用到日历', 'ri-calendar-check-line')
+      toast('每周起始日已保存并应用到日程', 'ri-calendar-check-line')
     } else {
       await preferences.setCelebration(value as Celebration)
       personalPreferenceForm.celebration = preferences.celebration
@@ -691,7 +691,7 @@ async function bindFeishu() {
               <div class="pref-row" data-field="week-start">
                 <div class="pref-main">
                   <div class="pref-name">每周起始日</div>
-                  <div class="pref-desc">按当前成员跨设备保存，立即影响日历与「本周」分组。</div>
+                  <div class="pref-desc">按当前成员跨设备保存，立即影响日程与「本周」分组。</div>
                 </div>
                 <select
                   v-model="personalPreferenceForm.weekStart"

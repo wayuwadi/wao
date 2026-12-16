@@ -73,7 +73,7 @@ defineExpose({ editTask })
 <template>
   <aside class="calendar-task-planner" aria-label="任务排期">
     <header><strong>任务排期</strong><WaoButton variant="ghost" aria-label="收起任务排期" @click="emit('close')"><i class="ri-close-line" /></WaoButton></header>
-    <p class="hint">拖到日历安排时间，或点“安排”精确设置。截止日期保持不变。</p>
+    <p class="hint">拖到日程安排时间，或点“安排”精确设置。截止日期保持不变。</p>
     <div class="planner-filters"><label>范围<select v-model="scope"><option value="unplanned">未安排执行时间</option><option value="all">全部未完成任务</option></select></label><label>清单<select v-model="project"><option value="*">所有清单</option><option value="">收集箱</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option></select></label><label class="planner-query">搜索<input v-model="query" type="search" placeholder="任务或清单名称" /></label></div>
     <p v-if="loadError" role="alert">任务读取失败，结果可能不完整。<WaoButton @click="emit('retry')">重试</WaoButton></p>
     <div v-if="id" ref="editor" class="planner-editor" @input="remember" @change="remember">

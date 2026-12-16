@@ -235,7 +235,7 @@ describe('全量导航页', () => {
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.text()).toContain('当前账号近 30 天在用功能打开'))
     expect(fetchFunctionHealth).toHaveBeenCalled()
-    expect(wrapper.text()).toContain('日历')
+    expect(wrapper.text()).toContain('日程')
     wrapper.unmount()
   })
 
@@ -279,7 +279,7 @@ describe('全量导航页', () => {
   it('工作台搜索不提供调整统一侧栏的入口', async () => {
     const { wrapper } = await mountNavigation()
     await wrapper.get('.search input').setValue('日历')
-    expect(wrapper.text()).toContain('日历')
+    expect(wrapper.text()).toContain('日程')
     expect(wrapper.find('.customize-toggle').exists()).toBe(false)
     expect(wrapper.find('.position').exists()).toBe(false)
     expect(wrapper.find('[draggable="true"]').exists()).toBe(false)

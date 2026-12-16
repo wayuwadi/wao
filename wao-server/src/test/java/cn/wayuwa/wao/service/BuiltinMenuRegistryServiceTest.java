@@ -53,6 +53,17 @@ class BuiltinMenuRegistryServiceTest {
             new BuiltinMenuRegistryService(settings, new ObjectMapper().findAndRegisterModules());
 
     @Test
+    void oldCalendarNameChangesWithoutReplacingCustomLabels() throws Exception {
+        for (String label : java.util.List.of("日历", "家庭日历")) {
+            var menu = new BuiltinMenuConfigDto("calendar", label, "ri-calendar-2-line", "PERSONAL", 20, true, "TAB");
+            var old = new cn.wayuwa.wao.dto.BuiltinMenuRegistryDto(52, java.util.List.of(menu));
+            when(settings.get(SettingService.BUILTIN_MENU_REGISTRY)).thenReturn(new ObjectMapper().writeValueAsString(old));
+            assertThat(service.getRegistry().menus()).filteredOn(m -> "calendar".equals(m.id())).singleElement()
+                    .satisfies(m -> assertThat(m.label()).isEqualTo("日历".equals(label) ? "日程" : label));
+        }
+    }
+
+    @Test
     void missingOrBrokenConfigFallsBackToActiveBuiltins() {
         when(settings.get(SettingService.BUILTIN_MENU_REGISTRY)).thenReturn(null);
         var menus = service.getRegistry().menus();

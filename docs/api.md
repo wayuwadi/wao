@@ -200,6 +200,22 @@ MySQL 设备授权使用 `GET|PUT /api/vault/cli/mysql/{device}` 和独立 `vaul
 
 `POST /api/workspace-mcp/tokens/revoke-self` 用当前 `Authorization: Bearer …` 吊销该令牌，无需请求体。成功返回 `ApiResponse<Void>`，无效或已吊销的令牌返回 HTTP 401。
 
+## 个人日程与外部来源
+
+[日程](specs/agenda.md)沿用登录成员的 HTTP 会话。响应为 `ApiResponse<T>`，成员从会话推导。下表路径均以 `/api/calendar/agenda` 开头。日期范围参数为含首尾的 `from` 和 `to`，格式为 YYYY-MM-DD，跨度最多 366 天。时间为北京时间的 ISO 本地日期时间。
+
+| 方法和相对路径 | 请求和结果 |
+| --- | --- |
+| GET 根路径 | 查询日期范围，返回相交实例数组，含 `id, revision, part, occurrence, entry`。例外保留原实例日期 |
+| PUT /{id} | 提交 `changeId, revision, action, part, occurrence, future, entry`。新建版本为 0。动作支持 SAVE、DELETE、UNDO。返回 `id, revision`。原请求重试沿用 changeId，修改后换新。版本冲突返回 409 |
+| GET /feeds/{provider} | 按日期范围返回 `provider, revision, file, syncedAt, events, error`。未连接时数据为空，读取失败不等于空闲 |
+| PUT /feeds/{provider} | 提供日期范围及 `{source, revision}`。首次 revision 为空，替换需带当前版本。验证通过后加密保存并返回快照 |
+| DELETE /feeds/{provider} | 查询参数 `revision` 必须匹配，删除加密来源，返回空结果 |
+
+`entry` 含 `title, start, end, allDay, location, notes, repeat, until, remind`。开始含、结束不含，全天以次日零点结束。重复取 NONE、DAILY、WORKDAY 或 WEEKLY。until 为可选的最后重复日，remind 为提前分钟数，空值关闭。future 为真时从指定实例替换后续。站内提醒在系列锁内检查投递记录，按成员、系列和开始时刻去重，最多回看十分钟且跳过已结束事项。
+
+来源取 WECOM、FEISHU、MICROSOFT。source 为平台允许域名的 HTTPS 或 webcal 地址，或不超过 2,000,000 字节的 iCalendar 内容。不跟随重定向。接口不回传订阅凭据。事件含 `key, title, start, end, allDay, location, url, busy`，忙闲取 BUSY、FREE、UNKNOWN。接口不开放给已有工作区令牌。
+
 ## Moka 考勤连接恢复（2026-10-29）
 
 日历的「19:30 前下班」额度按显示月份的整月工作日数 × 20% 向下取整，保证 19:30 出勤率至少 80%。工作日沿用个人应工作日安排，并扣除中国法定放假、计入调休上班；请假、缺卡和未来日期不缩减月度基数。19:30 整及次日下班不占提前下班额度。切换日／周视图仍读取整月节假日；节假日读取失败时暂不显示额度。

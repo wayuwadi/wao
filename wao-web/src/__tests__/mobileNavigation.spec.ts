@@ -92,9 +92,9 @@ describe('手机按需完整导航', () => {
     const labels = wrapper.findAll('.item').map((item) => item.attributes('title'))
 
     expect(wrapper.findAll('.group-label')).toHaveLength(0)
-    expect(labels).toEqual(expect.arrayContaining(['待办', '日历']))
+    expect(labels).toEqual(expect.arrayContaining(['待办', '日程']))
     expect(wrapper.find('.mobile-more-item').exists()).toBe(false)
-    expect(wrapper.get('.item.active').attributes('title')).toBe('日历')
+    expect(wrapper.get('.item.active').attributes('title')).toBe('日程')
     expect(wrapper.get('.item.active').attributes('draggable')).not.toBe('true')
     expect(scrollIntoView).toHaveBeenCalled()
     expect(JSON.parse(localStorage.getItem('wao-nav-v1')!).foldedGroups).toEqual({
@@ -139,7 +139,7 @@ describe('手机按需完整导航', () => {
 
     const { wrapper } = await mountNavigation('/')
     const labels = wrapper.findAll('.item').map((item) => item.attributes('title'))
-    expect(labels).toEqual(expect.arrayContaining(['待办', '日历']))
+    expect(labels).toEqual(expect.arrayContaining(['待办', '日程']))
     for (const label of ['番茄钟', '倒数日', '算一卦']) expect(labels).not.toContain(label)
     expect(wrapper.get('[title="待办"]').attributes('draggable')).not.toBe('true')
     const nav = useNavStore()

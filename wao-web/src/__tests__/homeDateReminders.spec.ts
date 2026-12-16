@@ -179,7 +179,7 @@ describe('首页日期提醒', () => {
     expect(wrapper!.find('.date-message').exists()).toBe(true)
     await wrapper!
       .findAll('button')
-      .find((button) => button.text() === '看看日历 ↗')!
+      .find((button) => button.text() === '看看日程 ↗')!
       .trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query.importantDateId).toBe('id')

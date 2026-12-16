@@ -147,7 +147,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
     icon: 'ri-apps-2-line',
     path: '/skill-connections',
   },
-  calendar: { id: 'calendar', label: '日历', icon: 'ri-calendar-2-line', path: '/calendar' },
+  calendar: { id: 'calendar', label: '日程', icon: 'ri-calendar-2-line', path: '/calendar' },
   todo: { id: 'todo', label: '待办', icon: 'ri-checkbox-multiple-line', path: '/todo' },
   focus: { id: 'focus', label: '番茄钟', icon: 'ri-timer-line', path: '/focus' },
   countdowns: { id: 'countdowns', label: '倒数日', icon: 'ri-calendar-event-line', path: '/countdowns' },
@@ -401,7 +401,7 @@ export const DEFAULT_BUILTIN_MENUS: BuiltinMenuConfig[] = (
     },
     {
       id: 'calendar',
-      label: '日历',
+      label: '日程',
       icon: 'ri-calendar-2-line',
       group: 'PERSONAL',
       order: 20,

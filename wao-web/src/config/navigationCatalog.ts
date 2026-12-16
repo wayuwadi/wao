@@ -39,7 +39,7 @@ const CATALOG_DETAILS: NavigationCatalogSection['items'] = [
   },
   { id: 'todo', description: '集中处理个人待办和需要跟进的事项。', keywords: ['清单'] },
   { id: 'habits', description: '计划习惯、打卡日志与连续统计。', keywords: ['习惯', '打卡', '坚持'] },
-  { id: 'calendar', description: '按日、周、月安排任务和时间段。', keywords: ['日程'] },
+  { id: 'calendar', description: '按日、周、月安排任务和时间段。', keywords: ['日历'] },
   {
     id: 'workday-rhythm',
     description: '规划工作日节奏，并记录每天的真实完成情况。',

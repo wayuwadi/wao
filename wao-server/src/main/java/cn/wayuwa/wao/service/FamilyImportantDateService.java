@@ -185,7 +185,7 @@ public class FamilyImportantDateService {
 
     private FamilyImportantDateEntity owned(String memberId, String id) {
         FamilyImportantDateEntity entity = dates.findOwned(id, memberId);
-        if (entity == null) throw new NotFoundException("日历提醒事项不存在或已删除");
+        if (entity == null) throw new NotFoundException("日程提醒事项不存在或已删除");
         return entity;
     }
 
@@ -227,8 +227,8 @@ public class FamilyImportantDateService {
             String body = when + "是 " + occurrence + "（" + entity.getName() + "）。" + note;
             if ("GROUP".equals(notificationType(entity.getNotificationType()))) {
                 internalNotifications.publishToMember(entity.getMemberId(), new FeishuWebhookNotifier.Card(
-                        "日历提醒 · " + entity.getName(), "orange", List.of(), body,
-                        "打开 WAO 日历", FeishuAppLinks.SITE + "/calendar"));
+                        "日程提醒 · " + entity.getName(), "orange", List.of(), body,
+                        "打开 WAO 日程", FeishuAppLinks.SITE + "/calendar"));
             } else {
                 var account = accounts.findByMemberId(entity.getMemberId());
                 var identity = account == null ? null : identities.findByAccountProvider(account.getId(), "feishu");
@@ -238,8 +238,8 @@ public class FamilyImportantDateService {
                     throw new IllegalStateException(directChannel(entity.getMemberId()).hint());
                 }
                 feishu.sendDirectCard(feishu.tenantAccessToken(appId, secret), identity.getProviderSubject(),
-                        "日历提醒 · " + entity.getName(), body,
-                        FeishuAppLinks.SITE + "/calendar", "打开 WAO 日历");
+                        "日程提醒 · " + entity.getName(), body,
+                        FeishuAppLinks.SITE + "/calendar", "打开 WAO 日程");
             }
             delivery.setStatus("SENT");
             delivery.setSentAt(now);
@@ -268,11 +268,11 @@ public class FamilyImportantDateService {
     private Channel directChannel(String memberId) {
         var account = accounts.findByMemberId(memberId);
         if (account == null || identities.findByAccountProvider(account.getId(), "feishu") == null) {
-            return new Channel(false, "当前账号尚未绑定飞书；事项仍可保存到日历，但不能开启飞书提醒");
+            return new Channel(false, "当前账号尚未绑定飞书；事项仍可保存到日程，但不能开启飞书提醒");
         }
         if (!StringUtils.hasText(settings.get(SettingService.CHAT_SYNC_APP_ID, ""))
                 || !StringUtils.hasText(settings.get(SettingService.CHAT_SYNC_APP_SECRET, ""))) {
-            return new Channel(false, "飞书自建应用尚未配置；事项仍可保存到日历，但不能开启飞书提醒");
+            return new Channel(false, "飞书自建应用尚未配置；事项仍可保存到日程，但不能开启飞书提醒");
         }
         return new Channel(true, "将按上海时区私聊当前账号绑定的飞书身份");
     }

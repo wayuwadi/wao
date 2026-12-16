@@ -134,7 +134,7 @@ it('最近使用按成员隔离，去重，只保留功能标识并跳过失效�
   recent.remember(key)
   expect(recent.ids).toEqual(['notes', 'calendar', 'retired'])
   await wrapper.findAll('.domains button').find(button => button.text() === '最近使用')!.trigger('click')
-  expect(wrapper.findAll('.function-open').map(item => item.text())).toEqual(['小记', '日历'])
+  expect(wrapper.findAll('.function-open').map(item => item.text())).toEqual(['小记', '日程'])
   login('second'); await flushPromises()
   expect(recent.ids).toEqual([])
   login('first'); await flushPromises()

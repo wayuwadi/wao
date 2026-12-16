@@ -146,7 +146,7 @@ watch(
     <p v-if="loading" aria-busy="true"></p>
     <template v-if="server">
       <label class="home-reminder-row"
-        ><span><b>首页轻提醒</b><small>生日、纪念日和日历重要事项</small></span
+        ><span><b>首页轻提醒</b><small>生日、纪念日和日程重要事项</small></span
         ><input
           v-model="draft.enabled"
           type="checkbox"
@@ -192,7 +192,7 @@ watch(
     >
       重新读取
     </button>
-    <p><RouterLink to="/calendar">到日历设置我的生日和重要日子 ↗</RouterLink></p>
+    <p><RouterLink to="/calendar">到日程设置我的生日和重要日子 ↗</RouterLink></p>
   </section>
 </template>
 <style scoped>

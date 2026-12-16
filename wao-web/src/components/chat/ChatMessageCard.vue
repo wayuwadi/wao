@@ -9,7 +9,7 @@ const types = {
   note: { icon: 'ri-sticky-note-line', label: '小记' },
   task: { icon: 'ri-checkbox-circle-line', label: '待办' },
   comment: { icon: 'ri-at-line', label: '任务评论' },
-  event: { icon: 'ri-calendar-event-line', label: '日历事项' },
+  event: { icon: 'ri-calendar-event-line', label: '日程事项' },
   drawing: { icon: 'ri-draft-line', label: '草图' },
   document: { icon: 'ri-file-text-line', label: '文档' },
   bot: { icon: 'ri-notification-3-line', label: '群通知' },

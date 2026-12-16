@@ -1,4 +1,12 @@
 <script setup lang="ts">
+import AgendaEditor from '@/components/calendar/AgendaEditor.vue'
+import AgendaSources from '@/components/calendar/AgendaSources.vue'
+import AgendaMiniMonth from '@/components/calendar/AgendaMiniMonth.vue'
+import { useAgenda } from '@/composables/useAgenda'
+import { agendaDays, atMinute, lunarLabel, moveAgenda, newAgenda, overlaps, type BusySlot } from '@/utils/agenda'
+import { providers, type AgendaItem, type Mutation } from '@/api/agenda'
+import { fetchWorkdayRhythm } from '@/api/workdayRhythm'
+import type { WorkdayRhythmBlock } from '@/utils/workdayRhythm'
 import { vDialogFocus } from '@/utils/dialogFocus'
 import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
@@ -54,6 +62,8 @@ import {
 
 /** 日历格子里的一条事件（任务截止 / 里程碑 / 考勤）。 */
 interface CalEvt {
+  agenda?: AgendaItem
+  source?: string
   date: string
   title: string
   color: string
@@ -109,7 +119,9 @@ function dayAttendance(date: string) {
   const day = attendanceMode.value ? attendanceByDate.value.get(date) : undefined
   if (!day) return { status: '', caption: '', detail: '' }
   const status = attendanceStatus(day, data.today, expectedAttendanceWorkday(day))
-  const caption = attendanceCaption(day, status)
+  const caption = attendanceCaption(day, status) ||
+    (day.clockInAt ? day.clockInAt.slice(11, 16) + ' 上班' : day.clockOutAt ? day.clockOutAt.slice(11, 16) + ' 下班' :
+      day.manualOverride ? '模拟' : '')
   const detail = day.leaves?.length ? day.leaves.map(leaveDescription).join('\n')
     : status === 'missing' ? (!day.clockInAt && !day.clockOutAt ? '未打卡' : !day.clockInAt ? '缺上班卡' : '缺下班卡')
     : day.anomaly || caption
@@ -124,12 +136,14 @@ watch(() => sources.owner, () => {
   attendanceMode.value = localStorage.getItem(`wao-attendance-mode:${memberId}`) === 'true'
 }, { immediate: true })
 watch(attendanceMode, (enabled) => {
-  localStorage.setItem(`wao-attendance-mode:${session.currentUser.id}`, String(enabled))
-  if (!enabled) selectedAttendanceDate.value = null
+  if (calendarMemberId.value === session.userId) localStorage.setItem(`wao-attendance-mode:${session.currentUser.id}`, String(enabled))
+  if (!enabled) { selectedAttendanceDate.value = null; showAttendance.value = false }
 })
 watch(calendarMemberId, (memberId) => {
   if (memberId !== session.currentUser.id) {
     attendanceMode.value = false
+  } else {
+    attendanceMode.value = localStorage.getItem(`wao-attendance-mode:${memberId}`) === 'true'
   }
 })
 
@@ -273,7 +287,7 @@ function loadCalendarReadings() {
 
 function toggleAttendanceMode() {
   if (calendarMemberId.value !== session.currentUser.id) {
-    toast('考勤是私密数据，请先切回“我的日历”', 'ri-lock-line')
+    toast('考勤是私密数据，请先切回“我的日程”', 'ri-lock-line')
     return
   }
   attendanceMode.value = !attendanceMode.value
@@ -353,9 +367,54 @@ const planner = ref<InstanceType<typeof CalendarTaskPlanner>>()
 const plannerOpen = computed({get:()=>calendarMemory.value.plannerOpen,set:value=>{calendarMemory.value.plannerOpen=value}})
 const plannerIdentity = computed(() => [session.account?.accountId ?? '',session.userId,calendarMemberId.value].join(':'))
 const planningTasks = computed(() => data.tasks.filter(task => task.owner === calendarMemberId.value && task.status !== '已放弃' && task.workItemType !== 'note' && !isTaskFinished(task)))
-async function editCalendarTask(id: string) { plannerOpen.value = true; await nextTick(); await planner.value?.editTask(id) }
+async function editCalendarTask(id: string) { sidebarOpen.value=true; plannerOpen.value = true; await nextTick(); await planner.value?.editTask(id) }
 
-const events = computed<CalEvt[]>(() => {
+const agendaOwner = computed(() => calendarMemberId.value === session.userId ? session.readOwner || '' : '')
+const { items: personal, editing, preview, manageFeeds, meetings, error: agendaError, loading: agendaLoading, feedsLoading,
+  feedback, saving, incomplete, unavailable, feeds, feedErrors, refresh, refreshFeeds, updateFeed, mutate, undo, rollback } = useAgenda(agendaOwner, visibleDates)
+const nowClock = ref(nowIso())
+const sidebarOpen = ref(window.innerWidth > 960)
+function closeNarrowSidebar() {
+  if ((calendarRoot.value?.clientWidth || window.innerWidth) <= 960) sidebarOpen.value = false
+}
+function openAttendance() {
+  if (!attendanceMode.value) toggleAttendanceMode()
+  if (!attendanceMode.value) return
+  closeNarrowSidebar()
+  showAttendance.value = true
+}
+const displaySources = computed(() => ({ ...(agendaOwner.value && !unavailable.value ? { personal:'我的日程', external:'外部日程' } : {}),
+  tasks:'待办执行', deadline:'任务截止', dates:'节日与日期', other:'其他信息' }))
+const hiddenSources = useTaskViewMemory('agenda-sources', () => ({ hidden:[] as string[] }))
+function toggleSource(key:string) {
+  const shown = hiddenSources.value.hidden
+  hiddenSources.value.hidden = shown.includes(key) ? shown.filter(s => s !== key) : [...shown,key]
+}
+const showRhythm = ref(false)
+const rhythmBlocks = ref<WorkdayRhythmBlock[]>([])
+const rhythmError = ref('')
+let rhythmEpoch = 0
+watch([agendaOwner, showRhythm, unavailable], async ([owner,show]) => {
+  const key=++rhythmEpoch
+  rhythmBlocks.value=[]
+  rhythmError.value=''
+  if (!owner || !show || unavailable.value) return
+  try {
+    const config=await fetchWorkdayRhythm()
+    if (key===rhythmEpoch) rhythmBlocks.value=config.blocks
+  } catch { if (key===rhythmEpoch) rhythmError.value='今日节奏读取失败，请重新勾选' }
+})
+function rhythmStyle(block:WorkdayRhythmBlock) {
+  const top=minutes(block.start), end=minutes(block.end)
+  return {top:top+'px',height:((end<=top ? 1440 : end)-top)+'px'}
+}
+function useBlock(day:string,block:WorkdayRhythmBlock) {
+  const start=minutes(block.start), end=minutes(block.end)
+  const item=newAgenda(day,start,end<=start ? end+1440 : end)
+  item.entry.title=block.title
+  editing.value=item
+}
+const allEvents = computed<CalEvt[]>(() => {
   const evs: CalEvt[] = []
   if (weather.prefs.calendarVisible) weather.days.forEach(day => {
     const event: CalEvt = { date: day.date, title: `${weatherName(day.code)} · ${weatherTemperature(day)}`, color: '#348498', kind: '天气', sourceLabel: `${weather.prefs.location?.name} · Open-Meteo 预报（北京时间）${weatherAdvice(day) ? ` · 出行提醒：${weatherAdvice(day)}` : ''}` }
@@ -442,8 +501,40 @@ const events = computed<CalEvt[]>(() => {
     if (clockOut || missing) pushAttendance(`${clockOut ? '下班打卡' : '下班 · 缺卡'}${manualLabel}`, 1, clockOut ? '#2C8A5B' : '#D9634C', clockOut)
     if (day.workHours !== null) pushAttendance(`当日工时 · ${day.workHours.toFixed(2)} h${manualLabel}`, 2, '#4358D6', undefined, true)
   })
+  for (const item of personal.value) {
+    for (const part of agendaDays(item.entry,visibleDates.value)) {
+      evs.push({...part, title:item.entry.title, color:'var(--wao-primary)', kind:'日程', source:'personal',
+        sourceLabel:'我的日程', agenda:item, go:()=>{ editing.value=item }})
+    }
+  }
+  for (const e of meetings.value) {
+    for (const part of agendaDays(e,visibleDates.value)) {
+      evs.push({...part, title:e.title, color:'var(--wao-success)', kind:'外部日程', source:'external',
+        sourceLabel:e.providers.map(p=>providers[p]).join(' · '), go:()=>{preview.value=e}})
+    }
+  }
   return evs
 })
+const events = computed(()=>allEvents.value.filter(e=>{
+  if (e.kind === '考勤') return true
+  const source=e.source || (e.taskId ? e.deadline?'deadline':'tasks' : e.holiday || e.importantDate || e.kind==='重要日期' ? 'dates':'other')
+  return !hiddenSources.value.hidden.includes(source)
+}))
+const markedDays = computed(()=>new Set(events.value.filter(e=>e.taskId || e.source).map(e=>e.date)))
+const occupied = computed<BusySlot[]>(()=>{
+  const slots:BusySlot[]=[]
+  for(const i of personal.value) if(!i.entry.allDay) slots.push({...i.entry,id:i.id+':'+i.part+':'+i.occurrence})
+  for(const e of meetings.value) if(e.busy==='BUSY') slots.push(e)
+  for(const t of data.tasks) if(t.owner===calendarMemberId.value && t.status!=='已放弃' && t.workItemType!=='note' && t.startAt && t.endAt)
+    slots.push({start:t.startAt,end:t.endAt,title:t.title,id:t.id})
+  return slots
+})
+function sourceWarning(start: string, end: string) {
+  return incomplete.value || agendaLoading.value || feedsLoading.value ||
+    data.taskLoadState === 'error' || data.taskLoadState === 'loading' ||
+    start.slice(0, 10) < visibleDates.value.from || end.slice(0, 16) > atMinute(visibleDates.value.to, 1440) ||
+    overlaps(meetings.value.filter(e => e.busy === 'UNKNOWN'), start, end).length > 0
+}
 
 const calendarSearch = ref('')
 const searchPreview = ref<CalEvt | null>(null)
@@ -462,6 +553,7 @@ async function selectSearchResult(event: CalEvt) {
   calD.value = date.getDate()
   viewMode.value = 'day'
   calendarSearch.value = ''
+  closeNarrowSidebar()
   await nextTick()
   if (item) {
     showImportantDates.value = true
@@ -478,13 +570,13 @@ const month = computed(() => {
   const dim = new Date(y, m + 1, 0).getDate()
   const prevDim = new Date(y, m, 0).getDate()
   const byDate: Record<string, CalEvt[]> = {}
-  events.value.filter(event => !event.attendanceSummary).forEach((e) => (byDate[e.date] = byDate[e.date] || []).push(e))
+  events.value.filter(event => !event.attendanceSummary && (event.kind !== '考勤' || showAttendance.value)).forEach((e) => (byDate[e.date] = byDate[e.date] || []).push(e))
   for (const k of Object.keys(byDate)) {
     byDate[k]!.sort((a, b) => {
       const attendancePriority = Number(a.kind !== '考勤') - Number(b.kind !== '考勤')
       const attendanceOrder = (a.sortOrder ?? 99) - (b.sortOrder ?? 99)
       const holidayPriority = Number(!a.holidayDayType) - Number(!b.holidayDayType)
-      return attendancePriority || attendanceOrder || holidayPriority || (a.time ?? '').localeCompare(b.time ?? '')
+      return (a.time ?? '99').localeCompare(b.time ?? '99') || attendancePriority || attendanceOrder || holidayPriority
     })
   }
   const total = Math.ceil((off + dim) / 7) * 7
@@ -512,13 +604,13 @@ const month = computed(() => {
     }
     const all = byDate[dayIso] || []
     const isToday = dayIso === data.today
-    const expanded = expandedDay.value === dayIso
+    const limit = monthLimit.value
     cells.push({
       iso: dayIso,
       label: String(label),
       isToday,
-      items: expanded ? all : all.slice(0, 3),
-      more: !expanded && all.length > 3 ? `还有 ${all.length - 3} 项` : '',
+      items: all.length>limit ? all.slice(0,limit-1) : all,
+      more: all.length>limit ? '还有 '+(all.length-limit+1)+' 项' : '',
       dayMark: all.some((event) => event.holidayDayType === 'ADJUSTED_WORKDAY')
         ? '班'
         : all.some((event) => event.holidayDayType === 'DAY_OFF') ? '休' : '',
@@ -533,14 +625,32 @@ const month = computed(() => {
   return { title: `${y} 年 ${m + 1} 月`, weeks }
 })
 
-/** 点「还有 N 项」原位展开当天全部事件，再点一次收起。 */
-const expandedDay = ref<string | null>(null)
-function toggleExpand(dayIso: string) {
-  expandedDay.value = expandedDay.value === dayIso ? null : dayIso
+/** 根据实际可用高度预留「还有 N 项」入口。 */
+const monthLimit=ref(4)
+let monthObserver:ResizeObserver|undefined
+let nowTimer:ReturnType<typeof setInterval>
+onMounted(()=>{
+  closeNarrowSidebar()
+  nowTimer=setInterval(()=>{nowClock.value=nowIso()},30000)
+  if(typeof ResizeObserver==='undefined') return
+  monthObserver=new ResizeObserver(([entry])=>{
+    if(entry && viewMode.value==='month') monthLimit.value=Math.max(2,Math.floor(((entry.contentRect.height-36)/month.value.weeks.length-42)/22))
+  })
+  const card=calendarRoot.value?.querySelector('.cal-card')
+  if(card)monthObserver.observe(card)
+})
+onBeforeUnmount(()=>{monthObserver?.disconnect();clearInterval(nowTimer)})
+function openDay(day:string){ selectedDate.value=day;viewMode.value='day' }
+function pastEvent(event:CalEvt) {
+  if(event.taskId && !event.completed && event.deadline)return false
+  return event.date<nowClock.value.slice(0,10) || (event.date===nowClock.value.slice(0,10) && !!event.endTime && event.endTime<=nowClock.value.slice(11,16))
 }
-
 function shift(d: number) {
-  if (viewMode.value === 'year') { calY.value += d; return }
+  if (viewMode.value === 'year') {
+    calY.value += d
+    calD.value = Math.min(calD.value, new Date(calY.value, calM.value + 1, 0).getDate())
+    return
+  }
   if (viewMode.value === 'day') {
     const date = new Date(calY.value, calM.value, calD.value + d)
     calY.value = date.getFullYear(); calM.value = date.getMonth(); calD.value = date.getDate()
@@ -599,7 +709,7 @@ const dayView = computed(() => {
   }]
 })
 const timelineDays = computed(() => viewMode.value === 'day' ? dayView.value : weekDays.value)
-const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items)])))
+const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items.filter(e=>!!e.endTime))])))
 const hours = Array.from({ length: 24 }, (_, hour) => hour)
 function minutes(value?: string) {
   if (!value) return 0
@@ -620,31 +730,42 @@ function eventStyle(event: CalEvt) {
     background: `color-mix(in srgb, ${event.color} 12%, var(--wao-bg-card))`,
   }
 }
-const selecting = ref<{ day: string; from: number; to: number } | null>(null)
-function startTimeSelection(day: string, hour: number) {
-  if (dragTaskId.value) return
-  selecting.value = { day, from: hour, to: hour }
+const selecting = ref<{ day:string; from:number; to:number } | null>(null)
+function slotMinute(event:MouseEvent,hour:number) {
+  const rect=(event.currentTarget as HTMLElement).getBoundingClientRect()
+  const offset=rect.height ? Math.max(0,Math.min(59,(event.clientY-rect.top)*60/rect.height)) : 0
+  return hour*60+Math.floor(offset/15)*15
 }
-function extendTimeSelection(day: string, hour: number) {
-  if (selecting.value?.day === day) selecting.value.to = hour
+function startTimeSelection(day:string,hour:number,event:MouseEvent) {
+  if (dragTaskId.value || event.button!==0) return
+  const minute=slotMinute(event,hour)
+  selecting.value={day,from:minute,to:minute}
 }
-function selectionStyle(day: string) {
-  const value = selecting.value
-  if (!value || value.day !== day) return null
-  const from = Math.min(value.from, value.to)
-  const to = Math.max(value.from, value.to) + 1
-  return { top: `${from * 60}px`, height: `${(to - from) * 60}px` }
+function extendTimeSelection(day:string,hour:number,event:MouseEvent) {
+  if (selecting.value?.day===day) selecting.value.to=slotMinute(event,hour)
 }
-function finishTimeSelection() {
-  const value = selecting.value
-  selecting.value = null
-  if (!value) return
-  const from = Math.min(value.from, value.to)
-  const to = Math.max(value.from, value.to) + 1
-  const p = (n: number) => String(n).padStart(2, '0')
-  const end = new Date(Date.parse(`${value.day}T00:00:00Z`) + to * 3600000).toISOString().slice(0,16)
-  openCreateChoice(value.day, `${value.day}T${p(from)}:00`, end)
+function selectedSlot(day:string) {
+  const s=selecting.value
+  if(!s || s.day!==day)return
+  const from=Math.min(s.from,s.to),to=s.from===s.to ? from+60 : Math.max(s.from,s.to)
+  return {from,to}
 }
+function selectionStyle(day:string) {
+  const slot=selectedSlot(day)
+  return slot ? {top:slot.from+'px',height:(slot.to-slot.from)+'px'} : null
+}
+function createAt(day:string, from=540,to=from+60) {
+  if(agendaOwner.value && !unavailable.value) editing.value=newAgenda(day,from,to)
+  else openCreateChoice(day,atMinute(day,from),atMinute(day,to))
+}
+function finishTimeSelection(){
+  const day=selecting.value?.day, slot=day && selectedSlot(day)
+  selecting.value=null
+  if(day && slot)createAt(day,slot.from,slot.to)
+}
+function cancelSelection(){selecting.value=null}
+onMounted(()=>window.addEventListener('mouseup',cancelSelection))
+onBeforeUnmount(()=>window.removeEventListener('mouseup',cancelSelection))
 const yearMonths = computed(() => Array.from({ length: 12 }, (_, index) => {
   const prefix = `${calY.value}-${String(index + 1).padStart(2, '0')}`
   return { index, title: `${index + 1} 月`, count: events.value.filter((event) => event.date.startsWith(prefix)).length }
@@ -1015,7 +1136,7 @@ async function submitImportantDate() {
     importantDateEditorOpen.value = false
     sources.importantDates.invalidate(visibleDates.value)
     await loadImportantDates()
-    toast(`${name}已保存，并会每年显示在日历中`, 'ri-heart-3-line')
+    toast(`${name}已保存，并会每年显示在日程中`, 'ri-heart-3-line')
     window.dispatchEvent(new Event('wao-home-date-changed'))
   } catch (error) {
     importantDateSaveError.value = error instanceof Error ? error.message : '保存家庭重要日失败'
@@ -1025,7 +1146,7 @@ async function submitImportantDate() {
 }
 
 async function removeImportantDate(value: FamilyImportantDate) {
-  if (!window.confirm(`删除“${value.name}”？日历事件和飞书提醒也会一并删除。`)) return
+  if (!window.confirm(`删除“${value.name}”？日程事件和飞书提醒也会一并删除。`)) return
   const owner = sources.owner
   importantDateDeletingId.value = value.id
   importantDateSaveError.value = ''
@@ -1055,7 +1176,7 @@ function importantDateMonthDay(value: string) {
 
 function importantDateReminderLabel(value: FamilyImportantDate) {
   const home = value.homeReminderEnabled !== false ? '首页轻提醒' : ''
-  if (!value.reminderEnabled) return home || '仅在日历显示'
+  if (!value.reminderEnabled) return home || '仅在日程显示'
   const before = value.reminderDaysBefore ? `提前 ${value.reminderDaysBefore} 天` : '当天'
   const target = value.notificationType === 'GROUP' ? 'WAO 通知中心' : '飞书私聊'
   return `${home ? home + ' · ' : ''}${before} ${value.reminderTime} ${target}提醒`
@@ -1144,6 +1265,24 @@ const selectedDate = computed({
   },
 })
 
+function convertAgendaToTask(start:string,end:string){
+  editing.value=undefined
+  createPreset.day=start.slice(0,10)
+  createPreset.startAt=start
+  createPreset.endAt=end
+  continueCreateTask()
+}
+async function reloadAgenda(){
+  editing.value=undefined
+  await refresh()
+}
+async function saveAgenda(change:Mutation){
+  const owner=agendaOwner.value
+  await mutate(change)
+  if(owner!==agendaOwner.value || change.action!=='SAVE')return
+  selectedDate.value=change.entry.start.slice(0,10)
+  if(hiddenSources.value.hidden.includes('personal'))toggleSource('personal')
+}
 const calendarRoot = ref<HTMLElement|null>(null)
 function timelinePosition(element:HTMLElement, minute:number) {
   const day=element.querySelector<HTMLElement>('.time-day')
@@ -1204,7 +1343,7 @@ async function undoSchedule() {
   if (!canUndoSchedule.value) return
   const change = scheduleChange.value!
   change.undone = true
-  data.patchTask(change.id, change.before, '撤销了日历执行安排调整（截止日期不变）')
+  data.patchTask(change.id, change.before, '撤销了日程执行安排调整（截止日期不变）')
   await saveSchedule()
 }
 
@@ -1218,11 +1357,72 @@ async function applyTaskSchedule(id: string, after: TaskSchedule, expectedVersio
   const validation = validateSchedule(after)
   if (validation) throw new Error(validation)
   if (sameSchedule(task, after)) return true
+  if (after.startAt && after.endAt) {
+    const overlap=overlaps(occupied.value,after.startAt,after.endAt,id)
+    if (overlap.length && !window.confirm('与 '+overlap.map(e=>e.title).join('、')+' 重叠，仍要安排吗？')) return false
+  }
   const identity = plannerIdentity.value
   scheduleChange.value = { identity, id, before: scheduleSnapshot(task), after }
-  data.patchTask(id, after, '通过日历调整执行安排（截止日期不变）')
+  data.patchTask(id, after, '通过日程调整执行安排（截止日期不变）')
   await saveSchedule()
   return identity === plannerIdentity.value && data.taskSaveState(id) === 'saved'
+}
+const draggingAgenda = ref<CalEvt>()
+const resizing = ref<{ event:CalEvt; y:number; end:string; identity:string }>()
+watch(plannerIdentity,()=>{
+  draggingAgenda.value=undefined
+  resizing.value=undefined
+  selecting.value=null
+  calendarSearch.value=''
+  searchPreview.value=null
+  showRhythm.value=false
+})
+function startEventDrag(e:CalEvt,event:DragEvent){
+  if(e.agenda){
+    draggingAgenda.value=e
+    event.dataTransfer?.setData('text/plain',e.agenda.id)
+  }else if(e.taskId) onDragStart(e.taskId,event,e.deadline?undefined:e.date)
+}
+async function adjust(item:AgendaItem){
+  if(!agendaOwner.value || saving.value)return
+  if(item.entry.repeat!=='NONE'||sourceWarning(item.entry.start,item.entry.end)||overlaps(occupied.value,item.entry.start,item.entry.end,item.id+':'+item.part+':'+item.occurrence).length){
+    editing.value=item
+    return
+  }
+  const owner=agendaOwner.value
+  try { await saveAgenda({...item, action:'SAVE',changeId:crypto.randomUUID(),future:false}) }
+  catch(e) {
+    if(owner!==agendaOwner.value)return
+    editing.value=item
+    toast(e instanceof Error?e.message:'调整失败，请重试','ri-error-warning-line')
+  }
+}
+function beginResize(e:CalEvt,event:PointerEvent){
+  const end=e.agenda?.entry.end || (e.taskId && data.taskById(e.taskId)?.endAt)
+  if (!end || !e.endTime)return
+  resizing.value={event:e,y:event.clientY,end:end.slice(0,16),identity:plannerIdentity.value}
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function updateResize(event:PointerEvent){
+  const r=resizing.value
+  if(!r)return
+  const end=minutes(r.event.endTime)+Math.round((event.clientY-r.y)/15)*15
+  r.end=atMinute(r.event.date,Math.max(15,end))
+}
+async function finishResize(){
+  const r=resizing.value
+  resizing.value=undefined
+  if(!r || r.identity!==plannerIdentity.value)return
+  const e=r.event
+  if(e.agenda){
+    if(r.end>e.agenda.entry.start.slice(0,16) && r.end!==e.agenda.entry.end.slice(0,16))
+      await adjust({...e.agenda,entry:{...e.agenda.entry,end:r.end}})
+  } else if(e.taskId) {
+    const task=data.taskById(e.taskId)
+    if (!task)return
+    try { await applyTaskSchedule(task.id,{...scheduleSnapshot(task),endAt:r.end},task.editVersion,scheduleSnapshot(task)) }
+    catch (ex) { toast(ex instanceof Error ? ex.message : '调整失败','ri-error-warning-line') }
+  }
 }
 function onDragStart(taskId: string, ev: DragEvent, scheduleDay?: string) {
   if (scheduleState.value === 'saving' || scheduleState.value === 'error' || data.taskSaveState(taskId) === 'saving' || data.taskSaveState(taskId) === 'error') { ev.preventDefault(); return }
@@ -1234,10 +1434,13 @@ function onDragStart(taskId: string, ev: DragEvent, scheduleDay?: string) {
   if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
 }
 function onDragEnd() {
+  draggingAgenda.value=undefined
   dragTaskId.value = null
   dragOverDay.value = null
 }
 async function onDropDay(dayIso: string) {
+  const e=draggingAgenda.value
+  if(e?.agenda){ onDragEnd();await adjust(moveAgenda(e.agenda,e.date,dayIso));return }
   const id = dragTaskId.value
   dragTaskId.value = null
   dragOverDay.value = null
@@ -1249,15 +1452,18 @@ async function onDropDay(dayIso: string) {
   try { await applyTaskSchedule(id, after, t.editVersion, scheduleSnapshot(t)) }
   catch (error) { toast(error instanceof Error ? error.message : '安排未保存，请重试', 'ri-error-warning-line') }
 }
-async function onDropTime(day: string, hour: number, event: DragEvent) {
+async function onDropTime(day: string, hour: number | null, event: DragEvent) {
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const minute = hour === null
+    ? Math.min(1425, Math.max(0, Math.floor((event.clientY - bounds.top) / 15) * 15))
+    : slotMinute(event, hour)
+  const e=draggingAgenda.value
   const id = dragTaskId.value
   onDragEnd()
+  if(e?.agenda){ await adjust(moveAgenda(e.agenda,e.date,day,minute));return }
   if (!id) return
   const task = data.taskById(id)
   if (!task) return
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const offset = rect.height ? Math.max(0, Math.min(59, (event.clientY - rect.top) / rect.height * 60)) : 0
-  const minute = Math.min(1439, hour * 60 + Math.floor(offset / 15) * 15)
   try { await applyTaskSchedule(id, scheduleAtTime(task, day, minute, dragScheduleDay.value), task.editVersion, scheduleSnapshot(task)) }
   catch (error) { toast(error instanceof Error ? error.message : '安排未保存，请重试', 'ri-error-warning-line') }
 }
@@ -1269,6 +1475,13 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
 
 <template>
   <div ref="calendarRoot" @scroll.capture="rememberCalendarScroll" class="cal wao-page-frame" :class="`cal-${viewMode}`">
+    <div v-if="feedback || (!unavailable && (agendaError || incomplete))" class="schedule-feedback" role="status">
+      <span v-if="feedback">{{ feedback }}</span>
+      <button v-if="undo" :disabled="saving" @click="rollback">撤销日程操作</button>
+      <button v-if="feedback" @click="feedback='';undo=undefined">关闭</button>
+      <button v-if="agendaError" @click="refresh">{{ agendaError }} · 重试</button>
+      <button v-if="Object.keys(feedErrors).length || Object.values(feeds).some(f=>f?.error)" @click="manageFeeds=true">外部日程不完整 · 查看来源</button>
+    </div>
     <div v-if="scheduleChange" class="schedule-feedback" role="status">
       <span v-if="scheduleState === 'saving'">正在保存执行安排…</span>
       <span v-else-if="scheduleState === 'error'">保存失败，执行安排已保留在本机。{{ data.taskSaveError(scheduleChange.id) }}</span>
@@ -1281,24 +1494,22 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
     </div>
     <div class="cal-top">
       <div class="cal-heading-row">
-        <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
-        <button v-if="attendanceMode" class="attendance-resync" type="button" :disabled="!attendancePanel?.canSync" :title="attendancePanel?.canSync ? '重新同步当前范围的 Moka 考勤' : '启用 Moka 考勤并等待当前同步完成后即可重试'" @click="attendancePanel?.sync()"><i :class="attendancePanel?.syncing ? 'ri-loader-4-line spinning' : 'ri-refresh-line'"></i>{{ attendancePanel?.syncing ? '同步中…' : '重新同步' }}</button>
         <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
         <button v-if="holiday?.error" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
+        <WaoButton variant="ghost" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
+        <WaoButton v-if="agendaOwner && !unavailable" variant="primary" class="new-agenda" @click="createAt(selectedDate)"><i class="ri-add-line" />新建日程</WaoButton>
+        <WaoButton class="calendar-create" variant="ghost" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>任务 / 提醒</span></WaoButton>
         <div class="spacer"></div>
-        <WaoButton class="planner-toggle" aria-label="任务排期" title="任务排期" :aria-pressed="plannerOpen" @click="plannerOpen=!plannerOpen"><i class="ri-calendar-todo-line" aria-hidden="true" /><span>任务排期</span></WaoButton>
-        <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
         <div class="date-navigation" aria-label="日期导航">
           <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
-          <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日历日期" />
+          <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" />
           <button v-if="calendarMemberId === session.userId" class="day-records-btn" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })">查看当天记录</button>
           <button class="today-btn" @click="goToday">今天</button>
           <button class="nav-btn" aria-label="下一时间段" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
         </div>
-        <WaoButton class="calendar-create" variant="ghost" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>新建</span></WaoButton>
-        <label class="member-calendar"><i class="ri-user-line"></i><select v-model="calendarMemberId" title="选择要查看的成员日历"><option v-for="member in session.members" :key="member.id" :value="member.id">{{ member.id === session.currentUser.id ? `我的日历 · ${member.name}` : member.name }}</option></select></label>
-        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日历搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日历事项" placeholder="搜索任务、考勤、提醒、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
-        <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日历设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日历设置</span></summary><div class="calendar-menu-popover">
+        <div class="spacer"></div>
+        <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
+        <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日程设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日程设置</span></summary><div class="calendar-menu-popover">
           <button v-if="calendarMemberId === session.userId" class="mobile-day-records" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
           <button type="button" @click="weatherPanel?.openSettings()"><i class="ri-sun-line"></i><span><b>天气位置</b><small>选择或更换天气城市</small></span></button>
           <button class="holiday-settings-entry" type="button" @click="openHolidaySettings"><i class="ri-earth-line"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
@@ -1307,25 +1518,44 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
           <button class="work-schedule" type="button" @click="openWorkScheduleConfig"><span class="cd-dot" :style="{ background: workScheduleState.dot }"></span><span><b>大小周配置</b><small>{{ workScheduleState.label }}</small></span></button>
         </div></details>
       </div>
+
+    </div>
+
+
+    <p v-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
+    <div class="cal-body" :class="{ 'has-planner':sidebarOpen }">
+      <aside v-show="sidebarOpen" class="agenda-sidebar" aria-label="日程导航">
+        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索任务、考勤、提醒、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
+        <AgendaMiniMonth :selected="selectedDate" :today="data.today" :days="markedDays" :labels="DOWS" @select="selectedDate=$event;closeNarrowSidebar()" />
+        <div class="source-list">
+        <label class="member-calendar"><i class="ri-user-line"></i><select v-model="calendarMemberId" title="选择要查看的成员日程"><option v-for="member in session.members" :key="member.id" :value="member.id">{{ member.id === session.currentUser.id ? `我的日程 · ${member.name}` : member.name }}</option></select></label>
+          <label v-for="(label,key) in displaySources" :key="key">
+            <input type="checkbox" :checked="!hiddenSources.hidden.includes(key)" @change="toggleSource(key)" />{{ label }}
+          </label>
+          <label v-if="agendaOwner && !unavailable"><input v-model="showRhythm" type="checkbox" /> 今日节奏参考</label>
+          <small v-if="rhythmError">{{ rhythmError }}</small>
+          <small v-if="showRhythm && viewMode!=='day' && viewMode!=='week'">切换至日或周查看节奏</small>
+          <WaoButton v-if="calendarMemberId === session.userId" class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
+          <WaoButton v-if="unavailable" variant="ghost" @click="refresh">日程服务待更新 · 重试</WaoButton>
+          <WaoButton v-else-if="agendaOwner" variant="ghost" @click="manageFeeds=true">管理外部日程</WaoButton>
+        <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
+        </div>
       <details class="calendar-auxiliary">
         <summary>天气与辅助信息<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用 · 展开重试</span></summary>
         <div class="calendar-auxiliary-content">
-          <div class="calendar-visibility" role="group" aria-label="日历显示内容">
-            <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日历天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日历天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
+          <div class="calendar-visibility" role="group" aria-label="日程显示内容">
+            <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日程天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日程天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
             <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示已保存卦名" :aria-checked="weather.prefs.readingsVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏已保存卦名" @click="toggleWeatherVisibility('readingsVisible')"><span>卦名</span><span class="visibility-track" aria-hidden="true"></span></button>
-            <button class="calendar-visibility-toggle work-week-visibility" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日历标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span>大小周</span><span class="visibility-track" aria-hidden="true"></span></button>
+            <button class="calendar-visibility-toggle work-week-visibility" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span>大小周</span><span class="visibility-track" aria-hidden="true"></span></button>
             <button class="calendar-visibility-toggle attendance-toggle" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span>考勤</span><span class="visibility-track" aria-hidden="true"></span></button>
           </div>
         <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
         </div>
       </details>
-    </div>
-
-
-    <p v-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
-    <div class="cal-body" :class="{ 'has-planner':plannerOpen }">
+        <WaoButton v-show="!plannerOpen" class="planner-toggle" aria-label="任务排期" title="任务排期" :aria-pressed="plannerOpen" @click="plannerOpen=!plannerOpen"><i class="ri-calendar-todo-line" aria-hidden="true" /><span>任务排期</span></WaoButton>
       <CalendarTaskPlanner v-if="plannerOpen" ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @close="plannerOpen=false" />
-      <div class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日历内容，可滚动查看">
+      </aside>
+      <div class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日程内容，可滚动查看">
         <div class="cal-head">
           <div class="month-title">{{ viewMode === 'year' ? `${calY} 年` : viewMode === 'week' ? `${weekDays[0]?.label} - ${weekDays[6]?.label}` : viewMode === 'day' ? dayView[0]?.label : month.title }}</div>
           <small v-if="viewMode === 'month'" class="calendar-scroll-hint">左右滑动查看日期，上下滑动查看各周</small>
@@ -1345,57 +1575,58 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
             class="day"
             :class="{ 'drop-target': dragTaskId, 'drop-over': dragOverDay === dy.iso, 'attendance-missing': dayAttendance(dy.iso).status === 'missing', 'attendance-anomaly': dayAttendance(dy.iso).status === 'anomaly', 'attendance-leave': dayAttendance(dy.iso).status === 'leave' }"
             :style="{ background: dy.bg }"
-            title="双击这一天，选择新建任务或提醒事项"
-            @dblclick.self="quickCreate(dy.iso)"
+            title="双击空白处新建日程"
+            @dblclick.self="createAt(dy.iso)"
             @dragover.prevent="dragOverDay = dy.iso"
             @dragleave="dragOverDay === dy.iso && (dragOverDay = null)"
             @drop.prevent="onDropDay(dy.iso)"
           >
             <div class="day-heading">
-              <div class="day-num" :style="{ background: dy.numBg, color: dy.numColor }" @dblclick="quickCreate(dy.iso)">{{ dy.label }}</div>
+              <button type="button" class="day-num" :aria-label="`查看 ${dy.iso} 日程`" @click="openDay(dy.iso)" :style="{ background: dy.numBg, color: dy.numColor }">{{ dy.label }}</button><span class="lunar">{{ lunarLabel(dy.iso) }}</span>
               <button v-if="dayAttendance(dy.iso).caption" class="day-attendance wao-tabular" :class="dayAttendance(dy.iso).status" :title="dayAttendance(dy.iso).detail" :aria-label="`${dy.iso} ${dayAttendance(dy.iso).caption}，查看考勤详情`" @click="selectedAttendanceDate = dy.iso">{{ dayAttendance(dy.iso).caption }}</button>
               <span v-if="dy.dayMark" class="day-mark" :class="dy.dayMark === '班' ? 'work' : 'rest'">{{ dy.dayMark }}</span>
             </div>
             <div v-if="dy.workWeek" class="work-week-mark" :class="dy.workWeek.type">
               {{ dy.workWeek.label }} · {{ dy.workWeek.restLabel }}
             </div>
-            <div class="day-events" @dblclick.self="quickCreate(dy.iso)">
+            <div class="day-events" @dblclick.self="createAt(dy.iso)">
               <button
                 v-for="(ev, ei) in dy.items"
                 :key="ei"
                 class="event"
-                :class="{ completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline }"
+                :class="{ past: pastEvent(ev), completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline }"
+                :aria-label="(ev.time ? ev.time + ' ' : '') + ev.title"
                 :title="(ev.time ? `${ev.time} ${ev.title}` : ev.title) + (ev.taskId ? '（拖动只调整执行安排）' : '')"
-                :draggable="!!ev.taskId && !ev.completed"
+                :draggable="!resizing && (!!ev.agenda || !!ev.taskId && !ev.completed)"
                 @contextmenu="ev.taskId && ($event.preventDefault(), editCalendarTask(ev.taskId))"
                 @click="ev.go?.()"
-                @dragstart="ev.taskId && onDragStart(ev.taskId, $event, ev.deadline ? undefined : ev.date)"
+                @dragstart="startEventDrag(ev,$event)"
                 @dragend="onDragEnd"
               >
                 <span class="ev-dot" :style="{ background: ev.color }"></span>
                 <span v-if="ev.time" class="ev-time wao-tabular">{{ ev.time }}</span>
                 <span class="ev-title">{{ ev.title }}</span>
               </button>
-              <button v-if="dy.more" class="day-more" @click="toggleExpand(dy.iso)">{{ dy.more }}</button>
-              <button v-else-if="expandedDay === dy.iso && dy.items.length > 3" class="day-more" @click="toggleExpand(dy.iso)">收起</button>
+              <button v-if="dy.more" class="day-more" @click="openDay(dy.iso)">{{ dy.more }}</button>
             </div>
           </div>
         </div></template>
         <template v-else-if="viewMode === 'week' || viewMode === 'day'">
           <div class="timeline" :class="{ single: viewMode === 'day' }" @mouseup="finishTimeSelection">
             <div class="time-axis-head"></div>
-            <div v-for="(day, index) in timelineDays" :key="`head-${day.iso}`" class="week-date" :class="{ today: day.isToday }">
+            <div v-for="(day, index) in timelineDays" :key="`head-${day.iso}`" class="week-date" role="button" tabindex="0" @keydown.enter="openDay(day.iso)" @keydown.space.prevent="openDay(day.iso)" @click="openDay(day.iso)" :class="{ today: day.isToday }">
               {{ viewMode === 'week' ? DOWS[index] : '' }} {{ day.label }}
               <span v-if="day.workWeek" class="timeline-work-week" :class="day.workWeek.type">{{ day.workWeek.label }} · {{ day.workWeek.restLabel }}</span>
             </div>
             <div class="all-day-axis">全天<br />截止</div>
             <div v-for="day in timelineDays" :key="`all-day-${day.iso}`" class="all-day-strip" :class="{ 'all-day-drop':dragTaskId }" @dragover.prevent @drop.stop.prevent="onDropDay(day.iso)">
               <small v-if="dragTaskId">拖到这里设为当日执行</small>
-              <button v-for="(event, eventIndex) in day.items.filter((item) => !item.time)" :key="eventIndex" :class="{ completed: event.completed, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
-                :draggable="!!event.taskId && !event.completed"
+              <button v-if="dayAttendance(day.iso).caption" class="day-attendance" :class="dayAttendance(day.iso).status" @click="selectedAttendanceDate=day.iso">考勤 · {{ dayAttendance(day.iso).caption }}</button>
+              <button v-for="(event, eventIndex) in day.items.filter((item) => (!item.time || !item.endTime) && item.kind!=='考勤')" :key="eventIndex" :class="{ past: pastEvent(event), completed: event.completed, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
+                :draggable="!resizing && (!!event.agenda || !!event.taskId && !event.completed)"
                 :title="event.taskId ? '拖动安排执行时间；右键精确安排；点击打开任务' : event.title"
-                @dragstart="event.taskId && onDragStart(event.taskId,$event,event.deadline ? undefined : event.date)" @dragend="onDragEnd"
-                @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))" @click="event.go?.()">{{ event.title }}</button>
+                @dragstart="startEventDrag(event,$event)" @dragend="onDragEnd"
+                @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))" @click="event.go?.()">{{ event.time }} {{ event.title }}</button>
             </div>
             <div class="time-axis">
               <span v-for="hour in hours" :key="hour" :style="{ top: `${hour * 60}px` }">{{ String(hour).padStart(2, '0') }}:00</span>
@@ -1405,6 +1636,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
               :key="day.iso"
               :data-time-day="day.iso"
               class="time-day"
+              @dragover.prevent @drop.stop.prevent="onDropTime(day.iso,null,$event)"
             >
               <div
                 v-for="hour in hours"
@@ -1417,26 +1649,35 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
                 @drop.stop.prevent="onDropTime(day.iso,hour,$event)"
                 :style="{ top: `${hour * 60}px` }"
                 :title="`${day.iso} ${String(hour).padStart(2, '0')}:00，拖拽选择时间段`"
-                @mousedown.prevent="startTimeSelection(day.iso, hour)"
-                @mouseenter="extendTimeSelection(day.iso, hour)"
+                @mousedown.prevent="startTimeSelection(day.iso, hour,$event)"
+                @mousemove="extendTimeSelection(day.iso,hour,$event)"
+                @mouseenter="extendTimeSelection(day.iso, hour,$event)"
               ></div>
+              <div v-for="block in rhythmBlocks" :key="block.id" class="rhythm-bg" :style="rhythmStyle(block)">
+                <button type="button" :title="block.start+'–'+block.end+' · 创建日程'" @click="useBlock(day.iso,block)">＋ {{ block.title }}</button>
+              </div>
+              <div v-if="day.iso===nowClock.slice(0,10)" class="now-line" :style="{top:minutes(nowClock.slice(11,16))+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
+              <div v-if="resizing?.event.date===day.iso" class="resize-mark" :style="{top:minutes(resizing.end.slice(11,16))+'px'}">{{ resizing.end.slice(11,16) }}</div>
               <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!"></div>
               <button
-                v-for="(event, eventIndex) in day.items.filter((item) => item.time)"
+                v-for="(event, eventIndex) in day.items.filter((item) => item.time && item.endTime)"
                 :key="eventIndex"
-                class="timeline-event"
-                :class="{ completed: event.completed, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
+                class="timeline-event" :aria-label="`${event.time}–${event.endTime} ${event.title}`" :data-short="minutes(event.endTime)-minutes(event.time)<42"
+                :class="{ past: pastEvent(event), completed: event.completed, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
                 :style="eventStyle(event)"
-                :draggable="!!event.taskId && !event.completed"
+                :draggable="!resizing && (!!event.agenda || !!event.taskId && !event.completed)"
                 :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : event.title"
-                @dragstart="event.taskId && onDragStart(event.taskId,$event,event.date)"
+                @dragstart="startEventDrag(event,$event)"
                 @dragend="onDragEnd"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
                 @mousedown.stop
                 @click="event.go?.()"
               >
-                <b>{{ event.time }}<template v-if="event.endTime">–{{ event.endTime }}</template></b>
+                <b>{{ event.time }}<time v-if="event.endTime">–{{ event.endTime }}</time></b>
                 <span>{{ event.title }}</span>
+                <i v-if="(event.agenda || event.taskId && !event.completed) && event.endTime!=='24:00'" class="duration-grip"
+                  title="拖动调整结束时间" @click.stop @pointerdown.stop.prevent="beginResize(event,$event)"
+                  @pointermove.stop="updateResize" @pointerup.stop.prevent="finishResize" @pointercancel="resizing=undefined" />
               </button>
 
             </div>
@@ -1446,10 +1687,11 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       </div>
 
       <aside v-show="attendanceMode" class="attendance-sidebar" :class="{ folded: !showAttendance }">
-        <button class="attendance-sidebar-toggle" type="button" :aria-expanded="showAttendance" :aria-label="showAttendance ? '收起我的考勤' : '展开我的考勤'" :title="showAttendance ? '收起我的考勤' : '展开我的考勤'" @click="showAttendance = !showAttendance">
-          <i class="ri-calendar-check-line"></i><span>我的考勤</span><i :class="showAttendance ? 'ri-arrow-right-s-line' : 'ri-arrow-left-s-line'"></i>
+        <button class="attendance-sidebar-toggle" type="button" :aria-expanded="showAttendance" :aria-label="showAttendance ? '收起我的考勤' : '展开我的考勤'" :title="showAttendance ? '收起我的考勤' : '展开我的考勤'" @click="showAttendance = !showAttendance; selectedAttendanceDate = null">
+          <i class="ri-calendar-check-line"></i><span>Moka 考勤 · 工时统计</span><i :class="showAttendance ? 'ri-arrow-right-s-line' : 'ri-arrow-left-s-line'"></i>
         </button>
         <div v-show="showAttendance" class="attendance-sidebar-content">
+          <button v-if="attendanceMode" class="attendance-resync" type="button" :disabled="!attendancePanel?.canSync" :title="attendancePanel?.canSync ? '重新同步当前范围的 Moka 考勤' : '启用 Moka 考勤并等待当前同步完成后即可重试'" @click="attendancePanel?.sync()"><i :class="attendancePanel?.syncing ? 'ri-loader-4-line spinning' : 'ri-refresh-line'"></i>{{ attendancePanel?.syncing ? '同步中…' : '重新同步' }}</button>
           <AttendancePanel
             :key="sources.owner"
             ref="attendancePanel"
@@ -1465,11 +1707,26 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       </aside>
     </div>
 
+    <AgendaEditor v-if="editing && agendaOwner" :key="agendaOwner" :identity="plannerIdentity" :item="editing" :slots="occupied"
+      :saving="saving" :save="saveAgenda" :incomplete="sourceWarning"
+      @close="editing=undefined" @reload="reloadAgenda" @task="convertAgendaToTask" />
+    <AgendaSources v-if="manageFeeds && agendaOwner" :key="agendaOwner" :feeds="feeds" :errors="feedErrors" :range="visibleDates"
+      @close="manageFeeds=false" @reload="refreshFeeds" @update="updateFeed" />
+    <SettingsDialogShell v-if="preview" :title="preview.title" width="480px" height="auto" appearance="compact" @close="preview=undefined">
+      <div class="meeting-preview">
+        <p>{{ preview.providers.map(p=>providers[p]).join('、') }} · 只读</p>
+        <p v-if="preview.allDay">{{ preview.start.slice(0,10) }} 至 {{ atMinute(preview.end.slice(0,10),-1).slice(0,10) }} · 全天</p>
+        <p v-else>{{ preview.start.replace('T',' ').slice(0,16) }} – {{ preview.end.replace('T',' ').slice(0,16) }} · 北京时间</p>
+        <p><template v-if="preview.location">{{ preview.location }} · </template>{{ preview.busy==='BUSY'?'忙碌':preview.busy==='FREE'?'空闲':'忙闲未知' }}</p>
+        <p v-if="preview.duplicate">可能与其他来源重复，已保留两条记录。</p>
+        <a v-if="preview.url" :href="preview.url" target="_blank" rel="noopener noreferrer">打开来源链接 ↗</a>
+      </div>
+    </SettingsDialogShell>
     <SettingsDialogShell v-if="showCreateChoice" :title="`在 ${createPreset.day} 创建`" width="520px" height="auto" appearance="compact" @close="showCreateChoice = false">
       <div class="create-choice-modal">
         <div class="create-choice-grid">
           <WaoButton @click="continueCreateTask"><i class="ri-checkbox-circle-line" aria-hidden="true"></i><b>任务</b><span>有负责人、项目和完成状态，继续进入个人事项。</span></WaoButton>
-          <WaoButton @click="continueCreateReminder"><i class="ri-notification-3-line" aria-hidden="true"></i><b>提醒事项</b><span>独立保存在日历提醒中，不进入个人任务列表。</span></WaoButton>
+          <WaoButton @click="continueCreateReminder"><i class="ri-notification-3-line" aria-hidden="true"></i><b>提醒事项</b><span>独立保存在日程提醒中，不进入个人任务列表。</span></WaoButton>
         </div>
       </div>
     </SettingsDialogShell>
@@ -1478,7 +1735,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       <div class="search-preview-modal">
         <dl class="holiday-facts">
           <div><dt>日期</dt><dd>{{ searchPreview.date }}</dd></div>
-          <div><dt>类型</dt><dd>{{ searchPreview.kind || '日历事项' }}</dd></div>
+          <div><dt>类型</dt><dd>{{ searchPreview.kind || '日程事项' }}</dd></div>
           <div v-if="searchPreview.time"><dt>时间</dt><dd>{{ searchPreview.time }}<template v-if="searchPreview.endTime">–{{ searchPreview.endTime }}</template></dd></div>
           <div v-if="searchPreview.sourceLabel"><dt>来源</dt><dd>{{ searchPreview.sourceLabel }}</dd></div>
         </dl>
@@ -1491,7 +1748,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       <div class="work-schedule-modal" role="dialog" aria-modal="true" aria-labelledby="work-schedule-title">
         <div class="cd-head">
           <div id="work-schedule-title" class="cd-title">我的大小周</div>
-          <div class="spacer"></div>
+        <div class="spacer"></div>
           <button class="cd-close" aria-label="关闭大小周配置" :disabled="workScheduleSaving" @click="closeWorkScheduleConfig"><i class="ri-close-line"></i></button>
         </div>
         <div class="work-schedule-body">
@@ -1519,7 +1776,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
                 </select>
               </label>
             </fieldset>
-            <p class="work-schedule-help">保存后，日历会按自然周自动向前、向后交替标记；不会创建或修改任何日程。</p>
+            <p class="work-schedule-help">保存后，日程会按自然周自动向前、向后交替标记；不会创建或修改任何日程。</p>
             <div v-if="workScheduleSaveError" class="work-schedule-state error compact">保存失败：{{ workScheduleSaveError }}。草稿仍在，可直接重试。</div>
             <div class="work-schedule-actions">
               <button type="button" class="work-schedule-cancel" :disabled="workScheduleSaving" @click="closeWorkScheduleConfig">完成并关闭</button>
@@ -1536,7 +1793,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
     <SettingsDialogShell v-if="legacyDateManager" title="日期记录" @close="legacyDateManager = false; loadRoutineDates()">
       <CountdownsView />
     </SettingsDialogShell>
-    <!-- 日历提醒事项维护浮层 -->
+    <!-- 日程提醒事项维护浮层 -->
     <template v-if="showImportantDates">
       <div class="cd-mask" @click="closeImportantDateManager"></div>
       <div v-dialog-focus class="important-date-modal" role="dialog" aria-modal="true" aria-labelledby="important-date-title">
@@ -1544,13 +1801,13 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
           <button v-if="importantDateEditorOpen" class="important-date-back" type="button" :disabled="importantDateSaving" @click="backToImportantDateList">
             <i class="ri-arrow-left-line"></i><span>返回</span>
           </button>
-          <div id="important-date-title" class="cd-title">{{ importantDateEditorOpen ? (editingImportantDateId ? '编辑提醒事项' : '新增提醒事项') : '日历提醒事项' }}</div>
-          <div class="spacer"></div>
-          <button class="cd-close" aria-label="关闭日历提醒事项" :disabled="importantDateSaving || !!importantDateDeletingId" @click="closeImportantDateManager"><i class="ri-close-line"></i></button>
+          <div id="important-date-title" class="cd-title">{{ importantDateEditorOpen ? (editingImportantDateId ? '编辑提醒事项' : '新增提醒事项') : '日程提醒事项' }}</div>
+        <div class="spacer"></div>
+          <button class="cd-close" aria-label="关闭日程提醒事项" :disabled="importantDateSaving || !!importantDateDeletingId" @click="closeImportantDateManager"><i class="ri-close-line"></i></button>
         </div>
         <div class="important-date-body">
           <form v-if="importantDateEditorOpen" class="important-date-form" :inert="importantDateSaving" @submit.prevent="submitImportantDate">
-            <p class="important-date-intro">事项独立保存在日历中，不进入个人任务；按所选公历或农历日期每年显示，并可提前通知。</p>
+            <p class="important-date-intro">事项独立保存在日程中，不进入个人任务；按所选公历或农历日期每年显示，并可提前通知。</p>
             <label class="important-date-field">
               <span>名称</span>
               <input v-model="importantDateDraft.name" type="text" maxlength="64" required placeholder="例如：妈妈生日、合同续费日" :disabled="importantDateSaving" />
@@ -1631,7 +1888,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
             <div v-else-if="!importantDateItems.length" class="important-date-empty">
               <i class="ri-heart-add-line"></i>
               <b>还没有提醒事项</b>
-              <span>新增后会按所选公历或农历日期每年显示在日历里。</span>
+              <span>新增后会按所选公历或农历日期每年显示在日程里。</span>
               <button type="button" @click="startNewImportantDate()">新增第一个提醒事项</button>
             </div>
             <div v-else class="important-date-list">
@@ -1662,7 +1919,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       <div class="holiday-modal" role="dialog" aria-modal="true" aria-labelledby="holiday-settings-title">
         <div class="cd-head">
           <div id="holiday-settings-title" class="cd-title">我的国际节日</div>
-          <div class="spacer"></div>
+        <div class="spacer"></div>
           <button class="cd-close" aria-label="关闭节日设置" :disabled="holidaySettingsSaving" @click="closeHolidaySettings"><i class="ri-close-line"></i></button>
         </div>
         <div class="holiday-modal-body">
@@ -1702,7 +1959,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       <div class="holiday-modal holiday-detail-modal" role="dialog" aria-modal="true" aria-labelledby="holiday-detail-title">
         <div class="cd-head">
           <div id="holiday-detail-title" class="cd-title">{{ activeHoliday.name }}</div>
-          <div class="spacer"></div>
+        <div class="spacer"></div>
           <button class="cd-close" aria-label="关闭节日详情" :disabled="holidayReminderSaving" @click="closeHolidayDetail"><i class="ri-close-line"></i></button>
         </div>
         <div class="holiday-modal-body">
@@ -1730,7 +1987,7 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
               </button>
             </div>
           </form>
-          <div v-else class="holiday-reminder-unavailable"><i class="ri-information-line"></i>{{ activeHoliday.name.startsWith('节气 · ') ? '这是历法数据中的二十四节气节点；如需通知，可在日历上创建独立提醒事项并选择提前天数与目标群。' : '这是调休上班或假期延展日；提醒请在对应节日本日设置，避免同一假期重复通知。' }}</div>
+          <div v-else class="holiday-reminder-unavailable"><i class="ri-information-line"></i>{{ activeHoliday.name.startsWith('节气 · ') ? '这是历法数据中的二十四节气节点；如需通知，可在日程上创建独立提醒事项并选择提前天数与目标群。' : '这是调休上班或假期延展日；提醒请在对应节日本日设置，避免同一假期重复通知。' }}</div>
         </div>
       </div>
     </template>
@@ -2081,9 +2338,7 @@ button.holiday-status { cursor: pointer; }
 .day-num { flex-shrink: 0; }
 .day-attendance { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 11px; padding: 2px; cursor: pointer; }
 .day-attendance.leave { color: var(--wao-warning-strong); }
-.day-attendance.missing, .day-attendance.anomaly { color: var(--wao-danger-strong); }
-.day.attendance-missing, .day.attendance-anomaly { background: var(--wao-danger-bg) !important; outline: 1px solid var(--wao-danger-line); outline-offset: -1px; }
-.day.attendance-leave { background: var(--wao-warning-bg) !important; }
+.day-attendance.missing, .day-attendance.anomaly { color: var(--wao-danger-strong); background:var(--wao-danger-bg); border-radius:var(--wao-radius-control); }
 .day-mark {
   min-width: 17px;
   height: 17px;
@@ -2526,11 +2781,12 @@ button.holiday-status { cursor: pointer; }
 .search-toggle { position: relative; z-index: 2; width: 30px; height: 30px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text-2); cursor: pointer; }
 .calendar-search > input { position: absolute; z-index: 1; right: 0; top: 0; width: 100%; opacity: 0; pointer-events: none; }
 .calendar-search:hover > input, .calendar-search:focus-within > input, .calendar-search.expanded > input { width: min(300px, calc(100vw - 64px)); opacity: 1; pointer-events: auto; padding-left: 10px; padding-right: 36px; box-shadow: var(--wao-shadow-modal); }
-.attendance-sidebar { flex: 0 0 340px; min-height: 0; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); display: flex; flex-direction: column; overflow: hidden; }
-.attendance-sidebar.folded { flex-basis: 38px; }
+.attendance-sidebar { position:absolute; inset:0 0 0 auto; width:min(380px,100%); z-index:18; box-shadow:var(--wao-shadow-modal); min-height: 0; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); display: flex; flex-direction: column; overflow: hidden; }
+.attendance-sidebar.folded { display:none; }
+.attendance-sidebar-content > .attendance-resync { margin:0 var(--wao-space-2) var(--wao-space-1); }
 .attendance-sidebar-toggle { display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; min-height: 38px; padding: 8px 10px; border: 0; background: transparent; color: var(--wao-text-2); cursor: pointer; }
 .attendance-sidebar-toggle > i:last-child { margin-left: auto; }
-.attendance-sidebar.folded .attendance-sidebar-toggle > span, .attendance-sidebar.folded .attendance-sidebar-toggle > i:last-child { display: none; }
+
 .attendance-sidebar-content { min-height: 0; overflow-y: auto; }
 .attendance-sidebar :deep(.attendance-panel) { grid-template-columns: minmax(0, 1fr); }
 .attendance-sidebar :deep(.attendance-metrics), .attendance-sidebar :deep(.attendance-actions), .attendance-sidebar :deep(.attendance-goals), .attendance-sidebar :deep(.attendance-weeks) { grid-column: 1; grid-row: auto; }
@@ -2542,11 +2798,7 @@ button.holiday-status { cursor: pointer; }
   .cal-head .legend { display: none; }
 }
 @container app-main (max-width: 900px) {
-  .cal-body { position: relative; }
-  .attendance-sidebar { position: absolute; z-index: 10; right: 0; top: 0; bottom: 0; width: min(340px, 100%); box-shadow: var(--wao-shadow-modal); }
-  .attendance-sidebar.folded { width: 38px; bottom: auto; box-shadow: none; }
   .cal-month .day { padding: 3px; }
-  .cal-head { padding-right: 42px; }
 }
 @container app-main (max-width: 640px) {
   .calendar-search { position: static; }
@@ -2561,8 +2813,9 @@ button.holiday-status { cursor: pointer; }
 @container app-main (max-width: 640px) {
   .cal { overflow-y: auto; }
   .cal-top { flex-shrink: 0; }
-  .cal-body { flex: 0 0 420px; min-height: 420px; }
+  .cal-body { flex: 1 0 420px; min-height: 420px; }
   .cal-month .dows, .cal-month .week { min-width: 490px; }
+  .cal-month .day-heading:has(.day-attendance) { gap:0; }
   .cal-month .week { flex: 0 0 auto; min-height: 96px; }
   .calendar-scroll-hint { display: block; color: var(--wao-text-3); font-size: var(--wao-font-help); font-weight: 400; }
 }
@@ -2583,7 +2836,8 @@ button.holiday-status { cursor: pointer; }
 
 /* 折叠只影响布局，不修改已保存的显示偏好。 */
 .completed-toggle { flex: 0 0 88px; border: 1px solid var(--wao-line-control); }
-.calendar-auxiliary { margin-top: 6px; }
+.calendar-auxiliary { margin-block:var(--wao-space-1); }
+.agenda-sidebar .calendar-auxiliary .calendar-visibility { display:grid; grid-template-columns:1fr 1fr; width:100%; }
 .calendar-auxiliary > summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 30px; color: var(--wao-text-3); font-size: var(--wao-font-help); cursor: pointer; list-style: none; }
 .calendar-auxiliary > summary::-webkit-details-marker { display: none; }
 .calendar-auxiliary[open] > summary i { transform: rotate(180deg); }
@@ -2608,34 +2862,89 @@ button.holiday-status { cursor: pointer; }
 }
 .calendar-menu-popover .mobile-day-records { display: none; }
 @container app-main (max-width: 640px) {
-  /* 三行保留主要操作；次要入口收进原有菜单，给日历内容留出高度。 */
+  /* 三行保留主要操作；次要入口收进原有菜单，给日程内容留出高度。 */
   .cal-top { gap: var(--wao-space-1); padding: var(--wao-space-1); }
   .cal-heading-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) 44px 44px; gap: calc(var(--wao-space-1) / 2); }
   .cal-heading-row > .spacer { display: none; }
   .cal-heading-row > .holiday-status,
-  .cal-heading-row > .weather-visibility-retry,
-  .cal-heading-row > .attendance-resync { grid-column: 1 / -1; min-height: 44px; }
+  .cal-heading-row > .weather-visibility-retry { grid-column: 1 / -1; min-height: 44px; }
   .view-switch { grid-row: 1; grid-column: 1 / 3; min-width: 0; padding: 0; }
   .view-switch button { flex: 1; min-width: 0; min-height: 44px; padding: 0; }
   .planner-toggle { grid-row: 1; grid-column: 3; min-height: 44px; padding-inline: 0; }
   .calendar-create { grid-row: 1; grid-column: 4; min-height: 44px; padding-inline: 0; }
-  .planner-toggle > span, .calendar-create > span { display: none; }
+  .calendar-create > span { display: none; }
   .date-navigation { grid-row: 2; grid-column: 1 / -1; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px 44px; width: 100%; min-width: 0; box-sizing: border-box; }
   .date-navigation .nav-btn, .date-navigation .today-btn { width: 44px; height: 44px; padding: 0; }
   .date-picker { min-width: 0; width: 100%; height: 44px; box-sizing: border-box; font-size: var(--wao-font-reading); }
   .date-navigation .day-records-btn { display: none; }
-  .completed-toggle { grid-row: 3; grid-column: 1; min-height: 44px; }
-  .member-calendar { grid-row: 3; grid-column: 2; min-width: 0; max-width: 100%; height: 44px; padding-inline: calc(var(--wao-space-1) / 2); box-sizing: border-box; }
+  .completed-toggle { min-height: 44px; }
+  .member-calendar { min-width: 0; max-width: 100%; height: 44px; padding-inline: calc(var(--wao-space-1) / 2); box-sizing: border-box; }
   .member-calendar select { max-width: 100%; height: 100%; font-size: var(--wao-font-reading); }
-  .calendar-search { grid-row: 3; grid-column: 3; width: 44px; height: 44px; }
+  .calendar-search { width: 44px; height: 44px; }
   .search-toggle { width: 44px; height: 44px; }
   .calendar-search > input { height: 44px; font-size: var(--wao-font-reading); }
   .calendar-search-results { top: calc(100% + 54px); }
+  .cal-heading-row > [aria-label="日程侧栏"] { grid-row:1; grid-column:3; padding:0; min-height:44px; }
+  .cal-heading-row .new-agenda { grid-row:3; grid-column:1 / 4; min-height:44px; white-space:nowrap; }
   .calendar-settings-menu { grid-row: 3; grid-column: 4; }
   .calendar-settings-menu > summary { width: 44px; height: 44px; justify-content: center; padding: 0; box-sizing: border-box; }
   .calendar-settings-menu > summary span { display: none; }
   .calendar-menu-popover .mobile-day-records { display: grid; }
   .calendar-auxiliary { margin-top: 0; }
   .calendar-auxiliary > summary { min-height: 44px; width: 100%; flex-wrap: wrap; }
+}
+
+.agenda-sidebar { flex:0 0 248px; min-width:0; padding:12px; overflow:auto; background:var(--wao-bg-card); border-right:1px solid var(--wao-line); }
+.agenda-sidebar .calendar-search, .agenda-sidebar .calendar-search > input { position:relative; top:0; right:auto; width:100%; opacity:1; pointer-events:auto; }
+.agenda-sidebar .calendar-search > input, .agenda-sidebar .calendar-search:focus-within > input, .agenda-sidebar .calendar-search:hover > input { padding-inline:32px 8px; box-shadow:none; }
+.agenda-sidebar .calendar-search .search-toggle { position:absolute; left:0; border:none; background:transparent; }
+.agenda-sidebar .calendar-search-results { top:34px; width:100%; left:0; }
+.agenda-sidebar :deep(.calendar-task-planner) { width:100%; padding:var(--wao-space-1) 0; border:none; max-height:none; }
+.source-list { display:grid; gap:var(--wao-space-1); margin:var(--wao-space-2) 0; padding:var(--wao-space-2) 0; border-block:1px solid var(--wao-divider); font-size:var(--wao-font-body); }
+.source-list label { display:flex; gap:var(--wao-space-1); align-items:center; }
+.source-list input { accent-color:var(--wao-primary); }
+.source-list button { justify-self:start; }
+.day-heading .day-num { border:0; cursor:pointer; font-size:var(--wao-font-body); font-weight:600; }
+.lunar { margin-left:auto; font-size:var(--wao-font-caption); color:var(--wao-text-3); white-space:nowrap; }
+.cal-month .event { background:transparent; height:20px; padding:0 2px; }
+.cal-month .event:hover { background:var(--wao-bg-hover); }
+.cal-month .ev-dot { border-radius:50%; }
+.ev-time { color:var(--wao-text-2); }
+.past { opacity:.65; }
+.cal-month .week { grid-template-columns:repeat(7,minmax(0,1fr)); }
+.cal-month .day { min-width:0; container: agenda-date / inline-size; }
+@container agenda-date (max-width: 110px) {
+  .day-heading:has(.day-attendance) .lunar, .event .ev-time { display:none; }
+  .cal-month .event { gap:2px; padding-inline:0; }
+}
+.week-date { cursor:pointer; }
+.time-slot { border-top-color:var(--wao-divider); }
+.time-slot::after { content:''; position:absolute; top:50%; width:100%; left:0; border-top:1px dashed var(--wao-divider-2); pointer-events:none; }
+.timeline-event[data-short=true] { display:flex; align-items:center; gap:4px; white-space:nowrap; }
+.timeline-event { container: agenda-event / inline-size; }
+.timeline-event[data-short=true] b { flex-shrink:0; }
+@container agenda-event (max-width: 125px) {
+  .timeline-event[data-short=true] b, .timeline-event b time { display:none; }
+}
+.duration-grip { position:absolute; height:7px; bottom:0; left:0; right:0; cursor:ns-resize; touch-action:none; }
+.duration-grip:hover { background:var(--wao-primary-line); }
+.now-line,.resize-mark { position:absolute; inset-inline:0; z-index:4; border-top:2px solid var(--wao-danger); color:var(--wao-danger-strong); pointer-events:none; font-size:var(--wao-font-caption); }
+.now-line time { position:absolute; right:0; bottom:0; background:var(--wao-bg-card); }
+.resize-mark { border-color:var(--wao-primary); color:var(--wao-primary-text); }
+.rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
+.rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
+.meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
+.cal .cal-body { position:relative; gap:0; }
+.cal .cal-card { border-radius:0; }
+.cal .cal-head { padding:var(--wao-space-1) var(--wao-space-2); }
+.cal .cal-head .legend { display:none; }
+@container app-main (max-width: 960px) {
+  .cal .agenda-sidebar { position:absolute; inset:0 auto 0 0; width:min(290px,90%); z-index:16; box-shadow:var(--wao-shadow-modal); }
+  .cal .cal-body.has-planner { flex:1 0 420px; flex-direction:row; overflow:hidden; }
+  .cal .cal-body.has-planner .cal-card { flex:1; max-height:none; }
+  .cal .source-list label, .cal .moka-entry, .attendance-sidebar-toggle { min-height:44px; }
+  .agenda-sidebar .planner-toggle { padding-inline:var(--wao-space-2); }
+  .agenda-sidebar :deep(.mini-grid button) { width:100%; min-height:36px; }
+  .agenda-sidebar :deep(.mini-head button) { min-width:44px; min-height:44px; }
 }
 </style>

@@ -101,9 +101,9 @@ class FamilyImportantDateServiceTest {
 
         service.sendDueReminders(LocalDateTime.of(2026, 5, 7, 8, 30));
 
-        verify(feishu).sendDirectCard(eq("token"), eq("ou_family"), eq("日历提醒 · 妈妈生日"),
+        verify(feishu).sendDirectCard(eq("token"), eq("ou_family"), eq("日程提醒 · 妈妈生日"),
                 org.mockito.ArgumentMatchers.contains("3 天后"), eq("https://wao.wayuwa.cn/calendar"),
-                eq("打开 WAO 日历"));
+                eq("打开 WAO 日程"));
         ArgumentCaptor<FamilyImportantDateDeliveryEntity> inserted =
                 ArgumentCaptor.forClass(FamilyImportantDateDeliveryEntity.class);
         verify(deliveries).insert(inserted.capture());

@@ -55,7 +55,7 @@ const style = computed(() =>
 const title = computed(() => primary.value?.title ?? '')
 const detail = computed(() =>
   secondary.value
-    ? `${secondary.value.title}${(shown.value?.notices.length ?? 0) > 2 ? ' 其他日子也留在日历里。' : ''}`
+    ? `${secondary.value.title}${(shown.value?.notices.length ?? 0) > 2 ? ' 其他日子也留在日程里。' : ''}`
     : (primary.value?.detail ?? ''),
 )
 const ackLabel = computed(() =>
@@ -204,10 +204,10 @@ async function navigate() {
   error.value = ''
   try {
     const failure = await router.push(path)
-    if (failure) error.value = '日历暂未打开，点击重试。'
+    if (failure) error.value = '日程暂未打开，点击重试。'
     else clear()
   } catch {
-    error.value = '日历暂未打开，点击重试。'
+    error.value = '日程暂未打开，点击重试。'
   } finally {
     opening.value = false
   }
@@ -374,7 +374,7 @@ function releaseHold() {
         <button type="button" :disabled="saving" @click="receipt('CONFIRMED')">
           {{ saving ? '保存中…' : error ? '重试确认' : ackLabel }}</button
         ><button type="button" :disabled="opening" @click="navigate">
-          {{ opening ? '打开中…' : '看看日历 ↗' }}</button
+          {{ opening ? '打开中…' : '看看日程 ↗' }}</button
         ><button type="button" class="date-close" aria-label="收起日期提醒" @click="clear">
           <i class="ri-close-line" aria-hidden="true"></i>
         </button>

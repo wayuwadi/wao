@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class BuiltinMenuRegistryService {
 
-    private static final int VERSION = 52;
+    private static final int VERSION = 53;
     private static final Pattern ICON = Pattern.compile("ri-[a-z0-9-]+-(?:line|fill)");
     private static final Set<String> GROUPS = Set.of("ROOT", "PUBLIC", "PERSONAL", "TOOLS");
     private static final Set<String> OPEN_MODES = Set.of("TAB", "NEW_PAGE");
@@ -41,7 +41,7 @@ public class BuiltinMenuRegistryService {
             new BuiltinMenuConfigDto("capabilities", "能力中心", "ri-box-3-line", "TOOLS", 15, true, "TAB"),
             new BuiltinMenuConfigDto("todo", "待办", "ri-checkbox-multiple-line", "PERSONAL", 10, true, "TAB"),
             new BuiltinMenuConfigDto("habits", "习惯打卡", "ri-seedling-line", "PERSONAL", 17, true, "TAB"),
-            new BuiltinMenuConfigDto("calendar", "日历", "ri-calendar-2-line", "PERSONAL", 20, true, "TAB"),
+            new BuiltinMenuConfigDto("calendar", "日程", "ri-calendar-2-line", "PERSONAL", 20, true, "TAB"),
             new BuiltinMenuConfigDto("knowledge", "知识库", "ri-book-2-line", "PERSONAL", 30, true, "TAB"),
             new BuiltinMenuConfigDto("drawings", "草图", "ri-draft-line", "PERSONAL", 50, false, "TAB"),
             new BuiltinMenuConfigDto("vault", "密码本", "ri-key-2-line", "PERSONAL", 60, false, "TAB"),
@@ -74,6 +74,10 @@ public class BuiltinMenuRegistryService {
             if (stored.version() < 42) menus = menus.stream().map(menu ->
                     "skills".equals(menu.id()) && "Skill 市场".equals(menu.label())
                     ? new BuiltinMenuConfigDto(menu.id(), "WAO-HUB", menu.icon(), menu.group(), menu.order(), menu.visible(), menu.openMode(), menu.placement()) : menu).toList();
+            if (stored.version() < 53) menus = menus.stream().map(menu ->
+                    "calendar".equals(menu.id()) && "日历".equals(menu.label())
+                    ? new BuiltinMenuConfigDto(menu.id(), "日程", menu.icon(), menu.group(), menu.order(),
+                            menu.visible(), menu.openMode(), menu.placement()) : menu).toList();
             return new BuiltinMenuRegistryDto(VERSION, menus);
         } catch (RuntimeException | JsonProcessingException exception) {
             return defaults();

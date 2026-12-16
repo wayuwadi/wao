@@ -80,7 +80,7 @@ export const useWeatherStore = defineStore('weather', () => {
     try {
       await savePreference('weather-v1', JSON.stringify(next))
       if (request !== version) return false
-      message.value = hadDraft ? '日历显示已保存；其他天气设置尚未保存' : '日历显示已保存'
+      message.value = hadDraft ? '日程显示已保存；其他天气设置尚未保存' : '日程显示已保存'
       if (field === 'calendarVisible') await refresh()
       return true
     } catch (e) {
