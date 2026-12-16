@@ -46,15 +46,16 @@ async function save(){
 }
 </script>
 <template>
- <SettingsDialogShell :title="mode==='tags'?'设置标签':mode==='child'?'添加子任务':'修改优先级'" width="420px" height="auto" @close="!saving&&emit('close')">
-  <div class="quick-action">
+ <SettingsDialogShell :title="mode==='tags'?'设置标签':mode==='child'?'添加子任务':'修改优先级'"
+   :appearance="mode === 'child' ? 'compact' : 'default'" :width="mode === 'child' ? '360px' : '420px'" height="auto" @close="!saving&&emit('close')">
+  <div class="quick-action" :class="{ 'quick-child': mode === 'child' }">
    <TaskLabelEditor v-if="mode==='tags'" :task-id="taskId" :sub-id="subId" auto-open inline @done="emit('close')" />
    <form v-else @submit.prevent="save">
     <input v-if="mode==='child'" v-model="text" aria-label="子任务标题" placeholder="输入子任务标题" :disabled="saving||!!pendingId" autofocus @input="protect"
       @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" />
     <label v-else>优先级<select v-model="priority" aria-label="优先级" :disabled="saving"><option v-if="subId" value="">跟随父任务</option><option value="P0">P0 · 最高</option><option value="P1">P1 · 高</option><option value="P2">P2 · 中</option><option value="P3">P3 · 低</option></select></label>
     <p v-if="error" role="alert">{{error}}</p>
-    <footer><WaoButton type="button" :disabled="saving" @click="emit('close')">取消</WaoButton><WaoButton type="submit" :disabled="saving||(mode==='child'&&!text.trim())">{{saving?'保存中…':pendingId?'重试保存':'保存'}}</WaoButton></footer>
+    <footer><WaoButton type="button" :variant="mode === 'child' ? 'ghost' : 'secondary'" :disabled="saving" @click="emit('close')">取消</WaoButton><WaoButton type="submit" :variant="mode === 'child' ? 'primary' : 'secondary'" :disabled="saving||(mode==='child'&&!text.trim())">{{saving?'保存中…':pendingId?'重试保存':'保存'}}</WaoButton></footer>
    </form>
   </div>
  </SettingsDialogShell>
@@ -65,4 +66,10 @@ form,label {display:flex;flex-direction:column;gap:var(--wao-space-2);}
 input,select {width:100%;box-sizing:border-box;padding:var(--wao-space-1);font:inherit;color:var(--wao-text);background:var(--wao-bg-card);border:1px solid var(--wao-line-control);border-radius:var(--wao-radius-control);}
 footer {display:flex;justify-content:flex-end;gap:var(--wao-space-1);}
 p {color:var(--wao-danger-strong);}
+.quick-child { padding-top:0; padding-bottom:var(--wao-space-2); }
+.quick-child input:focus-visible { outline:1px solid var(--wao-line-control); outline-offset:0; }
+@media (pointer:fine) {
+  .quick-child .wao-button { min-height:30px; padding:4px var(--wao-space-2); font-size:var(--wao-font-help); }
+}
+@media (max-width:650px) { .quick-child { padding-inline:var(--wao-space-2); } }
 </style>

@@ -117,7 +117,8 @@ describe('TODO 四象限', () => {
       task.comments.splice(1, 1)
       await vi.waitFor(() => expect(texts()).toEqual(['已通知发布', '验收通过', '开始验收']))
       await title.trigger('click')
-      expect(useUiStore().openTaskId).toBe(task.id)
+      expect(useUiStore().openTaskId).toBeNull()
+      expect(wrapper.get<HTMLTextAreaElement>('.detail-title-input').element.value).toBe(task.title)
     } finally { wrapper.unmount() }
   })
 
@@ -132,8 +133,51 @@ describe('TODO 四象限', () => {
     expect(wrapper.findAll('.quadrant')[1]!.findAll('article')).toHaveLength(2)
     expect(data.taskSaveState('q0')).toBe('saved')
     await wrapper.findAll('.quadrant-title').find((button) => button.text() === '任务0')!.trigger('click')
-    expect(useUiStore().openTaskId).toBe('q0')
+    expect(wrapper.get<HTMLElement>('.quadrant-detail').element.style.gridColumn).toBe('1')
+    expect(wrapper.get<HTMLTextAreaElement>('.detail-title-input').element.value).toBe('任务0')
     wrapper.unmount()
+  })
+
+  it('详情跟随点击侧，切换任务保留编辑，关闭后恢复原象限与焦点', async () => {
+    const wrapper = mountQuadrants(document.body)
+    const sections = wrapper.findAll('.quadrant')
+    const title = (index: number) => sections[index]!.get('.quadrant-title')
+    const field = () => wrapper.get<HTMLTextAreaElement>('.detail-title-input')
+    try {
+      await title(0).trigger('click')
+      expect(wrapper.get<HTMLElement>('.quadrant-detail').element.style.gridColumn).toBe('2')
+      expect(sections.map(item => item.isVisible())).toEqual([true, false, true, false])
+      expect(wrapper.find('.checklist-list-pane').exists()).toBe(false)
+      await field().setValue('已更新的标题')
+      await wrapper.get('.child-composer input').setValue('尚未提交的子任务')
+      await title(2).trigger('click')
+      expect(field().element.value).toBe('任务2')
+      await title(0).trigger('click')
+      expect(field().element.value).toBe('已更新的标题')
+      expect(wrapper.get<HTMLInputElement>('.child-composer input').element.value).toBe('尚未提交的子任务')
+      await field().trigger('keydown', { key: 'Escape' })
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+      expect(document.activeElement).toBe(title(0).element)
+      await sections[3]!.get('article').trigger('keydown', { key: 'Enter' })
+      expect(sections.map(item => item.isVisible())).toEqual([false, true, false, true])
+      expect(field().element.value).toBe('任务3')
+      await wrapper.get('[aria-label="关闭任务详情"]').trigger('click')
+      expect(sections.every(item => item.isVisible())).toBe(true)
+      expect(useUiStore().openTaskId).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it('放大象限中保留分栏，移除当前任务后自动收起详情', async () => {
+    const wrapper = mountQuadrants(document.body)
+    try {
+      await wrapper.get('[aria-label="放大重要不紧急"]').trigger('click')
+      await wrapper.get('#quadrant-item-q1 .quadrant-title').trigger('click')
+      expect(wrapper.get<HTMLElement>('.quadrant-detail').element.style.gridColumn).toBe('1')
+      expect(wrapper.findAll('.quadrant').filter(item => item.isVisible())).toHaveLength(1)
+      await wrapper.setProps({ tasks: useDataStore().tasks.filter(task => task.id !== 'q1') })
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+      expect(wrapper.get('[aria-label="还原重要不紧急"]').isVisible()).toBe(true)
+    } finally { wrapper.unmount() }
   })
 
   it('云端写入挂起时不显示整组保存提示，允许立即撤销勾选', async () => {

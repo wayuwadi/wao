@@ -13,7 +13,8 @@ import { withProjectAncestors, type ProjectItemRefs } from '@/utils/projectWorkI
 import TaskOrderStatus from './TaskOrderStatus.vue'
 import { useTaskOrderStore } from '@/stores/taskOrder'
 import { taskDropAfter } from '@/utils/taskDrop'
-import { computed, ref, watch } from 'vue'
+import ProjectChecklistView from './ProjectChecklistView.vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useMemberPreference } from '@/composables/memberPreference'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { defaultQuadrantRules, decodeQuadrantRules, type QuadrantRule } from '@/utils/taskQuadrantRules'
@@ -42,7 +43,6 @@ const orderingOver = ref<{ id: string; after: boolean } | null>(null)
 const adding = ref<Priority | null>(null)
 const itemActions = useProjectItemActions(() => props.itemRefs)
 const sourceId = itemActions.sourceId
-function openItem(id: string) { itemActions.open(id) }
 function locateParent(event: MouseEvent, id: string) {
   const key = props.itemRefs?.[id]?.parentKey
   if (!key) return
@@ -50,7 +50,7 @@ function locateParent(event: MouseEvent, id: string) {
   const list = (event.currentTarget as HTMLElement).closest('.quadrant-list')
   const parent = Array.from(list?.querySelectorAll<HTMLElement>('.quadrant-task') ?? [])
     .find(row => row.id === `quadrant-item-${key}`)
-  if (!parent) return openItem(key)
+  if (!parent) return itemActions.open(key)
   parent.scrollIntoView({ block: 'nearest' })
   parent.focus({ preventScroll: true })
 }
@@ -98,6 +98,39 @@ const sections = computed(() => TASK_QUADRANTS.map((quadrant,index) => {
 }))
 const scrollRoot = ref<HTMLElement | null>(null)
 const rememberScroll = useTaskScrollMemory(scrollRoot, viewScope, () => sections.value.map(s => s.tasks.length).join(','))
+// 自定义规则允许同一任务出现在两侧，以点击的格子决定详情位置。
+const detail = ref<{ id: string; column: number } | null>(null)
+const detailItems = computed(() => props.contextTasks ?? props.tasks)
+let origin: HTMLElement | null = null
+function openItem(event: Event, id: string, index: number) {
+  origin = event.currentTarget as HTMLElement
+  detail.value = { id, column: index % 2 === 0 ? 2 : 1 }
+  void nextTick(() => {
+    if (event instanceof KeyboardEvent || !origin?.getClientRects().length) {
+      scrollRoot.value?.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.focus({ preventScroll: true })
+    }
+  })
+}
+function closeDetail() {
+  detail.value = null
+  void nextTick(() => origin?.focus({ preventScroll: true }))
+}
+watch([viewScope, () => labels.identity, () => props.selectionMode], () => { detail.value = null })
+watch(() => detail.value && detailItems.value.some(task => task.id === detail.value?.id), exists => {
+  if (exists === false) detail.value = null
+})
+watch(() => !!detail.value, (active, _, onCleanup) => {
+  if (!active) return
+  // 让菜单、评论和输入法先处理 Esc，避免一次按键关掉两层。
+  function escape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    if (event.target instanceof Element && event.target !== document.body && !scrollRoot.value?.contains(event.target)) return
+    event.preventDefault()
+    closeDetail()
+  }
+  window.addEventListener('keydown', escape)
+  onCleanup(() => window.removeEventListener('keydown', escape))
+})
 const isChild = (id: string) => treeRows.value.some(task => task.id === id && task.rootId !== id)
 async function save(id: string, change?: () => void) {
   if (!data.taskById(sourceId(id))) return
@@ -180,8 +213,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
       <TaskOrderStatus :scope="orderScope" /><span v-if="customized">自定义筛选 · 任务可出现在多个象限</span>
       <button v-if="doneCount && (!itemRefs || completionToggle)" :aria-expanded="showDone" @click="emit('update:showDone', !showDone)">{{ showDone ? '收起' : '展开' }}已完成 · {{ doneCount }}</button>
     </div>
-    <div v-if="rules.error.value || labels.error" role="alert">{{ rules.error.value || labels.error }}<button @click="rules.retry(); labels.load()">重试</button></div><div class="quadrants" :class="{ expanded }">
-      <section v-for="section in sections" v-show="!expanded || expanded === section.priority" :key="section.priority"
+    <div v-if="rules.error.value || labels.error" role="alert">{{ rules.error.value || labels.error }}<button @click="rules.retry(); labels.load()">重试</button></div><div class="quadrants" :class="{ expanded, inspecting: detail }">
+      <section v-for="(section, index) in sections" v-show="(!expanded || expanded === section.priority) && detail?.column !== index % 2 + 1" :key="section.priority"
         class="quadrant" :class="{ 'drop-target': dragId && dropTarget === section.priority }"
         :aria-label="section.label" :style="{ '--quadrant-color': section.color }"
         @dragover.prevent="dropTarget = section.priority" @drop.prevent="drop(section.priority)">
@@ -189,7 +222,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
           <span class="quadrant-dot"></span>
           <h2 :title="`${section.priority} · ${section.hint}`">{{ section.label }}</h2>
           <span class="quadrant-count">{{ section.count }}</span>
-          <div class="quadrant-actions"><button :aria-label="`编辑象限 ${section.label}`" @click="editRule(TASK_QUADRANTS.findIndex(q=>q.priority===section.priority))"><i class="ri-more-line"></i></button>
+          <div class="quadrant-actions"><button :aria-label="`编辑象限 ${section.label}`" @click="editRule(index)"><i class="ri-more-line"></i></button>
             <button :aria-label="`在${section.label}新建任务`" title="新建任务" @click="createTask(section.priority)"><i class="ri-add-line"></i></button>
             <button :aria-label="`${expanded ? '还原' : '放大'}${section.label}`" :aria-expanded="expanded === section.priority"
               :title="expanded ? '还原四象限' : '放大象限'" @click="expanded = expanded ? null : section.priority"><i :class="expanded ? 'ri-contract-left-right-line' : 'ri-expand-diagonal-line'"></i></button>
@@ -198,8 +231,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
         <div :data-task-scroll="section.priority" class="quadrant-list" tabindex="0" :aria-label="`${section.label}任务列表`">
           <QuadrantQuickAdd v-if="adding === section.priority" :priority="section.priority" :label="section.label" :project-id="addProjectId ?? projectId ?? ''" @close="adding = null" />
           <article v-for="task in section.tasks" :key="task.id" :id="`quadrant-item-${task.id}`" class="quadrant-task" :style="{ marginInlineStart: `min(${Math.min(task.depth, 6) * 18}px, 30%)` }"
-            tabindex="0" :aria-label="`任务：${task.title}`" @keydown.enter.self.prevent="openItem(task.id)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
-            :class="{ 'context-only': task.contextOnly, done: task.status === '已完成', dragging: dragId === task.id, selected: selectedIds.includes(task.id), 'order-before': orderingOver?.id === task.id && !orderingOver.after, 'order-after': orderingOver?.id === task.id && orderingOver.after }"
+            tabindex="0" :aria-label="`任务：${task.title}`" @keydown.enter.self.prevent="openItem($event, task.id, index)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
+            :class="{ 'context-only': task.contextOnly, done: task.status === '已完成', dragging: dragId === task.id, selected: selectedIds.includes(task.id) || detail?.id === task.id, 'order-before': orderingOver?.id === task.id && !orderingOver.after, 'order-after': orderingOver?.id === task.id && orderingOver.after }"
             :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
             @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
             @dragleave="orderingOver = null" @drop.prevent.stop="dropOnTask($event, task)">
@@ -213,7 +246,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 @click="locateParent($event, task.id)">↳</button>
               <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                 :count="task.descendantCount" @toggle="toggleFold(task.id)" />
-              <button class="quadrant-title" :draggable="canDrag(task)" @click="openItem(task.id)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
+              <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="openItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
                 :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
               <TaskFollowUpLabel :task="task" :today="today"
@@ -231,7 +264,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               </div>
               <div v-if="data.taskSaveState(sourceId(task.id)) === 'error' || (data.taskDraftErrors[sourceId(task.id)] && data.taskSaveState(sourceId(task.id)) === 'saving')" class="quadrant-save" aria-live="polite">
                 <span v-if="data.taskDraftErrors[sourceId(task.id)]" role="alert">本机草稿写入失败，请勿退出应用</span>
-                <button v-else-if="data.taskConflicts[sourceId(task.id)]" @click="openItem(task.id)">查看版本冲突</button>
+                <button v-else-if="data.taskConflicts[sourceId(task.id)]" @click="itemActions.open(task.id)">查看版本冲突</button>
                 <SaveHint v-else :saving="false" :failed="true" />
                 <button v-if="!busy(task.id) && !data.taskConflicts[sourceId(task.id)]" @click="save(task.id)">重试保存</button>
               </div>
@@ -251,6 +284,11 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
           </div>
         </div>
       </section>
+      <aside v-if="detail" class="quadrant-detail" aria-label="任务详情" :style="{ gridColumn: detail.column }">
+        <ProjectChecklistView v-model:detail-id="detail.id" :state-key="viewScope() + ':detail'"
+          :items="tasks" :context-items="detailItems" :item-refs="itemRefs ?? {}" :show-done="showDone"
+          hide-groups :collapsed="[]" query="" @close-detail="closeDetail" />
+      </aside>
     </div>
     <SettingsDialogShell v-if="editingRule!==null" title="编辑象限" width="560px" height="auto" @close="editingRule=null">
  <form class="rule-form" @submit.prevent="saveRule">
@@ -292,7 +330,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 .quadrant-more:hover, .quadrant-more:focus-visible { background: var(--wao-bg-hover); }
 .quadrant-task.order-before { box-shadow: inset 0 2px var(--wao-primary); }
 .quadrant-task.order-after { box-shadow: inset 0 -2px var(--wao-primary); }
-.quadrant-view { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.quadrant-view { container: quadrant-view / inline-size; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .quadrant-toolbar { flex-shrink:0; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; margin: 0 0 6px; font-size: var(--wao-font-caption); color: var(--wao-text-weak); }
 .quadrant-toolbar:not(:has(*)) { display:none; }
 .quadrant-toolbar > span { display: inline-flex; align-items: center; gap: 6px; }
@@ -303,7 +341,18 @@ button:focus-visible, .quadrant-move:focus-within { outline: 2px solid var(--wao
 .quadrant-toolbar button, .quadrant-save button, .quadrant-empty button { border: 0; border-radius: 5px; background: transparent; padding: 5px 6px; color: var(--wao-text-weak); }
 .quadrant-toolbar button:hover, .quadrant-empty button:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
 .quadrants { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.quadrants.expanded { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.quadrants.expanded { grid-template-rows: minmax(0, 1fr); }
+.quadrants.expanded:not(.inspecting) { grid-template-columns: minmax(0, 1fr); }
+.quadrant-detail {
+  grid-row: 1 / -1; min-height: 0; min-width: 0; overflow: hidden;
+  border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+}
+@container quadrant-view (max-width: 639px) {
+  .quadrants.inspecting { display: flex; flex-direction: column; }
+  .quadrants.inspecting .quadrant { display: none; }
+  .quadrant-detail { flex: 1; }
+}
 .quadrant { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); overflow: hidden; transition: border-color .15s, box-shadow .15s; }
 .quadrant.drop-target { border-color: var(--quadrant-color); box-shadow: inset 0 0 0 2px var(--quadrant-color); }
 header { display: flex; align-items: center; gap: 7px; flex-shrink: 0; min-height: 44px; padding: 4px 12px; background: color-mix(in srgb, var(--quadrant-color) 5%, var(--wao-bg-card)); }
@@ -342,15 +391,21 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-save button { color: var(--wao-danger-strong); font-size: var(--wao-font-body); }
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
+@container (max-width: 460px) {
+  .quadrant-task:has(.follow-up) .quadrant-meta { display:none; }
+}
 @container (max-width: 360px) {
-  .quadrant-task-body :deep(.follow-up) { max-width: 60px; overflow: hidden; text-overflow: ellipsis; }
+  .quadrant-task-body :deep(.follow-up) { padding-inline: 0; }
   .quadrant-task-body > .save-hint, .quadrant-meta { display: none; }
 }
 @container (max-width: 235px) {
   .quadrant-task { flex-wrap: wrap; justify-content: flex-end; }
   .quadrant-task-body { display: contents; }
   .quadrant-title { flex-basis: calc(100% - 56px); }
-  .quadrant-task-body :deep(.follow-up) { max-width: min(60px, 100% - 78px); }
+  .quadrant-task-body :deep(.comment-entry:has(.follow-up) .quick-comment) { display:none; }
+  .quadrant-task-body :deep(.follow-up) { min-height:32px; }
+  .quadrant-task :deep(.add-subtask) { width:32px; }
+  .quadrant-task :deep(.quick-comment) { width:32px; }
 }
 @media (max-width: 760px) {
   .quadrant-view { min-height: 0; }
@@ -378,5 +433,8 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   .quadrant-toolbar button { min-height: 34px; }
   .quadrants.expanded header { flex-wrap: nowrap; }
   .quadrants.expanded .quadrant-actions { width: auto; }
+}
+@container quadrant-view (min-width: 640px) {
+  .quadrant-actions { width: auto; }
 }
 </style>

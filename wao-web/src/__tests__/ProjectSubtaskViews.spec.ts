@@ -187,6 +187,7 @@ describe('子任务四视图', () => {
     await flushPromises()
     const field = () => document.querySelector<HTMLInputElement>('[aria-label="子任务标题"]')!
     expect(document.activeElement).toBe(field())
+    expect(field().closest('.settings-dialog-shell')?.classList.contains('compact')).toBe(true)
     field().value = '多级草稿'
     field().dispatchEvent(new Event('input', { bubbles: true }))
     field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -221,7 +222,12 @@ describe('子任务四视图', () => {
     await wrapper.findAll('button').find(b=>b.text()==='重试保存')!.trigger('click'); await flushPromises()
     expect(state.value).toBe('saved')
     await wrapper.findAll('.quadrant-title').find(b=>b.text().includes('普通子事项'))!.trigger('click')
-    expect(useUiStore().openTaskId).toBe('a'); expect(useUiStore().openTaskSubId).toBe('s1')
+    expect(useUiStore().openTaskId).toBeNull()
+    const title = wrapper.get<HTMLTextAreaElement>('.quadrant-detail .detail-title-input')
+    expect(title.element.value).toBe('普通子事项')
+    await title.setValue('更新子事项')
+    expect(data.subById('a','s1')!.text).toBe('更新子事项')
+    expect(data.taskById('a')!.title).toBe('主任务甲')
   })
   it('四象限按根任务优先级连续展示整个层级，移动主任务不改子项属性', async () => {
     const { wrapper, data } = await open('quadrant')
