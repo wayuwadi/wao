@@ -22,10 +22,10 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
   const label = getCurrentWindow().label
   const control = action => invoke('quick_note_control', { action })
   // Even a failed load must acknowledge lock and update requests.
-  let flushDraft = async () => true
-  protectUiWindow(label, () => flushDraft())
+  let prepareNote = async () => true
+  protectUiWindow(label, upgrade => prepareNote(upgrade))
   void import('../../wao-web/src/components/notes/quickNoteEntry').then(({ mountQuickNote }) =>
-    mountQuickNote(label.slice(-36), control, save => { flushDraft = save })
+    mountQuickNote(label.slice(-36), control, save => { prepareNote = save })
   ).catch(async () => {
     const retry = document.createElement('button')
     retry.textContent = '暂时无法打开小记，点击重试'

@@ -8,6 +8,7 @@ import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { readNoteDraft, writeNoteDraft } from '@/utils/noteDraftStorage'
 import DigitalIdentitySettings from '@/components/ui/DigitalIdentitySettings.vue'
+import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { http } from '@/api/http'
 import type { Doc } from '@/types'
 
@@ -22,6 +23,89 @@ beforeEach(() => {
   useDataStore().apiLive = true
   companionSave.mockReset()
 })
+describe('升级前保存小记', () => {
+  const key = 'wao-quick-note-draft-v1:wg'
+  const upgrade = createWorkspaceReloader({ saveOnly: true, member: () => 'wg', flush: async () => true })
+
+  it('真实编辑器清空后留下的空段落不会拦截升级或生成空小记', async () => {
+    const add = vi.spyOn(useDataStore(), 'addNote')
+    const wrapper = mount(NoteComposer, { attachTo: document.body })
+    try {
+      await vi.dynamicImportSettled(); await flushPromises()
+      const component = wrapper.getComponent((await import('@/components/ui/MarkdownEditor.vue')).default)
+      const editor = (component.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
+      editor.commands.setContent('<p>临时输入</p>')
+      expect(wrapper.vm.dirty).toBe(true)
+      editor.commands.clearContent()
+      await flushPromises()
+      expect(wrapper.vm.dirty).toBe(false)
+      expect(wrapper.text()).not.toContain('草稿待保存')
+      expect(await upgrade()).toBe(true)
+      expect(add).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  }, 20000)
+
+  it('等待手动保存完成后直接放行，升级只提交一次', async () => {
+    let finish!: (id: string) => void
+    const add = vi.spyOn(useDataStore(), 'addNote').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(NoteComposer, options)
+    try {
+      await flushPromises()
+      await wrapper.get('textarea').setValue('正在保存')
+      await wrapper.get('.save-note').trigger('click')
+      const done = vi.fn()
+      const result = upgrade().then(done)
+      await flushPromises()
+      expect(done).not.toHaveBeenCalled()
+      finish('saved')
+      await result
+      expect(done).toHaveBeenCalledWith(true)
+      expect(await upgrade()).toBe(true)
+      expect(add).toHaveBeenCalledOnce()
+    } finally { wrapper.unmount() }
+  })
+
+  it('只有标题时升级前校验本机草稿，重启仍可继续编辑，正文自动提交', async () => {
+    const add = vi.spyOn(useDataStore(), 'addNote').mockResolvedValue('saved')
+    let wrapper = mount(NoteComposer, options)
+    try {
+      await flushPromises()
+      await wrapper.get('.composer-title-input').setValue('待补充的标题')
+      expect(await upgrade()).toBe(true)
+      expect(add).not.toHaveBeenCalled()
+      wrapper.unmount()
+      sessionStorage.clear()
+      wrapper = mount(NoteComposer, options)
+      await flushPromises()
+      expect(wrapper.get('.composer-title-input').element).toHaveProperty('value', '待补充的标题')
+      await wrapper.get('textarea').setValue('完整正文')
+      expect(await upgrade()).toBe(true)
+      expect(add.mock.calls[0]?.slice(0, 2)).toEqual(['完整正文', '待补充的标题'])
+      expect(readNoteDraft(key)).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it('本机草稿无法写入时不升级，恢复后可重试，不覆盖后来的编辑', async () => {
+    const wrapper = mount(NoteComposer, options)
+    await flushPromises()
+    const original = Storage.prototype.setItem
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+      if (name.startsWith(key)) throw new Error('存储空间不足')
+      original.call(this, name, value)
+    })
+    try {
+      await wrapper.get('.composer-title-input').setValue('重要标题')
+      expect(await upgrade()).toBe(false)
+      storage.mockRestore()
+      expect(await upgrade()).toBe(true)
+      expect(readNoteDraft(key)).toContain('重要标题')
+      writeNoteDraft(key, JSON.stringify({ id:'new', text:'其他编辑器继续输入' }))
+      expect(await upgrade()).toBe(false)
+      expect(readNoteDraft(key)).toContain('其他编辑器继续输入')
+    } finally { storage.mockRestore(); wrapper.unmount() }
+  })
+})
+
 describe('原地快速小记', () => {
   it('旧草稿 id 指向已有图文时另存第二篇，第一篇正文和配图保持不变', async () => {
     const first: Doc = { id: 'first-note', title: '第一篇', author: 'wg', created: '2026-01-01', updated: '2026-01-01',

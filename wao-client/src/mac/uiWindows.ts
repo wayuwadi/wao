@@ -26,7 +26,7 @@ export function upgradePrompt(labels: string[]) {
   return saves.length ? { title: '关闭工具并重启升级？', detail: saves.join('') } : null
 }
 
-export function protectUiWindow(label: string, save: () => Promise<boolean>, tool = false) {
+export function protectUiWindow(label: string, save: (upgrade: boolean) => Promise<boolean>, tool = false) {
   const channel = new BroadcastChannel(channelName)
   let held = ''
   let releaseTimer: ReturnType<typeof setTimeout>
@@ -48,7 +48,7 @@ export function protectUiWindow(label: string, save: () => Promise<boolean>, too
     document.body.inert = true
     hold()
     let saved = false
-    try { saved = await save() } catch { /* caller keeps the current UI */ }
+    try { saved = await save(data.upgrade === true) } catch { /* caller keeps the current UI */ }
     if (held !== data.token) return
     channel.postMessage({ type: 'answer', token: held, label, saved })
     if (!saved) release()

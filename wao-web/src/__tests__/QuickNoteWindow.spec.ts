@@ -54,6 +54,25 @@ it('小窗优先关闭标签输入，保留独立草稿，重试复用同一文�
   } finally { panel.unmount(); bridge.close() }
 })
 
+it('锁屏只保留草稿，升级自动提交独立小窗正文，失败不会确认保存', async () => {
+  const bridge = connectQuickNote(crypto.randomUUID())
+  const save = vi.spyOn(bridge, 'save').mockRejectedValueOnce(Error('未连接'))
+    .mockImplementation(async req => ({ id: req.docId } as Doc))
+  const panel = mount(QuickNoteWindow, { props: { bridge, control: vi.fn() },
+    global: { stubs: { MarkdownEditor: Editor } } })
+  try {
+    await flushPromises()
+    await panel.get('textarea').setValue('升级前的快速小记')
+    expect(panel.vm.flushDraft()).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    await expect(panel.vm.saveForUpgrade()).rejects.toThrow('未连接')
+    expect(readNoteDraft('wao-quick-note-draft-v1:fixture:mac-quick')).toContain('升级前的快速小记')
+    expect(await panel.vm.saveForUpgrade()).toBe(true)
+    expect(save.mock.calls[1]![0].docId).toBe(save.mock.calls[0]![0].docId)
+    expect(readNoteDraft('wao-quick-note-draft-v1:fixture:mac-quick')).toBeNull()
+  } finally { panel.unmount(); bridge.close() }
+})
+
 it('主窗口拒绝未就绪的内存保存，使用工作区小记接口，传递最小账号信息', async () => {
   const token = crypto.randomUUID()
   const close = serveQuickNote(token)

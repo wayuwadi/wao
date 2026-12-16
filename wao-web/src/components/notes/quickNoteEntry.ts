@@ -12,7 +12,7 @@ import { connectQuickNote } from './quickNoteBridge'
 import QuickNoteWindow from './QuickNoteWindow.vue'
 
 export async function mountQuickNote(token: string, control: (action: string) => Promise<void>,
-  protect: (save: () => Promise<boolean>) => void) {
+  protect: (save: (upgrade: boolean) => Promise<boolean>) => void) {
   const bridge = connectQuickNote(token)
   window.addEventListener('pagehide', bridge.close, { once: true })
   const [context] = await Promise.all([bridge.context(), prepareNoteDraftStorage(), import('@/components/ui/MarkdownEditor.vue')])
@@ -23,6 +23,6 @@ export async function mountQuickNote(token: string, control: (action: string) =>
   document.documentElement.dataset.theme = context.theme || 'light'
   useDataStore(pinia).apiLive = true
   const panel = app.mount('#app') as InstanceType<typeof QuickNoteWindow>
-  protect(async () => panel.flushDraft())
+  protect(async upgrade => upgrade ? panel.saveForUpgrade() : panel.flushDraft())
   await control('ready')
 }

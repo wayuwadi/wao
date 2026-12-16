@@ -51,9 +51,11 @@ const draftKey = props.note
 type DraftBase = { title: string; tags: string[]; content: RichDocContent }
 type Draft = { sketch?: NoteSketchDraft; identitySelection?: IdentitySelection; companionMessageId?: string; sourceInputIds?: string[]; id: string; text: string; content?: RichDocContent; baseRev?: number; baseNote?: DraftBase; tags?: string[]; generatedTitle?: string; autoPolishDisabled?: boolean; polishOnly?: boolean }
 let restored = false
+let initialDraftRaw: string | null = null
 function readDraft(): Draft {
   try {
-    const saved = JSON.parse(readNoteDraft(draftKey) || 'null') as Draft | null
+    initialDraftRaw = readNoteDraft(draftKey)
+    const saved = JSON.parse(initialDraftRaw || 'null') as Draft | null
     if (saved && /^[A-Za-z0-9_-]{1,32}$/.test(saved.id) && typeof saved.text === 'string') {
       restored = true
       if (props.note && saved.polishOnly && !saved.sketch) {
@@ -305,7 +307,7 @@ const text = ref(initial.text)
 const characterCount = ref(0)
 const content = ref<RichDocContent | undefined>(initial.content)
 watch(() => JSON.stringify(draftImages.value), () => { activeImage.value = null })
-const generatedTitle = ref(initial.generatedTitle || props.note?.title || '')
+const generatedTitle = ref(initial.generatedTitle ?? props.note?.title ?? '')
 // 保留开始编辑时的快照，后台元信息可合并，本次输入优先。
 let baseRev = initial.baseRev ?? props.note?.rev ?? 1
 const restoredBase = initial.baseNote
@@ -330,8 +332,15 @@ watch(() => noteEditor.value?.hasNoteUploads?.(), (pending, previous) => {
 const draftError = ref(false)
 const status = ref(restored ? '已恢复草稿' : '')
 let resetting = false
+const documentDirty = computed(() => {
+  const doc = content.value?.document
+  // 清空新小记后，编辑器仍会保留空段落。不能把图片、表格等非文本节点视为空。
+  if (!props.note && !text.value && doc?.type === 'doc'
+      && doc.content?.every(node => node.type === 'paragraph' && !node.content?.length)) return false
+  return JSON.stringify(doc ?? null) !== JSON.stringify(savedSnapshot.value.document ?? null)
+})
 const contentDirty = computed(() => text.value !== savedSnapshot.value.text
-  || JSON.stringify(content.value?.document ?? null) !== JSON.stringify(savedSnapshot.value.document ?? null)
+  || documentDirty.value
   || JSON.stringify(tags.value) !== JSON.stringify(savedSnapshot.value.tags)
   || generatedTitle.value !== savedSnapshot.value.title)
 const dirty = computed(() => contentDirty.value || polishChanged.value || !!recoverableSketch.value)
@@ -424,6 +433,12 @@ async function discardAndExit() {
   fullscreen.value = false
   if (props.note) emit('close')
 }
+function serializeDraft() {
+  return JSON.stringify({ sketch: recoverableSketch.value, identitySelection: identitySelection.value, id: id.value, text: text.value, content: content.value, baseRev,
+    baseNote: baseNote ? { title: baseNote.title, tags: baseNote.tags, content: baseNote.content } : undefined,
+    tags: tags.value, generatedTitle: generatedTitle.value, sourceInputIds: appliedAiInputs.value, companionMessageId: companionMessageId.value,
+    autoPolishDisabled: draftPolishDisabled.value, ...(props.note && polishChanged.value && !contentDirty.value && !recoverableSketch.value ? { polishOnly: true } : {}) } satisfies Draft)
+}
 function persistCurrentDraft() {
   if (resetting) return
   error.value = ''
@@ -435,12 +450,9 @@ function persistCurrentDraft() {
     return
   }
   try {
-    writeNoteDraft(draftKey, JSON.stringify({ sketch: recoverableSketch.value, identitySelection: identitySelection.value, id: id.value, text: text.value, content: content.value, baseRev,
-      baseNote: baseNote ? { title: baseNote.title, tags: baseNote.tags, content: baseNote.content } : undefined,
-      tags: tags.value, generatedTitle: generatedTitle.value, sourceInputIds: appliedAiInputs.value, companionMessageId: companionMessageId.value,
-      autoPolishDisabled: draftPolishDisabled.value, ...(props.note && polishChanged.value && !contentDirty.value && !recoverableSketch.value ? { polishOnly: true } : {}) } satisfies Draft))
+    writeNoteDraft(draftKey, serializeDraft())
     draftError.value = false
-    status.value = '草稿待保存'
+    status.value = dirty.value ? '草稿待保存' : ''
   } catch {
     draftError.value = true
     status.value = '浏览器草稿保存失败，请保持页面打开并重试保存'
@@ -488,8 +500,13 @@ async function createWithAvailableId<T>(request: (docId: string) => Promise<T>):
   }
 }
 
-async function save(explicit = false) {
-  if (saving.value || finishingUploads.value) return
+let pendingSave: Promise<void> | undefined
+function save(explicit = false) {
+  pendingSave ??= performSave(explicit).finally(() => { pendingSave = undefined })
+  return pendingSave
+}
+
+async function performSave(explicit: boolean) {
   if (noteEditor.value?.hasNoteUploads?.()) {
     finishingUploads.value = true
     try {
@@ -655,14 +672,41 @@ function flushDraft() {
   draftWriter.flush()
   return !draftError.value && !saving.value && !finishingUploads.value && !creatingTag.value && !noteEditor.value?.hasNoteUploads?.()
 }
-defineExpose({ save, dirty, flushDraft, appendPlainText, requestExit, focusImageReference, insertImageFiles })
-useSaveBeforeRefresh(async () => {
-  if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
-  if (saving.value || finishingUploads.value) throw new Error('小记正在保存，请完成后再刷新')
-  if (!dirty.value && !noteEditor.value?.hasNoteUploads?.()) return
-  await save()
-  if (dirty.value || error.value || noteEditor.value?.hasNoteUploads?.()) throw new Error(error.value || uploadError.value || '小记尚未保存，输入已保留，请先完成保存')
-})
+// 正文为空时，编辑器不允许提交。仅在草稿完整写入且可读回时才允许重启。
+function confirmLocalDraft() {
+  draftWriter.flush()
+  try {
+    const raw = serializeDraft()
+    const existing = readNoteDraft(draftKey)
+    if (existing && existing !== raw && !(restored && existing === initialDraftRaw)) return false
+    writeNoteDraft(draftKey, raw)
+    draftError.value = readNoteDraft(draftKey) !== raw
+    return !draftError.value
+  } catch {
+    draftError.value = true
+    return false
+  }
+}
+async function saveBeforeRefresh() {
+  // 手动保存和升级共享一次上传与提交，失败时保留原始错误和文档编号。
+  if (pendingSave) await pendingSave
+  else {
+    if (creatingTag.value || tagManaging.value) throw new Error('小记标签正在保存，请稍后重试')
+    const uploading = noteEditor.value?.hasNoteUploads?.()
+    if (!dirty.value && !uploading) return
+    if (recoverableSketch.value) throw new Error('请先将草图放入小记，再保存并刷新')
+    if (!uploading && !text.value.trim() && !canSave.value && !props.loading) {
+      if (confirmLocalDraft()) return
+      throw new Error('无法确认小记草稿已保存到本机，请保留窗口并重试')
+    }
+    await save()
+  }
+  await nextTick()
+  if (dirty.value || error.value || noteEditor.value?.hasNoteUploads?.() || creatingTag.value || tagManaging.value)
+    throw new Error(error.value || uploadError.value || '小记仍有变动，输入已保留，请稍后重试')
+}
+defineExpose({ save, dirty, flushDraft, saveBeforeRefresh, appendPlainText, requestExit, focusImageReference, insertImageFiles })
+useSaveBeforeRefresh(saveBeforeRefresh)
 
 async function uploadImage(file: File, done: (url: string | null, name: string) => void) {
   try {

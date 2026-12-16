@@ -28,6 +28,20 @@ it("离线时不检查，后台验证通过才就绪，只有点击后才安装�
   expect(u.install).toHaveBeenCalledOnce();
   expect(relaunch).toHaveBeenCalledOnce();
 });
+it("升级等待已经开始的保存，完成后直接安装重启一次", async () => {
+  const u = setup();
+  const saving = Promise.withResolvers<boolean>();
+  u.save.mockReturnValueOnce(saving.promise);
+  await u.check();
+  const upgrading = u.restart();
+  await u.restart();
+  expect(u.save).toHaveBeenCalledOnce();
+  expect(u.install).not.toHaveBeenCalled();
+  saving.resolve(true);
+  await upgrading;
+  expect(u.install).toHaveBeenCalledOnce();
+  expect(relaunch).toHaveBeenCalledOnce();
+});
 it("验签失败不升级，手动重试后保存保护仍生效", async () => {
   const u = setup();
   u.prepare.mockRejectedValueOnce(Error("signature"));

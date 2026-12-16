@@ -18,6 +18,11 @@ function refresh() {
   void props.bridge.tags().then(names => { tags.value = names }).catch(() => {})
 }
 function flushDraft() { return composer.value?.flushDraft() ?? false }
+async function saveForUpgrade() {
+  if (!composer.value) return false
+  await composer.value.saveBeforeRefresh()
+  return true
+}
 async function saved() {
   await nextTick()
   if (!composer.value?.dirty) await props.control('saved')
@@ -34,7 +39,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-note-focus', refresh)
   window.removeEventListener('wao-note-hide', flushDraft)
 })
-defineExpose({ flushDraft })
+defineExpose({ flushDraft, saveForUpgrade })
 </script>
 
 <template>

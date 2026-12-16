@@ -49,9 +49,18 @@ import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelin
 const descriptionHost = ref<HTMLElement | null>(null)
 const outline = ref<{ text: string; level: number }[]>([])
 const outlineOpen = ref(false)
+const outlineAnchor = ref<HTMLElement>()
+function closeOutline() { outlineOpen.value = false }
+useOverlayDismiss(() => outlineOpen.value, () => {
+  if (outlineAnchor.value?.contains(document.activeElement)) outlineAnchor.value.querySelector('button')?.focus()
+  closeOutline()
+}, event => {
+  if (!outlineAnchor.value?.contains(event.target as Node)) closeOutline()
+})
 let outlineObserver: MutationObserver | null = null
 function refreshOutline() {
   outline.value = Array.from(descriptionHost.value?.querySelectorAll('.tiptap h1, .tiptap h2, .tiptap h3, .tiptap h4') ?? []).map(node => ({ text: node.textContent?.trim() || '未命名标题', level: Number(node.tagName.slice(1)) }))
+  if (!outline.value.length) closeOutline()
 }
 watch(descriptionHost, host => {
   outlineObserver?.disconnect()
@@ -687,7 +696,7 @@ function rowKey(event: KeyboardEvent, id:string) {
 }
 function focusRow(id:string){ const row=Array.from(layout.value?.querySelectorAll<HTMLElement>('.checklist-row')??[]).find(el=>el.dataset.taskId===id);row?.focus();row?.scrollIntoView?.({block:'nearest'}) }
 function returnToRow(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' || propertyMenu.value || detailFullscreen.value) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' || propertyMenu.value || outlineOpen.value || detailFullscreen.value) return
   event.preventDefault()
   event.stopPropagation()
   focusRow(selectedId.value)
@@ -830,6 +839,15 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <CellMenu v-if="propertyMenu === 'priority'" :anchor="priorityAnchor" @close="propertyMenu = null"><button v-if="props.itemRefs[selected.id]?.subId" role="menuitemradio" :aria-checked="!!props.itemRefs[selected.id]?.priorityUnset" @click="changePriority(undefined)">跟随父任务</button><button v-for="priority in priorities" :key="priority" class="priority-option" role="menuitemradio" :aria-checked="!props.itemRefs[selected.id]?.priorityUnset && selected.pr === priority" @click="changePriority(priority)"><i class="ri-flag-fill" :style="{ color: PROJECT_PRIORITY_COLORS[priority] }"></i><span class="priority-code">{{ priority }}</span><span class="priority-label">{{ PROJECT_PRIORITY_LABELS[priority] }}</span></button></CellMenu>
           </span><WaoButton class="more-actions" variant="ghost" aria-label="更多操作" title="更多操作" @click="openChecklistMenu($event,selected.id,true)"><i class="ri-more-line"></i></WaoButton></div>
         <div class="detail-view-actions">
+          <div v-if="outline.length" ref="outlineAnchor" class="description-outline-anchor" @mouseleave="closeOutline">
+            <button class="outline-trigger" aria-label="任务描述目录" title="大纲" :aria-expanded="outlineOpen"
+              @mouseenter="outlineOpen = true" @click="outlineOpen = true">
+              <i class="ri-list-unordered" aria-hidden="true"></i><span>大纲</span>
+            </button>
+            <nav v-if="outlineOpen" class="description-outline" aria-label="任务描述目录">
+              <button v-for="(heading, index) in outline" :key="index" :style="{ paddingInlineStart: `calc(var(--wao-space-1) * ${heading.level})` }" @click="jumpToHeading(index)">{{ heading.text }}</button>
+            </nav>
+          </div>
           <WaoButton
             v-if="selected"
             variant="ghost"
@@ -855,13 +873,6 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           <MarkdownEditor hide-image-button hide-character-count markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar v-model="description" bare allow-h1 slash-commands :polishable="false" :min-height="144" placeholder="添加描述，输入 / 插入内容" @upload-image="uploadImage" @upload-file="uploadEditorFile" />
         </div>
         <div class="detail-secondary-actions">
-        <div v-if="outline.length" class="description-outline-anchor" @mouseleave="outlineOpen = false" @keydown.esc.stop.prevent="outlineOpen = false">
-          <button v-if="outline.length" class="outline-trigger" aria-label="任务描述目录" :aria-expanded="outlineOpen" @mouseenter="outlineOpen = true" @click="outlineOpen = !outlineOpen"><i class="ri-list-unordered" aria-hidden="true"></i><span>大纲</span></button>
-          <nav v-if="outlineOpen && outline.length" class="description-outline" aria-label="任务描述目录">
-            <button v-for="(heading, index) in outline" :key="index" :style="{ paddingInlineStart: `calc(var(--wao-space-1) * ${heading.level})` }" @click="jumpToHeading(index)">{{ heading.text }}</button>
-          </nav>
-        </div>
-
         <TaskLabelEditor ref="labelEditor" compact :key="selected.id" :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id" :sub-id="props.itemRefs[selected.id]?.subId" />
         </div>
         <section v-if="canAddChild || hasChildren" :class="{ 'detail-subtasks': hasChildren }" :aria-label="hasChildren ? '直属子任务' : undefined">
@@ -946,15 +957,19 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 }
 .detail-secondary-actions :deep(.task-labels.compact) { margin: 0; gap: 4px; min-height: 0; }
 .detail-secondary-actions :deep(.task-labels.compact > button) { border-color: var(--wao-line-control); color: var(--wao-text-3); }
-.detail-secondary-actions .outline-trigger {
-  gap: 4px;
-  padding: 0 6px;
-  font-size: var(--wao-font-help);
+.description-outline-anchor { position: relative; z-index: 3; }
+.outline-trigger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-width: 28px; min-height: 28px; padding: 0 6px;
+  border: 0; border-radius: var(--wao-radius-control); background: transparent;
+  color: var(--wao-text-3); font: inherit; cursor: pointer;
 }
-.description-outline-anchor { position: relative; order: 1; margin-left: auto; z-index: 3; }
-.outline-trigger { display: inline-flex; align-items: center; gap: var(--wao-space-1); min-height: 32px; padding: 0 var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-3); font: inherit; cursor: pointer; }
+.outline-trigger span { font-size: var(--wao-font-help); }
+@container detail-header (max-width: 420px) {
+  .outline-trigger span { display: none; }
+}
 .outline-trigger:hover, .outline-trigger[aria-expanded="true"] { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
-.description-outline { position: absolute; right: 0; top: 100%; width: min(280px, 65vw); max-height: 50vh; overflow: auto; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
+.description-outline { position: absolute; right: 0; top: 100%; width: min(280px, 100cqw - 90px); max-height: 50vh; overflow: auto; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
 .description-outline button { display: block; width: 100%; min-height: 32px; padding-block: var(--wao-space-1); font-size: var(--wao-font-help); border: 0; background: transparent; color: var(--wao-text); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .description-outline button:hover { background: var(--wao-primary-soft); }
 .checklist-description { padding-right: var(--wao-space-1); }
@@ -1166,7 +1181,7 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
   color:var(--wao-text-3);
 }
 @media (pointer:fine) {
-  .detail-secondary-actions :deep(> button),.detail-secondary-actions .outline-trigger { min-height:28px; }
+  .detail-secondary-actions :deep(> button) { min-height:28px; }
   .child-composer .wao-button,.add-child-button { min-height:32px; padding-block:0; }
 }
 @media (pointer:coarse) {
