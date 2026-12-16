@@ -31,6 +31,9 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
   const tolerance = previous instanceof Uint32Array ? 7 : 0
   const anchors: number[] = []
   const changed = new Float64Array(height)
+  const movingColumn = new Uint8Array(width)
+  let changedPixels = 0
+  let strongPixels = 0
   let energy = 0
   let top = height
   let bottom = -1
@@ -46,7 +49,12 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
       let anchor = -1
       for (let i = y * width + start; i < y * width + end; i++) {
         const delta = difference(previous[i]!, next[i]!)
-        if (delta > tolerance) count += delta * delta
+        if (delta > tolerance) {
+          count += delta * delta
+          movingColumn[i - y * width] = 1
+          changedPixels++
+          if (delta > 35) strongPixels++
+        }
         if (delta > strongest) { anchor = i; strongest = delta }
       }
       if (anchor >= 0) anchors.push(anchor)
@@ -60,6 +68,12 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
     }
   }
   if (!rows) return { shift: 0, cut: 0 }
+  // A caret, hover highlight, small badge or dither can change every sample
+  // before the user has scrolled. Keep the original frame as the reference.
+  const area = (limit - margin) * height * (1 - (ignore.top + ignore.bottom) / 100)
+  const local = bottom - top + 1 < height * 0.12
+  const quiet = changedPixels < area * 0.015 || (strongPixels < area * 0.01 && changedPixels < area * 0.15)
+  if (tolerance && local && (quiet || rows < 3)) return { shift: 0, cut: 0 }
   if (rows < 3) return null
   // Exclude isolated changes in stationary headers and sparse edge noise.
   // A faint hover tint should weigh far less than a moving glyph.
@@ -76,6 +90,7 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
     return difference(previous[i]!, previous[j]!) > tolerance || difference(next[i]!, next[j]!) > tolerance
   })
   const max = Math.floor((bottom - top + 1) * 0.8)
+  if (tolerance && quiet && features.length < 3) return { shift: 0, cut: 0 }
   const candidates: { shift: number; score: number }[] = []
   const stride = Math.max(1, Math.floor(features.length / 384))
   for (let shift = -max; shift <= max; shift++) {
@@ -109,6 +124,9 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
     for (let y = start; y <= end; y++) {
       let different = 0
       for (let i = y * width + margin; i < y * width + limit; i++) {
+        // A fixed navigation pane is identical at the same coordinates,
+        // but comparing its text at two different heights adds false error.
+        if (!movingColumn[i - y * width]) continue
         const delta = difference(previous[i + shift * width]!, next[i]!)
         if (delta > tolerance) {
           different += delta * delta
@@ -127,6 +145,7 @@ function align(previous: Pixels, next: Pixels, width: number, ignore: Ignore): M
   }
   scores.sort((a, b) => a.cost - b.cost)
   const best = scores[0]
+  if (!best && tolerance && quiet) return { shift: 0, cut: 0 }
   if (!best || best.shift < 0) return null
   const runner = scores[1]
   if (runner && runner.cost <= best.cost * 1.2 + (best.cost ? 0.01 : 0)) return null

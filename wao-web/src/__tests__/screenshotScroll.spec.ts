@@ -92,3 +92,26 @@ it('匹配只占画面上部的内容，接缝避开占半屏以上的固定区'
   b.fill(128, 96 * 180)
   expect(findScrollOffset(a, b)).toBe(64)
 })
+
+it('静止首屏忽略光标、角标、悬停、滚动条和轻微抖动，固定侧栏不会阻止正文拼接', () => {
+  const width = 800
+  function page(offset: number, noise: string[]) {
+    return Uint32Array.from({ length: width * 480 }, (_, i) => {
+      const y = Math.floor(i / width), x = i % width, line = y + offset
+      if (noise.includes('caret') && x === 370 && y > 90 && y < 120) return 0xff000000
+      if (noise.includes('badge') && x > 460 && x < 500 && y > 10 && y < 35) return 0xff0000ee
+      if (noise.includes('bar') && x > 755 && x < 765 && y > 52 && y < 233) return 0xffaaaaaa
+      if (x < 190) return y % 33 < 20 && x > 36 && x < 136 ? 0xff444444 : 0xffeeeeee
+      if (y < 45 || y > 430) return 0xffeeeeee
+      if (line % 37 < 21 && x > 210 && x < 510 && (x * 77 + line * 31) % 11 < 6)
+        return 0xff000000 | ((x * line * 37) & 0x7f7f7f)
+      if (noise.includes('hover') && y > 160 && y < 196 && x > 190) return 0xffefefe8
+      return noise.includes('dither') && i % 139 === 0 ? 0xfff6f6f6 : 0xffffffff
+    })
+  }
+  const base = page(0, [])
+  const changes = ['caret', 'badge', 'bar', 'hover', 'dither']
+  for (const noise of changes) expect(findScrollOffset(base, page(0, [noise]), width)).toBe(0)
+  for (const offset of [0, 1, 47, 93, 152]) expect(findScrollOffset(base, page(offset, changes), width)).toBe(offset)
+  for (const offset of [-23, 500]) expect(findScrollOffset(base, page(offset, changes), width)).toBeNull()
+})

@@ -176,6 +176,7 @@ export interface PinInfo {
 export interface RegionRequest {
   action: 'begin' | 'frame' | 'scroll' | 'finish' | 'discard' | 'back'
   axis?: 'vertical' | 'horizontal'
+  alternateScroll?: boolean
   sessionId: string
   displayIndex: number
   mode?: 'scroll' | 'gif' | 'mp4'

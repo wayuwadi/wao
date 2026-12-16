@@ -30,11 +30,16 @@ static void testScroll(void) {
   assert(!wao_match_scroll_window(region, @[info], NO));
   for (int axis = 0; axis < 2; axis++) {
     region.horizontal = axis;
-    CGEventRef event = wao_scroll_event(region);
+    CGEventRef event = wao_scroll_event(region, NO);
     assert(event && CGEventGetType(event) == kCGEventScrollWheel);
     assert(CGPointEqualToPoint(CGEventGetLocation(event), region.scrollPoint));
     assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1) == (axis ? 0 : -127));
     assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2) == (axis ? -127 : 0));
+    CFRelease(event);
+    event = wao_scroll_event(region, YES);
+    assert(event && CGPointEqualToPoint(CGEventGetLocation(event), region.scrollPoint));
+    assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1) == (axis ? 0 : -1));
+    assert(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2) == (axis ? -1 : 0));
     CFRelease(event);
   }
   puts("scroll target identity, layout and both wheel axes OK");

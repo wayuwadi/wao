@@ -51,7 +51,7 @@ extern "C" {
         speed: f64,
         horizontal: i32,
     ) -> usize;
-    fn wao_region_scroll(handle: usize) -> i32;
+    fn wao_region_scroll(handle: usize, alternate: i32) -> i32;
     fn wao_region_read(handle: usize, finish: i32, bytes: *mut *mut u8, size: *mut usize) -> i32;
     fn wao_region_release(handle: usize, restore: i32);
     fn wao_copy_gif(bytes: *const u8, size: usize) -> i32;
@@ -235,7 +235,8 @@ fn run(
         "scroll" => {
             check_layout(&layout)?;
             let native = handle.lock().map_err(|_| expired)?;
-            match unsafe { wao_region_scroll(native.0) } {
+            let alternate = (args["alternateScroll"] == true) as i32;
+            match unsafe { wao_region_scroll(native.0, alternate) } {
                 1 => {}
                 -1 => return Err("自动滚动需要辅助功能权限".into()),
                 _ => return Err("目标窗口变化，请重新框选".into()),

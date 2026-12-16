@@ -32,12 +32,16 @@ const size = ref('')
 const thumbnail = ref<HTMLCanvasElement>()
 let awaitingMove = false
 let unchanged = 0
+let pendingSamples = 0
+let alternateScroll = false
 function switchMode(auto: boolean) {
   automatic.value = auto
   paused.value = false
   needsPermission.value = false
   awaitingMove = false
   unchanged = 0
+  pendingSamples = 0
+  alternateScroll = false
   if (!auto) status.value = '在选区内' + direction.value + '滚动'
 }
 async function openSettings() {
@@ -85,6 +89,7 @@ let outputWidth = 0
 function request(action: RegionRequest['action']) {
   const { sessionId, displayIndex } = props.session
   return props.bridge.region!({ action, sessionId, displayIndex, mode: movie.value ? 'mp4' : props.mode,
+    alternateScroll: action === 'scroll' && alternateScroll,
     axis: gif ? undefined : axis.value, maxEdge: maxEdge.value, speed: speed.value, rect: props.rect, cursor: gif && cursor.value })
 }
 
@@ -109,15 +114,32 @@ function start(auto = false) {
   recording = capture()
 }
 
-// A wheel step is issued only after the preceding movement has been matched.
-// A delayed repaint, an animation or a missed join must never queue more steps.
-async function advance(state: 'added' | 'still' | 'lost', misses: number) {
+// A missed join never authorizes another step. Only the first step can be
+// retried, after four stationary samples, using the original window's scrollbar.
+async function advance(state: 'added' | 'still' | 'lost', misses: number, first: boolean) {
   if (state === 'added') {
     awaitingMove = false
     unchanged = 0
+    pendingSamples = 0
     needsPermission.value = false
   }
+  if (paused.value || stopped || cancelled || disposed) return
+  // Alternating motion and stillness can reset both consecutive counters.
+  // Bound the entire wait, including the one optional retry.
+  if (automatic.value && state !== 'added' && ++pendingSamples > 8) {
+    switchMode(false)
+    status.value = '未识别到滚动，请手动小幅滚动'
+    return
+  }
   if (state === 'lost') {
+    unchanged = 0
+    if (first) {
+      if (automatic.value && misses >= 4) {
+        switchMode(false)
+        status.value = '未识别到滚动，请手动小幅滚动'
+      }
+      return
+    }
     if (misses >= 3) {
       switchMode(false)
       status.value = '请回滚少许，重新对齐'
@@ -129,13 +151,15 @@ async function advance(state: 'added' | 'still' | 'lost', misses: number) {
     return
   }
   if (awaitingMove) {
-    if (++unchanged >= 4) {
+    if (++unchanged < 4) return
+    if (!first || alternateScroll) {
       switchMode(false)
-      status.value = '已到边缘或页面未移动'
+      status.value = first ? '页面未移动，请在框内手动滚动' : '已到边缘或页面未移动'
+      return
     }
-    return
+    alternateScroll = true
+    unchanged = 0
   }
-  if (paused.value || stopped || cancelled || disposed) return
   status.value = '正在' + direction.value + '滚动'
   awaitingMove = true
   try {
@@ -184,13 +208,13 @@ async function capture() {
         const state = await scroll.add(bytes)
         if (state === 'full') { limit = true; break }
         if (disposed || cancelled) break
-        if (state === 'still' && misses) status.value = '已对齐，请继续' + direction.value + '滚动'
+        if (state === 'still' && misses && scroll.count > 1) status.value = '已对齐，请继续' + direction.value + '滚动'
         misses = state === 'lost' ? misses + 1 : 0
         if (state === 'added') {
           size.value = scroll.width + ' × ' + scroll.height + ' px'
           if (thumbnail.value) scroll.drawPreview(thumbnail.value)
         }
-        await advance(state, misses)
+        await advance(state, misses, scroll.count === 1)
       }
       if (stopped || cancelled || disposed) break
       const interval = gif ? 1000 / fps.value : automatic.value ? 300 : 100
@@ -213,8 +237,8 @@ async function capture() {
     tooLarge.value = insert.value && blob.size > 20 * 1024 * 1024
     if (tooLarge.value) error.value = '附件超过 20 MB，请保存到本地或缩小范围重试'
     else if (limit) error.value = '达到大小或时长上限，已保留采集到的部分'
-    else if (misses) error.value = '最后一段未接上，仅保留已拼接部分'
     else if (!gif && scroll.count === 1) error.value = '没有检测到' + direction.value + '滚动，仅保留首屏'
+    else if (misses) error.value = '最后一段未接上，仅保留已拼接部分'
     result = blob
     preview.value = URL.createObjectURL(blob)
     stage.value = 'preview'

@@ -128,9 +128,9 @@ static BOOL wao_scroll_target(WaoRegion *region, BOOL bind) {
   return wao_match_scroll_window(region, windows, bind);
 }
 
-static CGEventRef wao_scroll_event(WaoRegion *region) CF_RETURNS_RETAINED {
-  int32_t delta = -region.scrollStep;
-  CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel, 2,
+static CGEventRef wao_scroll_event(WaoRegion *region, BOOL line) CF_RETURNS_RETAINED {
+  int32_t delta = line ? -1 : -region.scrollStep;
+  CGEventRef event = CGEventCreateScrollWheelEvent2(NULL, line ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2,
       region.horizontal ? 0 : delta, region.horizontal ? delta : 0, 0);
   if (event) {
     CGEventSetFlags(event, 0);
@@ -139,21 +139,66 @@ static CGEventRef wao_scroll_event(WaoRegion *region) CF_RETURNS_RETAINED {
   return event;
 }
 
-int wao_region_scroll(void *ptr) {
+// Query only the bound application's scroll area. Do not perform an increment
+// on the element under the pointer (it could be a slider or a number field).
+static id wao_ax_child(AXUIElementRef element, CFStringRef attribute) {
+  CFTypeRef result = NULL;
+  if (AXUIElementCopyAttributeValue(element, attribute, &result) != kAXErrorSuccess || !result) return nil;
+  return CFBridgingRelease(result);
+}
+
+static id wao_scroll_bar(WaoRegion *region) {
+  if (region.scrollOwner <= 0 || region.scrollOwner == getpid() || !AXIsProcessTrusted()) return nil;
+  AXUIElementRef app = AXUIElementCreateApplication(region.scrollOwner);
+  if (!app) return nil;
+  CFTimeInterval deadline = CACurrentMediaTime() + 0.3;
+  AXUIElementSetMessagingTimeout(app, 0.12);
+  AXUIElementRef hit = NULL;
+  AXError error = AXUIElementCopyElementAtPosition(app, region.scrollPoint.x, region.scrollPoint.y, &hit);
+  CFRelease(app);
+  if (error != kAXErrorSuccess || !hit) return nil;
+  id node = CFBridgingRelease(hit);
+  CFStringRef axis = region.horizontal ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute;
+  for (int i = 0; node && i < 16 && CACurrentMediaTime() < deadline; i++) {
+    AXUIElementRef element = (__bridge AXUIElementRef)node;
+    if (CFGetTypeID(element) != AXUIElementGetTypeID()) break;
+    AXUIElementSetMessagingTimeout(element, 0.12);
+    id bar = wao_ax_child(element, axis);
+    if (bar && CFGetTypeID((__bridge CFTypeRef)bar) == AXUIElementGetTypeID()) {
+      AXUIElementRef scrollBar = (__bridge AXUIElementRef)bar;
+      pid_t pid = 0;
+      AXUIElementSetMessagingTimeout(scrollBar, 0.12);
+      if (AXUIElementGetPid(scrollBar, &pid) == kAXErrorSuccess && pid == region.scrollOwner &&
+          [wao_ax_child(scrollBar, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXScrollBarRole]) return bar;
+    }
+    node = wao_ax_child(element, kAXParentAttribute);
+  }
+  return nil;
+}
+
+int wao_region_scroll(void *ptr, int alternate) {
   @autoreleasepool {
     WaoRegion *region = (__bridge WaoRegion *)ptr;
     if (!region.scrollStep || !CGPreflightScreenCaptureAccess()) return 0;
     if (!CGPreflightPostEventAccess()) return -1;
-    __block int sent = 0;
+    // AX calls can wait on another process. Keep them off AppKit's main queue
+    // and recheck the original window after resolving the element.
+    id bar = alternate ? wao_scroll_bar(region) : nil;
+    __block BOOL valid = NO;
     wao_run_on_main_sync(^{
-      if (!region.window.visible || !region.border.visible || !wao_scroll_target(region, NO)) return;
-      CGEventRef event = wao_scroll_event(region);
-      if (!event) return;
-      CGEventPostToPid(region.scrollOwner, event);
-      CFRelease(event);
-      sent = 1;
+      valid = region.window.visible && region.border.visible && wao_scroll_target(region, NO);
     });
-    return sent;
+    if (!valid) return 0;
+    if (bar) {
+      AXError status = AXUIElementPerformAction((__bridge AXUIElementRef)bar, kAXIncrementAction);
+      // An unresponsive application may still handle the action later.
+      if (status == kAXErrorSuccess || status == kAXErrorCannotComplete) return 1;
+    }
+    CGEventRef event = wao_scroll_event(region, alternate);
+    if (!event) return 0;
+    CGEventPostToPid(region.scrollOwner, event);
+    CFRelease(event);
+    return 1;
   }
 }
 
@@ -224,7 +269,7 @@ void *wao_region_open(void *nsWindow, uint32_t displayId, double dx, double x, d
         if (!format) {
           region.horizontal = horizontal != 0;
           region.scrollPoint = CGPointMake(dx + x + w/2, CGDisplayBounds(displayId).origin.y + y + h/2);
-          region.scrollStep = MIN(180, MAX(1, floor((horizontal ? w : h) * 0.28)));
+          region.scrollStep = MIN(100, MAX(1, floor((horizontal ? w : h) * 0.18)));
           wao_scroll_target(region, YES);
         }
       });
