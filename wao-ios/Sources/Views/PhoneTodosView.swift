@@ -16,6 +16,11 @@ struct PhoneTodosView: View {
     @State private var request = UUID()
     @State private var saving: String?
 
+    private var unfinishedReview: NoteDraft? {
+        let today = WorkDate.day(now)
+        return space.localNotes.first { $0.reviewDay == today && $0.revision == nil }
+    }
+
     private var rows: [PhoneTodo] {
         tasks.filter {
             $0.matches(scope, now: now) && (query.trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(query.trimmed)
@@ -43,12 +48,12 @@ struct PhoneTodosView: View {
                     }
                 }
                 if loading { ProgressView() }
-                if scope == .today && loaded && problem == nil && !loading {
+                if scope == .today && (unfinishedReview != nil || (loaded && problem == nil && !loading)) {
                     Button {
-                        review = PhoneTodo.review(tasks, now: now)
+                        review = unfinishedReview ?? PhoneTodo.review(tasks, now: now)
                     } label: {
-                        Label("写今日总结", systemImage: "square.and.pencil")
-                    }.accessibilityIdentifier("todayReview")
+                        Label(unfinishedReview == nil ? "写今日总结" : "继续写今日总结", systemImage: "square.and.pencil")
+                    }.disabled(saving != nil).accessibilityIdentifier("todayReview")
                 }
                 if rows.isEmpty && !loading && problem == nil {
                     ContentUnavailableView(query.trimmed.isEmpty ? "暂无待办" : "没有匹配的待办", systemImage: "checklist")
@@ -61,12 +66,12 @@ struct PhoneTodosView: View {
         .searchable(text: $query, prompt: "搜索待办")
         .sheet(item: $editing, onDismiss: { Task { await load() } }) { draft in
             PlannerEditor(title: draft.version == nil ? "新建待办" : "编辑待办", draft: draft) { value in
-                TodoFields(draft: value)
+                TodoFields(draft: value, latest: tasks.first { $0.id == draft.id })
             } save: { value in
                 _ = try await space.api.saveTodo(value, account: space.account, me: space.me)
             }
         }
-        .sheet(item: $review) { value in NoteEditor(draft: value) {} }
+        .sheet(item: $review, onDismiss: space.refreshDrafts) { value in NoteEditor(draft: value) {} }
         .task(id: phase) { if phase == .active { await load() } }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = .now }
     }
@@ -137,7 +142,19 @@ struct PhoneTodosView: View {
 
 private struct TodoFields: View {
     @Binding var draft: TodoDraft
+    let latest: PhoneTodo?
     var body: some View {
+        if let latest, let rebased = draft.rebased(on: latest) {
+            Section("其他设备已保存的版本") {
+                Text(latest.title).textSelection(.enabled)
+                if let desc = latest.desc, !desc.isEmpty { Text(desc).textSelection(.enabled) }
+                LabeledContent("截止日期", value: latest.deadline.isEmpty ? "无" : latest.deadline)
+                LabeledContent("状态", value: latest.status)
+                Text("请对照下方草稿。继续编辑会保留新版状态，保存时才替换标题、备注和截止日期。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("保留草稿，基于新版编辑") { draft = rebased }
+            }
+        }
         Section {
             TextField("待办标题", text: $draft.title, axis: .vertical).accessibilityIdentifier("todoTitle")
             TextField("备注", text: $draft.desc, axis: .vertical).lineLimit(3...10)

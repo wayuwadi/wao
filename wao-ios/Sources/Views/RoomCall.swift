@@ -63,7 +63,7 @@ final class RoomCall: ObservableObject {
     @Published var status = "等待设备授权"
     @Published var problem: String?
     @Published var connectedAt: Date?
-    @Published var muted = false
+    private var muted = false
     @Published var cameraOff = false
     @Published var local: RTCVideoTrack?
     @Published var remote: [String: RTCVideoTrack] = [:]
@@ -80,9 +80,13 @@ final class RoomCall: ObservableObject {
     private var leave: (() -> Void)?
     private var stopped = false
 
-    func toggleMic() {
-        muted.toggle()
-        audio?.isEnabled = !muted
+    var connected: Bool {
+        !stopped && links.values.contains { $0.connection.connectionState == .connected }
+    }
+
+    func setMuted(_ value: Bool) {
+        muted = value
+        audio?.isEnabled = !value
     }
 
     func updateRoute() {
@@ -128,10 +132,10 @@ final class RoomCall: ObservableObject {
         Task {
             defer { changingCamera = false }
             await capture.stopCapture()
-            guard !stopped else { return }
+            guard !stopped, !cameraOff else { return }
             do {
                 try await capture.startCapture(with: settings.0, format: settings.1, fps: 30)
-                guard !stopped else { await capture.stopCapture(); return }
+                guard !stopped, !cameraOff else { await capture.stopCapture(); return }
                 cameraSettings = settings
                 frontCamera = settings.0.position == .front
                 local.isEnabled = true
@@ -160,10 +164,24 @@ final class RoomCall: ObservableObject {
             } else {
                 do {
                     try await capture.startCapture(with: camera, format: format, fps: 30)
-                    if stopped { await capture.stopCapture() }
+                    if stopped || cameraOff { await capture.stopCapture() }
                     else { local.isEnabled = true }
                 } catch { cameraOff = true; controlError = "无法打开摄像头，请重试" }
             }
+        }
+    }
+
+    // Do not automatically resume the camera on return. In-flight camera changes
+    // check cameraOff again before enabling their track.
+    func pauseVideo() {
+        guard !stopped, !cameraOff, let local else { return }
+        cameraOff = true
+        local.isEnabled = false
+        guard !changingCamera, let capture else { return }
+        changingCamera = true
+        Task {
+            await capture.stopCapture()
+            changingCamera = false
         }
     }
 
@@ -219,6 +237,7 @@ final class RoomCall: ObservableObject {
 
     func run(_ request: CallRequest, api: APIClient, finished: () -> Void) async {
         let room = request.chat.id
+        muted = request.muted
         defer { stop() }
         do {
             try await prepare(video: request.video)
@@ -266,7 +285,7 @@ final class RoomCall: ObservableObject {
                             remote[key] = link.connection.receivers.compactMap { $0.track as? RTCVideoTrack }.first
                         }
                     }
-                    if links.values.contains(where: { $0.connection.connectionState == .connected }) {
+                    if connected {
                         if connectedAt == nil {
                             connectedAt = .now
                             updateRoute()

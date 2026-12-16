@@ -54,6 +54,7 @@ struct PlannerEditor<Draft: PlanningDraft, Fields: View>: View {
                 Button("舍弃草稿", role: .destructive) { clear() }
             }
         }.environment(\.timeZone, WorkDate.zone)
+        .safeAreaInset(edge: .top, spacing: 0) { SheetCallBar() }
     }
 
     private func persist() {

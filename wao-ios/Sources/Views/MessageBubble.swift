@@ -152,6 +152,9 @@ struct MessageBubble: View {
 struct FileView: View {
     @EnvironmentObject var space: Workspace
     @EnvironmentObject var audio: ChatAudio
+    @Environment(\.scenePhase) private var phase
+    @State private var requestingPreview = false
+    private var mediaBlocked: Bool { (isVoice || file.isVideo) && space.call != nil }
     let file: Attachment
     private var audioID: String { "\(room)-\(file.seq)-\(file.idx)" }
     private var isVoice: Bool { file.mediaType?.hasPrefix("audio/") == true }
@@ -176,7 +179,7 @@ struct FileView: View {
         Button {
             if isImage { openPhoto(file) }
             else if audio.playing == audioID { audio.stop() }
-            else { Task { await fetch() } }
+            else { requestingPreview = true }
         } label: {
             if isVoice && !loading {
                 VoiceLabel(title: durationLabel, playing: audio.playing == audioID, progress: audio.progress)
@@ -202,7 +205,21 @@ struct FileView: View {
             } else if loading { ProgressView() }
             else { FileLabel(name: file.fileName) }
         }
-        .disabled((loading && !isImage) || audio.recording)
+        .disabled((loading && !isImage) || audio.recording || mediaBlocked)
+        .task(id: requestingPreview && phase == .active && !mediaBlocked) {
+            guard requestingPreview, phase == .active, !mediaBlocked else { return }
+            defer { requestingPreview = false }
+            await fetch()
+        }
+        .onChange(of: phase) {
+            if phase != .active {
+                requestingPreview = false
+                if isVoice || file.isVideo { preview = nil }
+            }
+        }
+        .onChange(of: mediaBlocked) {
+            if mediaBlocked { requestingPreview = false; preview = nil }
+        }
         .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : file.isVideo ? "播放视频" : "查看 " + file.fileName)
         .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
         .quickLookPreview($preview)
@@ -249,6 +266,7 @@ struct FileView: View {
             }
             let data = try await space.api.file(room, attachment: file)
             try Task.checkCancellation()
+            guard requestingPreview, !mediaBlocked else { return }
             if isVoice {
                 guard !audio.recording else { return }
                 do { try audio.play(data, id: audioID); return }

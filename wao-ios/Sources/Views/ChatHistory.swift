@@ -10,6 +10,7 @@ struct ChatHistory: View {
             RoomHistory(room: room, live: live)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SheetCallBar() }
     }
 }
 
@@ -200,6 +201,7 @@ struct HistoryContext: View {
     @State private var loading = false
     @State private var requestedDirection: Direction?
     @State private var gallery: ChatGallery?
+    @Environment(\.scenePhase) private var phase
     @StateObject private var audio = ChatAudio()
     @StateObject private var pictures = ChatPictures()
 
@@ -263,6 +265,8 @@ struct HistoryContext: View {
             }
         }
         .environmentObject(audio).environmentObject(pictures)
+        .onChange(of: phase) { if phase != .active { audio.stop() } }
+        .onChange(of: space.call?.id) { if space.call != nil { audio.stop() } }
         .onDisappear { audio.stop(); pictures.cancelPending() }
         .task { if timeline.messages.isEmpty { await load() } }
     }

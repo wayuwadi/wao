@@ -110,6 +110,7 @@ struct NoteEditor: View {
             }
         }
         .overlay(alignment: .top) { MessageAlertOverlay() }
+        .safeAreaInset(edge: .top, spacing: 0) { SheetCallBar() }
         .onAppear { space.editingNote = true }
         .onDisappear { space.editingNote = false }
         .onChange(of: space.notificationRoom) {

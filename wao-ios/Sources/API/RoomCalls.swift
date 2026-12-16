@@ -10,6 +10,16 @@ struct CallRequest: Identifiable {
     let id = UUID()
     let chat: Conversation
     let video: Bool
+    var minimized = false
+    var muted = false
+    var backgroundAudio = false
+
+    func retry(cameraOff: Bool) -> CallRequest {
+        CallRequest(chat: chat, video: video && !cameraOff, muted: muted)
+    }
+
+    // Consent is per call. Never leave a ringing or failed session running in the background.
+    func keepAudioOnBackground(connected: Bool) -> Bool { backgroundAudio && connected }
 }
 
 struct CallEndpoint: Decodable {

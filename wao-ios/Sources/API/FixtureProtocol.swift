@@ -69,7 +69,7 @@ final class FixtureProtocol: URLProtocol {
             return
         }
         if let url = request.url, url.lastPathComponent == "latest.json" {
-            let item: Object = ["version":"0.9.0", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
+            let item: Object = ["version":"0.9.1", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
                                 "notes":"优化聊天图片加载", "size":1654321, "expires":4102444800]
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                            headerFields: ["Content-Type":"application/json"])!
@@ -258,6 +258,10 @@ final class FixtureProtocol: URLProtocol {
         default: break
         }
         if path.hasPrefix("/api/tasks/") {
+            if method == "GET", path.contains("/operations/") {
+                if let task = operations[path] { return (200, ["status":"COMMITTED", "task":task]) }
+                return (200, ["status":"UNCONFIRMED"])
+            }
             if method == "GET", let todo = todos.first(where: { $0["id"] as? String == path.split(separator: "/").last.map(String.init) }) {
                 return (200, todo)
             }

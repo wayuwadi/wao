@@ -60,6 +60,25 @@ import UIKit
         #expect(result.done && result.matches(.today, now: .now))
     }
 
+    @Test func todoRetryAndConcurrentEdit() async throws {
+        let api = makeClient()
+        var draft = TodoDraft(due: WorkDate.day())
+        draft.title = "原任务"
+        let created = try await api.saveTodo(draft, account: "fixture", me: "demo")
+        var edit = TodoDraft(created)
+        edit.status = "已完成"
+        let latest = try await api.saveTodo(edit, account: "fixture", me: "demo")
+        let retry = try await api.saveTodo(edit, account: "fixture", me: "demo")
+        #expect(latest.editVersion == retry.editVersion && retry.done)
+        var stale = TodoDraft(created)
+        stale.title = "手机修改"
+        await #expect(throws: APIError.self) { try await api.saveTodo(stale, account: "fixture", me: "demo") }
+        let rebased = try #require(stale.rebased(on: latest))
+        #expect(rebased.operation != stale.operation && rebased.rebased(on: latest) == nil)
+        let result = try await api.saveTodo(rebased, account: "fixture", me: "demo")
+        #expect(result.title == "手机修改" && result.done)
+    }
+
     @Test func optionalAgendaFeed() async throws {
         let api = makeClient()
         let feed = try await api.agendaFeed(.feishu, day: "2026-12-16")

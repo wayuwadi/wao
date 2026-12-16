@@ -64,7 +64,7 @@ struct PhoneTodo: Decodable, Identifiable {
         let next = tasks.filter { $0.matches(.tomorrow, now: now) }
         let body = ["今日完成（\(done.count)）", lines(done), "\n待跟进（\(open.count)）", lines(open),
                     "\n明日计划（\(next.count)）", lines(next), "\n今日心得\n"].joined(separator: "\n")
-        return NoteDraft(title: WorkDate.day(now) + " 今日总结", text: body, labels: "每日总结")
+        return NoteDraft(title: WorkDate.day(now) + " 今日总结", text: body, labels: "每日总结", reviewDay: WorkDate.day(now))
     }
 }
 
@@ -85,6 +85,17 @@ struct TodoDraft: Codable, Identifiable, Equatable {
         desc = row.desc ?? ""
         due = row.deadline
         status = row.status
+    }
+
+    // Only after comparing both versions. Keep the latest completion state.
+    func rebased(on latest: PhoneTodo) -> TodoDraft? {
+        guard id == latest.id, let next = latest.editVersion, !next.isEmpty,
+              next != version, latest.status != "已放弃" else { return nil }
+        var result = self
+        result.version = next
+        result.status = latest.status
+        result.operation = UUID().uuidString.lowercased()
+        return result
     }
 
     // Keep fields the phone does not edit (including nested tasks, attachments and comments).

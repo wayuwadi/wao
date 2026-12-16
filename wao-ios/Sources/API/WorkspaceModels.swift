@@ -335,6 +335,7 @@ struct NoteDraft: Codable, Equatable, Identifiable {
     var text = ""
     var labels = ""
     var revision: Int?
+    var reviewDay: String?
     var tags: [String] {
         var seen = Set<String>()
         return labels.components(separatedBy: CharacterSet(charactersIn: ",，\n"))

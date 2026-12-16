@@ -18,6 +18,23 @@ private final class FrameProbe: NSObject, RTCVideoRenderer {
 #endif
 
 extension WorkspaceTests {
+    @Test func callConsentIsPerSession() {
+        let room = Conversation(id: "room", name: "示例", direct: true)
+        var request = CallRequest(chat: room, video: true)
+        let id = request.id
+        #expect(!request.keepAudioOnBackground(connected: true))
+        request.backgroundAudio = true
+        request.muted = true
+        request.minimized = true
+        #expect(request.id == id && request.muted)
+        #expect(request.keepAudioOnBackground(connected: true))
+        #expect(!request.keepAudioOnBackground(connected: false))
+        let retry = request.retry(cameraOff: true)
+        #expect(retry.muted && !retry.video)
+        #expect(request.retry(cameraOff: false).video)
+        #expect(retry.id != id && !retry.backgroundAudio && !retry.minimized)
+    }
+
     @Test func callSignalingContract() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FixtureProtocol.self]

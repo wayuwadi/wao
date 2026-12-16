@@ -66,6 +66,7 @@ final class ChatMovie: Transferable {
 }
 
 struct DraftVideo: View {
+    @Environment(\.scenePhase) private var phase
     let item: DraftMedia
     let video: DraftMedia.Video
     @State private var preview: URL?
@@ -90,6 +91,7 @@ struct DraftVideo: View {
         }
         .accessibilityLabel("预览视频，\(video.seconds) 秒")
         .quickLookPreview($preview)
+        .onChange(of: phase) { if phase == .background { preview = nil } }
         .onChange(of: preview) { if preview == nil { previous = nil } }
         .alert("视频预览失败，请检查设备存储", isPresented: $failed) { Button("知道了") {} }
     }

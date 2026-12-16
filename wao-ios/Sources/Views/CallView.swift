@@ -26,27 +26,70 @@ private struct VideoSurface: UIViewRepresentable {
 
 struct CallView: View {
     let request: CallRequest
-    @State private var attempt = UUID()
-    var body: some View {
-        CallSession(request: request) { attempt = UUID() }.id(attempt)
-    }
-}
-
-private struct CallSession: View {
-    let request: CallRequest
-    let retry: () -> Void
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
     @StateObject private var call = RoomCall()
 
     private func hangUp() {
         call.stop()
-        space.call = nil
+        if space.call?.id == request.id { space.call = nil }
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text(request.chat.name).font(.title2.bold()).lineLimit(2)
+        // Keep the session task on a stable parent when switching presentation.
+        VStack(spacing: 0) {
+            if request.minimized { compactBar }
+            else { fullCall }
+        }
+        .task { await call.run(request, api: space.api, finished: hangUp) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
+            call.updateRoute()
+        }
+        .onChange(of: request.muted) { call.setMuted(request.muted) }
+        .onDisappear { call.stop() }
+        .onChange(of: phase) {
+            guard phase == .background else { return }
+            if space.call?.id == request.id, space.call?.keepAudioOnBackground(connected: call.connected) == true {
+                call.pauseVideo()
+            } else { hangUp() }
+        }
+    }
+
+    private var compactBar: some View {
+        HStack(spacing: 8) {
+            Button { space.call?.minimized = false } label: {
+                HStack {
+                    Image(systemName: "phone.fill")
+                    Text(request.chat.name).lineLimit(1)
+                    if call.problem != nil { Text("通话中断") }
+                    else if let start = call.connectedAt { Text(start, style: .timer).monospacedDigit().fixedSize() }
+                    else { Text(call.status).lineLimit(1) }
+                }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.accessibilityLabel("返回通话")
+            if call.problem == nil {
+                Button { space.call?.muted.toggle() } label: {
+                    Image(systemName: request.muted ? "mic.slash.fill" : "mic.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel(request.muted ? "取消静音" : "静音")
+            }
+            Button(action: hangUp) {
+                Image(systemName: "phone.down.fill").frame(width: 44, height: 44).foregroundStyle(.red)
+            }.accessibilityLabel("挂断")
+        }
+        .padding(.horizontal, 12).frame(height: 52).background(.regularMaterial)
+    }
+
+    private var fullCall: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Button {
+                    call.pauseVideo()
+                    space.call?.minimized = true
+                } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+                }.foregroundStyle(.white).accessibilityLabel("收起通话").disabled(call.problem != nil || (request.video && call.local == nil))
+                Text(request.chat.name).font(.title2.bold()).lineLimit(1).frame(maxWidth: .infinity)
+                Color.clear.frame(width: 44, height: 44)
+            }
             HStack {
                 Text(call.problem ?? call.status)
                 if call.problem == nil, let start = call.connectedAt {
@@ -87,6 +130,11 @@ private struct CallSession: View {
                     }
                 }
             }
+            if call.connectedAt != nil, call.problem == nil {
+                Toggle("本次通话切到后台时继续语音", isOn: Binding(
+                    get: { request.backgroundAudio }, set: { space.call?.backgroundAudio = $0 }
+                )).font(.footnote)
+            }
             if let error = call.controlError, call.problem == nil {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
             }
@@ -99,13 +147,15 @@ private struct CallSession: View {
                             .disabled(call.local == nil || call.cameraOff || call.changingCamera)
                     }
                 } else {
-                    control("重试", "arrow.clockwise", action: retry)
+                    control(request.video && call.cameraOff ? "语音重试" : "重试", "arrow.clockwise") {
+                        space.call = request.retry(cameraOff: call.cameraOff)
+                    }
                 }
             }
             HStack(spacing: 26) {
                 if call.problem == nil {
-                    control(call.muted ? "取消静音" : "静音", call.muted ? "mic.slash.fill" : "mic.fill",
-                            action: call.toggleMic)
+                    control(request.muted ? "取消静音" : "静音", request.muted ? "mic.slash.fill" : "mic.fill",
+                            action: { space.call?.muted.toggle() })
                 }
                 control(call.problem == nil ? "挂断" : "关闭", "phone.down.fill", color: .red, action: hangUp)
                 if request.video && call.problem == nil {
@@ -114,13 +164,10 @@ private struct CallSession: View {
                         .disabled(call.local == nil || call.changingCamera)
                 }
             }
-        }.padding().preferredColorScheme(.dark)
-        .task { await call.run(request, api: space.api, finished: hangUp) }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
-            call.updateRoute()
         }
-        .onDisappear { call.stop() }
-        .onChange(of: phase) { if phase == .background { hangUp() } }
+        .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
     }
 
     private func control(_ label: String, _ icon: String, color: Color = .white.opacity(0.18),
@@ -168,6 +215,28 @@ struct IncomingCall: View {
             }
         }.onChange(of: space.inbox.calls) {
             ignored.formIntersection((space.inbox.calls ?? []).map(\.roomId))
+        }
+    }
+}
+
+// Presented sheets cover the main bar. Keep the microphone and hang-up controls
+// available without closing a draft or creating another WebRTC session.
+struct SheetCallBar: View {
+    @EnvironmentObject private var space: Workspace
+
+    var body: some View {
+        if let call = space.call, call.minimized {
+            HStack {
+                Image(systemName: "phone.fill")
+                Text(call.chat.name).lineLimit(1)
+                Spacer()
+                Button { space.call?.muted.toggle() } label: {
+                    Image(systemName: call.muted ? "mic.slash.fill" : "mic.fill").frame(width: 44, height: 44)
+                }.accessibilityLabel(call.muted ? "取消静音" : "静音")
+                Button { space.call = nil } label: {
+                    Image(systemName: "phone.down.fill").frame(width: 44, height: 44).foregroundStyle(.red)
+                }.accessibilityLabel("挂断")
+            }.padding(.horizontal).background(.regularMaterial)
         }
     }
 }

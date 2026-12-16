@@ -102,6 +102,10 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["todayReview"])
         XCTAssertTrue(app.textViews["noteBody"].waitForExistence(timeout: 5))
         XCTAssertTrue((app.textViews["noteBody"].value as? String)?.contains("Read") == true)
+        app.textViews["noteBody"].typeText("Draft")
+        tap(app.buttons["closeNote"])
+        tap(app.buttons["todayReview"])
+        XCTAssertTrue((app.textViews["noteBody"].value as? String)?.contains("Draft") == true)
     }
 
     func testAgendaAndLockedVault() {
@@ -207,12 +211,25 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["关闭免提"])
         tap(app.buttons["关闭视频"])
         tap(app.buttons["打开视频"])
+        tap(app.buttons["收起通话"])
+        tap(app.tabBars.buttons["待办"])
+        tap(app.buttons["addTodo"])
+        tap(app.buttons["静音"])
+        tap(app.buttons["关闭"])
+        tap(app.buttons["返回通话"])
+        tap(app.buttons["取消静音"])
+        XCTAssertTrue(app.buttons["打开视频"].exists)
         tap(app.buttons["挂断"])
+        tap(app.tabBars.buttons["消息"])
         tap(app.buttons["忽略"])
         tap(app.buttons["room-chat"])
         tap(app.buttons["语音通话"])
         XCTAssertTrue(app.staticTexts["等待对方加入…"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["关闭视频"].exists)
+        tap(app.buttons["收起通话"])
+        XCTAssertFalse(app.buttons["视频通话"].isEnabled)
+        XCTAssertFalse(app.buttons["voiceMode"].isEnabled)
+        XCTAssertFalse(app.buttons["camera"].isEnabled)
         tap(app.buttons["挂断"])
     }
 

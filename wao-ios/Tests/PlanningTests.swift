@@ -21,6 +21,7 @@ struct PlanningTests {
         #expect(tasks.filter { $0.matches(.today, now: now) }.map(\.id) == ["1","2"])
         #expect(tasks.filter { $0.matches(.tomorrow, now: now) }.map(\.id) == ["4"])
         let note = PhoneTodo.review(tasks, now: now)
+        #expect(note.reviewDay == "2026-12-31")
         #expect(note.text.contains("今日完成（1）\n• 已办"))
         #expect(note.text.contains("明日计划（1）\n• 安排"))
         #expect(!note.text.contains("旧事"))
@@ -75,6 +76,12 @@ struct PlanningTests {
         #expect(try store.planning(TodoDraft.self).isEmpty)
         #expect(try store.planning(AgendaDraft.self).count == 1)
         #expect(try store.notes().isEmpty)
+        var review = PhoneTodo.review([], now: .now)
+        review.title = "改过的标题"
+        review.text += "保留心得"
+        try store.store(review)
+        #expect(try store.notes().first { $0.reviewDay == WorkDate.day() } == review)
+        #expect(try other.notes().isEmpty)
     }
 }
 #endif

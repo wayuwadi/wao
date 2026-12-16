@@ -256,10 +256,14 @@ extension APIClient {
         if let version = draft.version {
             let raw = try await load(path, method: .get)
             let current = try decode(raw, as: PhoneTodo.self)
+            guard current.id == draft.id, current.owner == me else {
+                throw APIError.server("这项待办已不归你负责，请刷新清单")
+            }
             if current.editVersion != version {
                 struct Receipt: Decodable { let status: String; let task: PhoneTodo? }
                 let receipt: Receipt = try await get(operation)
-                if receipt.status == "COMMITTED", receipt.task?.id == draft.id { return current }
+                if receipt.status == "COMMITTED", receipt.task?.id == draft.id, receipt.task?.owner == me { return current }
+                throw APIError.server("待办已更新。关闭后重新打开本机草稿，可对照最新内容。")
             }
             original = (try JSONSerialization.jsonObject(with: raw) as? [String: Any])?["data"] as? [String: Any]
         }
