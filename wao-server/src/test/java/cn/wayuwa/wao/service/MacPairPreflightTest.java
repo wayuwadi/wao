@@ -13,6 +13,7 @@ class MacPairPreflightTest {
  @Autowired JdbcTemplate db;
  @Test void pair() {
   new ResourceDatabasePopulator(new ClassPathResource("db/migration/V220__mac_sync.sql")).execute(db.getDataSource());
+  db.execute("create table system_setting(cfg_key varchar(64) primary key,cfg_value text,updated_at timestamp)");
   db.execute("create table kb(id varchar primary key, name varchar,icon varchar,color varchar,project_id varchar,auto boolean,description varchar,group_id varchar,perm varchar,owner_id varchar,ord int,notes boolean,deleted_at timestamp,deleted_by varchar,directory_json varchar)");
   db.execute("create table kb_folder(id varchar primary key,kb_id varchar,name varchar,ord int,deleted_at timestamp,cascade_del boolean)");
   db.execute("create table doc(id varchar primary key,author_id varchar,kb_id varchar,folder_id varchar,ord int,deleted_at timestamp,archived_at timestamp)");
@@ -28,6 +29,11 @@ class MacPairPreflightTest {
   var next=list("first").get(0);
   assertThat(next.version()).isEqualTo(result.version());
   assertThatThrownBy(()->write(withStatus(base,"仅自己"),base,"c")).isInstanceOf(cn.wayuwa.wao.common.ConflictException.class);
+  db.update("insert into system_setting(cfg_key,cfg_value) values('conversation.archive.kb-id',?)",next.id());
+  assertThatThrownBy(()->write(withStatus(next,"仅自己"),next,"e"))
+      .isInstanceOf(cn.wayuwa.wao.common.BadRequestException.class).hasMessageContaining("聊天备份库");
+  assertThat(list("second")).hasSize(1);
+  db.update("delete from system_setting where cfg_key='conversation.archive.kb-id'");
   write(withStatus(next,"仅自己"),next,"d");
   assertThat(list("second")).isEmpty();
  }
