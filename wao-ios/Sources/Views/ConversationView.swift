@@ -58,7 +58,7 @@ struct ConversationView: View {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
     }
 
-    var body: some View {
+    private var conversation: some View {
         VStack(spacing: 0) {
             if let error { LoadProblem(message: error) { await refresh() }.padding(.horizontal) }
             history
@@ -84,6 +84,10 @@ struct ConversationView: View {
             }
         }
         .alert(item: $cameraProblem) { $0.alert }
+    }
+
+    private var conversationSheets: some View {
+        conversation
         .sheet(isPresented: $searching) { ChatHistory(room: chat.id, live: timeline.messages) }
         .sheet(item: $editing) { message in
             let current = timeline.messages.first { $0.seq == message.seq } ?? message
@@ -100,7 +104,9 @@ struct ConversationView: View {
             Button("好", role: .cancel) {}
         }
         .task(id: chat.id) {
-            if !chat.direct { bots = (try? await space.api.get("/api/conversations/\(chat.id)/bots")) ?? [] }
+            guard !chat.direct else { return }
+            let path = "/api/conversations/\(chat.id)/bots"
+            bots = (try? await space.api.get(path, as: [ChatBotProfile].self)) ?? []
         }
         .sheet(item: $reactionTarget) { message in
             VStack(spacing: 14) {
@@ -112,6 +118,10 @@ struct ConversationView: View {
             }.padding(.top, 26).padding(.horizontal, 10)
              .presentationDetents([.medium]).presentationDragIndicator(.visible)
         }
+    }
+
+    private var titledConversation: some View {
+        conversationSheets
         .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -140,6 +150,10 @@ struct ConversationView: View {
             }
         }
         .background(Color(.systemGroupedBackground))
+    }
+
+    var body: some View {
+        titledConversation
         .task(id: phase) {
             guard phase == .active else { return }
             if restoring {

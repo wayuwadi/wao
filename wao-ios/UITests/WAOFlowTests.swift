@@ -91,21 +91,36 @@ final class WAOFlowTests: XCTestCase {
     func testTomorrowAndReview() {
         let app = launch()
         tap(app.tabBars.buttons["待办"])
+        let review = app.buttons["todayReview"]
+        XCTAssertTrue(review.waitForExistence(timeout: 6))
+        // A previous interrupted simulator run can leave its own fixture draft.
+        if review.label == "继续写今日总结" {
+            tap(review)
+            tap(app.buttons["saveNote"])
+            XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        }
         tap(app.buttons["明天"])
         tap(app.buttons["addTodo"])
         let title = app.textFields["todoTitle"]
         tap(title)
-        title.typeText("Read")
+        let token = "Read" + String(UUID().uuidString.prefix(5))
+        title.typeText(token)
         tap(app.buttons["savePlan"])
-        XCTAssertTrue(app.staticTexts["Read"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts[token].waitForExistence(timeout: 6))
         tap(app.buttons["今天"])
-        tap(app.buttons["todayReview"])
-        XCTAssertTrue(app.textViews["noteBody"].waitForExistence(timeout: 5))
-        XCTAssertTrue((app.textViews["noteBody"].value as? String)?.contains("Read") == true)
-        app.textViews["noteBody"].typeText("Draft")
+        tap(review)
+        let body = app.textViews["noteBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue((body.value as? String)?.contains(token) == true)
+        body.typeText("Draft")
         tap(app.buttons["closeNote"])
-        tap(app.buttons["todayReview"])
-        XCTAssertTrue((app.textViews["noteBody"].value as? String)?.contains("Draft") == true)
+        tap(review)
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue((body.value as? String)?.contains("Draft") == true)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        tap(app.tabBars.buttons["小记"])
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", token)).firstMatch.waitForExistence(timeout: 6))
     }
 
     func testAgendaAndLockedVault() {
@@ -214,7 +229,11 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["收起通话"])
         tap(app.tabBars.buttons["待办"])
         tap(app.buttons["addTodo"])
-        tap(app.buttons["静音"])
+        XCTAssertTrue(app.buttons["savePlan"].waitForExistence(timeout: 5))
+        // The sheet and the underlying call bar both expose a mute button.
+        let controls = app.buttons.matching(identifier: "静音").allElementsBoundByIndex
+        guard let mute = controls.last(where: { $0.isHittable }) else { return XCTFail("待办中没有可点击的静音按钮") }
+        mute.tap()
         tap(app.buttons["关闭"])
         tap(app.buttons["返回通话"])
         tap(app.buttons["取消静音"])
