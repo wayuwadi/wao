@@ -231,6 +231,7 @@ const headerProps = computed(() => ({
 const footer = [{ id:'abandoned', name:'已放弃' }, { id:'completed', name:'已完成' }]
 const directoryViews = computed(() => {
  const ids = [...nav, ...footer].map(item => item.id)
+ ids.push(...(folders.value?.settings?.folders ?? []).map(folder => 'folder:' + folder.id))
  ids.push(...data.projects.map(p => 'project:' + p.id), ...visibleTags.value.map(tag => 'tag:' + tag))
  return Object.fromEntries(ids.map(id => {
   const mode = id === selection.value ? layout.value : layoutFor(id)
@@ -259,6 +260,10 @@ function selectLayout(id:string, mode:TodoLayout) {
  routeLayout.value = undefined
  pendingLayout.value = mode
 }
+function layoutActions(id:string):ContextAction[] {
+ return TODO_VIEWS.filter(item => id !== 'abandoned' || item.id !== 'quadrant')
+  .map(item => ({ ...item, checked:directoryViews.value[id]?.id === item.id, run:() => selectLayout(id, item.id) }))
+}
 function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
  if (!(event.target instanceof HTMLElement) || event.target.closest('input,textarea,select,[contenteditable]')) return
  if (event instanceof KeyboardEvent && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
@@ -269,10 +274,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
  const label = project?.name ?? row?.dataset.name ?? '任务目录'
  const items:ContextAction[] = []
  if (id) {
-  for (const item of TODO_VIEWS) {
-   if (id === 'abandoned' && item.id === 'quadrant') continue
-   items.push({ ...item, checked:directoryViews.value[id]?.id === item.id, run:() => selectLayout(id, item.id) })
-  }
+  items.push(...layoutActions(id))
   if (id.startsWith('tag:')) {
    const source = id.slice(4)
    items.push({id:'rename-tag', label:'重命名标签', icon:'ri-pencil-line', separatorBefore:true,
@@ -329,7 +331,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
     <button v-for="item in visibleNav" :key="item.id" :data-scope="item.id" :data-name="item.name" :data-todo-drop="item.id==='inbox' ? item.id : undefined" :class="{active:selection===item.id,'task-drop-target':item.id===sidebarTarget}" @click="selection=item.id">
      <TodoSmartIcon :scope="item.id" :today="data.today" :title="directoryViews[item.id]?.label" />{{ item.name }}
     </button>
-    <TodoFolderNavigation ref="folders" :projects="data.projects" :selection="selection" :views="directoryViews" :drop-target="sidebarTarget" @select="selection=$event" @menu="(project,event)=>openDirectoryMenu(event,project)" @create="editList()" />
+    <TodoFolderNavigation ref="folders" :projects="data.projects" :selection="selection" :views="directoryViews" :layout-actions="layoutActions" :drop-target="sidebarTarget" @select="selection=$event" @menu="(project,event)=>openDirectoryMenu(event,project)" @create="editList()" />
     <template v-if="visibleTags.length">
       <p>标签</p>
       <div class="nav-tags" role="group" aria-label="任务标签">

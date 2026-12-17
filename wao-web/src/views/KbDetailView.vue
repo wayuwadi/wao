@@ -1053,21 +1053,103 @@ const draggingNode = ref<string | null>(null)
 const dropTarget = ref<{ key: string; placement: 'before' | 'inside' | 'after' } | null>(null)
 const directoryError = ref('')
 let pendingMove: { kbId: string; node: string; parent: string; expectedParent: string; beforeSibling?: string | null } | null = null
+function canDragNode(id: string) {
+  return renamingFolder.value !== id && treeSaveState.value !== 'saving' && !directoryQuery.value
+}
 function startNodeDrag(key: string, event: DragEvent) {
+  if (!canDragNode(key.slice(2))) { event.preventDefault(); return }
   draggingNode.value = key
   dropTarget.value = null
   event.dataTransfer?.setData('application/x-wao-directory', key)
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
 }
-function endNodeDrag() { draggingNode.value = null; dropTarget.value = null }
+let cancelFolderPointer: (() => void) | undefined
+function endNodeDrag() {
+  cancelFolderPointer?.()
+  cancelFolderPointer = undefined
+  draggingNode.value = null
+  dropTarget.value = null
+}
+watch([pageVisible, directoryVisible, directoryQuery], endNodeDrag)
+onBeforeUnmount(endNodeDrag)
+
+// WebKit 的按钮有时只收到指针事件。分组在行内捕获指针，松开时按实际位置确定落点。
+function startFolderPointer(key: string, event: PointerEvent) {
+  if (event.button !== 0 || event.ctrlKey || event.pointerType === 'touch' || !canDragNode(key.slice(2))) return
+  if (!(event.target instanceof Element) || event.target.closest('.tree-row-actions, .touch-row-menu, .tree-caret, input')) return
+  endNodeDrag()
+  const row = event.currentTarget as HTMLElement
+  const { pointerId, clientX, clientY } = event
+  const originalParent = parentMap.value[key]
+  const controller = new AbortController()
+  const options = { signal: controller.signal, capture: true }
+  let frame = 0
+  function preview(x: number, y: number) {
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-directory-key], .directory-heading')
+    if (!target || !directoryPanel.value?.contains(target)) { dropTarget.value = null; return }
+    if (target.classList.contains('directory-heading')) dropTarget.value = { key: '', placement: 'inside' }
+    else previewNodeDrop(target.dataset.directoryKey!, target, y)
+  }
+  function track(x: number, y: number) {
+    preview(x, y)
+    const tree = treeElement.value
+    if (!tree) return
+    const rect = tree.getBoundingClientRect()
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return
+    const speed = y < rect.top + 20 ? -6 : y > rect.bottom - 20 ? 6 : 0
+    const previous = tree.scrollTop
+    if (speed) tree.scrollTop += speed
+    if (tree.scrollTop !== previous) frame = requestAnimationFrame(() => track(x, y))
+  }
+  cancelFolderPointer = () => {
+    controller.abort()
+    cancelAnimationFrame(frame)
+    if (row.hasPointerCapture?.(pointerId)) row.releasePointerCapture(pointerId)
+  }
+  window.addEventListener('pointermove', e => {
+    if (e.pointerId !== pointerId) return
+    if (!draggingNode.value) {
+      if (Math.hypot(e.clientX - clientX, e.clientY - clientY) < 5) return
+      if (!canDragNode(key.slice(2))) return endNodeDrag()
+      row.setPointerCapture?.(pointerId)
+      draggingNode.value = key
+    }
+    cancelAnimationFrame(frame)
+    track(e.clientX, e.clientY)
+  }, options)
+  window.addEventListener('pointerup', e => {
+    if (e.pointerId !== pointerId) return
+    if (draggingNode.value === key && canDragNode(key.slice(2))) {
+      if (parentMap.value[key] !== originalParent) {
+        directoryError.value = '分组位置已变化，请重新拖动'
+        return endNodeDrag()
+      }
+      preview(e.clientX, e.clientY)
+      if (dropTarget.value) void dropOnNode(dropTarget.value.key)
+    }
+    endNodeDrag()
+  }, options)
+  window.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) endNodeDrag() }, options)
+  row.addEventListener('lostpointercapture', endNodeDrag, options)
+  window.addEventListener('blur', endNodeDrag, options)
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endNodeDrag() }
+  }, options)
+}
 function dragLeaveNode(key: string, event: DragEvent) {
   if (dropTarget.value?.key === key && !(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) dropTarget.value = null
 }
 function dragOverNode(key: string, event: DragEvent) {
+  previewNodeDrop(key, event.currentTarget as HTMLElement, event.clientY)
+  if (!dropTarget.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+function previewNodeDrop(key: string, row: HTMLElement, y: number) {
   const node = draggingNode.value
   if (!node || node === key || !kb.value || treeSaveState.value === 'saving') { dropTarget.value = null; return }
-  const row = event.currentTarget as HTMLElement
-  const ratio = (event.clientY - row.getBoundingClientRect().top) / row.getBoundingClientRect().height
+  const { top, height } = row.getBoundingClientRect()
+  const ratio = (y - top) / height
   const placement = ratio < .25 ? 'before' : ratio > .75 ? 'after' : 'inside'
   const parents = parentMap.value
   const parent = placement === 'inside' ? key : parents[key] ?? ''
@@ -1079,14 +1161,13 @@ function dragOverNode(key: string, event: DragEvent) {
     visited.add(cursor)
     cursor = parents[cursor] ?? ''
   }
-  event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   dropTarget.value = { key, placement }
 }
 async function dropOnNode(key: string) {
   const target = dropTarget.value
   if (!target || target.key !== key || !kb.value) return
   const parents = directoryParents(kb.value)
+  if (!draggingNode.value || !(draggingNode.value in parents) || (key && !(key in parents))) return
   const parent = target.placement === 'inside' ? key : parents[key] ?? ''
   const siblings = Object.keys(parents).filter(candidate => parents[candidate] === parent && candidate !== draggingNode.value)
   const beforeSibling = target.placement === 'before' ? key
@@ -1626,6 +1707,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
         <ResourceMenu label="知识库设置" :items="[...(canManageKb ? [{ id: 'settings', label: '设置', icon: 'ri-settings-3-line' }] : []), { id: 'templates', label: '模板管理', icon: 'ri-file-copy-2-line' }]" @select="$event === 'settings' ? openKbSettings() : templateManagerOpen = true" />
       </div>
       <div class="directory-heading">
+        <div v-if="draggingNode?.startsWith('f:')" class="root-drop" :class="{ 'drop-inside': dropTarget?.key === '' }">拖到这里移至目录顶层</div>
         <span><i class="ri-node-tree" aria-hidden="true" />目录</span>
         <div class="directory-actions">
           <select v-if="kb.notes" v-model="noteTimeOrder" class="note-time-sort" aria-label="小记目录时间排序"><option value="desc">时间倒序</option><option value="asc">时间正序</option></select>
@@ -1654,16 +1736,16 @@ onBeforeUnmount(() => { workspaceGeneration++ })
         </div>
         <p v-if="folderRenameError" role="alert">{{ folderRenameError }}</p>
         <p v-if="directoryError" role="alert">{{ directoryError }}</p>
-        <div v-if="draggingNode?.startsWith('f:')" class="root-drop" @dragover.prevent @drop.prevent.stop="moveNode('', draggingNode, null)">拖到这里移至目录顶层</div>
         <p v-if="directoryQuery && !mixedRows.length" class="folder-empty">没有匹配的文件夹或文档</p>
         <div v-for="node in renderedTreeRows" :key="node.key" class="directory-row" :class="[node.kind === 'folder' ? 'folder-row' : 'doc-row', { selected: docId === node.id, 'drag-source': draggingNode === node.key, 'drop-before': dropTarget?.key === node.key && dropTarget.placement === 'before', 'drop-inside': dropTarget?.key === node.key && dropTarget.placement === 'inside', 'drop-after': dropTarget?.key === node.key && dropTarget.placement === 'after' }]"
-          :style="{ '--node-depth': Math.min(node.depth, 8) }" @contextmenu.prevent.stop="openDirectoryContext($event, node)" :draggable="renamingFolder !== node.id && treeSaveState !== 'saving' && !directoryQuery"
+          :style="{ '--node-depth': Math.min(node.depth, 8) }" @contextmenu.prevent.stop="openDirectoryContext($event, node)" :draggable="node.kind === 'doc' && canDragNode(node.id)"
+          :data-directory-key="node.key" @pointerdown="node.kind === 'folder' && startFolderPointer(node.key, $event)"
           @dragstart="startNodeDrag(node.key, $event)" @dragend="endNodeDrag" @dragover="dragOverNode(node.key, $event)" @dragleave="dragLeaveNode(node.key, $event)" @drop.prevent.stop="dropOnNode(node.key)">
           <button v-if="node.hasChildren" class="tree-caret" tabindex="-1" :aria-label="`展开或收起${node.title}`" :aria-expanded="isOpen(node.key)" @click="toggleFolder(node.key)"><i class="chev" :class="!isOpen(node.key) ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i></button>
           <span v-else class="tree-caret-spacer" aria-hidden="true"></span>
           <input v-if="node.kind === 'folder' && renamingFolder === node.id" class="folder-input" @contextmenu.stop v-model="folderNameDraft" :disabled="folderRenameSaving"
             @keydown="folderNameKeydown($event, node.id)" @blur="commitFolderName(node.id)" />
-          <button v-else :class="[node.kind === 'folder' ? 'folder-btn' : 'doc-node', { on: docId === node.id }]" :title="node.title" :aria-label="node.title" role="treeitem" :aria-level="node.depth + 1" :aria-selected="docId === node.id" :aria-current="docId === node.id ? 'page' : undefined" :aria-expanded="node.hasChildren ? (directoryQuery ? true : isOpen(node.key)) : undefined" :tabindex="treeFocusKey === node.key ? 0 : -1" :data-node="node.key" @pointerenter="preloadSheet(node.id)" @focus="treeFocusKey = node.key; preloadSheet(node.id)" :style="{ minWidth: 0 }"
+          <button v-else :draggable="node.kind === 'doc' && canDragNode(node.id)" :class="[node.kind === 'folder' ? 'folder-btn' : 'doc-node', { on: docId === node.id }]" :title="node.title" :aria-label="node.title" role="treeitem" :aria-level="node.depth + 1" :aria-selected="docId === node.id" :aria-current="docId === node.id ? 'page' : undefined" :aria-expanded="node.hasChildren ? (directoryQuery ? true : isOpen(node.key)) : undefined" :tabindex="treeFocusKey === node.key ? 0 : -1" :data-node="node.key" @pointerenter="preloadSheet(node.id)" @focus="treeFocusKey = node.key; preloadSheet(node.id)" :style="{ minWidth: 0 }"
             @contextmenu.prevent.stop="openDirectoryContext($event, node)" @click="node.kind === 'folder' ? toggleFolder(node.key) : selectDoc(node.id, true)">
             <i v-if="node.kind === 'doc' && pageIcon(node.id) !== 'ri-file-text-line'" :class="pageIcon(node.id)" aria-hidden="true"></i>
             <span :class="node.kind === 'folder' ? 'folder-name' : 'doc-node-title'">{{ node.title }}</span>
@@ -2111,7 +2193,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .library-home-link, .directory-heading > span { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .library-home-link { flex: 1; min-height: 36px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .library-home-link i { font-size: var(--wao-font-section); }
-.directory-heading { justify-content: space-between; margin-top: 2px; }
+.directory-heading { position: relative; justify-content: space-between; margin-top: 2px; }
 .directory-heading .directory-actions { color: var(--wao-text-3); }
 .directory-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .note-time-sort { max-width: 94px; min-width: 0; padding: 4px 2px; border: 1px solid var(--wao-line-control); border-radius: 6px; background: var(--wao-bg-card); color: var(--wao-text-2); font-size: var(--wao-font-caption); cursor: pointer; }
@@ -3035,8 +3117,26 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 }
 .directory-row.drop-before::before { top: 0; }
 .directory-row.drop-after::after { bottom: 0; }
-.directory-row.drop-inside { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
-.root-drop { margin: 2px 0 6px; padding: 9px; border: 1px dashed var(--wao-primary); border-radius: 7px; color: var(--wao-primary-text); font-size: var(--wao-font-caption); text-align: center; }
+.root-drop.drop-inside, .directory-row.drop-inside { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
+.root-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+}
+.directory-row .folder-btn, .directory-row .doc-node[draggable="true"] {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.directory-row .folder-btn:active, .directory-row .doc-node[draggable="true"]:active { cursor: grabbing; }
+.tree:has(.drag-source) .tree-row-actions { visibility: hidden; pointer-events: none; }
 .touch-row-menu { display: none; }
 @media (hover: none), (pointer: coarse) {
   .tree-row-actions { display: none; }

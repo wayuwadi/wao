@@ -846,6 +846,62 @@ describe('知识库详情目录体验', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['上缘排序', 102, 'f:main', 'f:f4'],
+    ['移入分组', 118, 'f:f4', null],
+    ['移至顶层', 60, '', null],
+    ['Esc 取消', 118, undefined, null],
+    ['父级已变化', 118, undefined, null],
+    ['移到后代', 118, undefined, null],
+  ] as const)('直接按住文档下的分组名称拖动：%s', async (action, y, parent, before) => {
+    const kb = useDataStore(pinia).kbById('k3')!
+    kb.folders.unshift({ id: 'main', name: '文档', docs: [] })
+    kb.directory = { 'f:f4': 'f:main', 'f:f5': 'f:main' }
+    const wrapper = await mountView('/kb/k3')
+    const source = action === '移到后代' ? 'f:main' : 'f:f5'
+    const name = wrapper.get(`.tree [data-node="${source}"] .folder-name`)
+    const target = wrapper.get('[data-directory-key="f:f4"]')
+    vi.spyOn(target.element, 'getBoundingClientRect').mockReturnValue({ top: 100, height: 36 } as DOMRect)
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () =>
+      action === '移至顶层' ? wrapper.get('.directory-heading').element : target.element })
+    const move = vi.mocked(apiMoveKnowledgeNode).mockReset()
+    const pointer = (el: EventTarget, type: string, clientY: number) =>
+      el.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', button: 0, bubbles: true, clientX: 50, clientY }))
+    try {
+      pointer(name.element, 'pointerdown', 160)
+      pointer(window, 'pointermove', 158)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.drag-source').exists()).toBe(false)
+      pointer(window, 'pointermove', y)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.directory-heading .root-drop').exists()).toBe(true)
+      if (action === '上缘排序') expect(target.classes()).toContain('drop-before')
+      if (action === '移入分组') expect(target.classes()).toContain('drop-inside')
+      if (action === '移至顶层') expect(wrapper.get('.root-drop').classes()).toContain('drop-inside')
+      if (action === 'Esc 取消') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      if (action === '父级已变化') kb.directory['f:f5'] = ''
+      if (parent !== undefined) {
+        const saved = JSON.parse(JSON.stringify(kb))
+        saved.directory['f:f5'] = parent
+        if (before) saved.directoryOrder = ['f:main', 'f:f5', 'f:f4', 'd:d7', 'd:d8']
+        move.mockResolvedValueOnce(saved)
+      }
+      pointer(window, 'pointerup', y)
+      await flushPromises()
+      expect(wrapper.find('.drag-source, .root-drop').exists()).toBe(false)
+      if (parent === undefined) expect(move).not.toHaveBeenCalled()
+      else {
+        expect(move).toHaveBeenCalledWith('k3', 'f:f5', parent, 'f:main', before)
+        if (before) expect(wrapper.findAll('.tree .folder-btn').map(row => row.attributes('data-node'))).toEqual(['f:main', 'f:f5', 'f:f4'])
+      }
+    } finally {
+      if (original) Object.defineProperty(document, 'elementFromPoint', original)
+      else Reflect.deleteProperty(document, 'elementFromPoint')
+      move.mockReset()
+    }
+  })
+
   it('拖到行上缘显示排序线并保存同层顺序', async () => {
     const wrapper = await mountView('/kb/k3', false, false, 'm1', true, false)
     const data = useDataStore(pinia)

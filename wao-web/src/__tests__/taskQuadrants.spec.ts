@@ -89,6 +89,20 @@ describe('TODO 四象限', () => {
     wrapper.unmount()
   })
 
+  it('有无历史评论时，写评论和评论标记都排在行尾的添加子任务、更多操作之前', () => {
+    const task = useDataStore().tasks[0]!
+    task.comments = [{ who: task.owner, time: '昨天', text: '确认排期' }]
+    useDataStore().tasks[1]!.comments = []
+    const wrapper = mountQuadrants()
+    try {
+      const actions = (id: string) => wrapper.get('#quadrant-item-' + id)
+        .findAll('.quick-comment, .follow-up-trigger, .add-subtask, .quadrant-more')
+        .map(button => button.classes()[0])
+      expect(actions('q0')).toEqual(['quick-comment', 'follow-up', 'add-subtask', 'quadrant-more'])
+      expect(actions('q1')).toEqual(['quick-comment', 'add-subtask', 'quadrant-more'])
+    } finally { wrapper.unmount() }
+  })
+
   it('仅悬停和聚焦评论标记预览本项最新评论，跟随修改和删除并保留详情入口', async () => {
     const task = useDataStore().tasks[0]!
     task.comments = [

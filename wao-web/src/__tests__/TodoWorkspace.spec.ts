@@ -89,6 +89,44 @@ describe('task workspace',()=>{
   } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
  })
 
+ it('右键文件夹独立切换汇总视图，键盘和更多菜单保留勾选与文件夹操作',async()=>{
+  const data=useDataStore()
+  const project=data.projects[0]!
+  data.tasks[0]!.project=project.id
+  data.tasks[1]!.project=''
+  const raw=JSON.stringify({folders:[{id:'work',name:'工作'}],assignments:{[project.id]:'work'}})
+  const key='todo-view-v1:folder:work'
+  vi.mocked(fetchPreference).mockImplementation(async id=>id==='todo-list-folders-v1'?raw:'')
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   const folder=w.get('.folder-heading')
+   await folder.get('span').trigger('contextmenu')
+   expect(w.get('h1').text()).toBe('所有')
+   expect(w.findAll('[role="menuitemradio"]').map(item=>item.text())).toEqual(['列表视图','看板视图','时间线视图','四象限'])
+   expect(w.get('[aria-label="列表视图"]').attributes('aria-checked')).toBe('true')
+   expect(w.find('[aria-label="重命名文件夹"]').exists()).toBe(true)
+   expect(w.find('[aria-label="解散文件夹并保留清单"]').exists()).toBe(true)
+   await w.get('[aria-label="四象限"]').trigger('click')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe('工作')
+   expect(w.getComponent(TaskQuadrantView).props('tasks').map(item=>item.id)).toEqual(['parent','sub:parent:child'])
+   expect(vi.mocked(savePreference).mock.calls.filter(([id])=>id.startsWith('todo-view-v1:'))).toEqual([[key,expect.stringContaining('"layout":"quadrant"')]])
+   await w.get('.nested.list-entry .entry-name').trigger('click')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe(project.name)
+   expect(w.find('.checklist-row').exists()).toBe(true)
+   await folder.trigger('keydown',{key:'F10',shiftKey:true})
+   expect(w.get('[aria-label="四象限"]').attributes('aria-checked')).toBe('true')
+   await w.get('[aria-label="列表视图"]').trigger('click')
+   await flushPromises()
+   expect(w.get('h1').text()).toBe('工作')
+   expect(w.find('.checklist-row').exists()).toBe(true)
+   await w.get('.folder-entry .more').trigger('click')
+   expect(w.get('[aria-label="列表视图"]').attributes('aria-checked')).toBe('true')
+  } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
+ })
+
  it('右键未打开清单只修改目标视图，保留迟到的排序和分组，并在切走后保留图标',async()=>{
   const project=useDataStore().projects[0]!
   const key='todo-view-v1:project:'+project.id

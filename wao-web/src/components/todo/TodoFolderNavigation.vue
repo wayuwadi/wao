@@ -12,7 +12,7 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 
-const props = defineProps<{ projects: Project[]; selection: string; dropTarget?: string; views?: Record<string, typeof TODO_VIEWS[number]> }>()
+const props = defineProps<{ projects: Project[]; selection: string; dropTarget?: string; layoutActions?: (id: string) => ContextAction[]; views?: Record<string, typeof TODO_VIEWS[number]> }>()
 const emit = defineEmits<{ select: [value: string]; menu: [project: Project, event: MouseEvent]; create: [] }>()
 const preferences = useTaskOrganizationPreference('todo-list-folders-v1', decodeTaskFolders)
 const { value: settings, state, error, conflict, remoteReady, loaded } = preferences
@@ -119,7 +119,8 @@ function folderMenu(row: DirectoryRow, event: MouseEvent | KeyboardEvent) {
   event.stopPropagation()
   const anchor = event.type === 'contextmenu' ? undefined : event.currentTarget as HTMLElement
   void menu.value?.openAt(event, row.item.name, [
-    { id:'rename', label:'重命名文件夹', icon:'ri-pencil-line', disabled:!ready.value, run:() => begin(row.item.id) },
+    ...(props.layoutActions?.(row.key) ?? []),
+    { id:'rename', label:'重命名文件夹', icon:'ri-pencil-line', separatorBefore:true, disabled:!ready.value, run:() => begin(row.item.id) },
     { id:'dissolve', label:'解散文件夹并保留清单', icon:'ri-folder-reduce-line', disabled:!ready.value, run:() => dissolve(row.item.id) },
   ], anchor)
 }

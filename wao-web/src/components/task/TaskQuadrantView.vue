@@ -262,8 +262,6 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                 :count="task.descendantCount" @toggle="toggleFold(task.id)" />
               <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
-              <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
-                :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
               <TaskFollowUpLabel :task="task" :today="today"
                 :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
@@ -283,6 +281,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 <button v-if="!busy(task.id) && !data.taskConflicts[sourceId(task.id)]" @click="save(task.id)">重试保存</button>
               </div>
             </div>
+            <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
+              :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
             <button type="button" class="quadrant-more" :aria-label="`更多任务操作：${task.title}`" aria-haspopup="menu" @click="openTaskMenu($event, task.id)"><i class="ri-more-line"></i></button>
           </article>
           <div v-if="!section.tasks.length" class="quadrant-empty">
