@@ -1,10 +1,11 @@
 # WAO 工程约定 · 本机开发与 Mac 构建
 
-自 2026 年 12 月 11 日起，WAO 两位维护者都使用 Apple 芯片 MacBook Pro。仓库根目录的 [AGENTS.md](../AGENTS.md) 要求每个 WAO Agent 遵守本约定。GitHub 用于源码同步和按需审阅。源码检查、桌面构建和 Mac 签名在各自的 Mac 上执行。Windows 桌面安装包停止构建、分发和例行验收。
+自 2026 年 12 月 11 日起，WAO 两位维护者都使用 Apple 芯片 MacBook Pro。仓库根目录的 [AGENTS.md](../AGENTS.md) 要求每个 WAO Agent 遵守本约定。GitHub 用于源码同步、按需审阅和 main 更新群通知。源码检查、桌面构建和 Mac 签名在各自的 Mac 上执行。Windows 桌面安装包停止构建、分发和例行验收。
 
 ```mermaid
 flowchart LR
     Dev["本机开发与验证"] --> Main["推送 GitHub main"]
+    Main --> Notify["GitHub Actions 发送群通知"]
     Main --> First["本台 Mac 检查版本与摘要"]
     Main --> Second["另一台 Mac 检查版本与摘要"]
     First --> Upgrade1["提前构建并验签，点击后升级"]
@@ -15,7 +16,7 @@ flowchart LR
 
 1. 每项工作基于最新 `main`。桌面交互使用常驻的「WAO 开发版」热更新验收，默认连接线上 WAO，使用真实登录和同步路径。根据改动运行相关测试、类型检查、UI 规范检查或后端验证，检查暂存内容和凭据，再提交中文 Conventional Commit。
 2. 两位维护者可将已验证的提交正常推送到 `main`。推送遇到更新时，先同步、处理冲突并复测，再推送，禁止强推。需要审阅时可使用 PR，解决讨论并根据本机结果合并。
-3. GitHub Actions 保持关闭。交付不依赖 GitHub 检查、安装包、通知卡片或部署结果，也无需启动 Jenkins 完成日常桌面交付。
+3. GitHub Actions 只发送 main 更新群通知。交付不依赖 GitHub 检查、安装包、通知卡片或部署结果，也无需启动 Jenkins 完成日常桌面交付。
 
 ## 两台 Mac 各自构建和升级
 
@@ -45,16 +46,20 @@ bash wao-client/scripts/build-mac.sh main-update
 
 ## main 更新群通知
 
-指定一台常用 Mac 安装 [main 通知脚本](../scripts/main_notify.py)。它由当前用户的 launchd 每分钟读取官方仓库的 `main`，通过[群机器人接口](api.md#成员消息)投递更新卡片。通知独立于编译、安装和生产发布。只在一台机器上启用，避免多个通知任务向同一群重复发送。
+[群通知工作流](../.github/workflows/main-notify.yml)监听官方仓库的 `push` 事件。直接推送、合并 PR 或同步并发改动，只要更新 `main` 就发送一张卡片。其他分支、标签、未合并的 PR 和删除分支不触发通知。切换时不回放历史。通知独立于本机编译、安装和生产发布。
 
-在消息通知群取得专用机器人的 Webhook 地址，运行 `python3 scripts/main_notify.py install` 后在隐藏提示中输入。地址只接受 WAO 线上群机器人，密钥保存在 macOS 钥匙串中。首次安装以当时的远端提交为起点。运行副本、独立裸仓库和投递进度位于 `~/Library/Application Support/WAO-Main-Notify`。更新脚本或更换机器人后再次安装会保留进度。任务不执行远端仓库代码。
+[通知脚本](../scripts/main_notify.py)显示本次推送的最新提交、作者、改动、原因、验收和链接。一次推送多个提交时附上完整比较链接。升级提示按推送前后两个版本的文件差异计算，兼容上一次 main 位于合并第二父分支的情况。
 
-直接推送和合并均沿最新 main 的第一父链从旧到新发送，每轮最多五条。并发合并时，上次已通知的提交可以位于合并的第二父分支。只要它仍是新 main 的祖先，就排除它及其已有历史，继续投递其余更新。若历史无关，暂停投递并保留原进度。机器休眠或离线时通知会延后，恢复后继续检查。只有收到有效消息序号才自动推进进度。
+仓库 Actions 只允许本仓库的操作。工作流从公开仓库读取事件指定的版本，无需 GitHub 令牌权限、部署环境或自托管运行器。仅投递步骤使用仓库 Actions 密钥 `WAO_MAIN_NOTIFY_WEBHOOK`，值为[群机器人](api.md#消息群机器人与头像)的完整 HTTPS 地址。只接受 WAO 线上域名，禁止把地址写入源码或日志。
 
-- `python3 scripts/main_notify.py status` 查看上次结果、提交和消息序号。连接失败或机器人明确拒绝请求时，修复网络或权限后会重试。
-- 若出现 `pending`，先按提交号核对群记录。机器人接口没有幂等键，回执不确定时暂停自动重发。已收到时运行 `python3 scripts/main_notify.py resolve --sha 完整提交号 --result delivered`，确认未收到时改用 `--result retry`。
-- `python3 scripts/main_notify.py uninstall` 停用本机通知并移除专用钥匙串条目，保留投递进度。迁移到其他设备或服务端前先停用原任务。
+收到成功响应和正整数消息序号才算投递成功。失败时在 Actions 的「WAO main 群通知」中检查失败步骤。机器人没有幂等键，回执不确定时先按提交号核对群记录，确认未收到后才重跑该次通知。日常提交无需等待通知结果。
+
+原先启用过本机通知的 Mac 可以通过已安装的副本移除旧任务，避免重复发送。该命令保留进度文件，不影响本机构建、签名和升级。
+
+```bash
+python3 "$HOME/Library/Application Support/WAO-Main-Notify/main_notify.py" uninstall
+```
 
 ## 网页与服务端
 
-推送 `main` 只同步代码，Mac 本机升级只更换本机 App。网页资源和服务端有单独的生产发布任务时，从受信任的 `main` 构建，沿授权的运行协调器交付。按[部署和数据保护](deployment.md)核对备份、兼容迁移、制品、回退路径以及实际线上版本。
+推送 `main` 同步代码并触发群通知，Mac 本机升级只更换本机 App。网页资源和服务端有单独的生产发布任务时，从受信任的 `main` 构建，沿授权的运行协调器交付。按[部署和数据保护](deployment.md)核对备份、兼容迁移、制品、回退路径以及实际线上版本。

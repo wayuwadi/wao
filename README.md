@@ -63,7 +63,7 @@ Mac 版与 iPhone 版由同一个 Git 仓库管理。Mac 版复用网页业务�
 
 ## 开发与部署
 
-维护者从最新 `main` 开发，在本机验证后推送 `main`。两台 Mac 各自在后台检查、构建并验证更新。可在 WAO 左下角查看版本差距及改动，点击后保存工作并重启升级。GitHub Actions 已停用。见[本机开发与 Mac 构建约定](docs/ci-cd.md)。
+维护者从最新 `main` 开发，在本机验证后推送 `main`。两台 Mac 各自在后台检查、构建并验证更新。可在 WAO 左下角查看版本差距及改动，点击后保存工作并重启升级。GitHub Actions 仅在 main 更新时发送群通知。见[本机开发与 Mac 构建约定](docs/ci-cd.md)。
 
 ```bash
 mvn test

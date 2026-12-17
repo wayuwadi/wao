@@ -1,0 +1,33 @@
+name: WAO main 群通知
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'wayuwadi/wao' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 读取本次推送并生成卡片
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/wayuwadi/wao.git
+          refs=("$GITHUB_SHA")
+          if [[ "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            refs+=("$BEFORE")
+          fi
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin "${refs[@]}"
+          git show "$GITHUB_SHA:scripts/main_notify.py" > "$RUNNER_TEMP/main_notify.py"
+          python3 -I "$RUNNER_TEMP/main_notify.py" prepare > "$RUNNER_TEMP/card.json"
+
+      - name: 投递群通知并核对回执
+        env:
+          WAO_MAIN_NOTIFY_WEBHOOK: ${{ secrets.WAO_MAIN_NOTIFY_WEBHOOK }}
+        run: python3 -I "$RUNNER_TEMP/main_notify.py" send < "$RUNNER_TEMP/card.json"
