@@ -431,7 +431,7 @@ struct ConversationView: View {
                     draft.text += emoji
                     draft.revise()
                     sendError = nil
-                }.frame(height: 252)
+                }.frame(height: 298)
             }
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2).background(.background)

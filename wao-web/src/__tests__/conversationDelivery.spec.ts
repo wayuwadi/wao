@@ -220,6 +220,28 @@ describe('聊天发送与阅读', () => {
     expect(w.find('.im-inline-editor').exists()).toBe(false)
     expect(w.get('article[data-seq="1"] .im-bubble').text()).toContain('长消息正文。')
   })
+  it('给纯文字消息补日常表情时保留选区外的文字和表情标识', async () => {
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, { senderId: 'b', body: '前中后' })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 }, document.body)
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
+    await flushPromises()
+    const edit = w.get('.im-inline-editor')
+    edit.get<HTMLTextAreaElement>('textarea').element.setSelectionRange(1, 2)
+    await edit.get('[aria-label="编辑消息表情"]').trigger('click')
+    await edit.get('[aria-label="日常表情"] [aria-label="吃饭"]').trigger('click')
+    await flushPromises()
+    expect(edit.get('.tiptap [data-chat-emoji="WAO_MEAL"]').text()).toBe('[吃饭]')
+    await edit.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(change.mock.calls[0]?.[2]).toBe('前[吃饭]后')
+    expect(change.mock.calls[0]?.[4]).toContain('data-chat-emoji="WAO_MEAL"')
+  })
+
   it.each([false, true])('编辑中粘贴、拖入和选图仅修改当前消息，失败可重试，原图保留 %s', async hasImage => {
     const conversation = page(1, 1)
     Object.assign(conversation.messages[0]!, { senderId: 'b', revision: 2 }, hasImage ? {

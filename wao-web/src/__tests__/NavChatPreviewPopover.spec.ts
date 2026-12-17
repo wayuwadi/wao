@@ -312,7 +312,8 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('快捷回复用表情替换选区，截图回传只添加一次，按发送前不会投递', async () => {
+  it.each([['微笑', 'SMILE'], ['我来了（闲了）', 'WAO_HERE']])(
+    '快捷回复用%s替换选区，截图回传只添加一次，按发送前不会投递', async (label, key) => {
     stubPreviews()
     const router = createTestRouter()
     await router.push('/')
@@ -336,9 +337,9 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       input.setSelectionRange(1, 2)
       document.querySelector<HTMLButtonElement>('[aria-label="表情"]')!.click()
       await vi.dynamicImportSettled()
-      document.querySelector<HTMLButtonElement>('[aria-label="微笑"]')!.click()
+      document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()
       await flushPromises()
-      expect(document.querySelector('[data-chat-emoji="SMILE"]')).toBeTruthy()
+      expect(document.querySelector(`[data-chat-emoji="${key}"]`)).toBeTruthy()
       expect(document.querySelector('.im-emoji-picker')).toBeNull()
       document.querySelector<HTMLButtonElement>('[aria-label="截图"]')!.click()
       await flushPromises()
@@ -347,7 +348,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       document.querySelector<HTMLButtonElement>('.nav-chat-send')!.click()
       await flushPromises()
       expect(send).toHaveBeenCalledWith('room-latest', expect.objectContaining({
-        body: '前[微笑]后', richBody: expect.stringContaining('data-chat-emoji="SMILE"'),
+        body: `前[${label}]后`, richBody: expect.stringContaining(`data-chat-emoji="${key}"`),
       }), [image])
     } finally { wrapper.unmount() }
   })

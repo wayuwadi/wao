@@ -7,11 +7,14 @@ struct EmojiPanel: View {
     var backspace: (() -> Void)?
     let choose: (String) -> Void
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: ChatEmoji.columns)
+    private let dailyColumns = Array(repeating: GridItem(.flexible(minimum: 40), spacing: 2), count: 6)
 
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 2) {
-                ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
+                LazyVGrid(columns: dailyColumns, spacing: 2) {
+                    ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
+                }.frame(maxWidth: .infinity)
                 if let backspace {
                     Button(action: backspace) { Image(systemName: "delete.left").frame(width: 44, height: 44) }
                         .accessibilityLabel("删除末尾字符")
@@ -43,6 +46,7 @@ struct EmojiPanel: View {
                     Image(uiImage: image).resizable().scaledToFit().frame(width: 30, height: 30)
                 } else { Text(emoji.label).font(.caption) }
             }.frame(minWidth: 40, maxWidth: .infinity, minHeight: 44)
+             .contentShape(Rectangle())
              .background(selected.contains(value) ? Color.wao.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         }.accessibilityLabel(emoji.label).accessibilityIdentifier((recent ? "recent-" : "emoji-") + emoji.key)
     }

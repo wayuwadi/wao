@@ -2,7 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ReactionPalette from '@/components/chat/ReactionPalette.vue'
 import { useChatEmojiHistory } from '@/composables/chatEmojiHistory'
 import ChatEmojiPicker from '@/components/chat/ChatEmojiPicker.vue'
-import { chatEmojiPack } from '@/utils/chatEmoji'
+import dailySvg from '@/assets/chat-emoji/daily.svg?raw'
+import { chatEmojiPack, spriteStyle } from '@/utils/chatEmoji'
 import { describe, expect, it, vi } from 'vitest'
 import { safeChatHtml } from '@/utils/chatFormatting'
 
@@ -17,6 +18,36 @@ describe('聊天行内表情', () => {
       expect(picker.emitted('select')?.[0]?.[0]).toMatchObject({ key: 'BLUSH' })
     } finally {
       picker.unmount()
+    }
+  })
+
+  it('日常表情完整覆盖图集，搜索并选择新表情时保留原版吃饭和最近记录', async () => {
+    const historyScope = 'daily-test'
+    const picker = mount(ChatEmojiPicker, { props: { historyScope } })
+    try {
+      const daily = chatEmojiPack.items.filter(item => item.daily)
+      const labels = ['喝水', '休息', '撒尿', '工作', '下楼转转', '吃饭', '跑步', '冥想', '闭眼休息', '躺着睡觉', '认真工作', '我来了（闲了）']
+      expect(picker.get('[aria-label="日常表情"]').findAll('button').map(button => button.attributes('title'))).toEqual(labels)
+      expect(dailySvg).toContain(`viewBox="0 0 ${daily.length * 96} 96"`)
+      daily.forEach((item, index) => {
+        expect(spriteStyle(chatEmojiPack, item, 22)).toMatchObject({
+          backgroundSize: `${daily.length * 22}px 22px`,
+          backgroundPosition: `${-index * 22}px 0px`,
+        })
+      })
+      const search = picker.get('input[type="search"]')
+      await search.setValue('吃饭')
+      for (const button of picker.findAll('button')) await button.trigger('click')
+      await search.setValue('闲了')
+      expect(picker.findAll('button')).toHaveLength(1)
+      await picker.get('button').trigger('click')
+      expect(picker.emitted<[typeof daily[number]]>('select')?.map(([item]) => item.key))
+        .toEqual(['WAO_MEAL', 'EatingFood', 'WAO_HERE'])
+      await search.setValue('')
+      expect(picker.get('[aria-label="最近使用"]').findAll('button').map(button => button.attributes('title'))).toEqual(['吃饭'])
+    } finally {
+      picker.unmount()
+      localStorage.removeItem('wao.im.composer-emoji.' + historyScope)
     }
   })
 

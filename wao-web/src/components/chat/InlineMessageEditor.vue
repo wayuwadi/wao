@@ -89,17 +89,8 @@ async function restoreImages() {
 
 async function insertEmoji(emoji: ChatEmoji) {
   emojiOpen.value = false
-  if (isRich.value) {
-    richInput.value?.insertEmoji(emoji)
-  } else if (textInput.value) {
-    const input = textInput.value
-    const { selectionStart, selectionEnd } = input
-    const token = '[' + emoji.label + ']'
-    emit('change', props.text.slice(0, selectionStart) + token + props.text.slice(selectionEnd))
-    await nextTick()
-    input.focus({ preventScroll: true })
-    input.setSelectionRange(selectionStart + token.length, selectionStart + token.length)
-  }
+  await enableRich()
+  richInput.value?.insertEmoji(emoji)
 }
 
 function dismissEmoji(returnFocus = false) {

@@ -423,13 +423,18 @@ import UIKit
     }
 
     @Test func dailyEmoji() throws {
-        let daily = Array(ChatEmoji.items.prefix(5))
-        #expect(daily.map(\.label) == ["喝水", "休息", "撒尿", "工作", "下楼转转"])
+        let daily = ChatEmoji.items.filter { $0.daily == true }
+        #expect(daily.map(\.label) == ["喝水", "休息", "撒尿", "工作", "下楼转转", "吃饭",
+                                      "跑步", "冥想", "闭眼休息", "躺着睡觉", "认真工作", "我来了（闲了）"])
         for item in daily {
             #expect(item.image != nil)
-            let result = ChatEmoji.outgoing(item.token)
+            let result = ChatEmoji.outgoing(item.draftToken)
             #expect(ChatEmoji.parts(result.text, rich: result.html).first?.1?.key == item.key)
         }
+        let meal = try #require(ChatEmoji.byKey["WAO_MEAL"])
+        let both = ChatEmoji.outgoing("[吃饭]" + meal.draftToken)
+        #expect(both.text == "[吃饭][吃饭]")
+        #expect(ChatEmoji.parts(both.text, rich: both.html).compactMap { $0.1?.key } == ["EatingFood", "WAO_MEAL"])
     }
 
     @Test func workspaceEmojiMarkup() async throws {

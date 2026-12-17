@@ -10,7 +10,10 @@ struct ChatEmoji: Decodable, Identifiable {
     var id: String { key }
     var token: String { "[" + label + "]" }
     private static let tones = [("Mediumlight","中浅"), ("Mediumdark","中深"), ("Medium","中等"), ("Dark","深"), ("Light","浅")]
+    private static let standardLabels = Set(items.filter { $0.daily != true }.map(\.label))
     var draftToken: String {
+        // Keep plain tokens such as [吃饭] mapped to the original emoji in old drafts.
+        if daily == true && Self.standardLabels.contains(label) { return "[\(label)·日常]" }
         guard let tone = Self.tones.first(where: { key.hasPrefix($0.0) }),
               Self.byKey[String(key.dropFirst(tone.0.count))]?.label == label else { return token }
         return "[\(label)·\(tone.1)肤色]"

@@ -56,6 +56,12 @@ export const nativeEmoji: Record<string, string> = {
   BEER: '🍺',
 }
 export const chatEmojiPack: EmojiPack = { ...manifest, image: atlasUrl }
+const daily = chatEmojiPack.items.filter(item => item.daily)
+const dailyAtlas = {
+  image: dailyUrl,
+  width: Math.max(...daily.map(item => item.x + item.width)),
+  height: Math.max(...daily.map(item => item.y + item.height)),
+}
 
 let preparation: Promise<void> | undefined
 export function prepareChatEmoji() {
@@ -99,7 +105,7 @@ export const isChatEmoji = (name?: string | null) =>
 export const emojiLabel = (name: string) => name.slice('WAO-Emoji-'.length, -4)
 
 export function spriteStyle(pack: EmojiPack, emoji: ChatEmoji, size: number) {
-  const atlas = emoji.daily ? { image: dailyUrl, width: 480, height: 96 } : pack
+  const atlas = emoji.daily ? dailyAtlas : pack
   const scale = size / Math.max(emoji.width, emoji.height)
   return {
     display: 'inline-block',

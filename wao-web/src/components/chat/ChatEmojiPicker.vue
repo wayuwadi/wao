@@ -23,14 +23,17 @@ function outside(event: PointerEvent) {
   )
     emit('close')
 }
-const items = computed(() => {
+const grids = computed(() => {
   const term = query.value.trim().toLowerCase()
-  return term ? pack.items.filter((e) => (e.label + ' ' + e.key).toLowerCase().includes(term)) : pack.items
+  if (term) {
+    const items = pack.items.filter(e => (e.label + ' ' + e.key).toLowerCase().includes(term))
+    return items.length ? [{ label: '搜索结果', items, heading: false }] : []
+  }
+  const groups = [{ label: '日常表情', items: daily, heading: false }]
+  if (recent.value.length) groups.push({ label: '最近使用', items: recent.value, heading: true })
+  groups.push({ label: '默认表情', items: standard, heading: !!recent.value.length })
+  return groups
 })
-const showRecent = computed(() => !query.value.trim() && recent.value.length > 0)
-const grids = computed(() => showRecent.value
-  ? [{ label: '', items: daily }, { label: '最近使用', items: recent.value }, { label: '默认表情', items: standard }]
-  : [{ label: '', items: items.value }])
 onMounted(() => document.addEventListener('pointerdown', outside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 </script>
@@ -51,8 +54,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       placeholder="搜索表情"
     />
     <template v-for="grid in grids" :key="grid.label">
-      <small v-if="grid.label" class="im-emoji-section-label">{{ grid.label }}</small>
-      <div class="im-emoji-grid" :role="grid.label ? 'group' : undefined" :aria-label="grid.label || undefined">
+      <small v-if="grid.heading" class="im-emoji-section-label">{{ grid.label }}</small>
+      <div class="im-emoji-grid" :class="{ 'im-emoji-daily': grid.items === daily }" role="group" :aria-label="grid.label">
         <button
           v-for="item in grid.items"
           :key="item.key"
@@ -66,7 +69,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
         </button>
       </div>
     </template>
-    <small v-if="!items.length">没有匹配的表情</small>
+    <small v-if="!grids.length">没有匹配的表情</small>
   </section>
 </template>
 
@@ -80,6 +83,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   cursor: default;
 }
 .im-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 2px; }
+.im-emoji-daily {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding-bottom: var(--wao-space-1);
+  border-bottom: 1px solid var(--wao-line);
+}
 .im-emoji-grid button { display: grid; place-items: center; min-height: 34px; padding: 0; border-radius: var(--wao-radius-control); }
 .im .im-emoji-grid button:hover { background: var(--wao-bg-sub); }
 .im-emoji-section-label { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
