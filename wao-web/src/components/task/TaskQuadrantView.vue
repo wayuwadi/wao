@@ -103,8 +103,10 @@ const rememberScroll = useTaskScrollMemory(scrollRoot, viewScope, () => sections
 const detail = ref<{ id: string; column: number } | null>(null)
 const detailItems = computed(() => props.contextTasks ?? props.tasks)
 let origin: HTMLElement | null = null
-function openItem(event: Event, id: string, index: number) {
-  origin = event.currentTarget as HTMLElement
+function toggleItem(event: Event, id: string, index: number) {
+  const target = event.currentTarget as HTMLElement
+  origin = target.querySelector<HTMLButtonElement>('.quadrant-title') ?? target
+  if (detail.value?.id === id) return closeDetail()
   detail.value = { id, column: index % 2 === 0 ? 2 : 1 }
   void nextTick(() => {
     if (event instanceof KeyboardEvent || !origin?.getClientRects().length) {
@@ -241,7 +243,8 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
         <div :data-task-scroll="section.priority" class="quadrant-list" tabindex="0" :aria-label="`${section.label}任务列表`">
           <QuadrantQuickAdd v-if="adding === section.priority" :priority="section.priority" :label="section.label" :project-id="addProjectId ?? projectId ?? ''" @close="adding = null" />
           <article v-for="task in section.tasks" :key="task.id" :id="`quadrant-item-${task.id}`" class="quadrant-task" :style="{ marginInlineStart: `min(${Math.min(task.depth, 6) * 18}px, 30%)` }"
-            tabindex="0" :aria-label="`任务：${task.title}`" @keydown.enter.self.prevent="openItem($event, task.id, index)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
+            tabindex="0" :aria-label="`任务：${task.title}`" @click.self="toggleItem($event, task.id, index)"
+            @keydown.enter.self.prevent="toggleItem($event, task.id, index)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
             :class="{ 'context-only': task.contextOnly, done: task.status === '已完成', dragging: dragId === task.id, selected: selectedIds.includes(task.id) || detail?.id === task.id, 'order-before': orderingOver?.id === task.id && !orderingOver.after, 'order-after': orderingOver?.id === task.id && orderingOver.after }"
             :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
             @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
@@ -252,13 +255,13 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)">
               <TaskProgressCircle :status="task.status" :priority="itemRefs?.[task.id]?.priorityUnset ? task.quadrantPriority : task.pr" />
             </button>
-            <div class="quadrant-task-body" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
+            <div class="quadrant-task-body" @click.self="toggleItem($event, task.id, index)" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
               <button v-if="task.depth > 0 && itemRefs?.[task.id]?.parentKey" type="button" class="parent-arrow"
                 :aria-label="`定位父任务：${itemRefs[task.id]!.parentTitle}`" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`"
                 @click="locateParent($event, task.id)">↳</button>
               <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                 :count="task.descendantCount" @toggle="toggleFold(task.id)" />
-              <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="openItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
+              <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
               <AddSubtaskButton v-if="!selectionMode && !task.contextOnly && task.workItemType !== 'note' && task.status !== '已放弃'"
                 :title="task.title" :disabled="busy(task.id) || completionLocked(task.id)" @add="contextMenu?.edit(task, 'child')" />
               <TaskFollowUpLabel :task="task" :today="today"

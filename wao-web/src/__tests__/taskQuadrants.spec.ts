@@ -199,6 +199,31 @@ describe('TODO 四象限', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each([0, 1])('再次点击同一任务收起对侧详情，恢复焦点和未提交的草稿（象限 %i）', async index => {
+    const wrapper = mountQuadrants(document.body)
+    const sections = wrapper.findAll('.quadrant')
+    const row = sections[index]!.get('article')
+    const title = row.get('.quadrant-title')
+    try {
+      await title.trigger('click')
+      expect(title.attributes('aria-pressed')).toBe('true')
+      await wrapper.get('.child-composer input').setValue('保留的草稿')
+      await title.trigger('click')
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+      expect(title.attributes('aria-pressed')).toBe('false')
+      expect(sections.every(section => section.isVisible())).toBe(true)
+      expect(document.activeElement).toBe(title.element)
+      await row.trigger('click')
+      expect(wrapper.get<HTMLInputElement>('.child-composer input').element.value).toBe('保留的草稿')
+      await row.get('.quadrant-task-body').trigger('click')
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+      await row.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(true)
+      await row.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.find('.quadrant-detail').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('移向详情和编辑时保持展开，点击空白后能切到另一列，草稿仍在', async () => {
     const wrapper = mountQuadrants(document.body)
     const sections = wrapper.findAll('.quadrant')
