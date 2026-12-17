@@ -77,6 +77,44 @@ class MainNotifyTest(unittest.TestCase):
         self.assertTrue(calls[1][-1]["actions"][1]["url"].endswith("/pull/12"))
         self.assertEqual(self.read(), {"last": head, "seq": 17})
 
+    def test_previous_main_can_be_second_parent_and_resume_across_batches(self):
+        # A maintainer merges a concurrent remote update into their local work.
+        self.git("checkout", "-qb", "local")
+        local = self.commit("wao-client/feature.ts", "本地改动")
+        self.git("checkout", "-q", "main")
+        previous = self.commit("remote", "已投递的远端改动")
+        notify.run(self.state)
+        self.assertEqual(self.read()["last"], previous)
+        self.http.request.reset_mock()
+        self.git("checkout", "-q", "local")
+        self.git("merge", "-q", "main", "-m", "同步远端 main")
+        merge = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "local")
+        expected = [local, merge] + [self.commit("next", "后续更新 %d" % i) for i in range(5)]
+
+        notify.run(self.read())
+        self.assertEqual(self.read()["last"], expected[4])
+        self.assertEqual(self.http.request.call_count, 5)
+        notify.run(self.read())
+        notify.run(self.read())
+        urls = [json.loads(call.args[2])["card"]["elements"][-1]["actions"][0]["url"]
+                for call in self.http.request.call_args_list]
+        self.assertEqual([url.split("/")[-1] for url in urls], expected)
+        self.assertEqual(self.read(), {"last": expected[-1], "seq": 17})
+
+    def test_unrelated_checkpoint_is_not_advanced(self):
+        self.git("checkout", "-qb", "other")
+        unrelated = self.commit("extra", "另一分支")
+        self.git("checkout", "-q", "main")
+        self.commit("main-file", "主线更新")
+        notify.git("fetch", "--quiet", str(self.repo), "refs/heads/other")
+        notify.save({"last": unrelated})
+        with self.assertRaisesRegex(RuntimeError, "main 历史不连续"):
+            notify.run(self.read())
+        self.http.request.assert_not_called()
+        self.assertEqual(self.read(), {"last": unrelated})
+
     def test_unconfirmed_write_is_not_replayed(self):
         head = self.commit("other", "等待确认")
         self.response.read.return_value = b'{"code":0,"data":false}'

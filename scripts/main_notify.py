@@ -134,9 +134,10 @@ def run(state):
         return
     if not SHA.fullmatch(last) or git("merge-base", last, head) != last:
         raise RuntimeError("main 历史不连续")
+    # Concurrent pushes can make the previously notified tip a merge's second
+    # parent. The ancestry check above still protects against unrelated history.
+    # Walk the new first-parent chain, excluding everything reachable from last.
     commits = git("rev-list", "--first-parent", "--reverse", last + ".." + head).splitlines()
-    if not commits or git("rev-parse", commits[0] + "^1") != last:
-        raise RuntimeError("main 首父历史不连续")
     for sha in commits[:5]:
         deliver(state, sha)
 

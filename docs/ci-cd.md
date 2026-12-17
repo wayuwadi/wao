@@ -49,7 +49,7 @@ bash wao-client/scripts/build-mac.sh main-update
 
 在消息通知群取得专用机器人的 Webhook 地址，运行 `python3 scripts/main_notify.py install` 后在隐藏提示中输入。地址只接受 WAO 线上群机器人，密钥保存在 macOS 钥匙串中。首次安装以当时的远端提交为起点。运行副本、独立裸仓库和投递进度位于 `~/Library/Application Support/WAO-Main-Notify`。更新脚本或更换机器人后再次安装会保留进度。任务不执行远端仓库代码。
 
-直接推送和合并均按第一父链顺序发送，每轮最多五条。机器休眠或离线时通知会延后，恢复后继续检查。只有收到有效消息序号才自动推进进度。
+直接推送和合并均沿最新 main 的第一父链从旧到新发送，每轮最多五条。并发合并时，上次已通知的提交可以位于合并的第二父分支。只要它仍是新 main 的祖先，就排除它及其已有历史，继续投递其余更新。若历史无关，暂停投递并保留原进度。机器休眠或离线时通知会延后，恢复后继续检查。只有收到有效消息序号才自动推进进度。
 
 - `python3 scripts/main_notify.py status` 查看上次结果、提交和消息序号。连接失败或机器人明确拒绝请求时，修复网络或权限后会重试。
 - 若出现 `pending`，先按提交号核对群记录。机器人接口没有幂等键，回执不确定时暂停自动重发。已收到时运行 `python3 scripts/main_notify.py resolve --sha 完整提交号 --result delivered`，确认未收到时改用 `--result retry`。
