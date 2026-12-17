@@ -66,6 +66,5 @@ struct InboxHistory: View {
                 request = nil
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { SheetCallBar() }
     }
 }

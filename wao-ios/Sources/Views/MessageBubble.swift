@@ -13,7 +13,7 @@ struct MessageBubble: View {
     let toggle: (String) -> Void
     let botVersion: Int?
     let action: (Action) -> Void
-    enum Action { case edit, recall, collect, restore }
+    enum Action { case edit, recall, collect, note, restore }
     let canRestore: Bool
     let collected: Bool
     let reply: () -> Void
@@ -105,6 +105,9 @@ struct MessageBubble: View {
                         Button { action(.collect) } label: {
                             Label(collected ? "已加入收集箱" : "转任务", systemImage: "checkmark.square")
                         }.disabled(collected)
+                        if !message.body.trimmed.isEmpty {
+                            Button { action(.note) } label: { Label("转小记", systemImage: "note.text") }
+                        }
                         if mine && message.canEdit {
                             Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
                         }
@@ -154,7 +157,6 @@ struct FileView: View {
     @EnvironmentObject var audio: ChatAudio
     @Environment(\.scenePhase) private var phase
     @State private var requestingPreview = false
-    private var mediaBlocked: Bool { (isVoice || file.isVideo) && space.call != nil }
     let file: Attachment
     private var audioID: String { "\(room)-\(file.seq)-\(file.idx)" }
     private var isVoice: Bool { file.mediaType?.hasPrefix("audio/") == true }
@@ -205,9 +207,9 @@ struct FileView: View {
             } else if loading { ProgressView() }
             else { FileLabel(name: file.fileName) }
         }
-        .disabled((loading && !isImage) || audio.recording || mediaBlocked)
-        .task(id: requestingPreview && phase == .active && !mediaBlocked) {
-            guard requestingPreview, phase == .active, !mediaBlocked else { return }
+        .disabled((loading && !isImage) || audio.recording)
+        .task(id: requestingPreview && phase == .active) {
+            guard requestingPreview, phase == .active else { return }
             defer { requestingPreview = false }
             await fetch()
         }
@@ -216,9 +218,6 @@ struct FileView: View {
                 requestingPreview = false
                 if isVoice || file.isVideo { preview = nil }
             }
-        }
-        .onChange(of: mediaBlocked) {
-            if mediaBlocked { requestingPreview = false; preview = nil }
         }
         .accessibilityLabel(isVoice ? (audio.playing == audioID ? "停止播放" : "播放语音") : file.isVideo ? "播放视频" : "查看 " + file.fileName)
         .accessibilityValue(isImage && image == nil ? (problem == nil ? "加载中" : "加载失败") : "")
@@ -266,7 +265,7 @@ struct FileView: View {
             }
             let data = try await space.api.file(room, attachment: file)
             try Task.checkCancellation()
-            guard requestingPreview, !mediaBlocked else { return }
+            guard requestingPreview else { return }
             if isVoice {
                 guard !audio.recording else { return }
                 do { try audio.play(data, id: audioID); return }

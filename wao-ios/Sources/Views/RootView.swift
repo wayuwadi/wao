@@ -14,8 +14,7 @@ struct RootView: View {
     @AppStorage("directBannersOnly") private var directOnly = false
     @AppStorage("bannerHaptics") private var haptics = true
     @EnvironmentObject private var notifications: PhoneNotifications
-    private var inCall: Bool { workspace.call?.minimized == false }
-    private var visible: String? { tab == 0 && !inCall ? path.last?.id : nil }
+    private var visible: String? { tab == 0 ? path.last?.id : nil }
 
     private func openRequestedChat() {
         guard !workspace.editingNote, let room = workspace.notificationRoom else { return }
@@ -67,10 +66,7 @@ struct RootView: View {
         }
         .overlay(alignment: .top) {
             if !workspace.editingNote {
-                VStack {
-                    IncomingCall()
-                    MessageAlertOverlay()
-                }
+                MessageAlertOverlay()
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: workspace.banner) { _, new in haptics && new != nil }
@@ -93,24 +89,6 @@ struct RootView: View {
         }
         .onChange(of: notifications.refresh) {
             if phase == .active { Task { await workspace.refreshInbox() } }
-        }
-        .allowsHitTesting(!inCall)
-        .accessibilityHidden(inCall)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if workspace.call?.minimized == true { Color.clear.frame(height: 52).allowsHitTesting(false) }
-        }
-        .overlay(alignment: .top) {
-            if let call = workspace.call {
-                CallView(request: call).id(call.id)
-            }
-        }
-        .onChange(of: inCall) {
-            if inCall {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            }
-        }
-        .onChange(of: workspace.call?.id) {
-            if workspace.call == nil && phase == .active { Task { await workspace.refreshInbox() } }
         }
         .environmentObject(workspace)
         .environmentObject(session)

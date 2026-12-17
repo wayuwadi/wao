@@ -100,7 +100,10 @@ struct NoteEditor: View {
             .onChange(of: draft) { _ = persist() }
             .onAppear {
                 stored = space.localNotes.contains { $0.id == draft.id }
-                if draft.revision == nil { focused = true }
+                if draft.revision == nil {
+                    if !stored && !draft.text.isEmpty && draft.reviewDay == nil { _ = persist() }
+                    focused = true
+                }
             }
             .confirmationDialog("舍弃本机草稿？已同步的小记不受影响。", isPresented: $discard, titleVisibility: .visible) {
                 Button("舍弃草稿", role: .destructive) {
@@ -110,7 +113,6 @@ struct NoteEditor: View {
             }
         }
         .overlay(alignment: .top) { MessageAlertOverlay() }
-        .safeAreaInset(edge: .top, spacing: 0) { SheetCallBar() }
         .onAppear { space.editingNote = true }
         .onDisappear { space.editingNote = false }
         .onChange(of: space.notificationRoom) {

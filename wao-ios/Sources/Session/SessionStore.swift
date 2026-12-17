@@ -77,7 +77,6 @@ final class Workspace: ObservableObject {
     }
 
     @Published var banner: MessageAlert?
-    @Published var call: CallRequest?
     @Published var notificationRoom: String?
     @Published var editingNote = false
     @Published var inbox = Inbox(rooms: [], people: [])

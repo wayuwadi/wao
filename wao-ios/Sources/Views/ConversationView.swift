@@ -9,6 +9,7 @@ struct ConversationView: View {
     @Environment(\.scenePhase) private var phase
     @State private var searching = false
     @State private var editing: Message?
+    @State private var noteDraft: NoteDraft?
     @State private var recalling: Message?
     @State private var recovered: [Int: String] = [:]
     @State private var collected = Set<Int>()
@@ -89,6 +90,9 @@ struct ConversationView: View {
     private var conversationSheets: some View {
         conversation
         .sheet(isPresented: $searching) { ChatHistory(room: chat.id, live: timeline.messages) }
+        .sheet(item: $noteDraft, onDismiss: space.refreshDrafts) { draft in
+            NoteEditor(draft: draft) {}
+        }
         .sheet(item: $editing) { message in
             let current = timeline.messages.first { $0.seq == message.seq } ?? message
             ChatEditView(room: chat.id, message: current, refreshMessage: { await reloadMessage(message.seq) }) { change in
@@ -127,10 +131,6 @@ struct ConversationView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
                     .accessibilityLabel("查找聊天记录").disabled(pressed || requesting || audio.recording)
-                Button { startCall(video: false) } label: { Image(systemName: "phone") }
-                    .accessibilityLabel("语音通话").disabled(space.call != nil || pressed || requesting || audio.recording)
-                Button { startCall(video: true) } label: { Image(systemName: "video") }
-                    .accessibilityLabel("视频通话").disabled(space.call != nil || pressed || requesting || audio.recording)
             }
             if chat.direct {
                 ToolbarItem(placement: .principal) {
@@ -198,16 +198,6 @@ struct ConversationView: View {
                 pressed = false
                 persist()
             }
-        }
-        .onChange(of: space.call?.minimized == false) {
-            if space.call?.minimized == false {
-                focused = false
-                if audio.recording { finishRecording() }
-                audio.stop()
-                voiceMode = false
-                pressed = false
-                persist()
-            } else { Task { await markRead() } }
         }
         .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
         .task(id: picker) { if !picker.isEmpty { await prepareMedia(picker) } }
@@ -315,6 +305,10 @@ struct ConversationView: View {
         case .edit: editing = message
         case .recall: recalling = message
         case .collect: Task { await perform(.collect, on: message) }
+        case .note:
+            guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
+                  !current.recalled, !current.body.trimmed.isEmpty else { return }
+            noteDraft = NoteDraft(text: current.body)
         case .restore:
             guard let text = recovered[message.seq] else { return }
             guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
@@ -336,7 +330,7 @@ struct ConversationView: View {
                 try await space.api.collect(message)
                 collected.insert(message.seq)
                 notice = "任务已添加到我的收集箱"
-            } else {
+            } else if action == .recall {
                 try await space.api.change(chat.id, message: message, edit: nil)
                 if !message.body.isEmpty { recovered[message.seq] = message.draftText }
                 try? space.drafts.storeEdit(nil, room: chat.id, seq: message.seq)
@@ -380,7 +374,7 @@ struct ConversationView: View {
                     HStack(spacing: 12) {
                         ForEach(Array(draft.media.enumerated()), id: \.element.id) { index, item in
                             Group {
-                                if let video = item.video { DraftVideo(item: item, video: video).disabled(space.call != nil) }
+                                if let video = item.video { DraftVideo(item: item, video: video) }
                                 else {
                                     Button {
                                         focused = false
@@ -411,7 +405,7 @@ struct ConversationView: View {
                         }
                     } label: {
                         VoiceLabel(title: "试听 \(draft.voiceSeconds ?? 0)″", playing: audio.playing == "draft", progress: audio.progress)
-                    }.disabled(space.call != nil)
+                    }
                     Spacer()
                     Button("移除语音") {
                         audio.stop()
@@ -485,16 +479,16 @@ struct ConversationView: View {
                         Task {
                             let allowed = await audio.permission()
                             requesting = false
-                            if visible && allowed && space.call == nil { voiceMode = true }
+                            if visible && allowed { voiceMode = true }
                         }
                     }
                 } label: {
                     Image(systemName: voiceMode ? "keyboard" : "mic").frame(width: 44, height: 44)
-                }.disabled(space.call != nil || draft.voice != nil || !draft.media.isEmpty)
+                }.disabled(draft.voice != nil || !draft.media.isEmpty)
                  .accessibilityLabel(voiceMode ? "切换键盘" : "语音消息").accessibilityIdentifier("voiceMode")
                 Button { Task { await openCamera() } } label: {
                     Image(systemName: "camera").frame(width: 44, height: 44)
-                }.accessibilityLabel("拍照或录像").accessibilityIdentifier("camera").disabled(mediaDisabled || space.call != nil)
+                }.accessibilityLabel("拍照或录像").accessibilityIdentifier("camera").disabled(mediaDisabled)
                 PhotosPicker(selection: $picker, maxSelectionCount: max(1, 9 - draft.media.count),
                              selectionBehavior: .ordered, matching: .any(of: [.images, .videos]),
                              preferredItemEncoding: .current) {
@@ -520,7 +514,6 @@ struct ConversationView: View {
             .background((cancelling ? Color.red : Color.wao).opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                guard space.call == nil else { return }
                 if !pressed {
                     pressed = true
                     audio.begin { finishRecording() }
@@ -532,7 +525,6 @@ struct ConversationView: View {
             })
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
-                guard space.call == nil else { return }
                 if audio.recording { finishRecording() }
                 else { audio.begin { finishRecording() } }
             }
@@ -578,7 +570,7 @@ struct ConversationView: View {
     }
 
     private func openCamera() async {
-        guard space.call == nil, !mediaDisabled else { return }
+        guard !mediaDisabled else { return }
         focused = false
         emojis = false
         audio.stop()
@@ -590,12 +582,12 @@ struct ConversationView: View {
         requesting = true
         defer { requesting = false }
         let allowed = await AVCaptureDevice.requestAccess(for: .video)
-        guard visible, space.call == nil else { return }
+        guard visible else { return }
         guard allowed else { cameraProblem = .denied; return }
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
         }
-        guard visible, space.call == nil else { return }
+        guard visible else { return }
         showCamera = true
     }
 
@@ -632,14 +624,6 @@ struct ConversationView: View {
             sendError = nil
             persist()
         } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
-    }
-
-    private func startCall(video: Bool) {
-        guard space.call == nil else { return }
-        focused = false
-        emojis = false
-        audio.stop()
-        space.call = CallRequest(chat: chat, video: video)
     }
 
     private func send() {
@@ -696,7 +680,7 @@ struct ConversationView: View {
     }
 
     private func markRead() async {
-        guard visible, space.call?.minimized != false, !searching, !reading, phase == .active, atEnd, let seq = timeline.messages.last?.seq, seq > lastRead else { return }
+        guard visible, !searching, !reading, phase == .active, atEnd, let seq = timeline.messages.last?.seq, seq > lastRead else { return }
         do {
             reading = true
             defer { reading = false }

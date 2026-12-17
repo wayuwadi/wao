@@ -154,7 +154,6 @@ final class FixtureProtocol: URLProtocol {
             }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
             var result: Object = ["rooms":[room,group],"people":[person]]
-            if args.contains("-ring") { result["calls"] = [["roomId":"chat", "video":true, "count":1] as Object] }
             if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {
                 result["onlineByMember"] = ["peer": !ProcessInfo.processInfo.arguments.contains("-peerOffline")]
             }
@@ -248,10 +247,6 @@ final class FixtureProtocol: URLProtocol {
             return (200, 42)
         case ("GET", "/api/tasks/t1"):
             return (200, ["title":"准备读书会", "status":"进行中", "due":"2026-12-19", "desc":"请每人准备一本书。"])
-        case ("POST", "/api/conversations/chat/call"):
-            return (200, ["endpoint":"local", "servers":[]] as Object)
-        case ("PUT", "/api/conversations/chat/call/local"): return (200, [])
-        case ("DELETE", "/api/conversations/chat/call/local"): return (200, NSNull())
         case ("GET", "/api/docs/catalog"):
             return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)

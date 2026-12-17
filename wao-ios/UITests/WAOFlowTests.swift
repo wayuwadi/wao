@@ -211,43 +211,30 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["先去河边，最后到书店。"].waitForExistence(timeout: 5))
     }
 
-    func testCallControls() {
-        let app = launch("-ring")
-        XCTAssertTrue(app.buttons["仅用语音接听"].waitForExistence(timeout: 6))
-        tap(app.buttons["视频接听"])
-        XCTAssertTrue(app.staticTexts["等待对方加入…"].waitForExistence(timeout: 8))
-        snapshot("VideoCall")
-        tap(app.buttons["静音"])
-        tap(app.buttons["取消静音"])
-        tap(app.buttons["翻转镜头"])
-        tap(app.buttons["免提"])
-        tap(app.buttons["关闭免提"])
-        tap(app.buttons["关闭视频"])
-        tap(app.buttons["打开视频"])
-        tap(app.buttons["收起通话"])
-        tap(app.tabBars.buttons["待办"])
-        tap(app.buttons["addTodo"])
-        XCTAssertTrue(app.buttons["savePlan"].waitForExistence(timeout: 5))
-        // The sheet and the underlying call bar both expose a mute button.
-        let controls = app.buttons.matching(identifier: "静音").allElementsBoundByIndex
-        guard let mute = controls.last(where: { $0.isHittable }) else { return XCTFail("待办中没有可点击的静音按钮") }
-        mute.tap()
-        tap(app.buttons["关闭"])
-        tap(app.buttons["返回通话"])
-        tap(app.buttons["取消静音"])
-        XCTAssertTrue(app.buttons["打开视频"].exists)
-        tap(app.buttons["挂断"])
-        tap(app.tabBars.buttons["消息"])
-        tap(app.buttons["忽略"])
+    func testMessageToNote() {
+        let app = launch()
         tap(app.buttons["room-chat"])
-        tap(app.buttons["语音通话"])
-        XCTAssertTrue(app.staticTexts["等待对方加入…"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["关闭视频"].exists)
-        tap(app.buttons["收起通话"])
-        XCTAssertFalse(app.buttons["视频通话"].isEnabled)
-        XCTAssertFalse(app.buttons["voiceMode"].isEnabled)
-        XCTAssertFalse(app.buttons["camera"].isEnabled)
-        tap(app.buttons["挂断"])
+        let text = "好呀，下午两点在河边见吧。"
+        let own = app.staticTexts[text]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["语音通话"].exists)
+        XCTAssertFalse(app.buttons["视频通话"].exists)
+        XCTAssertTrue(app.buttons["voiceMode"].isEnabled)
+        XCTAssertTrue(app.buttons["camera"].isEnabled)
+        let composer = app.textViews["message"]
+        tap(composer)
+        composer.typeText("Unsent")
+        own.press(forDuration: 1)
+        tap(app.buttons["转小记"])
+        let body = app.textViews["noteBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 6))
+        XCTAssertEqual(body.value as? String, text)
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        XCTAssertEqual(composer.value as? String, "Unsent")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(app.tabBars.buttons["小记"])
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.waitForExistence(timeout: 6))
     }
 
     func testDismissPreview() {

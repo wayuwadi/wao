@@ -65,7 +65,7 @@ class OTATests(unittest.TestCase):
         return stage(self.home, base, item, team, "PREFIX." + BUNDLE, self.app, self.app / "WAO")
 
     def test_embedded_framework_executable(self):
-        binary = Path("Frameworks/WebRTC.framework/WebRTC")
+        binary = Path("Frameworks/Example.framework/Example")
         (self.app / binary).parent.mkdir(parents=True)
         (self.app / binary).write_bytes(b"test")
         root, _ = self.release()

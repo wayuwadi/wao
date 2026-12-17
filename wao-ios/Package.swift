@@ -6,7 +6,7 @@ let package = Package(
     name: "WAO",
     platforms: [.macOS(.v14)],
     targets: [
-        .target(name: "WAO", path: "Sources", exclude: ["WAOApp.swift", "Views", "Assets.xcassets", "WebRTC-License.txt"]),
+        .target(name: "WAO", path: "Sources", exclude: ["WAOApp.swift", "Views", "Assets.xcassets"]),
         .testTarget(name: "WorkspaceTests", dependencies: ["WAO"], path: "Tests", exclude: ["APIClientTests.swift"])
     ]
 )

@@ -64,7 +64,6 @@ struct PhoneVaultView: View {
         .onChange(of: phase) {
             if phase == .background || (phase != .active && groups != nil) { lock() }
         }
-        .onChange(of: space.call?.minimized) { if space.call?.minimized == false { lock() } }
         .onDisappear { lock() }
         .task(id: groups != nil) {
             guard groups != nil else { return }

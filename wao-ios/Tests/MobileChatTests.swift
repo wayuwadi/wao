@@ -2,56 +2,8 @@
 import Foundation
 import Testing
 @testable import WAO
-#if os(iOS)
-import WebRTC
-import CoreVideo
-
-private final class FrameProbe: NSObject, RTCVideoRenderer {
-    private let lock = NSLock()
-    private var received = false
-    var decoded: Bool { lock.withLock { received } }
-    func setSize(_ size: CGSize) {}
-    func renderFrame(_ frame: RTCVideoFrame?) {
-        if let frame, frame.width > 0 { lock.withLock { received = true } }
-    }
-}
-#endif
 
 extension WorkspaceTests {
-    @Test func callConsentIsPerSession() {
-        let room = Conversation(id: "room", name: "示例", direct: true)
-        var request = CallRequest(chat: room, video: true)
-        let id = request.id
-        #expect(!request.keepAudioOnBackground(connected: true))
-        request.backgroundAudio = true
-        request.muted = true
-        request.minimized = true
-        #expect(request.id == id && request.muted)
-        #expect(request.keepAudioOnBackground(connected: true))
-        #expect(!request.keepAudioOnBackground(connected: false))
-        let retry = request.retry(cameraOff: true)
-        #expect(retry.muted && !retry.video)
-        #expect(request.retry(cameraOff: false).video)
-        #expect(retry.id != id && !retry.backgroundAudio && !retry.minimized)
-    }
-
-    @Test func callSignalingContract() async throws {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [FixtureProtocol.self]
-        let api = APIClient(baseURL: URL(string: "https://example.test")!, session: URLSession(configuration: config))
-        let endpoint = try await api.joinCall("chat", video: true)
-        #expect(FixtureProtocol.lastRequest?.url?.query == "video=true")
-        let signal = CallSignal(recipient: "peer", description: "v=0")
-        _ = try await api.pollCall("chat", endpoint: endpoint.endpoint, signal: signal)
-        #expect(FixtureProtocol.lastRequest?.httpMethod == "PUT")
-        let fields = try JSONDecoder().decode([String: String].self, from: FixtureProtocol.lastBody)
-        #expect(fields == ["recipient":"peer", "description":"v=0"])
-        _ = try await api.pollCall("chat", endpoint: endpoint.endpoint)
-        #expect(FixtureProtocol.lastBody.isEmpty)
-        await api.leaveCall("chat", endpoint: endpoint.endpoint)
-        #expect(FixtureProtocol.lastRequest?.httpMethod == "DELETE")
-    }
-
     @Test func standaloneCardRecognition() throws {
         let origin = "https://wao.wayuwa.cn"
         let task = origin + "/todo?task=t1"
@@ -119,60 +71,5 @@ extension WorkspaceTests {
         #expect(try store.chat("chat") == next)
     }
 
-    #if os(iOS)
-    @MainActor @Test func localPeerHandshake() async throws {
-        let session = RTCAudioSession.sharedInstance()
-        session.useManualAudio = true
-        defer { session.useManualAudio = false }
-        let factory = RoomCall.factory
-        for withVideo in [false, true] {
-            let source = factory.videoSource()
-            let video = withVideo ? factory.videoTrack(with: source, trackId: "camera") : nil
-            let a = try CallLink(factory: factory, servers: [], audio: factory.audioTrack(withTrackId: "a"),
-                                 video: nil, receiveVideo: withVideo)
-            let b = try CallLink(factory: factory, servers: [], audio: factory.audioTrack(withTrackId: "b"),
-                                 video: video, receiveVideo: false)
-            defer { a.connection.close(); b.connection.close() }
-            var offer: CallSignal?
-            var answer: CallSignal?
-            try await a.sync(CallPeer(endpoint: "b", memberId: "b", video: withVideo, description: nil),
-                             from: "a") { offer = $0 }
-            #expect(offer?.recipient == "b" && offer?.description.contains("m=audio") == true)
-            try await b.sync(CallPeer(endpoint: "a", memberId: "a", video: false, description: offer?.description),
-                             from: "b") { answer = $0 }
-            #expect(answer?.recipient == "a" && answer?.description.contains("m=video") == withVideo)
-            try await a.sync(CallPeer(endpoint: "b", memberId: "b", video: withVideo, description: answer?.description),
-                             from: "a") { _ in Issue.record("重复提交 offer") }
-            for _ in 0..<60 {
-                if a.connection.connectionState == .connected && b.connection.connectionState == .connected { break }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            #expect(a.connection.connectionState == .connected)
-            #expect(b.connection.connectionState == .connected)
-            let incoming = a.connection.receivers.compactMap { $0.track as? RTCVideoTrack }.first
-            #expect((incoming != nil) == withVideo)
-            if let incoming {
-                // Exercise encoding, transport, decoding and rendering without a camera.
-                let probe = FrameProbe()
-                incoming.add(probe)
-                defer { incoming.remove(probe) }
-                let capturer = RTCVideoCapturer(delegate: source)
-                var buffer: CVPixelBuffer?
-                try #require(CVPixelBufferCreate(nil, 320, 240, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
-                let image = try #require(buffer)
-                CVPixelBufferLockBaseAddress(image, [])
-                memset(CVPixelBufferGetBaseAddress(image), 128, CVPixelBufferGetDataSize(image))
-                CVPixelBufferUnlockBaseAddress(image, [])
-                for _ in 0..<80 where !probe.decoded {
-                    let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: image), rotation: ._0,
-                                              timeStampNs: Int64(DispatchTime.now().uptimeNanoseconds))
-                    source.capturer(capturer, didCapture: frame)
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                #expect(probe.decoded)
-            }
-        }
-    }
-    #endif
 }
 #endif
