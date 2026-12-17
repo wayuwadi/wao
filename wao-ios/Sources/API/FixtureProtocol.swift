@@ -117,7 +117,8 @@ final class FixtureProtocol: URLProtocol {
 
     private static func route(_ path: String, _ method: String, _ json: Object) -> (Int, Any) {
         let member: Object = ["id":"demo","name":"阿林","initial":"林","color":"#4358d6","role":"成员"]
-        let profile: Object = ["accountId":"fixture", "member":member]
+        let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "fixture"
+        let profile: Object = ["accountId":account, "member":member]
         var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
                             "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
         let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
@@ -128,7 +129,7 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/auth/session"):
             #if os(iOS)
             if (chatPhotos || gallery), let jpeg = UIImage(named: "Mark")?.jpegData(compressionQuality: 0.8) {
-                let fixture = AuthSession(accountId: "fixture-photos", member: Member(id: "demo", name: "阿林", initial: "林", color: "", role: "成员"))
+                let fixture = AuthSession(accountId: account + "-photos", member: Member(id: "demo", name: "阿林", initial: "林", color: "", role: "成员"))
                 let draft = ChatDraft(text: "照片测试", media: gallery ? [DraftMedia(jpeg), DraftMedia(jpeg)] : [DraftMedia(jpeg)])
                 try! DraftStore(profile: fixture).store(draft, in: "chat")
                 sentPhoto = draft
@@ -265,7 +266,7 @@ final class FixtureProtocol: URLProtocol {
             if method == "GET", let todo = todos.first(where: { $0["id"] as? String == path.split(separator: "/").last.map(String.init) }) {
                 return (200, todo)
             }
-            if method == "PUT", path.contains("/operations/"), json["accountId"] as? String == "fixture",
+            if method == "PUT", path.contains("/operations/"), json["accountId"] as? String == account,
                var todo = json["task"] as? Object, let id = todo["id"] as? String {
                 if let receipt = operations[path] { return (200, receipt) }
                 if let previous = todos.first(where: { $0["id"] as? String == id }),

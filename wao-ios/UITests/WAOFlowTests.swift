@@ -3,9 +3,13 @@ import XCTest
 
 @MainActor
 final class WAOFlowTests: XCTestCase {
+    // Share drafts across relaunches in this test only.
+    private let fixtureAccount = "fixture-" + UUID().uuidString
+
     private func launch(_ options: String...) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchEnvironment["WAO_FIXTURE_ACCOUNT"] = fixtureAccount
         app.launchArguments = ["-fixture", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + options
         app.launch()
         return app
@@ -93,12 +97,6 @@ final class WAOFlowTests: XCTestCase {
         tap(app.tabBars.buttons["待办"])
         let review = app.buttons["todayReview"]
         XCTAssertTrue(review.waitForExistence(timeout: 6))
-        // A previous interrupted simulator run can leave its own fixture draft.
-        if review.label == "继续写今日总结" {
-            tap(review)
-            tap(app.buttons["saveNote"])
-            XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
-        }
         tap(app.buttons["明天"])
         tap(app.buttons["addTodo"])
         let title = app.textFields["todoTitle"]
@@ -298,7 +296,8 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["localDraft"].firstMatch)
         XCTAssertEqual(body.value as? String, text)
         tap(app.buttons["saveNote"])
-        XCTAssertTrue(app.staticTexts["小记已保存"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 6))
     }
 
     func testMessageSettings() {

@@ -106,6 +106,19 @@ import UIKit
         #expect(try await api.agenda(WorkDate.day()).allSatisfy { $0.id != draft.series })
     }
 
+    @Test func vaultCreateAndRejectMissingSecret() async throws {
+        let api = makeClient()
+        let entry = NewVaultItem(name: "图书馆", user: "reader", site: "https://example.test", secret: "fixture-only", groupId: "demo")
+        let saved: VaultItem = try await api.send("/api/vault/items", method: .post, body: entry)
+        #expect(saved.hasSecret && saved.name == entry.name)
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/vault/items")
+        let payload = try JSONDecoder().decode([String:String].self, from: FixtureProtocol.lastBody)
+        #expect(payload["groupId"] == "demo" && payload["user"] == "reader")
+        let empty = VaultItem(id: "empty", name: "无密码", user: nil, site: nil, note: nil, hasSecret: false)
+        await #expect(throws: APIError.invalidConfiguration) { try await api.revealVault(empty) }
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/vault/items")
+    }
+
     @Test func vaultLoadsMetadataBeforeExplicitReveal() async throws {
         let api = makeClient()
         let groups: [VaultGroup] = try await api.get("/api/vault")
