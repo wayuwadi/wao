@@ -54,9 +54,17 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
   await writeLocal(host, "put", "/api/docs/notes/n1", note);
   await writeLocal(host, "put", "/api/docs/notes/n1", note);
   const kb = await writeLocal(host, "post", "/api/kbs", { name: "文档库" });
+  expect(kb!.folders).toEqual([]);
+  await expect(writeLocal(host, "post", "/api/docs", {
+    kbId: kb!.id,
+    ...note,
+  })).rejects.toThrow("请先创建或选择知识库分组");
+  const path = "/api/kbs/" + kb!.id + "/folders";
+  const folder = await writeLocal(host, "post", path, { name: "分组" });
+  await writeLocal(host, "patch", path + "/" + folder!.id, { name: "资料" });
   await writeLocal(host, "post", "/api/docs", {
     kbId: kb!.id,
-    folderId: kb!.folders[0].id,
+    folderId: folder!.id,
     ...note,
   });
   await writeLocal(host, "put", "/api/tasks/t1/operations/op1", {
@@ -71,6 +79,9 @@ it("网页小记、知识库、待办和草图经同一接口离线提交，锁�
   await host.lock();
   expect(host.rows).toHaveLength(0);
   await host.open({ profile: "local" });
+  expect(readLocal(host, "/api/kbs/" + kb!.id)).toMatchObject({
+    folders: [{ id: folder!.id, name: "资料", docs: [expect.any(String)] }],
+  });
   expect(readLocal(host, "/api/docs/catalog")).toHaveLength(2);
   expect(readLocal(host, "/api/docs/n1")).toMatchObject({
     title: "离线小记",

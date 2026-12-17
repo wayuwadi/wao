@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
+import { lastKnowledgeDocument } from '@/utils/knowledgeResume'
 import { useKnowledgeVisibility } from '@/composables/knowledgeVisibility'
 import { toast } from '@/composables/toast'
 import type { ContextAction } from '@/types/contextAction'
@@ -67,7 +68,8 @@ const { query, view } = toRefs(useBrowsingState('knowledge-home', { query: '', v
 const keyword = computed(() => query.value.trim().toLocaleLowerCase())
 const searchInput = ref<HTMLInputElement | null>(null)
 function clearSearch() { query.value = ''; void nextTick(() => searchInput.value?.focus({ preventScroll: true })) }
-const rowLimit = ref<Record<string, number>>({})
+const indexOpen = ref<Record<string, Record<string, boolean>>>({})
+const indexPages = { initial: 80, step: 100, label: '显示更多内容' }
 const recentLimit = ref(30)
 // Body draft writes replace docEdits; retain the title projection when only body text changed.
 const titleIndex = computed<Map<string, string>>((previous) => {
@@ -111,8 +113,12 @@ function toggleAll() {
   const expand = !allExpanded.value
   for (const item of catalog.value) folderOpen.value[item.kb.id] = Object.fromEntries(item.rows.map(node => [node.key, expand]))
 }
-function visibleRows(kbId: string, rows: DirectoryNode[]) { return rows.slice(0, rowLimit.value[kbId] ?? 80) }
-function showMore(kbId: string) { rowLimit.value[kbId] = (rowLimit.value[kbId] ?? 80) + 100 }
+// 首页默认展开全部，侧栏保留自己的折叠状态。搜索和最近更新始终使用完整索引。
+const homeGroups = computed(() => index.value.map(item => {
+  const expanded = indexOpen.value[item.kb.id]
+  if (!expanded || keyword.value) return { ...item, expanded: {} }
+  return { ...item, expanded, rows: directoryRows(item.kb, normalizedTitle, expanded, '') }
+}))
 
 const workspace = ref<HTMLElement | null>(null)
 const narrow = useNarrowWorkspace(workspace, 900)
@@ -131,7 +137,10 @@ function selectLibrary(id: string) {
     else detail.value?.showDirectory?.()
     return
   }
-  void open(id)
+  const last = section.value && session.userId
+    ? lastKnowledgeDocument([session.account?.accountId, session.userId].join(':')) : null
+  const resume = last?.kb === id && data.docById(last.doc)?.kbId === id && !data.isDocArchived(last.doc)
+  void open(id, resume ? last.doc : '')
 }
 function toggleLibraries(event?: MouseEvent) {
   if (narrow.value) {
@@ -220,10 +229,10 @@ function libraryActions(library: KnowledgeBase): ContextAction[] {
   }]
 }
 function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeBase, node?: DirectoryNode, allowManagement = true) {
-  if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) return
+  if ((event instanceof KeyboardEvent && event.defaultPrevented) || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) return
   event.preventDefault()
   event.stopPropagation()
-  const items = library ? knowledgeCreateItems.map(item => ({
+  const items = library ? knowledgeCreateItems.filter(item => library.folders.length || item.id === 'folder').map(item => ({
     ...item, run: () => createInLibrary(library.id, item.id, node?.key),
   })) : []
   const anchor = event instanceof KeyboardEvent && event.target instanceof HTMLElement ? event.target
@@ -252,7 +261,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onShortcut)
 })
 watch(narrow, () => closeMobile())
-watch(query, () => { rowLimit.value = {}; recentLimit.value = 30 })
+watch(query, () => { recentLimit.value = 30 })
 watch(pageVisible, () => closeMobile())
 watch(() => route.fullPath, () => closeMobile(true))
 watch(selected, () => { documentFocus.value = false; closeMobile() })
@@ -261,7 +270,7 @@ let createGeneration = 0
 watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
   libraryMenu.value?.close()
   trashOpen.value = false; showRemoved.value = false
-  folderOpen.value = {}; rowLimit.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
+  folderOpen.value = {}; indexOpen.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
   createGeneration++
   creating.value = false; saving.value = false; name.value = ''; description.value = ''; icon.value = 'wao-kb-icon-notebook'; error.value = ''
 }, { flush: 'sync' })
@@ -367,14 +376,22 @@ async function create() {
           <WaoEmptyState v-else-if="data.loadStates.knowledge === 'error'" title="知识库读取失败" :description="data.recoveringDomains?.has('knowledge') ? '连接暂时不稳定，正在自动重新读取…' : libraries.length ? '以下为上次读取的目录，请重试获取最新内容。' : '请检查连接后重试。'" icon="ri-error-warning-line" role="alert"><template v-if="!data.recoveringDomains?.has('knowledge')" #actions><WaoButton @click="data.retryDomain('knowledge')">重新读取知识库</WaoButton></template></WaoEmptyState>
           <WaoEmptyState v-else-if="!index.length" :title="keyword ? '没有匹配的内容' : removed.length ? '暂无显示的知识库' : '还没有知识库'" :description="keyword ? '换个关键词，或清除搜索查看全部内容。' : removed.length ? '可从知识库清单底部的「已移除」恢复显示。' : '创建一个知识库，开始整理文档。'"><template #actions><WaoButton v-if="keyword" @click="clearSearch">清除搜索</WaoButton><WaoButton v-else @click="startCreate">新增知识库</WaoButton></template></WaoEmptyState>
           <template v-if="view === 'directory'">
-            <section v-for="item in index" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="index-library">
+            <section v-for="item in homeGroups" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="index-library">
               <header class="index-library-header"><button type="button" class="library-title" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button><span class="library-count">{{ item.count }} 篇文档</span></header>
               <p v-if="item.kb.desc" class="library-description">{{ item.kb.desc }}</p>
-              <div v-for="node in visibleRows(item.kb.id, item.rows)" :key="node.key" v-on="libraryMenuEvents(item.kb, node)" class="index-row" :class="{ 'index-folder': node.kind === 'folder' }" :style="{ '--index-depth': Math.min(node.depth, 8) }">
-                <button v-if="node.kind === 'doc'" type="button" :title="node.title" @click="open(item.kb.id, node.id)"><i :class="documentIcon(node.id)" aria-hidden="true" /><span class="index-title">{{ node.title }}</span><DocumentTagSummary :tags="data.docById(node.id)?.tags" /><span class="row-leader" aria-hidden="true" /><time v-if="documentTime(node.id)" :title="absoluteTime(documentTime(node.id))">{{ relativeTime(documentTime(node.id), now) }}</time></button>
-                <span v-else class="index-folder-label" :title="node.title"><i class="ri-folder-line" aria-hidden="true" /><span class="index-title">{{ node.title }}</span></span>
-              </div>
-              <WaoButton v-if="item.rows.length > (rowLimit[item.kb.id] ?? 80)" variant="ghost" class="show-more" @click="showMore(item.kb.id)">显示更多内容（还有 {{ item.rows.length - (rowLimit[item.kb.id] ?? 80) }} 项）<i class="ri-arrow-down-s-line" aria-hidden="true" /></WaoButton>
+              <KnowledgeDirectoryTree v-if="item.rows.length" :key="query" :nodes="item.rows" :expanded="item.expanded"
+                :label="`${item.kb.name}的首页目录`" :searching="!!keyword" :icon-of="documentIcon" :pagination="indexPages"
+                @context="(event, node) => showLibraryMenu(event, item.kb, node)"
+                @toggle="(key, value) => indexOpen[item.kb.id] = { ...item.expanded, [key]: value }"
+                @open="open(item.kb.id, $event)">
+                <template #suffix="{ node }">
+                  <template v-if="node.kind === 'doc'">
+                    <DocumentTagSummary :tags="data.docById(node.id)?.tags" />
+                    <span class="row-leader" aria-hidden="true" />
+                    <time v-if="documentTime(node.id)" :title="absoluteTime(documentTime(node.id))">{{ relativeTime(documentTime(node.id), now) }}</time>
+                  </template>
+                </template>
+              </KnowledgeDirectoryTree>
               <p v-if="!item.rows.length && data.loadStates.knowledge === 'loaded'" class="empty">暂无文档，<button type="button" @click="open(item.kb.id)">打开知识库开始整理</button></p>
             </section>
           </template>
@@ -463,12 +480,8 @@ h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); m
 .library-title > i { flex-shrink: 0; }
 .library-count { flex-shrink: 0; margin-left: auto; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .library-description { margin: 0 0 var(--wao-space-2); color: var(--wao-text-3); font-size: var(--wao-font-help); overflow-wrap: anywhere; }
-.index-row { padding-inline-start: calc(var(--index-depth) * 24px); min-width: 0; }
-.index-row button, .index-folder-label { display: flex; gap: var(--wao-space-1); align-items: center; width: 100%; min-width: 0; min-height: 38px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; }
-.index-row button:hover, .recent-row button:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
-.index-row i { flex: 0 0 auto; color: var(--wao-text-3); }
-.index-folder-label { color: var(--wao-text-3); font-weight: var(--wao-weight-heading); }
-.index-folder-label > i { color: var(--wao-warning-strong); }
+.index-library { --knowledge-tree-indent: 24px; }
+.recent-row button:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
 .index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-leader { align-self: center; flex: 1; min-width: 16px; border-bottom: 1px dotted var(--wao-line-strong); margin-inline: var(--wao-space-1); }
 time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -501,12 +514,12 @@ time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink
   .home-search { flex-basis: 100%; }
   .home-search input { font-size: var(--wao-font-reading); }
   .home-title-icon { display: none; }
-  .index-row { padding-inline-start: calc(min(var(--index-depth), 3) * 12px); }
+  .index-library { --knowledge-tree-indent: 12px; --knowledge-tree-max-indent: 36px; }
   .row-leader { display: none; }
-  .index-row .index-title { flex: 1; }
-  .index-row time { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+  .index-library :deep(.node-title) { flex: 1; }
+  .index-library time { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
   .library-count { font-size: var(--wao-font-caption); }
 }
 @container app-main (max-width: 390px) { .recent-row button { flex-wrap: wrap; gap: var(--wao-space-1); } .recent-row time { margin-left: 24px; } }
-@media (pointer: coarse) { .icon-button, .pane-toggle, .library-list :deep(.library-row), .home-views button, .tree-library-title, .library-title, .index-row button { min-height: 44px; } }
+@media (pointer: coarse) { .icon-button, .pane-toggle, .library-list :deep(.library-row), .home-views button, .tree-library-title, .library-title { min-height: 44px; } }
 </style>

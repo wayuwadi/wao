@@ -3,6 +3,7 @@ import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { fetchPreference, savePreference } from '@/api/favorites'
+import { installKnowledgeResume } from '@/utils/knowledgeResume'
 import Workspace from '@/views/KnowledgeWorkspaceView.vue'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useNavStore } from '@/stores/nav'
@@ -98,7 +99,7 @@ describe('知识库工作区', () => {
   it('所有者仅能在库级菜单确认删除，取消与失去权限都不提交', async () => {
     const { wrapper, data } = await sharedSetup()
     const remove = vi.spyOn(data, 'deleteKb').mockResolvedValue(undefined)
-    await wrapper.get('.index-row').trigger('contextmenu')
+    await wrapper.get('.index-library .tree-node').trigger('contextmenu')
     expect(wrapper.find(hideAction).exists()).toBe(false)
     const row = wrapper.get('.library-row[title="个人资料"]')
     await row.trigger('contextmenu')
@@ -170,7 +171,7 @@ describe('知识库工作区', () => {
     const { wrapper, router } = await setup()
     expect(wrapper.find('.home-directory').exists()).toBe(true)
     expect(wrapper.find('.knowledge-home').exists()).toBe(true)
-    await wrapper.find('.index-row button').trigger('click'); await flushPromises()
+    await wrapper.find('.index-library [data-tree-key^="d:"]').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query.doc).toBeTruthy()
     const editor = wrapper.get('.editor').element
     await wrapper.get('[aria-label="收起知识库清单"]').trigger('click')
@@ -238,6 +239,43 @@ describe('知识库工作区', () => {
     localStorage.setItem('wao-nav-v1', JSON.stringify({ collapsed:false, foldedGroups:{} }))
     expect(useNavStore().collapsed).toBe(false)
   })
+  it('全部目录和首页只为画板、表格显示类型图标，两处可独立折叠', async () => {
+    const { wrapper, data } = await setup()
+    const library = data.kbs.find(kb => !kb.notes)!
+    const ids = library.folders.flatMap(folder => folder.docs)
+    data.docs[ids[0]!]!.pageType = 'drawing'
+    data.docs[ids[1]!]!.pageType = 'spreadsheet'
+    await wrapper.get('[aria-label="展开全部目录"]').trigger('click')
+    for (const panel of ['.all-tree', '.knowledge-home']) {
+      expect(wrapper.find(panel + ' .ri-folder-line, ' + panel + ' .ri-folder-open-line, ' + panel + ' .ri-file-text-line').exists()).toBe(false)
+      expect(wrapper.find(panel + ' .ri-artboard-line').exists()).toBe(true)
+      expect(wrapper.find(panel + ' .ri-table-line').exists()).toBe(true)
+    }
+    const folder = wrapper.get('.index-library [data-tree-key^="f:"][aria-expanded=true]')
+    const key = folder.attributes('data-tree-key')
+    await folder.trigger('click')
+    expect(folder.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get(`.all-tree [data-tree-key="${key}"]`).attributes('aria-expanded')).toBe('true')
+  })
+  it('草图返回同一知识库恢复上次文档，已归档时回到库首页', async () => {
+    useSessionStore().account = { accountId: 'account', member: { id: 'reader' } } as never
+    const { wrapper, data, router } = await setup()
+    const library = data.kbs.find(kb => !kb.notes)!
+    const doc = library.folders.flatMap(folder => folder.docs)[0]!
+    data.docs[doc]!.kbId = library.id
+    router.addRoute({ name: 'drawings', path: '/drawings', component: Workspace })
+    installKnowledgeResume(router, () => 'account:reader')
+    await router.push({ path: '/knowledge', query: { kb: library.id, doc } })
+    const back = async () => {
+      await router.push('/drawings')
+      await wrapper.get(`.library-row[title="${library.name}"]`).trigger('click')
+      await flushPromises()
+      return router.currentRoute.value.query
+    }
+    expect(await back()).toEqual({ kb: library.id, doc })
+    vi.spyOn(data, 'isDocArchived').mockReturnValue(true)
+    expect(await back()).toEqual({ kb: library.id })
+  })
   it('名称搜索不区分大小写，标题草稿参与检索且不解析正文', async () => {
     const { wrapper, data } = await setup()
     const library = data.kbs.find(kb => !kb.notes)!
@@ -249,8 +287,8 @@ describe('知识库工作区', () => {
     expect(wrapper.get('.index-library .library-title').text()).toContain('TEAM Handbook')
     expect(wrapper.get('.index-library').text()).toContain('Draft Guide')
     await wrapper.get('input[type="search"]').setValue('draft guide')
-    expect(wrapper.findAll('.index-row button')).toHaveLength(1)
-    expect(wrapper.get('.index-row button').text()).toContain('Draft Guide')
+    expect(wrapper.findAll('.index-library [data-tree-key^="d:"]')).toHaveLength(1)
+    expect(wrapper.get('.index-library [data-tree-key^="d:"]').text()).toContain('Draft Guide')
     expect(resolveBody).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -276,17 +314,17 @@ describe('知识库工作区', () => {
     data.kbs = [library]
     for (const [index, id] of ids.entries()) data.docs[id] = { id, title: `记录 ${index}`, author: '', created: '', updated: '', links: [], blocks: [], backlinks: [], bodyLoaded: false } satisfies Doc
     await flushPromises()
-    expect(wrapper.findAll('.index-row')).toHaveLength(80)
-    await wrapper.get('.show-more').trigger('click')
-    expect(wrapper.findAll('.index-row')).toHaveLength(180)
+    expect(wrapper.findAll('.index-library .tree-node')).toHaveLength(80)
+    await wrapper.get('.index-library .directory-more').trigger('click')
+    expect(wrapper.findAll('.index-library .tree-node')).toHaveLength(180)
     await wrapper.get('input[type="search"]').setValue('记录 9999')
-    expect(wrapper.get('.index-row button').text()).toContain('记录 9999')
-    expect(wrapper.find('.show-more').exists()).toBe(false)
+    expect(wrapper.get('.index-library [data-tree-key^="d:"]').text()).toContain('记录 9999')
+    expect(wrapper.find('.index-library .directory-more').exists()).toBe(false)
     wrapper.unmount()
   })
   it('专注状态隐藏知识库清单，退出恢复偏好且不重建编辑器', async () => {
     const { wrapper } = await setup()
-    await wrapper.find('.index-row button').trigger('click'); await flushPromises()
+    await wrapper.find('.index-library [data-tree-key^="d:"]').trigger('click'); await flushPromises()
     const editor = wrapper.get('.editor').element
     wrapper.findComponent(KbDetailView).vm.$emit('focus-change', true); await flushPromises()
     expect(wrapper.get('.libraries').attributes('style')).toContain('display: none')
@@ -309,7 +347,7 @@ describe('知识库工作区', () => {
     expect(wrapper.get('.home-directory').classes()).not.toContain('collapsed')
     await wrapper.get('.mobile-backdrop').trigger('click')
     expect(wrapper.find('.mobile-backdrop').exists()).toBe(false)
-    await wrapper.find('.index-row button').trigger('click'); await flushPromises()
+    await wrapper.find('.index-library [data-tree-key^="d:"]').trigger('click'); await flushPromises()
     expect(wrapper.find('.editor').exists()).toBe(true)
     expect(wrapper.find('.mobile-backdrop').exists()).toBe(false)
     wrapper.unmount()
@@ -489,7 +527,7 @@ describe('知识库工作区', () => {
     await resize(true)
     await wrapper.get('.mobile-toolbar button:nth-child(2)').trigger('click')
     await wrapper.get('.tree-node').trigger('click')
-    const doc = wrapper.findAll('.tree-node').find(node => node.find('.ri-file-text-line').exists())!
+    const doc = wrapper.get('.all-tree [data-tree-key^="d:"]')
     await doc.trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query.doc).toBeTruthy()
     expect(wrapper.find('.navigation-mask').exists()).toBe(false)

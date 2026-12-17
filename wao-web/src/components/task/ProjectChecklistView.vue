@@ -43,7 +43,6 @@ import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import TaskSchedulePopover from '@/components/todo/TaskSchedulePopover.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 import { useToday } from '@/composables/now'
-import { useTaskDeadlineDefaults } from '@/composables/taskDeadlineDefaults'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
 import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, timelineScheduleRange, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
 
@@ -87,7 +86,6 @@ const props = defineProps<{ detailId?: string; palette?: TodoPalette; showAbando
 const emit = defineEmits<{ 'update:detailId': [id: string]; closeDetail: []; select: [id: string]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
 const pins=useTaskPinsStore()
-const deadlineDefaults = useTaskDeadlineDefaults()
 const today = useToday()
 const overdue = (task:Task) => deadlineInfo(task.due, today.value, task.status === '已完成').overdue
 const actions = useProjectItemActions(() => props.itemRefs)
@@ -860,7 +858,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
               </button>
             </CellMenu>
           </span>
-          <TaskDueDate v-if="selected.workItemType!=='note'" :key="selected.id" :due="selected.due" :today="today" :completed="selected.status === '已完成'" :disabled="actions.busy(selected.id)" :missing-count="deadlineDefaults.missingCount.value" :bulk-busy="deadlineDefaults.busy.value" @fill-missing="deadlineDefaults.fill" @change="changeDue" /><span v-if="selected.workItemType!=='note'" ref="priorityAnchor" class="priority-anchor">
+          <TaskDueDate v-if="selected.workItemType!=='note'" :key="selected.id" :due="selected.due" :today="today" :completed="selected.status === '已完成'" :disabled="actions.busy(selected.id)" @change="changeDue" /><span v-if="selected.workItemType!=='note'" ref="priorityAnchor" class="priority-anchor">
             <button class="priority-flag" aria-label="任务优先级" :title="props.itemRefs[selected.id]?.priorityUnset ? '设置优先级' : selected.pr + ' · ' + PROJECT_PRIORITY_LABELS[selected.pr]" aria-haspopup="menu" :aria-expanded="propertyMenu === 'priority'" :style="{ color: priorityColor(selected) }" :disabled="actions.busy(selected.id)" @click="propertyMenu = propertyMenu === 'priority' ? null : 'priority'"><i :class="props.itemRefs[selected.id]?.priorityUnset ? 'ri-flag-line' : 'ri-flag-fill'"></i></button>
             <CellMenu v-if="propertyMenu === 'priority'" :anchor="priorityAnchor" @close="propertyMenu = null"><button v-if="props.itemRefs[selected.id]?.subId" role="menuitemradio" :aria-checked="!!props.itemRefs[selected.id]?.priorityUnset" @click="changePriority(undefined)">跟随父任务</button><button v-for="priority in priorities" :key="priority" class="priority-option" role="menuitemradio" :aria-checked="!props.itemRefs[selected.id]?.priorityUnset && selected.pr === priority" @click="changePriority(priority)"><i class="ri-flag-fill" :style="{ color: PROJECT_PRIORITY_COLORS[priority] }"></i><span class="priority-code">{{ priority }}</span><span class="priority-label">{{ PROJECT_PRIORITY_LABELS[priority] }}</span></button></CellMenu>
           </span><WaoButton class="more-actions" variant="ghost" aria-label="更多操作" title="更多操作" @click="openChecklistMenu($event,selected.id,true)"><i class="ri-more-line"></i></WaoButton></div>
@@ -927,8 +925,6 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         </section>
         <TaskDocuments ref="taskDocuments" :key="`${useSessionStore().userId}:${selected.id}`" :task-id="source.taskId" :sub-id="source.subId" :title="taskTitle" :description="description" />
         <div class="save-status" aria-live="polite">
-          <span v-if="deadlineDefaults.result.value" role="status">{{ deadlineDefaults.result.value }}</span>
-          <WaoButton v-for="failure in deadlineDefaults.failures.value" :key="failure.id" variant="ghost" @click="actions.open(failure.id)">{{ failure.title }}：{{ failure.error }} · 查看保存问题</WaoButton>
           <SaveHint :saving="saveState === 'saving'" :failed="saveState === 'error'" :saved-at="data.taskSavedAt(source.taskId)" :error-message="data.taskSaveError(source.taskId)" />
           <WaoButton v-if="saveState === 'error'" variant="ghost" @click="actions.open(selected.id)">查看保存问题</WaoButton>
         </div>

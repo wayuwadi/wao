@@ -3,7 +3,6 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } fro
 import { ConfigProvider, theme as antTheme } from 'ant-design-vue'
 import { useTheme } from '@/composables/theme'
 import { useDataStore } from '@/stores/data'
-import { useRoomCall } from '@/stores/roomCall'
 import { usePresence } from '@/stores/presence'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
@@ -20,8 +19,6 @@ import RestEntryTransition from '@/components/relax/RestEntryTransition.vue'
 import { writingJourneyRequested } from '@/composables/writingJourney'
 import WritingEntryTransition from '@/components/home/WritingEntryTransition.vue'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
-const calls = useRoomCall()
-const RoomCall = defineAsyncComponent(() => import('@/components/chat/RoomCall.vue'))
 const presence = usePresence()
 let stopPresence: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
@@ -90,7 +87,6 @@ onBeforeUnmount(() => {
       <LocalFiles v-if="localFiles" :key="useSessionStore().readOwner" />
       <FileReferences :key="useSessionStore().readOwner + '-refs'" />
     </template>
-    <RoomCall v-if="calls.active" v-bind="calls.active" v-model:mini="calls.mini" @close="calls.close" />
     <ToastHost />
     <WebScreenshotHost />
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />

@@ -44,29 +44,13 @@ const failedAvatar = ref<string>()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
 const widthKey = computed(() => `wao:navigation-width:${session.currentUser.id}`)
-const handle = ref<InstanceType<typeof PaneResizeHandle>>()
 const navigationWidth = ref(236)
 const compactWidth = 68
 const expandThreshold = 140
-const toggleLabel = computed(() => isCollapsed.value ? '展开侧栏' : '收起侧栏')
 function resizeNavigation(width: number) {
   const compact = width < expandThreshold
   if (!compact) navigationWidth.value = width
   if (nav.collapsed !== compact) nav.toggleCollapse()
-}
-function toggleNavigation() {
-  let width = compactWidth
-  const savedWidth = widthKey.value + ':expanded'
-  if (isCollapsed.value) {
-    width = 236
-    try {
-      const saved = Number(localStorage.getItem(savedWidth))
-      if (Number.isFinite(saved) && saved >= expandThreshold) width = saved
-    } catch { /* 使用默认展开宽度 */ }
-  } else {
-    try { localStorage.setItem(savedWidth, String(navigationWidth.value)) } catch { /* 仍可收起 */ }
-  }
-  handle.value?.setWidth(width)
 }
 const menuRef = ref<HTMLElement | null>(null)
 const activeLink = computed(() => linkTabs.links.find(link => link.path === route.fullPath))
@@ -253,16 +237,8 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 
 <template>
   <aside class="side" data-tauri-drag-region="deep" :class="{ collapsed: isCollapsed }" :style="{ '--navigation-width': `${navigationWidth}px` }">
-    <template v-if="!isMobile">
-      <PaneResizeHandle ref="handle" :storage-key="widthKey" label="全局导航宽度"
-        :default-width="nav.collapsed ? compactWidth : 236" :min="compactWidth" :max="420" @resize="resizeNavigation" />
-      <button class="side-toggle" type="button" :aria-label="toggleLabel" :title="toggleLabel"
-        :aria-expanded="!isCollapsed" @click="toggleNavigation">
-        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-          <path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-    </template>
+    <PaneResizeHandle v-if="!isMobile" :storage-key="widthKey" label="全局导航宽度"
+      :default-width="nav.collapsed ? compactWidth : 236" :min="compactWidth" :max="420" @resize="resizeNavigation" />
     <div class="side-heading">
       <RouterLink class="side-brand" to="/" aria-label="WAO 首页" title="首页" @click="emit('navigate')">
         <WaoLogo :wordmark="!isCollapsed" />
@@ -415,35 +391,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   border-radius: var(--wao-radius-nav);
 }
 .side-brand:hover { background: var(--wao-nav-hover-bg); }
-.side-toggle {
-  position: absolute;
-  z-index: 12;
-  top: 30%;
-  right: 0;
-  transform: translate(50%, -50%);
-  width: 16px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-pill);
-  padding: 0;
-  background: var(--wao-bg-card);
-  color: var(--wao-text-3);
-  cursor: pointer;
-  transition: opacity 0.16s ease;
-}
-.side-toggle::before { content: ''; position: absolute; inset: -4px -6px; }
-.collapsed .side-toggle svg { transform: rotate(180deg); }
-.side-toggle:hover, .side-toggle:focus-visible {
-  color: var(--wao-primary-text);
-  border-color: var(--wao-primary);
-  box-shadow: var(--wao-shadow-card-hover);
-}
-@media (hover: hover) and (pointer: fine) {
-  .side-toggle { opacity: 0; }
-  .side:hover .side-toggle, .side-toggle:hover, .side-toggle:focus-visible { opacity: 1; }
-}
 .side-nav-icon {
   position: relative;
   width: 20px;
@@ -747,7 +694,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .compact-search-icon,
   .item,
   .user,
-  .side-toggle,
   .side.collapsed .item .compact-label {
     transition: none;
   }

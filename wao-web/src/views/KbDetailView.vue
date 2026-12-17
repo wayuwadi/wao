@@ -1165,10 +1165,14 @@ async function moveCurrentDoc(event: Event) {
 
 const treeSaveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 async function addFolder() {
+  if (creatingDoc.value) return
   const generation = workspaceGeneration
+  creatingDoc.value = true
   const id = await data.addFolder(kbId.value)
   if (generation !== workspaceGeneration) return
+  creatingDoc.value = false
   if (id) {
+    if (isMobile.value) mobileDirectoryOpen.value = true
     startFolderRename(id)
     toast('已创建文件夹', 'ri-folder-add-line')
   } else {
@@ -1417,7 +1421,9 @@ async function createFromLibrary(id: string, action: string, parent?: string) {
 }
 defineExpose({ createFromLibrary, showDirectory })
 
-const createItems = computed(() => knowledgeCreateItems.filter(item => !kb.value?.notes || !['spreadsheet', 'drawing'].includes(item.id)))
+const emptyLibrary = computed(() => !!kb.value && !kb.value.notes && !kb.value.folders.length)
+const createItems = computed(() => knowledgeCreateItems.filter(item =>
+  emptyLibrary.value ? item.id === 'folder' : !kb.value?.notes || !['spreadsheet', 'drawing'].includes(item.id)))
 function openLibraryHomeMenu(event: MouseEvent) {
   if (event.target instanceof Element && event.target.closest('input, textarea, select, button, [contenteditable]')) return
   openDirectoryContext(event)
@@ -1500,12 +1506,10 @@ async function createNested(action: string, parent: string) {
 const newDocParent = ref<string | null>(null)
 async function createAction(action: string, folderId?: string, parent?: string) {
   if (creatingDoc.value) return
-  const generation = workspaceGeneration
   newDocParent.value = parent ?? null
   if (action === 'folder') { await addFolder(); return }
-  const target = folderId || currentFolderId.value || kb.value?.folders[0]?.id || await data.addFolder(kbId.value)
-  if (generation !== workspaceGeneration) return
-  if (!target) { toast('创建目录失败，请重试', 'ri-error-warning-line'); return }
+  const target = folderId || currentFolderId.value || kb.value?.folders[0]?.id
+  if (!target) { toast('请先新建分组', 'ri-error-warning-line'); return }
   templatePickerOpen.value = action === 'template'
   newDocFolderId.value = target
   if (action === 'doc') await createDocFrom()
@@ -1661,7 +1665,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             @keydown="folderNameKeydown($event, node.id)" @blur="commitFolderName(node.id)" />
           <button v-else :class="[node.kind === 'folder' ? 'folder-btn' : 'doc-node', { on: docId === node.id }]" :title="node.title" :aria-label="node.title" role="treeitem" :aria-level="node.depth + 1" :aria-selected="docId === node.id" :aria-current="docId === node.id ? 'page' : undefined" :aria-expanded="node.hasChildren ? (directoryQuery ? true : isOpen(node.key)) : undefined" :tabindex="treeFocusKey === node.key ? 0 : -1" :data-node="node.key" @pointerenter="preloadSheet(node.id)" @focus="treeFocusKey = node.key; preloadSheet(node.id)" :style="{ minWidth: 0 }"
             @contextmenu.prevent.stop="openDirectoryContext($event, node)" @click="node.kind === 'folder' ? toggleFolder(node.key) : selectDoc(node.id, true)">
-            <i v-if="node.kind === 'folder' && !node.hasChildren" class="directory-folder-icon" :class="isOpen(node.key) ? 'ri-folder-open-line' : 'ri-folder-line'" aria-hidden="true" />
             <i v-if="node.kind === 'doc' && pageIcon(node.id) !== 'ri-file-text-line'" :class="pageIcon(node.id)" aria-hidden="true"></i>
             <span :class="node.kind === 'folder' ? 'folder-name' : 'doc-node-title'">{{ node.title }}</span>
           </button>
@@ -1703,7 +1706,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
     <!-- 文档区 -->
     <div ref="documentPane" class="document-pane" :inert="isMobile && mobileDirectoryOpen ? true : undefined" :class="{ 'content-narrow': contentWidth === 'narrow' && pageType === 'document', 'editor-workspace': pageType === 'spreadsheet' || pageType === 'drawing' }">
-          <KnowledgeDocumentTabs v-if="!editingPrivateNote && !focused" :panel-id="documentPanelId" />
+          <KnowledgeDocumentTabs v-if="!editingPrivateNote" :hidden="focused" :panel-id="documentPanelId" />
           <div v-if="!docId" class="directory-home-bar">
             <button class="icon-act" title="复制知识库链接，仅有权限的成员可打开" aria-label="复制知识库链接" @click="copyLibraryLink"><i class="ri-links-line" /></button>
           </div>
@@ -1810,7 +1813,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
                 <span v-if="libraryOwner" class="c-av" :style="{ background: libraryOwner.color }" :title="'创建者 ' + libraryOwner.name" :aria-label="'创建者 ' + libraryOwner.name">{{ libraryOwner.initial }}</span>
               </p></div>
               <button v-if="canManageKb" class="library-star" title="知识库设置" aria-label="知识库设置" @click="openKbSettings"><i class="ri-settings-3-line" /></button>
-              <button class="library-star" :disabled="creatingDoc" @click="createAction('doc')"><i class="ri-add-line" aria-hidden="true" />新建文档</button>
+              <button class="library-star" :disabled="creatingDoc" @click="createAction(emptyLibrary ? 'folder' : 'doc')"><i class="ri-add-line" aria-hidden="true" />{{ emptyLibrary ? '新建分组' : '新建文档' }}</button>
             </header>
             <p v-if="kb.desc" class="library-description">{{ kb.desc }}</p>
             <div class="home-tools">
@@ -1821,6 +1824,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             </div>
             <div v-if="data.loadStates.docs === 'error'" class="home-load-error" role="alert"><span>{{ data.recoveringDomains?.has('docs') ? '连接暂时不稳定，正在自动重新读取目录…' : `目录加载失败：${data.loadErrors.docs || '请检查网络后重试'}` }}</span><button v-if="!data.recoveringDomains?.has('docs')" class="library-star" @click="data.refreshDocs()">重试</button></div>
             <div v-else-if="data.loadStates.docs !== 'loaded'" class="doc-empty" aria-busy="true"></div>
+            <div v-else-if="emptyLibrary" class="doc-empty">新建第一个分组后，即可添加文档、表格和画板。</div>
             <div v-else-if="!docTotal" class="doc-empty">从第一篇文档开始整理知识。</div>
             <div v-if="homeSearch" class="home-list-heading">
               <span class="home-result-count" role="status">找到 {{ homeResultCount }} 篇文档</span>
@@ -2312,7 +2316,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   cursor: pointer;
   min-width: 0;
 }
-.directory-folder-icon { flex: none; color: var(--wao-warning-strong); }
 .folder-btn:hover {
   background: var(--wao-bg-tab);
 }
@@ -2332,11 +2335,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .chev {
   font-size: var(--wao-font-body);
   color: var(--wao-text-weak);
-  flex-shrink: 0;
-}
-.folder-icon {
-  font-size: 14px;
-  color: #b9a15e;
   flex-shrink: 0;
 }
 .folder-name {
@@ -3053,7 +3051,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .home-documents.home-directory-index { padding-left: 0; }
 .home-directory-index { --knowledge-tree-indent: 24px; }
 .home-directory-index :deep(.tree-node) { gap: var(--wao-space-1); font-size: var(--wao-font-reading); color: var(--wao-text); }
-.home-directory-index :deep(.node-icon.folder) { color: var(--wao-text-3); }
 .home-directory-index :deep(.tree-caret) { color: var(--wao-text-3); }
 .home-directory-index :deep(.node-title) { flex: 0 1 auto; }
 .home-document-leader { flex: 1; min-width: var(--wao-space-2); border-bottom: 1px dotted var(--wao-line-strong); }

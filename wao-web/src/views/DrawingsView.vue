@@ -18,6 +18,7 @@ import {
   watch,
 } from 'vue'
 import { onBeforeRouteLeave, routerKey, routeLocationKey } from 'vue-router'
+import { useContentTabClose } from '@/composables/contentTabClose'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import { useDrawingSnapMode } from '@/composables/drawingSnapMode'
 import { toast } from '@/composables/toast'
@@ -38,6 +39,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import DrawingShareDialog from '@/components/drawings/DrawingShareDialog.vue'
+import { startDrawingDetach } from '@/components/drawings/detachDrawing'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 import {
   createDrawing,
@@ -351,13 +353,23 @@ async function exportFile(file: DrawingFileSummary, format: DrawingExportFormat)
     exporting.value = false
   }
 }
+function shareActions(file: DrawingFileSummary, disabled = false) {
+  if (!owner || !sameOwner() || (file.id === current.value?.id && current.value.canShare === false)) return []
+  return [
+    { id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line', disabled, run: () => { chatDrawingId.value = file.id } },
+    { id: 'share', label: '分享链接', icon: 'ri-share-forward-line', disabled, run: () => { sharing.value = file } },
+  ]
+}
+function openShareMenu(event: MouseEvent) {
+  if (!current.value || !(event.currentTarget instanceof HTMLElement)) return
+  void contextMenu.value?.openAt(event, '分享草图', shareActions(current.value), event.currentTarget)
+}
 function openFileMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummary, anchor?: HTMLElement) {
   const disabled = actionBusy.value || transitioning.value || !!deletingId.value || restoringVersion.value !== null
   void contextMenu.value?.openAt(event, file.title, [
     { id: 'new-group', label: '新建分组', icon: 'ri-folder-add-line', disabled: groupLoading.value || !!groupError.value, run: () => showDialog('new-group') },
     { id: 'rename', label: '重命名', icon: 'ri-edit-line', disabled, run: () => showDialog('rename-file', file.id, file.title) },
-    { id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line', disabled, run: () => { chatDrawingId.value = file.id } },
-    { id: 'share', label: '分享草图', icon: 'ri-share-forward-line', disabled, run: () => { sharing.value = file } },
+    ...shareActions(file, disabled),
     ...exportActions(file, disabled),
     { id: 'copy', label: '复制当前文件', icon: 'ri-file-copy-line', disabled, run: () => duplicateFile(file) },
     { id: 'up', label: '上移', icon: 'ri-arrow-up-line', disabled: disabled || !!search.value.trim(), run: () => shiftItem('file', file.id, -1) },
@@ -530,12 +542,32 @@ async function quickTidy() {
   }
 }
 
-function openTidyMenu(event: MouseEvent) {
-  if (!(event.currentTarget instanceof HTMLElement)) return
-  void contextMenu.value?.openAt(event, '智能排版', [
-    { id: 'tidy:ai', label: 'AI 整理', icon: 'ri-sparkling-2-line', run: () => { tidyDialog.value = 'ai' } },
-    { id: 'tidy:light', label: '轻量整理', icon: 'ri-align-top', run: quickTidy },
-    { id: 'tidy:route', label: '只整理连线', icon: 'ri-route-line', run: () => { tidyDialog.value = 'route' } },
+function openMoreMenu(event: MouseEvent) {
+  const file = current.value
+  if (!file || !(event.currentTarget instanceof HTMLElement)) return
+  const disabled = transitioning.value || !!deletingId.value || restoringVersion.value !== null
+  const tidyDisabled = disabled || !tidyCanvas.value || tidyBusy.value
+  const style = getComputedStyle(event.currentTarget)
+  const compact = style.getPropertyValue('--compact-tools').trim() === '1'
+  const narrow = style.getPropertyValue('--narrow-tools').trim() === '1'
+  const modes = [['objects', '对象吸附'], ['grid', '网格吸附'], ['off', '关闭吸附']] as const
+  void contextMenu.value?.openAt(event, '更多操作', [
+    { id: 'tidy:layout', label: '智能排版', icon: 'ri-magic-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'layout' } },
+    { id: 'tidy:ai', label: 'AI 整理', icon: 'ri-sparkling-2-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'ai' } },
+    { id: 'tidy:light', label: '轻量整理', icon: 'ri-align-top', disabled: tidyDisabled, run: quickTidy },
+    { id: 'tidy:route', label: '只整理连线', icon: 'ri-route-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'route' } },
+    ...(narrow ? [{ id: 'fullscreen', label: '全屏演示', icon: 'ri-fullscreen-line', run: toggleFullscreen }] : []),
+    ...(compact ? modes.map(([mode, label], index) => ({
+      id: 'snap:' + mode, label, checked: snapMode.value === mode, separatorBefore: index === 0,
+      run: () => { snapMode.value = mode },
+    })) : []),
+    ...(compact && drawingWindow ? [{ id: 'detach', label: '在独立窗口打开草图', icon: 'ri-window-2-line',
+      disabled: tabsBusy.value || drawingWindow.moving, run: () => detachDrawing() }] : []),
+    ...(compact && props.inWorkspace && !props.externalTitle ? [{ id: 'knowledge', label: file.docId ? '在知识库定位' : '存入知识库',
+      icon: 'ri-book-marked-line', disabled: tabsBusy.value || !!deletingId.value, run: openInKnowledge }] : []),
+    ...(compact ? exportActions(file, disabled) : []),
+    ...(compact && !file.docId && !props.embedded ? [{ id: 'delete', label: '删除', icon: 'ri-delete-bin-line', danger: true,
+      separatorBefore: true, disabled, run: () => confirmRemoveFile(file) }] : []),
   ], event.currentTarget)
 }
 let saveTimer: number | undefined
@@ -860,6 +892,15 @@ function resetActiveDrawing() {
   draftError.value = ''
 }
 
+function closeActiveDrawing() {
+  if (tabsBusy.value || creating.value || actionBusy.value || dialogMode.value || photoOpen.value ||
+    tidyDialog.value || confirmation.value || collection.value || sharing.value || chatDrawingId.value || trashOpen.value) return true
+  if (!activeId.value) return false
+  void closeDrawingTab(activeId.value)
+  return true
+}
+if (!props.embedded) useContentTabClose(closeActiveDrawing)
+
 async function closeDrawingTab(id: string) {
   if (!sameOwner() || tabsBusy.value) return
   const restoreTitleFocus = tabs.value.length === 2 && !!page.value?.querySelector('.drawing-tabs :focus')
@@ -875,6 +916,8 @@ async function closeDrawingTab(id: string) {
   }
   transitioning.value = true
   try {
+    window.dispatchEvent(new Event('wao-flush-drawing'))
+    await nextTick()
     if (!(await settleEdits()) || !sameOwner()) return
     const nextId = adjacentTab(id)
     releaseTab(id)
@@ -1780,11 +1823,19 @@ async function prepareWindowMove() {
   if (library.pending || !sameOwner() || conflict.value || !hasDurableScene()) throw Error('草图修改尚未保存，请重试')
   return { drawing: activeId.value || undefined, sidebar: sidebarOpen.value }
 }
-if (!props.embedded && desktopHost()?.drawingWindow) {
-  const unbind = useDrawingWindow().bind(prepareWindowMove)
+const drawingWindow = !props.embedded && desktopHost()?.drawingWindow ? useDrawingWindow() : null
+async function detachDrawing(id = activeId.value) {
+  if (!drawingWindow || drawingWindow.moving || tabsBusy.value || !sameOwner()) return
+  if (id && id !== activeId.value) await openFile(id)
+  if (!sameOwner() || id !== activeId.value || !pageVisible.value) return
+  // The store reports launch errors and leaves this editor intact.
+  await drawingWindow.open().catch(() => {})
+}
+if (drawingWindow) {
+  const unbind = drawingWindow.bind(prepareWindowMove)
   onBeforeUnmount(unbind)
 }
-defineExpose({ flush: flushEmbedded, prepareWindowMove })
+defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
 </script>
 
 <template>
@@ -1899,7 +1950,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
       <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" v-scroll-indicator class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
        <section v-for="group in fileGroups" :key="group.id || 'ungrouped'" class="drawing-group">
         <div class="group-header" :class="{ 'drop-target': dropKey === `g:${group.id}` }" :draggable="!!group.id && !search.trim()" @dragstart.stop="group.id && startDrag($event, 'group', group.id)" @dragend.stop="endDrag" @dragover.stop="dragOver($event, `g:${group.id}`)" @drop.stop="dropOnGroup($event, group.id)" @contextmenu.prevent.stop="group.id && openGroupMenu($event, group)">
-          <button type="button" class="group-toggle" :aria-expanded="groupCollapsed[group.id] !== true || !!search.trim()" @click="groupCollapsed[group.id] = !groupCollapsed[group.id]"><i :class="groupCollapsed[group.id] && !search.trim() ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i><i class="ri-folder-line"></i>{{ group.name }} <span>{{ group.files.length }}</span></button>
+          <button type="button" class="group-toggle" :aria-expanded="groupCollapsed[group.id] !== true || !!search.trim()" @click="groupCollapsed[group.id] = !groupCollapsed[group.id]"><i :class="groupCollapsed[group.id] && !search.trim() ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i><i class="ri-folder-line"></i><span class="group-name" :title="group.name">{{ group.name }}</span> <span>{{ group.files.length }}</span></button>
           <button v-if="group.id" type="button" class="group-menu" :aria-label="`在${group.name}新建草图`" title="在此分组新建草图" :disabled="creating || actionBusy || transitioning" @click="newFile(group.id)"><i class="ri-add-line"></i></button>
           <button v-if="group.id" type="button" class="group-menu" :aria-label="`${group.name}的操作`" @click="openGroupMenu($event, group, $event.currentTarget as HTMLElement)"><i class="ri-more-line"></i></button>
         </div>
@@ -1923,7 +1974,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             @click="openFile(file.id)"
           >
             <i class="ri-artboard-line file-icon" aria-hidden="true"></i>
-            <span class="file-main"><strong>{{ file.title }}</strong><small v-if="inWorkspace">{{ drawingOrigin(file) }} · {{ new Date(file.updatedAt).toLocaleDateString('zh-CN') }}</small></span>
+            <span class="file-main"><strong>{{ file.title }}</strong></span>
           </button>
           <button type="button" class="file-menu" :aria-label="`${file.title}的操作`" @click="menuFromButton($event, file)"><i class="ri-more-line"></i></button>
         </div>
@@ -1934,7 +1985,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 
     <main class="drawing-workspace">
       <DrawingWorkspaceTabs v-if="tabs.length > 1" :tabs="tabs" :active-id="activeId" :panel-id="tabPanelId"
-        :busy="tabsBusy" @select="openFile" @close="closeDrawingTab" />
+        :busy="tabsBusy" :detachable="!!drawingWindow" @detach="detachDrawing" @select="openFile" @close="closeDrawingTab" />
       <header class="drawing-toolbar">
         <button
           v-if="!sidebarOpen && !embedded"
@@ -1963,17 +2014,22 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             class="title-trigger"
             :aria-keyshortcuts="tabs.length === 1 ? 'Delete' : undefined"
             @keydown.delete.prevent="tabs.length === 1 && closeDrawingTab(activeId)"
-            title="点击修改草图名称"
+            :title="drawingWindow ? '点击修改草图名称，拖出以在独立窗口打开' : '点击修改草图名称'"
+            @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing())"
             @click="startTitleEdit"
           >
             <strong>{{ current.title }}</strong>
           </button>
           <strong v-else>个人草图</strong>
-          <span v-if="current">{{ renaming ? '正在保存名称' : `版本 ${revision}` }}</span>
           <button v-if="tabs.length === 1 && current" type="button" class="icon-button close-current"
             :aria-label="'关闭 ' + current.title" :title="'关闭 ' + current.title" :disabled="tabsBusy"
             @click="closeDrawingTab(activeId)"><i class="ri-close-line" aria-hidden="true" /></button>
         </div>
+        <button v-if="drawingWindow" type="button" class="icon-button detach-drawing"
+          aria-label="在独立窗口打开草图" title="在独立窗口打开草图，也可拖出标题或页签"
+          :disabled="tabsBusy || drawingWindow.moving" @click="detachDrawing()">
+          <i class="ri-window-2-line" aria-hidden="true" />
+        </button>
         <label v-if="current" class="drawing-snap-control">
           <i class="ri-focus-3-line" aria-hidden="true"></i>
           <select v-model="snapMode" aria-label="草图吸附模式">
@@ -1982,27 +2038,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             <option value="off">关闭吸附</option>
           </select>
         </label>
-        <div v-if="current" class="drawing-tidy-control" role="group" aria-label="智能排版">
-          <WaoButton
-            variant="ghost"
-            :loading="tidyBusy"
-            :disabled="!tidyCanvas || transitioning || !!deletingId || restoringVersion !== null"
-            aria-haspopup="dialog"
-            @click="tidyDialog = 'layout'"
-          >智能排版</WaoButton>
-          <button
-            type="button"
-            class="icon-button"
-            aria-label="整理方式"
-            title="整理方式"
-            aria-haspopup="menu"
-            :disabled="!tidyCanvas || tidyBusy || transitioning || !!deletingId || restoringVersion !== null"
-            @click="openTidyMenu"
-          ><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
-        </div>
         <div v-if="current && !externalTitle" class="drawing-meta">
-          <span class="edited-at">编辑于 {{ new Date(current.updatedAt).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) }}</span>
-          <button class="icon-button rename-current" :aria-label="`重命名 ${current.title}`" title="重命名" :disabled="renaming || transitioning || !!deletingId" @click="startTitleEdit"><i class="ri-pencil-line" aria-hidden="true" /></button>
           <button v-if="!current.docId && !embedded" class="icon-button" :aria-label="`删除 ${current.title}`" title="删除" :disabled="transitioning || !!deletingId" @click="confirmRemoveFile(current)"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
           <button v-if="inWorkspace" class="knowledge-link" type="button" :disabled="tabsBusy || !!deletingId"
             :title="current.docId ? '在知识库定位' : '存入知识库'" :aria-label="current.docId ? '在知识库定位' : '存入知识库'" @click="openInKnowledge">
@@ -2017,7 +2053,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             <span>版本</span>
           </summary>
           <div class="version-popover">
-            <strong>最近三个有效版本</strong>
+            <strong>最近三个有效版本 · 当前版本 {{ revision }}</strong>
             <p v-if="versionsError" role="alert">
               {{ versionsError }} <button @click="loadVersions()">重试</button>
             </p>
@@ -2044,8 +2080,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
           </div>
         </details>
         <details v-if="current && backgroundSync" class="sync-details" :key="current.id + '-sync'">
-          <summary class="sync-pill" title="已存本机，连接恢复后自动同步">
-            <i class="ri-cloud-line" aria-hidden="true"></i>已存本机
+          <summary class="sync-pill" aria-label="已存本机" title="已存本机，连接恢复后自动同步">
+            <i class="ri-cloud-line" aria-hidden="true"></i>
           </summary>
           <div class="sync-popover">
             <span>本机草稿已记录，连接恢复后自动同步</span>
@@ -2054,48 +2090,26 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
             <button v-if="connected" type="button" @click="useCloudVersion">重新读取云端</button>
           </div>
         </details>
-        <div
-          v-else-if="current"
-          class="sync-pill"
-          :class="syncState"
-          role="status"
-          aria-live="polite"
-          :title="syncMeta.text"
-        >
-          <i
-            :class="[syncMeta.icon, { spin: syncState === 'loading' }]"
-          ></i>
-          <span>{{ syncMeta.text }}</span>
-        </div>
         <button
-          v-if="dirty && !backgroundSync && syncState !== 'conflict' && syncState !== 'saving'"
-          class="save-button"
+          v-else-if="current && dirty && syncState !== 'conflict' && syncState !== 'saving'"
+          class="sync-pill save-button" :class="syncState"
           :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
+          :title="syncMeta.text + (waitingForNetwork ? '，重试保存' : '，立即保存')"
           @click="saveNow"
-        >
-          <i class="ri-save-3-line"></i>{{ waitingForNetwork ? '重试保存' : '立即保存' }}
-        </button>
+        ><i class="ri-save-3-line" aria-hidden="true"></i></button>
+        <div v-else-if="current" class="sync-pill" :class="syncState" role="status"
+          :aria-label="syncMeta.text" :title="syncMeta.text">
+          <i :class="[syncMeta.icon, { spin: syncState === 'loading' }]" aria-hidden="true"></i>
+        </div>
         <button v-if="current && owner && sameOwner() && (current.canShare ?? !current.docId)"
-          type="button" class="icon-button" title="分享到聊天" aria-label="分享到聊天" aria-haspopup="dialog"
-          :disabled="transitioning || !!deletingId || restoringVersion !== null" @click="chatDrawingId = current.id">
-          <i class="ri-chat-forward-line" aria-hidden="true"></i>
-        </button>
-        <button
-          v-if="current && owner && sameOwner() && (current.canShare ?? !current.docId)"
-          type="button"
-          class="icon-button"
-          title="分享草图"
-          aria-label="分享草图"
-          aria-haspopup="dialog"
-          :disabled="transitioning || !!deletingId || restoringVersion !== null"
-          @click="sharing = current"
-        >
+          type="button" class="icon-button" title="分享草图" aria-label="分享草图" aria-haspopup="menu"
+          :disabled="transitioning || !!deletingId || restoringVersion !== null" @click="openShareMenu">
           <i class="ri-share-forward-line" aria-hidden="true"></i>
         </button>
         <button
           v-if="current"
           type="button"
-          class="icon-button"
+          class="icon-button export-button"
           :title="exporting ? '正在导出草图…' : '导出草图'"
           :aria-label="exporting ? '正在导出草图…' : '导出草图'"
           aria-haspopup="menu"
@@ -2114,6 +2128,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
         >
           <i :class="isFullscreen ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'"></i>
         </button>
+        <button v-if="current" type="button" class="icon-button" aria-label="更多操作" title="更多操作"
+          aria-haspopup="menu" @click="openMoreMenu"><i class="ri-more-line" aria-hidden="true"></i></button>
       </header>
 
       <div v-if="exportError" class="error-banner" role="alert">
@@ -2248,6 +2264,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 </template>
 
 <style scoped>
+.title-trigger[data-detaching] { cursor: grabbing; background: var(--wao-primary-soft); }
 .sync-details { position: relative; }
 .sync-details summary { list-style: none; cursor: pointer; background: transparent; color: var(--wao-text-3); white-space: nowrap; }
 .sync-details summary::-webkit-details-marker { display: none; }
@@ -2267,10 +2284,8 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .origin-filter button[aria-pressed=true], .knowledge-link { color: var(--wao-primary-text); background: var(--wao-primary-soft); }
 .knowledge-link { min-width: 32px; padding-inline: var(--wao-space-1); }
 .origin-filter button:hover, .knowledge-link:hover { background: var(--wao-bg-hover); }
-.file-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 @container drawing-workspace (max-width: 840px) { .knowledge-link span { display: none; } }
 .drawing-meta a { color:var(--wao-primary-text); }
-.edited-at { white-space:nowrap; }
 
 .drawings-page {
   position: relative;
@@ -2319,8 +2334,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .sidebar-head strong {
   font-size: var(--wao-font-body);
 }
-.sidebar-head span,
-.title-block > span {
+.sidebar-head span {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
@@ -2386,13 +2400,16 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .name-dialog [role=alert], .group-error { color:var(--wao-danger-strong); }
 .group-create,.group-toggle,.group-menu,.file-menu { border:0; background:transparent; color:var(--wao-text-3); cursor:pointer; font:inherit; min-height:36px; }
 .group-create { text-align:left; padding:2px var(--wao-space-1); }
-.group-header { display:flex; align-items:center; }
+.group-header { display:flex; align-items:center; min-width:0; }
 .group-toggle { flex:1; min-width:0; display:flex; align-items:center; gap:4px; text-align:left; }
-.group-toggle span { margin-left:auto; }
+.group-toggle .group-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.group-toggle span:last-child { margin-left:auto; }
 .group-menu,.file-menu { min-width:36px; }
+.file-menu { min-height: 34px; }
 .group-menu:hover,.file-menu:hover,.group-create:hover { color:var(--wao-primary-text); background:var(--wao-bg-hover); }
 .group-error { font-size:var(--wao-font-help); }
 .file-list {
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   flex: 1;
   overflow-y: auto;
@@ -2439,10 +2456,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
 .file-main {
   min-width: 0;
   flex: 1;
-  display: grid;
-  gap: 4px;
 }
 .file-main strong {
+  display: block;
   overflow: hidden;
   color: inherit;
   font-size: var(--wao-font-body);
@@ -2481,20 +2497,19 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   flex-direction: column;
   background: var(--wao-bg-card);
 }
-@container drawing-workspace (max-width: 1030px) {
-  .edited-at { display: none; }
-  .title-block > span { display: none; }
-}
 .drawing-toolbar {
-  min-height: 38px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
+  height: 42px;
+  flex-wrap: nowrap;
   gap: 4px;
-  padding: 3px var(--wao-space-1);
+  padding: 0 var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-card);
 }
-.drawing-toolbar:not(:has(.title-block)) .drawing-tidy-control { margin-right: auto; }
+.drawing-toolbar:not(:has(.title-block)) .drawing-snap-control { margin-right: auto; }
+.drawing-toolbar > :not(.title-block) { flex-shrink: 0; }
 .drawing-snap-control {
   display: inline-flex;
   align-items: center;
@@ -2504,16 +2519,6 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   border-radius: var(--wao-radius-control);
   color: var(--wao-text-3);
 }
-.drawing-tidy-control {
-  display: inline-flex;
-  align-items: center;
-}
-.drawing-tidy-control :deep(.wao-button) {
-  padding-inline: var(--wao-space-1);
-  white-space: nowrap;
-}
-.drawing-tidy-control .icon-button { width: 30px; }
-.drawing-tidy-control button:disabled { opacity: 0.5; cursor: not-allowed; }
 .drawing-snap-control select {
   min-height: 28px;
   padding-inline-end: var(--wao-space-1);
@@ -2526,20 +2531,26 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   cursor: pointer;
 }
 .title-block {
-  min-width: min(120px, 100%);
+  min-width: 0;
   flex: 1;
   display: flex;
   align-items: center;
   gap: var(--wao-space-1);
 }
-.title-block > span { flex-shrink: 0; }
 .title-block input { min-width: 0; }
-@container drawing-workspace (max-width: 720px) {
+@container drawing-workspace (max-width: 780px) {
   .drawing-snap-control > i, .version-menu summary span { display: none; }
-  .drawing-meta .rename-current { display: none; }
+  .drawing-toolbar .version-menu, .drawing-toolbar .sync-details { position: static; }
 }
-@container drawing-workspace (max-width: 625px) {
-  .title-block { flex-basis: calc(100% - 52px); }
+@container drawing-workspace (max-width: 640px) {
+  .drawing-toolbar { --compact-tools: 1; gap: 0; }
+  .drawings-page:not(:fullscreen) .drawing-snap-control,
+  .drawing-meta button, .detach-drawing, .export-button { display: none; }
+}
+@container drawing-workspace (max-width: 390px) {
+  .drawing-toolbar { --narrow-tools: 1; padding-inline: 2px; }
+  .drawings-page:not(:fullscreen) .fullscreen-button { display: none; }
+  .drawing-toolbar .version-menu summary { justify-content: center; }
 }
 .title-block > strong,
 .title-trigger strong {
@@ -2607,7 +2618,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   z-index: 30;
   top: calc(100% + 8px);
   right: 0;
-  width: min(270px, calc(100vw - 48px));
+  width: min(270px, calc(100cqw - 32px));
   display: grid;
   gap: var(--wao-space-1);
   padding: var(--wao-space-1);
@@ -2657,8 +2668,11 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   font-style: normal;
 }
 .sync-pill {
-  min-width: 0;
-  min-height: 26px;
+  box-sizing: border-box;
+  width: 30px;
+  height: 30px;
+  justify-content: center;
+  border: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2679,7 +2693,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
 }
-.save-button,
+.save-button { cursor: pointer; }
 .error-banner button {
   min-height: 36px;
   padding: 0 var(--wao-space-1);
@@ -2689,9 +2703,6 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove })
   color: var(--wao-text-2);
   font-size: var(--wao-font-help);
   cursor: pointer;
-}
-.save-button i {
-  margin-right: 5px;
 }
 .error-banner {
   display: flex;
@@ -2908,7 +2919,7 @@ summary:focus-visible {
   }
 }
 @media (pointer: fine) {
-  .sidebar-create button, .drawing-tidy-control :deep(.wao-button) {
+  .sidebar-create button {
     min-height: 30px;
     padding-block: 3px;
     gap: 4px;
@@ -2916,6 +2927,14 @@ summary:focus-visible {
   }
   .group-create, .group-toggle, .group-menu, .file-menu, .file-open, .save-button { min-height: 30px; }
   .group-menu, .file-menu { min-width: 30px; }
+}
+@media (pointer: coarse) {
+  .drawing-toolbar { height: 52px; }
+  .drawing-toolbar :is(.icon-button, .version-menu summary, .sync-pill) {
+    box-sizing: border-box;
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 @container app-main (max-width: 760px) {
   .file-sidebar {
@@ -2934,31 +2953,7 @@ summary:focus-visible {
     border: 0;
     background: var(--wao-mask-bg);
   }
-  .drawing-toolbar {
-    padding: var(--wao-space-1);
-    gap: 4px;
-  }
-  .title-block {
-    flex-basis: calc(100% - 56px);
-  }
-  .sync-pill {
-    order: 1;
-    flex-basis: 100%;
-    min-height: 28px;
-  }
-  .version-menu summary,
-  .icon-button,
-  .sidebar-head button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .version-popover {
-    left: 0;
-    right: auto;
-  }
-  .save-button {
-    margin-left: auto;
-  }
+  .sidebar-head button { min-width: 44px; min-height: 44px; }
   .error-banner span {
     flex-basis: calc(100% - 28px);
   }

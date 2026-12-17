@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   label: string
   currentKey?: string
   searching?: boolean
+  pagination?: { initial: number; step: number; label: string }
   iconOf?: (id: string) => string
   density?: 'compact' | 'comfortable'
 }>(), { searching: false, density: 'compact' })
@@ -20,7 +21,7 @@ const emit = defineEmits<{
 }>()
 const tree = ref<HTMLElement | null>(null)
 const focused = ref('')
-const renderLimit = ref(500)
+const renderLimit = ref(props.pagination?.initial ?? 500)
 const visibleNodes = computed(() => props.nodes.slice(0, renderLimit.value))
 const siblingPositions = computed(() => {
   const totals = new Map<string, number>(), positions = new Map<string, number>()
@@ -34,7 +35,7 @@ const siblingPositions = computed(() => {
 let typeAhead = '', lastTyped = 0
 const isExpanded = (node: DirectoryNode) => props.searching || props.expanded[node.key] !== false
 
-watch([() => props.label, () => props.searching], () => { renderLimit.value = 500 })
+watch([() => props.label, () => props.searching], () => { renderLimit.value = props.pagination?.initial ?? 500 })
 watch(visibleNodes, nodes => {
   if (!nodes.some(node => node.key === focused.value)) {
     const restoreFocus = !!tree.value?.contains(document.activeElement)
@@ -45,7 +46,7 @@ watch(visibleNodes, nodes => {
 
 function showMore() {
   const next = props.nodes[renderLimit.value]
-  renderLimit.value += 500
+  renderLimit.value += props.pagination?.step ?? 500
   if (next) void focusNode(next.key)
 }
 
@@ -84,7 +85,7 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
     case 'ArrowRight':
       if (node.hasChildren && !isExpanded(node)) emit('toggle', node.key, true)
       else if (props.nodes[index + 1]?.parent === node.key) {
-        if (index + 1 >= visibleNodes.value.length) renderLimit.value += 500
+        if (index + 1 >= visibleNodes.value.length) renderLimit.value += props.pagination?.step ?? 500
         target = props.nodes[index + 1]
       }
       break
@@ -113,30 +114,29 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
       :tabindex="focused === node.key ? 0 : -1" :data-tree-key="node.key" :title="node.title"
       :style="{ '--tree-depth': Math.min(node.depth, 8) }"
       @contextmenu.stop="emit('context', $event, node)" @focus="onFocus(node)" @pointerenter="preload(node)" @click="activate(node)" @keydown="onKey($event, node)">
-      <span class="tree-caret" aria-hidden="true" @click.stop="toggle(node)">
+      <span class="tree-caret" aria-hidden="true" @click.stop="node.hasChildren ? toggle(node) : activate(node)">
         <i v-if="node.hasChildren" :class="isExpanded(node) ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'" />
       </span>
-      <i class="node-icon" :class="[node.kind, node.kind === 'folder' ? (isExpanded(node) ? 'ri-folder-open-line' : 'ri-folder-line') : (iconOf?.(node.id) || 'ri-file-text-line')]" aria-hidden="true" />
+      <i v-if="node.kind === 'doc' && iconOf && iconOf(node.id) !== 'ri-file-text-line'" class="node-icon" :class="iconOf(node.id)" aria-hidden="true" />
       <span class="node-title"><slot name="title" :node="node">{{ node.title }}</slot></span>
       <slot name="suffix" :node="node" />
     </button>
   </div>
-  <WaoButton v-if="nodes.length > renderLimit" variant="ghost" class="directory-more" @click="showMore">显示更多目录（剩余 {{ nodes.length - renderLimit }} 项）</WaoButton>
+  <WaoButton v-if="nodes.length > renderLimit" variant="ghost" class="directory-more" @click="showMore">{{ pagination?.label ?? '显示更多目录' }}（剩余 {{ nodes.length - renderLimit }} 项）</WaoButton>
   </div>
 </template>
 
 <style scoped>
-.knowledge-tree { display: grid; gap: 2px; min-width: 0; }
+.knowledge-tree { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .knowledge-directory { min-width: 0; }
 .directory-more { width: 100%; margin-top: var(--wao-space-1); padding-inline: var(--wao-space-1); font-size: var(--wao-font-help); }
-.tree-node { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 34px; gap: 6px; padding: 4px 6px 4px calc(4px + var(--tree-depth) * var(--knowledge-tree-indent, 16px)); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); font: inherit; font-size: var(--wao-font-body); text-align: left; cursor: pointer; }
+.tree-node { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 36px; gap: 4px; padding: 4px 6px 4px min(var(--knowledge-tree-max-indent, 52%), calc(6px + var(--tree-depth) * var(--knowledge-tree-indent, 24px))); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); font: inherit; font-size: var(--wao-font-body); text-align: left; cursor: pointer; }
 .tree-node--comfortable { min-height: 40px; gap: var(--wao-space-1); }
 .tree-node:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .tree-node[aria-current='page'] { background: var(--wao-primary-soft); color: var(--wao-primary-text); font-weight: var(--wao-weight-heading); }
 .tree-node:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
-.tree-caret { display: inline-flex; align-items: center; justify-content: center; width: 16px; min-height: 24px; flex: 0 0 16px; }
+.tree-caret { display: inline-flex; align-items: center; justify-content: center; width: 20px; min-height: 28px; flex: 0 0 20px; color: var(--wao-text-weak); }
 .node-icon { flex: 0 0 auto; color: var(--wao-text-3); }
-.node-icon.folder { color: var(--wao-warning-strong); }
 .tree-node[aria-current="page"] .node-icon { color: var(--wao-primary-text); }
 .node-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (pointer: coarse) { .tree-node { min-height: 44px; } }

@@ -153,11 +153,12 @@ describe('TODO 四象限', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('选择象限只改优先级，保存成功后位置与详情入口一致', async () => {
+  it('拖到其他象限只改优先级，保存成功后位置与详情入口一致', async () => {
     const data = useDataStore()
     const before = JSON.stringify({ ...data.tasks[0], pr: null, activity: [] })
     const wrapper = mountQuadrants()
-    await wrapper.get('select[aria-label="调整象限 任务0"]').setValue('P1')
+    await wrapper.get('[aria-label="任务：任务0"]').trigger('dragstart')
+    await wrapper.findAll('.quadrant')[1]!.trigger('drop')
     await flushPromises()
     expect(data.tasks[0]!.pr).toBe('P1')
     expect(JSON.stringify({ ...data.tasks[0], pr: null, activity: [] })).toBe(before)
@@ -274,8 +275,9 @@ describe('TODO 四象限', () => {
       return new Promise<void>((resolve) => { finish = resolve })
     })
     const wrapper = mountQuadrants()
-    await wrapper.get('select[aria-label="调整象限 任务0"]').setValue('P3')
-    expect(wrapper.get('select[aria-label="调整象限 任务0"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[aria-label="任务：任务0"]').trigger('dragstart')
+    await wrapper.findAll('.quadrant')[3]!.trigger('drop')
+    expect(wrapper.get('[aria-label="任务：任务0"]').attributes('draggable')).toBe('false')
     state.value = 'error'
     finish?.()
     await flushPromises()

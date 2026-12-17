@@ -151,6 +151,8 @@ wao tools call list_open_tasks --input '{"limit":5}'
 
 小记和标签仅限令牌所属成员，`notes list` 无需指定作者。聊天分享不会给 CLI 增加原件或聊天附件权限。
 
+新建知识库默认为空。使用 `wao knowledge create --name "资料库"` 后，可用返回的知识库 ID 执行 `wao folders create --kb-id KB_ID --name "研究"`，再向分组添加文档。两步分别需要 `create_knowledge_base` 和 `create_folder` 授权。
+
 常用子命令覆盖工作区项目、任务、子任务、知识库、文档、小记、标签、模板、检索及日安排，详见 `wao help`。参数名直接取自服务端实时工具 schema，例如 `project_id` 对应 `--project-id`。`wao tools describe NAME` 和业务命令的 `--help` 展示当前令牌可见的字段、类型和必填条件；尚未部署或无权使用的工具明确拒绝。复杂参数使用 `--input-file`，`--input-file -` 从标准输入读取 JSON 对象。工具新增后，可先用 `wao tools list` 和 `wao tools call NAME --input-file payload.json` 调用，再为常用操作增加子命令。
 
 列表默认以表格显示；分页对象显示 `items`、总数量、偏移及是否还有下一页，`--output json` 保留原始分页对象，适合管道和脚本。错误写入标准错误并返回非零退出码。CLI 不自动重试写入；如遇超时，应先查询 WAO 当前状态。`wao --version` 查看 CLI 版本，`wao doctor` 或 `wao auth status` 查询连接、当前可用工具与授权入口；只有快照授权了 `get_workspace_info` 才会读取成员身份、权限和服务版本。旧服未提供或当前令牌未授权身份工具时明确提示身份不可查询，连接检测仍可成功，不探测未授权工具。

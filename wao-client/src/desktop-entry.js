@@ -4,6 +4,10 @@ import { protectUiWindow } from './mac/uiWindows'
 import { getCurrentWindow, LogicalSize, LogicalPosition } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 
+// Suppress WebKit's menu even when a control stops bubbling. Keep dispatching
+// the event so the workspace and editors can still show their own actions.
+window.addEventListener('contextmenu', event => event.preventDefault(), true)
+
 const params = new URLSearchParams(location.search)
 
 if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('drawing-')) {

@@ -36,7 +36,8 @@ describe('项目只汇总任务关联的文档', () => {
 
   async function makeDoc(title: string) {
     const kb = await data.addKb({ name: '独立知识库' })
-    const id = await data.addDoc(kb!.id, kb!.folders[0]!.id)
+    const folder = await data.addFolder(kb!.id, '资料')
+    const id = await data.addDoc(kb!.id, folder!)
     data.docs[id!]!.title = title
     return { id: id!, kb: kb! }
   }

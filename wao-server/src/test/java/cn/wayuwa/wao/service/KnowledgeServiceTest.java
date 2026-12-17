@@ -1174,14 +1174,14 @@ class KnowledgeServiceTest {
     }
 
     @Test
-    void createKbSeedsDefaultFolder() {
+    void createKbLeavesDirectoryEmpty() {
         when(kbMapper.selectCount(null)).thenReturn(0L);
 
         KbDto dto = service.createKb(new CreateKbRequest("新知识库", "简介", null, null, null, null, null));
 
         assertThat(dto.id()).startsWith("kb");
-        assertThat(dto.folders()).hasSize(1);
-        assertThat(dto.folders().get(0).name()).isEqualTo("文档");
+        assertThat(dto.folders()).isEmpty();
+        verify(folderMapper, never()).insert(any(KbFolderEntity.class));
         assertThat(dto.notes()).isFalse();
     }
 

@@ -1,4 +1,5 @@
 import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { provideContentTabClose } from './contentTabClose'
 import { useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
@@ -80,7 +81,25 @@ export function useShortcuts() {
   let goPending = false
   let goTimer: ReturnType<typeof setTimeout> | null = null
 
+  const closeContentTab = provideContentTabClose()
+  // WebKit 不一定会把点击过的按钮设为 activeElement，鼠标和键盘都要跟踪。
+  let selected: HTMLElement | null = null
+  function selectScope(event: Event) {
+    if (!(event.target instanceof Element)) return
+    const scope = event.target.closest<HTMLElement>('[data-wao-page], [data-wao-frame]')
+    if (scope) selected = scope
+  }
+  watch(router.currentRoute, () => { selected = null })
+
   function closeActiveTab(event?: Event) {
+    const scope = selected?.isConnected ? selected : null
+    if (scope?.hasAttribute('data-wao-frame')) return
+    const floatingKey = scope?.classList.contains('floating') ? scope.dataset.waoPage : undefined
+    // 原生窗口同步读取取消状态，不能等保存或路由守卫完成。
+    if (closeContentTab(floatingKey ?? tabs.activeKey) || floatingKey) {
+      event?.preventDefault()
+      return
+    }
     const next = tabs.close(tabs.activeKey)
     if (!next) return
     // Mac 主窗口收到取消信号后保留窗口；首页没有可关闭的页签。
@@ -101,9 +120,10 @@ export function useShortcuts() {
       return
     }
     // ⌘/Ctrl+W：关闭当前页签，替代关闭浏览器标签页。
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w') {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'w') {
+      if (e.defaultPrevented || e.isComposing) return
       e.preventDefault()
-      closeActiveTab()
+      if (!e.repeat) closeActiveTab()
       return
     }
     if (!ui.modal && !ui.searchOpen && !ui.helpOpen) {
@@ -157,7 +177,11 @@ export function useShortcuts() {
     }
   }
 
-  onMounted(() => window.addEventListener('keydown', onKey))
+  onMounted(() => {
+    window.addEventListener('pointerdown', selectScope, true)
+    window.addEventListener('focusin', selectScope, true)
+    window.addEventListener('keydown', onKey)
+  })
   onMounted(() => window.addEventListener('wao-close-active-tab', closeActiveTab))
   onMounted(() => void shortcutSettings.load())
   const stopMemberWatch = watch(
@@ -165,6 +189,8 @@ export function useShortcuts() {
     () => void shortcutSettings.load(true),
   )
   onBeforeUnmount(() => {
+    window.removeEventListener('pointerdown', selectScope, true)
+    window.removeEventListener('focusin', selectScope, true)
     window.removeEventListener('keydown', onKey)
     window.removeEventListener('wao-close-active-tab', closeActiveTab)
     stopMemberWatch()

@@ -461,9 +461,7 @@ onBeforeUnmount(() => {
             <span class="im-grow"
               ><b class="im-clip">{{ name(r) }} <i v-if="r.flagged" class="ri-flag-line" /> <small v-if="r.label">{{ r.label }}</small></b
               ><small class="im-clip">{{
-                store.state.calls.some((c) => c.roomId === r.id)
-                  ? '通话中 · 点击进入'
-                  : store.roomPreview(r) || '开始聊天吧'
+                store.roomPreview(r) || '开始聊天吧'
               }}</small></span
             >
             <span class="im-end"

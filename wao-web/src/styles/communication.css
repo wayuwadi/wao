@@ -304,17 +304,18 @@
   padding: 6px 10px;
   cursor: pointer;
 }
-/* 私聊中双方的喝水记录分列两侧，空间不足时整组移至下一行。 */
-.im-top:has(.im-device) {
+/* 私聊中双方的喝水记录上下对齐，空间不足时整组移至下一行。 */
+.im-top:has(.im-water) {
+  flex: none;
   container: water-heading / inline-size;
   flex-wrap: wrap;
   row-gap: 0;
 }
-@container water-heading (min-width: 880px) {
+@container water-heading (min-width: 510px) {
   .im-title-wrap:has(+ .im-water) {
     container-type: normal;
     flex: 0 1 auto;
-    max-width: calc(100% - 620px);
+    max-width: calc(100% - 360px);
   }
 }
 @container water-heading (max-width: 385px) {
@@ -1127,11 +1128,6 @@
   }
 }
 
-@container im-workspace (max-width:760px) {
-  .im button.im-wide {
-    display: none;
-  }
-}
 @container (max-width:400px) {
   .im button.im-ai span {
     display: none;
@@ -1168,7 +1164,7 @@
 .im-receipt-members section { max-height: 220px; overflow: auto; padding: 4px 10px; }
 .im-receipt-members section + section { border-left: 1px solid var(--wao-line); }
 .im-receipt-members section div { margin-top: 8px; }
-.im-message:has(.im-bubble-line:hover, .im-bubble-line:focus-within, .im-hover-tools:has([aria-expanded='true'])) { position: relative; z-index: 4; }
+.im-message:is(:hover, :focus-within, :has(.im-hover-tools [aria-expanded='true'])) { position: relative; z-index: 4; }
 .im-hover-tools { position: absolute; z-index: 6; top: 0; left: 0; width: max-content; display: flex; align-items: center; line-height: 1; white-space: nowrap; opacity: 0; pointer-events: none; background: var(--wao-bg-card); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); box-shadow: var(--wao-shadow-sm); }
 .own .im-hover-tools { left: auto; right: 0; }
 .im-hover-tools::before { content: ''; position: absolute; inset: -6px; z-index: -1; }
@@ -1185,7 +1181,7 @@
 .im .im-hover-tools button + button { border-inline-start: 1px solid var(--wao-line); }
 .im-hover-tools.beside::before { inset-inline-start: -12px; }
 .own .im-hover-tools.beside::before { inset-inline: -6px -30px; }
-.im-bubble-line:hover .im-hover-tools, .im-bubble-line:focus-within .im-hover-tools, .im-hover-tools:hover, .im-hover-tools:has([aria-expanded='true']) {
+.im-message:hover .im-hover-tools, .im-message:focus-within .im-hover-tools, .im-hover-tools:has([aria-expanded='true']) {
   transition: opacity .12s ease;
   left: var(--tools-left, 0);
   top: var(--tools-top, 0);

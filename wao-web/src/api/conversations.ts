@@ -248,23 +248,6 @@ export interface Ring {
   video: boolean
   count: number
 }
-export interface Peer {
-  endpoint: string
-  memberId: string
-  video: boolean
-  description: string | null
-}
-export const joinCall = (id: string, video: boolean) =>
-  data<{ endpoint: string; servers: RTCIceServer[] }>(
-    http.post(path + '/' + id + '/call', null, { params: { video } }),
-  )
-export const callState = (
-  id: string,
-  endpoint: string,
-  signal?: { recipient: string; description: string },
-) => data<Peer[]>(http.put(path + '/' + id + '/call/' + endpoint, signal))
-export const endCall = (id: string, endpoint: string) =>
-  data<void>(http.delete(path + '/' + id + '/call/' + endpoint))
 export interface GroupLink {
   id: string
   title: string

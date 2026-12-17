@@ -1,5 +1,5 @@
 import { toRaw } from "vue";
-import { clone, create, seconds, type Row, type Kind } from "./sync";
+import { clone, create, seconds, uid, type Row, type Kind } from "./sync";
 import type {
   AxiosInstance,
   AxiosAdapter,
@@ -69,7 +69,8 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       (r) => visible(r) && r.value.parent === id && r.value.kind === "doc",
     );
     const ids = new Set([
-      v.folder || "f-" + id,
+      ...(raw.folders ?? []).map((folder: Data) => folder.id),
+      ...(v.folder ? [v.folder] : []),
       ...docs.map((r) => r.value.folder || v.folder || "f-" + id),
     ]);
     return {
@@ -246,7 +247,10 @@ export async function writeLocal(
   const note = domain === "docs" && id === "notes" && extra && method === "put";
   const taskOp =
     domain === "tasks" && extra === "operations" && op && method === "put";
-  if (!kinds[domain] || (extra && !note && !taskOp))
+  const localFolder = host.account!.accountId === "local" &&
+    domain === "kbs" && extra === "folders" &&
+    ((method === "post" && !op) || (method === "patch" && !!op));
+  if (!kinds[domain] || (extra && !note && !taskOp && !localFolder))
     throw Error("此操作需要联网，输入已保留");
   const old = host.rows.find(
     (r) =>
@@ -254,6 +258,22 @@ export async function writeLocal(
       kinds[domain].includes(r.value.kind) &&
       r.value.id === (note ? extra : id),
   );
+  if (localFolder) {
+    if (!old) throw Error("未找到知识库");
+    const name = data.name?.trim();
+    if (!name || name.length > 120) throw Error("请输入 1 到 120 个字符的分组名称");
+    const row = clone(old);
+    const folders: Data[] = webRow(row, host.rows, user.id).folders;
+    const folder = op ? folders.find((item) => item.id === op) : { id: uid(), name, docs: [] };
+    if (!folder) throw Error("未找到分组");
+    folder.name = name;
+    if (!op) folders.push(folder);
+    row.value.folder ??= folder.id;
+    row.web = { ...row.web, folders };
+    row.dirty = true;
+    await host.persist([row]);
+    return folder;
+  }
   if (note && old) return webRow(old, host.rows, user.id);
   if (taskOp) {
     if (data.accountId !== host.account!.accountId || data.task?.id !== id)
@@ -279,7 +299,12 @@ export async function writeLocal(
   const kind = old?.value.kind || (note ? "note" : kinds[domain][0]);
   const parentId = data.kbId || data.project || old?.value.parent;
   const parent = host.rows.find((r) => visible(r) && r.value.id === parentId);
-  if (kind === "doc" && !parent) throw Error("请先下载所属知识库");
+  if (kind === "doc" && !old) {
+    if (parent?.value.kind !== "kb") throw Error("请先下载所属知识库");
+    const folders: Data[] = webRow(parent, host.rows, user.id).folders;
+    if (!folders.some((folder) => folder.id === (data.folderId ?? parent.value.folder)))
+      throw Error("请先创建或选择知识库分组");
+  }
   if (old?.blocked) throw Error("本机修改已保留，正在等待同步，请稍后重试");
   if (kind === "kb" && old) throw Error("知识库权限和目录管理需要联网");
   if (
@@ -328,7 +353,6 @@ export async function writeLocal(
       row.deadline = old?.deadline || parent?.deadline || seconds() + 604800;
     }
   }
-  if (kind === "kb" && !old) v.folder = "f-" + v.id;
   if (data.content) v.rich = data.content;
   v.body =
     data.content?.markdown ??

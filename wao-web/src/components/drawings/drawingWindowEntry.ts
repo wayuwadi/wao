@@ -71,7 +71,7 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
   if (!editor.value) throw Error('无法挂载草图')
   window.addEventListener('wao-close-active-tab', event => {
     event.preventDefault()
-    void dock()
+    if (!closing && !editor.value?.closeActiveDrawing?.()) void dock()
   })
   window.addEventListener('wao-dock-drawings', dock)
   protect(save)

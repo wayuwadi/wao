@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { usePreferenceStore } from '@/stores/preferences'
 import { computed, provide, ref, watch } from 'vue'
+import { pageKey as contentPageKey } from '@/composables/contentTabClose'
 import { pageVisibleKey } from '@/composables/pageVisibility'
 import { useFloatingDrag } from '@/composables/floatingDrag'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 
 const props = defineProps<{ pageKey: string; label: string; floating: boolean; visible: boolean }>()
+provide(contentPageKey, props.pageKey)
 provide(pageVisibleKey, computed(() => props.visible))
 defineEmits<{ dock: [] }>()
 const windows = useFloatingTabsStore()
@@ -73,6 +75,7 @@ function startDrag(event: PointerEvent) {
       :inert="pageKey === 'drawings' && drawings.moving"
       v-show="visible"
       class="tab-page-window"
+      :data-wao-page="pageKey"
       :data-page-layout="preferences.pageLayoutStyle"
       :class="{ floating, dragging, 'tab-visible': visible }"
       :style="windowStyle"

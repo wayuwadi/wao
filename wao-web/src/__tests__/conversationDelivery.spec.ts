@@ -1324,6 +1324,7 @@ describe('聊天发送与阅读', () => {
     await start()
     await w.setProps({ people: waterPeople })
     const button = w.get('[aria-label="我喝水了"]')
+    expect(w.findAll('.im-water .water-person button').map(b => b.text())).toEqual(['提醒喝水', '我喝水了'])
     const status = () => w.get('.im-water').text()
     expect(status()).toContain('6/8 08:05')
     await button.trigger('click')
@@ -1680,6 +1681,14 @@ describe('聊天发送与阅读', () => {
     const focus = vi.spyOn(draft.element, 'focus')
     const reply = w.get('[data-seq="1"] .im-hover-tools .im-quick-reply')
 
+    expect(w.find('[aria-label="语音通话"], [aria-label="视频通话"]').exists()).toBe(false)
+    const row = w.get('[data-seq="1"]')
+    const tools = row.get<HTMLElement>('.im-hover-tools').element
+    Object.defineProperty(tools, 'offsetWidth', { value: 140 })
+    const measure = vi.spyOn(row.get('.im-bubble-line').element, 'getBoundingClientRect')
+    await row.trigger('pointerenter')
+    expect(measure).toHaveBeenCalled()
+    expect(tools.style.getPropertyValue('--tools-left')).toMatch(/px$/)
     expect(reply.text()).toBe('引用回复')
     await reply.trigger('click')
     expect(w.get('.im-quote-compose strong').text()).toBe('另一人')

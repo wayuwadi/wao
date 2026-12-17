@@ -43,7 +43,8 @@ describe('data store · 项目知识库', () => {
     const kb = await data.addKb({ name: '独立资料', project: 'p-old' })
     expect(kb!.project).toBeNull()
     kb!.project = 'p-old'
-    const id = await data.addDoc(kb!.id, kb!.folders[0]!.id)
+    const folder = await data.addFolder(kb!.id, '资料')
+    const id = await data.addDoc(kb!.id, folder!)
     expect(data.docById(id!)!.links).toEqual([])
     await data.deleteProject('p-old')
     expect(data.kbById(kb!.id)).toBeDefined()

@@ -21,7 +21,6 @@ import { copyImageWithToast } from '@/utils/imageClipboard'
 import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
-import { useRoomCall } from '@/stores/roomCall'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { openLookup } from '@/composables/lookup'
@@ -551,7 +550,7 @@ function extras(event: MouseEvent) {
   toolActions(event,'添加',[
     { id:'image',label:'发送图片',icon:'ri-image-line',run:() => pick('image/*') },
     { id:'file',label:'发送文件',icon:'ri-attachment-line',run:() => pick('') },
-    { id:'voice',label:'录制语音',icon:'ri-mic-line',disabled:!!calls.active || waiting.value || !!attachments.value.length,run:voice },
+    { id:'voice',label:'录制语音',icon:'ri-mic-line',disabled:waiting.value || !!attachments.value.length,run:voice },
   ])
 }
 const forwarding = ref<im.Message>(),
@@ -606,12 +605,6 @@ const draft = ref(''),
 let alive = true,
   request = 0,
   readTo = props.room.readSeq
-const calls = useRoomCall()
-const call = computed(() => !!calls.active && !calls.mini)
-const offer = computed(() => store.state.calls.find((c) => c.roomId === id))
-function startCall(video: boolean) {
-  calls.open({ id, title: props.title, people: props.people, video })
-}
 const recording = ref(false),
   waiting = ref(false),
   elapsed = ref(0)
@@ -707,7 +700,7 @@ async function voice() {
     stopVoice()
     return
   }
-  if (calls.active || waiting.value || attachments.value.length) return
+  if (waiting.value || attachments.value.length) return
   waiting.value = true
   failure.value = ''
   let voiceStream: MediaStream | undefined
@@ -1250,7 +1243,6 @@ function readingSurface(interacting = false) {
     !drawerCoversStream() &&
     !groupTabActive.value &&
     !expanded.value &&
-    !call.value &&
     !!stream.value?.getClientRects().length
   )
 }
@@ -1262,16 +1254,18 @@ function resetIntent() {
   intentUntil = 0
   clearTimeout(readTimer)
 }
-let activeBubble: HTMLElement | undefined
+let activeMessageRow: HTMLElement | undefined
 function placeTools(event?: Event) {
-  if (event?.currentTarget instanceof HTMLElement) activeBubble = event.currentTarget
-  const line = activeBubble
+  if (event?.currentTarget instanceof HTMLElement) activeMessageRow = event.currentTarget
+  const row = activeMessageRow
   const list = stream.value
-  if (!line || !list) return
-  if (!event && (!line.isConnected || !line.matches(':hover, :focus-within, :has(.im-hover-tools [aria-expanded="true"])'))) {
-    activeBubble = undefined
+  if (!row || !list) return
+  if (!event && (!row.isConnected || !row.matches(':hover, :focus-within, :has(.im-hover-tools [aria-expanded="true"])'))) {
+    activeMessageRow = undefined
     return
   }
+  const line = row.querySelector<HTMLElement>('.im-bubble-line')
+  if (!line) return
   const tools = line.querySelector<HTMLElement>('.im-hover-tools')
   if (!tools || !tools.offsetWidth) return
   const rect = list.getBoundingClientRect()
@@ -1386,7 +1380,7 @@ async function focusComposer({ showMessages = false, atEnd = false, revealMessag
     drawer.value = ''
     await nextTick()
   }
-  if (!active() || !props.visible || groupTabActive.value || drawerCoversStream() || call.value || urgentOpen.value) return
+  if (!active() || !props.visible || groupTabActive.value || drawerCoversStream() || urgentOpen.value) return
   if (formatted.value) rich.value?.focus(atEnd ? 'end' : undefined)
   else if (editor.value) {
     editor.value.focus({ preventScroll: true })
@@ -2219,7 +2213,7 @@ function updateReadingLock() {
   }
 }
 watch(previewSource, updateReadingLock, { flush: 'post' })
-watch([away, drawer, groupTabActive, expanded, call, () => props.visible, () => router.currentRoute.value.fullPath], () => {
+watch([away, drawer, groupTabActive, expanded, () => props.visible, () => router.currentRoute.value.fullPath], () => {
   syncStreamVisibility()
   updateReadingLock()
   autoReadVisible()
@@ -2263,7 +2257,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !call && !groupTabActive && !expanded ? room.id : undefined">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
@@ -2330,30 +2324,11 @@ onBeforeUnmount(() => {
         </WaoPopover>
       </div>
       <DirectWaterStatus v-if="peer" :key="room.id" :room="room" :peer="peer" :mine="selfParticipant" />
-      <button
-        class="im-icon im-wide"
-        aria-label="语音通话"
-        :disabled="recording || waiting || !!calls.active"
-        @click="startCall(false)"
-      >
-        <WaoActionIcon icon="ri-phone-line" tone="success" />
-      </button>
-      <button
-        class="im-icon im-wide"
-        aria-label="视频通话"
-        :disabled="recording || waiting || !!calls.active"
-        @click="startCall(true)"
-      >
-        <WaoActionIcon icon="ri-video-on-line" tone="success" />
-      </button>
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">
         <WaoActionIcon icon="ri-more-fill" />
       </button>
     </header>
     <GroupConversationTabs v-if="!room.direct" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
-    <button v-if="offer && !calls.active" class="im-more" :disabled="recording || waiting" @click="startCall(offer.video)">
-      {{ offer.count }} 人正在通话 · 加入{{ offer.video ? '视频' : '语音' }}
-    </button>
     <div
       ref="stream"
       class="im-scroll im-grow im-stream"
@@ -2386,6 +2361,7 @@ onBeforeUnmount(() => {
           :aria-label="m.author + ' · ' + time(m.createdAt)"
           @contextmenu="!isFailedPending(pending) && showMessageMenu($event, m, pending)"
           class="im-message"
+          @pointerenter="placeTools" @focusin="placeTools"
           :class="{
             own: mine(m),
             continued,
@@ -2419,10 +2395,10 @@ onBeforeUnmount(() => {
               @change="changeMessageEdit"
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
             <template v-else>
-              <div class="im-bubble-line" @pointerenter="placeTools" @focusin="placeTools">
+              <div class="im-bubble-line">
                 <WaterMessageEffect v-if="room.direct && !pending && m.body === drinkBody && m.richBody === drinkHtml"
                   :scope="JSON.stringify([account, me, id, room.joinedSeq])" :seq="m.seq"
-                  :visible="visible && !expanded && !call && !previewSource && !urgentOpen && !streamCovered" />
+                  :visible="visible && !expanded && !previewSource && !urgentOpen && !streamCovered" />
                 <div class="im-bubble" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">

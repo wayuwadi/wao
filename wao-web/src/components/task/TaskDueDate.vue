@@ -4,8 +4,8 @@ import CellMenu from './CellMenu.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 
-const props = defineProps<{ due?: string | null; today:string; completed?:boolean; disabled?:boolean; missingCount?:number; bulkBusy?:boolean; compact?:boolean; label?:string; accessibleLabel?:string }>()
-const emit = defineEmits<{ change:[date:string]; fillMissing:[] }>()
+const props = defineProps<{ due?: string | null; today:string; completed?:boolean; disabled?:boolean; compact?:boolean; label?:string; accessibleLabel?:string }>()
+const emit = defineEmits<{ change:[date:string] }>()
 const anchor = ref<HTMLElement | null>(null), calendar = ref<HTMLElement | null>(null)
 const open = ref(false), draft = ref(''), month = ref('')
 const info = computed(() => deadlineInfo(props.due, props.today, props.completed))
@@ -54,7 +54,6 @@ function clear() { emit('change', ''); close() }
         <button v-for="day in days" :key="day" :data-day="day" :aria-label="day" :aria-pressed="draft === day" :aria-current="day === today ? 'date' : undefined" :tabindex="day === draft || (!draft.startsWith(month) && day === month + '-01') ? 0 : -1" :class="{ selected:draft === day, outside:!day.startsWith(month), today:day === today }" @click="choose(day)" @keydown="navigate($event, day)">{{ Number(day.slice(8,10)) }}</button>
       </div>
       <div class="date-footer"><WaoButton v-if="due" variant="ghost" @click="clear">清除</WaoButton><WaoButton variant="ghost" @click="close">取消</WaoButton><WaoButton variant="primary" @click="save">确定</WaoButton></div>
-      <WaoButton v-if="missingCount" class="fill-defaults" variant="ghost" :disabled="bulkBusy" @click="emit('fillMissing'); close()">为所有项目补齐默认日期（{{ missingCount }}）</WaoButton>
     </section>
   </CellMenu>
 </template>
@@ -79,7 +78,6 @@ function clear() { emit('change', ''); close() }
 .calendar-grid button.today { outline:1px solid var(--wao-primary); outline-offset:-2px; }
 .calendar-grid button:hover { background:var(--wao-primary-soft); }
 .calendar-grid button.selected { background:var(--wao-primary); color:var(--wao-on-primary); }
-.fill-defaults { width:100%; margin-top:var(--wao-space-1); white-space:normal; font-size:var(--wao-font-caption); }
 .date-footer { margin-top:var(--wao-space-2); }
 button:focus-visible { outline:2px solid var(--wao-primary); outline-offset:1px; }
 @media (pointer:coarse) { .calendar-grid button,.due-trigger { min-height:44px; } }

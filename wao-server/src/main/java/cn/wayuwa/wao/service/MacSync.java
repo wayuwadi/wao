@@ -252,7 +252,15 @@ public class MacSync {
         }
         var blocks = List.of(new DocBlockDto(null, null, body, null, null));
         if (base == null) return switch (v.kind()) {
-            case "kb" -> kb(knowledge.createKb(new CreateKbRequest(title, body, null,null,null,null,null)), member);
+            case "kb" -> {
+                KbDto created = knowledge.createKb(new CreateKbRequest(title, body, null,null,null,null,null));
+                // 已在旧版 Mac 离线建立的库携带本机目录编号，其待同步文档仍依赖该目录的映射。
+                if (id.matches("local-[0-9a-f]{32}") && ("f-" + id).equals(v.folder())) {
+                    knowledge.createFolder(created.id(), new CreateFolderRequest("文档"));
+                    created = knowledge.getKb(created.id());
+                }
+                yield kb(created, member);
+            }
             case "note" -> doc(knowledge.createNote(new CreateNoteRequest(title, blocks, v.rich(), null, false, false, false), member), member);
             case "doc" -> {
                 if (KnowledgeService.NOTES_KB_ID.equals(v.parent())) throw new BadRequestException("请选择普通知识库");

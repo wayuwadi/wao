@@ -43,6 +43,8 @@ test('Windows 真正使用 DPAPI 加密存取及删除，隔离于用户凭据�
   }
 })
 const ALL_TOOLS = [
+  { name: 'create_knowledge_base', inputSchema: { properties: { name: { type: 'string' } }, required: ['name'] }, annotations: { readOnlyHint: false } },
+  { name: 'create_folder', inputSchema: { properties: { kb_id: { type: 'string' }, name: { type: 'string' } }, required: ['kb_id', 'name'] }, annotations: { readOnlyHint: false } },
   { name: 'update_project', inputSchema: { properties: { project_id: { type: 'string' }, due: { type: 'string' } }, required: ['project_id'] }, annotations: { readOnlyHint: false } },
   { name: 'update_subtask_status', inputSchema: { properties: { task_id: { type: 'string' }, subtask_id: { type: 'string' }, status: { type: 'string' }, expected_subtask_version: { type: 'string' } }, required: ['task_id', 'subtask_id', 'status', 'expected_subtask_version'] }, annotations: { readOnlyHint: false } },
   { name: 'list_projects', inputSchema: { properties: {}, required: [] }, annotations: { readOnlyHint: true } },
@@ -51,6 +53,14 @@ const ALL_TOOLS = [
   { name: 'update_document', inputSchema: { properties: { document_id: { type: 'string' }, blocks: { type: 'array' }, expected_rev: { type: 'integer' } }, required: ['document_id'] }, annotations: { readOnlyHint: false } },
   { name: 'future_tool', inputSchema: { properties: { value: { type: 'string' } }, required: ['value'] }, annotations: { readOnlyHint: true } },
 ]
+
+test('用户分别创建空白知识库和首个分组', async () => {
+  const options = { tokenProvider: async () => 'good-token', stdout: output().stream }
+  await run(['knowledge', 'create', '--name', '资料库', '--url', url], options)
+  assert.deepEqual(lastCall, { name: 'create_knowledge_base', arguments: { name: '资料库' } })
+  await run(['folders', 'create', '--kb-id', 'kb1', '--name', '研究', '--url', url], options)
+  assert.deepEqual(lastCall, { name: 'create_folder', arguments: { kb_id: 'kb1', name: '研究' } })
+})
 
 test('项目截止日期通过已发现工具发送，省略与空串保持不同语义', async () => {
   for (const [flags, expected] of [

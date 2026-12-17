@@ -280,13 +280,6 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
                 <button v-if="!busy(task.id) && !data.taskConflicts[sourceId(task.id)]" @click="save(task.id)">重试保存</button>
               </div>
             </div>
-            <label v-if="!customized && !isChild(task.id)" class="quadrant-move" title="移动到其他象限">
-              <i class="ri-arrow-left-right-line"></i>
-              <select :value="task.pr" :aria-label="`调整象限 ${task.title}`" :disabled="busy(task.id)"
-                @change="setPriority(task.id, ($event.target as HTMLSelectElement).value as Priority)">
-                <option v-for="option in TASK_QUADRANTS" :key="option.priority" :value="option.priority">{{ option.label }}</option>
-              </select>
-            </label>
             <button type="button" class="quadrant-more" :aria-label="`更多任务操作：${task.title}`" aria-haspopup="menu" @click="openTaskMenu($event, task.id)"><i class="ri-more-line"></i></button>
           </article>
           <div v-if="!section.tasks.length" class="quadrant-empty">
@@ -348,7 +341,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 button, select { font: inherit; color: var(--wao-text); }
 button { cursor: pointer; }
 button:disabled { opacity: .5; cursor: wait; }
-button:focus-visible, .quadrant-move:focus-within { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .quadrant-toolbar button, .quadrant-save button, .quadrant-empty button { border: 0; border-radius: 5px; background: transparent; padding: 5px 6px; color: var(--wao-text-weak); }
 .quadrant-toolbar button:hover, .quadrant-empty button:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
 .quadrants { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -391,9 +384,6 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-due { flex-shrink: 0; }
 .quadrant-project { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quadrant-project i { margin-right: 3px; }
-.quadrant-move { position: relative; flex: 0 0 26px; height: 26px; display: grid; place-items: center; color: var(--wao-text-weak); border-radius: 5px; opacity: .4; }
-.quadrant-move select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.quadrant-task:hover .quadrant-move, .quadrant-move:focus-within { opacity: 1; background: var(--wao-bg-hover-2); }
 .quadrant-save { display: flex; align-items: center; gap: 6px; flex: none; }
 .quadrant-save :deep(.hint.ok) { font-size: 0; gap: 0; }
 .quadrant-save :deep(.hint.ok i) { font-size: 13px; }
@@ -438,8 +428,6 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   .quadrant-task-body { gap: 3px; }
   .quadrant-task { min-height: 44px; }
   .quadrant-more { width: 24px; min-height: 32px; }
-  .quadrant-move { display:none; }
-  .quadrants.expanded .quadrant-move { display:flex; }
   .quadrant-toolbar { font-size: var(--wao-font-caption); }
   .quadrant-toolbar button { min-height: 34px; }
   .quadrants.expanded header { flex-wrap: nowrap; }

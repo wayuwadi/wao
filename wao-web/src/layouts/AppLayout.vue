@@ -518,7 +518,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   >
     <MobileShellMenu :open="isMobile && mobileMenuOpen" @close="closeMobileMenu" />
     <Teleport defer to="#mobile-navigation-slot" :disabled="!isMobile">
-      <SideNav @open-search="openSearch" @navigate="mobileMenuOpen = false">
+      <SideNav data-wao-frame @open-search="openSearch" @navigate="mobileMenuOpen = false">
         <template #tools>
           <GlobalToolsMenu />
         </template>

@@ -4,6 +4,7 @@ import { reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, routerKey, routeLocationKey } from 'vue-router'
 import { pageVisibleKey } from '@/composables/pageVisibility'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useDataStore } from '@/stores/data'
 import DrawingsView from '@/views/DrawingsView.vue'
 import DrawingCanvas from '@/components/drawings/DrawingCanvas.vue'
@@ -178,7 +179,9 @@ describe('个人草图优化', () => {
       expect(data.kbs[0]!.folders[0]!.docs).toEqual(['d'])
       expect(data.docById('d')?.drawingId).toBe('dr1')
       expect(w.get('.knowledge-link').text()).toContain('在知识库定位')
-      expect(w.get('.file-open').text()).toContain('设计库')
+      expect(w.get('.file-open').text()).toBe('测试草图')
+      await w.get('[aria-label="搜索草图"]').setValue('设计库')
+      expect(w.get('.file-open').text()).toBe('测试草图')
       expect(createDrawing).not.toHaveBeenCalled()
     } finally { w.unmount() }
   })
@@ -246,7 +249,10 @@ describe('个人草图优化', () => {
     await flushPromises()
     wrapper.findComponent(DrawingCanvas).vm.$emit('ready', { hasSelection: () => hasSelection, prepare })
     await flushPromises()
-    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    expect(wrapper.get('.drawing-toolbar').text()).not.toMatch(/智能排版|已保存到账号/)
+    await wrapper.get('.drawing-toolbar [aria-label="更多操作"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="智能排版"]')!.click()
     await vi.dynamicImportSettled()
     await flushPromises()
     expect(prepare).toHaveBeenCalledWith(
@@ -566,6 +572,35 @@ describe('个人草图优化', () => {
     wrapper.unmount()
   })
 
+  it('Mac 工具栏和拖出的页签打开独立窗口，取消拖动不切换画布', async () => {
+    const files = [drawing(), drawing({ id: 'dr2', title: '另一张草图' })]
+    vi.mocked(fetchDrawings).mockResolvedValue(files)
+    vi.mocked(fetchDrawing).mockImplementation(async id => files.find(file => file.id === id)!)
+    vi.stubGlobal('waoDesktop', { drawingWindow: vi.fn() })
+    const host = useDrawingWindow()
+    const open = vi.spyOn(host, 'open').mockResolvedValue(undefined)
+    const wrapper = mount(DrawingsView, { attachTo: document.body })
+    try {
+      await flushPromises()
+      await wrapper.get('[aria-label="在独立窗口打开草图"]').trigger('click')
+      expect(open).toHaveBeenCalledOnce()
+      await wrapper.get('.file-open[title="另一张草图"]').trigger('click')
+      await flushPromises()
+      const tab = wrapper.get<HTMLElement>('[data-drawing-tab=dr1]').element
+      tab.setPointerCapture = vi.fn()
+      tab.hasPointerCapture = () => false
+      const pointer = (type: string, clientX: number) => tab.dispatchEvent(new PointerEvent(type, { pointerId: 2, button: 0, clientX, clientY: 30 }))
+      pointer('pointerdown', 100)
+      pointer('pointercancel', -30)
+      expect(open).toHaveBeenCalledOnce()
+      pointer('pointerdown', 100)
+      pointer('pointerup', -30)
+      await flushPromises()
+      expect(wrapper.get('[aria-selected=true]').attributes('data-drawing-tab')).toBe('dr1')
+      expect(open).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount(); open.mockRestore(); vi.unstubAllGlobals() }
+  })
+
   it('多张草图各自保留页签和画布，切回只校验已有快照，关闭才释放', async () => {
     const files = ['dr1', 'dr2', 'dr3'].map((id, index) => drawing({ id, title: `草图 ${index + 1}` }))
     vi.mocked(fetchDrawings).mockResolvedValue(files.map(file => ({ ...file })))
@@ -614,6 +649,21 @@ describe('个人草图优化', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('仅有一张草图时快捷关闭也要保护未能保存的操作', async () => {
+    const wrapper = mount(DrawingsView)
+    try {
+      await flushPromises()
+      vi.mocked(saveDrawing).mockRejectedValueOnce(new Error('保存失败'))
+      const canvas = wrapper.getComponent(DrawingCanvas)
+      canvas.vm.$emit('change', '{"elements":[{"id":"draft"}],"appState":{}}')
+      expect(wrapper.vm.closeActiveDrawing()).toBe(true)
+      await flushPromises()
+      expect(saveDrawing).toHaveBeenCalledWith('dr1', expect.stringContaining('draft'), 5)
+      expect(wrapper.getComponent(DrawingCanvas).element).toBe(canvas.element)
+      expect(wrapper.text()).toContain('保存失败')
+    } finally { wrapper.unmount() }
   })
 
   it('关闭当前页签必须先保存，失败时保留编辑器和本机草稿', async () => {
@@ -763,7 +813,7 @@ describe('个人草图优化', () => {
       for (const file of [drawing(), linked]) {
         await wrapper.get(`[aria-label="${file.title}的操作"]`).trigger('click')
         await flushPromises()
-        document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="分享草图"]')!.click()
+        document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="分享链接"]')!.click()
         await flushPromises()
         expect(wrapper.getComponent(DrawingShareDialog).props()).toEqual({ drawingId: file.id, title: file.title })
         wrapper.getComponent(DrawingShareDialog).vm.$emit('close')
@@ -784,9 +834,13 @@ describe('个人草图优化', () => {
       await flushPromises()
       const share = wrapper.find('[aria-label="分享草图"]')
       expect(share.exists()).toBe(canShare)
-      expect(wrapper.find('[aria-label="分享到聊天"]').exists()).toBe(canShare)
+      expect(wrapper.find('[aria-label="分享到聊天"]').exists()).toBe(false)
       if (canShare) {
         await share.trigger('click')
+        await flushPromises()
+        expect(document.querySelector('[role=menuitem][aria-label="分享到聊天"]')).toBeTruthy()
+        document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="分享链接"]')!.click()
+        await flushPromises()
         expect(wrapper.getComponent(DrawingShareDialog).props('drawingId')).toBe('dr1')
       }
     } finally {
@@ -914,7 +968,7 @@ describe('个人草图优化', () => {
     expect(wrapper.get('.file-main strong').text()).toBe('演示草图')
     expect(wrapper.get('.file-row').text()).toBe('演示草图')
     expect(wrapper.find('.file-actions').exists()).toBe(false)
-    expect(wrapper.get('.drawing-meta').text()).toContain('编辑于')
+    expect(wrapper.get('.drawing-meta').text()).not.toContain('编辑于')
     expect(wrapper.find('.drawing-meta [title=删除]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -964,7 +1018,8 @@ describe('个人草图优化', () => {
     expect(wrapper.find('.title-trigger').exists()).toBe(true)
     expect(wrapper.find('.drawing-canvas-stub').exists()).toBe(true)
     vi.mocked(renameDrawing).mockResolvedValueOnce(drawing({docId:'doc1',kbId:'kb1',title:'知识库新名称'}))
-    await wrapper.get('[title="重命名"]').trigger('click')
+    expect(wrapper.find('.rename-current').exists()).toBe(false)
+    await wrapper.get('.title-trigger').trigger('click')
     await wrapper.get('[aria-label="草图名称"]').setValue('知识库新名称')
     await wrapper.get('[aria-label="草图名称"]').trigger('keydown',{key:'Enter'})
     await flushPromises()

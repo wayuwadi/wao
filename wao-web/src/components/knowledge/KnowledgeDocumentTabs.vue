@@ -3,13 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDocumentTabs } from '@/stores/documentTabs'
 import { useRoute, useRouter } from 'vue-router'
+import { useContentTabClose } from '@/composables/contentTabClose'
 import { usePageVisibility } from '@/composables/pageVisibility'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 
-defineProps<{ panelId: string }>()
+defineProps<{ panelId: string; hidden?: boolean }>()
 const data = useDataStore(), session = useSessionStore()
 const router = useRouter(), route = useRoute(), visible = usePageVisibility()
 const { memory } = storeToRefs(useDocumentTabs())
@@ -56,9 +57,14 @@ async function close(id: string) {
   }
   state.ids = state.ids.filter(item => item !== id)
 }
+useContentTabClose(() => {
+  if (!active.value || !tabs.value.some(tab => tab.id === active.value)) return false
+  void close(active.value)
+  return true
+})
 </script>
 
 <template>
-  <DrawingWorkspaceTabs v-if="tabs.length" class="knowledge-tabs" label="知识库文档页签" :panel-id="panelId"
+  <DrawingWorkspaceTabs v-if="tabs.length && !hidden" class="knowledge-tabs" label="知识库文档页签" :panel-id="panelId"
     :tabs="tabs" :active-id="active" :busy="busy" @select="navigate" @close="close" />
 </template>

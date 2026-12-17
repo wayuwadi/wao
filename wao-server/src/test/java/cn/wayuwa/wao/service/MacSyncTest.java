@@ -7,6 +7,9 @@ import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.controller.MacController;
 import cn.wayuwa.wao.dto.TaskDto;
+import cn.wayuwa.wao.dto.KbDto;
+import cn.wayuwa.wao.dto.FolderDto;
+import cn.wayuwa.wao.dto.CreateFolderRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -35,6 +38,26 @@ class MacSyncTest {
         sync = new MacSync(null,null,tasks,null,jdbc,new ObjectMapper(),null);
         when(tasks.list("m")).thenReturn(List.of(task));
         when(tasks.create(any(),eq("m"))).thenReturn(task);
+    }
+
+    @Test void blankLibraryAndLegacyOfflineDirectory() {
+        var knowledge = mock(KnowledgeService.class);
+        sync = new MacSync(knowledge, null, tasks, null, jdbc, new ObjectMapper(), null);
+        String id = "local-" + device;
+        when(knowledge.createKb(any())).thenReturn(new KbDto("kb1", "资料", null, null, null, false,
+                "", List.of(), null, "仅自己", false));
+        var blank = new MacSync.Item("kb", id, "资料", "", null, null, null, null, null, false, null);
+        var receipt = sync.write("a", "m", device, new MacSync.Change("1".repeat(32), blank, null, false));
+        assertThat(receipt.folder()).isNull();
+        verify(knowledge, never()).createFolder(any(), any());
+
+        when(knowledge.getKb("kb1")).thenReturn(new KbDto("kb1", "资料", null, null, null, false,
+                "", List.of(new FolderDto("f1", "文档", List.of())), null, "仅自己", false));
+        var legacy = new MacSync.Item("kb", id, "资料", "", null, null, "f-" + id, null, null, false, null);
+        var change = new MacSync.Change("2".repeat(32), legacy, null, false);
+        assertThat(sync.write("a", "m", device, change).folder()).isEqualTo("f1");
+        assertThat(sync.write("a", "m", device, change).folder()).isEqualTo("f1");
+        verify(knowledge).createFolder("kb1", new CreateFolderRequest("文档"));
     }
 
     @Test void mergeOnlyUncontestedFields() {

@@ -335,14 +335,14 @@ describe('草图保存与文件管理回归', () => {
     expect(guard()).toBe(false)
     expect(saveDrawing).not.toHaveBeenCalled()
     expect(w.get('.canvas-stub').element).toBe(original)
-    expect(w.get('.sync-details summary').text()).toBe('已存本机')
+    expect(w.get('.sync-details summary').attributes('aria-label')).toBe('已存本机')
     expect(w.find('.drawing-network-status').exists()).toBe(false)
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     window.dispatchEvent(new Event('online'))
     await flushPromises()
     expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('a', scene('含原图的草稿'), 1)
     expect(w.get('.canvas-stub').element).toBe(original)
-    expect(w.text()).toContain('已保存到账号')
+    expect(w.get('.sync-pill').attributes('aria-label')).toBe('已保存到账号')
   })
 
   it('断网切到另一张已打开的画板，重连后自动提交后台页签的草稿', async () => {
@@ -386,11 +386,11 @@ describe('草图保存与文件管理回归', () => {
     change(w, scene('offline edit'))
     await vi.advanceTimersByTimeAsync(1150)
     expect(saveDrawing).not.toHaveBeenCalled()
-    expect(w.get('.sync-details summary').text()).toBe('已存本机')
+    expect(w.get('.sync-details summary').attributes('aria-label')).toBe('已存本机')
     await vi.advanceTimersByTimeAsync(2300)
     await flushPromises()
     expect(saveDrawing).toHaveBeenCalledExactlyOnceWith('a', scene('offline edit'), 1)
-    expect(w.get('.sync-pill').text()).toContain('已保存到账号')
+    expect(w.get('.sync-pill').attributes('aria-label')).toContain('已保存到账号')
   })
 
   it('网络指示仍在线时退避重试原快照，再用新版本保存后续编辑', async () => {
@@ -410,7 +410,7 @@ describe('草图保存与文件管理回归', () => {
     expect(vi.mocked(saveDrawing).mock.calls).toEqual([
       ['a', scene('first'), 1], ['a', scene('first'), 1], ['a', scene('second'), 2],
     ])
-    expect(w.text()).toContain('已保存到账号')
+    expect(w.get('.sync-pill').attributes('aria-label')).toBe('已保存到账号')
   })
 
   it('导入内容与云端一致时使用云端最新版本号', async () => {
@@ -482,7 +482,7 @@ describe('草图保存与文件管理回归', () => {
     vi.stubGlobal('innerWidth', 390)
     const w = await open()
     expect(w.find('.file-sidebar').exists()).toBe(false)
-    expect(w.get('.sync-pill').text()).toContain('已保存到账号')
+    expect(w.get('.sync-pill').attributes('aria-label')).toContain('已保存到账号')
     vi.unstubAllGlobals()
   })
 
@@ -529,7 +529,7 @@ describe('草图保存与文件管理回归', () => {
     expect(vi.mocked(saveDrawing).mock.calls).toEqual([
       ['a', scene('first'), 1], ['a', scene('first'), 1], ['a', scene('last'), 2],
     ])
-    expect(w.get('.sync-pill').text()).toContain('已保存到账号')
+    expect(w.get('.sync-pill').attributes('aria-label')).toContain('已保存到账号')
   })
 
   it('重开草稿时识别超时但已成功的快照，保留后续编辑', async () => {

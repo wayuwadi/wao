@@ -1038,7 +1038,7 @@ export const useDataStore = defineStore('data', () => {
         return null
       }
     }
-    const id = 'f' + Date.now()
+    const id = uid('f')
     kb.folders.push({ id, name, docs: [] })
     return id
   }
@@ -1284,9 +1284,9 @@ export const useDataStore = defineStore('data', () => {
       }
     }
     const kb: KnowledgeBase = {
-      id: 'kb' + Date.now(), name: payload.name, icon: payload.icon || 'ri-book-2-line',
+      id: uid('kb'), name: payload.name, icon: payload.icon || 'ri-book-2-line',
       color: payload.color || '#4358D6', project: null,
-      desc: payload.desc || '', folders: [{ id: 'f' + Date.now(), name: '文档', docs: [] }],
+      desc: payload.desc || '', folders: [],
       group: payload.group, perm: payload.perm,
     }
     kbs.value.unshift(kb)

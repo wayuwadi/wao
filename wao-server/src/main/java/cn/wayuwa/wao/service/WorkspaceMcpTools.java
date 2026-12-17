@@ -90,7 +90,7 @@ public class WorkspaceMcpTools {
             ObjectNode subtaskSchema = schema(req("task_id", 1, 64), req("subtask_id", 1, 128), req("status", 1, 20), req("expected_subtask_version", 1, 64));
             ((ObjectNode) subtaskSchema.path("properties").path("status")).set("enum", json.valueToTree(List.of("未开始", "进行中", "待验证", "已完成")));
             add(list, "update_subtask_status", "修改子任务状态", "仅修改一个子任务的状态；必须先 get_task 获取 subtaskVersion，冲突时重新读取，不覆盖其他字段。", subtaskSchema, false);
-            add(list, "create_knowledge_base", "创建知识库", "创建 WAO 独立知识库，按站内现有成员共享范围可见。", schema(req("name", 1, 120), opt("description", 0, 2000)), false);
+            add(list, "create_knowledge_base", "创建知识库", "创建仅自己可见的空白知识库。新建文档前请用 create_folder 创建分组。", schema(req("name", 1, 120), opt("description", 0, 2000)), false);
             add(list, "update_knowledge_base", "更新知识库", "修改知识库名称或简介。", schema(req("kb_id", 1, 64), opt("name", 1, 120), opt("description", 0, 2000)), false);
             add(list, "create_folder", "创建文件夹", "在知识库根目录新建文件夹。", schema(req("kb_id", 1, 64), req("name", 1, 120)), false);
             add(list, "rename_folder", "重命名文件夹", "重命名已有文件夹。", schema(req("kb_id", 1, 64), req("folder_id", 1, 64), req("name", 1, 120)), false);

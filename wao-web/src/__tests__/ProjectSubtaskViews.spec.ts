@@ -239,9 +239,10 @@ describe('子任务四视图', () => {
     expect(section().find('.quadrant-parent').exists()).toBe(false)
     expect(section().findAll('.quadrant-project').length).toBeLessThanOrEqual(1)
     expect(section().get('.quadrant-count').text()).toBe('1')
-    expect(wrapper.find('select[aria-label="调整象限 普通子事项"]').exists()).toBe(false)
-    expect(wrapper.find('select[aria-label="调整象限 完整下级任务"]').exists()).toBe(false)
-    await wrapper.get('select[aria-label="调整象限 主任务甲"]').setValue('P3'); await flushPromises()
+    expect(wrapper.find('[title="移动到其他象限"]').exists()).toBe(false)
+    await section().get('[aria-label="任务：主任务甲"]').trigger('dragstart')
+    await wrapper.findAll('.quadrant')[3]!.trigger('drop')
+    await flushPromises()
     expect(section().findAll('.quadrant-task')).toHaveLength(0)
     const target = wrapper.findAll('.quadrant').find(n => n.attributes('aria-label') === '不重要不紧急')!
     expect(target.findAll('.quadrant-task')).toHaveLength(5)

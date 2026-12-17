@@ -107,6 +107,8 @@ CLI 支持通过独立授权的现有托管页 API 发布一个公开 HTML 页�
 | 文件夹写入 | `create_folder`、`rename_folder` | `folders create`、`folders rename` |
 | 托管页公开发布 | 独立托管页 API（非 MCP 工具） | `pages status`、`pages publish`（仅新建，不提供列表、修改、删除） |
 
+新建知识库默认为空。使用 `wao knowledge create --name "资料库"` 后，可用返回的知识库 ID 执行 `wao folders create --kb-id KB_ID --name "研究"`，再向分组添加文档。两步分别需要 `create_knowledge_base` 和 `create_folder` 授权。
+
 ## 后续能力同步
 
 WeKnora 目标库允许同时启用 Wiki 与向量索引，只改变既有内容同步的目标库校验，不新增用户操作或授权边界。内容同步仍通过 WAO 登录会话和受限机器密钥执行；现有工作区 MCP 令牌没有同步配置与执行权限，故本次不新增 CLI 命令。若需要无人值守的终端同步，再设计专用权限与运行状态查询后重审。

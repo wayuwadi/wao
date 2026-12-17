@@ -11,6 +11,10 @@ import { pageVisibleKey } from '@/composables/pageVisibility'
 import { useDataStore } from '@/stores/data'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useSessionStore } from '@/stores/session'
+import { useShortcuts } from '@/composables/shortcuts'
+import { pageKey } from '@/composables/contentTabClose'
+import { moduleTab } from '@/config/nav'
+import { provide } from 'vue'
 import { useTabsStore } from '@/stores/tabs'
 import { useUiStore } from '@/stores/ui'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -92,6 +96,28 @@ describe('知识库详情目录体验', () => {
     vi.mocked(apiCreateDocTemplate).mockReset()
   })
 
+  it('空白知识库先由用户创建首个分组，再新建文档', async () => {
+    const data = useDataStore(pinia)
+    data.apiLive = false
+    const kb = await data.addKb({ name: '新资料' })
+    const wrapper = await mountView('/kb/' + kb!.id)
+    const action = () => wrapper.get('.library-home header .library-star:last-child')
+    expect(action().text()).toBe('新建分组')
+    await wrapper.vm.createFromLibrary(kb!.id, 'doc')
+    expect(kb!.folders).toEqual([])
+    await action().trigger('click')
+    await flushPromises()
+    const input = wrapper.get('.folder-input')
+    await input.setValue('研究')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(kb!.folders).toMatchObject([{ name: '研究', docs: [] }])
+    expect(action().text()).toBe('新建文档')
+    await action().trigger('click')
+    await flushPromises()
+    expect(kb!.folders[0]!.docs).toHaveLength(1)
+  })
+
   async function mountView(path = '/kb/k3', apiLive = false, realEditorStub = false, memberId = 'm1', attach = true, stubTeleport = true) {
     const router = createRouter({
       history: createMemoryHistory(),
@@ -125,7 +151,14 @@ describe('知识库详情目录体验', () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/knowledge', component: KnowledgeWorkspaceView }] })
     const open = (query: typeof first) => router.push({ path: '/knowledge', query })
     await open(first)
-    const wrapper = mount(RouterView, { global: { plugins: [pinia, router], stubs: { MarkdownEditor: true } } })
+    const host = defineComponent({
+      setup() { useShortcuts(); provide(pageKey, 'knowledge') },
+      template: '<aside data-wao-frame /><main data-wao-page="knowledge"><router-view /></main>',
+    })
+    const modules = useTabsStore()
+    modules.open(moduleTab('knowledge'))
+    const close = () => window.dispatchEvent(new Event('wao-close-active-tab', { cancelable: true }))
+    const wrapper = mount(host, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { MarkdownEditor: true } } })
     await flushPromises()
     await open(second)
     await flushPromises()
@@ -137,7 +170,11 @@ describe('知识库详情目录体验', () => {
     expect(tabs()).toHaveLength(2)
     data.apiLive = true
     data.docConflicts[first.doc] = data.docs[first.doc]!
-    await wrapper.get('.knowledge-tabs .selected .tab-close').trigger('click')
+    await wrapper.get('[data-wao-frame]').trigger('pointerdown')
+    expect(close()).toBe(true)
+    await wrapper.get('.knowledge-tabs .selected').trigger('pointerdown')
+    expect(close()).toBe(false)
+    expect(close()).toBe(false)
     await flushPromises()
     expect(tabs()).toHaveLength(2)
     expect(router.currentRoute.value.query.doc).toBe(first.doc)
@@ -147,7 +184,8 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     expect(router.currentRoute.value.query).toMatchObject(second)
     expect(tabs()).toHaveLength(1)
-    await wrapper.get('.knowledge-tabs .tab-close').trigger('click')
+    expect(close()).toBe(false)
+    expect(modules.activeKey).toBe('knowledge')
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ kb: second.kb })
     expect(tabs()).toHaveLength(0)

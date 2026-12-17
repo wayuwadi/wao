@@ -1,19 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
-import { useTaskDeadlineDefaults } from '@/composables/taskDeadlineDefaults'
-import { useDataStore } from '@/stores/data'
-import { todayIso } from '@/utils/time'
-import { seedDataStore } from './helpers/seedDataStore'
 
 enableAutoUnmount(afterEach)
-beforeEach(() => { setActivePinia(createPinia()); localStorage.clear(); seedDataStore() })
 describe('截止日期', () => {
   it('清除直接提交空日期，重新打开可重新选日期，无日期时不显示清除', async () => {
     const wrapper = mount(TaskDueDate, { props:{ due:'2026-11-01', today:'2026-11-03' }, global:{ stubs:{ CellMenu:{ template:'<div><slot /></div>' } } } })
     await wrapper.get('.due-trigger').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).not.toContain('补齐默认日期')
     await wrapper.findAll('button').find(b => b.text() === '清除')!.trigger('click')
     expect(wrapper.emitted('change')).toEqual([['']])
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
@@ -44,26 +39,5 @@ describe('截止日期', () => {
     await wrapper.findAll('button').find(b => b.text() === '明天')!.trigger('click')
     await wrapper.findAll('button').find(b => b.text() === '取消')!.trigger('click')
     expect(wrapper.emitted('change')).toHaveLength(1)
-  })
-  it('批量补齐多个项目及子事项，仅修改缺失日期，冲突任务保留', async () => {
-    const data = useDataStore(), base = data.tasks[0]!
-    data.tasks = [
-      { ...base, id:'one', project:'p1', due:'', subs:[{ id:'c1', text:'无日期', done:false }, { id:'c2', text:'有日期', done:false, due:'2027-01-01' }] },
-      { ...base, id:'two', project:'p2', due:'2026-11-01', subs:[] },
-      { ...base, id:'conflict', project:'p2', due:'', subs:[] },
-    ]
-    vi.spyOn(data, 'flushTask').mockResolvedValue()
-    vi.spyOn(data, 'taskSaveState').mockImplementation(id => id === 'conflict' ? 'error' : 'saved')
-    const patch = vi.spyOn(data, 'patchTask').mockImplementation((id, fields) => Object.assign(data.taskById(id)!, fields))
-    const batch = useTaskDeadlineDefaults()
-    expect(batch.missingCount.value).toBe(3)
-    await batch.fill()
-    expect(data.taskById('one')?.due).toBe(todayIso())
-    expect(data.taskById('one')?.subs.map(sub => sub.due)).toEqual([todayIso(), '2027-01-01'])
-    expect(data.taskById('two')?.due).toBe('2026-11-01')
-    expect(data.taskById('conflict')?.due).toBe('')
-    expect(patch).toHaveBeenCalledTimes(1)
-    expect(batch.result.value).toContain('已补齐 2 项')
-    expect(batch.result.value).toContain('1 个任务未保存')
   })
 })

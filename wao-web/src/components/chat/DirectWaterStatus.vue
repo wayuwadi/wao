@@ -52,16 +52,14 @@ async function drink() {
 <template>
   <div class="im-water" aria-label="本次私聊的喝水记录">
     <div class="water-person" :title="peer.name + ' · ' + other.title">
-      <i class="ri-drop-line" aria-hidden="true" />
-      <template v-if="peer.lastWaterAt != null">
-        <span class="water-who">对方</span><span>{{ other.text }}</span>
-      </template>
+      <span class="water-who"><i class="ri-drop-line" aria-hidden="true" />对方</span>
+      <span>{{ other.text }}</span>
       <button type="button" class="water-action" :disabled="!!reminder" aria-label="提醒对方喝水"
         :title="'给' + peer.name + '发送喝水提醒'" @click="active() && water.remindWater(room)">{{ reminder || '提醒喝水' }}</button>
     </div>
     <div v-if="mine?.lastWaterAt != null" class="water-person" :title="'我 · ' + own.title">
-      <i class="ri-drop-fill" aria-hidden="true" />
-      <span class="water-who">我</span><span aria-live="polite">{{ own.text }}</span>
+      <span class="water-who"><i class="ri-drop-fill" aria-hidden="true" />我</span>
+      <span aria-live="polite">{{ own.text }}</span>
       <button type="button" class="water-action water-drink" :disabled="saving || cooling" aria-label="我喝水了"
         :aria-description="cooling ? countdown + ' 后可再次记录' : undefined"
         :title="cooling ? countdown + ' 后可再次记录喝水' : '记录喝水时间，并在本次私聊发送一条消息'" @click="drink">
@@ -79,23 +77,26 @@ async function drink() {
 </template>
 
 <style scoped>
-.im-water, .water-person {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.im-water {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  column-gap: var(--wao-space-2);
+  margin-inline-end: auto;
+  white-space: nowrap;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   font-variant-numeric: tabular-nums;
 }
-.im-water {
-  flex: 1;
-  justify-content: space-between;
-  gap: var(--wao-space-2);
-  white-space: nowrap;
+.water-person {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
 }
+.water-who { display: flex; align-items: center; gap: var(--wao-space-1); }
 .water-person i { font-size: var(--wao-font-body); color: var(--wao-primary-text); }
 .im-water button.water-action {
-  min-height: 32px;
+  min-height: 26px;
   padding: 0 var(--wao-space-1);
   border-radius: var(--wao-radius-control);
   color: var(--wao-primary-text);
@@ -113,18 +114,8 @@ async function drink() {
 }
 .water-countdown svg { width: 1.15em; height: 1.15em; }
 .im-water .water-drink:has(.water-countdown) { opacity: 1; background: var(--wao-primary-soft); }
-.water-who { display: none; }
-@container water-heading (width < 880px) {
-  .im-water { flex-basis: 100%; order: 1; }
-  .im-water:not(:has(.water-person + .water-person)) { flex-basis: auto; flex-grow: 0; order: 0; }
-  .water-who { display: inline; }
-}
-@container water-heading (max-width: 385px) {
-  .im-water { gap: 2px; }
-  .im-water:not(:has(.water-person + .water-person)) { flex-basis: 100%; order: 1; }
-  .water-person { gap: 2px; }
-  .water-person i { display: none; }
-  .im-water button.water-action { padding: 0 3px; }
+@container water-heading (width < 510px) {
+  .im-water { flex-basis: 100%; order: 1; justify-content: center; }
 }
 @media (pointer: coarse) {
   .im-water button.water-action { min-height: 40px; }

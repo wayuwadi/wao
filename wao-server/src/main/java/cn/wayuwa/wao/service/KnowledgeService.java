@@ -274,7 +274,7 @@ public class KnowledgeService {
         return requireKb(id).getProjectId();
     }
 
-    /** 新建知识库，默认自带一个「文档」文件夹。 */
+    /** 新建空白知识库，分组由成员按需创建。 */
     @Transactional
     public KbDto createKb(CreateKbRequest req) {
         KbEntity e = new KbEntity();
@@ -295,15 +295,7 @@ public class KnowledgeService {
         e.setOrd(nextOrd(kbMapper.selectCount(null)));
         kbMapper.insert(e);
 
-        KbFolderEntity folder = new KbFolderEntity();
-        folder.setId("f" + System.currentTimeMillis());
-        folder.setKbId(e.getId());
-        folder.setName("文档");
-        folder.setOrd(1);
-        folder.setCascadeDel(false);
-        folderMapper.insert(folder);
-
-        return toDto(e, List.of(folder), Map.of());
+        return toDto(e, List.of(), Map.of());
     }
 
     // MacSync holds the library lock and validates the configured collaborator.

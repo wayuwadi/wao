@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { startDrawingDetach } from '@/components/drawings/detachDrawing'
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePageVisibility } from '@/composables/pageVisibility'
@@ -21,6 +22,13 @@ function openSection(id: 'notes' | 'drawings') {
   if (useFloatingTabsStore().keys.includes(id)) return useFloatingTabsStore().float(id)
   void router.push({ name: id })
 }
+function detachDrawing() {
+  const drawings = useDrawingWindow()
+  if (drawings.detached) return drawings.show()
+  const path = useTabsStore().tabs.find(tab => tab.key === 'drawings')?.path
+  const requested = path && router.resolve(path).query.drawing
+  return drawings.open(typeof requested === 'string' ? requested : undefined)
+}
 function drawingMenu(event: MouseEvent | KeyboardEvent) {
   event.preventDefault()
   const drawings = useDrawingWindow(), windows = useFloatingTabsStore(), tabs = useTabsStore()
@@ -33,9 +41,7 @@ function drawingMenu(event: MouseEvent | KeyboardEvent) {
       if (windows.keys.includes('drawings')) return windows.float('drawings')
       if (window.waoDesktop?.drawingWindow) {
         const account = session.account
-        const path = tabs.tabs.find(tab => tab.key === 'drawings')?.path
-        const requested = path && router.resolve(path).query.drawing
-        try { return await drawings.open(typeof requested === 'string' ? requested : undefined) }
+        try { return await detachDrawing() }
         catch { if (session.account !== account) return }
       }
       tabs.ensureBackground(moduleTab('drawings'))
@@ -51,6 +57,7 @@ function drawingMenu(event: MouseEvent | KeyboardEvent) {
 <template>
   <button v-for="item in shortcuts" :key="item.id" :aria-label="item.label" type="button" class="library-row quick-section"
     :class="{ active: route.name === item.id }" :aria-current="route.name === item.id ? 'page' : undefined"
+    @pointerdown="item.id === 'drawings' && startDrawingDetach($event, () => detachDrawing().catch(() => {}))"
     @click="openSection(item.id)" @contextmenu.stop="item.id === 'drawings' && drawingMenu($event)"
     @keydown.shift.f10.stop="item.id === 'drawings' && drawingMenu($event)">
     <i :class="item.icon" aria-hidden="true" /><span>{{ item.label }}</span>

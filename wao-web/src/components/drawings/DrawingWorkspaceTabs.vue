@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { vScrollIndicator } from '@/utils/scrollbar'
-import { computed, nextTick, ref, watch } from 'vue'
+import { startDrawingDetach } from './detachDrawing'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
   tabs: { id: string; title: string; icon?: string }[]
@@ -8,12 +8,33 @@ const props = defineProps<{
   activeId: string
   panelId: string
   busy: boolean
+  detachable?: boolean
 }>()
-const emit = defineEmits<{ select: [id: string]; close: [id: string] }>()
+const emit = defineEmits<{ select: [id: string]; close: [id: string]; detach: [id: string] }>()
 const strip = ref<HTMLElement>()
 const focusedId = ref('')
-const tabStop = computed(() => props.tabs.some(tab => tab.id === focusedId.value)
-  ? focusedId.value : props.activeId || props.tabs[0]?.id)
+const width = ref(0)
+const start = ref(0)
+const capacity = computed(() => {
+  if (!width.value || props.tabs.length * 128 <= width.value) return props.tabs.length
+  // Account for both paging buttons, their gaps, and the close button inside each tab.
+  return Math.max(1, Math.floor((width.value - 96) / 128))
+})
+const lastStart = computed(() => Math.max(0, props.tabs.length - capacity.value))
+const visibleTabs = computed(() => props.tabs.slice(start.value, start.value + capacity.value))
+const tabStop = computed(() => {
+  const preferred = focusedId.value || props.activeId
+  return visibleTabs.value.some(tab => tab.id === preferred) ? preferred : visibleTabs.value[0]?.id
+})
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  if (!strip.value || typeof ResizeObserver === 'undefined') return
+  observer = new ResizeObserver(([entry]) => {
+    if (entry?.contentRect.width) width.value = entry.contentRect.width
+  })
+  observer.observe(strip.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
 let closingId = ''
 
 function button(id: string) {
@@ -22,7 +43,27 @@ function button(id: string) {
 }
 
 function reveal(id: string) {
-  button(id)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  const index = props.tabs.findIndex(tab => tab.id === id)
+  const first = Math.min(start.value, lastStart.value)
+  start.value = index < 0 ? first : Math.max(index - capacity.value + 1, Math.min(first, index))
+}
+function page(direction: number) {
+  start.value = Math.max(0, Math.min(lastStart.value, start.value + direction * capacity.value))
+}
+let lastScroll = -Infinity
+function onWheel(event: WheelEvent) {
+  const delta = event.deltaX || (event.shiftKey ? event.deltaY : 0)
+  if (!lastStart.value || !delta || event.ctrlKey || event.metaKey) return
+  event.preventDefault()
+  if (event.timeStamp - lastScroll < 220) return
+  lastScroll = event.timeStamp
+  page(Math.sign(delta))
+}
+function focusTab(id: string) {
+  const previous = start.value
+  reveal(id)
+  if (previous === start.value) button(id)?.focus()
+  else void nextTick(() => button(id)?.focus())
 }
 
 function close(id: string) {
@@ -43,10 +84,11 @@ function onKeydown(event: KeyboardEvent, index: number, id: string) {
     default: return
   }
   event.preventDefault()
-  button(props.tabs[index]!.id)?.focus()
+  focusTab(props.tabs[index]!.id)
 }
 
-watch(() => props.activeId, id => { void nextTick(() => reveal(id)) })
+watch([() => props.activeId, capacity, () => props.tabs.map(tab => tab.id).join('\0')],
+  ([id], [previous]) => reveal(id === previous ? focusedId.value || id : id))
 watch(() => props.tabs, async (tabs, previous) => {
   if (!closingId || tabs.some(tab => tab.id === closingId)) return
   const closedIndex = previous.findIndex(tab => tab.id === closingId)
@@ -54,19 +96,22 @@ watch(() => props.tabs, async (tabs, previous) => {
   await nextTick()
   if (document.activeElement !== document.body) return
   const next = tabs[Math.min(closedIndex, tabs.length - 1)]
-  if (next) button(next.id)?.focus()
+  if (next) focusTab(next.id)
 })
 </script>
 
 <template>
-  <div ref="strip" v-scroll-indicator class="drawing-tabs" role="tablist" :aria-label="label || '草图页签'"
+  <div ref="strip" @wheel="onWheel" class="drawing-tabs" role="tablist" :aria-label="label || '草图页签'"
     @focusout="!strip?.contains($event.relatedTarget as Node | null) && (focusedId = '')">
-    <div v-for="(tab, index) in tabs" :key="tab.id" class="drawing-tab" role="presentation"
+    <button v-if="lastStart" type="button" class="tab-page" aria-label="上一组页签" title="上一组页签"
+      :disabled="!start" @click="page(-1)"><i class="ri-arrow-left-s-line" aria-hidden="true" /></button>
+    <div v-for="(tab, index) in visibleTabs" :key="tab.id" class="drawing-tab" role="presentation"
       :class="{ selected: activeId === tab.id }">
       <button :id="`${panelId}-${tab.id}`" type="button" role="tab" :data-drawing-tab="tab.id"
         :title="tab.title" :aria-selected="activeId === tab.id" :aria-controls="panelId" :aria-disabled="busy || undefined"
         :tabindex="tabStop === tab.id ? 0 : -1" aria-keyshortcuts="Delete"
-        @focus="focusedId = tab.id" @keydown="onKeydown($event, index, tab.id)" @click="!busy && emit('select', tab.id)">
+        @pointerdown="detachable && !busy && startDrawingDetach($event, () => emit('detach', tab.id))"
+        @focus="focusedId = tab.id" @keydown="onKeydown($event, start + index, tab.id)" @click="!busy && emit('select', tab.id)">
         <i :class="tab.icon || 'ri-artboard-line'" aria-hidden="true"></i><span>{{ tab.title }}</span>
       </button>
       <button type="button" class="tab-close" tabindex="-1" :aria-disabled="busy || undefined"
@@ -74,6 +119,8 @@ watch(() => props.tabs, async (tabs, previous) => {
         <i class="ri-close-line" aria-hidden="true"></i>
       </button>
     </div>
+    <button v-if="lastStart" type="button" class="tab-page" aria-label="下一组页签" title="下一组页签"
+      :disabled="start >= lastStart" @click="page(1)"><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
   </div>
 </template>
 
@@ -85,12 +132,27 @@ watch(() => props.tabs, async (tabs, previous) => {
   padding: 2px var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
-  overflow-x: auto;
+  min-inline-size: 0;
+  overflow: hidden;
 }
+.tab-page {
+  flex: none;
+  inline-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.tab-page:last-child { margin-inline-start: auto; }
+.tab-page:disabled { color: var(--wao-text-3); opacity: .5; cursor: default; }
+.tab-page:hover:enabled { background: var(--wao-bg-hover); }
 .drawing-tab {
   display: flex;
-  flex: 0 0 auto;
-  max-inline-size: min(15rem, 76vw);
+  min-inline-size: 0;
+  flex: 0 1 auto;
+  max-inline-size: 15rem;
   border-radius: var(--wao-radius-control);
 }
 .drawing-tab.selected {
@@ -112,12 +174,16 @@ watch(() => props.tabs, async (tabs, previous) => {
   font-size: var(--wao-font-help);
   cursor: pointer;
 }
+.drawing-tab [role="tab"] { flex: 1 1 auto; overflow: hidden; }
+.drawing-tab i { flex: none; }
 .drawing-tab button:hover { background: var(--wao-bg-hover); }
+.drawing-tab button[data-detaching] { cursor: grabbing; background: var(--wao-primary-soft); }
 .drawing-tab button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .drawing-tab button[aria-disabled='true'] { cursor: wait; }
 .drawing-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawing-tab .tab-close { flex-shrink: 0; justify-content: center; inline-size: 28px; }
 @media (pointer: coarse) {
+  .tab-page { inline-size: 44px; }
   .drawing-tab button { min-block-size: 44px; }
   .drawing-tab .tab-close { inline-size: 44px; }
 }
