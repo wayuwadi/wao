@@ -64,7 +64,7 @@ describe('DrawingsGalleryView', () => {
 
   it('展示分组胶囊、左侧目录与矢量卡片预览，支持按分组筛选和大图预览', async () => {
     const wrapper = mount(DrawingsGalleryView, {
-      global: { stubs: { DrawingsView: { template: '<div class="embedded-drawing-stub" />' } } },
+      global: { stubs: { DrawingsView: { template: '<div class="embedded-drawing-stub"><slot name="toolbar-start" /><slot name="toolbar-end" /></div>' } } },
     })
     await flushPromises()
 
@@ -92,7 +92,7 @@ describe('DrawingsGalleryView', () => {
 
     await wrapper.get('.drawing-card').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.editor-topbar').exists()).toBe(true)
+    expect(wrapper.find('.editor-title-input').exists()).toBe(true)
     expect(wrapper.find('.gallery-tab-strip').exists()).toBe(true)
     expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
     expect(drawingDrafts.writeDrawingSnapshot).toHaveBeenCalled()
@@ -130,15 +130,16 @@ describe('DrawingsGalleryView', () => {
   it('独立窗口点左上角画板墙不会闪回原画板，且保留已打开编辑器实例', async () => {
     const wrapper = mount(DrawingsGalleryView, {
       props: { detachedWindow: true, initialDrawingId: 'd1' },
-      global: { stubs: { DrawingsView: { props: ['drawingId', 'initialFile'], template: '<div class="embedded-drawing-stub">{{ drawingId }}</div>' } } },
+      global: { stubs: { DrawingsView: { props: ['drawingId', 'initialFile'], template: '<div class="embedded-drawing-stub"><slot name="toolbar-start" />{{ drawingId }}<slot name="toolbar-end" /></div>' } } },
     })
     await flushPromises()
-    expect(wrapper.find('.editor-topbar').exists()).toBe(true)
+    expect(wrapper.find('.gallery-tab-strip.detached').exists()).toBe(true)
+    expect(wrapper.find('.editor-title-input').exists()).toBe(true)
 
     await wrapper.get('.gallery-home-tab').trigger('click')
     await flushPromises()
     // 必须留在画板墙，不得被 initialDrawingId 抢回编辑态
-    expect(wrapper.find('.editor-topbar').exists()).toBe(false)
+    expect(wrapper.find('.editor-title-input').exists()).toBe(false)
     expect(wrapper.find('.gallery-surface').isVisible()).toBe(true)
     // 已打开的编辑器实例保留在后台，再次切换毫秒级直出
     expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)

@@ -924,8 +924,13 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else>
-      <!-- 多 Tab 栏：有打开的画板时常驻顶部；支持拖出独立窗口 -->
-      <div v-if="openTabs.length" class="gallery-tab-strip">
+      <!-- 顶部 Tab 栏：独立窗口与 macOS 红黄绿标题栏合并成一行，空白处可拖拽移动窗口 -->
+      <div
+        v-if="detachedWindow || openTabs.length"
+        class="gallery-tab-strip"
+        :class="{ detached: detachedWindow }"
+        :data-tauri-drag-region="detachedWindow ? '' : undefined"
+      >
         <button
           type="button"
           class="gallery-home-tab"
@@ -938,6 +943,7 @@ onBeforeUnmount(() => {
           <span>画板墙</span>
         </button>
         <DrawingWorkspaceTabs
+          v-if="openTabs.length"
           class="gallery-workspace-tabs"
           :tabs="openTabs"
           :active-id="activeId || ''"
@@ -948,63 +954,21 @@ onBeforeUnmount(() => {
           @close="closeTab"
           @detach="detachDrawing"
         />
+        <div v-if="detachedWindow" class="tab-drag-spacer" data-tauri-drag-region />
+        <button
+          v-if="detachedWindow"
+          type="button"
+          class="tab-dock-btn"
+          title="收回主窗口"
+          aria-label="收回主窗口"
+          @click="dockDetachedWindow"
+        >
+          <i class="ri-login-box-line" aria-hidden="true" />
+          <span>收回</span>
+        </button>
       </div>
 
-    <!-- 编辑态顶栏：切换页签或回画板墙时保留已打开画板实例，切换毫秒级无重新加载 -->
-    <header v-if="activeId && activeFile" class="editor-topbar">
-      <button type="button" class="back-btn" @click="backToGallery">
-        <i class="ri-arrow-left-line" aria-hidden="true" />
-        <span>画板墙</span>
-      </button>
-      <span class="topbar-sep" aria-hidden="true">/</span>
-      <input
-        v-model="editorTitle"
-        class="editor-title-input"
-        aria-label="画板名称"
-        placeholder="未命名草图"
-        @blur="commitEditorTitle"
-        @keydown.enter="($event.target as HTMLInputElement).blur()"
-      />
-      <WaoSelect
-        class="editor-group-select"
-        size="compact"
-        :model-value="fileGroupId(activeFile.id)"
-        :options="groupSelectOptions"
-        aria-label="画板所属分组"
-        @change="handleMoveGroup(activeFile, $event || null)"
-      />
-      <button
-        v-if="detachedWindow"
-        type="button"
-        class="secondary-act"
-        title="收回主窗口"
-        aria-label="收回主窗口"
-        @click="dockDetachedWindow"
-      >
-        <i class="ri-login-box-line" aria-hidden="true" />
-        <span>收回</span>
-      </button>
-      <button
-        v-else
-        type="button"
-        class="icon-act"
-        title="在独立窗口打开（也可直接拖出上方页签）"
-        aria-label="在独立窗口打开草图"
-        :disabled="tabBusy || !!drawingWindow?.moving"
-        @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing(activeFile!.id))"
-        @click="detachDrawing(activeFile.id)"
-      >
-        <i class="ri-picture-in-picture-line" aria-hidden="true" />
-      </button>
-      <div class="editor-nav-arrows">
-        <button type="button" class="icon-act" title="上一张画板" aria-label="上一张画板" :disabled="activeIndex <= 0" @click="navigateSibling(-1)">
-          <i class="ri-arrow-up-s-line" aria-hidden="true" />
-        </button>
-        <button type="button" class="icon-act" title="下一张画板" aria-label="下一张画板" :disabled="activeIndex < 0 || activeIndex >= filteredFiles.length - 1" @click="navigateSibling(1)">
-          <i class="ri-arrow-down-s-line" aria-hidden="true" />
-        </button>
-      </div>
-    </header>
+    <!-- 编辑态：所有画板控制项合并到画布单行工具栏，不再叠加多行顶栏 -->
     <div v-if="mountedEditorIds.length" v-show="!!activeId" :id="tabPanelId" class="editor-host">
       <div
         v-for="id in mountedEditorIds"
@@ -1018,7 +982,48 @@ onBeforeUnmount(() => {
           :initial-file="initialFileFor(id)"
           embedded
           external-title
-        />
+        >
+          <template v-if="id === activeId && activeFile" #toolbar-start>
+            <input
+              v-model="editorTitle"
+              class="editor-title-input"
+              aria-label="画板名称"
+              placeholder="未命名草图"
+              @blur="commitEditorTitle"
+              @keydown.enter="($event.target as HTMLInputElement).blur()"
+            />
+            <WaoSelect
+              class="editor-group-select"
+              size="compact"
+              :model-value="fileGroupId(activeFile.id)"
+              :options="groupSelectOptions"
+              aria-label="画板所属分组"
+              @change="handleMoveGroup(activeFile, $event || null)"
+            />
+          </template>
+          <template v-if="id === activeId && activeFile" #toolbar-end>
+            <button
+              v-if="!detachedWindow"
+              type="button"
+              class="icon-act compact-tool-btn"
+              title="在独立窗口打开（也可直接拖出上方页签）"
+              aria-label="在独立窗口打开草图"
+              :disabled="tabBusy || !!drawingWindow?.moving"
+              @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing(activeFile!.id))"
+              @click="detachDrawing(activeFile.id)"
+            >
+              <i class="ri-picture-in-picture-line" aria-hidden="true" />
+            </button>
+            <div class="editor-nav-arrows">
+              <button type="button" class="icon-act compact-tool-btn" title="上一张画板" aria-label="上一张画板" :disabled="activeIndex <= 0" @click="navigateSibling(-1)">
+                <i class="ri-arrow-up-s-line" aria-hidden="true" />
+              </button>
+              <button type="button" class="icon-act compact-tool-btn" title="下一张画板" aria-label="下一张画板" :disabled="activeIndex < 0 || activeIndex >= filteredFiles.length - 1" @click="navigateSibling(1)">
+                <i class="ri-arrow-down-s-line" aria-hidden="true" />
+              </button>
+            </div>
+          </template>
+        </DrawingsView>
       </div>
     </div>
 
@@ -1055,17 +1060,7 @@ onBeforeUnmount(() => {
               <span>目录</span>
             </button>
             <button
-              v-if="detachedWindow"
-              type="button"
-              class="secondary-act"
-              title="收回主窗口"
-              @click="dockDetachedWindow"
-            >
-              <i class="ri-login-box-line" aria-hidden="true" />
-              <span>收回主窗口</span>
-            </button>
-            <button
-              v-else
+              v-if="!detachedWindow"
               type="button"
               class="secondary-act"
               title="独立悬浮窗口打开草图"
@@ -1391,17 +1386,23 @@ onBeforeUnmount(() => {
   align-items: center;
   flex: 0 0 auto;
   min-width: 0;
+  height: 36px;
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
-  padding-left: var(--wao-space-1);
+  padding: 0 var(--wao-space-1);
+}
+.gallery-tab-strip.detached {
+  height: 38px;
+  padding-left: 78px;
+  padding-right: 10px;
 }
 .gallery-home-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex: none;
-  height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 9px;
   margin-right: 4px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
@@ -1420,40 +1421,37 @@ onBeforeUnmount(() => {
   font-weight: var(--wao-weight-heading);
   box-shadow: var(--wao-shadow-card);
 }
-.gallery-workspace-tabs { flex: 1; min-width: 0; border-bottom: 0; }
-
-/* 编辑态顶栏 */
-.editor-topbar {
-  display: flex;
-  align-items: center;
-  gap: var(--wao-space-1);
-  flex: 0 0 auto;
-  min-height: 48px;
-  padding: 6px var(--wao-space-2);
-  border-bottom: 1px solid var(--wao-line);
-  background: var(--wao-bg-card);
+.gallery-workspace-tabs { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
+.gallery-tab-strip:not(.detached) .gallery-workspace-tabs { flex: 1; }
+.tab-drag-spacer {
+  flex: 1 0 36px;
+  align-self: stretch;
+  min-width: 24px;
 }
-.back-btn {
+.tab-dock-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
+  gap: 4px;
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   font: inherit;
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   cursor: pointer;
+  white-space: nowrap;
 }
-.back-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
-.topbar-sep { color: var(--wao-text-faint); }
+.tab-dock-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+
+/* 合并进画布工具栏的标题与分组控件 */
 .editor-title-input {
-  flex: 1;
-  min-width: 120px;
-  max-width: 420px;
-  height: 32px;
+  flex: 0 1 240px;
+  min-width: 110px;
+  max-width: 280px;
+  height: 28px;
   padding: 0 var(--wao-space-1);
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
@@ -1466,8 +1464,9 @@ onBeforeUnmount(() => {
 }
 .editor-title-input:hover { background: var(--wao-bg-hover); }
 .editor-title-input:focus { background: var(--wao-bg-card); border-color: var(--wao-line-control); }
-.editor-group-select { flex: 0 0 auto; min-width: 112px; margin-left: auto; }
-.editor-nav-arrows { display: inline-flex; align-items: center; gap: 4px; }
+.editor-group-select { flex: 0 0 auto; min-width: 96px; max-width: 148px; }
+.editor-nav-arrows { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
+.compact-tool-btn { width: 28px; height: 28px; }
 .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-pane-slot { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .editor-pane-slot > :deep(*) { flex: 1; min-width: 0; min-height: 0; }

@@ -1991,6 +1991,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
       <DrawingWorkspaceTabs v-if="tabs.length > 1" :tabs="tabs" :active-id="activeId" :panel-id="tabPanelId"
         :busy="tabsBusy" :detachable="!!drawingWindow" @detach="detachDrawing" @select="openFile" @close="closeDrawingTab" />
       <header class="drawing-toolbar">
+        <slot name="toolbar-start" />
         <button
           v-if="!sidebarOpen && !embedded"
           class="icon-button"
@@ -2134,6 +2135,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
         </button>
         <button v-if="current" type="button" class="icon-button" aria-label="更多操作" title="更多操作"
           aria-haspopup="menu" @click="openMoreMenu"><i class="ri-more-line" aria-hidden="true"></i></button>
+        <slot name="toolbar-end" />
       </header>
 
       <div v-if="exportError" class="error-banner" role="alert">
@@ -2511,6 +2513,9 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
   padding: 0 var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-card);
+}
+.drawings-page.embedded .drawing-toolbar {
+  height: 38px;
 }
 .drawing-toolbar:not(:has(.title-block)) .drawing-snap-control { margin-right: auto; }
 .drawing-toolbar > :not(.title-block) { flex-shrink: 0; }

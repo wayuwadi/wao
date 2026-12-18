@@ -49,6 +49,9 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
                 tauri::WebviewUrl::App("index.html?drawingWindow=1".into()),
             )
             .title("WAO · 草图")
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(10., 16.))
             .inner_size(1180., 780.)
             .min_inner_size(480., 400.)
             .visible(false)
