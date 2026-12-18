@@ -485,8 +485,13 @@ struct ConversationView: View {
                 Spacer(minLength: 0)
                 Button {
                     voiceMode = false
-                    emojis.toggle()
-                    focused = !emojis
+                    let opening = !emojis
+                    if opening && focused {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                        to: nil, from: nil, for: nil)
+                    }
+                    emojis = opening
+                    focused = !opening
                     if atEnd { jump += 1 }
                 } label: {
                     Image(systemName: emojis ? "keyboard" : "face.smiling").frame(width: 44, height: 44)

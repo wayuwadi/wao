@@ -10,11 +10,39 @@ struct ChatTextInput: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ChatTextInput
         weak var editor: UITextView?
+        private var pendingFocus: Bool?
         init(_ parent: ChatTextInput) {
             self.parent = parent
             super.init()
             NotificationCenter.default.addObserver(self, selector: #selector(suspendEditing),
                                                     name: UIApplication.willResignActiveNotification, object: nil)
+        }
+
+        // Apply first-responder transitions outside SwiftUI's AttributeGraph update pass.
+        // Calling become/resignFirstResponder synchronously inside updateUIView lets UIKit
+        // keyboard tracking re-enter ViewGraph rendering and deadlock AG::Graph on iOS 27.
+        func syncFocus(_ wantFocus: Bool, on view: UITextView) {
+            let active = UIApplication.shared.applicationState == .active
+            let shouldBecome = wantFocus && !view.isFirstResponder && active
+            let shouldResign = !wantFocus && view.isFirstResponder
+            guard shouldBecome || shouldResign else {
+                pendingFocus = nil
+                return
+            }
+            guard pendingFocus != wantFocus else { return }
+            pendingFocus = wantFocus
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, self.pendingFocus == wantFocus else { return }
+                self.pendingFocus = nil
+                guard self.parent.focused == wantFocus else { return }
+                if wantFocus {
+                    if !view.isFirstResponder && UIApplication.shared.applicationState == .active && view.window != nil {
+                        view.becomeFirstResponder()
+                    }
+                } else if view.isFirstResponder {
+                    view.resignFirstResponder()
+                }
+            }
         }
 
         // End the keyboard session before suspension. A marked range belongs to that
@@ -82,11 +110,7 @@ struct ChatTextInput: UIViewRepresentable {
             view.invalidateIntrinsicContentSize()
             view.scrollRangeToVisible(view.selectedRange)
         }
-        if focused && !view.isFirstResponder && UIApplication.shared.applicationState == .active {
-            view.becomeFirstResponder()
-        } else if !focused && view.isFirstResponder {
-            view.resignFirstResponder()
-        }
+        context.coordinator.syncFocus(focused, on: view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {

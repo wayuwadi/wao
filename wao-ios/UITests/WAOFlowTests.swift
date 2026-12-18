@@ -715,5 +715,26 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(offline.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 4))
         XCTAssertTrue(offline.buttons["重试"].waitForExistence(timeout: 6))
     }
+
+    func testKeyboardAndEmojiPanelToggleAfterReopen() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let field = app.textViews["message"]
+        tap(field)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        tap(app.buttons["emojiPicker"])
+        XCTAssertTrue(app.buttons["emoji-OK"].waitForExistence(timeout: 6))
+        tap(app.buttons["emoji-OK"])
+        tap(app.buttons["emojiPicker"])
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        tap(app.buttons["emojiPicker"])
+        XCTAssertTrue(app.buttons["emoji-OK"].waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(app.buttons["room-chat"])
+        tap(app.textViews["message"])
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        tap(app.buttons["emojiPicker"])
+        XCTAssertTrue(app.buttons["emoji-OK"].waitForExistence(timeout: 6))
+    }
 }
 #endif
