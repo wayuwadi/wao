@@ -99,7 +99,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
+const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -2035,7 +2035,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
           :disabled="tabsBusy || drawingWindow.moving" @click="detachDrawing()">
           <i class="ri-window-2-line" aria-hidden="true" />
         </button>
-        <label v-if="current" class="drawing-snap-control">
+        <label v-if="current && !minimalToolbar" class="drawing-snap-control">
           <i class="ri-focus-3-line" aria-hidden="true"></i>
           <select v-model="snapMode" aria-label="草图吸附模式">
             <option value="objects">对象吸附</option>
@@ -2052,7 +2052,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
           </button>
           <a v-else-if="current.docId && current.kbId && !embedded" :href="`/kb/${current.kbId}?doc=${current.docId}`" title="在知识库查看" aria-label="在知识库查看"><i class="ri-book-open-line" aria-hidden="true" /></a>
         </div>
-        <details v-if="current" :key="current.id" ref="versionMenu" class="version-menu" @toggle="loadVersions()">
+        <details v-if="current && !minimalToolbar" :key="current.id" ref="versionMenu" class="version-menu" @toggle="loadVersions()">
           <summary aria-label="版本" :title="loadingVersions ? '正在读取版本' : '查看最近三个版本'">
             <i :class="loadingVersions ? 'ri-loader-4-line spin' : 'ri-history-line'"></i>
             <span>版本</span>
@@ -2096,13 +2096,13 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
           </div>
         </details>
         <button
-          v-else-if="current && dirty && syncState !== 'conflict' && syncState !== 'saving'"
+          v-else-if="current && dirty && syncState !== 'conflict' && syncState !== 'saving' && (!minimalToolbar || waitingForNetwork || syncState === 'error')"
           class="sync-pill save-button" :class="syncState"
           :aria-label="waitingForNetwork ? '重试保存' : '立即保存'"
           :title="syncMeta.text + (waitingForNetwork ? '，重试保存' : '，立即保存')"
           @click="saveNow"
         ><i class="ri-save-3-line" aria-hidden="true"></i></button>
-        <div v-else-if="current" class="sync-pill" :class="syncState" role="status"
+        <div v-else-if="current && (!minimalToolbar || syncState === 'conflict' || syncState === 'error')" class="sync-pill" :class="syncState" role="status"
           :aria-label="syncMeta.text" :title="syncMeta.text">
           <i :class="[syncMeta.icon, { spin: syncState === 'loading' }]" aria-hidden="true"></i>
         </div>

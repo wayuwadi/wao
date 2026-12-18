@@ -43,7 +43,6 @@ import DrawingCardPreview from '@/components/drawings/DrawingCardPreview.vue'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 import { startDrawingDetach } from '@/components/drawings/detachDrawing'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import WaoSelect from '@/components/ui/WaoSelect.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -421,7 +420,6 @@ const directoryGroups = computed(() => {
 })
 
 const activeFile = computed(() => files.value.find(file => file.id === activeId.value) ?? null)
-const activeIndex = computed(() => activeId.value ? filteredFiles.value.findIndex(file => file.id === activeId.value) : -1)
 const openTabs = computed(() => openIds.value
   .map(id => files.value.find(file => file.id === id))
   .filter((file): file is DrawingFileSummary => !!file)
@@ -459,11 +457,6 @@ async function refreshDrawingPreviewAfterLeave(leavingId: string | null) {
     }
   } catch { /* 静默刷新，不阻塞画板墙切换 */ }
 }
-
-const groupSelectOptions = computed(() => [
-  { value: '', label: '未分组' },
-  ...groups.value.map(group => ({ value: group.id, label: group.name })),
-])
 
 async function loadAll() {
   loading.value = true
@@ -624,12 +617,6 @@ if (props.detachedWindow && quickDrawing) {
 }
 
 defineExpose({ prepareWindowMove, closeActiveDrawing })
-
-async function navigateSibling(delta: -1 | 1) {
-  const next = filteredFiles.value[activeIndex.value + delta]
-  if (!next) return
-  await openDrawing(next)
-}
 
 async function commitEditorTitle() {
   const file = activeFile.value
@@ -982,6 +969,7 @@ onBeforeUnmount(() => {
           :initial-file="initialFileFor(id)"
           embedded
           external-title
+          minimal-toolbar
         >
           <template v-if="id === activeId && activeFile" #toolbar-start>
             <input
@@ -992,18 +980,9 @@ onBeforeUnmount(() => {
               @blur="commitEditorTitle"
               @keydown.enter="($event.target as HTMLInputElement).blur()"
             />
-            <WaoSelect
-              class="editor-group-select"
-              size="compact"
-              :model-value="fileGroupId(activeFile.id)"
-              :options="groupSelectOptions"
-              aria-label="画板所属分组"
-              @change="handleMoveGroup(activeFile, $event || null)"
-            />
           </template>
-          <template v-if="id === activeId && activeFile" #toolbar-end>
+          <template v-if="id === activeId && activeFile && !detachedWindow" #toolbar-end>
             <button
-              v-if="!detachedWindow"
               type="button"
               class="icon-act compact-tool-btn"
               title="在独立窗口打开（也可直接拖出上方页签）"
@@ -1014,14 +993,6 @@ onBeforeUnmount(() => {
             >
               <i class="ri-picture-in-picture-line" aria-hidden="true" />
             </button>
-            <div class="editor-nav-arrows">
-              <button type="button" class="icon-act compact-tool-btn" title="上一张画板" aria-label="上一张画板" :disabled="activeIndex <= 0" @click="navigateSibling(-1)">
-                <i class="ri-arrow-up-s-line" aria-hidden="true" />
-              </button>
-              <button type="button" class="icon-act compact-tool-btn" title="下一张画板" aria-label="下一张画板" :disabled="activeIndex < 0 || activeIndex >= filteredFiles.length - 1" @click="navigateSibling(1)">
-                <i class="ri-arrow-down-s-line" aria-hidden="true" />
-              </button>
-            </div>
           </template>
         </DrawingsView>
       </div>
@@ -1446,11 +1417,12 @@ onBeforeUnmount(() => {
 }
 .tab-dock-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 
-/* 合并进画布工具栏的标题与分组控件 */
+/* 合并进画布工具栏的标题控件 */
 .editor-title-input {
-  flex: 0 1 240px;
+  flex: 0 1 320px;
   min-width: 110px;
-  max-width: 280px;
+  max-width: 360px;
+  margin-right: auto;
   height: 28px;
   padding: 0 var(--wao-space-1);
   border: 1px solid transparent;
@@ -1464,8 +1436,6 @@ onBeforeUnmount(() => {
 }
 .editor-title-input:hover { background: var(--wao-bg-hover); }
 .editor-title-input:focus { background: var(--wao-bg-card); border-color: var(--wao-line-control); }
-.editor-group-select { flex: 0 0 auto; min-width: 96px; max-width: 148px; }
-.editor-nav-arrows { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
 .compact-tool-btn { width: 28px; height: 28px; }
 .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-pane-slot { flex: 1; min-width: 0; min-height: 0; display: flex; }
