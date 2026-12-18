@@ -26,13 +26,11 @@ function createTestRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: HomeView },
-      { path: '/notes', component: { template: '<div />' } },
-      { path: '/breathe', component: { template: '<div />' } },
     ],
   })
 }
 
-describe('娃与娃Time 仪式感模式', () => {
+describe('娃与娃Time 仪式感模式与寄语配置', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     localStorage.clear()
@@ -76,7 +74,7 @@ describe('娃与娃Time 仪式感模式', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('精确判定 18:00-24:00 默认时段、跨午夜时段与异常配置回退', () => {
+  it('精确判定 18:00-24:00 默认时段、跨午夜时段、异常配置回退与旧配置兼容', () => {
     expect(isWaoTimeActive(DEFAULT_HOME_WAO_TIME, new Date(2026, 11, 11, 17, 59))).toBe(false)
     expect(isWaoTimeActive(DEFAULT_HOME_WAO_TIME, new Date(2026, 11, 11, 18, 0))).toBe(true)
     expect(isWaoTimeActive(DEFAULT_HOME_WAO_TIME, new Date(2026, 11, 11, 23, 59))).toBe(true)
@@ -95,54 +93,49 @@ describe('娃与娃Time 仪式感模式', () => {
     expect(
       parseHomeWaoTimeSettings(JSON.stringify({ enabled: true, startMinute: 600, endMinute: 600 })),
     ).toEqual(DEFAULT_HOME_WAO_TIME)
+    // 旧偏好无 copyMode / customCopy 时自动补全默认值
+    expect(
+      parseHomeWaoTimeSettings(JSON.stringify({ enabled: true, startMinute: 19 * 60, endMinute: 23 * 60 })),
+    ).toEqual({
+      enabled: true,
+      startMinute: 19 * 60,
+      endMinute: 23 * 60,
+      copyMode: 'random',
+      customCopy: '',
+    })
   })
 
-  it('19:30 进入首页自动展示 娃与娃Time 光学仪式舞台且保留原有功能入口', async () => {
-    vi.setSystemTime(new Date(2026, 11, 11, 19, 30, 12))
+  it('19:30 进入首页自动展示 娃与娃Time 同源留白舞台，随整分刷新且无重复时段数字', async () => {
+    vi.setSystemTime(new Date(2026, 11, 11, 19, 30, 50))
     const router = createTestRouter()
     await router.push('/')
     const wrapper = mount(HomeView, {
-      global: {
-        plugins: [router],
-        stubs: { HomeCompanions: { template: '<span />', methods: { clear() {}, settle() {} } } },
-      },
+      global: { plugins: [router] },
     })
 
     const stageCard = wrapper.get('.home-rest-welcome')
     expect(stageCard.classes()).toContain('is-wao-time')
-    expect(wrapper.get('h1').text()).toBe('娃与娃Time')
-    expect(wrapper.get('time.wao-time-clock').text()).toBe('19:30:12')
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(wrapper.get('.wao-time-clock small').text()).toBe(':13')
+    expect(wrapper.get('.home-brand-signature').text()).toContain('娃与娃Time')
+    expect(wrapper.get('time.home-clock').text()).toBe('19:30')
+    expect(wrapper.get('.wao-time-trigger').text()).toBe('娃与娃Time')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(wrapper.get('time.home-clock').text()).toBe('19:31')
     expect(wrapper.find('.wao-time-stage').exists()).toBe(true)
     expect(wrapper.text()).toContain('今日一卦')
-    expect(wrapper.get('.rest-entrance').text()).toContain('休息一下')
-    expect(wrapper.get('.writing-entrance').text()).toContain('写点东西')
-
-    const openQuickNote = vi.fn().mockResolvedValue(true)
-    vi.stubGlobal('waoDesktop', { openQuickNote })
-    await wrapper.get('.writing-entrance').trigger('click')
-    await flushPromises()
-    expect(openQuickNote).toHaveBeenCalledTimes(1)
-    expect(router.currentRoute.value.path).toBe('/')
-    vi.unstubAllGlobals()
 
     wrapper.unmount()
   })
 
-  it('日间保持白昼首页，支持一键预览、修改保存与失败原位重试', async () => {
+  it('日间保持白昼首页，支持一键预览、自定义寄语保存与失败原位重试', async () => {
     vi.setSystemTime(new Date(2026, 11, 11, 10, 0, 0))
     const router = createTestRouter()
     await router.push('/')
     const wrapper = mount(HomeView, {
-      global: {
-        plugins: [router],
-        stubs: { HomeCompanions: { template: '<span />', methods: { clear() {}, settle() {} } } },
-      },
+      global: { plugins: [router] },
     })
 
     expect(wrapper.get('.home-rest-welcome').classes()).not.toContain('is-wao-time')
-    expect(wrapper.get('h1').text()).toBe('留一点空白，再开始。')
+    expect(wrapper.get('.home-brand-signature').text()).toContain('一呼一吸')
 
     await wrapper.get('.wao-time-trigger').trigger('click')
     await flushPromises()
@@ -155,12 +148,11 @@ describe('娃与娃Time 仪式感模式', () => {
     previewBtn.click()
     await flushPromises()
     expect(wrapper.get('.home-rest-welcome').classes()).toContain('is-wao-time')
-    expect(wrapper.get('h1').text()).toBe('娃与娃Time')
 
     await wrapper.get('.wao-time-exit-preview').trigger('click')
     expect(wrapper.get('.home-rest-welcome').classes()).not.toContain('is-wao-time')
 
-    await wrapper.get('.wao-time-trigger').trigger('click')
+    await wrapper.get('[aria-label="自定义首页寄语"]').trigger('click')
     await flushPromises()
     dialog = document.body.querySelector('[aria-label="娃与娃Time"]')!
     const selects = dialog.querySelectorAll('select')
@@ -168,6 +160,16 @@ describe('娃与娃Time 仪式感模式', () => {
     selects[0]!.dispatchEvent(new Event('change'))
     selects[1]!.value = String(23 * 60)
     selects[1]!.dispatchEvent(new Event('change'))
+
+    const customModeBtn = Array.from(dialog.querySelectorAll('[role="radio"]')).find(
+      (btn) => btn.textContent?.trim() === '自定义文字',
+    ) as HTMLButtonElement
+    customModeBtn.click()
+    await flushPromises()
+
+    const input = dialog.querySelector('input[type="text"]') as HTMLInputElement
+    input.value = '慢慢写，不赶路。'
+    input.dispatchEvent(new Event('input'))
     await flushPromises()
 
     preferenceApi.savePreference.mockRejectedValueOnce(new Error('保存超时'))
@@ -180,15 +182,24 @@ describe('娃与娃Time 仪式感模式', () => {
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('保存超时')
     expect(document.body.contains(dialog)).toBe(true)
     expect(selects[0]!.value).toBe(String(19 * 60))
+    expect(input.value).toBe('慢慢写，不赶路。')
 
     saveBtn.click()
     await flushPromises()
     expect(preferenceApi.savePreference).toHaveBeenLastCalledWith(
       'home-wao-time-v1',
-      JSON.stringify({ enabled: true, startMinute: 19 * 60, endMinute: 23 * 60 }),
+      JSON.stringify({
+        enabled: true,
+        startMinute: 19 * 60,
+        endMinute: 23 * 60,
+        copyMode: 'custom',
+        customCopy: '慢慢写，不赶路。',
+      }),
     )
     expect(document.body.querySelector('[aria-label="娃与娃Time"]')).toBeNull()
-    expect(wrapper.get('.wao-time-trigger').text()).toContain('19:00 – 23:00')
+    expect(wrapper.get('.wao-time-trigger').attributes('title')).toContain('19:00 – 23:00')
+    expect(wrapper.get('.home-quote').text()).toBe('慢慢写，不赶路。')
+    expect(wrapper.find('[aria-label="换一句寄语"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -1,27 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps<{
   active: boolean
-  now: Date
+  darkSurface?: boolean
+  sky?: string
 }>()
-
-interface TickLine {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  major: boolean
-}
-
-interface PrismRay {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  color: string
-  opacity: number
-}
 
 interface DustParticle {
   x: number
@@ -52,8 +36,6 @@ interface SparkParticle {
   color: string
 }
 
-const uid = useId()
-const dialGlowId = computed(() => `wao-time-dial-glow-${uid}`)
 const stageRef = ref<HTMLElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 
@@ -64,48 +46,14 @@ const reducedMotion = ref(false)
 const pointerFine = ref(false)
 const pageHidden = ref(typeof document !== 'undefined' ? document.hidden : false)
 
-const PRISM_PALETTE = [
-  'var(--wao-time-accent-bright)',
-  'var(--wao-time-mint)',
-  'var(--wao-time-amber)',
-  'var(--wao-time-coral)',
-  'var(--wao-time-violet)',
-]
-const CANVAS_PALETTE = ['#b8d8ff', '#7ee2b8', '#f4c06f', '#e88b84', '#c084fc']
-
-const dialTicks: TickLine[] = Array.from({ length: 60 }, (_, index) => {
-  const angle = (index * 6 - 90) * (Math.PI / 180)
-  const major = index % 5 === 0
-  const r1 = major ? 171 : 176
-  const r2 = 183
-  return {
-    x1: 210 + Math.cos(angle) * r1,
-    y1: 210 + Math.sin(angle) * r1,
-    x2: 210 + Math.cos(angle) * r2,
-    y2: 210 + Math.sin(angle) * r2,
-    major,
-  }
-})
-
-const prismRays: PrismRay[] = Array.from({ length: 42 }, (_, index) => {
-  const angle = ((index * 360) / 42 - 90) * (Math.PI / 180)
-  const inner = 54 + ((index * 7) % 19)
-  const length = 14 + ((index * 11) % 34)
-  return {
-    x1: 210 + Math.cos(angle) * inner,
-    y1: 210 + Math.sin(angle) * inner,
-    x2: 210 + Math.cos(angle) * (inner + length),
-    y2: 210 + Math.sin(angle) * (inner + length),
-    color: PRISM_PALETTE[index % PRISM_PALETTE.length]!,
-    opacity: 0.35 + ((index * 13) % 5) * 0.11,
-  }
-})
-
-const secondAngle = computed(() => props.now.getSeconds() * 6)
-const minuteAngle = computed(() => props.now.getMinutes() * 6 + props.now.getSeconds() * 0.1)
-const hourAngle = computed(
-  () => (props.now.getHours() % 12) * 30 + props.now.getMinutes() * 0.5,
-)
+const CANVAS_PALETTE = ['#b8d8ff', '#7ee2b8', '#f4c06f', '#a4b0ff']
+const rainSlots = Array.from({ length: 14 }, (_, index) => ({
+  left: `${12 + ((index * 6.7) % 82)}%`,
+  animationDelay: `${-(index * 0.37).toFixed(2)}s`,
+}))
+const showWeatherPrecip = computed(() => props.sky === 'rain' || props.sky === 'storm' || props.sky === 'snow')
+const isSnow = computed(() => props.sky === 'snow')
+const isNightVisual = computed(() => props.active || Boolean(props.darkSurface))
 
 let rafId = 0
 let motionMedia: MediaQueryList | undefined
@@ -118,13 +66,13 @@ let canvasWidth = 0
 let canvasHeight = 0
 
 function seedDust(width: number, height: number) {
-  dust = Array.from({ length: 32 }, (_, index) => ({
+  dust = Array.from({ length: 22 }, (_, index) => ({
     x: ((index * 137.5) % 100) * 0.01 * width,
     y: ((index * 213.7) % 100) * 0.01 * height,
-    vx: (((index % 5) - 2) * 0.06) || 0.04,
-    vy: -0.08 - (index % 4) * 0.03,
-    radius: 0.9 + (index % 3) * 0.55,
-    alpha: 0.2 + (index % 4) * 0.09,
+    vx: (((index % 5) - 2) * 0.04) || 0.03,
+    vy: -0.06 - (index % 4) * 0.02,
+    radius: 0.8 + (index % 3) * 0.45,
+    alpha: 0.14 + (index % 4) * 0.06,
     color: CANVAS_PALETTE[index % CANVAS_PALETTE.length]!,
   }))
 }
@@ -194,7 +142,7 @@ function renderFrame() {
     }
     ctx.globalAlpha = wave.alpha
     ctx.strokeStyle = wave.color
-    ctx.lineWidth = 1.4
+    ctx.lineWidth = 1.2
     ctx.beginPath()
     ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2)
     ctx.stroke()
@@ -246,20 +194,20 @@ function burst(clientX: number, clientY: number) {
     x,
     y,
     radius: 8,
-    maxRadius: 120,
-    alpha: 0.42,
+    maxRadius: 110,
+    alpha: 0.36,
     color: '#b8d8ff',
   })
-  for (let i = 0; i < 14; i++) {
-    const angle = (Math.PI * 2 * i) / 14 + ((i % 3) - 1) * 0.14
-    const speed = 1.4 + (i % 4) * 0.65
+  for (let i = 0; i < 10; i++) {
+    const angle = (Math.PI * 2 * i) / 10 + ((i % 3) - 1) * 0.14
+    const speed = 1.2 + (i % 4) * 0.5
     sparks.push({
       x,
       y,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
-      alpha: 0.72,
-      size: 1.4 + (i % 2) * 0.7,
+      alpha: 0.62,
+      size: 1.2 + (i % 2) * 0.6,
       color: CANVAS_PALETTE[i % CANVAS_PALETTE.length]!,
     })
   }
@@ -317,72 +265,32 @@ defineExpose({ burst, moveCursor, leaveCursor })
 </script>
 
 <template>
-  <div v-if="active" ref="stageRef" class="wao-time-stage" aria-hidden="true">
-    <div class="wao-time-sky" />
-    <div class="wao-time-zenith" />
-    <div class="wao-time-grid" />
-    <canvas ref="canvasRef" class="wao-time-canvas" />
+  <div
+    ref="stageRef"
+    class="wao-time-stage"
+    :class="{ 'is-night': isNightVisual, 'is-active': active }"
+    aria-hidden="true"
+  >
+    <div class="stage-ambient" />
+    <div v-if="active" class="wao-time-zenith" />
 
-    <div class="wao-time-dial-wrap">
-      <svg class="wao-time-dial" viewBox="0 0 420 420">
-        <defs>
-          <radialGradient :id="dialGlowId" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" class="dial-core-inner" />
-            <stop offset="65%" class="dial-core-mid" />
-            <stop offset="100%" class="dial-core-edge" />
-          </radialGradient>
-        </defs>
-
-        <circle cx="210" cy="210" r="196" class="dial-ring-soft" />
-        <circle cx="210" cy="210" r="183" class="dial-ring" />
-        <circle cx="210" cy="210" r="158" class="dial-orbit" />
-        <circle cx="210" cy="210" r="128" class="dial-ring-soft" />
-        <circle cx="210" cy="210" r="96" :fill="`url(#${dialGlowId})`" />
-
-        <g class="dial-ticks">
-          <line
-            v-for="(tick, idx) in dialTicks"
-            :key="idx"
-            :x1="tick.x1"
-            :y1="tick.y1"
-            :x2="tick.x2"
-            :y2="tick.y2"
-            :class="{ major: tick.major }"
-          />
-        </g>
-
-        <g class="dial-prism-rays">
-          <line
-            v-for="(ray, idx) in prismRays"
-            :key="idx"
-            :x1="ray.x1"
-            :y1="ray.y1"
-            :x2="ray.x2"
-            :y2="ray.y2"
-            :stroke="ray.color"
-            :stroke-opacity="ray.opacity"
-          />
-        </g>
-
-        <rect x="242" y="196" width="24" height="28" rx="6" class="dial-jewel-cap" />
-
-        <g :transform="`rotate(${hourAngle} 210 210)`">
-          <line x1="210" y1="218" x2="210" y2="144" class="dial-hand-hour" />
-        </g>
-        <g :transform="`rotate(${minuteAngle} 210 210)`">
-          <line x1="210" y1="222" x2="210" y2="112" class="dial-hand-minute" />
-        </g>
-        <g :transform="`rotate(${secondAngle} 210 210)`">
-          <line x1="210" y1="230" x2="210" y2="86" class="dial-hand-second" />
-        </g>
-
-        <circle cx="210" cy="210" r="18" class="dial-center-halo" />
-        <circle cx="210" cy="210" r="5" class="dial-center-pin" />
+    <div class="stage-rings-wrap">
+      <svg class="stage-rings" viewBox="0 0 420 420">
+        <circle cx="210" cy="210" r="196" class="ring ring-outer" />
+        <circle cx="210" cy="210" r="154" class="ring ring-mid" />
+        <circle cx="210" cy="210" r="112" class="ring ring-inner" />
+        <circle cx="210" cy="210" r="70" class="ring ring-core" />
       </svg>
     </div>
 
+    <div v-if="showWeatherPrecip" class="stage-precip" :class="{ snow: isSnow }">
+      <i v-for="(slot, idx) in rainSlots" :key="idx" :style="slot" />
+    </div>
+
+    <canvas v-if="active" ref="canvasRef" class="wao-time-canvas" />
+
     <div
-      v-if="pointerFine && !reducedMotion"
+      v-if="active && pointerFine && !reducedMotion"
       class="wao-time-cursor-halo"
       :class="{ visible: cursorVisible }"
       :style="{ transform: `translate3d(${cursorX}px, ${cursorY}px, 0)` }"
@@ -397,28 +305,84 @@ defineExpose({ burst, moveCursor, leaveCursor })
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  background: var(--wao-home-day-bg);
+  transition: background-color 0.35s ease;
+}
+.wao-time-stage.is-night {
   background: var(--wao-time-bg);
 }
-.wao-time-sky {
+.stage-ambient {
   position: absolute;
   inset: 0;
+  background: var(--wao-home-day-radial);
+}
+.wao-time-stage.is-night .stage-ambient {
   background: var(--wao-time-bg-radial);
 }
 .wao-time-zenith {
   position: absolute;
   inset: 0;
   background: var(--wao-time-zenith-glow);
-  animation: waoTimeBreathing 9s ease-in-out infinite;
+  animation: homeStageBreathing 9s ease-in-out infinite;
 }
-.wao-time-grid {
+.stage-rings-wrap {
+  position: absolute;
+  left: 65%;
+  top: 52%;
+  width: min(460px, 54vw);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  opacity: 0.92;
+  animation: homeRingsPulse 11s ease-in-out infinite;
+}
+.stage-rings {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+.ring {
+  fill: none;
+  stroke: var(--wao-home-ring-stroke);
+  stroke-width: 1.2;
+}
+.wao-time-stage.is-night .ring {
+  stroke: var(--wao-time-dial-ring);
+}
+.ring-outer {
+  opacity: 0.48;
+}
+.ring-mid {
+  opacity: 0.68;
+}
+.ring-inner {
+  opacity: 0.85;
+}
+.ring-core {
+  opacity: 1;
+  stroke-width: 1.5;
+}
+.stage-precip {
   position: absolute;
   inset: 0;
-  background-image:
-    linear-gradient(to right, var(--wao-time-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--wao-time-grid-line) 1px, transparent 1px);
-  background-size: 64px 64px;
-  mask-image: radial-gradient(ellipse 88% 82% at 54% 45%, currentColor 18%, transparent 88%);
-  -webkit-mask-image: radial-gradient(ellipse 88% 82% at 54% 45%, currentColor 18%, transparent 88%);
+  overflow: hidden;
+  opacity: 0.72;
+}
+.stage-precip i {
+  position: absolute;
+  top: -24px;
+  width: 1px;
+  height: 18px;
+  background: var(--wao-home-rain-color);
+  transform: rotate(12deg);
+  animation: homeRainFall 3.4s linear infinite;
+}
+.stage-precip.snow i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  transform: none;
+  animation-duration: 7.5s;
 }
 .wao-time-canvas {
   position: absolute;
@@ -426,101 +390,6 @@ defineExpose({ burst, moveCursor, leaveCursor })
   width: 100%;
   height: 100%;
   display: block;
-}
-.wao-time-dial-wrap {
-  position: absolute;
-  left: 58%;
-  top: 48%;
-  width: min(440px, 56vw);
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%);
-  opacity: 0.74;
-}
-.wao-time-dial {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
-}
-.dial-core-inner {
-  stop-color: var(--wao-time-dial-core);
-  stop-opacity: 0.85;
-}
-.dial-core-mid {
-  stop-color: var(--wao-time-accent-soft);
-  stop-opacity: 0.35;
-}
-.dial-core-edge {
-  stop-color: var(--wao-time-bg);
-  stop-opacity: 0;
-}
-.dial-ring {
-  fill: none;
-  stroke: var(--wao-time-dial-ring);
-  stroke-width: 1;
-}
-.dial-ring-soft {
-  fill: none;
-  stroke: var(--wao-time-dial-ring-soft);
-  stroke-width: 1;
-}
-.dial-orbit {
-  fill: none;
-  stroke: var(--wao-time-accent);
-  stroke-opacity: 0.32;
-  stroke-width: 1.25;
-  stroke-dasharray: 24 14 5 14;
-  transform-origin: 210px 210px;
-  animation: waoTimeOrbitCW 64s linear infinite;
-}
-.dial-ticks line {
-  stroke: var(--wao-time-text-3);
-  stroke-opacity: 0.32;
-  stroke-width: 1;
-  stroke-linecap: round;
-}
-.dial-ticks line.major {
-  stroke: var(--wao-time-accent-bright);
-  stroke-opacity: 0.65;
-  stroke-width: 1.5;
-}
-.dial-prism-rays {
-  transform-origin: 210px 210px;
-  animation: waoTimeOrbitCCW 96s linear infinite;
-}
-.dial-prism-rays line {
-  stroke-width: 1.6;
-  stroke-linecap: round;
-}
-.dial-jewel-cap {
-  fill: var(--wao-time-accent);
-  fill-opacity: 0.72;
-}
-.dial-hand-hour {
-  stroke: var(--wao-time-text);
-  stroke-opacity: 0.9;
-  stroke-width: 5.5;
-  stroke-linecap: round;
-}
-.dial-hand-minute {
-  stroke: var(--wao-time-accent-bright);
-  stroke-opacity: 0.82;
-  stroke-width: 3.4;
-  stroke-linecap: round;
-}
-.dial-hand-second {
-  stroke: var(--wao-time-amber);
-  stroke-opacity: 0.9;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-}
-.dial-center-halo {
-  fill: var(--wao-time-dial-core);
-  stroke: var(--wao-time-border-strong);
-  stroke-width: 1;
-}
-.dial-center-pin {
-  fill: var(--wao-time-accent-bright);
 }
 .wao-time-cursor-halo {
   position: absolute;
@@ -539,23 +408,7 @@ defineExpose({ burst, moveCursor, leaveCursor })
 .wao-time-cursor-halo.visible {
   opacity: 1;
 }
-@keyframes waoTimeOrbitCW {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-@keyframes waoTimeOrbitCCW {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-@keyframes waoTimeBreathing {
+@keyframes homeStageBreathing {
   0%,
   100% {
     opacity: 0.72;
@@ -564,18 +417,34 @@ defineExpose({ burst, moveCursor, leaveCursor })
     opacity: 1;
   }
 }
+@keyframes homeRingsPulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.985);
+    opacity: 0.84;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.015);
+    opacity: 1;
+  }
+}
+@keyframes homeRainFall {
+  to {
+    transform: translate(-36px, 105vh) rotate(12deg);
+  }
+}
 @media (max-width: 960px) {
-  .wao-time-dial-wrap {
+  .stage-rings-wrap {
     left: 50%;
-    top: 56%;
+    top: 62%;
     width: min(320px, 76vw);
-    opacity: 0.56;
+    opacity: 0.68;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .wao-time-zenith,
-  .dial-orbit,
-  .dial-prism-rays {
+  .stage-rings-wrap,
+  .stage-precip i {
     animation: none;
   }
   .wao-time-cursor-halo {

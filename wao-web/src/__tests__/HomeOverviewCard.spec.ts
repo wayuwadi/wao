@@ -72,7 +72,7 @@ beforeEach(() => {
 })
 afterEach(() => { delete window.waoDesktop; wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
 
-describe('首页概览卡片', () => {
+describe('首页概览胶囊', () => {
   it('额度浮层按首页可见空间调整，切换额度继续适配，关闭时停止测量', async () => {
     const { wrapper } = setup()
     await flushPromises()
@@ -93,22 +93,23 @@ describe('首页概览卡片', () => {
     expect(room()).toBe('')
   })
 
-  it('顶栏展示卦象、Agy 三格额度及 Codex 过渡格，详情保留完整窗口与官方零张优先', async () => {
+  it('顶栏展示单行胶囊（卦象、Agy 三项及 Codex），详情保留完整窗口与官方零张优先', async () => {
     const { wrapper } = setup()
     await flushPromises()
     const card = wrapper.get('.overview-card')
     const codexResetShort = new Date(1791200000 * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
     expect(card.text()).toContain('巽卦')
-    expect(card.text()).toContain('Gemini 周剩余')
+    expect(card.text()).toContain('Gemini 周')
     expect(card.text()).toContain('79%')
-    expect(card.text()).toContain('Gemini 5 小时')
+    expect(card.text()).toContain('Gemini 5h')
     expect(card.text()).toContain('91%')
     expect(card.text()).toContain('Claude / GPT')
     expect(card.text()).toContain('100%')
-    expect(card.text()).toContain('满额待用')
-    expect(card.text()).toContain('Codex 周剩余')
+    expect(card.text()).toContain('Codex')
     expect(card.text()).toContain('68%')
-    expect(card.text()).toContain(codexResetShort)
+    const agyTriggers = wrapper.findAll('[aria-controls="home-agy-details"]')
+    expect(agyTriggers[2]!.attributes('title')).toContain('满额待用')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').attributes('title')).toContain(codexResetShort)
     expect(card.text()).not.toContain('2026/10/20')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(false)
     await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
@@ -156,7 +157,7 @@ describe('首页概览卡片', () => {
     const { wrapper } = setup()
     await flushPromises()
     expect(wrapper.get('.overview-card').text()).toContain('2 个账号')
-    expect(wrapper.get('.overview-card').text()).toContain('历史快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').attributes('title')).toContain('历史快照')
     await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
     expect(wrapper.findAll('.quota-account')).toHaveLength(2)
     vi.mocked(fetchCodexMemberships).mockRejectedValueOnce(new Error('读取失败'))
@@ -223,7 +224,8 @@ describe('首页概览卡片', () => {
     respond([{ ...account(), lastSyncedAt: '2026-10-01T12:00:00' }])
     const { wrapper } = setup()
     await flushPromises()
-    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('历史快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').attributes('title')).toContain('历史快照')
+    expect(wrapper.find('[aria-controls="home-codex-details"] .pill-dot.muted').exists()).toBe(true)
   })
   it('跨过官方重置时刻的旧周窗口不再标为最近同步', async () => {
     const item = account()
@@ -231,9 +233,10 @@ describe('首页概览卡片', () => {
     respond([item])
     const { wrapper } = setup()
     await flushPromises()
-    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('历史快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').attributes('title')).toContain('历史快照')
+    expect(wrapper.find('[aria-controls="home-codex-details"] .pill-dot.muted').exists()).toBe(true)
   })
-  it('展示 Agy 三格额度与重置/5h 副文，展开查看两组全部窗口且与 Codex 互斥', async () => {
+  it('展示 Agy 三枚胶囊与重置/5h 提示，展开查看两组全部窗口且与 Codex 互斥', async () => {
     const custom = agyAccount()
     custom.groups[1]!.buckets[1]!.remainingPercent = 82
     respondAgy([custom])
@@ -241,14 +244,14 @@ describe('首页概览卡片', () => {
     await flushPromises()
     const triggers = wrapper.findAll('[aria-controls="home-agy-details"]')
     expect(triggers).toHaveLength(3)
-    expect(triggers[0]!.text()).toContain('Gemini 周剩余')
+    expect(triggers[0]!.text()).toContain('Gemini 周')
     expect(triggers[0]!.text()).toContain('79%')
-    expect(triggers[0]!.text()).toContain('重置')
-    expect(triggers[1]!.text()).toContain('Gemini 5 小时')
+    expect(triggers[0]!.attributes('title')).toContain('重置')
+    expect(triggers[1]!.text()).toContain('Gemini 5h')
     expect(triggers[1]!.text()).toContain('91%')
     expect(triggers[2]!.text()).toContain('Claude / GPT')
     expect(triggers[2]!.text()).toContain('100%')
-    expect(triggers[2]!.text()).toContain('5h 剩 82%')
+    expect(triggers[2]!.attributes('title')).toContain('5h 剩 82%')
 
     await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(true)
@@ -274,7 +277,7 @@ describe('首页概览卡片', () => {
     await flushPromises()
     const agyTrigger = wrapper.get('[aria-controls="home-agy-details"]')
     expect(agyTrigger.text()).toContain('2 个账号')
-    expect(agyTrigger.text()).toContain('历史快照')
+    expect(agyTrigger.attributes('title')).toContain('历史快照')
     await agyTrigger.trigger('click')
     expect(wrapper.findAll('#home-agy-details .agy-quota-account')).toHaveLength(2)
 

@@ -223,47 +223,68 @@
   --wao-urgent-ripple-shadow: 0 0 30px rgba(214, 84, 84, 0.14);
 
   /* 娃与娃Time 深空光学仪器仪式感 Token */
-  --wao-time-bg: #04060d;
+  --wao-time-bg: #101930;
   --wao-time-bg-radial: radial-gradient(
-    ellipse 78% 66% at 64% 38%,
-    rgba(44, 86, 178, 0.24),
-    rgba(10, 18, 40, 0.52) 48%,
-    #04060d 84%
+    ellipse 82% 72% at 64% 44%,
+    rgba(38, 62, 122, 0.36),
+    rgba(21, 33, 66, 0.56) 46%,
+    #101930 84%
   );
   --wao-time-zenith-glow: radial-gradient(
-    circle at 65% 42%,
-    rgba(111, 163, 224, 0.16),
-    rgba(192, 132, 252, 0.08) 38%,
-    transparent 68%
+    circle at 64% 46%,
+    rgba(111, 163, 224, 0.14),
+    rgba(164, 176, 255, 0.06) 42%,
+    transparent 70%
   );
   --wao-time-grid-line: rgba(238, 243, 250, 0.036);
-  --wao-time-surface: rgba(12, 19, 38, 0.68);
-  --wao-time-surface-sub: rgba(16, 24, 48, 0.64);
-  --wao-time-surface-hover: rgba(22, 34, 66, 0.84);
-  --wao-time-border: rgba(238, 243, 250, 0.12);
+  --wao-time-surface: rgba(22, 33, 62, 0.62);
+  --wao-time-surface-sub: rgba(22, 33, 62, 0.56);
+  --wao-time-surface-hover: rgba(34, 49, 88, 0.8);
+  --wao-time-border: rgba(226, 236, 255, 0.14);
   --wao-time-border-strong: rgba(184, 216, 255, 0.28);
   --wao-time-text: #f2f7fb;
   --wao-time-text-2: #b8c9e0;
-  --wao-time-text-3: #7f95b5;
+  --wao-time-text-3: #8399ba;
   --wao-time-accent: #6fa3e0;
-  --wao-time-accent-soft: rgba(111, 163, 224, 0.16);
+  --wao-time-accent-soft: rgba(111, 163, 224, 0.18);
   --wao-time-accent-bright: #b8d8ff;
   --wao-time-mint: #7ee2b8;
   --wao-time-amber: #f4c06f;
   --wao-time-coral: #e88b84;
   --wao-time-violet: #c084fc;
-  --wao-time-dial-ring: rgba(238, 243, 250, 0.16);
-  --wao-time-dial-ring-soft: rgba(111, 163, 224, 0.22);
-  --wao-time-dial-core: rgba(111, 163, 224, 0.18);
+  --wao-time-dial-ring: rgba(147, 178, 240, 0.18);
+  --wao-time-dial-ring-soft: rgba(111, 163, 224, 0.12);
+  --wao-time-dial-core: rgba(111, 163, 224, 0.16);
   --wao-time-halo-border: rgba(111, 163, 224, 0.45);
   --wao-time-halo-bg: rgba(111, 163, 224, 0.08);
   --wao-time-halo-shadow: 0 0 18px rgba(111, 163, 224, 0.25);
-  --wao-time-btn-bg: linear-gradient(135deg, rgba(111, 163, 224, 0.22), rgba(16, 24, 48, 0.78));
+  --wao-time-btn-bg: linear-gradient(135deg, rgba(111, 163, 224, 0.22), rgba(22, 33, 62, 0.78));
   --wao-time-btn-shadow: 0 8px 26px rgba(111, 163, 224, 0.2);
-  --wao-time-glow: 0 0 28px rgba(111, 163, 224, 0.26);
-  --wao-time-pill-glow: 0 0 18px rgba(111, 163, 224, 0.22);
+  --wao-time-glow: 0 0 18px rgba(126, 226, 184, 0.45);
+  --wao-time-pill-glow: 0 0 18px rgba(111, 163, 224, 0.2);
   --wao-time-hero-size: clamp(28px, 3.6vw, 42px);
-  --wao-time-clock-size: clamp(22px, 2.8vw, 32px);
+  --wao-time-clock-size: clamp(46px, 5.4vw, 72px);
+
+  /* 首页方向 A 昼夜同源语义 Token */
+  --wao-home-day-bg: #f6f6ed;
+  --wao-home-day-radial: radial-gradient(
+    ellipse 76% 68% at 68% 48%,
+    rgba(86, 101, 233, 0.075),
+    rgba(241, 243, 250, 0.56) 46%,
+    rgba(246, 246, 237, 0) 80%
+  );
+  --wao-home-pill-bg: rgba(255, 255, 255, 0.76);
+  --wao-home-pill-hover: rgba(255, 255, 255, 0.96);
+  --wao-home-pill-border: rgba(26, 28, 35, 0.1);
+  --wao-home-pill-height: 34px;
+  --wao-home-pill-shadow: 0 1px 4px rgba(24, 39, 75, 0.04);
+  --wao-home-clock-size: clamp(46px, 5.4vw, 72px);
+  --wao-home-quote-size: clamp(15px, 1.25vw, 18px);
+  --wao-home-ring-stroke: rgba(86, 101, 233, 0.14);
+  --wao-home-rain-color: rgba(111, 152, 214, 0.28);
+  --wao-home-alert-dot: #d99b26;
+  --wao-home-muted-dot: #9aa0ae;
+  --wao-home-bubble-shadow: 0 6px 20px rgba(16, 25, 48, 0.12);
 }
 
 @media (max-width: 760px) {
@@ -561,6 +582,24 @@
   --wao-shot-handle-bg: #222222;
   --wao-shot-handle-border: #a4b0ff;
   --wao-shot-pin-bg: rgba(34, 34, 34, 0.98);
+
+  /* 首页方向 A（深色模式） */
+  --wao-home-day-bg: #101930;
+  --wao-home-day-radial: radial-gradient(
+    ellipse 82% 72% at 64% 44%,
+    rgba(38, 62, 122, 0.36),
+    rgba(21, 33, 66, 0.56) 46%,
+    #101930 84%
+  );
+  --wao-home-pill-bg: rgba(22, 33, 62, 0.58);
+  --wao-home-pill-hover: rgba(34, 49, 88, 0.8);
+  --wao-home-pill-border: rgba(226, 236, 255, 0.14);
+  --wao-home-pill-shadow: none;
+  --wao-home-ring-stroke: rgba(147, 178, 240, 0.18);
+  --wao-home-rain-color: rgba(164, 196, 242, 0.22);
+  --wao-home-alert-dot: #f4c06f;
+  --wao-home-muted-dot: #8399ba;
+  --wao-home-bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
 :root[data-surface='mist']:not([data-theme='dark']) {

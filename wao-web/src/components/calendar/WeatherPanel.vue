@@ -72,11 +72,18 @@ onUnmounted(() => { active = false; sequence++; if (timer) clearInterval(timer) 
   <section v-if="showPanel" class="weather-panel" :class="{ 'weather-compact': compact, 'weather-toolbar': toolbar, 'weather-glance': glance }" aria-label="天气与卦名设置">
     <template v-if="glance">
       <div class="weather-glance-line" :title="weather.forecastError || weather.error || weather.prefs.location?.name || ''">
-        <span class="weather-glance-icon" aria-hidden="true">{{ glanceCondition ? glanceCondition.icon : '🌡️' }}</span>
-        <span v-if="glanceLabel" role="status">{{ weather.loaded && weather.prefs.location ? `${glanceCity} · ${glanceLabel}` : glanceLabel }}</span>
-        <button v-if="weather.error && !weather.loaded" type="button" aria-label="重试读取天气设置" title="重试读取天气设置" @click="weather.load"><i class="ri-refresh-line" /></button>
-        <button v-if="weather.loaded && weather.prefs.location && (weather.forecastError || weather.stale)" type="button" aria-label="重试更新天气" title="重试更新天气" @click="weather.refresh"><i class="ri-refresh-line" /></button>
-        <button type="button" aria-label="天气设置" title="天气设置" :aria-expanded="settingsOpen" @click="settingsOpen ? closeSettings() : openSettings()"><i class="ri-settings-3-line" /></button>
+        <button
+          type="button"
+          class="weather-glance-trigger"
+          aria-label="天气设置"
+          :aria-expanded="settingsOpen"
+          @click="settingsOpen ? closeSettings() : openSettings()"
+        >
+          <span class="weather-glance-icon" aria-hidden="true">{{ glanceCondition ? glanceCondition.icon : '🌡️' }}</span>
+          <span v-if="glanceLabel" role="status">{{ weather.loaded && weather.prefs.location ? `${glanceCity} · ${glanceLabel}` : glanceLabel }}</span>
+        </button>
+        <button v-if="weather.error && !weather.loaded" type="button" class="weather-glance-retry" aria-label="重试读取天气设置" title="重试读取天气设置" @click="weather.load"><i class="ri-refresh-line" /></button>
+        <button v-if="weather.loaded && weather.prefs.location && (weather.forecastError || weather.stale)" type="button" class="weather-glance-retry" aria-label="重试更新天气" title="重试更新天气" @click="weather.refresh"><i class="ri-refresh-line" /></button>
       </div>
     </template>
     <template v-else>
@@ -136,10 +143,12 @@ header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header strong{fle
 .weather-toolbar header button, .weather-toolbar .weather-two-days button { border-color: var(--wao-line-control); }
 .weather-toolbar header strong { font-weight: 500; }
 .weather-glance.weather-toolbar.weather-compact{border:0!important;padding:0!important;gap:0;justify-content:flex-end;max-width:100%}
-.weather-glance-line{display:flex;align-items:center;gap:5px;min-height:32px;min-width:0;white-space:nowrap;font-size:var(--wao-font-caption);color:var(--wao-text-2)}
-.weather-glance-line [role="status"]{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.weather-glance-icon{font-size:17px;line-height:1}
-.weather-glance-line button{padding:3px;border:0;background:transparent;color:var(--wao-text-3);font-size:var(--wao-font-body)}
-.weather-glance-line button:hover,.weather-glance-line button:focus-visible{color:var(--wao-primary-text)}
+.weather-glance-line{display:flex;align-items:center;gap:4px;min-height:var(--wao-home-pill-height);min-width:0;white-space:nowrap;font-size:var(--wao-font-caption);color:var(--wao-text-2)}
+.weather-glance-trigger{display:inline-flex;align-items:center;gap:6px;min-height:var(--wao-home-pill-height);min-width:0;padding:5px 12px;border:1px solid var(--wao-home-pill-border);border-radius:var(--wao-radius-pill);background:var(--wao-home-pill-bg);box-shadow:var(--wao-home-pill-shadow);color:var(--wao-text-2);font:inherit;font-size:var(--wao-font-caption);backdrop-filter:blur(12px);transition:background-color .2s ease,border-color .2s ease,color .2s ease}
+.weather-glance-trigger:hover,.weather-glance-trigger[aria-expanded="true"]{background:var(--wao-home-pill-hover);border-color:var(--wao-line-strong);color:var(--wao-text)}
+.weather-glance-trigger [role="status"]{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.weather-glance-icon{font-size:var(--wao-font-body);line-height:1}
+.weather-glance-retry{padding:4px 6px;border:0;background:transparent;color:var(--wao-text-3);font-size:var(--wao-font-body)}
+.weather-glance-retry:hover,.weather-glance-retry:focus-visible{color:var(--wao-primary-text)}
 @media(max-width:900px){.weather-glance.weather-toolbar.weather-compact{justify-content:flex-start;width:auto}}
 </style>

@@ -5,9 +5,11 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import { usePreferenceStore } from '@/stores/preferences'
 import {
   DEFAULT_HOME_WAO_TIME,
+  MAX_HOME_CUSTOM_COPY_LENGTH,
   WAO_TIME_END_OPTIONS,
   WAO_TIME_START_OPTIONS,
   formatWaoTimeRange,
+  normalizeHomeCustomCopy,
   type HomeWaoTimeSettings,
 } from '@/components/home/waoTime'
 
@@ -25,6 +27,7 @@ const preferences = usePreferenceStore()
 const uid = useId()
 const startSelectId = `wao-time-start-${uid}`
 const endSelectId = `wao-time-end-${uid}`
+const customCopyId = `wao-time-custom-copy-${uid}`
 
 const form = reactive<HomeWaoTimeSettings>({ ...preferences.homeWaoTime })
 const saving = ref(false)
@@ -37,6 +40,8 @@ watch(
     form.enabled = preferences.homeWaoTime.enabled
     form.startMinute = preferences.homeWaoTime.startMinute
     form.endMinute = preferences.homeWaoTime.endMinute
+    form.copyMode = preferences.homeWaoTime.copyMode
+    form.customCopy = preferences.homeWaoTime.customCopy
     error.value = ''
   },
   { immediate: true },
@@ -45,12 +50,15 @@ watch(
 const invalidRange = computed(() => form.startMinute === form.endMinute)
 const rangeSummary = computed(() => formatWaoTimeRange(form))
 const crossMidnight = computed(() => form.startMinute > form.endMinute)
+const customCopyCount = computed(() => form.customCopy.length)
 
 function resetDefault() {
   if (saving.value) return
   form.enabled = DEFAULT_HOME_WAO_TIME.enabled
   form.startMinute = DEFAULT_HOME_WAO_TIME.startMinute
   form.endMinute = DEFAULT_HOME_WAO_TIME.endMinute
+  form.copyMode = DEFAULT_HOME_WAO_TIME.copyMode
+  form.customCopy = DEFAULT_HOME_WAO_TIME.customCopy
   error.value = ''
 }
 
@@ -63,6 +71,8 @@ async function submit() {
       enabled: form.enabled,
       startMinute: form.startMinute,
       endMinute: form.endMinute,
+      copyMode: form.copyMode,
+      customCopy: normalizeHomeCustomCopy(form.customCopy),
     })
     emit('close')
   } catch (cause) {
@@ -78,9 +88,9 @@ async function submit() {
     v-if="open"
     title="娃与娃Time"
     icon="ri-sparkling-2-line"
-    width="430px"
+    width="450px"
     height="auto"
-    description="到达设定时段，首页自动切入深空光学仪式氛围。"
+    description="定时切入夜间仪式氛围，并配置首页展示寄语。"
     :close-disabled="saving"
     @close="!saving && emit('close')"
   >
@@ -132,6 +142,55 @@ async function submit() {
       </div>
 
       <p v-if="invalidRange" class="wao-time-warning" role="alert">开始与结束时间不能相同</p>
+
+      <div class="wao-time-copy-section">
+        <div class="wao-time-copy-header">
+          <span>首页寄语</span>
+          <div class="wao-time-copy-modes" role="radiogroup" aria-label="首页寄语方式">
+            <button
+              type="button"
+              role="radio"
+              class="wao-time-mode-btn"
+              :class="{ active: form.copyMode === 'random' }"
+              :aria-checked="form.copyMode === 'random'"
+              :disabled="saving"
+              @click="form.copyMode = 'random'"
+            >
+              随机激励语录
+            </button>
+            <button
+              type="button"
+              role="radio"
+              class="wao-time-mode-btn"
+              :class="{ active: form.copyMode === 'custom' }"
+              :aria-checked="form.copyMode === 'custom'"
+              :disabled="saving"
+              @click="form.copyMode = 'custom'"
+            >
+              自定义文字
+            </button>
+          </div>
+        </div>
+
+        <div v-if="form.copyMode === 'custom'" class="wao-time-custom-field">
+          <label class="wao-time-sr-only" :for="customCopyId">自定义首页寄语</label>
+          <input
+            :id="customCopyId"
+            v-model="form.customCopy"
+            type="text"
+            :maxlength="MAX_HOME_CUSTOM_COPY_LENGTH"
+            :disabled="saving"
+            placeholder="写一句想在首页看到的话，留空将展示随机语录"
+            @keydown.enter.prevent
+          />
+          <small class="wao-time-copy-count wao-tabular">
+            {{ customCopyCount }} / {{ MAX_HOME_CUSTOM_COPY_LENGTH }}
+          </small>
+        </div>
+        <p v-else class="wao-time-copy-hint">
+          每日自动轮换一句温和的专注或激励短句，首页悬停寄语也可随时换一句。
+        </p>
+      </div>
 
       <div class="wao-time-preview-row">
         <WaoButton
@@ -229,7 +288,8 @@ async function submit() {
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text-2);
 }
-.wao-time-field select {
+.wao-time-field select,
+.wao-time-custom-field input {
   width: 100%;
   height: var(--wao-control-height);
   padding: 0 var(--wao-space-1);
@@ -239,9 +299,79 @@ async function submit() {
   color: var(--wao-text);
   font-size: var(--wao-font-body);
 }
-.wao-time-field select:focus-visible {
+.wao-time-field select:focus-visible,
+.wao-time-custom-field input:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 1px;
+}
+.wao-time-copy-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.wao-time-copy-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+}
+.wao-time-copy-header > span {
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
+.wao-time-copy-modes {
+  display: inline-flex;
+  gap: 4px;
+}
+.wao-time-mode-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.wao-time-mode-btn.active {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.wao-time-mode-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.wao-time-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wao-time-copy-count {
+  align-self: flex-end;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.wao-time-copy-hint {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  color: var(--wao-text-3);
+}
+.wao-time-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
 }
 .wao-time-preview-row {
   display: flex;

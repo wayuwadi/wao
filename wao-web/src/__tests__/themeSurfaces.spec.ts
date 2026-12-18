@@ -7,15 +7,17 @@ function source(relativePath: string) {
 }
 
 describe('夜间模式表面', () => {
-  it('首页欢迎区与休息入口复用夜间主题表面', () => {
+  it('首页欢迎区与胶囊复用昼夜主题表面 Token', () => {
     const home = source('../views/HomeView.vue')
+    const tokens = source('../styles/tokens.css')
 
     expect(home).toMatch(
-      /\.home-rest-welcome\s*\{[^}]*background: var\(--wao-bg-card\)/,
+      /\.home-rest-welcome\s*\{[^}]*background:\s*var\(--wao-home-day-bg\)/,
     )
     expect(home).toMatch(
-      /\.rest-entrance\s*\{[^}]*background:\s*var\(--wao-bg-card\)/,
+      /\.home-rest-welcome\.is-wao-time\s*\{[^}]*background:\s*var\(--wao-time-bg\)/,
     )
+    expect(tokens).toContain('--wao-home-day-bg: #101930;')
   })
 
   it('独立视觉页面复用主题表面 token', () => {

@@ -104,12 +104,25 @@ onBeforeUnmount(() => { request++; poller.stop() })
 <template>
   <div class="home-tianren" :class="{ integrated }">
     <Popover :open="open" trigger="click" placement="bottomLeft" overlay-class-name="home-tianren-preview" @open-change="onOpen">
-    <button ref="trigger" class="tianren-link" type="button" :aria-expanded="open" aria-label="预览今日卦象">
+    <button
+      ref="trigger"
+      class="tianren-link"
+      type="button"
+      :aria-expanded="open"
+      aria-label="预览今日卦象"
+      :title="primaryName ? `今日卦象：${primaryName}卦${relatedName ? ` · 之${relatedName}` : ''}` : '预览今日卦象'"
+    >
       <span v-if="!integrated" class="tianren-icon" aria-hidden="true">☯</span>
       <span class="tianren-copy">
-        <small><span v-if="integrated" class="integrated-icon" aria-hidden="true">☯</span>今日卦象</small>
-        <strong>{{ primaryName ? `${primaryName}卦` : error ? '暂不可用' : '—' }}</strong>
-        <span v-if="integrated" class="tianren-hint">{{ relatedName ? `之 ${relatedName}卦 · 查看卦象` : '查看卦象' }}<i class="ri-arrow-down-s-line" aria-hidden="true"></i></span>
+        <template v-if="integrated">
+          <span class="integrated-icon" aria-hidden="true">☯</span>
+          <strong class="tianren-pill-main">{{ primaryName ? `${primaryName}卦` : error ? '暂不可用' : '—' }}</strong>
+          <span v-if="relatedName" class="tianren-pill-rel">· 之{{ relatedName }}</span>
+        </template>
+        <template v-else>
+          <small>今日卦象</small>
+          <strong>{{ primaryName ? `${primaryName}卦` : error ? '暂不可用' : '—' }}</strong>
+        </template>
       </span>
       <span v-if="!integrated" class="tianren-symbol" aria-hidden="true">{{ reading?.primary.symbol || '☰' }}</span>
     </button>
@@ -134,17 +147,17 @@ onBeforeUnmount(() => { request++; poller.stop() })
 </template>
 
 <style scoped>
-.home-tianren { position: relative; }
+.home-tianren { position: relative; display: inline-flex; align-items: center; gap: 6px; }
 .tianren-link { font: inherit; text-align: left; cursor: pointer; }
-.preview-content { width: min(370px, calc(100vw - 56px)); max-height: min(680px, 75dvh); overflow: auto; color: var(--wao-text); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.preview-content { width: min(370px, calc(100vw - 56px)); max-height: min(680px, 75dvh); overflow: auto; color: var(--wao-text); font-size: var(--wao-font-help); line-height: 1.65; overflow-wrap: anywhere; }
 .preview-content header, .preview-content footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.preview-content header, .preview-content small { color: var(--wao-text-3); font-size: 12px; }
+.preview-content header, .preview-content small { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .preview-content button { border: 0; background: transparent; color: var(--wao-primary-text); cursor: pointer; font: inherit; padding: 6px; }
 .preview-content footer { border-top: 1px solid var(--wao-line); margin-top: 18px; padding-top: 14px; }
 .preview-content summary { color: var(--wao-primary-text); cursor: pointer; }
 .preview-title { display: flex; align-items: center; gap: 16px; margin: 18px 0; }
-.preview-title h2 { font-size: 20px; margin: 0; }
-.preview-title p { font-size: 12px; color: var(--wao-text-3); margin: 3px 0 0; }
+.preview-title h2 { font-size: var(--wao-font-title); margin: 0; }
+.preview-title p { font-size: var(--wao-font-caption); color: var(--wao-text-3); margin: 3px 0 0; }
 .preview-symbol { font-size: 52px; color: var(--wao-primary); line-height: 1; }
 .preview-summary { border-top: 1px solid var(--wao-line); padding-top: 16px; margin-bottom: 12px; }
 .preview-summary p { white-space: pre-wrap; }
@@ -152,23 +165,54 @@ onBeforeUnmount(() => { request++; poller.stop() })
 .preview-lines > div { display: grid; grid-template-columns: 24px 1fr 42px; gap: 12px; align-items: center; }
 .preview-lines span { display: flex; gap: 16%; }
 .preview-lines i { flex: 1; height: 6px; background: var(--wao-primary); }
-.tianren-link { display: inline-flex; align-items: center; gap: 9px; height: var(--home-day-control-height, 42px); box-sizing: border-box; padding: 3px 12px; border: 1px solid var(--wao-line-control); border-radius: var(--home-day-control-radius, 10px); color: var(--wao-primary-text); background: var(--wao-bg-card); text-decoration: none; transition: border-color .18s, background .18s; }
+.tianren-link { display: inline-flex; align-items: center; gap: 9px; height: var(--home-day-control-height, 42px); box-sizing: border-box; padding: 3px 12px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); color: var(--wao-primary-text); background: var(--wao-bg-card); text-decoration: none; transition: border-color .18s, background .18s; }
 .tianren-link:hover { border-color: var(--wao-primary); background: var(--wao-primary-soft); }
 .tianren-link:focus-visible, .tianren-retry:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .tianren-icon { color: var(--wao-primary); font-size: 19px; line-height: 1; }
 .tianren-copy { display: grid; gap: 2px; }
-.tianren-copy small { color: var(--wao-text-3); font-size: 10px; }
-.tianren-copy strong { font-size: 13px; font-weight: 650; }
-.tianren-symbol { display: grid; width: 29px; height: 29px; place-items: center; border-radius: 8px; background: var(--wao-primary-soft); color: var(--wao-primary-text); font-size: 17px; }
-.tianren-retry { position: absolute; top: calc(100% + 2px); right: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 11px; cursor: pointer; }
+.tianren-copy small { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.tianren-copy strong { font-size: var(--wao-font-help); font-weight: var(--wao-weight-heading); }
+.tianren-symbol { display: grid; width: 29px; height: 29px; place-items: center; border-radius: var(--wao-radius-control); background: var(--wao-primary-soft); color: var(--wao-primary-text); font-size: 17px; }
+.tianren-retry { border: 1px solid var(--wao-home-pill-border); border-radius: var(--wao-radius-pill); background: var(--wao-home-pill-bg); padding: 4px 10px; color: var(--wao-primary-text); font-size: var(--wao-font-caption); cursor: pointer; }
 .integrated { min-width: 0; }
-.integrated .tianren-link { display: flex; width: 100%; height: 100%; min-height: 62px; border: 0; border-radius: 0; padding: 1px 14px; background: transparent; }
-.integrated .tianren-link:hover { background: var(--wao-primary-soft); }
-.integrated .tianren-copy { min-width: 0; gap: 5px; }
-.integrated .tianren-copy small { display: flex; align-items: center; gap: 5px; font-size: 11px; }
-.integrated .tianren-copy strong { font-size: 16px; overflow-wrap: anywhere; }
-.integrated-icon { color: var(--wao-primary-text); }
-.tianren-hint { font-size: 11px; color: var(--wao-text-3); }
-.integrated .tianren-retry { position: static; display: block; margin: 0 14px 6px; }
-@media (max-width: 600px) { .integrated .tianren-link { padding: 12px 14px; } }
+.integrated .tianren-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--wao-home-pill-height);
+  height: auto;
+  padding: 5px 12px;
+  border: 1px solid var(--wao-home-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-home-pill-bg);
+  box-shadow: var(--wao-home-pill-shadow);
+  color: var(--wao-text);
+  white-space: nowrap;
+  backdrop-filter: blur(12px);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+.integrated .tianren-link:hover,
+.integrated .tianren-link[aria-expanded='true'] {
+  background: var(--wao-home-pill-hover);
+  border-color: var(--wao-line-strong);
+}
+.integrated .tianren-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.integrated-icon {
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-body);
+  line-height: 1;
+}
+.tianren-pill-main {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.tianren-pill-rel {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
 </style>

@@ -206,6 +206,16 @@ const agyClaudeGptValue = computed(() => agyReady.value ? agyClaudeGptSummary.va
 const showCodexCache = computed(() => !codexReady.value && !!cachedCodex.value.remaining)
 const showAgyCache = computed(() => !agyReady.value && !!(cachedAgy.value.weekly || cachedAgy.value.remaining || cachedAgy.value.fiveHour || cachedAgy.value.claudeGpt))
 
+const codexHintText = computed(() => showCodexCache.value ? '历史快照' : codexReady.value ? quotaHint.value : '')
+const agyWeeklyHintText = computed(() => showAgyCache.value ? '历史快照' : agyReady.value ? agyWeeklySummary.value.hint : '')
+const agyFiveHourHintText = computed(() => showAgyCache.value ? '历史快照' : agyReady.value ? agyFiveHourSummary.value.hint : '')
+const agyClaudeGptHintText = computed(() => showAgyCache.value ? '历史快照' : agyReady.value ? agyClaudeGptSummary.value.hint : '')
+
+const agyWeeklyLow = computed(() => Boolean(agyError.value) || agyWeeklySummary.value.entries.some(item => item.remaining < 20))
+const agyFiveHourLow = computed(() => Boolean(agyError.value) || agyFiveHourSummary.value.entries.some(item => item.remaining < 20))
+const agyClaudeGptLow = computed(() => Boolean(agyError.value) || agyClaudeGptSummary.value.entries.some(item => item.remaining < 20))
+const codexLow = computed(() => Boolean(error.value) || weekly.value.some(item => item.remaining < 20))
+
 async function load() {
   if (!owner.value || loading.value) return
   const request = version
@@ -390,25 +400,61 @@ onBeforeUnmount(() => {
   <div ref="region" class="home-overview">
     <section class="overview-card" aria-label="今日卦象与 AI 额度统计">
       <HomeTianrenGlance :key="owner" ref="tianren" integrated @preview="closeAll(false)" />
-      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
-        <span class="metric-label"><i class="ri-sparkling-2-line" aria-hidden="true"></i>Gemini 周剩余</span>
-        <span class="metric-value" :class="{ attention: agyError || agyWeeklySummary.entries.some(item => item.remaining < 20) }">{{ agyWeeklyValue }}</span>
-        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyWeeklySummary.hint : '' }}</small>
+      <button
+        class="overview-pill"
+        type="button"
+        :aria-expanded="agyOpen"
+        aria-controls="home-agy-details"
+        :title="`Gemini 周剩余：${agyWeeklyValue}${agyWeeklyHintText ? `（${agyWeeklyHintText}）` : ''}`"
+        @click="showAgyDetails"
+      >
+        <i class="ri-sparkling-2-line pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">Gemini 周</span>
+        <strong class="pill-value wao-tabular" :class="{ attention: agyWeeklyLow }">{{ agyWeeklyValue }}</strong>
+        <span v-if="agyWeeklyLow" class="pill-dot alert" aria-hidden="true"></span>
+        <span v-else-if="agyWeeklyHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
       </button>
-      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
-        <span class="metric-label"><i class="ri-time-line" aria-hidden="true"></i>Gemini 5 小时</span>
-        <span class="metric-value" :class="{ attention: agyError || agyFiveHourSummary.entries.some(item => item.remaining < 20) }">{{ agyFiveHourValue }}</span>
-        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyFiveHourSummary.hint : '' }}</small>
+      <button
+        class="overview-pill"
+        type="button"
+        :aria-expanded="agyOpen"
+        aria-controls="home-agy-details"
+        :title="`Gemini 5 小时：${agyFiveHourValue}${agyFiveHourHintText ? `（${agyFiveHourHintText}）` : ''}`"
+        @click="showAgyDetails"
+      >
+        <i class="ri-time-line pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">Gemini 5h</span>
+        <strong class="pill-value wao-tabular" :class="{ attention: agyFiveHourLow }">{{ agyFiveHourValue }}</strong>
+        <span v-if="agyFiveHourLow" class="pill-dot alert" aria-hidden="true"></span>
+        <span v-else-if="agyFiveHourHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
       </button>
-      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
-        <span class="metric-label"><i class="ri-cpu-line" aria-hidden="true"></i>Claude / GPT</span>
-        <span class="metric-value" :class="{ attention: agyError || agyClaudeGptSummary.entries.some(item => item.remaining < 20) }">{{ agyClaudeGptValue }}</span>
-        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyClaudeGptSummary.hint : '' }}</small>
+      <button
+        class="overview-pill"
+        type="button"
+        :aria-expanded="agyOpen"
+        aria-controls="home-agy-details"
+        :title="`Claude / GPT：${agyClaudeGptValue}${agyClaudeGptHintText ? `（${agyClaudeGptHintText}）` : ''}`"
+        @click="showAgyDetails"
+      >
+        <i class="ri-cpu-line pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">Claude / GPT</span>
+        <strong class="pill-value wao-tabular" :class="{ attention: agyClaudeGptLow }">{{ agyClaudeGptValue }}</strong>
+        <span v-if="agyClaudeGptLow" class="pill-dot alert" aria-hidden="true"></span>
+        <span v-else-if="agyClaudeGptHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
       </button>
-      <button class="overview-metric" type="button" :aria-expanded="open" aria-controls="home-codex-details" @click="showDetails">
-        <span class="metric-label"><i class="ri-pie-chart-2-line" aria-hidden="true"></i>Codex 周剩余</span>
-        <span class="metric-value" :class="{ attention: error || weekly.some(item => item.remaining < 20) }">{{ codexRemaining }}</span>
-        <small>{{ showCodexCache ? '历史快照' : codexReady ? quotaHint : '' }}</small>
+      <button
+        class="overview-pill"
+        type="button"
+        :aria-expanded="open"
+        aria-controls="home-codex-details"
+        :title="`Codex 周剩余：${codexRemaining}${codexHintText ? `（${codexHintText}）` : ''}`"
+        @click="showDetails"
+      >
+        <i class="ri-pie-chart-2-line pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">Codex</span>
+        <strong class="pill-value wao-tabular" :class="{ attention: codexLow }">{{ codexRemaining }}</strong>
+        <span v-if="codexLow" class="pill-dot alert" aria-hidden="true"></span>
+        <span v-else-if="codexHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
@@ -450,27 +496,77 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.home-overview { position: relative; width: 760px; max-width: 100%; min-width: 0; }
-.overview-card { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--wao-line-control); border-radius: 10px; background: var(--wao-bg-card); padding: 9px 0; }
-.overview-metric { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 5px; min-width: 0; padding: 1px 14px; border: 0; background: transparent; color: var(--wao-text); font: inherit; text-align: left; cursor: pointer; }
-.overview-card > * + * { border-left: 1px solid var(--wao-line); }
-.overview-metric:hover, .overview-metric[aria-expanded="true"] { background: var(--wao-primary-soft); }
-.overview-metric:focus-visible, .overview-details button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-.metric-label { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--wao-text-3); font-size: 11px; letter-spacing: .01em; }
-.metric-value { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.overview-metric > small { min-block-size: 1lh; }
-.metric-value.expiry { font-size: 14px; }
-small { font-size: 10px; line-height: 1.4; color: var(--wao-text-3); overflow-wrap: anywhere; }
+.home-overview { position: relative; max-width: 100%; min-width: 0; }
+.overview-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.overview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--wao-home-pill-height);
+  padding: 5px 12px;
+  border: 1px solid var(--wao-home-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-home-pill-bg);
+  box-shadow: var(--wao-home-pill-shadow);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+.overview-pill:hover,
+.overview-pill[aria-expanded='true'] {
+  background: var(--wao-home-pill-hover);
+  border-color: var(--wao-line-strong);
+}
+.overview-pill:focus-visible,
+.overview-details button:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.pill-icon {
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.pill-label {
+  color: var(--wao-text-2);
+}
+.pill-value {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.pill-value.attention {
+  color: var(--wao-home-alert-dot);
+}
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.pill-dot.alert {
+  background: var(--wao-home-alert-dot);
+}
+.pill-dot.muted {
+  background: var(--wao-home-muted-dot);
+}
 .attention, .overview-attention { color: var(--wao-warning-text, var(--wao-primary-text)); }
-.overview-attention { font-size: 11px; margin: 5px 0 0; }
+.overview-attention { font-size: var(--wao-font-caption); margin: 6px 0 0; }
 .overview-details {
   --room: var(--overview-room, 100dvh);
   --offset: min(calc(100% + var(--wao-space-1)), max(0px, calc(var(--room) - 200px)));
   position: absolute;
-  z-index: 1;
+  z-index: 6;
   top: var(--offset);
   left: 0;
-  width: 100%;
+  width: min(460px, calc(100vw - 32px));
   box-sizing: border-box;
   max-height: min(60dvh, 520px, calc(var(--room) - var(--offset)));
   overflow: auto;
@@ -484,20 +580,12 @@ small { font-size: 10px; line-height: 1.4; color: var(--wao-text-3); overflow-wr
   box-shadow: var(--wao-shadow-pop);
 }
 .overview-details header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
-.overview-details button { border: 1px solid var(--wao-line-control); border-radius: 6px; padding: 5px 8px; background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; font-size: 12px; cursor: pointer; }
+.overview-details button { border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); padding: 5px 8px; background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; font-size: var(--wao-font-caption); cursor: pointer; }
 .overview-details button:disabled { opacity: .6; cursor: default; }
-.overview-details p { font-size: 12px; line-height: 1.6; }
-.quota-account, .agy-quota-account { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; font-size: 13px; }
+.overview-details p { font-size: var(--wao-font-caption); line-height: 1.6; }
+.quota-account, .agy-quota-account { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; font-size: var(--wao-font-help); }
 .quota-account p, .agy-quota-account p { color: var(--wao-text-3); margin: 5px 0; }
 .quota-window { padding-top: 8px; }
-.manual-benefits { margin-top: 12px; font-size: 12px; }
+.manual-benefits { margin-top: 12px; font-size: var(--wao-font-caption); }
 .manual-benefits summary { cursor: pointer; color: var(--wao-text-3); }
-@media (max-width: 600px) {
-  .overview-card { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
-  .overview-card > :nth-child(3) { border-left: 0; }
-  .overview-card > :nth-child(5) { grid-column: 1 / -1; border-left: 0; }
-  .overview-card > :nth-child(n+3) { border-top: 1px solid var(--wao-line); }
-  .overview-metric { padding: 12px 14px; }
-  .overview-metric small { font-size: 11px; }
-}
 </style>
