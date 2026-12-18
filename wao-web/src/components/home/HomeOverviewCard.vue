@@ -6,6 +6,7 @@ import type { CodexQuotaAccount } from '@/api/ai'
 import CodexBenefitsPanel from '@/components/ai/CodexBenefitsPanel.vue'
 import HomeTianrenGlance from './HomeTianrenGlance.vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { desktopHost } from '@/utils/desktopHost'
 import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/homeReadSummary'
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
@@ -57,6 +58,34 @@ function agyWindowLabel(window: string | null, name: string | null) {
   return name?.trim() || window?.trim() || '额度'
 }
 
+function formatResetShort(seconds: number | null) {
+  if (seconds === null) return ''
+  return `${new Date(seconds * 1000).toLocaleString('zh-CN',
+    { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })} 重置`
+}
+function formatSyncedAt(raw: string) {
+  const parsed = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}+08:00`)
+  if (!Number.isFinite(parsed)) return raw
+  return new Date(parsed).toLocaleString('zh-CN', { hour12: false })
+}
+function agyPercent(value: number) {
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+function isGeminiGroup(group: AgyQuotaAccount['groups'][number]) {
+  return group.name.toLowerCase().includes('gemini')
+    || group.buckets.some(bucket => bucket.id?.toLowerCase().startsWith('gemini-'))
+}
+function isClaudeGptGroup(group: AgyQuotaAccount['groups'][number]) {
+  const lower = group.name.toLowerCase()
+  return (lower.includes('claude') && lower.includes('gpt'))
+    || lower.includes('claude')
+    || lower.includes('gpt')
+    || group.buckets.some(bucket => bucket.id?.toLowerCase().startsWith('3p-'))
+}
+function isAgyBucketCurrent(account: AgyQuotaAccount, resetsAt: number | null) {
+  return freshAgy(account) && (resetsAt === null || resetsAt * 1000 > now.value)
+}
+
 // 使用通用 Codex 周窗口；模型专属窗口不能冒充通用额度。
 const weekly = computed(() => accounts.value.flatMap(account => {
   const window = account.limits.find(limit => limit.id === 'codex')?.windows.find(item => item.windowDurationMinutes === 10_080)
@@ -64,21 +93,14 @@ const weekly = computed(() => accounts.value.flatMap(account => {
   return [{ account, window, remaining: Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))),
     current: fresh(account) && (window.resetsAt === null || window.resetsAt * 1000 > now.value) }]
 }))
-const resetAccounts = computed(() => accounts.value.filter(account => account.resetCredits))
 const quotaValue = computed(() => weekly.value.length > 1 ? `${weekly.value.length} 个账号`
   : weekly.value[0] ? `${weekly.value[0].remaining}%` : '暂无快照')
-const quotaHint = computed(() => weekly.value.some(item => !item.current) ? '历史快照'
-  : weekly.value.length > 1 ? '分别查看' : weekly.value.length ? '最近同步' : '点击查看')
-const resetValue = computed(() => weekly.value.length > 1 ? '分别查看'
-  : weekly.value[0]?.window.resetsAt ? new Date(weekly.value[0].window.resetsAt * 1000).toLocaleString('zh-CN',
-    { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
-    : '未同步')
-const cardsValue = computed(() => resetAccounts.value.length > 1 ? `${resetAccounts.value.length} 个账号`
-  : resetAccounts.value[0] ? `${resetAccounts.value[0].resetCredits!.availableCount} 张`
-    : '未同步')
-const cardsHint = computed(() => resetAccounts.value.length
-  ? resetAccounts.value.some(account => !fresh(account)) ? '历史快照' : '官方同步'
-  : '')
+const quotaHint = computed(() => {
+  if (weekly.value.some(item => !item.current)) return '历史快照'
+  if (weekly.value.length > 1) return '分别查看'
+  if (weekly.value[0]?.window.resetsAt) return formatResetShort(weekly.value[0].window.resetsAt)
+  return weekly.value.length ? '最近同步' : '点击查看'
+})
 const quotaDetails = computed(() => accounts.value.map(account => ({ account, current: fresh(account),
   windows: account.limits.flatMap(limit => limit.windows.map(window => ({ ...window,
     label: `${limit.id === 'codex' ? 'Codex' : limit.label} · ${window.windowDurationMinutes === 10080 ? '周额度' : window.windowDurationMinutes === 300 ? '5 小时' : window.windowDurationMinutes ? `${window.windowDurationMinutes} 分钟` : '额度'}`,
@@ -87,31 +109,78 @@ const quotaDetails = computed(() => accounts.value.map(account => ({ account, cu
   }))),
 })))
 
-const agyWeekly = computed(() => agyAccounts.value.flatMap(account => {
-  const geminiGroup = account.groups.find(group =>
-    group.name.toLowerCase().includes('gemini')
-    || group.buckets.some(bucket => bucket.id?.toLowerCase().startsWith('gemini-')))
-  const bucket = geminiGroup?.buckets.find(item => item.window === 'weekly')
-    ?? account.groups.flatMap(group => group.buckets).find(item => item.window === 'weekly')
-  if (!bucket || !Number.isFinite(bucket.remainingPercent)) return []
-  const remaining = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)))
-  return [{
-    account,
-    bucket,
-    remaining,
-    current: freshAgy(account) && (bucket.resetsAt === null || bucket.resetsAt * 1000 > now.value),
-  }]
-}))
-const agyQuotaValue = computed(() => agyWeekly.value.length > 1 ? `${agyWeekly.value.length} 个账号`
-  : agyWeekly.value[0] ? `${agyWeekly.value[0].remaining}%` : '暂无快照')
-const agyQuotaHint = computed(() => {
-  if (agyWeekly.value.some(item => !item.current)) return '历史快照'
-  if (agyWeekly.value.length > 1) return '分别查看'
-  if (agyWeekly.value[0]?.bucket.resetsAt) {
-    return `${new Date(agyWeekly.value[0].bucket.resetsAt * 1000).toLocaleString('zh-CN',
-      { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })} 重置`
+function buildAgySummary(
+  pickBucket: (account: AgyQuotaAccount) => AgyQuotaAccount['groups'][number]['buckets'][number] | undefined,
+  fallbackGroup = false,
+) {
+  const entries = agyAccounts.value.flatMap(account => {
+    const bucket = pickBucket(account)
+      ?? (fallbackGroup ? account.groups.flatMap(group => group.buckets).find(item => item.window === 'weekly') : undefined)
+    if (!bucket || !Number.isFinite(bucket.remainingPercent)) return []
+    const remaining = agyPercent(bucket.remainingPercent)
+    return [{
+      account,
+      bucket,
+      remaining,
+      current: isAgyBucketCurrent(account, bucket.resetsAt),
+    }]
+  })
+  const value = entries.length > 1 ? `${entries.length} 个账号`
+    : entries[0] ? `${entries[0].remaining}%` : '暂无快照'
+  let hint = '点击查看'
+  if (entries.some(item => !item.current)) hint = '历史快照'
+  else if (entries.length > 1) hint = '分别查看'
+  else if (entries[0]) {
+    const first = entries[0]
+    if (first.bucket.resetsAt) hint = formatResetShort(first.bucket.resetsAt)
+    else hint = first.remaining === 100 ? '满额待用' : '最近同步'
   }
-  return agyWeekly.value.length ? '最近同步' : '点击查看'
+  return { entries, value, hint }
+}
+
+const agyWeeklySummary = computed(() => buildAgySummary(
+  account => account.groups.find(isGeminiGroup)?.buckets.find(item => item.window === 'weekly'),
+  true,
+))
+const agyFiveHourSummary = computed(() => buildAgySummary(
+  account => account.groups.find(isGeminiGroup)?.buckets.find(item => item.window === '5h'),
+))
+const agyClaudeGptSummary = computed(() => {
+  const entries = agyAccounts.value.flatMap(account => {
+    const group = account.groups.find(isClaudeGptGroup)
+    if (!group) return []
+    const weeklyBucket = group.buckets.find(item => item.window === 'weekly')
+    const fiveHourBucket = group.buckets.find(item => item.window === '5h')
+    const bucket = weeklyBucket ?? fiveHourBucket ?? group.buckets[0]
+    if (!bucket || !Number.isFinite(bucket.remainingPercent)) return []
+    const remaining = agyPercent(bucket.remainingPercent)
+    const fiveHourRemaining = fiveHourBucket && Number.isFinite(fiveHourBucket.remainingPercent)
+      ? agyPercent(fiveHourBucket.remainingPercent)
+      : null
+    return [{
+      account,
+      bucket,
+      remaining,
+      fiveHourRemaining,
+      current: isAgyBucketCurrent(account, bucket.resetsAt),
+    }]
+  })
+  const value = entries.length > 1 ? `${entries.length} 个账号`
+    : entries[0] ? `${entries[0].remaining}%` : '暂无快照'
+  let hint = '点击查看'
+  if (entries.some(item => !item.current)) hint = '历史快照'
+  else if (entries.length > 1) hint = '分别查看'
+  else if (entries[0]) {
+    const first = entries[0]
+    if (first.fiveHourRemaining !== null && first.fiveHourRemaining < 100) {
+      hint = `5h 剩 ${first.fiveHourRemaining}%`
+    } else if (first.bucket.resetsAt) {
+      hint = formatResetShort(first.bucket.resetsAt)
+    } else {
+      hint = first.remaining === 100 ? '满额待用' : '最近同步'
+    }
+  }
+  return { entries, value, hint }
 })
 const agyDetails = computed(() => agyAccounts.value.map(account => {
   const currentAccount = freshAgy(account)
@@ -119,7 +188,7 @@ const agyDetails = computed(() => agyAccounts.value.map(account => {
     account,
     current: currentAccount,
     buckets: account.groups.flatMap(group => group.buckets.map(bucket => {
-      const remaining = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)))
+      const remaining = agyPercent(bucket.remainingPercent)
       return {
         label: `${agyGroupLabel(group.name)} · ${agyWindowLabel(bucket.window, bucket.name)}`,
         remaining,
@@ -131,11 +200,11 @@ const agyDetails = computed(() => agyAccounts.value.map(account => {
 }))
 
 const codexRemaining = computed(() => codexReady.value ? quotaValue.value : cachedCodex.value.remaining || (error.value ? '暂不可用' : '—'))
-const codexReset = computed(() => codexReady.value ? resetValue.value : cachedCodex.value.reset || '—')
-const codexCards = computed(() => codexReady.value ? cardsValue.value : cachedCodex.value.cards || '—')
-const agyRemaining = computed(() => agyReady.value ? agyQuotaValue.value : cachedAgy.value.remaining || (agyError.value ? '暂不可用' : '—'))
+const agyWeeklyValue = computed(() => agyReady.value ? agyWeeklySummary.value.value : cachedAgy.value.weekly || cachedAgy.value.remaining || (agyError.value ? '暂不可用' : '—'))
+const agyFiveHourValue = computed(() => agyReady.value ? agyFiveHourSummary.value.value : cachedAgy.value.fiveHour || (agyError.value ? '暂不可用' : '—'))
+const agyClaudeGptValue = computed(() => agyReady.value ? agyClaudeGptSummary.value.value : cachedAgy.value.claudeGpt || (agyError.value ? '暂不可用' : '—'))
 const showCodexCache = computed(() => !codexReady.value && !!cachedCodex.value.remaining)
-const showAgyCache = computed(() => !agyReady.value && !!cachedAgy.value.remaining)
+const showAgyCache = computed(() => !agyReady.value && !!(cachedAgy.value.weekly || cachedAgy.value.remaining || cachedAgy.value.fiveHour || cachedAgy.value.claudeGpt))
 
 async function load() {
   if (!owner.value || loading.value) return
@@ -147,7 +216,7 @@ async function load() {
     if (request !== version) return
     accounts.value = result.map(entry => entry.account)
     codexReady.value = true
-    cachedCodex.value = { remaining: quotaValue.value, reset: resetValue.value, cards: cardsValue.value }
+    cachedCodex.value = { remaining: quotaValue.value }
     saveHomeSummary('codex', owner.value, cachedCodex.value)
   } catch (cause) {
     if (request !== version) return
@@ -162,18 +231,37 @@ async function load() {
     if (request === version) loading.value = false
   }
 }
-async function loadAgy() {
+async function loadAgy(localCollect = false) {
   if (!owner.value || agyLoading.value) return
   const request = agyVersion
   agyLoading.value = true
   agyError.value = ''
+  let localSyncError = ''
   try {
+    if (localCollect) {
+      const syncAgyQuota = desktopHost()?.syncAgyQuota
+      if (syncAgyQuota) {
+        try {
+          await syncAgyQuota()
+        } catch (cause) {
+          localSyncError = cause instanceof Error ? cause.message : String(cause || '本机 Agy 采集失败')
+        }
+      }
+    }
+    if (request !== agyVersion) return
     const result = await fetchAgyQuotas()
     if (request !== agyVersion) return
     agyAccounts.value = result
     agyReady.value = true
-    cachedAgy.value = { remaining: agyQuotaValue.value }
+    cachedAgy.value = {
+      weekly: agyWeeklySummary.value.value,
+      fiveHour: agyFiveHourSummary.value.value,
+      claudeGpt: agyClaudeGptSummary.value.value,
+    }
     saveHomeSummary('agy', owner.value, cachedAgy.value)
+    if (localSyncError && !result.some(freshAgy)) {
+      agyError.value = localSyncError
+    }
   } catch (cause) {
     if (request !== agyVersion) return
     if (readAccessDenied(cause)) {
@@ -182,10 +270,13 @@ async function loadAgy() {
       cachedAgy.value = {}
       clearHomeSummaries('agy')
     }
-    agyError.value = cause instanceof Error ? cause.message : 'Agy 额度读取失败，请重试'
+    agyError.value = cause instanceof Error ? cause.message : (localSyncError || 'Agy 额度读取失败，请重试')
   } finally {
     if (request === agyVersion) agyLoading.value = false
   }
+}
+function refreshAgy() {
+  return loadAgy(true)
 }
 function loadAll() {
   return Promise.all([load(), loadAgy()])
@@ -273,12 +364,16 @@ function resetTime(seconds: number | null, remaining?: number) {
   if (seconds === null) return remaining === 100 ? '满额待用' : '重置时间未知'
   return `${new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })} 重置`
 }
+function onAgySynced() {
+  void loadAgy()
+}
 let clock: ReturnType<typeof setInterval>
 onMounted(() => {
   poller.start(false)
   clock = setInterval(() => { now.value = Date.now() }, 60_000)
   document.addEventListener('pointerdown', onPointer)
   document.addEventListener('keydown', onKey, true)
+  window.addEventListener('wao-agy-quota-synced', onAgySynced)
 })
 onBeforeUnmount(() => {
   version++
@@ -287,6 +382,7 @@ onBeforeUnmount(() => {
   clearInterval(clock)
   document.removeEventListener('pointerdown', onPointer)
   document.removeEventListener('keydown', onKey, true)
+  window.removeEventListener('wao-agy-quota-synced', onAgySynced)
 })
 </script>
 
@@ -294,25 +390,25 @@ onBeforeUnmount(() => {
   <div ref="region" class="home-overview">
     <section class="overview-card" aria-label="今日卦象与 AI 额度统计">
       <HomeTianrenGlance :key="owner" ref="tianren" integrated @preview="closeAll(false)" />
+      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
+        <span class="metric-label"><i class="ri-sparkling-2-line" aria-hidden="true"></i>Gemini 周剩余</span>
+        <span class="metric-value" :class="{ attention: agyError || agyWeeklySummary.entries.some(item => item.remaining < 20) }">{{ agyWeeklyValue }}</span>
+        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyWeeklySummary.hint : '' }}</small>
+      </button>
+      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
+        <span class="metric-label"><i class="ri-time-line" aria-hidden="true"></i>Gemini 5 小时</span>
+        <span class="metric-value" :class="{ attention: agyError || agyFiveHourSummary.entries.some(item => item.remaining < 20) }">{{ agyFiveHourValue }}</span>
+        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyFiveHourSummary.hint : '' }}</small>
+      </button>
+      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
+        <span class="metric-label"><i class="ri-cpu-line" aria-hidden="true"></i>Claude / GPT</span>
+        <span class="metric-value" :class="{ attention: agyError || agyClaudeGptSummary.entries.some(item => item.remaining < 20) }">{{ agyClaudeGptValue }}</span>
+        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyClaudeGptSummary.hint : '' }}</small>
+      </button>
       <button class="overview-metric" type="button" :aria-expanded="open" aria-controls="home-codex-details" @click="showDetails">
         <span class="metric-label"><i class="ri-pie-chart-2-line" aria-hidden="true"></i>Codex 周剩余</span>
         <span class="metric-value" :class="{ attention: error || weekly.some(item => item.remaining < 20) }">{{ codexRemaining }}</span>
         <small>{{ showCodexCache ? '历史快照' : codexReady ? quotaHint : '' }}</small>
-      </button>
-      <button class="overview-metric" type="button" :aria-expanded="open" aria-controls="home-codex-details" @click="showDetails">
-        <span class="metric-label"><i class="ri-time-line" aria-hidden="true"></i>周重置</span>
-        <span class="metric-value expiry">{{ codexReset }}</span>
-        <small>{{ showCodexCache || weekly.some(item => !item.current) ? '历史快照' : weekly.length ? '当地时间 · 官方同步' : '' }}</small>
-      </button>
-      <button class="overview-metric" type="button" :aria-expanded="open" aria-controls="home-codex-details" @click="showDetails">
-        <span class="metric-label"><i class="ri-ticket-2-line" aria-hidden="true"></i>重置卡</span>
-        <span class="metric-value">{{ codexCards }}</span>
-        <small>{{ showCodexCache ? '历史快照' : cardsHint }}</small>
-      </button>
-      <button class="overview-metric" type="button" :aria-expanded="agyOpen" aria-controls="home-agy-details" @click="showAgyDetails">
-        <span class="metric-label"><i class="ri-sparkling-2-line" aria-hidden="true"></i>Agy 周剩余</span>
-        <span class="metric-value" :class="{ attention: agyError || agyWeekly.some(item => item.remaining < 20) }">{{ agyRemaining }}</span>
-        <small>{{ showAgyCache ? '历史快照' : agyReady ? agyQuotaHint : '' }}</small>
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
@@ -323,7 +419,7 @@ onBeforeUnmount(() => {
       <p v-if="codexReady && !accounts.length && !error">暂无可用的 Codex 额度快照。</p>
       <article v-for="item in quotaDetails" :key="item.account.key" class="quota-account">
         <strong>{{ item.account.accountEmail || item.account.key }} · {{ item.account.plan }}</strong>
-        <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ item.account.lastSyncedAt }}</p>
+        <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ formatSyncedAt(item.account.lastSyncedAt) }}</p>
         <p v-if="item.account.runnerNames.length">采集来源：{{ item.account.runnerNames.join('、') }} · 同账号取最新</p>
         <div v-for="(window, index) in item.windows" :key="index" class="quota-window">
           <span>{{ window.label }} · 剩余 {{ window.remaining }}% <small v-if="!window.current">（历史快照）</small></span>
@@ -338,11 +434,11 @@ onBeforeUnmount(() => {
     <section v-show="agyOpen" id="home-agy-details" class="overview-details" aria-label="Agy 额度详情">
       <header><strong>Agy 额度</strong><button ref="agyCloseButton" type="button" aria-label="关闭 Agy 额度详情" @click="closeAgy()"><i class="ri-close-line" aria-hidden="true"></i></button></header>
       <p v-if="agyError" class="attention" role="alert">{{ agyError }}；已有快照仅供参考。</p>
-      <button type="button" :disabled="agyLoading" :aria-busy="agyLoading" @click="loadAgy">{{ agyError ? '重试读取额度' : '刷新 Agy 快照' }}</button>
+      <button type="button" :disabled="agyLoading" :aria-busy="agyLoading" @click="refreshAgy">{{ agyError ? '重试读取额度' : '刷新 Agy 快照' }}</button>
       <p v-if="agyReady && !agyAccounts.length && !agyError">暂无可用的 Agy 额度快照。</p>
       <article v-for="item in agyDetails" :key="item.account.key" class="agy-quota-account">
         <strong>{{ item.account.accountLabel }}</strong>
-        <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ item.account.lastSyncedAt }}</p>
+        <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ formatSyncedAt(item.account.lastSyncedAt) }}</p>
         <p v-if="item.account.sources.length">采集来源：{{ item.account.sources.join('、') }} · 同账号取最新</p>
         <div v-for="(bucket, index) in item.buckets" :key="index" class="quota-window">
           <span>{{ bucket.label }} · 剩余 {{ bucket.remaining }}% <small v-if="!bucket.current">（历史快照）</small></span>

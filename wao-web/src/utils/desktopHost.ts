@@ -27,6 +27,7 @@ declare global {
     waoDesktop?: {
       installedVersion?: string
       focusWorkspace?(): Promise<void>
+      syncAgyQuota?(): Promise<unknown>
       startScreenshot?(options?: {
         acceptDraft?: (file: File) => string
         mode?: 'gif' | 'scroll' | 'ocr'

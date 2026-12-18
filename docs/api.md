@@ -280,6 +280,7 @@ V200 为远端明细新增独立可空列。远端同步替换明细，包括清
 - `POST /api/agy-quota/report`：接收 `{source, accountLabel, groups}` 脱敏快照并立即更新对应来源。Gemini 或 Claude/GPT 的额度回升满足通知规则时，发送 `Agy 额度已刷新`，投递目标由服务端的[额度刷新通知配置](deployment.md#额度刷新通知)决定。鉴权仅接受具备显式 `report_agy_quota` 权限的工作区 CLI `Bearer` 令牌或管理员/超级管理员浏览器会话，不自动授予旧令牌。
 - 服务端本机采集配置：`wao.agy-quota.enabled`（环境变量 `WAO_AGY_QUOTA_ENABLED`，默认 `false`）、`wao.agy-quota.executable`（默认 `agy`）、`wao.agy-quota.source`（默认 `local`）、`wao.agy-quota.account-label`（默认 `Agy`）。开启后在全局调度关闭时也会注册独立的 `local-agy-quota-` 单线程调度每分钟只读执行 `agy --print /usage --output-format json`。
 - 本机脚本上报：可通过 `python3 scripts/sync-agy-quota.py`（使用 `WAO_API_TOKEN` 或 `--token-stdin`）把本机 `agy` 额度同步至服务端。
+- WAO Mac 本机采集：登录管理员或超级管理员账号并联网后，桌面端后台约每 5 分钟自动执行一次只读 `agy --print /usage --output-format json` 并通过当前会话上报 `POST /api/agy-quota/report`（默认 `source: "mac"`）；在首页点击「刷新 Agy 快照」可即时触发本机采集并刷新展示。
 
 ## 个人 Agent 记忆
 

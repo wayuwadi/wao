@@ -1330,6 +1330,7 @@ onMounted(() => {
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
   void listen<string>("lookup-error", (e) => fail(e.payload));
   void listen<string>("quick", (e) => void quick(e.payload));
+  void listen("agy-quota-synced", () => window.dispatchEvent(new Event("wao-agy-quota-synced")));
   void listen<{ resultId: string; action: string; brief?: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
     if (action !== "reference" && action !== "note" && action !== "task" && action !== "ai" && action !== "devtask") return;
@@ -1571,6 +1572,7 @@ defineExpose({
   startScreenshot: startDesktopScreenshot,
   pinClipboard: pinDesktopClipboard,
   lookupSettings,
+  syncAgyQuota: windows ? undefined : () => call("sync_agy_quota"),
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)

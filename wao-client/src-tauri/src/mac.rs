@@ -58,6 +58,10 @@ mod cli_grant;
 #[path = "local_files.rs"]
 mod local_files;
 
+#[cfg(target_os = "macos")]
+#[path = "agy_quota.rs"]
+mod agy_quota;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -1153,6 +1157,11 @@ async fn workspace(
             lookup::open(&app, &profile)?;
             return Ok(Value::Null);
         }
+        #[cfg(target_os = "macos")]
+        if action == "sync_agy_quota" {
+            let home = app.path().home_dir()?;
+            return agy_quota::sync_now(&app, &state, &profile, &home);
+        }
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
         }
@@ -1817,6 +1826,7 @@ pub fn run() {
                     if cli_grant::start(&home, app.state::<State>().inner().clone()).is_err() {
                         eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");
                     }
+                    agy_quota::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
                 unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);

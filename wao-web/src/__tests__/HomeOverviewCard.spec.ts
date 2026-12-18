@@ -68,8 +68,9 @@ beforeEach(() => {
   respondAgy([agyAccount()])
   vi.mocked(fetchPreference).mockReset().mockResolvedValue(JSON.stringify({ resetCards: 3, proExpiresOn: '2026-10-20' }))
   vi.mocked(savePreference).mockReset().mockResolvedValue()
+  delete window.waoDesktop
 })
-afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
+afterEach(() => { delete window.waoDesktop; wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
 
 describe('首页概览卡片', () => {
   it('额度浮层按首页可见空间调整，切换额度继续适配，关闭时停止测量', async () => {
@@ -92,20 +93,30 @@ describe('首页概览卡片', () => {
     expect(room()).toBe('')
   })
 
-  it('加载真实卦象、通用周剩余和官方重置时间，官方零张优先于手工值', async () => {
+  it('顶栏展示卦象、Agy 三格额度及 Codex 过渡格，详情保留完整窗口与官方零张优先', async () => {
     const { wrapper } = setup()
     await flushPromises()
     const card = wrapper.get('.overview-card')
+    const codexResetShort = new Date(1791200000 * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
     expect(card.text()).toContain('巽卦')
+    expect(card.text()).toContain('Gemini 周剩余')
+    expect(card.text()).toContain('79%')
+    expect(card.text()).toContain('Gemini 5 小时')
+    expect(card.text()).toContain('91%')
+    expect(card.text()).toContain('Claude / GPT')
+    expect(card.text()).toContain('100%')
+    expect(card.text()).toContain('满额待用')
+    expect(card.text()).toContain('Codex 周剩余')
     expect(card.text()).toContain('68%')
-    expect(card.text()).toContain('周重置')
-    expect(card.text()).toContain(new Date(1791200000 * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }))
+    expect(card.text()).toContain(codexResetShort)
     expect(card.text()).not.toContain('2026/10/20')
-    expect(card.text()).toContain('0 张')
-    expect(card.text()).not.toContain('3 张')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(false)
+    await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
+    const codexDetails = wrapper.get('#home-codex-details').text()
+    expect(codexDetails).toContain('0 张')
+    expect(codexDetails).not.toContain('手工值')
   })
-  it('新实例首屏直接回显缓存数字，同账号更新原位且不串账号', async () => {
+  it('新实例首屏直接回显缓存数字，兼容旧 Agy 缓存键且不串账号', async () => {
     const first = setup()
     await flushPromises()
     let finish!: (value: Awaited<ReturnType<typeof fetchCodexMemberships>>) => void
@@ -114,18 +125,30 @@ describe('首页概览卡片', () => {
     const same = setup()
     expect(same.wrapper.get('.overview-card').text()).toContain('68%')
     expect(same.wrapper.get('.overview-card').text()).toContain('79%')
+    expect(same.wrapper.get('.overview-card').text()).toContain('91%')
+    expect(same.wrapper.get('.overview-card').text()).toContain('100%')
     expect(same.wrapper.get('.overview-card').text()).not.toContain('读取中')
     expect(localStorage.getItem('wao-home-summary-v1:codex')).not.toContain('@example.test')
-    const metric = same.wrapper.get('.overview-metric').element
+    const metric = same.wrapper.get('[aria-controls="home-codex-details"]').element
     const updated = account()
     updated.limits[0]!.windows[0]!.usedPercent = 43
     finish([{ account: updated, membership: { accountKey: updated.key, purchasedAt: null, proExpiresAt: null, revision: '' } }])
     await flushPromises()
-    expect(same.wrapper.get('.overview-metric').text()).toContain('57%')
-    expect(same.wrapper.get('.overview-metric').element).toBe(metric)
+    expect(same.wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('57%')
+    expect(same.wrapper.get('[aria-controls="home-codex-details"]').element).toBe(metric)
     const other = setup('other-account')
-    expect(other.wrapper.get('.overview-card').text()).not.toMatch(/57%|68%|79%/)
+    expect(other.wrapper.get('.overview-card').text()).not.toMatch(/57%|68%|79%|91%/)
     expect(first.wrapper.get('.overview-card').text()).toContain('68%')
+
+    localStorage.setItem('wao-home-summary-v1:agy', JSON.stringify({
+      owner: JSON.stringify(['legacy-account', 'home-test']),
+      updatedAt: Date.now(),
+      values: { remaining: '55%' },
+    }))
+    vi.mocked(fetchCodexMemberships).mockImplementation(() => new Promise(() => {}))
+    vi.mocked(fetchAgyQuotas).mockImplementation(() => new Promise(() => {}))
+    const legacy = setup('legacy-account')
+    expect(legacy.wrapper.get('.overview-card').text()).toContain('55%')
   })
 
   it('历史和多账号分别显示，不合计；刷新失败保留旧快照并可重试', async () => {
@@ -134,7 +157,7 @@ describe('首页概览卡片', () => {
     await flushPromises()
     expect(wrapper.get('.overview-card').text()).toContain('2 个账号')
     expect(wrapper.get('.overview-card').text()).toContain('历史快照')
-    await wrapper.get('.overview-metric').trigger('click')
+    await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
     expect(wrapper.findAll('.quota-account')).toHaveLength(2)
     vi.mocked(fetchCodexMemberships).mockRejectedValueOnce(new Error('读取失败'))
     await wrapper.get('#home-codex-details > button').trigger('click')
@@ -149,7 +172,7 @@ describe('首页概览卡片', () => {
     respond([])
     const { wrapper } = setup()
     await flushPromises()
-    const trigger = wrapper.get('.overview-metric')
+    const trigger = wrapper.get('[aria-controls="home-codex-details"]')
     await trigger.trigger('click')
     wrapper.get('.manual-benefits').element.setAttribute('open', '')
     await wrapper.get('[aria-label="编辑 Codex 权益"]').trigger('click')
@@ -160,7 +183,7 @@ describe('首页概览卡片', () => {
     expect(document.activeElement).toBe(trigger.element)
     await trigger.trigger('click')
     expect(wrapper.get('input[type="number"]').element).toHaveProperty('value', '2')
-    expect(wrapper.get('.overview-card').text()).toContain('未同步')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('暂无快照')
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await flushPromises()
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(false)
@@ -179,7 +202,8 @@ describe('首页概览卡片', () => {
     const { wrapper } = setup()
     await flushPromises()
     expect(wrapper.get('.overview-card').text()).toContain('暂无快照')
-    expect(wrapper.get('.overview-card').text()).toContain('未同步')
+    await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
+    expect(wrapper.get('#home-codex-details').text()).toContain('重置卡：官方尚未返回')
     expect(wrapper.get('.overview-card').text()).not.toContain('0 张')
     expect(wrapper.get('.overview-card').text()).not.toContain('68%')
   })
@@ -192,14 +216,14 @@ describe('首页概览卡片', () => {
     await flushPromises()
     finish([{ account: account(), membership: { accountKey: 'a', purchasedAt: null, proExpiresAt: null, revision: '' } }])
     await flushPromises()
-    expect(wrapper.get('.overview-card').text()).toContain('暂无快照')
-    expect(wrapper.get('.overview-card').text()).not.toContain('68%')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('暂无快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).not.toContain('68%')
   })
   it('旧采样即使返回 fresh 也明确标为历史快照', async () => {
     respond([{ ...account(), lastSyncedAt: '2026-10-01T12:00:00' }])
     const { wrapper } = setup()
     await flushPromises()
-    expect(wrapper.get('.overview-card').text()).toContain('历史快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('历史快照')
   })
   it('跨过官方重置时刻的旧周窗口不再标为最近同步', async () => {
     const item = account()
@@ -207,33 +231,42 @@ describe('首页概览卡片', () => {
     respond([item])
     const { wrapper } = setup()
     await flushPromises()
-    expect(wrapper.get('.overview-metric').text()).toContain('历史快照')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('历史快照')
   })
-  it('展示 Agy Gemini 周剩余与重置时间，展开查看两组全部窗口且与 Codex 互斥', async () => {
+  it('展示 Agy 三格额度与重置/5h 副文，展开查看两组全部窗口且与 Codex 互斥', async () => {
+    const custom = agyAccount()
+    custom.groups[1]!.buckets[1]!.remainingPercent = 82
+    respondAgy([custom])
     const { wrapper } = setup()
     await flushPromises()
-    const agyTrigger = wrapper.get('[aria-controls="home-agy-details"]')
-    expect(agyTrigger.text()).toContain('Agy 周剩余')
-    expect(agyTrigger.text()).toContain('79%')
-    expect(agyTrigger.text()).toContain('重置')
+    const triggers = wrapper.findAll('[aria-controls="home-agy-details"]')
+    expect(triggers).toHaveLength(3)
+    expect(triggers[0]!.text()).toContain('Gemini 周剩余')
+    expect(triggers[0]!.text()).toContain('79%')
+    expect(triggers[0]!.text()).toContain('重置')
+    expect(triggers[1]!.text()).toContain('Gemini 5 小时')
+    expect(triggers[1]!.text()).toContain('91%')
+    expect(triggers[2]!.text()).toContain('Claude / GPT')
+    expect(triggers[2]!.text()).toContain('100%')
+    expect(triggers[2]!.text()).toContain('5h 剩 82%')
 
     await wrapper.get('[aria-controls="home-codex-details"]').trigger('click')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(true)
     expect(wrapper.get('#home-agy-details').isVisible()).toBe(false)
 
-    await agyTrigger.trigger('click')
+    await triggers[0]!.trigger('click')
     expect(wrapper.get('#home-codex-details').isVisible()).toBe(false)
     expect(wrapper.get('#home-agy-details').isVisible()).toBe(true)
     const details = wrapper.get('#home-agy-details').text()
     expect(details).toContain('Gemini · 周额度 · 剩余 79%')
     expect(details).toContain('Gemini · 5 小时 · 剩余 91%')
     expect(details).toContain('Claude / GPT · 周额度 · 剩余 100%')
-    expect(details).toContain('满额待用')
+    expect(details).toContain('Claude / GPT · 5 小时 · 剩余 82%')
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(wrapper.get('#home-agy-details').isVisible()).toBe(false)
-    expect(document.activeElement).toBe(agyTrigger.element)
+    expect(document.activeElement).toBe(triggers[0]!.element)
   })
   it('Agy 多账号分别展示不合计，刷新失败保留旧快照且不影响 Codex', async () => {
     respondAgy([agyAccount('a', true), agyAccount('b', false)])
@@ -250,7 +283,40 @@ describe('首页概览卡片', () => {
     await flushPromises()
     expect(wrapper.get('#home-agy-details [role="alert"]').text()).toContain('已有快照仅供参考')
     expect(wrapper.findAll('#home-agy-details .agy-quota-account')).toHaveLength(2)
-    expect(wrapper.get('.overview-metric').text()).toContain('68%')
+    expect(wrapper.get('[aria-controls="home-codex-details"]').text()).toContain('68%')
+  })
+  it('桌面端点击刷新先触发本机采集并处理本机失败回退，收到后台同步事件自动刷新', async () => {
+    const stale = agyAccount('agy', false)
+    stale.lastSyncedAt = '2026-10-01T12:00:00Z'
+    respondAgy([stale])
+    const syncAgyQuota = vi.fn().mockResolvedValueOnce({ accountLabel: 'Agy' })
+    window.waoDesktop = { syncAgyQuota } as unknown as Window['waoDesktop']
+    const { wrapper } = setup()
+    await flushPromises()
+
+    const refreshed = agyAccount('agy', true)
+    refreshed.groups[0]!.buckets[0]!.remainingPercent = 93
+    respondAgy([refreshed])
+    await wrapper.get('[aria-controls="home-agy-details"]').trigger('click')
+    await wrapper.get('#home-agy-details > button').trigger('click')
+    await flushPromises()
+    expect(syncAgyQuota).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[aria-controls="home-agy-details"]').text()).toContain('93%')
+    expect(wrapper.find('#home-agy-details [role="alert"]').exists()).toBe(false)
+
+    syncAgyQuota.mockRejectedValueOnce(new Error('未找到本机 agy 命令'))
+    respondAgy([stale])
+    await wrapper.get('#home-agy-details > button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#home-agy-details [role="alert"]').text()).toContain('未找到本机 agy 命令')
+    expect(wrapper.findAll('#home-agy-details .agy-quota-account')).toHaveLength(1)
+
+    const pushed = agyAccount('agy', true)
+    pushed.groups[0]!.buckets[0]!.remainingPercent = 95
+    respondAgy([pushed])
+    window.dispatchEvent(new Event('wao-agy-quota-synced'))
+    await flushPromises()
+    expect(wrapper.get('[aria-controls="home-agy-details"]').text()).toContain('95%')
   })
   it('切换成员后不接受上个成员迟到的 Agy 响应', async () => {
     let finish!: (value: AgyQuotaAccount[]) => void
