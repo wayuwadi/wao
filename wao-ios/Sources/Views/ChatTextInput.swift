@@ -32,7 +32,9 @@ struct ChatTextInput: UIViewRepresentable {
             textViewDidChange(view)
         }
 
-        func textViewDidBeginEditing(_ view: UITextView) { parent.focused = true }
+        func textViewDidBeginEditing(_ view: UITextView) {
+            if !parent.focused { parent.focused = true }
+        }
         func textViewDidEndEditing(_ view: UITextView) {
             if parent.focused { parent.focused = false }
             finishComposition(view)

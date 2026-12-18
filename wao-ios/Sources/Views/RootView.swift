@@ -88,7 +88,12 @@ struct RootView: View {
             }
         }
         .onChange(of: notifications.refresh) {
-            if phase == .active { Task { await workspace.refreshInbox() } }
+            if phase == .active {
+                Task {
+                    await workspace.refreshInbox()
+                    receivedInbox()
+                }
+            }
         }
         .environmentObject(workspace)
         .environmentObject(session)

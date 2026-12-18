@@ -605,6 +605,55 @@ import UIKit
         #expect(try a.notes().isEmpty)
     }
 
+    @MainActor @Test func messageAndInboxCacheSurvivesRecreationAndIsolatesAccounts() async throws {
+        let base = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let profile: AuthSession = try await makeClient().get("/api/auth/session")
+        let space = Workspace(profile: profile, api: makeClient(), root: base)
+        await space.refreshInbox()
+        #expect(space.loadedInbox)
+        #expect(!space.inbox.rooms.isEmpty)
+        #expect(space.person(in: "chat", member: "peer")?.name == "小雨")
+        #expect(space.peer(in: "chat")?.memberId == "peer")
+
+        let page = try await space.api.messages("chat")
+        var timeline = Timeline()
+        timeline.merge(page)
+        space.storeTimeline(timeline, in: "chat")
+
+        // Also cache a room that won't be in the live inbox to verify pruning.
+        space.storeTimeline(timeline, in: "stale-room")
+        #expect(space.cachedTimeline("stale-room")?.messages.count == timeline.messages.count)
+
+        let reopened = Workspace(profile: profile, api: makeClient(), root: base)
+        #expect(!reopened.loadedInbox)
+        #expect(reopened.inbox.rooms == space.inbox.rooms)
+        #expect(reopened.inbox.onlineByMember == nil)
+        #expect(reopened.inbox.activityByMember == nil)
+        #expect(reopened.cachedTimeline("chat") == timeline)
+
+        let other = Workspace(profile: AuthSession(accountId: "other", member: profile.member), api: makeClient(), root: base)
+        #expect(other.inbox.rooms.isEmpty)
+        #expect(other.cachedTimeline("chat") == nil)
+
+        // Verify snapshot caps disk cache to latest 60 messages and sets hasEarlier.
+        let many = (1...75).map {
+            Message(seq: $0, senderId: "peer", author: "小雨", body: "m\($0)", createdAt: "2026-11-19T10:00:00", recalled: false, revision: 1)
+        }
+        var longTimeline = Timeline()
+        longTimeline.merge(MessagePage(reactions: nil, messages: many, attachments: nil))
+        let snap = longTimeline.snapshot(limit: 60)
+        #expect(snap.messages.count == 60)
+        #expect(snap.messages.first?.seq == 16)
+        #expect(snap.messages.last?.seq == 75)
+        #expect(snap.hasEarlier)
+
+        // Pruning drops rooms no longer present in the live inbox.
+        reopened.drafts.pruneCachedTimelines(keeping: Set(space.inbox.rooms.map(\.id)))
+        #expect(reopened.drafts.cachedTimeline("stale-room") == nil)
+        #expect(reopened.drafts.cachedTimeline("chat") != nil)
+    }
+
     @Test func sessionAndHost() async throws {
         let api = makeClient()
         await #expect(throws: APIError.invalidConfiguration) { let _: Inbox = try await api.get("https://example.org/api/conversations") }

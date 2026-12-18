@@ -67,6 +67,7 @@ final class Workspace: ObservableObject {
     var sendingRooms: Set<String> = []
     #if os(iOS)
     let avatars = ChatPictures(megabytes: 6)
+    let thumbnails = ChatPictures(megabytes: 32)
     #endif
     @Published private(set) var recentEmoji: [ChatEmoji]
 
@@ -88,8 +89,19 @@ final class Workspace: ObservableObject {
     @Published var localNotes: [NoteDraft] = []
     @Published var draftError: String?
     @Published private(set) var inboxRevision = 0
+    var todos: [PhoneTodo] = []
+    var loadedTodos = false
     private var inboxRequest = 0
     private var notesRequest = 0
+    private var peopleByRoom: [String: [String: Inbox.Person]] = [:]
+    private var peerByRoom: [String: Inbox.Person] = [:]
+    private var timelines: [String: Timeline] = [:]
+    private var timelineOrder: [String] = []
+    private var persistedSnapshots: [String: Timeline] = [:]
+    private var botsByRoom: [String: [ChatBotProfile]] = [:]
+    private var agendaByDay: [String: [AgendaItem]] = [:]
+    private var persistedInboxRooms: [Room] = []
+    private var persistedInboxPeople: [Inbox.Person] = []
 
     init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory) {
         self.api = api
@@ -97,7 +109,87 @@ final class Workspace: ObservableObject {
         account = profile.accountId
         drafts = DraftStore(profile: profile, root: root)
         recentEmoji = ChatEmoji.recent(drafts.recentEmojiKeys())
+        if let cached = drafts.cachedInbox() {
+            inbox = cached
+            persistedInboxRooms = cached.rooms
+            persistedInboxPeople = cached.people
+            indexPeople(cached.people)
+        }
         refreshDrafts()
+    }
+
+    private func indexPeople(_ people: [Inbox.Person]) {
+        var byRoom: [String: [String: Inbox.Person]] = [:]
+        var peers: [String: Inbox.Person] = [:]
+        for person in people {
+            byRoom[person.roomId, default: [:]][person.memberId] = person
+            if person.memberId != me && peers[person.roomId] == nil {
+                peers[person.roomId] = person
+            }
+        }
+        peopleByRoom = byRoom
+        peerByRoom = peers
+    }
+
+    func person(in room: String, member: String) -> Inbox.Person? {
+        peopleByRoom[room]?[member]
+    }
+
+    func peer(in room: String) -> Inbox.Person? {
+        peerByRoom[room]
+    }
+
+    func roomTitle(for room: Room) -> String {
+        if room.direct, let peer = peerByRoom[room.id] { return peer.name }
+        return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
+    }
+
+    func roomReadSeq(for room: String) -> Int {
+        guard let item = inbox.rooms.first(where: { $0.id == room }),
+              item.unread == 0, item.manualUnread != true else { return 0 }
+        return item.readSeq
+    }
+
+    func cachedTimeline(_ room: String) -> Timeline? {
+        if let existing = timelines[room] {
+            touchTimeline(room)
+            return existing
+        }
+        guard let stored = drafts.cachedTimeline(room) else { return nil }
+        timelines[room] = stored
+        persistedSnapshots[room] = stored
+        touchTimeline(room)
+        return stored
+    }
+
+    func storeTimeline(_ timeline: Timeline, in room: String) {
+        timelines[room] = timeline
+        touchTimeline(room)
+        let snap = timeline.snapshot(limit: 60)
+        if persistedSnapshots[room] != snap {
+            persistedSnapshots[room] = snap
+            try? drafts.storeCachedTimeline(snap, in: room)
+        }
+    }
+
+    private func touchTimeline(_ room: String) {
+        timelineOrder.removeAll { $0 == room }
+        timelineOrder.append(room)
+        while timelineOrder.count > 24 {
+            let evicted = timelineOrder.removeFirst()
+            timelines.removeValue(forKey: evicted)
+        }
+    }
+
+    func cachedBots(_ room: String) -> [ChatBotProfile] { botsByRoom[room] ?? [] }
+    func storeBots(_ bots: [ChatBotProfile], in room: String) { botsByRoom[room] = bots }
+
+    func cachedAgenda(_ day: String) -> [AgendaItem]? { agendaByDay[day] }
+    func storeAgenda(_ items: [AgendaItem], for day: String) {
+        agendaByDay[day] = items
+        if agendaByDay.count > 14, let drop = agendaByDay.keys.first(where: { $0 != day }) {
+            agendaByDay.removeValue(forKey: drop)
+        }
     }
 
     func refreshDrafts() {
@@ -107,8 +199,8 @@ final class Workspace: ObservableObject {
 
     func pauseInbox() {
         inboxRequest += 1
-        inbox.onlineByMember = nil
-        inbox.activityByMember = nil
+        if inbox.onlineByMember != nil { inbox.onlineByMember = nil }
+        if inbox.activityByMember != nil { inbox.activityByMember = nil }
     }
 
     func refreshInbox() async {
@@ -117,14 +209,29 @@ final class Workspace: ObservableObject {
         do {
             let result: Inbox = try await api.get("/api/conversations?client=ios")
             guard !Task.isCancelled, request == inboxRequest else { return }
-            inbox = result
-            inboxRevision += 1
-            inboxError = nil
+            let changed = inbox != result
+            let peopleChanged = inbox.people != result.people
+            if peopleChanged { indexPeople(result.people) }
+            if changed { inbox = result }
+            if inboxError != nil { inboxError = nil }
+            if result.rooms != persistedInboxRooms || result.people != persistedInboxPeople {
+                persistedInboxRooms = result.rooms
+                persistedInboxPeople = result.people
+                try? drafts.storeCachedInbox(result)
+                let allowed = Set(result.rooms.map(\.id))
+                for key in timelines.keys where !allowed.contains(key) {
+                    timelines.removeValue(forKey: key)
+                    persistedSnapshots.removeValue(forKey: key)
+                    timelineOrder.removeAll { $0 == key }
+                }
+                drafts.pruneCachedTimelines(keeping: allowed)
+            }
+            if changed || !loadedInbox { inboxRevision += 1 }
         } catch {
             guard !Task.isCancelled, request == inboxRequest else { return }
-            inboxError = error.localizedDescription
+            if inboxError != error.localizedDescription { inboxError = error.localizedDescription }
         }
-        loadedInbox = true
+        if !loadedInbox { loadedInbox = true }
     }
 
     func refreshNotes() async {

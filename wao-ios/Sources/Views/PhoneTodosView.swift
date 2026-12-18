@@ -47,8 +47,8 @@ struct PhoneTodosView: View {
                         }
                     }
                 }
-                if loading { ProgressView() }
-                if scope == .today && (unfinishedReview != nil || (loaded && problem == nil && !loading)) {
+                if loading && tasks.isEmpty { ProgressView() }
+                if scope == .today && (unfinishedReview != nil || (loaded && problem == nil && (!loading || !tasks.isEmpty))) {
                     Button {
                         review = unfinishedReview ?? PhoneTodo.review(tasks, now: now)
                     } label: {
@@ -72,7 +72,13 @@ struct PhoneTodosView: View {
             }
         }
         .sheet(item: $review, onDismiss: space.refreshDrafts) { value in NoteEditor(draft: value) {} }
-        .task(id: phase) { if phase == .active { await load() } }
+        .task(id: phase) {
+            if tasks.isEmpty && space.loadedTodos {
+                tasks = space.todos
+                loaded = true
+            }
+            if phase == .active { await load() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = .now }
     }
 
@@ -120,6 +126,8 @@ struct PhoneTodosView: View {
             let result = try await space.api.myTodos(space.me)
             guard key == request, !Task.isCancelled else { return }
             tasks = result
+            space.todos = result
+            space.loadedTodos = true
             problem = nil
             loaded = true
         } catch { if key == request && !Task.isCancelled { problem = error.localizedDescription } }
@@ -134,6 +142,7 @@ struct PhoneTodosView: View {
         do {
             let saved = try await space.api.saveTodo(draft, account: space.account, me: space.me)
             if let i = tasks.firstIndex(where: { $0.id == saved.id }) { tasks[i] = saved }
+            space.todos = tasks
             problem = nil
             if loading { await load() }
         } catch { problem = error.localizedDescription }

@@ -1,5 +1,25 @@
 import Foundation
 
+private enum TodayDayCache {
+    private static let lock = NSLock()
+    private static var day = ""
+    private static var expires: TimeInterval = 0
+
+    static func current() -> String {
+        let now = Date().timeIntervalSinceReferenceDate
+        lock.lock()
+        defer { lock.unlock() }
+        if now < expires && !day.isEmpty { return day }
+        let cal = Calendar.current
+        let date = Date(timeIntervalSinceReferenceDate: now)
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        day = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+        // Recompute at most once per 30s (also catches midnight/timezone shifts promptly).
+        expires = now + 30
+        return day
+    }
+}
+
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     static var requestID: String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
@@ -7,18 +27,37 @@ extension String {
         let parts = split(whereSeparator: { $0 == "T" || $0 == " " })
         guard parts.count > 1, parts[0].count == 10 else { return self }
         let day = String(parts[0])
-        if day == Date.now.ISO8601Format(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) {
+        if day == TodayDayCache.current() {
             return String(parts[1].prefix(5))
         }
         return String(day.suffix(5)).replacingOccurrences(of: "-", with: "/")
     }
 }
 
-struct Inbox: Decodable {
+struct Inbox: Codable, Equatable {
     let rooms: [Room]
     let people: [Person]
     var onlineByMember: [String: Bool]?
     var activityByMember: [String: String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case rooms, people, onlineByMember, activityByMember
+    }
+
+    init(rooms: [Room], people: [Person], onlineByMember: [String: Bool]? = nil, activityByMember: [String: String]? = nil) {
+        self.rooms = rooms
+        self.people = people
+        self.onlineByMember = onlineByMember
+        self.activityByMember = activityByMember
+    }
+
+    // Never persist volatile presence signals to disk cache.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(rooms, forKey: .rooms)
+        try container.encode(people, forKey: .people)
+    }
+
     func online(_ id: String) -> Bool? {
         if let value = onlineByMember?[id] { return value }
         switch activityByMember?[id] {
@@ -27,7 +66,7 @@ struct Inbox: Decodable {
         default: return nil
         }
     }
-    struct Person: Decodable {
+    struct Person: Codable, Equatable {
         let roomId, memberId, name: String
         let avatarVersion: Int?
         let joinedSeq, readSeq: Int?
@@ -73,7 +112,7 @@ struct ChatStatus {
     }
 }
 
-struct Room: Identifiable, Decodable {
+struct Room: Identifiable, Codable, Equatable {
     let id, title, updatedAt: String
     let direct, pinned, muted: Bool
     let unread, lastSeq, readSeq: Int
@@ -95,7 +134,7 @@ struct Conversation: Hashable, Identifiable {
     let direct: Bool
 }
 
-struct Message: Identifiable, Decodable {
+struct Message: Identifiable, Codable, Equatable {
     let seq: Int
     let senderId, author: String
     var body: String
@@ -117,7 +156,7 @@ struct Message: Identifiable, Decodable {
         return "\(author) · \(content)"
     }
 }
-struct Attachment: Identifiable, Decodable {
+struct Attachment: Identifiable, Codable, Equatable {
     let seq, idx: Int
     let fileName: String
     let mediaType: String?
@@ -127,7 +166,7 @@ struct Attachment: Identifiable, Decodable {
             ["mp4", "mov", "m4v"].contains((fileName as NSString).pathExtension.lowercased())
     }
 }
-struct Reaction: Decodable, Hashable {
+struct Reaction: Codable, Hashable {
     let seq: Int
     let memberId, emoji: String
     var label: String {
@@ -140,11 +179,23 @@ struct MessagePage: Decodable {
     let messages: [Message]
     let attachments: [Attachment]?
 }
-struct Timeline {
+struct Timeline: Codable, Equatable {
     private(set) var messages: [Message] = []
     private(set) var files: [Int: [Attachment]] = [:]
     private(set) var reactions: [Int: [Reaction]] = [:]
     var hasEarlier = false
+
+    func snapshot(limit: Int = 60) -> Timeline {
+        guard messages.count > limit else { return self }
+        let kept = Array(messages.suffix(limit))
+        let seqs = Set(kept.map(\.seq))
+        var copy = Timeline()
+        copy.messages = kept
+        copy.files = files.filter { seqs.contains($0.key) }
+        copy.reactions = reactions.filter { seqs.contains($0.key) }
+        copy.hasEarlier = true
+        return copy
+    }
 
     mutating func confirm(_ change: MessageChange, seq: Int) {
         guard let index = messages.firstIndex(where: { $0.seq == seq }),

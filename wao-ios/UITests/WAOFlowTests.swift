@@ -704,5 +704,16 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["editNote"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[edited ?? ""].exists)
     }
+
+    func testCachedMessagesShowImmediatelyOnRelaunch() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        XCTAssertTrue(app.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 6))
+        app.terminate()
+        let offline = launch("-offlineMessages")
+        tap(offline.buttons["room-chat"])
+        XCTAssertTrue(offline.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 4))
+        XCTAssertTrue(offline.buttons["重试"].waitForExistence(timeout: 6))
+    }
 }
 #endif

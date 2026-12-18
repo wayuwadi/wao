@@ -43,7 +43,10 @@ struct DraftStore {
         try discardChat(room)
     }
 
-    private func file(_ key: String) -> URL { directory.appending(path: Self.hash(key) + (key.hasPrefix("note-") ? ".note" : ".chat")) }
+    private func file(_ key: String) -> URL {
+        let ext = key.hasPrefix("note-") ? ".note" : (key.hasPrefix("cache-") ? ".cache" : ".chat")
+        return directory.appending(path: Self.hash(key) + ext)
+    }
     private func prepareDirectory() throws {
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
@@ -74,6 +77,53 @@ struct DraftStore {
 
     func storeRecentEmoji(_ keys: [String]) throws {
         try write(keys, key: "recent-emoji")
+    }
+
+    func cachedInbox() -> Inbox? {
+        guard let data = try? Data(contentsOf: file("cache-inbox")) else { return nil }
+        return try? JSONDecoder().decode(Inbox.self, from: data)
+    }
+
+    func storeCachedInbox(_ inbox: Inbox) throws {
+        try write(inbox, key: "cache-inbox")
+    }
+
+    func cachedTimeline(_ room: String) -> Timeline? {
+        guard let data = try? Data(contentsOf: file("cache-room-" + room)) else { return nil }
+        return try? JSONDecoder().decode(Timeline.self, from: data)
+    }
+
+    func storeCachedTimeline(_ timeline: Timeline, in room: String) throws {
+        try write(timeline, key: "cache-room-" + room)
+        var rooms = cachedRoomIDs()
+        if !rooms.contains(room) {
+            rooms.append(room)
+            if rooms.count > 40 {
+                let evicted = rooms.removeFirst()
+                try? remove("cache-room-" + evicted)
+            }
+            try? write(rooms, key: "cache-rooms")
+        }
+    }
+
+    func pruneCachedTimelines(keeping allowed: Set<String>) {
+        let existing = cachedRoomIDs()
+        guard !existing.isEmpty else { return }
+        var kept: [String] = []
+        var changed = false
+        for room in existing {
+            if allowed.contains(room) { kept.append(room) }
+            else {
+                try? remove("cache-room-" + room)
+                changed = true
+            }
+        }
+        if changed { try? write(kept, key: "cache-rooms") }
+    }
+
+    private func cachedRoomIDs() -> [String] {
+        guard let data = try? Data(contentsOf: file("cache-rooms")) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
     func edit(_ room: String, seq: Int) throws -> ChatEdit? {

@@ -74,11 +74,16 @@ private struct NotePicture<Content: View>: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var attempt = 0
+    private var previewKey: String { "note/\(item.key)/preview" }
 
     var body: some View {
+        let display = image ?? space.thumbnails.cached(previewKey)
         Group {
-            if let image { content(image) }
-            else if failed && original {
+            if let display {
+                content(display).overlay {
+                    if original && image == nil && !failed { ProgressView().tint(.white) }
+                }
+            } else if failed && original {
                 Button("原图加载失败，点按重试") { attempt += 1 }.foregroundStyle(.white)
             } else {
                 ZStack {
@@ -90,12 +95,25 @@ private struct NotePicture<Content: View>: View {
             }
         }
         .task(id: "\(item.key)-\(attempt)") {
+            if !original, let cached = space.thumbnails.cached(previewKey) {
+                image = cached
+                failed = false
+                return
+            }
             image = nil
             failed = false
             do {
-                let data = try await space.api.noteImage(item, original: original)
-                try Task.checkCancellation()
-                let result = try await ChatPictures.decode(data, edge: original ? 4096 : 1024)
+                let api = space.api
+                let result: UIImage
+                if original {
+                    let data = try await api.noteImage(item, original: true)
+                    try Task.checkCancellation()
+                    result = try await ChatPictures.decode(data, edge: 4096)
+                } else {
+                    result = try await space.thumbnails.load(previewKey, edge: 1024) {
+                        try await api.noteImage(item, original: false)
+                    }
+                }
                 try Task.checkCancellation()
                 image = result
             } catch { if !Task.isCancelled { failed = true } }

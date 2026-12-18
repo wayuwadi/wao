@@ -22,7 +22,7 @@ targets:
         PRODUCT_NAME: WAO
         INFOPLIST_FILE: Info.plist
         MARKETING_VERSION: 0.9.1
-        CURRENT_PROJECT_VERSION: 19
+        CURRENT_PROJECT_VERSION: 20
         INFOPLIST_KEY_NSCameraUsageDescription: 拍摄聊天照片和视频。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制语音消息和视频声音。
         INFOPLIST_KEY_CFBundleDisplayName: WAO

@@ -54,6 +54,11 @@ final class FixtureProtocol: URLProtocol {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         Self.lastRequest = request
+        if request.httpMethod == "GET", request.url?.path == "/api/conversations/chat/messages",
+           ProcessInfo.processInfo.arguments.contains("-offlineMessages") {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         if request.httpMethod == "POST", request.url?.path == "/api/conversations/chat/messages", Self.failNextSend {
             Self.failNextSend = false
             DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [self] in

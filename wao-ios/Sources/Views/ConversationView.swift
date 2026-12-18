@@ -15,11 +15,12 @@ struct ConversationView: View {
     @State private var collected = Set<Int>()
     @State private var processing = Set<Int>()
     @State private var notice: String?
-    @State private var bots: [ChatBotProfile] = []
-    @State private var timeline = Timeline()
+    @State private var bots: [ChatBotProfile]
+    @State private var timeline: Timeline
     @State private var draft = ChatDraft()
-    @State private var ready = false
+    @State private var ready: Bool
     @State private var loading = false
+    @State private var loadingEarlier = false
     private var pending: [OutgoingMessage] { space.outgoing[chat.id] ?? [] }
     private var accepted: [Int] {
         pending.compactMap { if case .accepted(let seq) = $0.state { return seq }; return nil }
@@ -27,7 +28,6 @@ struct ConversationView: View {
     @State private var lastStoredNonce: String?
     @State private var refreshRequested = false
     @State private var gallery: ChatGallery?
-    @StateObject private var pictures = ChatPictures()
     @State private var restoring = true
     @State private var visible = false
     @State private var error: String?
@@ -49,11 +49,19 @@ struct ConversationView: View {
     @State private var preparing = false
     @State private var atEnd = false
     @State private var scrollID: Int?
-    @State private var lastRead = 0
+    @State private var lastRead: Int
     @State private var reading = false
     @State private var jump = 0
     @State private var focused = false
     @State private var composing = false
+
+    init(chat: Conversation, initial: Timeline? = nil, initialBots: [ChatBotProfile] = [], initialReadSeq: Int = 0) {
+        self.chat = chat
+        _timeline = State(initialValue: initial ?? Timeline())
+        _ready = State(initialValue: initial != nil)
+        _bots = State(initialValue: initialBots)
+        _lastRead = State(initialValue: initialReadSeq)
+    }
 
     private var status: ChatStatus {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
@@ -77,7 +85,7 @@ struct ConversationView: View {
                 ChatPhotoPage(photo: group.photos[index], room: chat.id, selected: selected)
             }
         }
-        .environmentObject(pictures)
+        .environmentObject(space.thumbnails)
         .fullScreenCover(isPresented: $showCamera) {
             ChatCamera { result in
                 capture = result
@@ -110,7 +118,10 @@ struct ConversationView: View {
         .task(id: chat.id) {
             guard !chat.direct else { return }
             let path = "/api/conversations/\(chat.id)/bots"
-            bots = (try? await space.api.get(path, as: [ChatBotProfile].self)) ?? []
+            if let fetched = try? await space.api.get(path, as: [ChatBotProfile].self) {
+                bots = fetched
+                space.storeBots(fetched, in: chat.id)
+            }
         }
         .sheet(item: $reactionTarget) { message in
             VStack(spacing: 14) {
@@ -178,7 +189,7 @@ struct ConversationView: View {
         }
         .onDisappear {
             audio.stop()
-            pictures.cancelPending()
+            space.thumbnails.cancelPending(prefix: "received/\(chat.id)/")
             persist()
             visible = false
             space.leaveChat(chat.id)
@@ -218,6 +229,7 @@ struct ConversationView: View {
 
     private var history: some View {
         let current = status
+        let botVersions = Dictionary(bots.map { ("bot:" + $0.id, $0.avatarVersion) }, uniquingKeysWith: { first, _ in first })
         let grouped = Dictionary(grouping: pending) { entry -> Int? in
             guard let seq = entry.beforeSequence, timeline.messages.contains(where: { $0.seq == seq }) else { return nil }
             return seq
@@ -226,8 +238,15 @@ struct ConversationView: View {
             ScrollView {
                 LazyVStack(spacing: 16) {
                     if timeline.hasEarlier {
-                        Button("加载更早的消息") { Task { await refresh(earlier: true) } }
-                            .font(.footnote).disabled(loading)
+                        Button {
+                            Task { await refresh(earlier: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if loadingEarlier { ProgressView().controlSize(.small) }
+                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                            }
+                        }
+                        .font(.footnote).disabled(loading)
                     }
                     ForEach(timeline.messages) { message in
                         if let rows = grouped[message.seq] { pendingRows(rows) }
@@ -241,7 +260,7 @@ struct ConversationView: View {
                                       },
                                       showReactions: { focused = false; emojis = false; reactionTarget = message },
                                       toggle: { emoji in Task { await react(to: message, emoji: emoji) } },
-                                      botVersion: bots.first { "bot:" + $0.id == message.senderId }?.avatarVersion,
+                                      botVersion: botVersions[message.senderId],
                                       action: { handle($0, message: message) },
                                       canRestore: recovered[message.seq] != nil,
                                       collected: collected.contains(message.seq)) {
@@ -348,11 +367,13 @@ struct ConversationView: View {
               let current = page.messages.first(where: { $0.seq == seq }) else { return }
         reactionRevision += 1
         timeline.merge(MessagePage(reactions: page.reactions, messages: [current], attachments: page.attachments))
+        space.storeTimeline(timeline, in: chat.id)
     }
 
     private func confirm(_ change: MessageChange, message: Message) {
         reactionRevision += 1
         timeline.confirm(change, seq: message.seq)
+        space.storeTimeline(timeline, in: chat.id)
         if draft.reply == message.seq {
             draft.quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
             draft.revise()
@@ -552,6 +573,7 @@ struct ConversationView: View {
             try await space.api.react(chat.id, seq: message.seq, emoji: emoji, active: active)
             reactionRevision += 1
             timeline.setReaction(value, active: active)
+            space.storeTimeline(timeline, in: chat.id)
             sendError = nil
         } catch { sendError = "回应失败：" + error.localizedDescription }
     }
@@ -642,7 +664,7 @@ struct ConversationView: View {
             storageError = nil
             voiceMode = false
             jump += 1
-            Task { await pictures.prepareSent(outbound.media, nonce: outbound.nonce) }
+            Task { await space.thumbnails.prepareSent(outbound.media, nonce: outbound.nonce) }
         } catch {
             storageError = "无法在本机保存待发消息，内容已保留，请检查存储空间后重试"
         }
@@ -651,8 +673,10 @@ struct ConversationView: View {
     private func refresh(earlier: Bool = false) async {
         guard !loading else { return }
         loading = true
+        if earlier { loadingEarlier = true }
         defer {
             loading = false
+            if earlier { loadingEarlier = false }
             if refreshRequested {
                 refreshRequested = false
                 if visible { Task { await refresh() } }
@@ -665,16 +689,19 @@ struct ConversationView: View {
             let page = try await space.api.messages(chat.id, before: earlier ? first : nil)
             try Task.checkCancellation()
             guard revision == reactionRevision else { return }
-            timeline.merge(page, earlier: earlier)
+            var next = timeline
+            next.merge(page, earlier: earlier)
+            if next != timeline { timeline = next }
+            space.storeTimeline(timeline, in: chat.id)
             space.reconcile(page.messages, in: chat.id)
             if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
                 draft = ChatDraft()
                 sendError = nil
             }
-            error = nil
+            if error != nil { error = nil }
             if earlier { scrollID = first }
             else if !ready || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
-            ready = true
+            if !ready { ready = true }
             if !earlier { await markRead() }
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }

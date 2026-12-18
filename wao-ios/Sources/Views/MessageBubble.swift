@@ -30,14 +30,14 @@ struct MessageBubble: View {
     private func names(_ group: [Reaction]) -> String {
         let first = group.prefix(2).map { value in
             value.memberId == space.me ? "我" :
-                space.inbox.people.first { $0.roomId == room && $0.memberId == value.memberId }?.name ?? "成员"
+                space.person(in: room, member: value.memberId)?.name ?? "成员"
         }.joined(separator: "、")
         return group.count > 2 ? first + "等 \(group.count) 人" : first
     }
 
     private var avatar: some View {
         let bot = message.senderId.hasPrefix("bot:")
-        let person = space.inbox.people.first { $0.roomId == room && $0.memberId == message.senderId }
+        let person = space.person(in: room, member: message.senderId)
         return Avatar(name: message.author, size: 34, source: bot ? String(message.senderId.dropFirst(4)) : message.senderId,
                       version: bot ? botVersion : person?.avatarVersion, botRoom: bot ? room : nil)
     }
@@ -115,7 +115,10 @@ struct MessageBubble: View {
                             Button(role: .destructive) { action(.recall) } label: { Label("撤回消息", systemImage: "arrow.uturn.backward") }
                         }
                         if !message.body.isEmpty {
-                            Button { UIPasteboard.general.string = message.body } label: {
+                            Button {
+                                UIPasteboard.general.string = message.body
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
                                 Label("复制文字", systemImage: "doc.on.doc")
                             }
                         }
@@ -169,7 +172,7 @@ struct FileView: View {
     let nonce: String?
     @EnvironmentObject private var pictures: ChatPictures
     let openPhoto: (Attachment) -> Void
-    private var imageKey: String { file.previewKey(nonce: nonce) }
+    private var imageKey: String { file.previewKey(room: room, nonce: nonce) }
     private var isImage: Bool { file.isImage }
     @State private var image: UIImage?
     @State private var loading = false
@@ -336,7 +339,7 @@ struct PendingBubble: View {
                     }
                 }.padding(12).background(Color.wao.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
             }
-            let person = space.inbox.people.first { $0.roomId == room && $0.memberId == space.me }
+            let person = space.person(in: room, member: space.me)
             Avatar(name: person?.name ?? "我", size: 34, source: space.me, version: person?.avatarVersion)
         }
     }

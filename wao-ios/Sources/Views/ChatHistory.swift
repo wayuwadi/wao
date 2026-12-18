@@ -202,7 +202,6 @@ struct HistoryContext: View {
     @State private var gallery: ChatGallery?
     @Environment(\.scenePhase) private var phase
     @StateObject private var audio = ChatAudio()
-    @StateObject private var pictures = ChatPictures()
 
     private var roomInfo: Room? { space.inbox.rooms.first { $0.id == room } }
 
@@ -263,9 +262,9 @@ struct HistoryContext: View {
                 ChatPhotoPage(photo: group.photos[index], room: room, selected: selected)
             }
         }
-        .environmentObject(audio).environmentObject(pictures)
+        .environmentObject(audio).environmentObject(space.thumbnails)
         .onChange(of: phase) { if phase != .active { audio.stop() } }
-        .onDisappear { audio.stop(); pictures.cancelPending() }
+        .onDisappear { audio.stop() }
         .task { if timeline.messages.isEmpty { await load() } }
     }
 

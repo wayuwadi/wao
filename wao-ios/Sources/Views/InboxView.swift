@@ -26,7 +26,7 @@ struct InboxView: View {
     private var filters: some View {
         HStack(spacing: 4) {
             ForEach(Filter.allCases, id: \.self) { option in
-                Button { filter = option } label: {
+                Button { withAnimation(.snappy(duration: 0.2)) { filter = option } } label: {
                     Text(option.rawValue).font(.subheadline.weight(filter == option ? .semibold : .regular))
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .foregroundStyle(filter == option ? Color.wao : Color.secondary)
@@ -37,10 +37,11 @@ struct InboxView: View {
     }
 
     private var rooms: [Room] {
-        space.inbox.rooms.filter { room in
+        let term = search.trimmed
+        return space.inbox.rooms.filter { room in
             filter.includes(room) &&
-            (search.trimmed.isEmpty || space.inbox.title(for: room, me: space.me).localizedCaseInsensitiveContains(search.trimmed)
-                || room.preview?.localizedCaseInsensitiveContains(search.trimmed) == true)
+            (term.isEmpty || space.roomTitle(for: room).localizedCaseInsensitiveContains(term)
+                || room.preview?.localizedCaseInsensitiveContains(term) == true)
         }
     }
 
@@ -57,8 +58,8 @@ struct InboxView: View {
                     }.accessibilityIdentifier("searchHistory")
                 }
                 ForEach(rooms) { room in
-                    let name = space.inbox.title(for: room, me: space.me)
-                    let peer = space.inbox.people.first { $0.roomId == room.id && $0.memberId != space.me }
+                    let name = space.roomTitle(for: room)
+                    let peer = space.peer(in: room.id)
                     Button { path.append(Conversation(id: room.id, name: name, direct: room.direct)) } label: {
                         HStack(spacing: 14) {
                             Avatar(name: name, group: !room.direct,
@@ -125,7 +126,12 @@ struct InboxView: View {
             }
             .refreshable { await space.refreshInbox() }
             .navigationDestination(for: Conversation.self) { chat in
-                ConversationView(chat: chat).id(chat.id).toolbar(.hidden, for: .tabBar)
+                ConversationView(
+                    chat: chat,
+                    initial: space.cachedTimeline(chat.id),
+                    initialBots: space.cachedBots(chat.id),
+                    initialReadSeq: space.roomReadSeq(for: chat.id)
+                ).id(chat.id).toolbar(.hidden, for: .tabBar)
             }
             .sheet(item: $history) { item in
                 InboxHistory(search: InboxHistorySearch(term: item.id, rooms: item.rooms))

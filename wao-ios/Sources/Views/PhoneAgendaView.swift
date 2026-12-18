@@ -42,7 +42,7 @@ struct PhoneAgendaView: View {
                     }
                 }
                 Section("个人日程 · 北京时间") {
-                    if loading { ProgressView() }
+                    if loading && items.isEmpty { ProgressView() }
                     else if items.isEmpty && problem == nil { Text("当天暂无日程").foregroundStyle(.secondary) }
                     ForEach(items, id: \.key) { item in event(item) }
                     Button { editing = AgendaDraft(day: date) } label: {
@@ -125,23 +125,49 @@ struct PhoneAgendaView: View {
         let key = UUID(), selected = day
         request = key
         loading = true
-        items = []; tasks = []; problem = nil; taskProblem = nil
+        problem = nil; taskProblem = nil
+        if let cached = space.cachedAgenda(selected) {
+            items = cached
+        } else {
+            items = []
+        }
+        if space.loadedTodos {
+            tasks = space.todos.filter { $0.schedule == selected || $0.deadline == selected }
+        } else {
+            tasks = []
+        }
         defer { if key == request { loading = false } }
-        do {
-            drafts = try space.drafts.planning(AgendaDraft.self)
-            let result = try await space.api.agenda(selected)
-            guard key == request, selected == day, !Task.isCancelled else { return }
+        drafts = (try? space.drafts.planning(AgendaDraft.self)) ?? []
+        let api = space.api
+        let me = space.me
+        async let agendaFetch: Result<[AgendaItem], Error> = {
+            do { return .success(try await api.agenda(selected)) }
+            catch { return .failure(error) }
+        }()
+        async let todosFetch: Result<[PhoneTodo], Error> = {
+            do { return .success(try await api.myTodos(me)) }
+            catch { return .failure(error) }
+        }()
+        let agendaResult = await agendaFetch
+        guard key == request, selected == day, !Task.isCancelled else { return }
+        switch agendaResult {
+        case .success(let result):
             items = result
-        } catch {
-            guard key == request, !Task.isCancelled else { return }
+            space.storeAgenda(result, for: selected)
+        case .failure(let error):
             problem = error.localizedDescription
         }
         loading = false
-        do {
-            let rows = try await space.api.myTodos(space.me)
-            guard key == request, selected == day, !Task.isCancelled else { return }
+        let todosResult = await todosFetch
+        guard key == request, selected == day, !Task.isCancelled else { return }
+        switch todosResult {
+        case .success(let rows):
+            space.todos = rows
+            space.loadedTodos = true
             tasks = rows.filter { $0.schedule == selected || $0.deadline == selected }
-        } catch { if key == request && !Task.isCancelled { taskProblem = "待办读取失败" } }
+        case .failure:
+            taskProblem = "待办读取失败"
+        }
     }
 }
 

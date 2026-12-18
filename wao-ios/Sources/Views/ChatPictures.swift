@@ -34,8 +34,10 @@ final class ChatPictures: ObservableObject {
         return image
     }
 
-    func cancelPending() {
-        for task in pending.values { task.cancel() }
+    func cancelPending(prefix: String? = nil) {
+        for (key, task) in pending where prefix == nil || key.hasPrefix(prefix!) {
+            task.cancel()
+        }
     }
 
     nonisolated static func decode(_ data: Data, edge: Int) async throws -> UIImage {
@@ -82,9 +84,9 @@ struct DraftPhoto: View {
 extension Attachment {
     var isImage: Bool { mediaType?.hasPrefix("image/") == true }
 
-    func previewKey(nonce: String?) -> String {
+    func previewKey(room: String, nonce: String?) -> String {
         if let nonce { return "sent/\(nonce)/\(idx)" }
-        return "received/\(seq)/\(idx)"
+        return "received/\(room)/\(seq)/\(idx)"
     }
 }
 
@@ -133,7 +135,7 @@ struct ChatPhotoPage: View {
     @State private var attempt = 0
 
     private var thumbnail: UIImage? {
-        if case .remote(let file, let nonce) = photo { return pictures.cached(file.previewKey(nonce: nonce)) }
+        if case .remote(let file, let nonce) = photo { return pictures.cached(file.previewKey(room: room, nonce: nonce)) }
         return draftThumbnail
     }
 

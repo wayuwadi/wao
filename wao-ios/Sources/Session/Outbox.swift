@@ -53,19 +53,19 @@ extension Workspace {
     // Independent of the view lifetime. Keep the order of successive taps within a room.
     private func startSending(_ room: String) {
         guard sendingRooms.insert(room).inserted else { return }
-        Task {
-            defer { sendingRooms.remove(room) }
-            while let next = outgoing[room]?.first(where: { $0.state == .waiting }) {
-                update(next.id, in: room, state: .uploading(0))
+        Task { [weak self] in
+            defer { self?.sendingRooms.remove(room) }
+            while let self, let next = self.outgoing[room]?.first(where: { $0.state == .waiting }) {
+                self.update(next.id, in: room, state: .uploading(0))
                 do {
-                    let seq = try await api.post(next.draft, to: room) { [weak self] percent in
+                    let seq = try await self.api.post(next.draft, to: room) { [weak self] percent in
                         Task { @MainActor in self?.progress(next.id, in: room, percent: percent) }
                     }
-                    update(next.id, in: room, state: .accepted(seq))
-                    if activeChat != room { outgoing[room]?.removeAll { $0.id == next.id } }
-                    clearPending(next.id, in: room)
+                    self.update(next.id, in: room, state: .accepted(seq))
+                    if self.activeChat != room { self.outgoing[room]?.removeAll { $0.id == next.id } }
+                    self.clearPending(next.id, in: room)
                 } catch {
-                    update(next.id, in: room, state: .failed(error.localizedDescription))
+                    self.update(next.id, in: room, state: .failed(error.localizedDescription))
                 }
             }
         }
