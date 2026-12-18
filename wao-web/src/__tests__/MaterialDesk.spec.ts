@@ -370,22 +370,41 @@ describe('资料工作区', () => {
     expect(w.findAll('article .name').map((b) => b.text())).toContain('架构草图.png')
     expect(w.findAll('article .name').map((b) => b.text())).not.toContain('思考图.png')
 
-    // 点击快捷类型胶囊筛选图片
+    // 侧栏去重：不再重复展示旧版文件管理/图床管理/网页管理入口
+    const navText = w.get('nav').text()
+    expect(navText).not.toContain('文件管理')
+    expect(navText).not.toContain('图床管理')
+    expect(navText).not.toContain('网页管理')
+
+    // 点击快捷类型胶囊筛选图片：自动切换图片宫格，点击图片直接弹预览不打开右侧详情抽屉
     const imagePill = w.findAll('.type-pill').find((b) => b.text().includes('图片'))!
     await imagePill.trigger('click')
+    expect(w.find('.grid.image-gallery').exists()).toBe(true)
     expect(w.findAll('article .name').map((b) => b.text())).toEqual(['架构草图.png'])
+    await w.get('article .name').trigger('click')
+    expect(w.find('aside').exists()).toBe(false)
+    expect(w.find('[role="dialog"]').exists()).toBe(true)
 
-    // 点击 AI 配图开关可切换混排显示，并简化来源中的长哈希
-    const toggleAi = w.get('.type-pill.ai-toggle')
-    await toggleAi.trigger('click')
-    expect(w.findAll('article .name').map((b) => b.text())).toContain('思考图.png')
-    expect(w.text()).toContain('小记思考图')
-    expect(w.text()).not.toContain('f9f8fa04beb1615be9d1679c90076abc')
-
-    // 侧栏独立 AI 配图入口只显示 AI 配图
+    // 切回 AI 配图入口：默认宫格只显示 AI 配图
     const aiNavBtn = w.findAll('nav button').find((b) => b.text().includes('AI 配图'))!
     await aiNavBtn.trigger('click')
+    expect(w.find('.grid.image-gallery').exists()).toBe(true)
     expect(w.findAll('article .name').map((b) => b.text())).toEqual(['思考图.png'])
+
+    // 网页发布：默认卡片预览，点击已发布网页直接通过浏览器打开链接，不弹出右侧详情抽屉
+    const openExternal = vi.fn(async () => {})
+    const prevOpenExternal = window.waoOpenExternalLink
+    window.waoOpenExternalLink = openExternal
+    try {
+      const pageNavBtn = w.findAll('nav button').find((b) => b.text().includes('网页发布'))!
+      await pageNavBtn.trigger('click')
+      expect(w.find('.grid.page-gallery').exists()).toBe(true)
+      await w.get('article .page-card-trigger').trigger('click')
+      expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('/api/pages/a'))
+      expect(w.find('aside').exists()).toBe(false)
+    } finally {
+      window.waoOpenExternalLink = prevOpenExternal
+    }
     w.unmount()
   })
 })

@@ -184,7 +184,7 @@ describe('手机端查看 / 复制密码', () => {
     await page.find('.field-row .f-icon').trigger('click')
     await flushPromises()
     expect(revealApi).toHaveBeenCalledWith('vi2')
-    expect(page.find('.f-pass').text()).toBe('hunter2')
+    expect((page.find('.f-pass').element as HTMLInputElement).value).toBe('hunter2')
 
     await page.findAll('.field-row .f-btn')[1]!.trigger('click')
     await flushPromises()
@@ -233,9 +233,9 @@ describe('密码本快速录入', () => {
     vi.mocked(apiPatchVaultItem).mockResolvedValue(item())
     const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
     await view.get('.vault-search').setValue('家庭')
-    await view.get('button[title="编辑"]').trigger('click')
-    await view.findAll('.group-choices button')[1]!.trigger('click')
-    await view.get('.modal-foot .btn-primary').trigger('click')
+    await view.get('button[aria-label="所属分组"]').trigger('click')
+    const workOpt = view.findAll('[role="option"]').find((o) => o.text().includes('工作'))!
+    await workOpt.trigger('click')
     await flushPromises()
     expect(view.get('.d-name').text()).toBe('家庭 Wi-Fi')
     expect(view.findAll('.item-btn')).toHaveLength(2)
@@ -333,11 +333,12 @@ describe('密码条目拖拽换组', () => {
     view.unmount()
   })
 
-  it('提供分组栏与条目区拖拽分隔线，并支持卡片快捷复制与视图切换', async () => {
+  it('提供分组栏与详情区拖拽分隔线，并支持卡片快捷复制、视图切换与右侧直接编辑自动保存', async () => {
     const data = useDataStore()
     data.apiLive = true
     data.vault = [group({ items: [item()] })]
     revealApi.mockResolvedValueOnce({ secret: 'demo-secret' })
+    vi.mocked(apiPatchVaultItem).mockResolvedValueOnce(item({ user: 'wadi-new' }))
     copySpy.mockReset()
     const view = mount(VaultView)
     const separators = view.findAll('[role="separator"]')
@@ -347,8 +348,8 @@ describe('密码条目拖拽换组', () => {
     ])
     await separators[0]!.trigger('keydown', { key: 'ArrowRight' })
     expect((view.get('.group-col').element as HTMLElement).style.width).toBe('216px')
-    await separators[1]!.trigger('keydown', { key: 'ArrowRight' })
-    expect((view.get('.item-col').element as HTMLElement).style.width).toBe('556px')
+    await separators[1]!.trigger('keydown', { key: 'ArrowLeft' })
+    expect((view.get('.detail-col').element as HTMLElement).style.width).toBe('356px')
 
     expect(view.find('.item-list-wrap.card-grid').exists()).toBe(true)
     const quickButtons = view.findAll('.quick-copy-btn')
@@ -357,6 +358,12 @@ describe('密码条目拖拽换组', () => {
     await quickButtons[1]!.trigger('click')
     await flushPromises()
     expect(copySpy).toHaveBeenCalledWith('demo-secret', '已复制密码')
+
+    // 右侧直接修改，鼠标移开自动保存
+    await view.get('input[aria-label="用户名"]').setValue('wadi-new')
+    await view.get('.detail-col').trigger('mouseleave')
+    await flushPromises()
+    expect(apiPatchVaultItem).toHaveBeenCalledWith('vi1', expect.objectContaining({ user: 'wadi-new' }))
 
     await view.get('button[aria-label="列表视图"]').trigger('click')
     expect(view.find('.item-list-wrap.card-grid').exists()).toBe(false)

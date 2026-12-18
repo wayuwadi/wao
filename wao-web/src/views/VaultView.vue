@@ -16,6 +16,7 @@ import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import type { VaultItem } from '@/types'
 
 const data = useDataStore()
@@ -23,10 +24,11 @@ const session = useSessionStore()
 const workspace = ref<HTMLElement | null>(null)
 const isMobile = useNarrowWorkspace(workspace)
 const groupWidth = ref(200)
-const itemWidth = ref(540)
+const detailWidth = ref(340)
 const cardMode = ref(true)
 const copiedBadge = ref('')
 let copiedTimer: number | null = null
+let inlineSavedTimer: number | null = null
 const groupId = ref('all')
 const selId = ref<string | null>(null)
 const newGroupOpen = ref(false)
@@ -101,6 +103,8 @@ function flashCopied(key: string) {
 
 onBeforeUnmount(() => {
   if (copiedTimer != null) window.clearTimeout(copiedTimer)
+  if (inlineSavedTimer != null) window.clearTimeout(inlineSavedTimer)
+  void commitInlineEdit()
 })
 
 function quickCopyUser(item: FlatItem) {
@@ -249,10 +253,156 @@ async function createGroup() {
   finally { savingGroup.value = false }
 }
 
-// ---- 查看 / 复制密码 ----
+// ---- 查看 / 复制密码 & 右侧直接编辑自动保存 ----
 const revealed = ref<string | null>(null)
 const revealing = ref(false)
-watch(() => sel.value?.id, () => (revealed.value = null))
+const draftId = ref<string | null>(null)
+const draftName = ref('')
+const draftGroupId = ref('')
+const draftUser = ref('')
+const draftSite = ref('')
+const draftNote = ref('')
+const draftSecret = ref('')
+const secretModified = ref(false)
+const inlineSaving = ref(false)
+const inlineSaved = ref(false)
+const inlineError = ref('')
+
+function syncDraftFromItem(entry: FlatItem | null) {
+  draftId.value = entry?.id ?? null
+  draftName.value = entry?.name ?? ''
+  draftGroupId.value = entry?.groupId ?? ''
+  draftUser.value = entry?.user ?? ''
+  draftSite.value = entry?.site ?? ''
+  draftNote.value = entry?.note ?? ''
+  draftSecret.value = ''
+  secretModified.value = false
+  inlineError.value = ''
+}
+
+const draftTarget = computed(() =>
+  draftId.value ? items.value.find((entry) => entry.id === draftId.value) ?? null : null,
+)
+const draftDirty = computed(() => {
+  const target = draftTarget.value
+  if (!target) return false
+  return (
+    draftName.value.trim() !== target.name ||
+    draftGroupId.value !== target.groupId ||
+    draftUser.value.trim() !== target.user ||
+    draftSite.value.trim() !== target.site ||
+    draftNote.value.trim() !== target.note ||
+    (secretModified.value && draftSecret.value.length > 0)
+  )
+})
+
+function flashInlineSaved() {
+  inlineSaved.value = true
+  if (inlineSavedTimer != null) window.clearTimeout(inlineSavedTimer)
+  inlineSavedTimer = window.setTimeout(() => {
+    inlineSaved.value = false
+    inlineSavedTimer = null
+  }, 1600)
+}
+
+async function commitInlineEdit(explicitTargetId?: string) {
+  const targetId = explicitTargetId ?? draftId.value
+  if (!targetId || inlineSaving.value) return
+  const target = items.value.find((entry) => entry.id === targetId)
+  if (!target) return
+  const nextName = draftName.value.trim()
+  const nextUser = draftUser.value.trim()
+  const nextSite = draftSite.value.trim()
+  const nextNote = draftNote.value.trim()
+  const nextGroup = draftGroupId.value || target.groupId
+  const nextSecret = secretModified.value && draftSecret.value ? draftSecret.value : undefined
+  const changed =
+    nextName !== target.name ||
+    nextGroup !== target.groupId ||
+    nextUser !== target.user ||
+    nextSite !== target.site ||
+    nextNote !== target.note ||
+    nextSecret !== undefined
+  if (!changed) {
+    inlineError.value = ''
+    return
+  }
+  if (!nextName) {
+    inlineError.value = '名称不能为空'
+    return
+  }
+  inlineSaving.value = true
+  inlineError.value = ''
+  const groupChanged = nextGroup !== target.groupId
+  try {
+    const ok = await data.updateVaultItem(targetId, {
+      name: nextName,
+      user: nextUser,
+      site: nextSite,
+      note: nextNote,
+      groupId: nextGroup,
+      secret: nextSecret,
+    })
+    if (!ok) {
+      inlineError.value = '保存失败，改动已保留，请重试'
+      return
+    }
+    if (draftId.value === targetId) {
+      secretModified.value = false
+      if (nextSecret !== undefined) {
+        if (revealed.value != null) revealed.value = nextSecret
+        else draftSecret.value = ''
+      }
+      if (groupChanged) {
+        groupId.value = nextGroup
+        query.value = ''
+        await nextTick()
+        selId.value = targetId
+      }
+    }
+    flashInlineSaved()
+  } catch {
+    inlineError.value = '保存失败，改动已保留，请重试'
+  } finally {
+    inlineSaving.value = false
+  }
+}
+
+function onSecretInput(event: Event) {
+  draftSecret.value = (event.target as HTMLInputElement).value
+  secretModified.value = true
+}
+
+function toggleReveal() {
+  if (revealed.value == null) {
+    void reveal()
+  } else {
+    revealed.value = null
+    if (!secretModified.value) draftSecret.value = ''
+  }
+}
+
+watch(
+  () => sel.value?.id,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId && draftId.value === prevId && draftDirty.value) {
+      void commitInlineEdit(prevId)
+    }
+    revealed.value = null
+    syncDraftFromItem(sel.value)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => sel.value && [sel.value.name, sel.value.groupId, sel.value.user, sel.value.site, sel.value.note],
+  () => {
+    if (sel.value && sel.value.id === draftId.value && !draftDirty.value && !inlineSaving.value) {
+      syncDraftFromItem(sel.value)
+    }
+  },
+)
+
 async function reveal() {
   if (!sel.value || revealing.value) return
   if (!sel.value.hasSecret) {
@@ -265,6 +415,7 @@ async function reveal() {
     const secret = await data.revealVaultItem(requestedId)
     if (sel.value?.id !== requestedId) return
     revealed.value = secret
+    if (secret != null && !secretModified.value) draftSecret.value = secret
     if (revealed.value == null) toast('未能获取密码', 'ri-error-warning-line')
   } finally {
     revealing.value = false
@@ -272,12 +423,17 @@ async function reveal() {
 }
 async function copyPassword() {
   if (!sel.value) return
+  if (secretModified.value && draftSecret.value) {
+    copyText(draftSecret.value, '已复制密码')
+    return
+  }
   const requestedId = sel.value.id
   if (revealed.value == null) await reveal()
   if (sel.value?.id === requestedId && revealed.value != null) copyText(revealed.value, '已复制密码')
 }
 function copyUser() {
-  if (sel.value) copyText(sel.value.user, '已复制用户名')
+  const value = draftUser.value.trim() || sel.value?.user || ''
+  if (value) copyText(value, '已复制用户名')
 }
 
 // ---- 新建 / 编辑条目 ----
@@ -309,19 +465,6 @@ async function openNewItem() {
   itemOpen.value = true
   await nextTick()
   nameInput.value?.focus()
-}
-function openEditItem() {
-  if (!sel.value) return
-  itemError.value = ''
-  editingId.value = sel.value.id
-  formGroupId.value = sel.value.groupId
-  formName.value = sel.value.name
-  formUser.value = sel.value.user
-  formSite.value = sel.value.site
-  formNote.value = sel.value.note
-  formSecret.value = ''
-  itemOriginal.value = itemSnapshot()
-  itemOpen.value = true
 }
 async function saveItem() {
   if (!formName.value.trim() || savingItem.value) return
@@ -461,7 +604,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
     <div class="cols">
 
-      <div class="item-col" :class="{ 'is-cards': cardMode }" :style="isMobile ? undefined : { width: `${itemWidth}px` }">
+      <div class="item-col" :class="{ 'is-cards': cardMode }">
         <div v-scroll-indicator class="item-scroll">
         <div class="item-list-wrap" :class="{ 'card-grid': cardMode }">
           <div
@@ -536,57 +679,129 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         </WaoEmptyState>
         <WaoPagination v-if="vaultPageCount > 1" v-model:page="vaultPage" :page-count="vaultPageCount" :total="filtered.length" aria-label="密码条目查询结果分页" />
         </div>
-        <PaneResizeHandle
-          v-if="!isMobile"
-          :storage-key="`wao:vault-items-width:${session.currentUser.id}`"
-          label="调整密码条目区与详情区宽度"
-          :default-width="540"
-          :min="260"
-          :max="920"
-          @resize="itemWidth = $event"
-        />
       </div>
 
-      <div v-if="detailOpen" v-scroll-indicator class="detail-col" :class="{ 'detail-page': isMobile }">
+      <div
+        v-if="detailOpen"
+        class="detail-col"
+        :class="{ 'detail-page': isMobile }"
+        :style="isMobile ? undefined : { width: `${detailWidth}px` }"
+        @mouseleave="commitInlineEdit()"
+      >
+        <PaneResizeHandle
+          v-if="!isMobile"
+          side="left"
+          :storage-key="`wao:vault-detail-width:${session.currentUser.id}`"
+          label="调整密码条目区与详情区宽度"
+          :default-width="340"
+          :min="280"
+          :max="560"
+          @resize="detailWidth = $event"
+        />
+        <div v-scroll-indicator class="detail-scroll">
         <div v-if="isMobile" class="dp-head">
           <button class="dp-back" title="返回列表" @click="selId = null"><i class="ri-arrow-left-line"></i></button>
           <div class="dp-title">{{ sel?.name ?? '条目详情' }}</div>
         </div>
         <template v-if="sel">
           <div class="d-head">
-            <div class="d-icon" :class="itemVisual(sel).tone"><i :class="itemVisual(sel).icon"></i></div>
-            <div class="d-title-block">
-              <div class="d-name">{{ sel.name }}</div>
-              <div class="d-sub"><span class="detail-group-pill">{{ sel.groupName }}</span><span>更新于 {{ sel.updated }}</span></div>
+            <div class="d-icon" :class="itemVisual({ ...sel, name: draftName || sel.name, user: draftUser, site: draftSite }).tone">
+              <i :class="itemVisual({ ...sel, name: draftName || sel.name, user: draftUser, site: draftSite }).icon"></i>
             </div>
-            <div class="spacer"></div>
-            <button class="f-icon" title="编辑" @click="openEditItem"><i class="ri-edit-line"></i></button>
+            <div class="d-title-block">
+              <span class="d-name sr-only-name">{{ sel.name }}</span>
+              <input
+                v-model="draftName"
+                class="d-name-input"
+                aria-label="条目名称"
+                placeholder="填写名称"
+                @blur="commitInlineEdit()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+              />
+              <div class="d-sub">
+                <WaoSelect
+                  v-model="draftGroupId"
+                  size="compact"
+                  aria-label="所属分组"
+                  :options="data.vault.map((g) => ({ value: g.id, label: g.group }))"
+                  @change="commitInlineEdit()"
+                />
+                <span v-if="inlineSaving" class="inline-status">保存中…</span>
+                <span v-else-if="inlineSaved" class="inline-status saved"><i class="ri-check-line" aria-hidden="true" />已保存</span>
+                <span v-else class="d-updated">更新于 {{ sel.updated }}</span>
+              </div>
+            </div>
             <button class="f-icon danger" title="删除" @click="deleteItem"><i class="ri-delete-bin-line"></i></button>
+          </div>
+          <div v-if="inlineError" class="inline-error" role="alert">
+            <span>{{ inlineError }}</span>
+            <button type="button" class="retry-inline" @click="commitInlineEdit()">重试</button>
           </div>
           <div class="fields">
             <div class="field-row">
               <span class="f-key">用户名</span>
-              <span class="f-val wao-mono">{{ sel.user || '—' }}</span>
+              <input
+                v-model="draftUser"
+                class="f-inline-input wao-mono"
+                name="vault-inline-user"
+                autocomplete="off"
+                aria-label="用户名"
+                placeholder="点击填写账号"
+                @blur="commitInlineEdit()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+              />
               <button class="f-btn" @click="copyUser">复制</button>
             </div>
             <div class="field-row">
               <span class="f-key">密码</span>
-              <span class="f-pass" :class="{ mono: revealed != null }">{{ revealed ?? '••••••••••' }}</span>
-              <button class="f-icon" :title="revealed == null ? '查看' : '隐藏'" @click="revealed == null ? reveal() : (revealed = null)">
+              <input
+                :value="draftSecret"
+                :type="revealed != null ? 'text' : 'password'"
+                class="f-inline-input f-pass"
+                :class="{ mono: revealed != null || secretModified }"
+                name="vault-inline-secret"
+                autocomplete="new-password"
+                aria-label="密码"
+                :placeholder="sel.hasSecret ? '••••••••••' : '点击设置密码'"
+                @input="onSecretInput"
+                @blur="commitInlineEdit()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+              />
+              <button class="f-icon" :title="revealed == null ? '查看' : '隐藏'" @click="toggleReveal">
                 <i :class="revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'"></i>
               </button>
               <button class="f-btn" @click="copyPassword">复制</button>
             </div>
-            <div v-if="sel.site" class="field-row">
+            <div class="field-row">
               <span class="f-key">网址</span>
-              <a class="f-site" :href="/^https?:\/\//i.test(sel.site) ? sel.site : `https://${sel.site}`" target="_blank" rel="noopener noreferrer" @click.prevent="openSite(sel.site)">{{ sel.site }}</a>
-              <button class="f-icon" title="在浏览器打开" aria-label="在浏览器打开" @click="openSite(sel.site)"><i class="ri-external-link-line" /></button>
-              <button class="f-btn" @click="copyText(sel.site, '已复制网址')">复制</button>
+              <input
+                v-model="draftSite"
+                class="f-inline-input f-site"
+                name="vault-inline-site"
+                autocomplete="off"
+                aria-label="网址"
+                placeholder="https:// 选填"
+                @blur="commitInlineEdit()"
+                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+              />
+              <button v-if="draftSite.trim()" class="f-icon" title="在浏览器打开" aria-label="在浏览器打开" @click="openSite(draftSite)"><i class="ri-external-link-line" /></button>
+              <button v-if="draftSite.trim()" class="f-btn" @click="copyText(draftSite.trim(), '已复制网址')">复制</button>
             </div>
           </div>
-          <div v-if="sel.note" class="note"><i class="ri-sticky-note-line"></i><span>{{ sel.note }}</span></div>
+          <div class="note">
+            <i class="ri-sticky-note-line" aria-hidden="true"></i>
+            <textarea
+              v-model="draftNote"
+              class="note-input"
+              rows="3"
+              aria-label="备注"
+              placeholder="添加备注，移开或失焦后自动保存"
+              @blur="commitInlineEdit()"
+            />
+          </div>
         </template>
-        <div v-else class="empty">选择左侧条目查看详情</div>
+        <div v-else class="empty">选择左侧条目查看或修改</div>
+        </div>
       </div>
     </div>
 
@@ -650,9 +865,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .vault { height: 100%; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden; }
 .vtop, .banner { flex-shrink: 0; }
 .vault .cols { flex: 1; min-height: 0; }
-.group-col, .item-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.group-scroll, .item-scroll, .detail-col { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.group-scroll, .item-scroll { flex: 1; }
+.group-col, .item-col, .detail-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.group-scroll, .item-scroll, .detail-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 .vault-search { max-width: 260px; }
 .group-choices { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -916,10 +1130,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
 .item-col {
   position: relative;
-  width: 540px;
-  max-width: 68%;
+  flex: 1;
+  min-width: 300px;
   container: vault-items / inline-size;
-  flex-shrink: 0;
   border-right: 1px solid var(--wao-line);
   background: var(--wao-bg-page);
 }
@@ -936,8 +1149,18 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .item-list-wrap.card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+@container vault-items (max-width: 680px) {
+  .item-list-wrap.card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container vault-items (max-width: 420px) {
+  .item-list-wrap.card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @container vault-items (max-width: 560px) {
   .item-col :deep(.wao-pagination) { padding-block: var(--wao-space-1); }
@@ -1109,40 +1332,120 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 
 .detail-col {
-  flex: 1;
-  min-width: 280px;
-  padding: var(--wao-space-3);
+  position: relative;
+  flex: none;
+  width: 340px;
   background: var(--wao-bg-card);
   overflow-wrap: anywhere;
 }
+.detail-scroll {
+  padding: var(--wao-space-3) var(--wao-space-2);
+}
+.sr-only-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .d-title-block {
+  flex: 1;
   min-width: 0;
 }
+.d-name-input {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  padding: 2px 6px;
+  margin: -2px -6px 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: 700;
+  color: var(--wao-text);
+  outline: none;
+}
+.d-name-input:hover {
+  background: var(--wao-bg-hover);
+}
+.d-name-input:focus {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-primary);
+}
 .d-sub {
-  margin-top: 4px;
+  margin-top: 6px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-weak);
 }
-.detail-group-pill {
-  padding: 1px 7px;
-  border-radius: var(--wao-radius-pill);
+.d-updated {
+  white-space: nowrap;
+}
+.inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.inline-status.saved {
+  color: var(--wao-note-save);
+}
+.inline-error {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--wao-font-caption);
+}
+.retry-inline {
+  border: 1px solid var(--wao-danger-strong);
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: inherit;
+  padding: 2px 8px;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.f-inline-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text);
+  outline: none;
+}
+.f-inline-input::placeholder {
+  color: var(--wao-text-faint);
+}
+.f-inline-input:hover {
+  background: var(--wao-bg-hover);
+}
+.f-inline-input:focus {
   background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
+  border-color: var(--wao-primary);
 }
 .f-site {
   flex: 1;
   min-width: 0;
   font-size: var(--wao-font-body);
   color: var(--wao-link);
-  text-decoration: none;
 }
-.f-site:hover { text-decoration: underline; }
 .note {
-  margin-top: 14px;
-  padding: 10px 12px;
+  margin-top: 12px;
+  padding: 8px 10px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -1151,8 +1454,24 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   gap: 6px;
   font-size: var(--wao-font-help);
   color: var(--wao-text-2);
-  line-height: 1.7;
-  white-space: pre-wrap;
+}
+.note:focus-within {
+  border-color: var(--wao-primary);
+}
+.note-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  padding: 0;
+}
+.note-input::placeholder {
+  color: var(--wao-text-faint);
 }
 .d-head {
   display: flex;
@@ -1384,12 +1703,13 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .detail-page {
   position: fixed;
   inset: 0;
+  width: auto !important;
   z-index: 82;
   background: var(--wao-bg-card);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0 16px calc(24px + env(safe-area-inset-bottom));
   animation: waoVaultPage 0.16s ease;
+}
+.detail-page .detail-scroll {
+  padding: 0 16px calc(24px + env(safe-area-inset-bottom));
 }
 .tab-page-window.floating .vault { position: relative; }
 .tab-page-window.floating .detail-page {
@@ -1484,7 +1804,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
   /* 名字已经写在顶栏上，滚动时也一直看得见，正文里不再重复一遍 */
   .d-head { padding-top: 8px; }
-  .detail-page .d-name { display: none; }
+  .detail-page .d-name,
+  .detail-page .d-name-input { display: none; }
   .detail-page .d-sub { margin-top: 0; }
 
   /* 键名单独一行，值可以换行，「查看」「复制」保持 40px 触控高度 */

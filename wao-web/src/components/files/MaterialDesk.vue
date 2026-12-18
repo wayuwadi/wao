@@ -265,9 +265,59 @@ const input = ref<HTMLInputElement>(),
 const nav = ref(false),
   selection = ref<string[]>([]),
   current = ref(''),
+  previewKey = ref(''),
+  viewOverride = ref<'grid' | 'list' | null>(null),
   drag = ref(false),
   missing = ref(false)
 const item = computed(() => index.value.get(current.value))
+const previewItem = computed(() => index.value.get(previewKey.value) ?? item.value)
+const isImageGallery = computed(
+  () => browse.scope === 'image' || browse.scope === 'ai-image' || browse.category === 'image',
+)
+const isPageGallery = computed(() => browse.scope === 'page' || browse.category === 'page')
+const effectiveGrid = computed(() =>
+  viewOverride.value != null
+    ? viewOverride.value === 'grid'
+    : isImageGallery.value || isPageGallery.value || browse.grid,
+)
+function setViewMode(grid: boolean) {
+  viewOverride.value = grid ? 'grid' : 'list'
+  browse.grid = grid
+}
+function openExternalUrl(raw: string) {
+  if (!raw) return
+  if (window.waoOpenExternalLink) {
+    void window.waoOpenExternalLink(raw)
+    return
+  }
+  try {
+    window.open(raw, '_blank', 'noopener,noreferrer')
+  } catch { /* 忽略无窗口环境 */ }
+}
+function quickPreview(row: Material) {
+  if (row.stable) syncRecent(row.key)
+  previewPage.value = 1
+  previewKey.value = row.key
+  current.value = ''
+  missing.value = false
+  open('preview', [row.key])
+}
+function handleRowClick(row: Material) {
+  if (row.kind === 'page' && row.page.published !== false) {
+    if (row.stable) syncRecent(row.key)
+    openExternalUrl(absoluteUrl(row.url))
+    return
+  }
+  if (effectiveGrid.value && row.category === 'image') {
+    quickPreview(row)
+    return
+  }
+  choose(row)
+}
+function pageDisplayPath(row: Material): string {
+  if (row.kind !== 'page') return ''
+  return row.page.slug ? `/p/${row.page.slug}` : row.page.fileName || row.url
+}
 const references = computed(() => {
   const row = item.value
   if (!row || !row.stable) return []
@@ -325,6 +375,7 @@ function open(m: string, keys: string[] = []) {
 function reset() {
   page.value = 1
   current.value = ''
+  previewKey.value = ''
   selection.value = []
   missing.value = false
   if (body.value) body.value.scrollTop = 0
@@ -333,12 +384,14 @@ function go(scope: string) {
   browse.scope = scope
   browse.query = ''
   browse.category = 'all'
+  viewOverride.value = null
   nav.value = false
   reset()
 }
 function choose(row: Material) {
   if (row.stable) syncRecent(row.key)
   previewPage.value = 1
+  previewKey.value = ''
   current.value = row.key
   missing.value = false
 }
@@ -362,6 +415,10 @@ watch(index, (map) => {
   if (current.value && !map.has(current.value)) {
     current.value = ''
     mode.value = ''
+  }
+  if (previewKey.value && !map.has(previewKey.value)) {
+    previewKey.value = ''
+    if (mode.value === 'preview') mode.value = ''
   }
   selection.value = selection.value.filter((k) => map.has(k))
   if (targets.value.some((k) => !map.has(k))) mode.value = ''
@@ -625,7 +682,7 @@ function refreshAll() {
           <i :class="s.icon" /><span class="cut">{{ s.label }}</span>
           <small v-if="ready" class="wao-tabular">{{ scopeCount(s.id) }}</small>
         </button>
-        <h4>整理与管理</h4>
+        <h4>管理</h4>
         <button
           v-for="s in manageSections"
           :key="s.id"
@@ -634,11 +691,6 @@ function refreshAll() {
         >
           <i :class="s.icon" /><span class="cut">{{ s.label }}</span>
           <small v-if="ready && s.id === 'trash'" class="wao-tabular">{{ scopeCount(s.id) }}</small>
-        </button>
-        <button v-for="t in ['files', 'img', 'pages'] as const" :key="t" @click="emit('manage', t)">
-          <i class="ri-list-settings-line" /><span class="cut">{{
-            t === 'files' ? '文件管理' : t === 'img' ? '图床管理' : '网页管理'
-          }}</span>
         </button>
       </nav>
       <PaneResizeHandle
@@ -734,6 +786,9 @@ function refreshAll() {
             <i class="ri-eraser-line" />
           </button>
           <span class="push" />
+          <WaoButton v-if="browse.scope === 'page'" variant="ghost" @click="emit('manage', 'pages')"
+            ><i class="ri-upload-2-line" />发布与管理网页</WaoButton
+          >
           <WaoSelect
             v-model="browse.sort"
             size="compact"
@@ -747,10 +802,10 @@ function refreshAll() {
             @change="reset"
           />
           <div class="view-switch" role="group" aria-label="资料视图切换">
-            <button type="button" :class="{ on: !browse.grid }" title="列表视图" aria-label="列表视图" @click="browse.grid = false">
+            <button type="button" :class="{ on: !effectiveGrid }" title="列表视图" aria-label="列表视图" @click="setViewMode(false)">
               <i class="ri-list-check" aria-hidden="true" />
             </button>
-            <button type="button" :class="{ on: browse.grid }" title="网格视图" aria-label="网格视图" @click="browse.grid = true">
+            <button type="button" :class="{ on: effectiveGrid }" title="网格视图" aria-label="网格视图" @click="setViewMode(true)">
               <i class="ri-layout-grid-line" aria-hidden="true" />
             </button>
           </div>
@@ -766,6 +821,7 @@ function refreshAll() {
             @click="
               () => {
                 browse.category = p.id
+                viewOverride = null
                 reset()
               }
             "
@@ -820,22 +876,32 @@ function refreshAll() {
             引用到
           </button>
         </div>
-        <div v-if="visible.length" :class="['row', 'heading', { compact: browse.grid }]">
+        <div v-if="visible.length" :class="['row', 'heading', { compact: effectiveGrid }]">
           <input
             type="checkbox"
             aria-label="全选本页"
             :checked="allChecked"
             @change="showAll"
-          /><span>{{ browse.grid ? '全选本页' : '名称' }}</span
-          ><span v-if="!browse.grid" class="from">来源</span
-          ><span v-if="!browse.grid" class="date">时间</span>
+          /><span>{{ effectiveGrid ? '全选本页' : '名称' }}</span
+          ><span v-if="!effectiveGrid" class="from">来源</span
+          ><span v-if="!effectiveGrid" class="date">时间</span>
         </div>
-        <div :class="browse.grid ? 'grid' : 'list'">
+        <div
+          :class="[
+            effectiveGrid ? 'grid' : 'list',
+            { 'image-gallery': effectiveGrid && isImageGallery, 'page-gallery': effectiveGrid && isPageGallery },
+          ]"
+        >
           <article
             v-for="r in visible"
             :key="r.key"
             class="row"
-            :class="{ active: r.key === current, checked: selection.includes(r.key) }"
+            :class="{
+              active: r.key === current,
+              checked: selection.includes(r.key),
+              'is-page-card': effectiveGrid && r.kind === 'page',
+              'is-image-card': effectiveGrid && r.category === 'image' && r.kind !== 'page',
+            }"
           >
             <input
               type="checkbox"
@@ -843,9 +909,81 @@ function refreshAll() {
               :value="r.key"
               :aria-label="'选择 ' + r.name"
             />
-            <button class="name" :title="r.name" @click="choose(r)">
+            <button
+              v-if="effectiveGrid && r.kind === 'page'"
+              class="name page-card-trigger"
+              :title="r.page.published === false ? r.name + '（已下线，点击查看）' : '在浏览器打开 ' + r.name"
+              @click="handleRowClick(r)"
+            >
+              <div class="page-preview-head">
+                <span class="page-dots" aria-hidden="true"><i /><i /><i /></span>
+                <span class="page-path cut">{{ pageDisplayPath(r) }}</span>
+                <span class="page-state" :class="{ off: r.page.published === false }">{{
+                  r.page.published === false ? '已下线' : '已发布'
+                }}</span>
+              </div>
+              <div class="page-preview-body">
+                <div class="page-preview-icon"><i class="ri-global-line" aria-hidden="true" /></div>
+                <div class="page-preview-meta">
+                  <span class="page-card-title cut">{{ r.name }}</span>
+                  <span class="page-card-sub cut">{{ formatSource(r.source) }} · {{ r.time }}</span>
+                </div>
+                <i
+                  v-if="r.page.published !== false"
+                  class="ri-external-link-line page-open-ico"
+                  aria-hidden="true"
+                />
+              </div>
+            </button>
+            <button v-else class="name" :title="r.name" @click="handleRowClick(r)">
               <MaterialIcon :item="r" /><span class="cut">{{ r.name }}</span>
             </button>
+            <div v-if="effectiveGrid && r.kind === 'page'" class="card-hover-tools" @click.stop>
+              <button
+                v-if="r.page.published !== false"
+                type="button"
+                title="复制网页链接"
+                aria-label="复制网页链接"
+                @click="copyText(absoluteUrl(r.url), '已复制网页链接')"
+              >
+                <i class="ri-links-line" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="编辑网页"
+                aria-label="编辑网页"
+                @click="emit('action', 'edit', r)"
+              >
+                <i class="ri-edit-line" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="更多详情"
+                aria-label="更多详情"
+                @click="choose(r)"
+              >
+                <i class="ri-more-2-fill" aria-hidden="true" />
+              </button>
+            </div>
+            <div v-else-if="effectiveGrid && r.category === 'image'" class="card-hover-tools" @click.stop>
+              <button
+                v-if="r.kind === 'image'"
+                type="button"
+                title="复制图片"
+                aria-label="复制图片"
+                @click="copyImageWithToast(r.url)"
+              >
+                <i class="ri-file-copy-line" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="查看详情"
+                aria-label="查看详情"
+                @click="choose(r)"
+              >
+                <i class="ri-information-line" aria-hidden="true" />
+              </button>
+            </div>
             <span class="from cut" :title="r.source"
               ><span class="from-pill"
                 ><i
@@ -1105,16 +1243,21 @@ function refreshAll() {
   />
   <SettingsDialogShell
     v-else-if="mode"
-    :title="mode === 'preview' ? item?.name || '预览' : dialogs[mode] || '资料'"
+    :title="mode === 'preview' ? previewItem?.name || '预览' : dialogs[mode] || '资料'"
     :title-max-lines="2"
     :width="mode === 'preview' ? '1050px' : '480px'"
     :height="mode === 'preview' ? undefined : 'auto'"
     appearance="compact"
-    @close="mode = ''"
+    @close="
+      () => {
+        mode = ''
+        previewKey = ''
+      }
+    "
   >
     <MaterialPreview
-      v-if="mode === 'preview' && item"
-      :item="item"
+      v-if="mode === 'preview' && previewItem"
+      :item="previewItem"
       :initial-page="previewPage"
       expanded
     />
@@ -1634,8 +1777,16 @@ article.active {
 }
 .grid {
   display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(176px, 100%), 1fr));
+}
+.grid.image-gallery {
+  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(144px, 100%), 1fr));
+}
+.grid.page-gallery {
   gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(184px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
 }
 .grid article {
   position: relative;
@@ -1646,8 +1797,12 @@ article.active {
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
-  padding: 10px;
+  padding: 8px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.grid article.is-page-card {
+  padding: 0;
+  overflow: hidden;
 }
 .grid article:hover {
   background: var(--wao-bg-card);
@@ -1662,12 +1817,25 @@ article.active {
   flex-direction: column;
   align-items: stretch !important;
   padding: 0 !important;
+  gap: 6px;
+}
+.grid .name > .cut {
+  font-size: var(--wao-font-caption);
+  padding: 0 2px;
 }
 .grid .art {
   width: 100%;
   height: auto;
-  aspect-ratio: 1.65;
-  font-size: 3em;
+  aspect-ratio: 4 / 3;
+  font-size: 2.4em;
+  border-radius: var(--wao-radius-control);
+}
+.grid.image-gallery .from {
+  display: none;
+}
+.grid .is-page-card .from,
+.grid .is-page-card .date {
+  display: none;
 }
 .grid .date {
   display: none;
@@ -1675,13 +1843,165 @@ article.active {
 .grid input,
 .grid .star {
   position: absolute;
-  top: 14px;
-  left: 14px;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+}
+.grid .is-page-card input {
+  top: 9px;
+  left: 9px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.grid .is-page-card:hover input,
+.grid .is-page-card.checked input,
+.grid .is-page-card:focus-within input {
+  opacity: 1;
 }
 .grid .star {
   left: auto;
-  right: 14px;
+  right: 12px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   background: var(--wao-bg-card) !important;
+  border-color: var(--wao-line);
+}
+.grid .is-page-card .star {
+  top: auto;
+  bottom: 10px;
+  right: 10px;
+}
+.card-hover-tools {
+  position: absolute;
+  right: 10px;
+  bottom: 34px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-card-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.grid article:hover .card-hover-tools,
+.grid article:focus-within .card-hover-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.grid .is-page-card .card-hover-tools {
+  bottom: 10px;
+  right: 40px;
+}
+.desk .card-hover-tools button:not(.wao-button) {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  color: var(--wao-text-2);
+}
+.desk .card-hover-tools button:not(.wao-button) i {
+  font-size: var(--wao-font-help);
+}
+.desk .page-card-trigger:not(.wao-button) {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+.desk .page-card-trigger:not(.wao-button):hover {
+  background: transparent;
+}
+.page-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 8px 28px;
+  background: var(--wao-bg-sub);
+  border-bottom: 1px solid var(--wao-divider);
+}
+.page-dots {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+.page-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-line-strong);
+  display: block;
+}
+.page-path {
+  flex: 1;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.page-state {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+}
+.page-state.off {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-3);
+}
+.page-preview-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px 16px;
+  min-width: 0;
+}
+.page-preview-icon {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.page-preview-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.page-card-title {
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+  color: var(--wao-text);
+}
+.page-card-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.page-open-ico {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+}
+.grid article.is-page-card:hover .page-open-ico {
+  color: var(--wao-primary-text);
 }
 aside {
   flex: none;
