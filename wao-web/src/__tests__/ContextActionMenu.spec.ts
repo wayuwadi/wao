@@ -75,4 +75,41 @@ describe('对象右键菜单', () => {
     expect(document.activeElement).toBe(trigger)
     wrapper.unmount()
   })
+
+  it('支持隐藏标题栏、底部空间不足时向上翻转并同步悬停焦点', async () => {
+    const { wrapper, trigger } = await setup()
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      left: 120,
+      top: window.innerHeight - 60,
+      bottom: window.innerHeight - 20,
+    } as DOMRect)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('wao-context-menu')) {
+        return new DOMRect(120, window.innerHeight - 20, 180, 160)
+      }
+      return new DOMRect(0, 0, 0, 0)
+    })
+
+    await wrapper.vm.openAt(
+      new MouseEvent('click', { clientX: 1, clientY: 1 }),
+      '消息',
+      [
+        { id: 'copy', label: '复制', run: vi.fn() },
+        { id: 'task', label: '转任务', run: vi.fn() },
+      ],
+      trigger,
+      { hideHeader: true },
+    )
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    expect(menu.getAttribute('aria-label')).toBe('消息的操作')
+    expect(menu.querySelector('.wao-context-label')).toBeNull()
+    expect(menu.style.top).toBe(`${window.innerHeight - 60 - 160}px`)
+
+    const buttons = menu.querySelectorAll<HTMLButtonElement>('button')
+    expect(document.activeElement).toBe(buttons[0])
+    buttons[1]!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+    expect(document.activeElement).toBe(buttons[1])
+    vi.restoreAllMocks()
+    wrapper.unmount()
+  })
 })

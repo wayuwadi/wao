@@ -490,6 +490,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  transition: background-color 0.35s ease, border-color 0.35s ease;
 }
 .side.collapsed {
   width: var(--wao-side-w-collapsed);
@@ -751,6 +752,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .side,
   .search,
   .compact-search-icon,
   .item,

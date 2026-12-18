@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import twinsDayImg from '@/assets/home/twins-day.jpg'
-import twinsNightImg from '@/assets/home/twins-night.jpg'
+import twinsDayImg from '@/assets/home/twins-day.png'
+import twinsNightImg from '@/assets/home/twins-night.png'
 
 const props = defineProps<{
   darkVisual: boolean
@@ -147,8 +147,6 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   height: 100%;
-  -webkit-mask-image: radial-gradient(ellipse 84% 82% at 50% 54%, #000 58%, transparent 98%);
-  mask-image: radial-gradient(ellipse 84% 82% at 50% 54%, #000 58%, transparent 98%);
 }
 .twin-image {
   position: absolute;

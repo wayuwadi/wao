@@ -214,6 +214,35 @@ const agyClaudeGptHintText = computed(() => showAgyCache.value ? '历史快照' 
 const agyWeeklyLow = computed(() => Boolean(agyError.value) || agyWeeklySummary.value.entries.some(item => item.remaining < 20))
 const agyFiveHourLow = computed(() => Boolean(agyError.value) || agyFiveHourSummary.value.entries.some(item => item.remaining < 20))
 const agyClaudeGptLow = computed(() => Boolean(agyError.value) || agyClaudeGptSummary.value.entries.some(item => item.remaining < 20))
+const agyAnyLow = computed(() => Boolean(agyError.value) || agyWeeklyLow.value || agyFiveHourLow.value || agyClaudeGptLow.value)
+const agyAnyStale = computed(() =>
+  agyWeeklyHintText.value === '历史快照'
+  || agyFiveHourHintText.value === '历史快照'
+  || agyClaudeGptHintText.value === '历史快照',
+)
+const agyShowDualMetrics = computed(() => {
+  if (agyReady.value) {
+    return agyWeeklySummary.value.entries.length === 1 && agyFiveHourSummary.value.entries.length === 1
+  }
+  return Boolean(cachedAgy.value.weekly?.endsWith('%') && cachedAgy.value.fiveHour?.endsWith('%'))
+})
+const agySingleDisplay = computed(() => {
+  if (agyReady.value) {
+    if (agyWeeklySummary.value.entries.length === 1) return `周 ${agyWeeklyValue.value}`
+    if (agyFiveHourSummary.value.entries.length === 1) return `5h ${agyFiveHourValue.value}`
+  }
+  return agyWeeklyValue.value
+})
+const agyTooltip = computed(() => {
+  const parts = [`AGY：Gemini 周 ${agyWeeklyValue.value} · 5h ${agyFiveHourValue.value}`]
+  if (agyClaudeGptValue.value && agyClaudeGptValue.value !== '—' && agyClaudeGptValue.value !== '暂无快照') {
+    parts.push(`Claude / GPT ${agyClaudeGptValue.value}`)
+  }
+  const hint = agyAnyStale.value
+    ? '历史快照'
+    : agyWeeklyHintText.value || agyFiveHourHintText.value || agyClaudeGptHintText.value
+  return hint ? `${parts.join(' · ')}（${hint}）` : parts.join(' · ')
+})
 const codexLow = computed(() => Boolean(error.value) || weekly.value.some(item => item.remaining < 20))
 
 async function load() {
@@ -400,62 +429,48 @@ onBeforeUnmount(() => {
   <div ref="region" class="home-overview">
     <section class="overview-card" aria-label="今日卦象与 AI 额度统计">
       <HomeTianrenGlance :key="owner" ref="tianren" integrated @preview="closeAll(false)" />
-      <button
-        class="overview-pill"
-        type="button"
-        :aria-expanded="agyOpen"
-        aria-controls="home-agy-details"
-        :title="`Gemini 周剩余：${agyWeeklyValue}${agyWeeklyHintText ? `（${agyWeeklyHintText}）` : ''}`"
-        @click="showAgyDetails"
-      >
-        <i class="ri-sparkling-2-line pill-icon" aria-hidden="true"></i>
-        <span class="pill-label">Gemini 周</span>
-        <strong class="pill-value wao-tabular" :class="{ attention: agyWeeklyLow }">{{ agyWeeklyValue }}</strong>
-        <span v-if="agyWeeklyLow" class="pill-dot alert" aria-hidden="true"></span>
-        <span v-else-if="agyWeeklyHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
-      </button>
-      <button
-        class="overview-pill"
-        type="button"
-        :aria-expanded="agyOpen"
-        aria-controls="home-agy-details"
-        :title="`Gemini 5 小时：${agyFiveHourValue}${agyFiveHourHintText ? `（${agyFiveHourHintText}）` : ''}`"
-        @click="showAgyDetails"
-      >
-        <i class="ri-time-line pill-icon" aria-hidden="true"></i>
-        <span class="pill-label">Gemini 5h</span>
-        <strong class="pill-value wao-tabular" :class="{ attention: agyFiveHourLow }">{{ agyFiveHourValue }}</strong>
-        <span v-if="agyFiveHourLow" class="pill-dot alert" aria-hidden="true"></span>
-        <span v-else-if="agyFiveHourHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
-      </button>
-      <button
-        class="overview-pill"
-        type="button"
-        :aria-expanded="agyOpen"
-        aria-controls="home-agy-details"
-        :title="`Claude / GPT：${agyClaudeGptValue}${agyClaudeGptHintText ? `（${agyClaudeGptHintText}）` : ''}`"
-        @click="showAgyDetails"
-      >
-        <i class="ri-cpu-line pill-icon" aria-hidden="true"></i>
-        <span class="pill-label">Claude / GPT</span>
-        <strong class="pill-value wao-tabular" :class="{ attention: agyClaudeGptLow }">{{ agyClaudeGptValue }}</strong>
-        <span v-if="agyClaudeGptLow" class="pill-dot alert" aria-hidden="true"></span>
-        <span v-else-if="agyClaudeGptHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
-      </button>
-      <button
-        class="overview-pill"
-        type="button"
-        :aria-expanded="open"
-        aria-controls="home-codex-details"
-        :title="`Codex 周剩余：${codexRemaining}${codexHintText ? `（${codexHintText}）` : ''}`"
-        @click="showDetails"
-      >
-        <i class="ri-pie-chart-2-line pill-icon" aria-hidden="true"></i>
-        <span class="pill-label">Codex</span>
-        <strong class="pill-value wao-tabular" :class="{ attention: codexLow }">{{ codexRemaining }}</strong>
-        <span v-if="codexLow" class="pill-dot alert" aria-hidden="true"></span>
-        <span v-else-if="codexHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
-      </button>
+      <div class="overview-quota-group" role="group" aria-label="AI 额度统计">
+        <button
+          class="overview-pill overview-pill-segment"
+          type="button"
+          :aria-expanded="agyOpen"
+          aria-controls="home-agy-details"
+          :title="agyTooltip"
+          @click="showAgyDetails"
+        >
+          <i class="ri-sparkling-2-line pill-icon" aria-hidden="true"></i>
+          <span class="pill-label">AGY</span>
+          <template v-if="agyShowDualMetrics">
+            <span class="pill-metric">
+              <span class="pill-sublabel">周</span>
+              <strong class="pill-value wao-tabular" :class="{ attention: agyWeeklyLow }">{{ agyWeeklyValue }}</strong>
+            </span>
+            <span class="pill-sep" aria-hidden="true">·</span>
+            <span class="pill-metric">
+              <span class="pill-sublabel">5h</span>
+              <strong class="pill-value wao-tabular" :class="{ attention: agyFiveHourLow }">{{ agyFiveHourValue }}</strong>
+            </span>
+          </template>
+          <strong v-else class="pill-value wao-tabular" :class="{ attention: agyAnyLow }">{{ agySingleDisplay }}</strong>
+          <span v-if="agyAnyLow" class="pill-dot alert" aria-hidden="true"></span>
+          <span v-else-if="agyAnyStale" class="pill-dot muted" title="历史快照"></span>
+        </button>
+        <span class="overview-pill-divider" aria-hidden="true"></span>
+        <button
+          class="overview-pill overview-pill-segment"
+          type="button"
+          :aria-expanded="open"
+          aria-controls="home-codex-details"
+          :title="`Codex 周剩余：${codexRemaining}${codexHintText ? `（${codexHintText}）` : ''}`"
+          @click="showDetails"
+        >
+          <i class="ri-pie-chart-2-line pill-icon" aria-hidden="true"></i>
+          <span class="pill-label">Codex</span>
+          <strong class="pill-value wao-tabular" :class="{ attention: codexLow }">{{ codexRemaining }}</strong>
+          <span v-if="codexLow" class="pill-dot alert" aria-hidden="true"></span>
+          <span v-else-if="codexHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
+        </button>
+      </div>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
     <section v-show="open" id="home-codex-details" class="overview-details" aria-label="Codex 额度与权益详情">
@@ -503,6 +518,20 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--wao-space-1);
 }
+.overview-quota-group {
+  display: inline-flex;
+  align-items: stretch;
+  min-height: var(--wao-home-pill-height);
+  border: 1px solid var(--wao-home-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-home-pill-bg);
+  box-shadow: var(--wao-home-pill-shadow);
+  backdrop-filter: blur(12px);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+.overview-quota-group:hover {
+  border-color: var(--wao-line-strong);
+}
 .overview-pill {
   display: inline-flex;
   align-items: center;
@@ -521,15 +550,50 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(12px);
   transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
+.overview-pill-segment {
+  min-height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.overview-pill-segment:first-child {
+  border-top-left-radius: var(--wao-radius-pill);
+  border-bottom-left-radius: var(--wao-radius-pill);
+  padding: 5px 12px 5px 13px;
+}
+.overview-pill-segment:last-child {
+  border-top-right-radius: var(--wao-radius-pill);
+  border-bottom-right-radius: var(--wao-radius-pill);
+  padding: 5px 13px 5px 12px;
+}
 .overview-pill:hover,
 .overview-pill[aria-expanded='true'] {
   background: var(--wao-home-pill-hover);
   border-color: var(--wao-line-strong);
 }
+.overview-pill-segment:hover,
+.overview-pill-segment[aria-expanded='true'] {
+  background: var(--wao-home-pill-hover);
+}
 .overview-pill:focus-visible,
 .overview-details button:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
+}
+.overview-pill-segment:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
+}
+.overview-pill-divider {
+  width: 1px;
+  height: 14px;
+  align-self: center;
+  background: var(--wao-home-pill-divider);
+  flex-shrink: 0;
 }
 .pill-icon {
   font-size: var(--wao-font-help);
@@ -537,6 +601,18 @@ onBeforeUnmount(() => {
 }
 .pill-label {
   color: var(--wao-text-2);
+}
+.pill-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+.pill-sublabel {
+  color: var(--wao-text-3);
+}
+.pill-sep {
+  color: var(--wao-text-3);
+  opacity: 0.7;
 }
 .pill-value {
   font-weight: var(--wao-weight-heading);

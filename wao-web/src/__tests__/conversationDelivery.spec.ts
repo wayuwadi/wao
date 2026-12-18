@@ -1255,20 +1255,38 @@ describe('聊天发送与阅读', () => {
     expect(received.attributes('src')).toBe('/api/conversations/r/files/7')
   })
 
-  it('右键消息菜单展示可见表情回复并标记当前用户已选表情', async () => {
-    const history = page(1, 1)
-    history.reactions = [{ seq: 1, memberId: 'b', emoji: '👍' }]
+  it('右键消息菜单仅保留核心操作（复制、转任务、转小记、编辑、撤回）并按归属与分组展示', async () => {
+    const history = page(1, 2)
+    history.messages[0]!.senderId = 'a'
+    history.messages[1]!.senderId = 'b'
     vi.spyOn(api, 'messages').mockResolvedValue(history)
-    await start({ ...room, lastSeq: 1 })
+    await start({ ...room, lastSeq: 2 })
+
+    await w.get('article[data-seq="2"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    let menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    expect(menu).toBeTruthy()
+    expect(menu.getAttribute('aria-label')).toBe('消息的操作')
+    expect(menu.querySelector('.wao-context-label')).toBeNull()
+    expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
+      '复制',
+      '转任务',
+      '转小记',
+      '编辑消息',
+      '撤回消息',
+    ])
+    for (const removed of ['翻译消息', '表情回复', '引用回复', '转发文字', '查看讨论', '多选', 'Pin 消息', '加急通知']) {
+      expect(menu.textContent).not.toContain(removed)
+    }
+
     await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
     await flushPromises()
-    const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
-    expect(menu).toBeTruthy()
-    const quickButtons = Array.from(menu.querySelectorAll<HTMLButtonElement>('.quick-actions button'))
-    expect(quickButtons.map((b) => b.textContent?.trim())).toEqual(['👍', '❤️', '😂', '🎉', '👀', '✅'])
-    expect(quickButtons[0]?.getAttribute('aria-checked')).toBe('true')
-    expect(quickButtons[0]?.classList.contains('checked')).toBe(true)
-    expect(quickButtons[1]?.getAttribute('aria-checked')).toBe('false')
+    menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
+      '复制',
+      '转任务',
+      '转小记',
+    ])
   })
 
   it('草稿托盘中多张图片支持单独移除且非图片文件保持胶囊托盘', async () => {
@@ -2007,7 +2025,7 @@ describe('聊天发送与阅读', () => {
 
     await sending.trigger('contextmenu', { clientX: 80, clientY: 80 })
     await flushPromises()
-    expect(document.body.textContent).toContain('引用回复')
+    expect(document.body.textContent).toContain('复制')
     expect(document.body.textContent).toContain('撤回消息')
 
     await sending.get('.im-hover-tools .im-quick-reply').trigger('click')

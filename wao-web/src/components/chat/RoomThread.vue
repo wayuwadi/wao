@@ -23,7 +23,6 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
-import { openLookup } from '@/composables/lookup'
 import ChatRichEditor from './ChatRichEditor.vue'
 import InlineMessageEditor from './InlineMessageEditor.vue'
 import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
@@ -600,8 +599,7 @@ const noteDrafts = conversationNoteDrafts(me, id, props.room.joinedSeq)
 let noteSelection = ''
 const draftKey = 'wao.im.draft.' + me + '.' + id + '.' + props.room.joinedSeq
 const draft = ref(''),
-  token = ref(crypto.randomUUID()),
-  emojis = ['👍', '❤️', '😂', '🎉', '👀', '✅']
+  token = ref(crypto.randomUUID())
 let alive = true,
   request = 0,
   readTo = props.room.readSeq
@@ -883,47 +881,26 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   const photos = target?.closest('article.im-message')?.querySelectorAll<HTMLImageElement>('.im-image-open img')
   const image = target?.closest('.im-image-open')?.querySelector('img') ?? (photos?.length === 1 ? photos[0] : null)
   const src = image?.getAttribute('src')
-  const items: ContextAction[] = [
-    ...(src ? [{ id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', run: () => copyImageWithToast(src) }] : []),
-    { id: 'translate', label: '翻译消息', icon: 'ri-translate-2', disabled: !m.body, run: () => openLookup({ text: body(m), translateOnly: true }) },
-    { id: 'copy', label: m.body ? '复制文字' : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) },
-    ...emojis.map(e => ({
-      id: e,
-      label: e,
-      quickGroup: '表情回复',
-      checked: ownItemReaction(m, e, pending),
-      run: () => reactTo(m, e, pending),
-    })),
-    { id: 'reply', label: '引用回复', icon: 'ri-reply-line', run: () => quote(m, pending) },
-    { id: 'forward', label: '转发文字', icon: 'ri-share-forward-line', disabled: !m.body, run: () => startForward(m) },
-    { id: 'thread', label: '查看讨论', icon: 'ri-discuss-line', disabled: !seq, run: () => { thread.value = m.replySeq || seq; panel('thread') } },
-    { id: 'select', label: '多选', icon: 'ri-checkbox-multiple-line', separatorBefore: true, disabled: !seq,
-      run: () => { choosing.value = true; selected.value = [seq] } },
-    { id: 'task', label: '转任务', icon: 'ri-task-line', disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) },
-    { id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !m.body || !seq, run: () => prepare(seq) },
-  ]
-  if (!props.room.direct) {
-    items.push({
-      id: 'pin-message',
-      label: 'Pin 消息',
-      icon: 'ri-pushpin-line',
-      run: () => {
-        if (seq) return action(() => im.pinMessage(id, seq, true))
-        outbox.queuePendingPin(pending!.draft.nonce, true)
-        toast('已排队，消息发出后将自动 Pin')
-      },
-    })
+  const items: ContextAction[] = []
+  if (src) {
+    items.push({ id: 'copy-image', label: '复制图片', icon: m.body ? 'ri-image-line' : 'ri-file-copy-line', run: () => copyImageWithToast(src) })
+  }
+  if (m.body || !src) {
+    items.push({ id: 'copy', label: m.body ? (src ? '复制文字' : '复制') : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) })
+  }
+  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: true, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
+  if (m.body) {
+    items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !seq, run: () => prepare(seq) })
   }
   if (mine(m)) {
-    items.push({ id: 'urgent', label: '加急通知', icon: 'ri-alarm-warning-line',
-      disabled: !recipients.value.length, run: () => openUrgent(m, pending) })
-    if ((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot') items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true,
-      disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
-    items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true,
-      disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
+    const canEdit = Boolean((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot')
+    if (canEdit) {
+      items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true, disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
+    }
+    items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true, separatorBefore: !canEdit, disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
-  void messageMenu.value?.openAt(event, '消息', items, anchor)
+  void messageMenu.value?.openAt(event, '消息', items, anchor, { hideHeader: true })
 }
 const chosen = computed(() =>
   rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),

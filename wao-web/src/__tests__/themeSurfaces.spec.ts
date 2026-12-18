@@ -18,6 +18,8 @@ describe('夜间模式表面', () => {
       /\.home-rest-welcome\.is-wao-time\s*\{[^}]*background:\s*var\(--wao-time-bg\)/,
     )
     expect(tokens).toContain('--wao-home-day-bg: #101930;')
+    expect(tokens).toContain('.shell:has(.tab-visible .home-rest-welcome.is-wao-time) > .side')
+    expect(tokens).toContain(':root:not([data-theme=\'dark\']) .shell:has(.tab-visible .home-rest-welcome:not(.is-wao-time)) > .side')
   })
 
   it('独立视觉页面复用主题表面 token', () => {

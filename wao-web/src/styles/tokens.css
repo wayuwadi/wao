@@ -680,3 +680,65 @@
   --wao-bg-side: #1d1d1d;
   --wao-nav-badge-ring: 0 0 0 1.5px #1d1d1d;
 }
+
+/* 首页沉浸式导航栏协同：当前可见页签为首页时，使左侧菜单栏与底部栏随昼夜 / 娃与娃Time 同源协调。 */
+.shell:has(.tab-visible .home-rest-welcome.is-wao-time),
+:root[data-theme='dark'] .shell:has(.tab-visible .home-rest-welcome) {
+  background: var(--wao-time-bg);
+}
+.shell:has(.tab-visible .home-rest-welcome.is-wao-time) > .side,
+:root[data-theme='dark'] .shell:has(.tab-visible .home-rest-welcome) > .side,
+.shell:has(.tab-visible .home-rest-welcome.is-wao-time) > .mobile-main-nav,
+:root[data-theme='dark'] .shell:has(.tab-visible .home-rest-welcome) > .mobile-main-nav {
+  --wao-bg-page: #0d1529;
+  --wao-bg-side: #0d1529;
+  --wao-bg-card: #15213e;
+  --wao-bg-hover: rgba(184, 216, 255, 0.08);
+  --wao-line: rgba(226, 236, 255, 0.09);
+  --wao-line-control: rgba(226, 236, 255, 0.14);
+  --wao-line-strong: rgba(184, 216, 255, 0.24);
+  --wao-text: var(--wao-time-text);
+  --wao-text-2: var(--wao-time-text-2);
+  --wao-text-3: var(--wao-time-text-3);
+  --wao-text-weak: #6f85a8;
+  --wao-primary: #7c96f6;
+  --wao-primary-text: var(--wao-time-accent-bright);
+  --wao-primary-soft: var(--wao-time-accent-soft);
+  --wao-primary-line: var(--wao-time-border-strong);
+  --wao-shadow-card-hover: 0 2px 8px rgba(4, 8, 20, 0.28);
+  --wao-nav-hover-bg: rgba(184, 216, 255, 0.08);
+  --wao-nav-hover-border: rgba(184, 216, 255, 0.12);
+  --wao-nav-hover-shadow: 0 2px 8px rgba(4, 8, 20, 0.24);
+  --wao-nav-active-bg: rgba(34, 49, 88, 0.72);
+  --wao-nav-active-border: rgba(184, 216, 255, 0.2);
+  --wao-nav-active-shadow: 0 3px 10px rgba(4, 8, 20, 0.28), inset 0 1px 0 rgba(226, 236, 255, 0.08);
+  --wao-nav-press-bg: rgba(184, 216, 255, 0.14);
+  --wao-nav-search-pill-bg: rgba(22, 33, 62, 0.72);
+  --wao-nav-search-pill-border: rgba(226, 236, 255, 0.14);
+  --wao-nav-badge-ring: 0 0 0 1.5px #0d1529;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #1e2d52;
+  --wao-nav-avatar-ring: 0 0 0 1.5px rgba(184, 216, 255, 0.24), 0 1px 4px rgba(4, 8, 20, 0.4);
+  --wao-nav-icon-base: #9bb0cf;
+  --wao-nav-icon-base-end: #758cb0;
+  --wao-nav-icon-soft: #2e4066;
+  --wao-nav-icon-cutout: #0d1529;
+  --wao-nav-icon-gleam: rgba(226, 236, 255, 0.22);
+  --wao-nav-icon-shadow: drop-shadow(0 1px 2px rgba(4, 8, 20, 0.35));
+  --wao-nav-icon-active-shadow: drop-shadow(0 2px 6px rgba(10, 18, 42, 0.5));
+}
+.shell:has(.tab-visible .home-rest-welcome.is-wao-time) .site-footer,
+:root[data-theme='dark'] .shell:has(.tab-visible .home-rest-welcome) .site-footer {
+  --wao-text-3: var(--wao-time-text-3);
+  --wao-text-faint: var(--wao-time-text-3);
+  --wao-line-strong: var(--wao-time-border);
+  --wao-primary: var(--wao-time-accent-bright);
+}
+:root:not([data-theme='dark']) .shell:has(.tab-visible .home-rest-welcome:not(.is-wao-time)) {
+  background: var(--wao-home-day-bg);
+}
+:root:not([data-theme='dark']) .shell:has(.tab-visible .home-rest-welcome:not(.is-wao-time)) > .side {
+  --wao-bg-side: #f1f1e7;
+  --wao-line: rgba(26, 28, 35, 0.08);
+  --wao-nav-badge-ring: 0 0 0 1.5px #f1f1e7;
+  --wao-nav-icon-cutout: #f1f1e7;
+}

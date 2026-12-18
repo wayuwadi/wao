@@ -403,6 +403,7 @@ function leaveStage() {
   --wao-home-pill-bg: var(--wao-time-surface);
   --wao-home-pill-hover: var(--wao-time-surface-hover);
   --wao-home-pill-border: var(--wao-time-border);
+  --wao-home-pill-divider: var(--wao-time-pill-divider);
   --wao-home-pill-shadow: none;
   --wao-home-alert-dot: var(--wao-time-amber);
   --wao-home-muted-dot: var(--wao-time-text-3);
