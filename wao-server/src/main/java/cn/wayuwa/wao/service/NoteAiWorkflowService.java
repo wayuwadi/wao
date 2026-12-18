@@ -305,7 +305,7 @@ public class NoteAiWorkflowService {
             ArrayNode children = root.withArray("content");
             ObjectNode image = json.createObjectNode(); image.put("type", "image");
             ObjectNode attrs = image.putObject("attrs"); attrs.put("src", url); attrs.put("alt", "文章总览图");
-            attrs.put("width", "50%"); attrs.putNull("height"); attrs.put("align", "center");
+            attrs.put("width", "50%"); attrs.putNull("height"); attrs.put("align", "left");
             children.insert(0, image);
         }
         return new RichDocContentDto(1, document,

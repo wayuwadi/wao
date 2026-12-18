@@ -33,7 +33,7 @@ import { hasSketchInk, type NoteSketchDraft } from '@/utils/noteSketch'
 import type { QuickNoteBridge } from './quickNoteBridge'
 import type { NoteSubmission } from '@/api/dayWorkspace'
 
-const props = withDefaults(defineProps<{ note?: Doc; writingPane?: boolean; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; quickLayout?: boolean; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ note?: Doc; writingPane?: boolean; sketchEnabled?: boolean; loading?: boolean; tagOptions?: string[]; tagCounts?: Map<string | null, number>; inline?: boolean; autofocus?: boolean; focusRequest?: number; expanded?: boolean; initialFullscreen?: boolean; initialPosition?: number; initialViewportTop?: number; searchTerm?: string; searchRequest?: string; draftScope?: string; quickBridge?: QuickNoteBridge; quickLayout?: boolean; submitNote?: (request: NoteSubmission) => Promise<Doc>; compact?: boolean; contained?: boolean; active?: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [id: string]; close: []; 'tag-created': [name: string]; 'draft-change': [draft: NoteDraftSnapshot | null]; 'saving-change': [saving: boolean]; 'fullscreen-change': [fullscreen: boolean]; 'exit-cancelled': []; 'image-reference': [index: number] }>()
 const NoteSketchDialog = defineAsyncComponent(() => import('./NoteSketchDialog.vue'))
 const MarkdownEditor = defineAsyncComponent({
@@ -122,7 +122,6 @@ function changePolish(event: Event) {
   draftPolishDisabled.value = disabled === savedSnapshot.value.autoPolishDisabled ? undefined : disabled
 }
 const tags = ref<string[]>(initial.tags ?? props.note?.tags ?? [])
-const showTagChoices = ref(false)
 const tagCreateOpen = ref(false)
 const newTag = ref('')
 const creatingTag = ref(false)
@@ -273,7 +272,8 @@ function toggleTag(tag: string) {
 const choices = computed(() => {
   const usage = readTagUsage()
   return [...new Set([...(props.tagOptions ?? []), ...tags.value])].sort((a, b) =>
-    (usage[b]?.count ?? 0) - (usage[a]?.count ?? 0)
+    (props.tagCounts?.get(b) ?? 0) - (props.tagCounts?.get(a) ?? 0)
+    || (usage[b]?.count ?? 0) - (usage[a]?.count ?? 0)
     || (usage[b]?.lastUsed ?? 0) - (usage[a]?.lastUsed ?? 0)
     || a.localeCompare(b, 'zh-CN'))
 })
@@ -523,6 +523,10 @@ async function performSave(explicit: boolean) {
   const polishOnly = !!props.note && polishChanged.value && !contentDirty.value
   const current = polishOnly ? undefined : noteEditor.value?.currentContent?.()
   if (current) { content.value = current; text.value = current.markdown }
+  if (props.note && !dirty.value && !error.value && !uploadError.value && !noteEditor.value?.hasNoteUploads?.()) {
+    emit('close')
+    return
+  }
   draftWriter.flush()
   if (!canSave.value) return
   if (!props.note && !companionMessageId.value && identitySelection.value.mode === 'explicit' && (!identitySelection.value.subjectId || !identitySelection.value.versionId)) { error.value = '请选择成员与已确认的形象版本'; return }
@@ -765,7 +769,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
     <div class="editor-space" @keydown.capture.exact="onComposerEditorKeydown" @keydown.capture.shift.exact="onComposerEditorKeydown" @keydown.ctrl.enter.prevent="save(true)" @keydown.meta.enter.prevent="save(true)">
       <NoteTagContextMenu v-if="!quickBridge" ref="tagMenu" :choices="choices" :disabled="saving || creatingTag" @saving-change="tagManaging = $event" />
       <div class="composer-editor-layout"><div class="composer-editor-main">
-      <MarkdownEditor retry-note-uploads :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 :polishable="!quickBridge" link-controls image-controls image-context-controls selection-image preview-images note-media-copy
+      <MarkdownEditor retry-note-uploads :sketch-position="sketch?.position" @sketch-position="position => { if (sketch && sketch.position !== position) sketch = { ...sketch, position } }" v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar disable-selection-menu :search-term="searchTerm" :search-request="searchRequest" :key="id" ref="noteEditor" v-model="text" :document="content?.document" bare advanced allow-h1 :polishable="!quickBridge" link-controls image-controls image-context-controls selection-image note-media-copy
         :image-references="!quickBridge && (contained || imageMode === 'references')" :active-image-reference="activeImage" @image-reference="locateDraftImage"
         :article-image-key="`note:${session.currentUser.id}:${id}`"
         :article-image-generation="false" :article-image-upload="false"
@@ -777,15 +781,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 
       </MarkdownEditor>
       </div><NoteReadingImages v-if="!quickBridge && !contained && imageMode === 'references' && draftImages.length" ref="imagesPanel" class="composer-images" :images="draftImages" :active="activeImage" :editable="!saving && !loading" @rename="renameDraftImage" @return="returnToDraftImage" @fullscreen="openDraftImage" /></div>
-      <div v-if="simple" class="pane-tags">
-        <button class="tag-trigger" type="button" :aria-expanded="showTagChoices" @click="showTagChoices = !showTagChoices">
-          <i :class="showTagChoices ? 'ri-arrow-up-s-line' : 'ri-add-line'" />{{ showTagChoices ? '收起标签' : '添加标签' }}
-        </button>
-        <template v-if="!showTagChoices">
-          <TaskLabelChip v-for="tag in tags" :key="tag" :tag="tag" removable :disabled="saving || creatingTag" @remove="toggleTag(tag)" />
-        </template>
-      </div>
-      <NoteComposerTags v-if="!inline && (!simple || showTagChoices)" add-button v-model="newTag" :choices="simple ? choices : quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
+      <NoteComposerTags v-if="!inline" add-button v-model="newTag" :choices="simple ? choices : quickChoices" :selected="tags" :saving="saving" :creating="creatingTag" :create-open="tagCreateOpen" :error="tagError" @toggle="toggleTag" @create="createTag" @toggle-create="toggleTagCreate" @close-create="tagCreateOpen = false" @menu="(event, tag) => tagMenu?.open(event, tag)">
         <template v-if="quickLayout">
           <button class="quick-insert" type="button" title="插入图片" aria-label="插入图片" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseImage?.()"><i class="ri-image-line" /></button>
           <button class="quick-insert" type="button" title="添加附件" aria-label="添加附件" :disabled="saving || !noteEditor" @mousedown.prevent @click="noteEditor?.chooseAttachment?.()"><i class="ri-attachment-2" /></button>
@@ -815,8 +811,8 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
           <span v-if="simple && !footerStatus" class="save-hint">⌘ / Ctrl + Enter</span>
           <span class="composer-status" role="status" aria-live="polite" aria-atomic="true">{{ footerStatus }}</span>
         </div>
-        <WaoButton v-if="note" class="composer-close" variant="ghost" :disabled="saving" @click="contained ? requestExit() : emit('close')">
-          {{ contained ? '退出编辑' : '收起编辑' }}
+        <WaoButton v-if="note && contained" class="composer-close" variant="ghost" :disabled="saving" @click="requestExit()">
+          退出编辑
         </WaoButton>
         <DigitalIdentitySettings v-else-if="!quickBridge && !companionMessageId" v-model="identitySelection" execution="save" :disabled="loading || saving" />
         <div class="note-save-options">
@@ -828,8 +824,9 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
             <span :id="polishHintId" hidden>{{ polishHint }}</span>
           </label>
           <WaoButton class="save-note" variant="primary" title="Ctrl / ⌘ + Enter 保存" aria-keyshortcuts="Control+Enter Meta+Enter"
-            :aria-busy="saving || undefined" :disabled="!canSave || finishingUploads" @click="save(true)">
-            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '保存修改' : quickBridge ? '记下 ⌘↵' : quickLayout ? '记下' : simple ? '小记一下' : '记下来了' }}
+            :aria-busy="saving || undefined" :disabled="!(canSave || (!!note && !dirty && !saving && !creatingTag && !tagManaging)) || finishingUploads" @click="save(true)">
+            <i v-if="note && !finishingUploads && !error && !uploadError" class="ri-check-line" aria-hidden="true" />
+            {{ finishingUploads ? '正在处理附件' : error || uploadError ? '重试保存' : note ? '完成' : quickBridge ? '记下 ⌘↵' : quickLayout ? '记下' : simple ? '小记一下' : '记下来了' }}
           </WaoButton>
         </div>
       </div>
@@ -854,7 +851,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
 .note-exit-dialog button:disabled { opacity:.55; cursor:wait; }
 .note-composer { position: relative; display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); padding: var(--wao-space-2); background: var(--wao-bg-card); }
 .note-composer.inline:not(.fullscreen) { padding: 0; border: 0; border-radius: 0; }
-.inline:not(.fullscreen) .editor-space { min-height: 200px; max-height: 460px; }
+.inline:not(.fullscreen) .editor-space { min-height: 160px; max-height: min(68dvh, 640px); }
 .inline.expanded:not(.fullscreen) .editor-space { max-height: none; }
 .inline.expanded:not(.fullscreen) .editor-space :deep(.md-body) { overflow: visible; flex-basis: auto; }
 .inline .composer-heading { flex-wrap: wrap; }
@@ -990,7 +987,7 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 @media (pointer: coarse) { .fullscreen-quick-tags button { min-height: 44px; } }
 .editor-space :deep(.md) { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .editor-space :deep(.md-editor-wrap) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.editor-space :deep(.md-body) { flex: 1 1 0; min-height: 0 !important; overflow: auto; display: flex; flex-direction: column; cursor: text; }
+.editor-space :deep(.md-body) { flex: 1 1 0; min-height: 0 !important; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; cursor: text; }
 .editor-space :deep(.md-body .tiptap) { font-size: var(--wao-font-reading); line-height: var(--wao-line-body); flex: 1 0 auto; min-height: 100%; box-sizing: border-box; cursor: text; }
 .new-tag-form { display: flex; flex-wrap: wrap; gap: 7px; width: 100%; }
 .new-tag-form input { min-width: 0; flex: 1; border: 1px solid var(--wao-line-control); border-radius: 6px; padding: 6px; background: var(--wao-bg-card); color: var(--wao-text-2); }
@@ -1046,8 +1043,6 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 .simple .composer-heading .fullscreen-toggle { margin-left:auto; }
 .simple .composer-heading button:hover { background:var(--wao-bg-hover); }
 .simple .composer-heading button i { font-size:var(--wao-font-section); color:inherit; }
-.simple .pane-tags { display:flex; flex-wrap:wrap; max-height:30%; overflow:auto; padding:6px; gap:var(--wao-space-1); align-items:center; margin-top:var(--wao-space-1); }
-.simple .tag-trigger { display:inline-flex; align-items:center; gap:4px; padding:6px var(--wao-space-1); font-size:var(--wao-font-help); }
 .simple .editor-space :deep(.composer-tags) { order:0; padding:4px; overflow:auto; max-height:28%; margin:var(--wao-space-1) 0 0; flex:none; }
 .simple .save-hint { font-size:var(--wao-font-caption); }
 .simple .composer-footer-row { display:flex; flex-wrap:wrap; }
@@ -1064,9 +1059,46 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 }
 @media (hover:none), (pointer:coarse) {
   .simple .composer-heading { gap:0; }
-  .simple .composer-heading button, .simple .tag-trigger { min-width:44px; min-height:44px; }
+  .simple .composer-heading button { min-width:44px; min-height:44px; }
 }
-.note-composer.inline .inline-heading .add-tag { flex: none; min-width: 30px; min-height: 30px; padding: 4px 7px; border: 0; color: var(--wao-text-3); }
+.note-composer.inline .inline-heading .add-tag { flex: none; min-width: 30px; width: 30px; min-height: 30px; height: 30px; padding: 0; border: 0; color: var(--wao-text-3); display: inline-grid; place-items: center; }
+.note-composer.inline:not(.fullscreen) .inline-heading { padding-inline-start: 0; min-height: 30px; margin-bottom: var(--wao-space-1); }
+.note-composer.inline:not(.fullscreen) .inline-heading .note-sketch-button { min-height: 30px; height: 30px; padding: 0 6px; font-size: var(--wao-font-caption); }
+.note-composer.inline:not(.fullscreen) .inline-heading .fullscreen-toggle,
+.note-composer.inline:not(.fullscreen) .inline-heading :deep(.note-more-actions) { display: inline-grid; place-items: center; width: 30px; height: 30px; min-height: 30px; padding: 0; }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.md-editor-wrap.block-controls) { margin-inline-start: 0; }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.block-controls .md-body) { padding-inline-start: 0; }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.block-drag-handle) { display: none; }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.md-body) { flex: 0 1 auto; min-height: 160px !important; max-height: min(68dvh, 640px); overflow-x: hidden; overflow-y: auto; }
+.note-composer.inline.expanded:not(.fullscreen) .editor-space :deep(.md-body) { max-height: none; }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.md-body .tiptap) { min-height: 160px; height: auto; font-size: var(--wao-font-body); line-height: var(--wao-line-body); }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"]:has(> img[alt="文章总览图"])),
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"]:has(> img[alt="AI 自动生成配图"])) { width: auto !important; max-width: 100%; margin: 0 0 var(--wao-space-2); }
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"] > img[alt="文章总览图"]),
+.note-composer.inline:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"] > img[alt="AI 自动生成配图"]) { width: auto !important; max-width: 100%; max-height: 280px; }
+.note-composer.inline.expanded:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"] > img[alt="文章总览图"]),
+.note-composer.inline.expanded:not(.fullscreen) .editor-space :deep(.note-image-node[style*="50%"] > img[alt="AI 自动生成配图"]) { max-height: 420px; }
+.note-composer.inline:not(.fullscreen) .composer-footer-row { gap: var(--wao-space-1); }
+.note-composer.inline:not(.fullscreen) .composer-feedback { font-size: var(--wao-font-caption); color: var(--wao-text-weak); }
+.note-composer.inline:not(.fullscreen) .composer-close.wao-button { min-height: 28px; height: 28px; padding: 0 10px; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+.note-composer.inline:not(.fullscreen) .note-polish { min-height: 28px; gap: 5px; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+.note-composer.inline:not(.fullscreen) .note-polish-track { width: 26px; height: 15px; padding: 2px; background: var(--wao-line-strong); transition: background .15s; }
+.note-composer.inline:not(.fullscreen) .note-polish-track::after { width: 11px; height: 11px; }
+.note-composer.inline:not(.fullscreen) .note-polish input:checked + .note-polish-track { background: var(--wao-note-save); }
+.note-composer.inline:not(.fullscreen) .save-note.wao-button { min-height: 28px; height: 28px; padding: 0 12px; gap: 4px; border: 1px solid var(--wao-note-save); border-radius: var(--wao-radius-control); background: var(--wao-note-save); color: var(--wao-on-primary); font-size: var(--wao-font-caption); font-weight: 500; transition: background .15s, border-color .15s, color .15s; }
+.note-composer.inline:not(.fullscreen) .save-note.wao-button:hover:not(:disabled) { background: var(--wao-note-save-hover); border-color: var(--wao-note-save-hover); }
+.note-composer.inline:not(.fullscreen) .save-note.wao-button:disabled { background: var(--wao-bg-card); border-color: var(--wao-line-control); color: var(--wao-text-faint); opacity: 1; }
+.note-composer.inline:not(.fullscreen) .save-note.wao-button i { font-size: var(--wao-font-body); }
+@media (hover: none), (pointer: coarse) {
+  .note-composer.inline:not(.fullscreen) .inline-heading .note-sketch-button,
+  .note-composer.inline:not(.fullscreen) .inline-heading .fullscreen-toggle,
+  .note-composer.inline:not(.fullscreen) .inline-heading :deep(.note-more-actions),
+  .note-composer.inline:not(.fullscreen) .composer-close.wao-button,
+  .note-composer.inline:not(.fullscreen) .save-note.wao-button,
+  .note-composer.inline:not(.fullscreen) .note-polish { min-height: 44px; height: auto; }
+  .note-composer.inline:not(.fullscreen) .inline-heading .fullscreen-toggle,
+  .note-composer.inline:not(.fullscreen) .inline-heading :deep(.note-more-actions) { width: 44px; }
+}
 @media (max-width: 600px) { .inline-heading:has(.note-width-switch) { flex-wrap: wrap; } .inline-heading .note-width-switch { flex-basis: 100%; justify-content: flex-end; } }
 @media (pointer: coarse) { .note-composer.inline .inline-heading .add-tag { min-width: 44px; min-height: 44px; } }
 .fullscreen-quick-tags .inline-tag-create { display:flex; flex-wrap:wrap; gap:6px; min-width:0; }

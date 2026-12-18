@@ -38,7 +38,7 @@ import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
 const NotesView = defineAsyncComponent(() => import('./NotesView.vue'))
 const DrawingsView = defineAsyncComponent(() => import('./DrawingsView.vue'))
 const shortcuts = [
-  { id: 'notes', label: '小记', icon: 'ri-sticky-note-line' },
+  { id: 'notes', label: '小记', icon: 'ri-quill-pen-fill' },
   { id: 'drawings', label: '草图', icon: 'ri-artboard-line' },
 ] as const
 const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore()

@@ -51,6 +51,8 @@
   --wao-success-strong: #257a50;
   --wao-success-bg: #e8f5ee;
   --wao-success-line: #cbe9d9;
+  --wao-note-save: #00b96b;
+  --wao-note-save-hover: #00a35e;
   --wao-warning: #d9a13b;
   --wao-warning-strong: #a96a10;
   --wao-warning-bg: #fbf3e4;
@@ -122,6 +124,10 @@
   --wao-weight-heading: 600;
   --wao-control-height: 40px;
   --wao-mask-bg: #12223c70;
+  --wao-media-overlay-bg: rgba(17, 24, 39, 0.74);
+  --wao-media-overlay-hover: rgba(17, 24, 39, 0.9);
+  --wao-media-overlay-fg: #ffffff;
+  --wao-media-overlay-danger-bg: rgba(185, 28, 28, 0.9);
   --wao-shadow-dialog: var(--wao-shadow-modal);
 
   /* 阴影 */
@@ -309,6 +315,8 @@
   --wao-success-strong: #6ac295;
   --wao-success-bg: #143425;
   --wao-success-line: #24563b;
+  --wao-note-save: #16a36a;
+  --wao-note-save-hover: #1cb878;
   --wao-warning: #e0ac52;
   --wao-warning-strong: #ecc476;
   --wao-warning-bg: #33270e;
@@ -342,6 +350,10 @@
   --wao-shadow-pop-2: 0 10px 30px rgba(0, 0, 0, 0.42);
   --wao-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.52);
   --wao-mask-bg: #00000099;
+  --wao-media-overlay-bg: rgba(10, 14, 20, 0.82);
+  --wao-media-overlay-hover: rgba(10, 14, 20, 0.94);
+  --wao-media-overlay-fg: #ffffff;
+  --wao-media-overlay-danger-bg: rgba(220, 38, 38, 0.9);
 
   /* 深色侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.075);

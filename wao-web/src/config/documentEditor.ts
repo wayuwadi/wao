@@ -6,5 +6,4 @@ export const DOCUMENT_EDITOR_FEATURES = {
   linkControls: true,
   imageControls: true,
   imageContextControls: true,
-  previewImages: true,
 } as const

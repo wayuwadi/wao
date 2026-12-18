@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { resolvedTagTone, tagColorToken, type TagColorId } from '@/composables/tagColors'
 
-const props = defineProps<{ tag: string; removable?: boolean; disabled?: boolean }>()
+const props = defineProps<{ tag: string; count?: number; tone?: TagColorId | null; removable?: boolean; disabled?: boolean }>()
 defineEmits<{ remove: [] }>()
-const tones = ['success', 'warning', 'area-finance', 'area-growth', 'danger', 'primary', 'text-weak']
-const tone = computed(() => {
-  let hash = 0
-  for (const char of props.tag) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
-  return 'var(--wao-' + tones[hash % tones.length] + ')'
-})
+const chipTone = computed(() => props.tone ? tagColorToken(props.tone) : resolvedTagTone(props.tag))
 </script>
 
 <template>
-  <span class="label-chip" :style="{ '--chip-color': tone }" :title="tag">
+  <span class="label-chip" :style="{ '--chip-color': chipTone }" :title="tag">
     <span>{{ tag }}</span>
+    <small v-if="count !== undefined" class="label-chip-count">{{ count }}</small>
     <button v-if="removable" type="button" :disabled="disabled" :aria-label="'移除标签 ' + tag"
       @click.stop="$emit('remove')"><i class="ri-close-line" aria-hidden="true" /></button>
   </span>
@@ -27,6 +24,7 @@ const tone = computed(() => {
   color:var(--wao-text); font:400 var(--wao-font-caption)/1.5 var(--wao-font);
 }
 .label-chip > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.label-chip-count { flex:none; margin-left:4px; font-size:var(--wao-font-caption); font-variant-numeric:tabular-nums; color:var(--wao-text-3); opacity:.85; }
 button {
   display:inline-grid; place-items:center; position:absolute; right:-5px; top:-6px;
   width:16px; height:16px; padding:0; border:0; background:var(--wao-text-2); color:var(--wao-bg-card);

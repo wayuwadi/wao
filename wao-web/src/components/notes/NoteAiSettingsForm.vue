@@ -348,7 +348,7 @@ onBeforeUnmount(() => {
         <div class="section-heading">
           <div>
             <h3>编辑时的图片显示</h3>
-            <p>默认在正文保留图号引用，图片展示在右侧清单。</p>
+            <p>默认在正文原位置直接嵌入显示图片，也可切换为图号引用与右侧清单。</p>
           </div>
         </div>
         <NoteImageModeSwitch v-model="imageMode" />

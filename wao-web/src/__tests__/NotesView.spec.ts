@@ -80,7 +80,7 @@ async function openAiTools(trigger: Pick<DOMWrapper<Element>, 'trigger'>) {
 }
 async function triggerFour(wrapper: ReturnType<typeof mount>) { await openAiTools(wrapper.get('.note-more-actions')); wrapper.getComponent(NoteAiStageButton).vm.$emit('four'); await flushPromises() }
 describe('小记集中记录空间', () => {
-  it('存入知识库时复制已保存的小记正文，保留原小记和个人标签', async () => {
+  it('通过右键菜单存入知识库时复制已保存的小记正文，保留原小记和个人标签', async () => {
     const data = useDataStore()
     const source = { ...doc('one', '整理素材'), tags: ['个人标签'] }
     data.docs.one = source
@@ -88,9 +88,12 @@ describe('小记集中记录空间', () => {
     vi.mocked(apiCreateDoc).mockResolvedValueOnce({ ...doc('copy', '整理素材'), kbId: 'kb', folderId: 'folder' })
     const w = await view(document.body, {}, true)
     await flushPromises()
-    await w.get('.note-card [title="存入知识库"]').trigger('click')
+    expect(w.find('.note-card [title="存入知识库"]').exists()).toBe(false)
+    await w.get('.note-card').trigger('contextmenu', { clientX: 80, clientY: 80 })
     await flushPromises()
     const form = new DOMWrapper(document.body)
+    await form.get('[role="menu"] [aria-label="存入知识库"]').trigger('click')
+    await flushPromises()
     const fields = form.findAll('.collect-form select')
     expect(fields[0]!.findAll('option')).toHaveLength(2)
     await fields[0]!.setValue('kb')
@@ -103,21 +106,72 @@ describe('小记集中记录空间', () => {
     expect(data.docById('one')).toEqual(source)
     expect(data.docById('copy')?.kbId).toBe('kb')
     expect(w.vm.$route.query).toMatchObject({ kb: 'kb', doc: 'copy' })
+    w.unmount()
   })
 
-  it('知识库内只显示最近九条，快捷弹窗新建，仍可加载早期记录', async () => {
+  it('知识库内按双列瀑布流展示最近二十条，快捷弹窗新建，仍可加载早期记录', async () => {
     const data = useDataStore()
-    for (let i = 1; i <= 11; i++) data.docs['n' + i] = doc('n' + i, '笔记' + i, '2026-09-' + String(i).padStart(2, '0'))
+    for (let i = 1; i <= 22; i++) data.docs['n' + i] = doc('n' + i, '笔记' + i, '2026-09-' + String(i).padStart(2, '0'))
     const wrapper = await view(undefined, {}, true)
     await flushPromises()
     expect(wrapper.find('.writing-pane').exists()).toBe(false)
     expect(wrapper.find('.writing-resizer').exists()).toBe(false)
-    expect(wrapper.findAll('.note-grid .note-card').map(item => item.attributes('data-note-id')))
-      .toEqual(['n11', 'n10', 'n9', 'n8', 'n7', 'n6', 'n5', 'n4', 'n3'])
-    await wrapper.get('.load-more').trigger('click')
-    expect(wrapper.findAll('.note-grid .note-card')).toHaveLength(11)
+    expect(wrapper.find('.note-stream-composer .note-composer').exists()).toBe(true)
+    expect(wrapper.find('.note-stream-composer .tag-trigger').exists()).toBe(false)
+    expect(wrapper.find('.note-stream-composer .composer-tags').exists()).toBe(true)
+    expect(wrapper.findAll('.note-stream .note-masonry-col')).toHaveLength(2)
+    expect(new Set(wrapper.findAll('.note-stream .note-card').map(item => item.attributes('data-note-id'))))
+      .toEqual(new Set(Array.from({ length: 20 }, (_, index) => 'n' + (22 - index))))
+    const listEl = wrapper.get('.notes-list').element
+    Object.defineProperty(listEl, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(listEl, 'clientHeight', { value: 800, configurable: true })
+    listEl.scrollTop = 1000
+    await wrapper.get('.notes-list').trigger('scroll')
+    expect(wrapper.findAll('.note-stream .note-card')).toHaveLength(22)
     await wrapper.get('[aria-label="新建小记"]').trigger('click')
     expect(useUiStore().modal).toBe('note')
+    wrapper.unmount()
+  })
+
+  it('双列流式卡片展开变宽后高度回落时保持展开，不循环闪退卡死，收起后正常重测', async () => {
+    const note = doc('wide-expand', '双列中等长度小记内容')
+    useDataStore().docs[note.id] = note
+    const wrapper = await view(undefined, {}, true)
+    await flushPromises()
+    const card = wrapper.get(`[data-note-id="${note.id}"]`)
+    await setNoteBodyHeight(wrapper, note.id, 380)
+    expect(card.classes()).toContain('fixed-height')
+    await card.get('.note-read-action').trigger('click')
+    expect(card.classes()).toContain('expanded')
+    await setNoteBodyHeight(wrapper, note.id, 96)
+    expect(card.classes()).toContain('expanded')
+    expect(card.get('.note-read-action').text()).toContain('收起全文')
+    await card.get('.note-read-action').trigger('click')
+    await flushPromises()
+    expect(card.classes()).not.toContain('expanded')
+    expect(card.classes()).not.toContain('fixed-height')
+    wrapper.unmount()
+  })
+
+  it('顶部标签栏与输入区标签按小记数量从多到少排序', async () => {
+    const data = useDataStore()
+    data.docs.a = { ...doc('a', '第一条'), tags: ['思考'] }
+    data.docs.b = { ...doc('b', '第二条'), tags: ['思考', '工作'] }
+    data.docs.c = { ...doc('c', '第三条'), tags: ['思考'] }
+    data.docs.d = { ...doc('d', '第四条'), tags: ['读书笔记', '工作'] }
+    const wrapper = await view(undefined, {}, true)
+    await flushPromises()
+    expect(wrapper.findAll('.tags-toolbar .tag-filter .label-chip > span').map(el => el.text()))
+      .toEqual(['思考', '工作', '读书笔记'])
+    expect(wrapper.findAll('.tags-toolbar .tag-filter .label-chip-count').map(el => el.text()))
+      .toEqual(['3', '2', '1'])
+    expect(wrapper.findAll('.note-stream-composer .composer-tags .label-chip > span').map(el => el.text()))
+      .toEqual(['思考', '工作', '读书笔记'])
+    await wrapper.get('.tags-toolbar .tag-filter').trigger('contextmenu', { clientX: 60, clientY: 60 })
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"][aria-label="# 思考的操作"]')?.textContent).toContain('修改标签')
+    expect(document.body.querySelector('[role="menu"][aria-label="# 思考的操作"]')?.textContent).toContain('删除标签')
+    wrapper.unmount()
   })
 
   it('专注结束后仅带小记编号的入口读取新建小记并展开定位', async () => {
@@ -650,7 +704,8 @@ describe('小记集中记录空间', () => {
     await card.trigger('dblclick')
     await flushPromises()
     expect(card.get('.note-composer').classes()).toContain('expanded')
-    await card.findAll('button').find(button => button.text() === '收起编辑')!.trigger('click')
+    await card.get('.save-note').trigger('click')
+    await flushPromises()
     await card.trigger('keydown', { key:'Enter' })
     await flushPromises()
     const reader = new DOMWrapper(document.body).get('.notes-reader')
@@ -664,7 +719,7 @@ describe('小记集中记录空间', () => {
     wrapper.unmount()
     expect(document.body.style.overflow).not.toBe('hidden')
   })
-  it('编辑默认图号联动草稿图片，切换记住偏好且保存失败仍保留草稿', async () => {
+  it('编辑默认正文直接内嵌图片，切换图号引用可记住偏好且保存失败仍保留草稿', async () => {
     const note = doc('mode-note', '有图正文')
     note.content = { version: 1, markdown: '有图正文\n\n![第一张](/api/images/one/raw)', document: { type: 'doc', content: [
       { type: 'paragraph', content: [{ type: 'text', text: '有图正文' }] },
@@ -675,7 +730,10 @@ describe('小记集中记录空间', () => {
     const child = w.findComponent(MarkdownEditor)
     const e = (child.vm as unknown as { editor: TiptapEditor }).editor
     expect(w.find('.note-image-mode-switch').exists()).toBe(false)
-    expect(useNoteImageMode().value).toBe('references')
+    expect(useNoteImageMode().value).toBe('embedded')
+    expect(w.find('.composer-images').exists()).toBe(false)
+    expect(w.findAll('.composer-editor-main img')).toHaveLength(1)
+    useNoteImageMode().value = 'references'; await flushPromises()
     expect(w.findAll('.composer-editor-main [data-image-reference]')).toHaveLength(1)
     expect(w.findAll('.composer-editor-main img')).toHaveLength(0)
     await w.get('[data-image-reference="1"]').trigger('click')
@@ -693,16 +751,16 @@ describe('小记集中记录空间', () => {
     await flushPromises()
     expect(w.findAll('.composer-images figure')).toHaveLength(2)
     const changed = e.getJSON()
-    useNoteImageMode().value = useNoteImageMode().value === 'references' ? 'embedded' : 'references'; await flushPromises()
+    useNoteImageMode().value = 'embedded'; await flushPromises()
     expect(w.find('.composer-images').exists()).toBe(false)
     expect(w.findAll('.composer-editor-main img')).toHaveLength(2)
     expect(e.getJSON()).toEqual(changed)
-    expect(localStorage.getItem('wao-note-image-mode-v1:wg')).toBe('embedded')
+    expect(localStorage.getItem('wao-note-image-mode-v2:wg')).toBe('embedded')
     vi.mocked(fetchDoc).mockResolvedValue(note); vi.mocked(apiPatchDoc).mockRejectedValueOnce(new Error('保存失败'))
     await w.get('.save-note').trigger('click'); await flushPromises()
     expect(w.get('.error').text()).toContain('保存失败')
     expect(JSON.parse(readNoteDraft('wao-note-edit-v1:wg:mode-note') || '{}').content.document).toEqual(changed)
-    useNoteImageMode().value = useNoteImageMode().value === 'references' ? 'embedded' : 'references'; await flushPromises()
+    useNoteImageMode().value = 'references'; await flushPromises()
     expect(w.findAll('.composer-images figure')).toHaveLength(2)
     e.commands.undo(); await flushPromises()
     expect(w.findAll('.composer-images figure')).toHaveLength(1)
@@ -1392,11 +1450,11 @@ describe('小记集中记录空间', () => {
     editor.editor.commands.insertContentAt(editor.editor.state.doc.content.size, '追加文字')
     await flushPromises()
     expect(inline.get('.composer-footer [aria-label="当前正文字数"]').text()).toBe('10 字')
+    expect(wrapper.find('.composer-editor-main img.md-img').attributes('src')).toBe('/api/images/one/raw')
+    expect(wrapper.find('.composer-images').exists()).toBe(false)
+    useNoteImageMode().value = 'references'; await flushPromises()
     expect(wrapper.find('.composer-editor-main img.md-img').exists()).toBe(false)
     expect(wrapper.findAll('.composer-images img')).toHaveLength(1)
-    useNoteImageMode().value = 'embedded'; await flushPromises()
-    expect(wrapper.find('.composer-editor-main img.md-img').attributes('src')).toBe('/api/images/one/preview')
-    expect(wrapper.find('.composer-image-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1417,30 +1475,19 @@ describe('小记集中记录空间', () => {
     const card = wrapper.get('[data-note-id="images"]')
     expect(card.find('.note-body').text()).toContain('正文')
     const before = JSON.stringify(note.content)
-    const cardReferences = card.findAll('.note-body [data-image-reference]')
-    expect(cardReferences.map(button => button.text())).toEqual(['图 1 · 用户配图', '图 2 · AI 自动生成配图'])
-    expect(card.findAll('.note-body img')).toHaveLength(0)
-    await cardReferences[1]!.trigger('click')
-    await flushPromises()
-    expect(card.get('.note-image-item.active').attributes('data-card-image')).toBe('2')
-    expect(document.body.querySelector('.notes-reader')).toBeNull()
-    useDataStore().docs.images = { ...note, updated: '2026-10-04T18:00:00' }
-    await flushPromises()
-    expect(card.get('.note-image-item.active').attributes('data-card-image')).toBe('2')
-    await setNoteBodyHeight(wrapper, 'images', 500)
-    await card.get('[aria-label="返回正文图 2的位置"]').trigger('click')
-    await flushPromises()
-    expect(card.classes()).toContain('expanded')
-    expect(cardReferences[1]!.attributes('aria-current')).toBe('true')
-    expect(card.find('.note-composer').exists()).toBe(false)
+    expect(card.findAll('.note-body [data-image-reference]')).toHaveLength(0)
+    expect(card.findAll('.note-image-return')).toHaveLength(0)
     expect(apiPatchDoc).not.toHaveBeenCalled()
     expect(JSON.stringify(note.content)).toBe(before)
-    const thumbnails = card.findAll('.note-images img')
-    expect(thumbnails).toHaveLength(2)
-    expect(thumbnails.map(image => image.attributes('src'))).toEqual(['/api/images/one/preview', '/api/images/two/preview'])
-    await card.find('.note-images button').trigger('click')
+    const coverImages = card.findAll('.note-cover-images img')
+    expect(coverImages).toHaveLength(1)
+    expect(coverImages[0]!.attributes('src')).toBe('/api/images/two/raw')
+    const inlineImages = card.findAll('.note-body img.md-img')
+    expect(inlineImages.map(image => image.attributes('src'))).toContain('/api/images/one/raw')
+    await inlineImages[0]!.trigger('click')
     await flushPromises()
     expect(document.body.querySelector('.notes-reader')).toBeNull()
+    expect(document.body.querySelectorAll('.image-lightbox, .note-image-lightbox')).toHaveLength(1)
     expect(document.body.querySelector('.note-image-lightbox img')?.getAttribute('src')).toBe('/api/images/one/raw')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     await flushPromises()
@@ -1539,29 +1586,29 @@ describe('小记集中记录空间', () => {
     wrapper.unmount()
   })
 
-  it('展开全文时同步展开右侧图片栏，收起后恢复图片栏滚动限制', async () => {
+  it('展开全文时同步展开封面图限制，收起后恢复预览高度', async () => {
     const note = doc('expanded-images', '长文小记')
-    note.content = { version: 1, markdown: '正文\n\n![配图](/api/images/one/raw)', document: {
+    note.content = { version: 1, markdown: '![文章总览图](/api/images/one/raw)\n\n正文', document: {
       type: 'doc', content: [
+        { type: 'image', attrs: { src: '/api/images/one/raw', alt: '文章总览图' } },
         { type: 'paragraph', content: [{ type: 'text', text: '正文' }] },
-        { type: 'image', attrs: { src: '/api/images/one/raw', alt: '配图' } },
       ],
     } }
     useDataStore().docs[note.id] = note
     const wrapper = await view()
     const card = wrapper.get(`[data-note-id="${note.id}"]`)
     await setNoteBodyHeight(wrapper, note.id, 220)
-    const imageRail = card.get('.note-images')
+    const cover = card.get('.note-cover-images')
 
     expect(card.classes()).toContain('fixed-height')
-    expect(imageRail.classes()).not.toContain('expanded')
+    expect(cover.classes()).not.toContain('expanded')
     await card.get('.note-read-action').trigger('click')
     expect(card.classes()).toContain('expanded')
-    expect(imageRail.classes()).toContain('expanded')
+    expect(cover.classes()).toContain('expanded')
 
     await card.get('.note-read-action').trigger('click')
     expect(card.classes()).toContain('fixed-height')
-    expect(imageRail.classes()).not.toContain('expanded')
+    expect(cover.classes()).not.toContain('expanded')
     wrapper.unmount()
   })
 
@@ -1584,7 +1631,12 @@ describe('小记集中记录空间', () => {
     expect(card.classes()).toContain('expanded')
     expect(card.classes()).not.toContain('fixed-height')
     await card.trigger('dblclick')
-    await card.get('.composer-footer .composer-close').trigger('click')
+    expect(card.find('.composer-footer .composer-close').exists()).toBe(false)
+    vi.mocked(apiPatchDoc).mockClear()
+    await card.get('.composer-footer .save-note').trigger('click')
+    await flushPromises()
+    expect(apiPatchDoc).not.toHaveBeenCalled()
+    expect(card.find('.note-composer').exists()).toBe(false)
     await setNoteBodyHeight(wrapper, note.id, 230)
     expect(card.classes()).toContain('expanded')
     wrapper.unmount()
@@ -1916,7 +1968,8 @@ describe('小记集中记录空间', () => {
     const wrapper = await view()
     await wrapper.get('[data-note-id="one"]').trigger('dblclick')
     await wrapper.get('[data-note-id="one"] .note-composer textarea').setValue('当前最新续写')
-    await wrapper.get('[data-note-id="one"] .note-composer').findAll('button').find(button => button.text() === '收起编辑')!.trigger('click')
+    wrapper.get('[data-note-id="one"]').getComponent(NoteComposer).vm.$emit('close')
+    await flushPromises()
     expect(wrapper.get('[data-note-id="one"] .note-body textarea').attributes('value')).toBe('当前最新续写')
     data.docs.one = { ...doc('one', '后台旧 AI 正文'), rev: 6 }
     await flushPromises()
@@ -2184,7 +2237,8 @@ describe('小记集中记录空间', () => {
     expect(wrapper.get<HTMLTextAreaElement>('.writing-pane textarea').element.value).toBe('正在写的新草稿')
     expect(wrapper.get<HTMLTextAreaElement>('.note-card textarea').element.value).toBe('旧记录')
     await wrapper.get('.note-card textarea').setValue('卡片内尚未保存的修改')
-    await wrapper.get('.note-card .note-composer').findAll('button').find(button => button.text() === '收起编辑')!.trigger('click')
+    wrapper.get('.note-card').getComponent(NoteComposer).vm.$emit('close')
+    await flushPromises()
     expect(wrapper.find('.note-card .note-composer').exists()).toBe(false)
     await wrapper.get('.note-card').trigger('dblclick')
     expect(wrapper.get<HTMLTextAreaElement>('.note-card textarea').element.value).toBe('卡片内尚未保存的修改')
@@ -2253,7 +2307,7 @@ describe('小记集中记录空间', () => {
     expect(wrapper.find('.composer-heading').exists()).toBe(false)
     expect(wrapper.find('.editor-tools').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('复制内容')
-    expect(wrapper.text()).toContain('保存修改')
+    expect(wrapper.text()).toContain('完成')
     wrapper.unmount()
   })
 
@@ -2696,7 +2750,8 @@ describe('小记集中记录空间', () => {
     expect(wrapper.find('.version-toggle').exists()).toBe(false)
     await wrapper.get('[data-note-id="a"]').trigger('dblclick')
     expect(wrapper.get<HTMLTextAreaElement>('[data-note-id="a"] .note-composer textarea').element.value).toContain('会议决定明天发布。')
-    await wrapper.get('[data-note-id="a"] .note-composer').findAll('button').find(button => button.text() === '收起编辑')!.trigger('click')
+    await wrapper.get('[data-note-id="a"] .note-composer .save-note').trigger('click')
+    await flushPromises()
     await openFilters(wrapper)
     await wrapper.findAll('.filter-group').find(group => group.find('strong').text() === '图片')!.findAll('button')[1]!.trigger('click')
     await wrapper.findAll('.filter-group').find(group => group.find('strong').text() === '更新时间')!.findAll('button')[1]!.trigger('click')

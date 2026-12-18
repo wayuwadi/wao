@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vDialogFocus } from '@/utils/dialogFocus'
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { freezeNoteAiInput, retainNoteAiResult, type NoteAiOrigin, type NoteSourceContent } from '@/api/noteOriginals'
 import { editorSearchRanges, type EditorSearchRange } from '@/utils/contentSearch'
 import { replaceEditorSearchRanges } from '@/utils/editorSearchReplace'
@@ -228,6 +229,8 @@ const props = withDefaults(
     compact?: boolean
     /** 保留斜线与选区能力，但不显示顶部格式工具栏。 */
     hideToolbar?: boolean
+    /** 禁用划词时弹出的浮动格式与选区操作条。 */
+    disableSelectionMenu?: boolean
     /** 宿主在自己的操作栏显示字数时，避免编辑器重复占用一行。 */
     hideImageButton?: boolean
     hideCharacterCount?: boolean
@@ -263,6 +266,7 @@ const props = withDefaults(
     advanced: false,
     compact: false,
     hideToolbar: false,
+    disableSelectionMenu: false,
     hideCharacterCount: false,
     menuZIndex: 1000,
     toolbarTarget: null,
@@ -601,16 +605,57 @@ const DocumentImage = Image.extend<ImageOptions & { previewImages: boolean; cont
       const image = document.createElement('img')
       image.className = 'md-img'
       image.draggable = false
+      image.addEventListener('load', () => {
+        const src = current.attrs.src
+        if (typeof src !== 'string' || !uploadedLocalImagePreviews.has(src)) return
+        dom.style.backgroundImage = ''
+        dom.style.backgroundSize = ''
+        dom.style.backgroundRepeat = ''
+        if (parseImageDimension(current.attrs.width) === null && parseImageDimension(current.attrs.height) === null) {
+          image.style.width = ''
+          image.style.aspectRatio = ''
+          image.style.height = 'auto'
+        }
+        const handoff = uploadedLocalImagePreviews.get(src)
+        uploadedLocalImagePreviews.delete(src)
+        if (handoff) revokeLocalImagePreview(handoff.blobUrl)
+      })
+      const overlayActions = document.createElement('span')
+      overlayActions.className = 'note-image-overlay-actions'
+      overlayActions.contentEditable = 'false'
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'note-image-fullscreen'
       button.setAttribute('aria-label', '全屏查看图片')
-      button.innerHTML = '<i class="ri-fullscreen-line" aria-hidden="true"></i><span>全屏</span>'
+      button.title = '全屏查看'
+      button.innerHTML = '<i class="ri-fullscreen-line" aria-hidden="true"></i>'
       button.addEventListener('mousedown', event => event.preventDefault())
       button.addEventListener('click', event => {
         event.stopPropagation()
         previewImage.value = { src: current.attrs.src, alt: current.attrs.alt || '' }
       })
+      const overlaySep = document.createElement('span')
+      overlaySep.className = 'note-image-overlay-sep'
+      overlaySep.setAttribute('aria-hidden', 'true')
+      const moreButton = document.createElement('button')
+      moreButton.type = 'button'
+      moreButton.className = 'note-image-more'
+      moreButton.setAttribute('aria-label', '更多图片操作')
+      moreButton.title = '更多操作'
+      moreButton.innerHTML = '<i class="ri-more-fill" aria-hidden="true"></i>'
+      moreButton.addEventListener('mousedown', event => event.preventDefault())
+      moreButton.addEventListener('click', event => {
+        event.stopPropagation()
+        const e = editor.value, pos = getPos()
+        if (e && pos != null && !props.readonly) {
+          e.commands.setNodeSelection(pos)
+          syncSelectionControls(e)
+          imageApplyAll.value = false
+        }
+        const rect = moreButton.getBoundingClientRect()
+        showImageMenu(current.attrs.src, rect.left, rect.bottom + 4)
+      })
+      overlayActions.append(button, overlaySep, moreButton)
       const reference = document.createElement('button')
       reference.type = 'button'
       reference.className = 'reading-image-reference'
@@ -660,7 +705,7 @@ const DocumentImage = Image.extend<ImageOptions & { previewImages: boolean; cont
           if (!dom.contains(reference)) { image.removeAttribute('src'); dom.replaceChildren(before, reference, after) }
           return
         }
-        if (dom.firstChild !== image) dom.replaceChildren(image, button, resize.dom, toolbar.dom)
+        if (dom.firstChild !== image) dom.replaceChildren(image, overlayActions, resize.dom, toolbar.dom)
         resize.dom.hidden = !props.imageControls || props.readonly
         toolbar.update(attrs)
         image.src = usePreview ? notePreviewSource(attrs.src) : attrs.src
@@ -685,6 +730,17 @@ const DocumentImage = Image.extend<ImageOptions & { previewImages: boolean; cont
           image.style.height = 'auto'
         } else if (typeof height === 'number') image.style.height = `${height}px`
         else image.style.height = 'auto'
+        const handoff = typeof attrs.src === 'string' ? uploadedLocalImagePreviews.get(attrs.src) : undefined
+        if (handoff && (!image.complete || image.naturalWidth === 0)) {
+          dom.style.backgroundImage = `url("${handoff.blobUrl}")`
+          dom.style.backgroundSize = '100% 100%'
+          dom.style.backgroundRepeat = 'no-repeat'
+          if (width === null && height === null && handoff.width > 0 && handoff.height > 0) {
+            image.style.width = `${handoff.width}px`
+            image.style.aspectRatio = `${handoff.width}/${handoff.height}`
+            image.style.height = 'auto'
+          }
+        }
       }
       const changeImageAttrs = (attrs: Record<string, unknown>) => {
         const e = editor.value, pos = getPos()
@@ -696,15 +752,28 @@ const DocumentImage = Image.extend<ImageOptions & { previewImages: boolean; cont
         anchor: dom,
         enabled: () => props.imageControls && !props.readonly && !props.imageReferences,
         change: changeImageAttrs,
-        dimensions(anchor) {
+        dimensions(anchor, focusName = false) {
           const e = editor.value, pos = getPos()
           if (!e || pos == null) return
           e.commands.setNodeSelection(pos); syncSelectionControls(e); imageApplyAll.value = false
           const rect = anchor.getBoundingClientRect()
-          showImageMenu(current.attrs.src, rect.left, rect.bottom)
+          showImageMenu(current.attrs.src, rect.left, rect.bottom + 4)
+          if (focusName) void nextTick(() => document.querySelector<HTMLInputElement>('.note-image-menu input[aria-label="图片名称"]')?.focus())
+        },
+        rotate() {
+          const e = editor.value, pos = getPos()
+          if (!e || pos == null || props.readonly) return
+          e.commands.setNodeSelection(pos)
+          syncSelectionControls(e)
+          void rotateSelectedImage(true)
+        },
+        preview() {
+          previewImage.value = { src: current.attrs.src, alt: current.attrs.alt || '' }
         },
         close() { const e = editor.value, pos = getPos(); if (e && pos != null) e.chain().setTextSelection(Math.min(pos + current.nodeSize, e.state.doc.content.size)).focus().run() },
       })
+      dom.addEventListener('mouseenter', () => { if (!props.readonly && props.imageControls && !props.imageReferences) toolbar.position() })
+      dom.addEventListener('mouseleave', () => { if (!dom.classList.contains('ProseMirror-selectednode')) toolbar.closePopovers() })
       const resize = imageResizeControls({ dom, image,
         enabled: () => !!editor.value?.isEditable && props.imageControls && !props.readonly && !props.imageReferences,
         restore: update,
@@ -723,7 +792,7 @@ const DocumentImage = Image.extend<ImageOptions & { previewImages: boolean; cont
       imageNodeViews.add(update)
       const owningEditor = this.editor
       return { dom, destroy() { resize.destroy(); toolbar.destroy(); owningEditor.off('transaction', cancelOnChange); imageNodeViews.delete(update) }, update(next) { if (next.type !== current.type) return false; current = next; update(); return true },
-        selectNode() { dom.classList.add('ProseMirror-selectednode'); toolbar.position() }, deselectNode() { dom.classList.remove('ProseMirror-selectednode') },
+        selectNode() { dom.classList.add('ProseMirror-selectednode'); toolbar.position() }, deselectNode() { dom.classList.remove('ProseMirror-selectednode'); toolbar.closePopovers() },
         stopEvent(event) { return event.target instanceof Element && !!event.target.closest('button, .image-inline-toolbar') }, ignoreMutation: () => true }
     }
   },
@@ -835,6 +904,197 @@ const mediaTextCopied = ref(false)
 const autofocusOrigin = typeof document === 'undefined' ? null : document.activeElement
 const MAX_FIND_QUERY_LENGTH = 1000
 const MAX_SEARCH_HIGHLIGHTS = 500
+const inlineImageUploadKey = new PluginKey<DecorationSet>('inlineImageUploadPreviews')
+interface InlineImageUpload {
+  id: string
+  file: File
+  previewUrl: string
+  state: 'queued' | 'uploading' | 'done' | 'failed'
+  retryable: boolean
+  order: number
+  resolvePos: () => number | null
+}
+let inlineImageOrder = 0
+const inlineImageUploads = new Map<string, InlineImageUpload>()
+const inlineImageWidgets = new Map<string, { dom: HTMLElement; badge: HTMLElement; img: HTMLImageElement | null }>()
+const uploadedLocalImagePreviews = new Map<string, { blobUrl: string; width: number; height: number }>()
+
+function preserveUploadedImagePreview(uploadId: string, serverUrl: string) {
+  const entry = inlineImageUploads.get(uploadId)
+  if (!entry?.previewUrl) return
+  const cached = inlineImageWidgets.get(uploadId)
+  const width = cached?.img?.naturalWidth || cached?.img?.getBoundingClientRect().width || 0
+  const height = cached?.img?.naturalHeight || cached?.img?.getBoundingClientRect().height || 0
+  const previous = uploadedLocalImagePreviews.get(serverUrl)
+  if (previous && previous.blobUrl !== entry.previewUrl) revokeLocalImagePreview(previous.blobUrl)
+  uploadedLocalImagePreviews.set(serverUrl, { blobUrl: entry.previewUrl, width, height })
+  entry.previewUrl = ''
+}
+
+function clearUploadedLocalImagePreviews() {
+  for (const item of uploadedLocalImagePreviews.values()) revokeLocalImagePreview(item.blobUrl)
+  uploadedLocalImagePreviews.clear()
+}
+
+function createLocalImagePreview(file: File): string {
+  try {
+    return typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : ''
+  } catch {
+    return ''
+  }
+}
+
+function revokeLocalImagePreview(url: string) {
+  if (!url) return
+  try {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  } catch { /* ignore */ }
+}
+
+function updateInlineUploadBadge(entry: InlineImageUpload, dom: HTMLElement, badge: HTMLElement) {
+  dom.dataset.uploadState = entry.state
+  badge.classList.toggle('failed', entry.state === 'failed')
+  badge.hidden = entry.state === 'done'
+  if (entry.state === 'done') return
+  badge.replaceChildren()
+  if (entry.state === 'failed') {
+    const icon = document.createElement('i')
+    icon.className = 'ri-error-warning-line'
+    icon.setAttribute('aria-hidden', 'true')
+    const label = document.createElement('span')
+    label.textContent = '上传失败'
+    badge.append(icon, label)
+    if (entry.retryable) {
+      const retryBtn = document.createElement('button')
+      retryBtn.type = 'button'
+      retryBtn.className = 'upload-badge-action'
+      retryBtn.textContent = '重试'
+      retryBtn.addEventListener('mousedown', event => event.preventDefault())
+      retryBtn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); retryFileUpload(entry.id) })
+      const removeBtn = document.createElement('button')
+      removeBtn.type = 'button'
+      removeBtn.className = 'upload-badge-action'
+      removeBtn.textContent = '移除'
+      removeBtn.addEventListener('mousedown', event => event.preventDefault())
+      removeBtn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); removeFileUpload(entry.id) })
+      badge.append(retryBtn, removeBtn)
+    }
+    return
+  }
+  const icon = document.createElement('i')
+  icon.className = 'ri-loader-4-line spin'
+  icon.setAttribute('aria-hidden', 'true')
+  const label = document.createElement('span')
+  label.textContent = '上传中'
+  badge.append(icon, label)
+}
+
+function inlineUploadWidgetDom(entry: InlineImageUpload): HTMLElement {
+  let cached = inlineImageWidgets.get(entry.id)
+  if (!cached) {
+    const dom = document.createElement('span')
+    dom.className = 'note-image-node note-image-uploading'
+    dom.contentEditable = 'false'
+    let img: HTMLImageElement | null = null
+    if (entry.previewUrl) {
+      img = document.createElement('img')
+      img.className = 'md-img note-image-upload-preview'
+      img.src = entry.previewUrl
+      img.alt = entry.file.name
+      img.draggable = false
+      dom.append(img)
+    } else {
+      const placeholder = document.createElement('span')
+      placeholder.className = 'note-image-upload-placeholder'
+      placeholder.textContent = entry.file.name || '图片'
+      dom.append(placeholder)
+    }
+    const badge = document.createElement('span')
+    badge.className = 'note-image-upload-badge'
+    badge.setAttribute('role', 'status')
+    badge.setAttribute('aria-live', 'polite')
+    dom.append(badge)
+    cached = { dom, badge, img }
+    inlineImageWidgets.set(entry.id, cached)
+  }
+  updateInlineUploadBadge(entry, cached.dom, cached.badge)
+  return cached.dom
+}
+
+function buildInlineImageDecorations(doc: ProseMirrorNode) {
+  if (!inlineImageUploads.size) return DecorationSet.empty
+  const decorations: Decoration[] = []
+  const entries = [...inlineImageUploads.values()].sort((a, b) => a.order - b.order)
+  for (const entry of entries) {
+    const rawPos = entry.resolvePos()
+    if (rawPos === null) continue
+    const pos = Math.max(0, Math.min(rawPos, doc.content.size))
+    decorations.push(Decoration.widget(pos, () => inlineUploadWidgetDom(entry), {
+      key: `wao-img-upload-${entry.id}`,
+      side: 1,
+      stopEvent: event => event.target instanceof Element && !!event.target.closest('button, .note-image-upload-badge'),
+    }))
+  }
+  return decorations.length ? DecorationSet.create(doc, decorations) : DecorationSet.empty
+}
+
+function refreshInlineImageDecorations(target: Editor | null | undefined = editor.value) {
+  if (!target || target.isDestroyed) return
+  target.view.dispatch(target.state.tr.setMeta(inlineImageUploadKey, true).setMeta('addToHistory', false))
+}
+
+function addInlineImageUpload(entry: Omit<InlineImageUpload, 'previewUrl' | 'order'>, target: Editor) {
+  const full: InlineImageUpload = {
+    ...entry,
+    previewUrl: createLocalImagePreview(entry.file),
+    order: ++inlineImageOrder,
+  }
+  inlineImageUploads.set(full.id, full)
+  refreshInlineImageDecorations(target)
+}
+
+function setInlineImageUploadState(id: string, state: InlineImageUpload['state'], target: Editor | null | undefined = editor.value) {
+  const entry = inlineImageUploads.get(id)
+  if (!entry) return
+  entry.state = state
+  const cached = inlineImageWidgets.get(id)
+  if (cached) updateInlineUploadBadge(entry, cached.dom, cached.badge)
+  refreshInlineImageDecorations(target)
+}
+
+function removeInlineImageUpload(id: string, refresh = true, target: Editor | null | undefined = editor.value) {
+  const entry = inlineImageUploads.get(id)
+  if (!entry) return
+  inlineImageUploads.delete(id)
+  inlineImageWidgets.delete(id)
+  revokeLocalImagePreview(entry.previewUrl)
+  if (refresh) refreshInlineImageDecorations(target)
+}
+
+function clearInlineImageUploads(refresh = true) {
+  for (const entry of inlineImageUploads.values()) revokeLocalImagePreview(entry.previewUrl)
+  inlineImageUploads.clear()
+  inlineImageWidgets.clear()
+  if (refresh) refreshInlineImageDecorations()
+}
+
+const InlineImageUploadPreviews = Extension.create({
+  name: 'inlineImageUploadPreviews',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: inlineImageUploadKey,
+      state: {
+        init: (_config, state) => buildInlineImageDecorations(state.doc),
+        apply(tr, previous) {
+          if (tr.getMeta(inlineImageUploadKey) || tr.docChanged) return buildInlineImageDecorations(tr.doc)
+          return previous
+        },
+      },
+      props: { decorations: state => inlineImageUploadKey.getState(state) },
+    })]
+  },
+})
+
 const searchHighlightKey = new PluginKey<DecorationSet>('contentSearchHighlight')
 const SearchHighlight = Extension.create({
   name: 'contentSearchHighlight',
@@ -879,6 +1139,7 @@ const editor = useEditor({
   contentType: props.document ? 'json' : 'markdown',
   editable: !props.readonly,
   extensions: [
+    InlineImageUploadPreviews,
     SearchHighlight,
     OrderedListContinuation,
     StarterKit.configure({
@@ -1205,7 +1466,7 @@ function preserveTableSelection(event: MouseEvent) {
 
 /** 所有文字与块操作共享一个浮层，图片使用互斥的尺寸编辑器。 */
 function shouldShowSelection({ editor: e, from, to, state }: MenuContext) {
-  if (props.readonly || selectionDismissed.value || tableMenu.value || e.isActive('image') || linkDialog.value || polishDialog.value || slashOpen.value || findOpen.value) return false
+  if (props.readonly || props.disableSelectionMenu || selectionDismissed.value || tableMenu.value || e.isActive('image') || linkDialog.value || polishDialog.value || slashOpen.value || findOpen.value) return false
   if (!e.isFocused && !selectionMenuEl.value?.contains(document.activeElement)) return false
   if (e.state.selection instanceof CellSelection) return props.advanced && multipleCells(e)
   if (e.isActive('codeBlock') || (e.isActive('table') && from === to)) return false
@@ -1872,6 +2133,7 @@ const visibleDrawings = computed(() => {
 })
 interface PendingUpload { id: string; file: File; inlineImage: boolean; state: 'queued' | 'uploading' | 'failed' }
 const pendingUploads = ref<PendingUpload[]>([])
+const pendingFileUploads = computed(() => pendingUploads.value.filter(item => !item.inlineImage))
 const fileUploadAnchors = new Map<string, { editor: Editor; resolve: (release?: boolean) => number | null }>()
 const COLOR_OPTIONS = ['#1f2329', '#646a73', '#d83931', '#de7802', '#2ea121', '#245bdb', '#6425d0']
 const HIGHLIGHT_OPTIONS = ['#fde2e2', '#feead2', '#d9f5d6', '#dbeafe', '#ede2fe']
@@ -2031,8 +2293,12 @@ function queueFiles(files: File[], inlineImage = false) {
   for (const file of files) {
     const upload: PendingUpload = { id: crypto.randomUUID(), file, inlineImage, state: 'queued' }
     // Capture every item now, including files waiting behind an active upload.
-    fileUploadAnchors.set(upload.id, { editor: target, resolve: uploadAnchor(target) })
+    const resolve = uploadAnchor(target)
+    fileUploadAnchors.set(upload.id, { editor: target, resolve })
     pendingUploads.value.push(upload)
+    if (inlineImage) {
+      addInlineImageUpload({ id: upload.id, file, state: 'queued', retryable: true, resolvePos: () => resolve(false) }, target)
+    }
   }
   runNextFileUpload()
 }
@@ -2041,6 +2307,7 @@ function removeFileUpload(id: string) {
   fileUploadAnchors.get(id)?.resolve()
   fileUploadAnchors.delete(id)
   pendingUploads.value = pendingUploads.value.filter(upload => upload.id !== id)
+  removeInlineImageUpload(id)
 }
 
 function invalidateExternalUploads() {
@@ -2050,6 +2317,7 @@ function invalidateExternalUploads() {
   for (const anchor of fileUploadAnchors.values()) anchor.resolve()
   fileUploadAnchors.clear()
   pendingUploads.value = []
+  clearInlineImageUploads(true)
 }
 
 function runNextFileUpload() {
@@ -2060,7 +2328,10 @@ function runNextFileUpload() {
 
 function retryFileUpload(uploadId: string) {
   const upload = pendingUploads.value.find(item => item.id === uploadId)
-  if (upload) upload.state = 'queued'
+  if (upload) {
+    upload.state = 'queued'
+    if (upload.inlineImage) setInlineImageUploadState(upload.id, 'queued')
+  }
   runNextFileUpload()
 }
 
@@ -2068,7 +2339,10 @@ function retryFileUpload(uploadId: string) {
 async function finishNoteUploads() {
   const version = externalContentVersion
   for (const item of pendingUploads.value) {
-    if (item.state === 'failed') item.state = 'queued'
+    if (item.state === 'failed') {
+      item.state = 'queued'
+      if (item.inlineImage) setInlineImageUploadState(item.id, 'queued')
+    }
   }
   runNextFileUpload()
   const busy = () => pendingUploads.value.some(item => item.state !== 'failed')
@@ -2085,6 +2359,7 @@ function runFileUpload(uploadId: string) {
   if (!upload || !anchor || !target || target.isDestroyed || props.readonly) return
   if (anchor.resolve(false) === null) { removeFileUpload(uploadId); runNextFileUpload(); return }
   upload.state = 'uploading'
+  if (upload.inlineImage) setInlineImageUploadState(upload.id, 'uploading', target)
   let handled = false
   const finish = (node: { type: string; attrs: Record<string, unknown> } | null) => {
     if (handled) return
@@ -2099,8 +2374,13 @@ function runFileUpload(uploadId: string) {
     }
     if (!node) {
       upload.state = 'failed'
+      if (upload.inlineImage) setInlineImageUploadState(upload.id, 'failed', target)
       runNextFileUpload()
       return
+    }
+    if (upload.inlineImage) {
+      if (typeof node.attrs.src === 'string') preserveUploadedImagePreview(upload.id, node.attrs.src)
+      removeInlineImageUpload(upload.id, false, target)
     }
     target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true }).insertContentAt(position, node, { updateSelection: false }).run()
     removeFileUpload(uploadId)
@@ -2691,28 +2971,55 @@ function insertImages(files: File[]) {
   if (!files.length || !target || target.isDestroyed || props.readonly) return
   const version = externalContentVersion
   const resolveAnchor = uploadAnchor(target)
+  const previewIds = files.map(file => {
+    const id = crypto.randomUUID()
+    addInlineImageUpload({ id, file, state: 'uploading', retryable: false, resolvePos: () => resolveAnchor(false) }, target)
+    return id
+  })
   pendingImageCount.value += files.length
   const uploaded = Promise.all(
     files.map(
-      (file) =>
+      (file, index) =>
         new Promise<UploadedImage | null>((resolve) => {
-          emit('upload-image', file, (url, name) => resolve(url ? { url, name } : null))
+          emit('upload-image', file, (url, name) => {
+            const previewId = previewIds[index]!
+            if (url) {
+              preserveUploadedImagePreview(previewId, url)
+              setInlineImageUploadState(previewId, 'done', target)
+            } else {
+              removeInlineImageUpload(previewId, true, target)
+            }
+            resolve(url ? { url, name } : null)
+          })
         }),
     ),
   )
   imageInsertionQueue = imageInsertionQueue.then(async () => {
     const images = (await uploaded).filter((item): item is UploadedImage => item != null)
     const position = resolveAnchor()
-    if (!images.length || target.isDestroyed || target !== editor.value) return
+    for (const id of previewIds) removeInlineImageUpload(id, false, target)
+    if (!images.length || target.isDestroyed || target !== editor.value) {
+      refreshInlineImageDecorations(target)
+      return
+    }
     if (position === null) {
+      refreshInlineImageDecorations(target)
       toast('图片已上传，原插入位置已改变。可从资料重新插入。', 'ri-information-line')
       return
     }
     // Do not steal focus or replace a selection the user made while the upload was pending.
     target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true })
       .insertContentAt(position, images.map(image => ({ type: 'image', attrs: { src: image.url, alt: image.name } })), { updateSelection: false }).run()
-  }).catch(() => { if (!target.isDestroyed) toast('图片插入失败，已上传图片仍可在资料中找到。', 'ri-error-warning-line') })
-    .finally(() => { resolveAnchor(); if (version === externalContentVersion) pendingImageCount.value -= files.length })
+  }).catch(() => {
+    for (const id of previewIds) removeInlineImageUpload(id, false, target)
+    refreshInlineImageDecorations(target)
+    if (!target.isDestroyed) toast('图片插入失败，已上传图片仍可在资料中找到。', 'ri-error-warning-line')
+  })
+    .finally(() => {
+      for (const id of previewIds) removeInlineImageUpload(id, false, target)
+      resolveAnchor()
+      if (version === externalContentVersion) pendingImageCount.value -= files.length
+    })
 }
 
 /** 打开系统图片选择器；不设置 capture，以便手机优先提供图册/文件选择。 */
@@ -2758,7 +3065,7 @@ function articleImageResult(url: string): NoteSourceContent {
   if(!e) throw new Error('编辑器暂不可用，当前内容保留')
   const first = e.state.doc.firstChild, tr = e.state.tr
   const to = first?.type.name === 'image' && generatedCoverUrls.has(String(first.attrs.src)) ? first.nodeSize : 0
-  tr.replaceWith(0,to,e.schema.nodes.image!.create({ src:url,alt:'文章总览图',width:'50%',height:null,align:'center' }))
+  tr.replaceWith(0,to,e.schema.nodes.image!.create({ src:url,alt:'文章总览图',width:'50%',height:null,align:'left' }))
   return { ...source, markdown:e.markdown?.serialize(tr.doc.toJSON()) ?? source.markdown,document:tr.doc.toJSON() as RichDocNode }
 }
 function insertArticleImageAtStart(url: string): boolean {
@@ -2768,7 +3075,7 @@ function insertArticleImageAtStart(url: string): boolean {
   const range = first?.type.name === 'image' && generatedCoverUrls.has(String(first.attrs.src))
     ? { from: 0, to: first.nodeSize } : 0
   generatedCoverUrls.add(url)
-  return e.commands.insertContentAt(range, { type: 'image', attrs: { src: url, alt: '文章总览图', width: '50%', height: null, align: 'center' } }, { updateSelection: false })
+  return e.commands.insertContentAt(range, { type: 'image', attrs: { src: url, alt: '文章总览图', width: '50%', height: null, align: 'left' } }, { updateSelection: false })
 }
 
 function currentArticleImage(): string | null {
@@ -2916,6 +3223,7 @@ watch(
 
 onBeforeUnmount(() => {
   invalidateExternalUploads()
+  clearUploadedLocalImagePreviews()
   clearTimeout(findTimer)
   searchCache = null
   window.removeEventListener('resize', scheduleMeasure)
@@ -3051,7 +3359,7 @@ onBeforeUnmount(() => {
     <div class="md-editor-wrap" :class="{ 'block-controls': advanced && !readonly }">
       <!-- BubbleMenu 会把自己的根节点移出原位置；保留 Vue 管理的外壳，
            避免保存时切换 readonly 后 v-if 在已脱离 DOM 的节点上插入占位符。 -->
-      <div v-if="editor && (advanced || linkControls || polishable || taskable || selectionImage) && !readonly" class="bubble-menu-anchor">
+      <div v-if="editor && !props.disableSelectionMenu && (advanced || linkControls || polishable || taskable || selectionImage) && !readonly" class="bubble-menu-anchor">
         <BubbleMenu
           :editor="editor"
           plugin-key="documentSelectionMenu"
@@ -3137,6 +3445,7 @@ onBeforeUnmount(() => {
         </BubbleMenu>
       </div>
       <EditorContent
+        v-scroll-indicator="1000"
         :editor="editor"
         class="md-body"
         :data-lookup-reader="(readonly || !(advanced || linkControls || polishable || taskable || selectionImage)) && !findOpen && !composing ? '' : undefined"
@@ -3165,8 +3474,8 @@ onBeforeUnmount(() => {
         <div class="slash-footer" aria-hidden="true"><span>↑↓ 选择</span><span>Enter 插入</span><span>Esc 关闭</span></div>
       </div>
       </Teleport>
-      <div v-if="pendingUploads.length" class="upload-queue" aria-live="polite">
-        <div v-for="upload in pendingUploads" :key="upload.id" :class="upload.state">
+      <div v-if="pendingFileUploads.length" class="upload-queue" aria-live="polite">
+        <div v-for="upload in pendingFileUploads" :key="upload.id" :class="upload.state">
           <i :class="upload.state === 'uploading' ? 'ri-loader-4-line spin' : 'ri-error-warning-line'"></i>
           <span><b>{{ upload.file.name }}</b><small>{{ upload.state === 'uploading' ? '正在上传，正文可继续编辑' : upload.state === 'queued' ? '等待上传' : '上传失败，本地文件尚未插入' }}</small></span>
           <button v-if="upload.state === 'failed'" type="button" @click="retryFileUpload(upload.id)">重试</button>
@@ -3369,58 +3678,95 @@ onBeforeUnmount(() => {
 .md-body :deep(.reading-image-number), .md-body :deep(.reading-image-reference i) { flex: none; }
 .md-body :deep(.reading-image-caption) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-body :deep(.reading-image-reference:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
-.md-body :deep(.note-image-node) { display: inline-block; position: relative; vertical-align: top; margin: 8px 8px 8px 0; border-radius: 9px; line-height: 0; }
+.md-body :deep(.note-image-node) { display: inline-block; position: relative; vertical-align: top; box-sizing: border-box; max-width: 100%; margin: var(--wao-space-1) 0; border-radius: var(--wao-radius-control); line-height: 0; }
 .md-body :deep(.note-image-node.image-aligned) { display: block; }
-.md-body :deep(.note-image-node img) { border-radius: 9px; cursor: default; }
-.md-body :deep(.note-image-node.ProseMirror-selectednode) { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+.md-body :deep(.note-image-node img) { border-radius: var(--wao-radius-control); cursor: default; }
+.md-body :deep(.note-image-node.ProseMirror-selectednode) { outline: 2px solid var(--wao-primary); outline-offset: 0; }
+.md-body :deep(.note-image-uploading) { display: block; width: fit-content; max-width: 100%; }
+.md-body :deep(.note-image-upload-preview) { display: block; max-width: 100%; height: auto; opacity: 0.92; }
+.md-body :deep(.note-image-upload-placeholder) { display: inline-flex; align-items: center; min-width: 180px; min-height: 76px; padding: var(--wao-space-2); border: 1px dashed var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); color: var(--wao-text-3); font-size: var(--wao-font-caption); line-height: 1.4; }
+.md-body :deep(.note-image-upload-badge) { position: absolute; right: 10px; bottom: 10px; z-index: 4; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: var(--wao-radius-control); background: var(--wao-media-overlay-bg); color: var(--wao-media-overlay-fg); font: 400 var(--wao-font-caption) / 1.3 var(--wao-font); white-space: nowrap; backdrop-filter: blur(6px); }
+.md-body :deep(.note-image-upload-badge[hidden]) { display: none; }
+.md-body :deep(.note-image-upload-badge.failed) { background: var(--wao-media-overlay-danger-bg); }
+.md-body :deep(.note-image-upload-badge i) { font-size: var(--wao-font-body); flex: none; }
+.md-body :deep(.upload-badge-action) { border: 0; padding: 2px 6px; border-radius: var(--wao-radius-checkbox); background: color-mix(in srgb, var(--wao-media-overlay-fg) 18%, transparent); color: var(--wao-media-overlay-fg); font: 500 var(--wao-font-caption) / 1.2 var(--wao-font); cursor: pointer; }
+.md-body :deep(.upload-badge-action:hover) { background: color-mix(in srgb, var(--wao-media-overlay-fg) 30%, transparent); }
+.md-body :deep(.upload-badge-action:focus-visible) { outline: 2px solid var(--wao-media-overlay-fg); outline-offset: 1px; }
 .md-body :deep(.image-resize-controls) { display: none; }
-.md-body :deep(.image-inline-toolbar) { box-sizing: border-box; }
-.md-body :deep(.image-inline-toolbar) { display: none; position: absolute; left: 0; top: calc(100% + 12px); z-index: 5; width: max-content; max-width: min(360px, calc(100vw - 48px)); flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
-.md-body :deep(.ProseMirror-selectednode .image-inline-toolbar:not([hidden])) { display: flex; }
+.md-body :deep(.image-inline-toolbar) { box-sizing: border-box; display: none; position: absolute; left: 0; bottom: calc(100% + 6px); top: auto; z-index: 8; width: max-content; max-width: min(460px, calc(100vw - 48px)); align-items: center; gap: 2px; padding: 2px 4px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: 400 var(--wao-font-caption) / 1.3 var(--wao-font); }
+.md-body :deep(.image-inline-toolbar::before) { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 10px; }
+.md-body :deep(.image-inline-toolbar.toolbar-below) { top: calc(100% + 6px); bottom: auto; }
+.md-body :deep(.image-inline-toolbar.toolbar-below::before) { top: auto; bottom: 100%; }
+.md-body :deep(.ProseMirror-selectednode .image-inline-toolbar:not([hidden])),
+.md-body :deep(.note-image-node:hover .image-inline-toolbar:not([hidden])),
+.md-body :deep(.note-image-node:focus-within .image-inline-toolbar:not([hidden])) { display: inline-flex; }
 .md-body :deep(.image-resizing .image-inline-toolbar) { display: none; }
-.md-body :deep(.image-inline-toolbar button), .md-body :deep(.image-inline-toolbar select), .md-body :deep(.image-inline-toolbar summary) { min-height: 32px; padding: 4px 8px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); font: inherit; cursor: pointer; }
-.md-body :deep(.image-inline-toolbar button:focus-visible), .md-body :deep(.image-inline-toolbar select:focus-visible), .md-body :deep(.image-inline-toolbar summary:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
-.md-body :deep(.image-inline-toolbar label) { display: flex; align-items: center; gap: 4px; font-size: var(--wao-font-help); }
-.md-body :deep(.image-inline-toolbar details[open]) { flex-basis: 100%; order: 1; }
-.md-body :deep(.image-border-fields) { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 4px; }
+.md-body :deep(.image-toolbar-btn) { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 26px; padding: 0 5px; margin: 0; border: 0; border-radius: var(--wao-radius-checkbox); background: transparent; color: var(--wao-text); font: inherit; font-weight: 400; cursor: pointer; list-style: none; white-space: nowrap; transition: background .12s, color .12s; }
+.md-body :deep(.image-toolbar-btn::-webkit-details-marker) { display: none; }
+.md-body :deep(.image-toolbar-btn i) { font-size: var(--wao-font-body); line-height: 1; }
+.md-body :deep(.image-toolbar-btn .image-toolbar-caret) { font-size: var(--wao-font-caption); color: var(--wao-text-3); margin-left: -2px; }
+.md-body :deep(.image-toolbar-btn.image-toolbar-labeled) { padding: 0 6px; }
+.md-body :deep(.image-toolbar-btn.image-toolbar-dropdown-trigger) { gap: 2px; padding: 0 5px; }
+.md-body :deep(.image-toolbar-ratio) { font-family: var(--wao-font-mono); font-size: var(--wao-font-caption); font-weight: 600; line-height: 1; }
+.md-body :deep(.image-toolbar-btn:hover) { background: var(--wao-bg-hover); color: var(--wao-text); }
+.md-body :deep(.image-toolbar-btn.active) { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.md-body :deep(.image-toolbar-btn:focus-visible), .md-body :deep(.image-inline-toolbar select:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
+.md-body :deep(.image-toolbar-sep) { width: 1px; height: 14px; margin: 0 3px; background: var(--wao-line); flex: none; }
+.md-body :deep(.image-toolbar-dropdown) { position: relative; display: inline-flex; align-items: center; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.md-body :deep(.image-toolbar-popover) { display: none; position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 9; padding: 6px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); white-space: nowrap; }
+.md-body :deep(.image-toolbar-dropdown[open] .image-toolbar-popover) { display: flex; }
+.md-body :deep(.image-align-popover) { flex-direction: column; gap: 2px; min-width: 104px; padding: 4px; }
+.md-body :deep(.image-popover-item) { justify-content: flex-start; width: 100%; padding: 0 8px; gap: 6px; }
+.md-body :deep(.image-border-fields) { align-items: center; gap: 8px; padding: 8px 10px; }
+.md-body :deep(.image-border-fields label) { display: inline-flex; align-items: center; gap: 4px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.md-body :deep(.image-border-fields select) { height: 28px; padding: 0 6px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-checkbox); background: var(--wao-bg-sub); color: var(--wao-text); font: inherit; cursor: pointer; }
 @media (pointer: coarse) {
-  .md-body :deep(.image-inline-toolbar button), .md-body :deep(.image-inline-toolbar select), .md-body :deep(.image-inline-toolbar summary) { min-height: 44px; }
+  .md-body :deep(.image-toolbar-btn) { min-width: 44px; height: 44px; }
+  .md-body :deep(.image-border-fields select) { min-height: 44px; }
+  .md-body :deep(.upload-badge-action) { min-height: 36px; padding: 4px 10px; }
 }
 .md-body :deep(.ProseMirror-selectednode .image-resize-controls:not([hidden])) { display: contents; }
-.md-body :deep(.image-resize-handle) { position: absolute; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; touch-action: none; z-index: 3; }
-.md-body :deep(.image-resize-handle::after) { content: ''; position: absolute; inset: 5px; border: 1px solid var(--wao-primary); border-radius: var(--wao-radius-checkbox); background: var(--wao-bg-card); }
+.md-body :deep(.image-resize-handle) { position: absolute; width: 18px; height: 18px; padding: 0; border: 0; background: transparent; touch-action: none; z-index: 3; }
+.md-body :deep(.image-resize-handle::after) { content: ''; position: absolute; inset: 50% auto auto 50%; width: 9px; height: 9px; transform: translate(-50%, -50%); border: 1.5px solid var(--wao-bg-card); border-radius: 50%; background: var(--wao-primary); transition: opacity .12s, transform .12s; }
 .md-body :deep(.image-resize-handle:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
 .md-body :deep(.image-resize-handle:hover::after),
-.md-body :deep(.image-resize-handle:active::after) { background: var(--wao-primary); }
-.md-body :deep(.image-resize-n) { top: -10px; left: calc(50% - 10px); cursor: ns-resize; }
-.md-body :deep(.image-resize-s) { bottom: -10px; left: calc(50% - 10px); cursor: ns-resize; }
-.md-body :deep(.image-resize-e) { right: -10px; top: calc(50% - 10px); cursor: ew-resize; }
-.md-body :deep(.image-resize-w) { left: -10px; top: calc(50% - 10px); cursor: ew-resize; }
-.md-body :deep(.image-resize-ne) { top: -10px; right: -10px; cursor: nesw-resize; }
-.md-body :deep(.image-resize-nw) { top: -10px; left: -10px; cursor: nwse-resize; }
-.md-body :deep(.image-resize-se) { bottom: -10px; right: -10px; cursor: nwse-resize; }
-.md-body :deep(.image-resize-sw) { bottom: -10px; left: -10px; cursor: nesw-resize; }
+.md-body :deep(.image-resize-handle:active::after) { transform: translate(-50%, -50%) scale(1.18); }
+.md-body :deep(.image-resize-n) { top: -9px; left: calc(50% - 9px); cursor: ns-resize; }
+.md-body :deep(.image-resize-s) { bottom: -9px; left: calc(50% - 9px); cursor: ns-resize; }
+.md-body :deep(.image-resize-e) { right: -9px; top: calc(50% - 9px); cursor: ew-resize; }
+.md-body :deep(.image-resize-w) { left: -9px; top: calc(50% - 9px); cursor: ew-resize; }
+.md-body :deep(.image-resize-ne) { top: -9px; right: -9px; cursor: nesw-resize; }
+.md-body :deep(.image-resize-nw) { top: -9px; left: -9px; cursor: nwse-resize; }
+.md-body :deep(.image-resize-se) { bottom: -9px; right: -9px; cursor: nwse-resize; }
+.md-body :deep(.image-resize-sw) { bottom: -9px; left: -9px; cursor: nesw-resize; }
 @media (pointer: fine) {
-  /* Extend the four side grips without stretching their visible dots. */
+  /* 边手柄保持完整拖拽热区，静止时隐藏视觉圆点以贴合语雀四角蓝点样式，悬停或聚焦时浮现细条。 */
   .md-body :deep(.image-resize-n), .md-body :deep(.image-resize-s) {
-    left: 50%; transform: translateX(-50%); width: max(20px, 100% - 20px); height: 12px;
+    left: 50%; transform: translateX(-50%); width: max(20px, 100% - 24px); height: 12px;
   }
   .md-body :deep(.image-resize-e), .md-body :deep(.image-resize-w) {
-    top: 50%; transform: translateY(-50%); height: max(20px, 100% - 20px); width: 12px;
+    top: 50%; transform: translateY(-50%); height: max(20px, 100% - 24px); width: 12px;
   }
   .md-body :deep(.image-resize-n) { top: -6px; }
   .md-body :deep(.image-resize-s) { bottom: -6px; }
   .md-body :deep(.image-resize-e) { right: -6px; }
   .md-body :deep(.image-resize-w) { left: -6px; }
-  .md-body :deep(.image-resize-handle::after) {
-    inset: 50% auto auto 50%; width: 10px; height: 10px; transform: translate(-50%, -50%);
+  .md-body :deep(.image-resize-n::after), .md-body :deep(.image-resize-s::after) {
+    width: 24px; height: 4px; border-radius: var(--wao-radius-pill); opacity: 0;
   }
+  .md-body :deep(.image-resize-e::after), .md-body :deep(.image-resize-w::after) {
+    width: 4px; height: 24px; border-radius: var(--wao-radius-pill); opacity: 0;
+  }
+  .md-body :deep(.image-resize-n:hover::after), .md-body :deep(.image-resize-s:hover::after),
+  .md-body :deep(.image-resize-e:hover::after), .md-body :deep(.image-resize-w:hover::after),
+  .md-body :deep(.image-resize-n:focus-visible::after), .md-body :deep(.image-resize-s:focus-visible::after),
+  .md-body :deep(.image-resize-e:focus-visible::after), .md-body :deep(.image-resize-w:focus-visible::after),
+  .md-body :deep(.image-resizing .image-resize-handle::after) { opacity: 1; }
 }
-.md-body :deep(.image-resize-size) { display: none; position: absolute; left: 0; bottom: 100%; background: var(--wao-bg-card); color: var(--wao-text); border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); padding: 4px 8px; font-size: var(--wao-font-caption); line-height: 1.5; white-space: nowrap; z-index: 4; }
+.md-body :deep(.image-resize-size) { display: none; position: absolute; left: 0; bottom: calc(100% + 6px); background: var(--wao-media-overlay-bg); color: var(--wao-media-overlay-fg); border: 0; border-radius: var(--wao-radius-control); padding: 3px 8px; font-size: var(--wao-font-caption); line-height: 1.4; white-space: nowrap; z-index: 6; }
 .md-body :deep(.image-resizing .image-resize-size), .md-body :deep(.image-resize-controls:focus-within .image-resize-size) { display: block; }
 @media (pointer: coarse) {
   .md-body :deep(.image-resize-handle) { width: 44px; height: 44px; transform: translate(0, 0); }
-  .md-body :deep(.image-resize-handle::after) { inset: 16px; }
   .md-body :deep(.image-resize-n), .md-body :deep(.image-resize-ne), .md-body :deep(.image-resize-nw) { top: -8px; }
   .md-body :deep(.image-resize-s), .md-body :deep(.image-resize-se), .md-body :deep(.image-resize-sw) { bottom: -8px; }
   .md-body :deep(.image-resize-e), .md-body :deep(.image-resize-ne), .md-body :deep(.image-resize-se) { right: -8px; }
@@ -3428,8 +3774,13 @@ onBeforeUnmount(() => {
   .md-body :deep(.image-resize-n), .md-body :deep(.image-resize-s) { left: calc(50% - 22px); }
   .md-body :deep(.image-resize-e), .md-body :deep(.image-resize-w) { top: calc(50% - 22px); }
 }
-.md-body :deep(.note-image-fullscreen) { position: absolute; right: 7px; top: 7px; opacity: 0; display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); color: var(--wao-text-1); font: 12px/1.4 inherit; cursor: pointer; }
-.md-body :deep(.note-image-node:hover .note-image-fullscreen), .md-body :deep(.note-image-node:focus-within .note-image-fullscreen) { opacity: 1; }
+.md-body :deep(.note-image-overlay-actions) { position: absolute; right: 10px; top: 10px; opacity: 0; display: inline-flex; align-items: center; padding: 2px; border-radius: var(--wao-radius-control); background: var(--wao-media-overlay-bg); color: var(--wao-media-overlay-fg); backdrop-filter: blur(6px); transition: opacity .14s; z-index: 4; }
+.md-body :deep(.note-image-fullscreen), .md-body :deep(.note-image-more) { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--wao-radius-checkbox); background: transparent; color: var(--wao-media-overlay-fg); font-size: var(--wao-font-body); line-height: 1; cursor: pointer; transition: background .12s; }
+.md-body :deep(.note-image-fullscreen:hover), .md-body :deep(.note-image-more:hover) { background: color-mix(in srgb, var(--wao-media-overlay-fg) 16%, transparent); }
+.md-body :deep(.note-image-fullscreen:focus-visible), .md-body :deep(.note-image-more:focus-visible) { outline: 2px solid var(--wao-primary); outline-offset: 1px; }
+.md-body :deep(.note-image-overlay-sep) { width: 1px; height: 14px; margin: 0 2px; background: color-mix(in srgb, var(--wao-media-overlay-fg) 22%, transparent); flex: none; }
+.md-body :deep(.note-image-node:hover .note-image-overlay-actions), .md-body :deep(.note-image-node:focus-within .note-image-overlay-actions) { opacity: 1; }
+.md-body :deep(.image-resizing .note-image-overlay-actions) { opacity: 0; pointer-events: none; }
 .note-image-menu { width: 232px; max-width: calc(100vw - 34px); color: var(--wao-text); font: inherit; }
 .note-image-menu header { display: flex; justify-content: space-between; align-items: center; font-size: 14px; margin: 3px 3px 6px; }
 .note-image-menu button { border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; padding: 6px 5px; cursor: pointer; }
@@ -3463,7 +3814,7 @@ onBeforeUnmount(() => {
 .image-menu-caption > span + span { color: var(--wao-primary-text); }
 .image-uniform-value { margin-left: auto; color: var(--wao-text-weak); }
 .image-menu-footnote { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--wao-line-control); color: var(--wao-text-weak); font-size: 12px; }
-@media (pointer: coarse) { .md-body :deep(.note-image-fullscreen) { opacity: 1; min-height: 40px; } .note-image-menu button { min-height: 44px; } .image-name-field input { font-size: 16px; } }
+@media (pointer: coarse) { .md-body :deep(.note-image-overlay-actions) { opacity: 1; } .md-body :deep(.note-image-fullscreen), .md-body :deep(.note-image-more) { min-width: 40px; min-height: 40px; } .note-image-menu button { min-height: 44px; } .image-name-field input { font-size: var(--wao-font-card-title); } }
 .character-count { position:sticky; bottom:0; z-index:1; flex-shrink:0; width:fit-content; max-width:100%; margin-left:auto; padding:4px 8px; border-radius:4px; background:var(--wao-bg-card,#fff); color:var(--wao-text-weak,#646a73); font-size:12px; line-height:20px; font-variant-numeric:tabular-nums; }
 .character-count.docked { position:static; padding:3px 16px; }
 .polish-resume {
@@ -4443,7 +4794,7 @@ onBeforeUnmount(() => {
 .md-body :deep(div[data-columns='5']:not(.editor-columns)) { grid-template-columns:repeat(5,minmax(0,1fr)); }
 .md-body :deep(section[data-column]) { min-width:0; padding:10px; border:1px dashed var(--wao-line-control); border-radius:8px; }
 .md-body :deep(.tableWrapper) { overflow-x:auto; margin:12px 0; }.md-body :deep(table) { border-collapse:collapse; width:100%; min-width:440px; }.md-body :deep(th),.md-body :deep(td) { min-width:90px; padding:7px 9px; border:1px solid var(--wao-line-control); vertical-align:top; }.md-body :deep(th) { background:var(--wao-bg-sub); }
-.md-body :deep(details) { margin:12px 0; padding:8px 11px; border:1px solid var(--wao-line-control); border-radius:9px; }.md-body :deep(summary) { cursor:pointer; font-weight:650; }
+.md-body :deep(details:not(.image-toolbar-dropdown)) { margin:12px 0; padding:8px 11px; border:1px solid var(--wao-line-control); border-radius:9px; }.md-body :deep(summary:not(.image-toolbar-btn)) { cursor:pointer; font-weight:650; }
 @media (max-width: 680px) {
   .advanced-toolbar { top: 0; border-radius: 8px; }
   .find-panel span { white-space: normal; overflow-wrap: anywhere; }

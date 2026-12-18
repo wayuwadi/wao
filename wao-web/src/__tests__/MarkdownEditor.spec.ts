@@ -118,7 +118,8 @@ describe('图片拖动缩放', () => {
     vi.spyOn(w.get('.tiptap').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
     try {
       e.commands.setNodeSelection(0); await nextTick()
-      await w.get('[aria-label="图片对齐"]').setValue(align)
+      const alignLabel = align === 'left' ? '图片左对齐' : align === 'center' ? '图片居中' : '图片右对齐'
+      await w.get(`[aria-label="${alignLabel}"]`).trigger('click')
       const handle = w.get('[data-image-resize="e"]')
       await handle.trigger('keydown', { key: 'ArrowLeft', shiftKey: true })
       expect(e.getJSON().content![0]!.attrs).toMatchObject({ width: 230, height: 115 })
@@ -137,7 +138,7 @@ describe('图片拖动缩放', () => {
     await w.get('[aria-label="图片边框粗细"]').setValue('3')
     await w.get('[aria-label="图片边框样式"]').setValue('dashed')
     await w.get('[aria-label="图片边框颜色"]').setValue('#245bdb')
-    await w.get('[aria-label="图片对齐"]').setValue('right')
+    await w.get('[aria-label="图片右对齐"]').trigger('click')
     expect(e.getJSON().content![0]!.attrs).toMatchObject({ borderWidth: 3, borderStyle: 'dashed', borderColor: '#245bdb', align: 'right', width: 240, height: 120, title: '说明' })
     const restored = await mountEditor({ modelValue: e.getMarkdown(), imageContextControls: true, readonly: true })
     expect((restored.vm as unknown as { editor: Editor }).editor.getJSON()).toEqual(e.getJSON())
@@ -1027,13 +1028,13 @@ describe('文章总览配图', () => {
     expect(startArticleImage).toHaveBeenCalledWith('第一段。第二段。', expect.stringContaining('总览图'), 'gpt-6-astra', expect.stringMatching(/^[a-f0-9]{32}$/))
     const updates = w.emitted('update:modelValue') as [string][]
     const latest = updates[updates.length - 1]?.[0]
-    expect(latest).toMatch(/^!\[文章总览图\]\(\/api\/images\/img1\/raw "wao-image-size:50%xauto;align=center"\)/)
+    expect(latest).toMatch(/^!\[文章总览图\]\(\/api\/images\/img1\/raw "wao-image-size:50%xauto;align=left"\)/)
     expect(latest).toContain('第一段。')
     expect(latest).toContain('第二段。')
     const image = (w.vm as unknown as { editor: Editor }).editor.getJSON().content?.[0]
-    expect(image?.attrs).toMatchObject({ src: '/api/images/img1/raw', width: '50%', align: 'center' })
+    expect(image?.attrs).toMatchObject({ src: '/api/images/img1/raw', width: '50%', align: 'left' })
     expect(w.get('.md-body img').attributes('style')).toContain('width: 50%')
-    expect(w.get('.md-body img').attributes('style')).toContain('margin-left: auto')
+    expect(w.get('.md-body img').attributes('style')).toContain('margin-left: 0')
     expect(latest).toContain('wao-image-size:50%xauto')
     w.unmount()
   })
@@ -1092,7 +1093,7 @@ describe('文章总览配图', () => {
     expect(latest).toContain('/api/images/second/raw')
     expect(latest).not.toContain('/api/images/first/raw')
     expect(latest).toContain('正文')
-    expect((w.vm as unknown as { editor: Editor }).editor.getJSON().content?.[0]?.attrs).toMatchObject({ width: '50%', align: 'center' })
+    expect((w.vm as unknown as { editor: Editor }).editor.getJSON().content?.[0]?.attrs).toMatchObject({ width: '50%', align: 'left' })
     w.unmount()
   })
 
@@ -2172,16 +2173,22 @@ describe('MarkdownEditor（所见即所得）', () => {
     expect((emitted[0]![0] as File).name).toBe('first.png')
     expect((emitted[1]![0] as File).name).toBe('second.png')
 
+    // 粘贴后立即展示内联预览和右下角「上传中」标记，不再展示附件式上传队列。
+    expect(w.findAll('.note-image-uploading')).toHaveLength(2)
+    expect(w.findAll('.note-image-upload-badge').map(b => b.text())).toEqual(['上传中', '上传中'])
+    expect(w.find('.upload-queue').exists()).toBe(false)
+
     // 故意让第二张先上传完；编辑器仍应等待整批并按粘贴顺序插入。
     const finishFirst = emitted[0]![1] as (url: string | null, name: string) => void
     const finishSecond = emitted[1]![1] as (url: string | null, name: string) => void
     finishSecond('/api/images/second/raw', 'second.png')
     await flushPromises()
-    expect(w.findAll('.md-body img')).toHaveLength(0)
+    expect(w.findAll('.md-body img.md-img:not(.note-image-upload-preview)')).toHaveLength(0)
 
     finishFirst('/api/images/first/raw', 'first.png')
     await flushPromises()
-    expect(w.findAll('.md-body img').map((img) => img.attributes('src'))).toEqual([
+    expect(w.findAll('.note-image-uploading')).toHaveLength(0)
+    expect(w.findAll('.md-body img.md-img').map((img) => img.attributes('src'))).toEqual([
       '/api/images/first/raw',
       '/api/images/second/raw',
     ])
@@ -2321,9 +2328,12 @@ describe('MarkdownEditor（所见即所得）', () => {
       expect(original).toBe(file)
       done(url, file.name)
     }
+    expect(w.find('.upload-queue').exists()).toBe(false)
+    expect(w.get('.note-image-uploading .note-image-upload-badge').text()).toContain('上传中')
     reply(0, null)
     await nextTick()
-    expect(w.get('.upload-queue').text()).toContain('重试')
+    expect(w.find('.upload-queue').exists()).toBe(false)
+    expect(w.get('.note-image-uploading .note-image-upload-badge').text()).toContain('重试')
     const first = w.vm.finishNoteUploads()
     reply(1, null)
     expect(await first).toBe(false)

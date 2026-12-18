@@ -10,14 +10,14 @@ export function useNoteImageMode() {
   const session = useSessionStore()
   const member = computed(() => session.currentUser.id || 'anonymous')
   watch(member, id => {
-    try { modes[id] = localStorage.getItem(`wao-note-image-mode-v1:${id}`) === 'embedded' ? 'embedded' : 'references' }
-    catch { modes[id] = modes[id] ?? 'references' }
+    try { modes[id] = localStorage.getItem(`wao-note-image-mode-v2:${id}`) === 'references' ? 'references' : 'embedded' }
+    catch { modes[id] = modes[id] ?? 'embedded' }
   }, { immediate: true })
   return computed({
-    get: () => modes[member.value] ?? 'references',
+    get: () => modes[member.value] ?? 'embedded',
     set: (value: NoteImageMode) => {
       modes[member.value] = value
-      try { localStorage.setItem(`wao-note-image-mode-v1:${member.value}`, value) }
+      try { localStorage.setItem(`wao-note-image-mode-v2:${member.value}`, value) }
       catch { toast('图片模式已切换，但浏览器未能记住，请再次切换以重试保存', 'ri-error-warning-line') }
     },
   })

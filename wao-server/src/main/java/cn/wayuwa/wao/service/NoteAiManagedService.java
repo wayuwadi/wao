@@ -347,7 +347,7 @@ public class NoteAiManagedService {
         if(document instanceof ObjectNode root){
             ArrayNode nodes=root.withArray("content");
             if(!previous.isBlank()&&nodes.size()>0&&"image".equals(nodes.get(0).path("type").asText())&&previous.equals(nodes.get(0).path("attrs").path("src").asText()))nodes.remove(0);
-            ObjectNode node=json.createObjectNode();node.put("type","image");node.putObject("attrs").put("src",url).put("alt","文章总览图").put("width","50%").put("align","center");root.withArray("content").insert(0,node);}
+            ObjectNode node=json.createObjectNode();node.put("type","image");node.putObject("attrs").put("src",url).put("alt","文章总览图").put("width","50%").put("align","left");root.withArray("content").insert(0,node);}
         return new RichDocContentDto(1,document,"![文章总览图]("+url+" \"wao-image-size:50%xauto\")\n\n"+markdown);
     }
     /** 单项手动重做独立于自动开关，失败重试只处理指定阶段。 */

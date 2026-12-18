@@ -3,12 +3,15 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import NoteTagContextMenu from '@/components/notes/NoteTagContextMenu.vue'
 import { apiDeleteNoteTag, apiMergeNoteTag } from '@/api/board'
+import { fetchPreference, savePreference } from '@/api/favorites'
+import { resetTagColorsForTests, resolvedTagColorId } from '@/composables/tagColors'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { replaceCachedNoteTags, replaceTagNames } from '@/utils/noteTagChanges'
 import { createNoteDraftStorage } from '@/utils/noteDraftStorage'
 
 vi.mock('@/api/board', async original => ({ ...await original<object>(), apiDeleteNoteTag: vi.fn(), apiMergeNoteTag: vi.fn() }))
+vi.mock('@/api/favorites', async original => ({ ...await original<object>(), fetchPreference: vi.fn().mockResolvedValue(''), savePreference: vi.fn().mockResolvedValue(undefined) }))
 const body = () => document.body
 async function open(wrapper: ReturnType<typeof mount>, tag = '旧标签', keyboard = false) {
   const anchor = document.createElement('button'); anchor.textContent = tag; body().append(anchor)
@@ -28,7 +31,8 @@ async function rename(value: string) {
 async function submit() { form().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await flushPromises() }
 describe('标签右键管理', () => {
   beforeEach(() => {
-    document.body.innerHTML = ''; localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks()
+    document.body.innerHTML = ''; localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks(); resetTagColorsForTests()
+    vi.mocked(fetchPreference).mockResolvedValue(''); vi.mocked(savePreference).mockResolvedValue(undefined)
     setActivePinia(createPinia()); useDataStore().apiLive = true
     useSessionStore().accept({ member: { id: 'me', name: '本人', role: '成员' } } as never)
     vi.mocked(apiMergeNoteTag).mockResolvedValue(undefined); vi.mocked(apiDeleteNoteTag).mockResolvedValue(undefined)
@@ -91,5 +95,25 @@ describe('标签右键管理', () => {
     expect(JSON.parse(a.read(other)!).tags).toContain('旧标签')
     replaceCachedNoteTags('me', { source: '目标', target: null }); expect(JSON.parse(a.read(key)!).tags).toEqual([])
     expect(replaceTagNames(['甲', '乙', '甲'], { source: '甲', target: '乙' })).toEqual(['乙'])
+  })
+  it('右键修改标签可单独修改颜色并持久化，改名时同步迁移颜色', async () => {
+    const wrapper = mount(NoteTagContextMenu, { props: { choices: ['思考'] } })
+    await open(wrapper, '思考'); await choose('修改标签')
+    form().querySelector<HTMLButtonElement>('[role="radio"][aria-label="翠绿"]')!.click()
+    await flushPromises()
+    await submit()
+    expect(apiMergeNoteTag).not.toHaveBeenCalled()
+    expect(savePreference).toHaveBeenCalledWith('note-tag-colors-v1', JSON.stringify({ 思考: 'success' }))
+    expect(resolvedTagColorId('思考')).toBe('success')
+
+    await open(wrapper, '思考'); await choose('修改标签')
+    await rename('深度思考')
+    form().querySelector<HTMLButtonElement>('[role="radio"][aria-label="靛蓝"]')!.click()
+    await flushPromises()
+    await submit()
+    expect(apiMergeNoteTag).toHaveBeenCalledWith('思考', '深度思考')
+    expect(savePreference).toHaveBeenLastCalledWith('note-tag-colors-v1', JSON.stringify({ 深度思考: 'primary' }))
+    expect(resolvedTagColorId('深度思考')).toBe('primary')
+    wrapper.unmount()
   })
 })
