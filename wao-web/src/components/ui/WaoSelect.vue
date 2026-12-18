@@ -5,6 +5,7 @@ import WaoPopover from './WaoPopover.vue'
 export interface WaoSelectOption<T extends string | number = string> {
   value: T
   label: string
+  selectedLabel?: string
   description?: string
   icon?: string
   disabled?: boolean
@@ -46,7 +47,7 @@ const listboxId = `wao-select-list-${useId()}`
 
 const isBlock = computed(() => props.block ?? props.size !== 'compact')
 const current = computed(() => props.options.find(item => item.value === props.modelValue) ?? null)
-const displayLabel = computed(() => current.value?.label ?? props.placeholder)
+const displayLabel = computed(() => current.value?.selectedLabel ?? current.value?.label ?? props.placeholder)
 
 function syncWidth() {
   if (props.menuWidth) {
@@ -75,6 +76,7 @@ async function openMenu(focusTarget: 'selected' | 'first' | 'last' = 'selected')
     : focusTarget === 'last'
       ? buttons[buttons.length - 1]
       : buttons.find(button => button.getAttribute('aria-selected') === 'true') ?? buttons[0]
+  target?.scrollIntoView?.({ block: 'center' })
   target?.focus({ preventScroll: true })
 }
 

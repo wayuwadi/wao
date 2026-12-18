@@ -147,6 +147,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
         unavailable.value = is404 && !items.value.some((i) => i.revision > 0 && !readLocalRecords(owner.value).some((r) => r.id === i.id))
         if (unavailable.value) {
           items.value = expandLocalAgenda(readLocalRecords(owner.value), range.value)
+          feedErrors.value = {}
           error.value = ''
         } else {
           error.value = '个人日程读取失败，忙闲信息不完整'

@@ -61,7 +61,8 @@ const cells = computed(() => {
 .mini-head {
   display: flex;
   align-items: center;
-  margin-top: var(--wao-space-2);
+  min-height: 36px;
+  margin-bottom: 4px;
 }
 .mini-head b {
   flex: 1;
@@ -80,8 +81,9 @@ const cells = computed(() => {
   font-size: var(--wao-font-caption);
 }
 .mini-grid button {
+  position: relative;
   cursor: pointer;
-  border: 0;
+  border: 1px solid transparent;
   padding: 0;
   width: 28px;
   height: 28px;
@@ -91,18 +93,34 @@ const cells = computed(() => {
   font: inherit;
 }
 .mini-grid .other {
-  color: var(--wao-text-weak);
+  color: var(--wao-text-faint);
 }
-.mini-grid .busy {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.mini-grid .busy::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: var(--wao-primary);
+  opacity: 0.7;
 }
-.mini-grid button:hover,
-.mini-grid button[aria-pressed='true'] {
-  background: var(--wao-primary-soft);
+.mini-grid button:hover:not([aria-pressed='true']) {
+  background: var(--wao-bg-hover);
+}
+.mini-grid button.today:not([aria-pressed='true']) {
+  border-color: var(--wao-primary);
   color: var(--wao-primary-text);
+  font-weight: 500;
 }
-.mini-grid button.today {
-  outline: 1px solid var(--wao-primary);
+.mini-grid button[aria-pressed='true'] {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+.mini-grid button[aria-pressed='true'].busy::after {
+  background: var(--wao-on-primary);
 }
 </style>

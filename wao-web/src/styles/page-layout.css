@@ -57,8 +57,8 @@
 }
 
 /* Split workspaces define their own directory and toolbar frame. */
-.shell[data-page-layout] .page-body .wao-page-frame:is(.kb-detail, .drawings-page, .settings),
-.tab-page-window.floating[data-page-layout] .window-content .wao-page-frame:is(.kb-detail, .drawings-page, .settings) {
+.shell[data-page-layout] .page-body .wao-page-frame:is(.kb-detail, .drawings-page, .settings, .cal),
+.tab-page-window.floating[data-page-layout] .window-content .wao-page-frame:is(.kb-detail, .drawings-page, .settings, .cal) {
   max-width: none;
   padding: 0;
 }

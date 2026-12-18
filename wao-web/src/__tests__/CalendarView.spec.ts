@@ -212,7 +212,6 @@ describe('日历成员隔离、清单与时间轴', () => {
     await w.find('.view-switch button:last-child').trigger('click')
     await w.get('[data-hour="23"]').trigger('mousedown')
     await w.get('.timeline').trigger('mouseup')
-    document.querySelector<HTMLButtonElement>('.create-choice-grid button')!.click()
     await flushPromises()
     const next = new Date(Date.parse(`${data.today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10)
     expect(ui.modalStartAt).toBe(`${data.today}T23:00`)
@@ -233,37 +232,37 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(second.find('.calendar-task-planner').exists()).toBe(false)
   })
 
-  it('首次日视图定位08点，加载事件和返回视图保留用户位置，显式定位更新记忆', async () => {
+  it('首次日视图定位07点以完整展示07:00至22:00，加载事件和返回视图保留用户位置，显式定位更新记忆', async () => {
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const data=useDataStore(pinia)
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
     await w.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     const card=w.get('.cal-card').element as HTMLElement
-    expect(card.scrollTop).toBe(480)
-    card.scrollTop=725;await w.get('.cal-card').trigger('scroll')
+    expect(card.scrollTop).toBe(322)
+    card.scrollTop=520;await w.get('.cal-card').trigger('scroll')
     data.tasks.push({...data.tasks[0]!,id:'late-calendar',owner:useSessionStore(pinia).currentUser.id,start:'2026-12-17',due:'2026-12-17'})
-    await flushPromises();expect(card.scrollTop).toBe(725)
+    await flushPromises();expect(card.scrollTop).toBe(520)
     await w.findAll('.view-switch button')[1]!.trigger('click');await flushPromises()
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
-    expect(card.scrollTop).toBe(725)
-    await w.findAll('.timeline-locate button').find(b=>b.text()==='08:00')!.trigger('click');await flushPromises()
-    expect(card.scrollTop).toBe(480)
+    expect(card.scrollTop).toBe(520)
+    await w.findAll('.timeline-locate button').find(b=>b.text()==='07:00')!.trigger('click');await flushPromises()
+    expect(card.scrollTop).toBe(322)
     card.scrollTop=0;await w.get('.cal-card').trigger('scroll')
     await w.findAll('.view-switch button')[1]!.trigger('click');await flushPromises()
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     expect(card.scrollTop).toBe(0)
     rect.mockRestore()
   })
-  it('当天首次周视图按上海当前时间前两小时定位，当前时间入口可重新定位', async () => {
+  it('当天首次周视图默认从07:00开始完整展示全天主要时段，当前时间入口可重新定位', async () => {
     const clock=vi.spyOn(Date,'now').mockReturnValue(Date.parse('2026-11-06T06:30:00Z'))
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
     await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.findAll('.view-switch button')[2]!.trigger('click');await flushPromises()
-    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(750)
+    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(322)
     await w.findAll('.timeline-locate button').find(b=>b.text()==='当前时间')!.trigger('click');await flushPromises()
-    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(810)
+    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(621)
     rect.mockRestore();clock.mockRestore()
   })
   it('默认周视图并支持在时间格直接创建每天重复日程（服务端 404 时本地可用）', async () => {
@@ -281,33 +280,23 @@ describe('日历成员隔离、清单与时间轴', () => {
     await w.get('.new-agenda').trigger('click')
     await flushPromises()
     await w.get('.agenda-editor input[aria-label="日程主题"]').setValue('每日复盘')
-    await w.findAll('.repeat-pill').find(b => b.text() === '每天')!.trigger('click')
+    await w.get('.agenda-editor button[aria-label="重复规则"]').trigger('click')
+    await w.findAll('[role="option"]').find(o => o.text().includes('每天重复'))!.trigger('click')
     await w.get('.agenda-editor').trigger('submit')
     await flushPromises()
 
     expect(w.findAll('.timeline-event').filter(e => e.text().includes('每日复盘')).length).toBeGreaterThanOrEqual(1)
   })
 
-  it('首页来源定位真实生日编辑器，保留明确分类和首页渠道', async () => {
+  it('日历页不再展示旧版日程提醒事项入口与浮层', async () => {
     const session = useSessionStore(pinia)
     const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '成员' }
     session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
     session.members = [me]
-    const item: FamilyImportantDate = { id: 'birthday1', name: '生日测试', eventDate: '2026-10-06', note: null,
-      reminderEnabled: false, reminderDaysBefore: 0, reminderTime: null, calendarType: 'SOLAR',
-      lunarMonth: null, lunarDay: null, lunarLeapMonth: false, solarDateLabel: '2026-10-06',
-      lunarDateLabel: '', notificationType: 'DIRECT', chatId: null, chatName: null,
-      eventKind: 'BIRTHDAY', birthdaySubject: 'SELF', homeReminderEnabled: true }
-    vi.mocked(fetchFamilyImportantDates).mockResolvedValue({ ...emptyImportantDates, items: [item] })
-    await router.push('/calendar?date=2026-10-06&importantDateId=birthday1')
-    await router.isReady()
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    expect(wrapper.get('.important-date-modal').text()).toContain('编辑提醒事项')
-    const selections = wrapper.findAll('.important-date-field select')
-    expect(selections.map(select => (select.element as HTMLSelectElement).value)).toEqual(['BIRTHDAY', 'SELF'])
-    expect(wrapper.get('input[aria-label="首页轻提醒"]').element).toHaveProperty('checked', true)
-    expect(wrapper.get('.date-picker').element).toHaveProperty('value', '2026-10-06')
+    expect(wrapper.find('.important-date-entry').exists()).toBe(false)
+    expect(wrapper.find('.important-date-modal').exists()).toBe(false)
   })
 
   it('默认只看当前人，移除待安排清单并保留时间段创建', async () => {
@@ -427,28 +416,13 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(wrapper.get('.search-toggle').attributes('aria-expanded')).toBe('true')
   })
 
-  it('工具栏按所选日期打开创建选择，键盘焦点圈定并在关闭后回到入口', async () => {
+  it('工具栏按所选日期直接打开新建任务弹窗', async () => {
     const wrapper = mount(CalendarView, { attachTo: document.body, global: { plugins: [pinia, router] } })
     await flushPromises()
     await wrapper.get('[aria-label="选择日程日期"]').setValue('2030-10-15')
     const trigger = wrapper.get<HTMLButtonElement>('.calendar-create')
     expect(trigger.attributes('aria-label')).toContain('2030-10-15')
-    trigger.element.focus()
     await trigger.trigger('click'); await flushPromises()
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(dialog.getAttribute('aria-label')).toBe('在 2030-10-15 创建')
-    expect(useUiStore(pinia).modal).toBeFalsy()
-    expect(createFamilyImportantDate).not.toHaveBeenCalled()
-    const choices = dialog.querySelectorAll<HTMLButtonElement>('.create-choice-grid button')
-    choices[1]!.focus()
-    choices[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
-    expect(document.activeElement).toBe(dialog.querySelector('.dialog-close'))
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    await flushPromises()
-    expect(document.querySelector('.create-choice-modal')).toBeNull()
-    expect(document.activeElement).toBe(trigger.element)
-    await trigger.trigger('click'); await flushPromises()
-    document.querySelector<HTMLButtonElement>('.create-choice-grid button')!.click(); await flushPromises()
     expect(useUiStore(pinia).modal).toBe('task')
     expect(useUiStore(pinia).modalScheduleDate).toBe('2030-10-15')
     expect(useUiStore(pinia).modalStartAt).toBe('')
@@ -551,7 +525,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const timelineEvent = wrapper.find('.timeline-event.completed')
     expect(timelineEvent.exists()).toBe(true)
     expect(timelineEvent.text()).toContain('已完成的时间段任务')
-    const allDayEvent = wrapper.find('.all-day-strip button.completed')
+    const allDayEvent = wrapper.find('.week-date .head-pill.completed')
     expect(allDayEvent.exists()).toBe(true)
     expect(allDayEvent.text()).toContain('已完成的截止任务')
   })
@@ -787,128 +761,6 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(saveHolidayReminder).toHaveBeenLastCalledWith('international.mothers-day', {
       enabled: false, reminderTime: null,
     })
-  })
-
-  it('可维护每年显示的家庭重要日，并设置提前站内提醒', async () => {
-    const data = useDataStore(pinia)
-    const session = useSessionStore(pinia)
-    const me = { id: 'wg', name: '娃哥', initial: '哥', color: '#4358D6', role: '管理员' }
-    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
-    session.members = [me]
-    const items: FamilyImportantDate[] = []
-    vi.mocked(fetchFamilyImportantDates).mockImplementation(async () => ({
-      ...emptyImportantDates,
-      items: [...items],
-      events: items.map((item) => ({
-        id: `event-${item.id}`, importantDateId: item.id, date: data.today, name: item.name,
-        note: item.note, reminderEnabled: item.reminderEnabled,
-        reminderDaysBefore: item.reminderDaysBefore, reminderTime: item.reminderTime,
-        calendarType: item.calendarType, solarDateLabel: data.today,
-        lunarDateLabel: item.lunarDateLabel, notificationType: item.notificationType,
-        chatName: item.chatName,
-      })),
-    }))
-    vi.mocked(createFamilyImportantDate).mockImplementation(async (value) => {
-      const saved = { id: 'fid1', ...value, solarDateLabel: value.eventDate,
-        lunarDateLabel: '农历二〇二六年七月初二' }
-      items.push(saved)
-      return saved
-    })
-    vi.mocked(updateFamilyImportantDate).mockImplementation(async (id, value) => {
-      const saved = { id, ...value, solarDateLabel: value.eventDate,
-        lunarDateLabel: '农历二〇二六年七月初二' }
-      items.splice(0, 1, saved)
-      return saved
-    })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    vi.mocked(deleteFamilyImportantDate).mockImplementation(async () => { items.splice(0) })
-
-    const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
-    await flushPromises()
-    await wrapper.find('.important-date-entry').trigger('click')
-    expect(wrapper.find('.important-date-empty').text()).toContain('还没有提醒事项')
-
-    await wrapper.find('.important-date-empty button').trigger('click')
-    await flushPromises()
-    await wrapper.find('.important-date-field input[type="text"]').setValue('妈妈生日')
-    await wrapper.find('.important-date-field input[type="date"]').setValue(data.today)
-    await wrapper.find('.important-date-field textarea').setValue('记得提前订花')
-    await wrapper.find('input[aria-label="提醒通知"]').setValue(true)
-    await wrapper.find('.important-date-field input[type="number"]').setValue(3)
-    await wrapper.find('.important-date-field input[type="time"]').setValue('08:30')
-    await wrapper.find('.important-date-form').trigger('submit')
-    await flushPromises()
-
-    expect(createFamilyImportantDate).toHaveBeenCalledWith({
-      name: '妈妈生日', eventDate: data.today, note: '记得提前订花', reminderEnabled: true,
-      reminderDaysBefore: 3, reminderTime: '08:30',
-      calendarType: 'SOLAR', lunarMonth: 1, lunarDay: 1, lunarLeapMonth: false,
-      notificationType: 'GROUP', chatId: null, chatName: null,
-      eventKind: 'IMPORTANT', birthdaySubject: 'OTHER', homeReminderEnabled: true,
-    })
-    expect(wrapper.find('.important-date-item').text()).toContain('提前 3 天 08:30 WAO 通知中心提醒')
-    expect(wrapper.findAll('.event').some((event) => event.text().includes('妈妈生日'))).toBe(true)
-
-    await wrapper.find('.important-date-main').trigger('click')
-    await wrapper.find('.important-date-field input[type="text"]').setValue('妈妈生日纪念')
-    await wrapper.find('.important-date-form').trigger('submit')
-    await flushPromises()
-    expect(updateFamilyImportantDate).toHaveBeenCalledWith('fid1', expect.objectContaining({ name: '妈妈生日纪念' }))
-
-    await wrapper.find('.important-date-delete').trigger('click')
-    await flushPromises()
-    expect(deleteFamilyImportantDate).toHaveBeenCalledWith('fid1')
-    expect(wrapper.find('.important-date-empty').exists()).toBe(true)
-  })
-
-  it('从日历可分流创建农历站内提醒，并可搜索后跳到当日预览', async () => {
-    const data = useDataStore(pinia)
-    const session = useSessionStore(pinia)
-    const me = { id: 'wg', name: '娃哥', initial: '哥', color: '#4358D6', role: '管理员' }
-    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
-    session.members = [me]
-    const reminder: FamilyImportantDate = {
-      id: 'fid-lunar', name: '农历生日', eventDate: data.today, note: null,
-      reminderEnabled: true, reminderDaysBefore: 1, reminderTime: '09:00',
-      calendarType: 'LUNAR', lunarMonth: 7, lunarDay: 2, lunarLeapMonth: false,
-      solarDateLabel: data.today, lunarDateLabel: '农历二〇二六年七月初二',
-      notificationType: 'GROUP', chatId: 'oc_family', chatName: '家人群',
-    }
-    vi.mocked(fetchFamilyImportantDates).mockResolvedValue({
-      ...emptyImportantDates, items: [reminder], events: [{
-        id: 'event-lunar', importantDateId: reminder.id, date: data.today, name: reminder.name,
-        note: null, reminderEnabled: true, reminderDaysBefore: 1, reminderTime: '09:00',
-        calendarType: 'LUNAR', solarDateLabel: data.today,
-        lunarDateLabel: reminder.lunarDateLabel, notificationType: 'GROUP', chatName: '家人群',
-      }],
-    })
-
-    const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
-    await flushPromises()
-
-    await wrapper.findAll('.calendar-menu-popover button').find(b => b.text().includes('新建任务 / 提醒'))!.trigger('click')
-    const choice = document.querySelector('.create-choice-modal')!
-    expect(choice.textContent).toContain('任务')
-    expect(choice.textContent).toContain('提醒事项')
-    choice.querySelectorAll<HTMLButtonElement>('.create-choice-grid button')[1]!.click()
-    await flushPromises()
-    expect(wrapper.find('.important-date-form').exists()).toBe(true)
-    await wrapper.findAll('.calendar-type-switch button')[1]!.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.date-conversion').text()).toContain('对应公历')
-    await wrapper.findAll('.notification-type button')[1]!.trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('目标飞书群')
-    expect(wrapper.text()).toContain('WAO 内部提醒')
-
-    await wrapper.find('.cd-close').trigger('click')
-    await wrapper.find('.calendar-search input').setValue('农历生日')
-    expect(wrapper.find('.calendar-search-results').text()).toContain('农历生日')
-    await wrapper.find('.calendar-search-results button').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.important-date-modal').exists()).toBe(true)
-    expect(wrapper.find('.important-date-form input[type="text"]').element).toHaveProperty('value', '农历生日')
   })
 
   it('考勤模式可独立开关，并在日历分开显示上下班与两位小数工时', async () => {
