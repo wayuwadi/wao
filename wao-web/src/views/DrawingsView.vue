@@ -99,7 +99,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
+const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; hideToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -1839,7 +1839,15 @@ if (drawingWindow) {
   const unbind = drawingWindow.bind(prepareWindowMove)
   onBeforeUnmount(unbind)
 }
-defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
+defineExpose({
+  flush: flushEmbedded,
+  prepareWindowMove,
+  closeActiveDrawing,
+  openShareMenu,
+  openExportMenu,
+  toggleFullscreen,
+  openMoreMenu,
+})
 </script>
 
 <template>
@@ -1990,7 +1998,7 @@ defineExpose({ flush: flushEmbedded, prepareWindowMove, closeActiveDrawing })
     <main class="drawing-workspace">
       <DrawingWorkspaceTabs v-if="tabs.length > 1" :tabs="tabs" :active-id="activeId" :panel-id="tabPanelId"
         :busy="tabsBusy" :detachable="!!drawingWindow" @detach="detachDrawing" @select="openFile" @close="closeDrawingTab" />
-      <header class="drawing-toolbar">
+      <header v-if="!hideToolbar" class="drawing-toolbar">
         <slot name="toolbar-start" />
         <button
           v-if="!sidebarOpen && !embedded"

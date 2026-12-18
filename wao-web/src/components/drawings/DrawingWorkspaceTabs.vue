@@ -9,9 +9,13 @@ const props = defineProps<{
   panelId: string
   busy: boolean
   detachable?: boolean
+  renamable?: boolean
 }>()
-const emit = defineEmits<{ select: [id: string]; close: [id: string]; detach: [id: string] }>()
+const emit = defineEmits<{ select: [id: string]; close: [id: string]; detach: [id: string]; rename: [id: string, title: string] }>()
 const strip = ref<HTMLElement>()
+const editingId = ref('')
+const editingTitle = ref('')
+const renameInput = ref<HTMLInputElement[] | HTMLInputElement | null>(null)
 const focusedId = ref('')
 const width = ref(0)
 const start = ref(0)
@@ -68,8 +72,31 @@ function focusTab(id: string) {
 
 function close(id: string) {
   if (props.busy) return
+  if (editingId.value === id) editingId.value = ''
   closingId = strip.value?.contains(document.activeElement) ? id : ''
   emit('close', id)
+}
+
+function startRename(tab: { id: string; title: string }) {
+  if (!props.renamable || props.busy) return
+  editingId.value = tab.id
+  editingTitle.value = tab.title
+  void nextTick(() => {
+    const el = Array.isArray(renameInput.value) ? renameInput.value[0] : renameInput.value
+    el?.focus()
+    el?.select()
+  })
+}
+
+function commitRename(tab: { id: string; title: string }) {
+  if (editingId.value !== tab.id) return
+  const next = editingTitle.value.trim()
+  editingId.value = ''
+  if (next && next !== tab.title) emit('rename', tab.id, next)
+}
+
+function cancelRename() {
+  editingId.value = ''
 }
 
 function onKeydown(event: KeyboardEvent, index: number, id: string) {
@@ -106,12 +133,29 @@ watch(() => props.tabs, async (tabs, previous) => {
     <button v-if="lastStart" type="button" class="tab-page" aria-label="上一组页签" title="上一组页签"
       :disabled="!start" @click="page(-1)"><i class="ri-arrow-left-s-line" aria-hidden="true" /></button>
     <div v-for="(tab, index) in visibleTabs" :key="tab.id" class="drawing-tab" role="presentation"
-      :class="{ selected: activeId === tab.id }">
-      <button :id="`${panelId}-${tab.id}`" type="button" role="tab" :data-drawing-tab="tab.id"
-        :title="tab.title" :aria-selected="activeId === tab.id" :aria-controls="panelId" :aria-disabled="busy || undefined"
+      :class="{ selected: activeId === tab.id, editing: editingId === tab.id }">
+      <div v-if="editingId === tab.id" class="tab-rename-wrap">
+        <i :class="tab.icon || 'ri-artboard-line'" aria-hidden="true"></i>
+        <input
+          ref="renameInput"
+          v-model="editingTitle"
+          class="tab-rename-input"
+          aria-label="修改草图名称"
+          maxlength="128"
+          @pointerdown.stop
+          @click.stop
+          @blur="commitRename(tab)"
+          @keydown.enter.stop.prevent="commitRename(tab)"
+          @keydown.esc.stop.prevent="cancelRename"
+        />
+      </div>
+      <button v-else :id="`${panelId}-${tab.id}`" type="button" role="tab" :data-drawing-tab="tab.id"
+        :title="renamable ? `${tab.title}（双击修改名称）` : tab.title" :aria-selected="activeId === tab.id" :aria-controls="panelId" :aria-disabled="busy || undefined"
         :tabindex="tabStop === tab.id ? 0 : -1" aria-keyshortcuts="Delete"
         @pointerdown="detachable && !busy && startDrawingDetach($event, () => emit('detach', tab.id))"
-        @focus="focusedId = tab.id" @keydown="onKeydown($event, start + index, tab.id)" @click="!busy && emit('select', tab.id)">
+        @focus="focusedId = tab.id" @keydown="onKeydown($event, start + index, tab.id)"
+        @click="!busy && emit('select', tab.id)"
+        @dblclick.stop="startRename(tab)">
         <i :class="tab.icon || 'ri-artboard-line'" aria-hidden="true"></i><span>{{ tab.title }}</span>
       </button>
       <button type="button" class="tab-close" tabindex="-1" :aria-disabled="busy || undefined"
@@ -171,6 +215,26 @@ watch(() => props.tabs, async (tabs, previous) => {
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
   box-shadow: var(--wao-shadow-card);
+}
+.tab-rename-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 4px 0 8px;
+}
+.tab-rename-input {
+  width: 136px;
+  min-width: 72px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--wao-primary);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  outline: none;
 }
 .drawing-tab button {
   display: flex;

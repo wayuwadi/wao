@@ -70,10 +70,11 @@ describe('DrawingsGalleryView', () => {
 
     expect(wrapper.findAll('.drawing-card')).toHaveLength(2)
     expect(wrapper.findAll('.rail-item')).toHaveLength(2)
+    expect(wrapper.find('.group-pills').exists()).toBe(false)
     expect(wrapper.text()).toContain('SAP CPI')
 
-    const amerPill = wrapper.findAll('.group-pill').find(node => node.text().includes('Amer'))!
-    await amerPill.trigger('click')
+    const amerGroup = wrapper.findAll('.rail-group-btn').find(node => node.text().includes('Amer'))!
+    await amerGroup.trigger('click')
     expect(wrapper.findAll('.drawing-card')).toHaveLength(1)
     expect(wrapper.get('.drawing-card .card-title').text()).toBe('20261215 SAP 入湖')
 
@@ -92,10 +93,19 @@ describe('DrawingsGalleryView', () => {
 
     await wrapper.get('.drawing-card').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.editor-title-input').exists()).toBe(true)
     expect(wrapper.find('.gallery-tab-strip').exists()).toBe(true)
+    expect(wrapper.find('.tab-bar-actions').exists()).toBe(true)
     expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
     expect(drawingDrafts.writeDrawingSnapshot).toHaveBeenCalled()
+
+    // 双击 Tab 可直接修改画板名称
+    await wrapper.get('.gallery-tab-strip [role="tab"]').trigger('dblclick')
+    await flushPromises()
+    const renameInput = wrapper.get('.tab-rename-input')
+    await renameInput.setValue('新画板名')
+    await renameInput.trigger('keydown.enter')
+    await flushPromises()
+    expect(drawingsApi.renameDrawing).toHaveBeenCalledWith('d1', '新画板名')
 
     // 切回画板墙时保留已打开的多 Tab 页，关闭页签后回到画板墙
     await wrapper.get('.gallery-home-tab').trigger('click')
@@ -134,12 +144,12 @@ describe('DrawingsGalleryView', () => {
     })
     await flushPromises()
     expect(wrapper.find('.gallery-tab-strip.detached').exists()).toBe(true)
-    expect(wrapper.find('.editor-title-input').exists()).toBe(true)
+    expect(wrapper.find('.tab-bar-actions').exists()).toBe(true)
 
     await wrapper.get('.gallery-home-tab').trigger('click')
     await flushPromises()
     // 必须留在画板墙，不得被 initialDrawingId 抢回编辑态
-    expect(wrapper.find('.editor-title-input').exists()).toBe(false)
+    expect(wrapper.find('.tab-bar-actions').exists()).toBe(false)
     expect(wrapper.find('.gallery-surface').isVisible()).toBe(true)
     // 已打开的编辑器实例保留在后台，再次切换毫秒级直出
     expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)

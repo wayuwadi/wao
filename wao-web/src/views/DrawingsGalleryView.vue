@@ -92,9 +92,14 @@ const mountedEditorIds = ref<string[]>([])
 const MAX_ALIVE_EDITORS = 6
 const activeId = ref<string | null>(null)
 const tabBusy = ref(false)
-const editorRefs = new Map<string, { flush?: () => Promise<number> }>()
-const editorTitle = ref('')
-const savingTitle = ref(false)
+interface EmbeddedDrawingEditorHandle {
+  flush?: () => Promise<number>
+  openShareMenu?: (event: MouseEvent) => void
+  openExportMenu?: (event: MouseEvent) => void
+  toggleFullscreen?: () => void
+  openMoreMenu?: (event: MouseEvent) => void
+}
+const editorRefs = new Map<string, EmbeddedDrawingEditorHandle>()
 const busy = ref(false)
 const photoOpen = ref(false)
 const collectingFile = ref<DrawingFileSummary | null>(null)
@@ -108,10 +113,14 @@ let initialDrawingConsumed = false
 
 function setEditorRef(id: string, instance: unknown) {
   if (instance && typeof instance === 'object') {
-    editorRefs.set(id, instance as { flush?: () => Promise<number> })
+    editorRefs.set(id, instance as EmbeddedDrawingEditorHandle)
   } else {
     editorRefs.delete(id)
   }
+}
+
+function activeEditor() {
+  return activeId.value ? editorRefs.get(activeId.value) ?? null : null
 }
 
 function touchMountedEditor(id: string) {
@@ -484,7 +493,6 @@ async function loadAll() {
         if (!openIds.value.includes(match.id)) openIds.value = [...openIds.value, match.id]
         touchMountedEditor(match.id)
         activeId.value = match.id
-        editorTitle.value = match.title || '未命名草图'
       }
     }
     hydrateFromMemory(list)
@@ -518,7 +526,6 @@ async function openDrawing(file: DrawingFileSummary) {
   if (!openIds.value.includes(file.id)) openIds.value = [...openIds.value, file.id]
   touchMountedEditor(file.id)
   activeId.value = file.id
-  editorTitle.value = file.title || '未命名草图'
   persistOpenTabs()
   if (leavingId) void refreshDrawingPreviewAfterLeave(leavingId)
 }
@@ -547,7 +554,6 @@ async function closeTab(id: string) {
     const neighborId = nextIds[Math.min(index, nextIds.length - 1)] ?? null
     if (neighborId) touchMountedEditor(neighborId)
     activeId.value = neighborId
-    editorTitle.value = neighborId ? (files.value.find(item => item.id === neighborId)?.title || '未命名草图') : ''
     void refreshDrawingPreviewAfterLeave(id)
   }
   persistOpenTabs()
@@ -591,7 +597,7 @@ function closeActiveDrawing(): boolean {
 }
 
 async function prepareWindowMove() {
-  if (savingTitle.value || tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')
+  if (tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')
   const currentEditor = activeId.value ? editorRefs.get(activeId.value) : undefined
   if (activeId.value && currentEditor?.flush) {
     await currentEditor.flush()
@@ -618,23 +624,14 @@ if (props.detachedWindow && quickDrawing) {
 
 defineExpose({ prepareWindowMove, closeActiveDrawing })
 
-async function commitEditorTitle() {
-  const file = activeFile.value
-  if (!file || savingTitle.value) return
-  const nextTitle = editorTitle.value.trim()
-  if (!nextTitle || nextTitle === file.title) {
-    editorTitle.value = file.title
-    return
-  }
-  savingTitle.value = true
+async function handleRenameTab(id: string, nextTitle: string) {
+  const file = files.value.find(item => item.id === id)
+  if (!file || !nextTitle || nextTitle === file.title) return
   try {
-    const updated = await renameDrawing(file.id, nextTitle)
-    files.value = files.value.map(item => item.id === file.id ? { ...item, ...updated } : item)
+    const updated = await renameDrawing(id, nextTitle)
+    files.value = files.value.map(item => item.id === id ? { ...item, ...updated } : item)
   } catch {
     toast('重命名失败，请重试', 'ri-error-warning-line')
-    editorTitle.value = file.title
-  } finally {
-    savingTitle.value = false
   }
 }
 
@@ -753,7 +750,6 @@ async function submitDialog() {
     } else if (dialogMode.value === 'rename-file') {
       const updated = await renameDrawing(dialogTargetId.value, name)
       files.value = files.value.map(f => f.id === dialogTargetId.value ? { ...f, ...updated } : f)
-      if (activeId.value === dialogTargetId.value) editorTitle.value = updated.title
       toast('草图名称已更新', 'ri-check-line')
     }
     dialogMode.value = null
@@ -937,11 +933,39 @@ onBeforeUnmount(() => {
           :panel-id="tabPanelId"
           :busy="tabBusy"
           :detachable="!!drawingWindow"
+          renamable
           @select="selectTab"
           @close="closeTab"
           @detach="detachDrawing"
+          @rename="handleRenameTab"
         />
         <div v-if="detachedWindow" class="tab-drag-spacer" data-tauri-drag-region />
+        <div v-if="activeId && activeFile" class="tab-bar-actions">
+          <button type="button" class="tab-action-btn" title="分享草图" aria-label="分享草图" @click="activeEditor()?.openShareMenu?.($event)">
+            <i class="ri-share-forward-line" aria-hidden="true" />
+          </button>
+          <button type="button" class="tab-action-btn" title="导出草图" aria-label="导出草图" @click="activeEditor()?.openExportMenu?.($event)">
+            <i class="ri-download-2-line" aria-hidden="true" />
+          </button>
+          <button type="button" class="tab-action-btn" title="全屏演示" aria-label="全屏演示" @click="activeEditor()?.toggleFullscreen?.()">
+            <i class="ri-fullscreen-line" aria-hidden="true" />
+          </button>
+          <button type="button" class="tab-action-btn" title="更多操作" aria-label="更多操作" @click="activeEditor()?.openMoreMenu?.($event)">
+            <i class="ri-more-line" aria-hidden="true" />
+          </button>
+          <button
+            v-if="!detachedWindow"
+            type="button"
+            class="tab-action-btn"
+            title="在独立窗口打开（也可直接拖出上方页签）"
+            aria-label="在独立窗口打开草图"
+            :disabled="tabBusy || !!drawingWindow?.moving"
+            @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing(activeFile!.id))"
+            @click="detachDrawing(activeFile.id)"
+          >
+            <i class="ri-picture-in-picture-line" aria-hidden="true" />
+          </button>
+        </div>
         <button
           v-if="detachedWindow"
           type="button"
@@ -955,7 +979,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-    <!-- 编辑态：所有画板控制项合并到画布单行工具栏，不再叠加多行顶栏 -->
+    <!-- 编辑态：隐藏第二行工具栏，操作与改名全部并入顶部 Tab 行 -->
     <div v-if="mountedEditorIds.length" v-show="!!activeId" :id="tabPanelId" class="editor-host">
       <div
         v-for="id in mountedEditorIds"
@@ -969,32 +993,8 @@ onBeforeUnmount(() => {
           :initial-file="initialFileFor(id)"
           embedded
           external-title
-          minimal-toolbar
-        >
-          <template v-if="id === activeId && activeFile" #toolbar-start>
-            <input
-              v-model="editorTitle"
-              class="editor-title-input"
-              aria-label="画板名称"
-              placeholder="未命名草图"
-              @blur="commitEditorTitle"
-              @keydown.enter="($event.target as HTMLInputElement).blur()"
-            />
-          </template>
-          <template v-if="id === activeId && activeFile && !detachedWindow" #toolbar-end>
-            <button
-              type="button"
-              class="icon-act compact-tool-btn"
-              title="在独立窗口打开（也可直接拖出上方页签）"
-              aria-label="在独立窗口打开草图"
-              :disabled="tabBusy || !!drawingWindow?.moving"
-              @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing(activeFile!.id))"
-              @click="detachDrawing(activeFile.id)"
-            >
-              <i class="ri-picture-in-picture-line" aria-hidden="true" />
-            </button>
-          </template>
-        </DrawingsView>
+          hide-toolbar
+        />
       </div>
     </div>
 
@@ -1051,40 +1051,31 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-
-        <!-- 类似小记的横向分组胶囊栏（按数量排序，右键可重命名） -->
-        <div class="group-pills" role="navigation" aria-label="草图分组筛选">
-          <button
-            type="button"
-            class="group-pill"
-            :class="{ active: selectedGroup === '__all__' }"
-            @click="selectedGroup = '__all__'"
-          >
-            <span>全部</span>
-            <small>{{ originScopedFiles.length }}</small>
-          </button>
-          <button
-            v-for="group in groupStats"
-            :key="group.id || '__ungrouped__'"
-            type="button"
-            class="group-pill"
-            :class="{ active: selectedGroup === group.id }"
-            @click="selectedGroup = group.id"
-            @contextmenu="openGroupContextMenu($event, group)"
-          >
-            <span>{{ group.name }}</span>
-            <small>{{ group.count }}</small>
-          </button>
-          <button type="button" class="group-pill add-group-pill" @click="openDialog('new-group')">
-            <i class="ri-add-line" aria-hidden="true" />
-            <span>新建分组</span>
-          </button>
-        </div>
       </header>
 
       <div class="gallery-body">
-        <!-- 左侧轻量目录导航：支持拖拽调整画板与分组顺序 -->
+        <!-- 左侧轻量目录导航：点击分组筛选、支持拖拽调整画板与分组顺序 -->
         <aside v-if="directoryOpen" v-scroll-indicator class="directory-rail" aria-label="草图分组目录" @dragend="clearRailDrag">
+          <div class="rail-all-row">
+            <button
+              type="button"
+              class="rail-all-btn"
+              :class="{ active: selectedGroup === '__all__' }"
+              @click="selectedGroup = '__all__'"
+            >
+              <span>全部画板</span>
+              <small>{{ originScopedFiles.length }}</small>
+            </button>
+            <button
+              type="button"
+              class="rail-add-group-btn"
+              title="新建分组"
+              aria-label="新建分组"
+              @click="openDialog('new-group')"
+            >
+              <i class="ri-add-line" aria-hidden="true" />
+            </button>
+          </div>
           <div v-for="group in directoryGroups" :key="group.id || '__ungrouped__'" class="rail-group">
             <div
               class="rail-group-head"
@@ -1399,6 +1390,35 @@ onBeforeUnmount(() => {
   align-self: stretch;
   min-width: 24px;
 }
+.tab-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: auto;
+  margin-right: 6px;
+}
+.gallery-tab-strip.detached .tab-bar-actions {
+  margin-left: 0;
+}
+.tab-action-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.tab-action-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.tab-action-btn:disabled { opacity: .45; cursor: default; }
 .tab-dock-btn {
   display: inline-flex;
   align-items: center;
@@ -1416,27 +1436,52 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .tab-dock-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
-
-/* 合并进画布工具栏的标题控件 */
-.editor-title-input {
-  flex: 0 1 320px;
-  min-width: 110px;
-  max-width: 360px;
-  margin-right: auto;
+.rail-all-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.rail-all-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   height: 28px;
-  padding: 0 var(--wao-space-1);
-  border: 1px solid transparent;
+  padding: 0 8px;
+  border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text);
+  color: var(--wao-text-2);
   font: inherit;
-  font-size: var(--wao-font-body);
-  font-weight: var(--wao-weight-heading);
-  outline: none;
+  font-size: var(--wao-font-help);
+  cursor: pointer;
 }
-.editor-title-input:hover { background: var(--wao-bg-hover); }
-.editor-title-input:focus { background: var(--wao-bg-card); border-color: var(--wao-line-control); }
-.compact-tool-btn { width: 28px; height: 28px; }
+.rail-all-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.rail-all-btn.active {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.rail-all-btn small { font-size: var(--wao-font-caption); opacity: .75; font-variant-numeric: tabular-nums; }
+.rail-add-group-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.rail-add-group-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
 .editor-pane-slot { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .editor-pane-slot > :deep(*) { flex: 1; min-width: 0; min-height: 0; }
