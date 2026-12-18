@@ -36,7 +36,7 @@ import { useNarrowWorkspace } from '@/composables/viewport'
 
 import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
 const NotesView = defineAsyncComponent(() => import('./NotesView.vue'))
-const DrawingsView = defineAsyncComponent(() => import('./DrawingsView.vue'))
+const DrawingsGalleryView = defineAsyncComponent(() => import('./DrawingsGalleryView.vue'))
 const shortcuts = [
   { id: 'notes', label: '小记', icon: 'ri-quill-pen-fill' },
   { id: 'drawings', label: '草图', icon: 'ri-artboard-line' },
@@ -205,28 +205,47 @@ function libraryMenuEvents(library: KnowledgeBase, node?: DirectoryNode) {
     },
   }
 }
+async function openLibrarySettings(id: string) {
+  const generation = createGeneration
+  if (selected.value !== id) await open(id)
+  else closeMobile()
+  await nextTick()
+  if (generation !== createGeneration || !pageVisible.value || selected.value !== id) return
+  detail.value?.openKbSettings?.()
+}
 function libraryActions(library: KnowledgeBase): ContextAction[] {
   if (!session.userId || library.notes) return []
-  if (library.ownerId === session.userId) return [{
-    id: 'delete-library', label: '删除知识库', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true,
-    run: () => confirmDeleteKb(library),
-  }]
-  return [{
-    id: 'hide-library', label: '从我的知识库移除', icon: 'ri-eye-off-line', separatorBefore: true,
-    disabled: busy.value || !!visibilityError.value,
-    run: () => confirmAction({
-      title: '从我的知识库移除', confirmLabel: '移除', danger: false,
-      description: `「${library.name}」将从你的清单和知识库首页隐藏。其他成员不受影响，你可以随时在「已移除」中恢复显示。`,
-      run: async () => {
-        const path = route.fullPath
-        if (!(await changeVisibility(library.id, true))) throw new Error('无法移除，请检查知识库权限和个人偏好后重试。')
-        if (route.fullPath === path && pageVisible.value && selected.value === library.id) {
-          await router.replace({ path: '/knowledge', query: { home: '1' } })
-        }
-        if (!visibilityError.value) toast('已从我的知识库移除，可在「已移除」中恢复显示', 'ri-eye-off-line')
-      },
-    }),
-  }]
+  const canManage = !library.auto && (!library.ownerId || library.ownerId === session.userId)
+  const settingsAction: ContextAction[] = canManage ? [{
+    id: 'library-settings', label: '权限与设置', icon: 'ri-settings-3-line', separatorBefore: true,
+    run: () => openLibrarySettings(library.id),
+  }] : []
+  if (library.ownerId === session.userId) return [
+    ...settingsAction,
+    {
+      id: 'delete-library', label: '删除知识库', icon: 'ri-delete-bin-line', danger: true, separatorBefore: !settingsAction.length,
+      run: () => confirmDeleteKb(library),
+    },
+  ]
+  return [
+    ...settingsAction,
+    {
+      id: 'hide-library', label: '从我的知识库移除', icon: 'ri-eye-off-line', separatorBefore: !settingsAction.length,
+      disabled: busy.value || !!visibilityError.value,
+      run: () => confirmAction({
+        title: '从我的知识库移除', confirmLabel: '移除', danger: false,
+        description: `「${library.name}」将从你的清单和知识库首页隐藏。其他成员不受影响，你可以随时在「已移除」中恢复显示。`,
+        run: async () => {
+          const path = route.fullPath
+          if (!(await changeVisibility(library.id, true))) throw new Error('无法移除，请检查知识库权限和个人偏好后重试。')
+          if (route.fullPath === path && pageVisible.value && selected.value === library.id) {
+            await router.replace({ path: '/knowledge', query: { home: '1' } })
+          }
+          if (!visibilityError.value) toast('已从我的知识库移除，可在「已移除」中恢复显示', 'ri-eye-off-line')
+        },
+      }),
+    },
+  ]
 }
 function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeBase, node?: DirectoryNode, allowManagement = true) {
   if ((event instanceof KeyboardEvent && event.defaultPrevented) || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]'))) return
@@ -315,14 +334,13 @@ async function create() {
       <nav v-show="librariesExpanded" v-scroll-indicator class="library-list" aria-label="选择知识库">
         <KnowledgeQuickLinks :shortcuts="shortcuts" @navigate="closeMobile()" />
         <div class="library-separator" />
-        <button type="button" class="library-row" @contextmenu="showLibraryMenu($event)" :class="{ active: !selected && !section }" :aria-current="!selected && !section ? 'page' : undefined" @click="open()"><i class="ri-home-4-line" aria-hidden="true" /><span>全部内容</span><small>{{ totalDocuments }}</small></button>
         <p class="navigation-label">我的知识库 <span>{{ libraries.length }}</span></p>
         <div v-for="item in libraryEntries" :key="item.kb.id" class="library-entry">
-          <div class="library-heading">
+          <div class="library-heading" :class="{ active: selected === item.kb.id }">
             <button type="button" v-on="libraryMenuEvents(item.kb)" class="library-row" :title="item.kb.name" :class="{ active: selected === item.kb.id }"
               :aria-current="selected === item.kb.id ? 'true' : undefined"
-              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><small>{{ item.count }}</small></button>
-            <button v-if="narrow" type="button" class="icon-button library-more" :aria-label="`${item.kb.name}的操作`" aria-haspopup="menu" @click="showLibraryMenu($event, item.kb)"><i class="ri-more-line" aria-hidden="true" /></button>
+              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i v-if="item.kb.perm === '仅自己'" class="library-perm ri-lock-line" title="仅自己可见" aria-hidden="true" /><small class="library-count-badge">{{ item.count }}</small></button>
+            <button type="button" class="icon-button library-more" :aria-label="`${item.kb.name}的操作`" title="更多操作" aria-haspopup="menu" @click.stop="showLibraryMenu($event, item.kb)"><i class="ri-more-fill" aria-hidden="true" /></button>
           </div>
         </div>
         <p v-if="!libraries.length && !removed.length && data.loadStates.knowledge === 'loaded'" class="navigation-empty">在这里整理你的知识</p>
@@ -359,7 +377,7 @@ async function create() {
     </aside>
     <main class="workspace-content" :inert="mobileNavigationOpen || undefined">
       <NotesView v-if="section?.id === 'notes'" gallery />
-      <DrawingsView v-else-if="section?.id === 'drawings'" in-workspace />
+      <DrawingsGalleryView v-else-if="section?.id === 'drawings'" />
       <KbDetailView ref="detail" v-else-if="selected" :narrow="narrow"
         :navigation-hidden="mobileNavigationOpen" @focus-change="documentFocus = $event" />
       <section v-else v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
@@ -435,9 +453,22 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .library-list :deep(.library-row.active) { background: var(--wao-bg-hover-2); color: var(--wao-text); font-weight: var(--wao-weight-heading); }
 .library-list :deep(.library-row > i) { flex-shrink: 0; font-size: var(--wao-font-section); }
 .library-list :deep(.library-row span) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.library-heading { display: flex; align-items: center; }
+.library-heading { position: relative; display: flex; align-items: center; border-radius: var(--wao-radius-control); }
+.library-heading:hover, .library-heading:focus-within { background: var(--wao-bg-hover); }
+.library-heading.active { background: var(--wao-bg-hover-2); }
 .library-heading .library-row { flex: 1; min-width: 0; }
-.library-more { flex-basis: 44px; min-height: 44px; }
+.library-heading .library-row:hover, .library-heading .library-row.active { background: transparent; }
+.library-perm { flex-shrink: 0; color: var(--wao-text-faint); font-size: var(--wao-font-caption); }
+.library-more { flex: 0 0 28px; min-width: 28px; min-height: 28px; margin-right: 4px; color: var(--wao-text-3); }
+.library-more:hover:not(:disabled) { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+@media (hover: hover) and (pointer: fine) {
+  .library-heading .library-more { position: absolute; right: 4px; margin-right: 0; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+  .library-heading:is(:hover, :focus-within) .library-more { opacity: 1; pointer-events: auto; background: var(--wao-bg-hover-2); }
+  .library-heading:is(:hover, :focus-within) .library-count-badge { opacity: 0; }
+}
+@media (hover: none), (pointer: coarse) {
+  .library-more { flex-basis: 44px; min-width: 44px; min-height: 44px; margin-right: 0; }
+}
 .removed-toggle { margin-top: var(--wao-space-2); color: var(--wao-text-3); }
 .library-entry { flex-shrink: 0; min-width: 0; }
 .library-list small, .navigation-label, .navigation-empty, .tree-search-hint { color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }

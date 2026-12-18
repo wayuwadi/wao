@@ -49,7 +49,7 @@ class ConversationArchiveWriterTest {
             ('group',1,'wg','2026-12-14 11:00:00','group',NULL,false,NULL),
             ('other',1,'wg','2026-12-14 11:00:00','other',NULL,false,NULL)
             """);
-        jdbc.execute("INSERT INTO im_message_attachment VALUES ('pair',3,1,'b'),('pair',3,2,'c')");
+        jdbc.execute("INSERT INTO im_message_attachment VALUES ('pair',3,1,'photo.jpg'),('pair',3,2,'c')");
         var config = new Configuration();
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(ConversationDailyArchiveMapper.class);
@@ -73,7 +73,8 @@ class ConversationArchiveWriterTest {
         var doc = mock(DocDto.class); when(doc.id()).thenReturn("doc");
         when(knowledge.upsertAutoDoc(eq("kb"),eq("folder"),eq("WAO 私聊 · 2026-12-14"),
                 argThat(rows -> rows.size()==5 && rows.get(0).p().contains("first") && rows.get(1).p().contains("second")
-                        && rows.get(4).p().contains("c  /api/conversations/pair/files/3/2")),
+                        && "![photo.jpg](/api/conversations/pair/files/3/1)".equals(rows.get(3).p())
+                        && "[附件 · c](/api/conversations/pair/files/3/2)".equals(rows.get(4).p())),
                 eq("wao-direct:" + key),eq(day),anyLong())).thenReturn(doc);
         assertThat(writer.archive(day)).isEqualTo(new ConversationArchiveWriter.Result("doc",2));
         assertThat(writer.archive(day.minusDays(2))).isEqualTo(new ConversationArchiveWriter.Result("",0));

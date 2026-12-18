@@ -1,5 +1,5 @@
 import type { DocBlock, RichDocContent, RichDocNode } from '@/types'
-import { blocksToText, textToBlocks } from '@/utils/doc'
+import { blocksToText, formatArchiveAttachmentText, parseArchiveAttachmentLine, textToBlocks } from '@/utils/doc'
 
 export const EMPTY_RICH_DOCUMENT: RichDocNode = {
   type: 'doc',
@@ -45,8 +45,50 @@ export function richContentFromLegacy(blocks: DocBlock[]): RichDocContent {
   return { version: 1, document: null, markdown: blocksToText(blocks) }
 }
 
+function upgradeArchiveAttachmentNode(node: RichDocNode): RichDocNode {
+  if (node.type === 'paragraph' && node.content?.length) {
+    const plain = node.content.every((child) => child.type === 'text' && !child.marks?.length)
+    if (plain) {
+      const fullText = node.content.map((child) => child.text ?? '').join('')
+      const parsed = parseArchiveAttachmentLine(fullText)
+      if (parsed) {
+        if (parsed.isImage) {
+          return { type: 'image', attrs: { src: parsed.path, alt: parsed.name } }
+        }
+        return {
+          ...node,
+          content: [
+            {
+              type: 'text',
+              text: `附件 · ${parsed.name}`,
+              marks: [{ type: 'link', attrs: { href: parsed.path, target: '_blank', rel: 'noopener noreferrer' } }],
+            },
+          ],
+        }
+      }
+    }
+  }
+  if (!node.content?.length) return node
+  let changed = false
+  const nextContent = node.content.map((child) => {
+    const updated = upgradeArchiveAttachmentNode(child)
+    if (updated !== child) changed = true
+    return updated
+  })
+  return changed ? { ...node, content: nextContent } : node
+}
+
 export function resolvedRichContent(value: { blocks: DocBlock[]; content?: RichDocContent | null }): RichDocContent {
-  if (value.content?.version === 1) return value.content
+  if (value.content?.version === 1) {
+    const markdown = formatArchiveAttachmentText(value.content.markdown)
+    const document = value.content.document && value.content.markdown.includes('附件 · ') && value.content.markdown.includes('/api/conversations/')
+      ? upgradeArchiveAttachmentNode(value.content.document)
+      : value.content.document
+    if (markdown !== value.content.markdown || document !== value.content.document) {
+      return { ...value.content, markdown, document }
+    }
+    return value.content
+  }
   return richContentFromLegacy(value.blocks)
 }
 

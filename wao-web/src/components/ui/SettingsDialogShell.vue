@@ -14,20 +14,29 @@ const props = withDefaults(
     theme?: 'light' | 'dark'
     icon?: string
     closeDisabled?: boolean
+    maskClosable?: boolean
     appearance?: 'default' | 'compact'
   }>(),
-  { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', closeDisabled: false, appearance: 'default' },
+  { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', closeDisabled: false, maskClosable: true, appearance: 'default' },
 )
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLElement>()
+let pointerStartedInside = false
 const { fullscreenStyle } = useMobileVisualViewport('settings')
 const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
 const dismiss = useOverlayDismiss(
   () => !props.embedded,
   () => { if (!props.closeDisabled) emit('close') },
 )
+function onMaskPointerDown(event: Event) {
+  pointerStartedInside = event.target !== event.currentTarget
+}
 function outside() {
-  if (!props.closeDisabled && dismiss.isTopmost()) emit('close')
+  if (pointerStartedInside) {
+    pointerStartedInside = false
+    return
+  }
+  if (props.maskClosable && !props.closeDisabled && dismiss.isTopmost()) emit('close')
 }
 function trap(event: KeyboardEvent) {
   // 编辑器缩进和内层浮层已经消费的 Tab 不交给外层再次处理。
@@ -81,6 +90,8 @@ onBeforeUnmount(() => {
       :class="{ embedded }"
       :data-wao-theme="theme"
       :style="{ ...(!embedded ? fullscreenStyle : {}), colorScheme: theme }"
+      @pointerdown="onMaskPointerDown"
+      @mousedown="onMaskPointerDown"
       @click.self="!embedded && outside()"
     >
       <section

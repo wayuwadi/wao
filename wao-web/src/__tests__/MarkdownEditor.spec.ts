@@ -1725,7 +1725,7 @@ describe('MarkdownEditor（所见即所得）', () => {
     w.unmount()
   })
 
-  it('文档链接点击后在新窗口打开，并保留安全的 target 与 rel', async () => {
+  it('文档链接点击后直接在新窗口/浏览器打开，悬浮显示语雀风格链接工具栏', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const w = await mountEditor({
       modelValue: '[WAO](https://wao.wayuwa.cn)',
@@ -1735,11 +1735,26 @@ describe('MarkdownEditor（所见即所得）', () => {
     const link = w.get('.md-body a')
     expect(link.attributes('target')).toBe('_blank')
     expect(link.attributes('rel')).toContain('noopener')
-    await link.trigger('click')
-    expect(open).not.toHaveBeenCalled()
-    await link.trigger('click', { ctrlKey: true })
 
+    await link.trigger('mouseover')
+    await nextTick()
+    const toolbar = document.body.querySelector('.link-hover-toolbar')
+    expect(toolbar).not.toBeNull()
+    expect(toolbar?.querySelector('[aria-label="在浏览器打开链接"]')).not.toBeNull()
+    expect(toolbar?.querySelector('[aria-label="编辑链接"]')).not.toBeNull()
+    expect(toolbar?.querySelector('[aria-label="复制链接"]')).not.toBeNull()
+    expect(toolbar?.querySelector('[aria-label="取消链接"]')).not.toBeNull()
+
+    await link.trigger('click')
     expect(open).toHaveBeenCalledWith('https://wao.wayuwa.cn', '_blank', 'noopener,noreferrer')
+
+    // 桌面端优先通过系统浏览器打开
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('waoOpenExternalLink', openExternal)
+    await link.trigger('click')
+    expect(openExternal).toHaveBeenCalledWith('https://wao.wayuwa.cn')
+    vi.unstubAllGlobals()
+
     open.mockRestore()
     w.unmount()
   })

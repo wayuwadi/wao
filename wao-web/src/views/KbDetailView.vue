@@ -17,6 +17,7 @@ import { useDocumentOutline } from '@/composables/documentOutline'
 import { documentMarkdown, downloadDocumentMarkdown } from '@/utils/documentExport'
 import ConversationArchiveEntry from '@/components/capabilities/ConversationArchiveEntry.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
@@ -440,6 +441,23 @@ const { activeIndex: activeToc, progress: readingProgress, renderedHeadings, onS
 // Once mounted, use the actual editor headings: setext, quotes and nested blocks share one order with scrolling.
 function tocGo(index: number) { goToHeading(index); if (isMobile.value) closeOutline() }
 const toc = computed(() => renderedHeadings.value ?? storedHeadings.value)
+const minTocLevel = computed(() => toc.value.length ? Math.min(...toc.value.map(item => item.level)) : 1)
+const miniOutlineHover = ref(false)
+let miniOutlineTimer: ReturnType<typeof setTimeout> | undefined
+function openMiniOutline() {
+  clearTimeout(miniOutlineTimer)
+  miniOutlineHover.value = true
+}
+function scheduleCloseMiniOutline() {
+  clearTimeout(miniOutlineTimer)
+  miniOutlineTimer = setTimeout(() => { miniOutlineHover.value = false }, 160)
+}
+function pinOutlineFromMini() {
+  clearTimeout(miniOutlineTimer)
+  miniOutlineHover.value = false
+  if (!outlineVisible.value) toggleOutline()
+}
+onBeforeUnmount(() => clearTimeout(miniOutlineTimer))
 const parentMap = computed(() => kb.value ? directoryParents(kb.value) : {})
 const docBreadcrumb = computed(() => {
   const path: { key: string; title: string; id: string; document: boolean }[] = []
@@ -1239,9 +1257,8 @@ async function locateCurrentDoc() {
   await nextTick()
   await focusTreeNode(`d:${docId.value}`)
 }
-async function moveCurrentDoc(event: Event) {
-  if (docId.value) await moveNode(`f:${(event.target as HTMLSelectElement).value}`, `d:${docId.value}`)
-  ;(event.target as HTMLSelectElement).value = currentFolderId.value
+async function moveCurrentDoc(folderId: string) {
+  if (docId.value && folderId) await moveNode(`f:${folderId}`, `d:${docId.value}`)
 }
 
 const treeSaveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -1500,7 +1517,7 @@ async function createFromLibrary(id: string, action: string, parent?: string) {
   if (!parent) await createAction(action)
   else if (parentMap.value[parent] !== undefined) await createNested(action, parent)
 }
-defineExpose({ createFromLibrary, showDirectory })
+defineExpose({ createFromLibrary, showDirectory, openKbSettings })
 
 const emptyLibrary = computed(() => !!kb.value && !kb.value.notes && !kb.value.folders.length)
 const createItems = computed(() => knowledgeCreateItems.filter(item =>
@@ -1564,10 +1581,28 @@ async function goHome() {
   const query = { ...route.query }; delete query.doc
   void router.replace({ query })
 }
-function switchKb(event: Event) {
+function switchKb(targetKbId: string) {
   flushCurrentDoc()
-  void router.push({ path: '/knowledge', query: { kb: (event.target as HTMLSelectElement).value } })
+  void router.push({ path: '/knowledge', query: { kb: targetKbId } })
 }
+const kbSwitchOptions = computed(() => data.kbs.map(library => ({ value: library.id, label: library.name })))
+const noteTimeOrderOptions = [
+  { value: 'desc', label: '时间倒序' },
+  { value: 'asc', label: '时间正序' },
+] as const
+const homeOrderOptions = [
+  { value: 'directory', label: '按目录' },
+  { value: 'updated', label: '最近更新' },
+  { value: 'title', label: '按名称' },
+] as const
+const folderSelectOptions = computed(() => (kb.value?.folders ?? []).map(folder => ({ value: folder.id, label: folder.name })))
+const kbPermissionOptions = computed(() => [
+  ...(kbSettings.perm.startsWith('双人:')
+    ? [{ value: kbSettings.perm, title: kbSettings.perm, description: '仅当前双人共享成员可查看和编辑', icon: 'ri-user-shared-line' }]
+    : []),
+  { value: '仅自己', title: '仅自己', description: '只有我可以查看和编辑', icon: 'ri-lock-line' },
+  { value: '成员可编辑', title: '组织内共享', description: '组织内成员可以查看和编辑', icon: 'ri-group-line' },
+])
 async function createNested(action: string, parent: string) {
   if (creatingDoc.value || treeSaveState.value === 'saving' || !kb.value) return
   const generation = workspaceGeneration
@@ -1699,7 +1734,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
       <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
       <div class="side-kb">
         <div class="side-icon" :style="{ background: isColoredKnowledgeIcon(kb.icon) ? 'transparent' : kb.color }"><i :class="kb.icon" /></div>
-        <select class="kb-switch" :value="kbId" :title="kb.name" aria-label="切换知识库" @change="switchKb"><option v-for="library in data.kbs" :key="library.id" :value="library.id">{{ library.name }}</option></select>
+        <WaoSelect class="kb-switch" size="compact" :model-value="kbId" :options="kbSwitchOptions" :title="kb.name" aria-label="切换知识库" @change="switchKb" />
         <ResourceMenu label="新增内容" icon="ri-add-line" :items="createItems" @select="createAction($event)" />
       </div>
       <div class="library-home-row" :class="{ on: !docId }">
@@ -1710,7 +1745,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
         <div v-if="draggingNode?.startsWith('f:')" class="root-drop" :class="{ 'drop-inside': dropTarget?.key === '' }">拖到这里移至目录顶层</div>
         <span><i class="ri-node-tree" aria-hidden="true" />目录</span>
         <div class="directory-actions">
-          <select v-if="kb.notes" v-model="noteTimeOrder" class="note-time-sort" aria-label="小记目录时间排序"><option value="desc">时间倒序</option><option value="asc">时间正序</option></select>
+          <WaoSelect v-if="kb.notes" v-model="noteTimeOrder" class="note-time-sort" size="compact" :options="noteTimeOrderOptions" aria-label="小记目录时间排序" align="end" />
           <button ref="searchTrigger" title="搜索目录" aria-label="搜索目录" :aria-expanded="searchOpen || !!treeQuery" @click="toggleTreeSearch"><i class="ri-search-line" /></button>
           <button v-if="docId" title="定位当前文档" aria-label="定位当前文档" @click="locateCurrentDoc"><i class="ri-focus-3-line" /></button>
           <button :disabled="!kb.folders.length" :title="allFoldersOpen ? '折叠全部' : '展开全部'" :aria-label="allFoldersOpen ? '折叠全部目录' : '展开全部目录'" :aria-expanded="allFoldersOpen" @click="toggleAllFolders"><i :class="allFoldersOpen ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" /></button>
@@ -1868,7 +1903,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
                   {{ author.name }} · {{ characterCount.toLocaleString('zh-CN') }} 字<span v-if="characterCount"> · 约 {{ Math.max(1, Math.ceil(characterCount / 500)) }} 分钟阅读</span>
                 </div>
                 <div v-if="pageType === 'document'" class="more-width">文档宽度<NoteWidthSwitch v-model="contentWidth" label="文档宽度" /></div>
-                <label v-if="docId && !currentArchived" class="move-document more-move">移动到<select :value="currentFolderId" :disabled="treeSaveState === 'saving'" aria-label="在更多菜单中移动当前文档到文件夹" @change="moveCurrentDoc($event); moreMenuOpen = false"><option v-for="folder in kb.folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option></select></label>
+                <div v-if="docId && !currentArchived" class="move-document more-move"><span>移动到</span><WaoSelect :model-value="currentFolderId" :options="folderSelectOptions" size="compact" align="end" :disabled="treeSaveState === 'saving'" aria-label="在更多菜单中移动当前文档到文件夹" @change="moveCurrentDoc($event); moreMenuOpen = false" /></div>
                 <button v-if="pageType === 'document'" @click="moreMenuOpen = false; documentEditor?.openSearch()"><i class="ri-search-line"></i>查找文档内容</button>
                 <button v-if="pageType === 'document'" @click="copyMarkdown"><i class="ri-markdown-line"></i>复制 Markdown</button>
                 <button v-if="pageType === 'document'" @click="exportMarkdown"><i class="ri-download-2-line"></i>导出 Markdown</button>
@@ -1901,7 +1936,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             <div class="home-tools">
               <h2>目录</h2>
               <label class="home-search" :class="{ populated: homeSearch }"><i class="ri-search-line" aria-hidden="true" /><input v-model="treeQuery" type="search" aria-label="搜索首页文档" placeholder="搜索文件夹或文档标题" @keydown.esc="treeQuery = ''" /></label>
-              <select v-model="homeOrder" aria-label="首页文档排序"><option value="directory">按目录</option><option value="updated">最近更新</option><option value="title">按名称</option></select>
+              <WaoSelect v-model="homeOrder" class="home-order-select" size="compact" align="end" :options="homeOrderOptions" aria-label="首页文档排序" />
               <button v-if="!homeSearch && homeGroups.length" class="home-collapse" :aria-expanded="allHomeGroupsOpen" :aria-label="allHomeGroupsOpen ? '折叠全部分组' : '展开全部分组'" :title="allHomeGroupsOpen ? '折叠全部分组' : '展开全部分组'" @click="toggleHomeGroups"><i :class="allHomeGroupsOpen ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" /></button>
             </div>
             <div v-if="data.loadStates.docs === 'error'" class="home-load-error" role="alert"><span>{{ data.recoveringDomains?.has('docs') ? '连接暂时不稳定，正在自动重新读取目录…' : `目录加载失败：${data.loadErrors.docs || '请检查网络后重试'}` }}</span><button v-if="!data.recoveringDomains?.has('docs')" class="library-star" @click="data.refreshDocs()">重试</button></div>
@@ -2034,6 +2069,63 @@ onBeforeUnmount(() => { workspaceGeneration++ })
       </div>
     </div>
 
+        <!-- 语雀风格右侧迷你大纲刻度条：默认收成横线，悬停展开详情，当前位置绿色高亮 -->
+        <nav
+          v-if="doc && pageType === 'document' && toc.length && !outlineVisible && !isMobile"
+          class="mini-outline"
+          :class="{ open: miniOutlineHover }"
+          aria-label="文档快速大纲"
+          @mouseenter="openMiniOutline"
+          @mouseleave="scheduleCloseMiniOutline"
+          @focusin="openMiniOutline"
+          @focusout="scheduleCloseMiniOutline"
+        >
+          <div class="mini-outline-bars" aria-hidden="true">
+            <span
+              v-for="(t, i) in toc"
+              :key="t.id"
+              class="mini-bar"
+              :class="{
+                active: activeToc === i,
+                sub: t.level - minTocLevel === 1,
+                deep: t.level - minTocLevel >= 2,
+              }"
+            />
+          </div>
+          <div v-if="miniOutlineHover" class="mini-outline-popover" role="region" aria-label="文档大纲浮层">
+            <div class="mini-outline-head">
+              <span>大纲</span>
+              <button
+                type="button"
+                class="mini-outline-pin"
+                title="固定显示大纲栏"
+                aria-label="固定显示大纲栏"
+                @click="pinOutlineFromMini"
+              >
+                <i class="ri-layout-right-line" aria-hidden="true" />
+              </button>
+            </div>
+            <div v-scroll-indicator class="mini-outline-list">
+              <button
+                v-for="(t, i) in toc"
+                :key="t.id"
+                type="button"
+                class="mini-outline-item"
+                :title="t.text || '未命名标题'"
+                :aria-current="activeToc === i ? 'location' : undefined"
+                :class="{
+                  active: activeToc === i,
+                  sub: t.level - minTocLevel === 1,
+                  deep: t.level - minTocLevel >= 2,
+                }"
+                @click="tocGo(i)"
+              >
+                {{ t.text || '未命名标题' }}
+              </button>
+            </div>
+          </div>
+        </nav>
+
         <div v-if="isMobile && doc && outlineVisible && pageType === 'document'" class="mobile-outline-mask" aria-hidden="true" @click="closeOutline" />
         <aside v-if="doc && outlineVisible && pageType === 'document'" ref="outlinePanel" class="toc" :role="isMobile ? 'dialog' : undefined" :aria-modal="isMobile ? true : undefined" aria-label="文档大纲" @keydown="navigationKeydown($event, 'outline')" @compositionstart="navigationComposition.start" @compositionend="navigationComposition.end">
           <div class="toc-label"><span>文档大纲 <small>{{ toc.length || '' }}</small></span><button class="icon-act" aria-label="关闭文档大纲" @click="closeOutline"><i class="ri-close-line"></i></button></div><p v-if="!toc.length" class="folder-empty">添加标题后会在这里显示目录。</p>
@@ -2050,13 +2142,35 @@ onBeforeUnmount(() => { workspaceGeneration++ })
         <KnowledgeIconPicker v-model="kbSettings.icon" :disabled="kbSettingsBusy" :initially-expanded="kbIconPickerExpanded" />
         <label>名称<input :disabled="kbSettingsBusy" v-model="kbSettings.name" maxlength="128" required /></label>
         <label>简介<textarea :disabled="kbSettingsBusy" v-model="kbSettings.desc" maxlength="2000" rows="3"></textarea></label>
-        <label>共享范围<select v-model="kbSettings.perm" :disabled="kbSettingsBusy"><option v-if="kbSettings.perm.startsWith('双人:')" :value="kbSettings.perm">{{ kbSettings.perm }}</option><option value="仅自己">仅自己：只有我可以查看和编辑</option><option value="成员可编辑">共享：组织内成员可以查看和编辑</option></select></label>
+        <div class="kb-perm-field">
+          <span class="kb-perm-label">共享范围</span>
+          <div class="kb-perm-options" role="radiogroup" aria-label="共享范围">
+            <button
+              v-for="option in kbPermissionOptions"
+              :key="option.value"
+              type="button"
+              class="kb-perm-card"
+              role="radio"
+              :aria-checked="kbSettings.perm === option.value"
+              :class="{ active: kbSettings.perm === option.value }"
+              :disabled="kbSettingsBusy"
+              @click="kbSettings.perm = option.value"
+            >
+              <span class="kb-perm-icon"><i :class="option.icon" aria-hidden="true" /></span>
+              <span class="kb-perm-copy">
+                <b>{{ option.title }}</b>
+                <small>{{ option.description }}</small>
+              </span>
+              <i class="kb-perm-check" :class="kbSettings.perm === option.value ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
         <p v-if="kbSettingsError" class="dialog-error" role="alert">{{ kbSettingsError }}</p>
       </form>
       <template #footer><div class="knowledge-dialog-actions"><WaoButton v-if="!kb.notes" variant="danger" :disabled="kbSettingsBusy" @click="removeKb">删除知识库</WaoButton><span></span><WaoButton :disabled="kbSettingsBusy" @click="kbSettingsOpen = false">取消</WaoButton><WaoButton type="submit" form="knowledge-settings-form" variant="primary" :loading="kbSettingsBusy" :disabled="!kbSettings.name.trim()">保存</WaoButton></div></template>
     </SettingsDialogShell>
     <SettingsDialogShell v-if="moveDocId" title="移动文档" icon="ri-folder-transfer-line" width="480px" height="auto" appearance="compact" :close-disabled="treeSaveState === 'saving'" @close="moveDocId = null">
-      <form id="knowledge-move-form" class="knowledge-dialog-form" @submit.prevent="confirmMove"><label>目标分组<select v-model="moveFolderId" :disabled="treeSaveState === 'saving'"><option v-for="folder in kb.folders" :key="folder.id" :value="folder.id">{{ folder.name }}</option></select></label><p v-if="treeSaveState === 'error'" class="dialog-error" role="alert">{{ directoryError || '移动失败，请重试。' }}</p></form>
+      <form id="knowledge-move-form" class="knowledge-dialog-form" @submit.prevent="confirmMove"><div class="knowledge-field-group"><span class="kb-perm-label">目标分组</span><WaoSelect v-model="moveFolderId" :options="folderSelectOptions" :disabled="treeSaveState === 'saving'" aria-label="目标分组" /></div><p v-if="treeSaveState === 'error'" class="dialog-error" role="alert">{{ directoryError || '移动失败，请重试。' }}</p></form>
       <template #footer><div class="knowledge-dialog-actions"><WaoButton :disabled="treeSaveState === 'saving'" @click="moveDocId = null">取消</WaoButton><WaoButton type="submit" form="knowledge-move-form" variant="primary" :loading="treeSaveState === 'saving'" :disabled="!moveFolderId">移动</WaoButton></div></template>
     </SettingsDialogShell>
     <SettingsDialogShell v-if="newDocFolderId && templatePickerOpen" title="新建文档" description="选择空白文档，或复用已有模板的正文结构。" icon="ri-file-add-line" width="680px" height="auto" appearance="compact" :close-disabled="creatingDoc" @close="newDocFolderId = null; templatePickerOpen = false">
@@ -2169,7 +2283,10 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .editor-workspace .doc-scroll { display: flex; overflow: hidden; }
 .editor-workspace .doc-wrap { flex: 1; min-width: 0; min-height: 0; padding: 0; }
 .editor-workspace .doc-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.sheet-title { width: 220px; min-width: 60px; max-width: 100%; padding: var(--wao-space-1); border: 0; color: var(--wao-text); background: transparent; font: inherit; }
+.sheet-title { width: 240px; min-width: 60px; max-width: 100%; height: 30px; padding: 0 var(--wao-space-1); border: 1px solid transparent; border-radius: var(--wao-radius-control); color: var(--wao-text); background: transparent; font: inherit; font-weight: var(--wao-weight-heading); outline: none; transition: background .12s, border-color .12s; }
+.sheet-title:hover { background: var(--wao-bg-hover); }
+.sheet-title:focus { background: var(--wao-bg-card); border-color: var(--wao-line-control); }
+.sheet-title:focus-visible { border-color: var(--wao-primary); }
 
 .document-save-status { flex: 0 1 150px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
@@ -2311,10 +2428,11 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   border-bottom: 1px solid var(--wao-line);
 }
 .side-kb :deep(.resource-trigger) {
-  display: grid; place-items: center; padding: 0;
-  color: var(--wao-on-primary); background: var(--wao-success); font-size: var(--wao-font-title);
+  display: inline-grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0;
+  border-radius: var(--wao-radius-control);
+  color: var(--wao-on-primary); background: var(--wao-note-save); font-size: var(--wao-font-section); line-height: 1;
 }
-.side-kb :deep(.resource-trigger:hover) { background: var(--wao-success-strong); }
+.side-kb :deep(.resource-trigger:hover) { background: var(--wao-note-save-hover); }
 .side :is(button, select):focus-visible, .side :deep(.resource-trigger:focus-visible) {
   outline: 2px solid var(--wao-primary); outline-offset: -2px;
 }
@@ -2760,8 +2878,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   width: 100%;
   border: none;
   outline: none;
-  font-size: calc(var(--wao-font-reading) * 2);
-  font-weight: 700;
+  font-size: calc(var(--wao-font-doc) * 1.875);
+  font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
   background: none;
   padding: 2px 0;
@@ -2839,16 +2957,22 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   margin-top: var(--wao-space-3);
 }
 @media (hover: hover) and (min-width: 601px) {
-  .doc-scroll:not(.library-home-scroll) .doc-wrap:has(.doc-body) { padding-inline: clamp(48px, 7cqi, 100px); }
+  .doc-scroll:not(.library-home-scroll) .doc-wrap:has(.doc-body) { padding-inline: clamp(68px, 7.5cqi, 104px); }
 }
 .document-toolbar { max-height: 35dvh; overflow: auto; }
 .document-toolbar:empty { display: none; }
 .doc-body :deep(.md-body .tiptap) {
-  font-size: var(--wao-font-reading);
-  line-height: var(--wao-line-body);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-doc);
+  font-weight: var(--wao-weight-body);
+  line-height: var(--wao-line-doc);
   color: var(--wao-text);
   padding: 4px 0;
 }
+.doc-body :deep(.md-body h1) { font-size: 1.867em; }
+.doc-body :deep(.md-body h2) { font-size: 1.6em; }
+.doc-body :deep(.md-body h3) { font-size: 1.333em; }
+.doc-body :deep(.md-body h4) { font-size: 1.067em; }
 .doc-empty {
   margin-top: 26px;
   color: var(--wao-text-3);
@@ -2956,12 +3080,110 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   text-overflow: ellipsis;
 }
 .toc-item:hover {
-  color: var(--wao-primary-text);
-  border-left-color: var(--wao-primary);
+  color: var(--wao-note-save);
+  border-left-color: var(--wao-note-save);
 }
 .toc-item.sub { padding-left: 22px; font-size: var(--wao-font-caption); }
 .toc-item.deep { padding-left: 34px; font-size: var(--wao-font-caption); color: var(--wao-text-weak); }
-.toc-item.active { color: var(--wao-primary-text); border-left-color: var(--wao-primary); }
+.toc-item.active { color: var(--wao-note-save); border-left-color: var(--wao-note-save); font-weight: var(--wao-weight-heading); }
+
+/* 右侧迷你大纲刻度条（语雀风格） */
+.mini-outline {
+  position: absolute;
+  top: var(--wao-space-3);
+  right: 12px;
+  z-index: 25;
+}
+.mini-outline-bars {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: var(--wao-radius-control);
+  cursor: pointer;
+}
+.mini-bar {
+  display: block;
+  width: 16px;
+  height: 2px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-line-strong);
+  transition: background-color .14s ease, width .14s ease;
+}
+.mini-bar.sub { width: 12px; }
+.mini-bar.deep { width: 8px; }
+.mini-bar.active {
+  background: var(--wao-note-save);
+}
+.mini-outline-popover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 248px;
+  max-height: min(65vh, 460px);
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop-2);
+}
+.mini-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  padding: 2px 6px 8px;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+}
+.mini-outline-pin {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.mini-outline-pin:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.mini-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.mini-outline-item {
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+.mini-outline-item.sub { padding-left: 20px; color: var(--wao-text-3); }
+.mini-outline-item.deep { padding-left: 32px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.mini-outline-item:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.mini-outline-item.active {
+  color: var(--wao-note-save);
+  font-weight: var(--wao-weight-heading);
+}
 
 /* 文档模板弹窗 */
 .modal-backdrop { position: fixed; inset: 0; z-index: 1100; display: grid; place-items: center; padding: 20px; background: rgba(13, 17, 35, .56); backdrop-filter: blur(3px); }
@@ -3150,7 +3372,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .directory-row .folder-btn { gap: var(--wao-space-1); }
 .home-documents.home-directory-index { padding-left: 0; }
 .home-directory-index { --knowledge-tree-indent: 24px; }
-.home-directory-index :deep(.tree-node) { gap: var(--wao-space-1); font-size: var(--wao-font-reading); color: var(--wao-text); }
+.home-directory-index :deep(.tree-node) { gap: var(--wao-space-1); font-size: var(--wao-font-body); color: var(--wao-text); }
 .home-directory-index :deep(.tree-caret) { color: var(--wao-text-3); }
 .home-directory-index :deep(.node-title) { flex: 0 1 auto; }
 .home-document-leader { flex: 1; min-width: var(--wao-space-2); border-bottom: 1px dotted var(--wao-line-strong); }
@@ -3170,7 +3392,10 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .document-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 2px; color: var(--wao-text-3); font-size: var(--wao-font-caption); line-height: 1.6; }
 .reading-label { color: var(--wao-primary-text); }
 .compact-save-status { display: none; }
-@container document-pane (max-width: 980px) { .compact-save-status { display: inline-flex; flex-basis: 100%; } }
+@container document-pane (max-width: 980px) {
+  .compact-save-status { display: inline-flex; flex: 0 0 auto; width: 100%; }
+  .editor-workspace .compact-save-status { padding: 4px var(--wao-space-2); border-bottom: 1px solid var(--wao-divider); }
+}
 .doc-body :deep(h1), .doc-body :deep(h2), .doc-body :deep(h3) { scroll-margin-top: var(--wao-space-3); line-height: 1.5; }
 .toc-item.deep { color: var(--wao-text-3); }
 .toc-item { min-height: 32px; font-size: var(--wao-font-help); }
@@ -3221,6 +3446,34 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .knowledge-dialog-form label { display: grid; gap: var(--wao-space-1); color: var(--wao-text-2); font-size: var(--wao-font-help); }
 .knowledge-dialog-form :is(input, textarea, select) { width: 100%; min-width: 0; min-height: 40px; padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); color: var(--wao-text); background: var(--wao-bg-card); font: inherit; resize: vertical; }
 .knowledge-dialog-form :is(input, textarea, select):focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+.kb-perm-field, .knowledge-field-group { display: grid; gap: var(--wao-space-1); }
+.kb-perm-label { color: var(--wao-text-2); font-size: var(--wao-font-help); }
+.kb-perm-options { display: grid; gap: var(--wao-space-1); }
+.kb-perm-card {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px;
+  border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card); color: var(--wao-text); text-align: left; cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease;
+}
+.kb-perm-card:hover:not(:disabled) { border-color: var(--wao-line-strong); background: var(--wao-bg-hover); }
+.kb-perm-card.active { border-color: var(--wao-primary); background: var(--wao-primary-soft); }
+.kb-perm-card:disabled { opacity: .55; cursor: not-allowed; }
+.kb-perm-icon {
+  display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px;
+  border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+}
+.kb-perm-card.active .kb-perm-icon { background: var(--wao-bg-card); color: var(--wao-primary-text); }
+.kb-perm-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.kb-perm-copy b { font-size: var(--wao-font-body); font-weight: var(--wao-weight-heading); color: var(--wao-text); }
+.kb-perm-copy small { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
+.kb-perm-check { flex: none; font-size: var(--wao-font-card-title); color: var(--wao-text-faint); }
+.kb-perm-card.active .kb-perm-check { color: var(--wao-primary-text); }
+.side-kb :deep(.kb-switch) { flex: 1; min-width: 0; }
+.side-kb :deep(.kb-switch .wao-select-trigger) { border-color: transparent; background: transparent; padding-left: 4px; font-weight: var(--wao-weight-heading); }
+.side-kb :deep(.kb-switch .wao-select-trigger:hover) { background: var(--wao-bg-hover); }
+.home-tools :deep(.home-order-select .wao-select-trigger) { border-color: transparent; background: transparent; color: var(--wao-text-2); }
+.home-tools :deep(.home-order-select .wao-select-trigger:hover) { background: var(--wao-bg-hover); }
 .knowledge-dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--wao-space-1); }
 .knowledge-dialog-actions > span { flex: 1; }
 .dialog-error { margin: 0; color: var(--wao-danger-strong); overflow-wrap: anywhere; }

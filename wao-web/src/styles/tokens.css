@@ -15,6 +15,8 @@
   --wao-primary: #4358d6;
   --wao-primary-hover: #3a4cc2;
   --wao-primary-text: #3a4cc2;
+  --wao-link: #1677ff;
+  --wao-link-hover-bg: rgba(22, 119, 255, 0.1);
   --wao-primary-soft: #e7ebfa;
   --wao-primary-soft-2: #e9edfb;
   --wao-primary-tint: #f7f9fe;
@@ -92,10 +94,10 @@
   --wao-shadow-sm: var(--wao-shadow-card-hover);
   --wao-shadow-lg: var(--wao-shadow-modal);
 
-  /* 字体 */
+  /* 字体（与语雀一致：优先 PingFang SC，保证中英数字字形与粗细统一） */
   --wao-font:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
-    'Noto Sans SC', sans-serif;
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial,
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', sans-serif;
   --wao-font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   /* 圆角 */
@@ -112,6 +114,7 @@
   --wao-space-3: 24px;
   --wao-space-4: 32px;
   --wao-font-body: 14px;
+  --wao-font-doc: 15px;
   --wao-font-help: 13px;
   --wao-font-caption: 12px;
   --wao-font-card-title: 16px;
@@ -120,7 +123,9 @@
   --wao-font-reading: 16px;
   --wao-font-stat: 24px;
   --wao-line-body: 1.7;
+  --wao-line-doc: 1.74;
   --wao-line-heading: 1.4;
+  --wao-weight-body: 400;
   --wao-weight-heading: 600;
   --wao-control-height: 40px;
   --wao-mask-bg: #12223c70;
@@ -280,6 +285,8 @@
   --wao-primary: #5365d8;
   --wao-primary-hover: #5869d5;
   --wao-primary-text: #a4b0ff;
+  --wao-link: #58a6ff;
+  --wao-link-hover-bg: rgba(88, 166, 255, 0.16);
   --wao-primary-soft: #252b4d;
   --wao-primary-soft-2: #1e2442;
   --wao-primary-tint: #131624;

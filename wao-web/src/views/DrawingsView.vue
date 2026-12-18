@@ -99,7 +99,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean }>()
+const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -730,9 +730,13 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   const cached = cachedDrawings.get(id)
   const localFile = localDrawings()?.file(id)
   const summary = files.value.find(file => file.id === id)
-  const instant = localFile && (!summary || summary.revision === localFile.revision)
-    && !(restored.legacy && id === restored.active) && replayId !== id
-    ? { ...localFile, ...summary, sceneJson: localFile.sceneJson } : undefined
+  const preloaded = props.initialFile?.id === id && typeof props.initialFile.sceneJson === 'string'
+    ? props.initialFile : undefined
+  const instant = preloaded
+    ? { ...preloaded, ...summary, sceneJson: preloaded.sceneJson }
+    : localFile && (!summary || summary.revision === localFile.revision)
+      && !(restored.legacy && id === restored.active) && replayId !== id
+      ? { ...localFile, ...summary, sceneJson: localFile.sceneJson } : undefined
   const remoteRequest = (async () => {
     if (instant) return { file: instant, local: true }
     if (replayId === id) await replaying

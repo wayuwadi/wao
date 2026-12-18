@@ -73,12 +73,12 @@ it('独立入口只加载草图，关闭前等待编辑器保存，失败后可�
   const signal = vi.fn()
   const server = serveDrawingWindow(token, { drawing: 'selected', sidebar: false }, signal)
   const prepare = vi.fn().mockRejectedValueOnce(Error('版本冲突')).mockResolvedValue({})
-  vi.doMock('@/views/DrawingsView.vue', () => ({ default: {
-    props: ['initialSidebarCollapsed'],
+  vi.doMock('@/views/DrawingsGalleryView.vue', () => ({ default: {
+    props: ['detachedWindow', 'initialDrawingId'],
     setup(_: unknown, { expose }: { expose: (value: object) => void }) {
       expose({ prepareWindowMove: prepare })
     },
-    template: '<div class="editor">{{ $route.query.drawing }} {{ initialSidebarCollapsed }}</div>',
+    template: '<div class="editor">{{ $route.query.drawing }} {{ detachedWindow }}</div>',
   } }))
   const adapter = http.defaults.adapter
   const title = document.title
@@ -105,6 +105,6 @@ it('独立入口只加载草图，关闭前等待编辑器保存，失败后可�
     document.title = title
     document.body.inert = false
     document.body.innerHTML = ''
-    vi.doUnmock('@/views/DrawingsView.vue')
+    vi.doUnmock('@/views/DrawingsGalleryView.vue')
   }
 })

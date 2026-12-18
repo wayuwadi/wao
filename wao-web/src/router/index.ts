@@ -279,6 +279,10 @@ const router = createRouter({
           meta: { module: 'drawings', tabKind: 'module' },
         },
         {
+          path: 'drawings-new',
+          redirect: { name: 'drawings' },
+        },
+        {
           path: 'tianren',
           name: 'tianren',
           component: () => import('@/views/TianrenView.vue'),

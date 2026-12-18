@@ -33,6 +33,7 @@ import { copyImageWithToast } from '@/utils/imageClipboard'
 import { absoluteUrl, fileShareUrl } from '@/utils/share'
 import { toast } from '@/composables/toast'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
@@ -1130,22 +1131,24 @@ onBeforeUnmount(() => {
           :placeholder="searchLabel"
         />
       </label>
-      <label v-if="tab === 'files'" class="resource-select">
+      <div v-if="tab === 'files'" class="resource-select">
         <span>类型</span>
-        <select v-model="browse.fileType" aria-label="文件类型" @change="resetCurrentPage">
-          <option v-for="category in fileCategories" :key="category.id" :value="category.id">
-            {{ category.label }}
-          </option>
-        </select>
-      </label>
-      <label class="resource-select">
+        <WaoSelect v-model="browse.fileType" size="compact" aria-label="文件类型" :options="fileCategories.map(category => ({ value: category.id, label: category.label }))" @change="resetCurrentPage" />
+      </div>
+      <div class="resource-select">
         <span>排序</span>
-        <select v-model="sort" aria-label="资源排序">
-          <option value="recent">{{ tab === 'pages' ? '最近更新' : '最近上传' }}</option>
-          <option value="name">名称 A–Z</option>
-          <option v-if="tab !== 'pages'" value="size">大小从大到小</option>
-        </select>
-      </label>
+        <WaoSelect
+          v-model="sort"
+          size="compact"
+          align="end"
+          aria-label="资源排序"
+          :options="[
+            { value: 'recent', label: tab === 'pages' ? '最近更新' : '最近上传' },
+            { value: 'name', label: '名称 A–Z' },
+            ...(tab !== 'pages' ? [{ value: 'size', label: '大小从大到小' }] : []),
+          ]"
+        />
+      </div>
       <WaoButton
         class="resource-refresh"
         variant="ghost"

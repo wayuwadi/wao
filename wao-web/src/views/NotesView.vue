@@ -3,6 +3,7 @@ import { useUiStore } from '@/stores/ui'
 import KnowledgeCollectDialog from '@/components/knowledge/KnowledgeCollectDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import { usePreferenceStore } from '@/stores/preferences'
 import { useNoteDisplayPreferences } from '@/composables/noteDisplayPreferences'
 import NoteOriginalReader from '@/components/notes/NoteOriginalReader.vue'
@@ -1526,16 +1527,16 @@ onMounted(() => { void loadPins(); void loadTagColors() })
                 <div class="filter-group filter-group-tags"><strong>标签</strong><div class="filter-options filter-tag-options"><button type="button" class="filter-tag-pill" :aria-pressed="selectedTag === ''" @click="selectedTag = ''">全部</button><button type="button" class="filter-tag-pill" :aria-pressed="selectedTag === null" @click="selectedTag = null">无标签</button><button v-for="tag in availableTags" :key="tag" type="button" :aria-pressed="selectedTag === tag" class="tag-option" @click="selectedTag = tag"><TaskLabelChip :tag="tag" /></button></div></div>
                 <div class="filter-group"><strong>图片</strong><div class="filter-options"><button v-for="option in [{ value: 'all', label: '全部' }, { value: 'yes', label: '有图' }, { value: 'no', label: '无图' }]" :key="option.value" type="button" :aria-pressed="imageFilter === option.value" @click="imageFilter = option.value as typeof imageFilter">{{ option.label }}</button></div></div>
                 <div class="filter-group"><strong>更新时间</strong><div class="filter-options"><button v-for="option in [{ value: 'all', label: '不限' }, { value: 'today', label: '今天' }, { value: 'yesterday', label: '昨天' }, { value: 'earlier', label: '以前' }]" :key="option.value" type="button" :aria-pressed="timeFilter === option.value" @click="timeFilter = option.value as typeof timeFilter">{{ option.label }}</button></div></div>
-                <div class="filter-group"><strong>排序</strong><select v-model="sort" aria-label="小记排序"><option value="updatedDesc">最近更新</option><option value="createdDesc">最近创建</option><option value="updatedAsc">最早更新</option></select></div>
+                <div class="filter-group"><strong>排序</strong><WaoSelect v-model="sort" size="compact" :options="[{ value: 'updatedDesc', label: '最近更新' }, { value: 'createdDesc', label: '最近创建' }, { value: 'updatedAsc', label: '最早更新' }]" aria-label="小记排序" /></div>
                 <div class="filter-group"><strong>查看</strong><div class="filter-options"><button type="button" :aria-pressed="discoveryMode === 'notes'" @click="selectDiscoveryMode('notes')">小记</button><button type="button" :aria-pressed="discoveryMode === 'saved'" @click="selectDiscoveryMode('saved')">已收藏的发现</button><button type="button" :aria-pressed="discoveryMode === 'legacy'" @click="selectDiscoveryMode('legacy')">旧版生成内容</button></div></div>
                 <div class="filter-footer"><button type="button" :aria-expanded="addingTag" @click="toggleTagForm('add')"><i class="ri-add-line" aria-hidden="true" />新增标签</button><button type="button" :aria-expanded="managingTags" @click="toggleTagForm('manage')"><i class="ri-price-tag-3-line" aria-hidden="true" />管理标签</button><button type="button" class="filter-reset" @click="resetFilters">清除筛选</button></div>
                 <div v-if="managingTags" class="new-tag-form tag-manage-panel" aria-label="标签管理">
                   <div class="tag-manage-row">
-                    <select ref="tagSelector" v-model="sourceTag" aria-label="待处理标签" :disabled="tagSaving"><option value="">选择标签</option><option v-for="tag in availableTags" :key="tag" :value="tag">{{ tag }}</option></select>
+                    <WaoSelect v-model="sourceTag" size="compact" placeholder="选择标签" :options="[{ value: '', label: '选择标签' }, ...availableTags.map(tag => ({ value: tag, label: tag }))]" aria-label="待处理标签" :disabled="tagSaving" />
                     <button type="button" class="tag-delete-btn" :disabled="tagSaving || !sourceTag" @click="manageTag(false)">删除标签（保留文章）</button>
                   </div>
                   <div class="tag-manage-row">
-                    <select v-model="targetTag" aria-label="合并到标签" :disabled="tagSaving"><option value="">合并到…</option><option v-for="tag in availableTags.filter(item => item !== sourceTag)" :key="tag" :value="tag">{{ tag }}</option></select>
+                    <WaoSelect v-model="targetTag" size="compact" placeholder="合并到…" :options="[{ value: '', label: '合并到…' }, ...availableTags.filter(item => item !== sourceTag).map(tag => ({ value: tag, label: tag }))]" aria-label="合并到标签" :disabled="tagSaving" />
                     <button type="button" class="tag-primary-btn" :disabled="tagSaving || !sourceTag || !targetTag || sourceTag === targetTag" @click="manageTag(true)">{{ tagSaving ? '保存中…' : '合并标签' }}</button>
                   </div>
                   <span v-if="tagManagementError" class="error" role="alert">{{ tagManagementError }}</span>

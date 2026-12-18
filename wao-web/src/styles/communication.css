@@ -83,7 +83,6 @@
   overflow-y: auto;
   min-height: 0;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .im-clip {
   display: block;

@@ -27,6 +27,7 @@ import { copyImageWithToast } from '@/utils/imageClipboard'
 import { absoluteUrl, fileShareUrl } from '@/utils/share'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -638,16 +639,19 @@ function refreshAll() {
             <i class="ri-eraser-line" />
           </button>
           <span class="push" />
-          <select v-model="browse.category" aria-label="资料类型" @change="reset">
-            <option v-for="f in filters" :key="f.id" :value="f.id">{{ f.label }}</option>
-          </select>
-          <select v-model="browse.sort" aria-label="资料排序" @change="reset">
-            <option value="recent">
-              {{ browse.scope === 'recent' ? '最近使用' : '最近更新' }}
-            </option>
-            <option value="name">名称</option>
-            <option value="size">大小</option>
-          </select>
+          <WaoSelect v-model="browse.category" size="compact" align="end" aria-label="资料类型" :options="filters.map(f => ({ value: f.id, label: f.label }))" @change="reset" />
+          <WaoSelect
+            v-model="browse.sort"
+            size="compact"
+            align="end"
+            aria-label="资料排序"
+            :options="[
+              { value: 'recent', label: browse.scope === 'recent' ? '最近使用' : '最近更新' },
+              { value: 'name', label: '名称' },
+              { value: 'size', label: '大小' },
+            ]"
+            @change="reset"
+          />
           <button
             :title="browse.grid ? '列表视图' : '网格视图'"
             @click="browse.grid = !browse.grid"

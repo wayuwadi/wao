@@ -5,6 +5,7 @@ import { freezeNoteAiInput, retainNoteAiResult, type NoteAiOrigin, type NoteSour
 import { editorSearchRanges, type EditorSearchRange } from '@/utils/contentSearch'
 import { replaceEditorSearchRanges } from '@/utils/editorSearchReplace'
 import { indentEditorSelection } from '@/utils/editorIndent'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 /**
  * 所见即所得的描述编辑器 —— 全项目文字描述输入的统一控件。
  *
@@ -1470,6 +1471,7 @@ function shouldShowSelection({ editor: e, from, to, state }: MenuContext) {
   if (!e.isFocused && !selectionMenuEl.value?.contains(document.activeElement)) return false
   if (e.state.selection instanceof CellSelection) return props.advanced && multipleCells(e)
   if (e.isActive('codeBlock') || (e.isActive('table') && from === to)) return false
+  if (hoveredLink.value && from === to && e.isActive('link')) return false
   const text = from !== to && state.doc.textBetween(from, to, '\n').trim().length > 0
   return text || (props.linkControls && e.isActive('link'))
 }
@@ -1746,7 +1748,19 @@ interface LinkDialog {
   error: string
 }
 
+interface HoveredLink {
+  href: string
+  from: number
+  to: number
+  x: number
+  y: number
+  copied: boolean
+}
+
 const linkDialog = ref<LinkDialog | null>(null)
+const hoveredLink = ref<HoveredLink | null>(null)
+let hoveredLinkHideTimer: number | null = null
+let hoveredLinkCopyTimer: number | null = null
 const linkSelectionActive = ref(false)
 const imageWidthInput = ref('')
 const imageHeightInput = ref('')
@@ -1911,13 +1925,136 @@ function dismissLinkEditor(event: Event) {
   linkDialog.value = null
 }
 
-function openActiveLink() {
-  const href = editor.value?.getAttributes('link').href
-  const safeHref = typeof href === 'string' ? normalizedLinkUrl(href) : null
-  if (safeHref) window.open(safeHref, '_blank', 'noopener,noreferrer')
+function openLinkUrl(href: string) {
+  const safeHref = normalizedLinkUrl(href)
+  if (!safeHref) return
+  if (/^https?:\/\//i.test(safeHref) && window.waoOpenExternalLink) {
+    void window.waoOpenExternalLink(safeHref)
+    return
+  }
+  window.open(safeHref, '_blank', 'noopener,noreferrer')
 }
 
-/** 可编辑区原生点击链接：阻止当前页跳转，选中整段供返回后编辑，并安全新开窗口。 */
+function openActiveLink() {
+  const href = editor.value?.getAttributes('link').href
+  if (typeof href === 'string') openLinkUrl(href)
+}
+
+function clearHoveredLinkTimers() {
+  if (hoveredLinkHideTimer !== null) {
+    window.clearTimeout(hoveredLinkHideTimer)
+    hoveredLinkHideTimer = null
+  }
+  if (hoveredLinkCopyTimer !== null) {
+    window.clearTimeout(hoveredLinkCopyTimer)
+    hoveredLinkCopyTimer = null
+  }
+}
+
+function hideHoveredLinkNow() {
+  clearHoveredLinkTimers()
+  hoveredLink.value = null
+}
+
+function cancelHideHoveredLink() {
+  if (hoveredLinkHideTimer !== null) {
+    window.clearTimeout(hoveredLinkHideTimer)
+    hoveredLinkHideTimer = null
+  }
+}
+
+function scheduleHideHoveredLink() {
+  cancelHideHoveredLink()
+  hoveredLinkHideTimer = window.setTimeout(() => {
+    hoveredLink.value = null
+    hoveredLinkHideTimer = null
+  }, 180)
+}
+
+function onEditorContentMouseOver(event: MouseEvent) {
+  if (props.readonly || !(props.linkControls || props.advanced) || linkDialog.value) return
+  const target = event.target
+  const link = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null
+  const e = editor.value
+  if (!link || !e) {
+    if (hoveredLink.value) scheduleHideHoveredLink()
+    return
+  }
+  const href = normalizedLinkUrl(link.getAttribute('href') ?? '')
+  if (!href) return
+  cancelHideHoveredLink()
+  let from = 0
+  let to = 0
+  try {
+    from = e.view.posAtDOM(link, 0)
+    to = e.view.posAtDOM(link, link.childNodes.length)
+  } catch {
+    return
+  }
+  const rect = link.getBoundingClientRect()
+  const toolbarWidth = 176
+  const x = Math.max(8, Math.min(rect.left, window.innerWidth - toolbarWidth - 8))
+  const y = rect.bottom + 46 > window.innerHeight ? Math.max(8, rect.top - 42) : rect.bottom + 6
+  hoveredLink.value = {
+    href,
+    from,
+    to,
+    x,
+    y,
+    copied: hoveredLink.value?.href === href ? hoveredLink.value.copied : false,
+  }
+}
+
+function openHoveredLink() {
+  const item = hoveredLink.value
+  if (!item) return
+  openLinkUrl(item.href)
+  hideHoveredLinkNow()
+}
+
+function editHoveredLink() {
+  const item = hoveredLink.value
+  const e = editor.value
+  if (!item || !e) return
+  hideHoveredLinkNow()
+  try {
+    e.chain().setTextSelection({ from: item.from, to: item.to }).extendMarkRange('link').run()
+  } catch {
+    // 若位置已变更，仍尝试以当前光标打开编辑
+  }
+  void openLinkEditor()
+}
+
+async function copyHoveredLink() {
+  const item = hoveredLink.value
+  if (!item) return
+  await copyText(item.href)
+  if (!hoveredLink.value || hoveredLink.value.href !== item.href) return
+  hoveredLink.value = { ...hoveredLink.value, copied: true }
+  if (hoveredLinkCopyTimer !== null) window.clearTimeout(hoveredLinkCopyTimer)
+  hoveredLinkCopyTimer = window.setTimeout(() => {
+    if (hoveredLink.value) hoveredLink.value = { ...hoveredLink.value, copied: false }
+    hoveredLinkCopyTimer = null
+  }, 1500)
+}
+
+function unlinkHoveredLink() {
+  const item = hoveredLink.value
+  const e = editor.value
+  if (!item || !e) return
+  hideHoveredLinkNow()
+  try {
+    e.chain().focus().setTextSelection({ from: item.from, to: item.to }).extendMarkRange('link').unsetLink().run()
+  } catch {
+    removeActiveLink()
+  }
+}
+
+watch(() => props.readonly, (ro) => { if (ro) hideHoveredLinkNow() })
+watch(linkDialog, (dialog) => { if (dialog) hideHoveredLinkNow() })
+onBeforeUnmount(() => { clearHoveredLinkTimers() })
+
+/** 点击链接直接在新窗口/浏览器打开；桌面端优先交由系统浏览器打开。 */
 function onEditorContentClick(event: MouseEvent) {
   const target = event.target
   // EditorContent 的外层会撑满编辑框。点击正文末尾以下的空白区域时，
@@ -1928,19 +2065,24 @@ function onEditorContentClick(event: MouseEvent) {
   }
   const link = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null
   const e = editor.value
-  if (!link || !e || props.readonly) return
-  event.preventDefault()
+  if (!link || !e) return
   const href = normalizedLinkUrl(link.getAttribute('href') ?? '')
   if (!href) return
-  try {
-    const from = e.view.posAtDOM(link, 0)
-    const to = e.view.posAtDOM(link, link.childNodes.length)
-    e.chain().setTextSelection({ from, to }).extendMarkRange('link').run()
-  } catch {
-    // 即使第三方节点视图无法反查位置，打开链接仍是确定且安全的用户动作。
+  if (props.readonly) {
+    if (/^https?:\/\//i.test(href) && window.waoOpenExternalLink) {
+      event.preventDefault()
+      void window.waoOpenExternalLink(href)
+    }
+    return
   }
-  if (event.ctrlKey || event.metaKey || (!props.linkControls && !props.advanced)) window.open(href, '_blank', 'noopener,noreferrer')
-  else e.commands.focus(undefined, { scrollIntoView: false })
+  // 拖拽划选文字经过链接时不误触发跳转
+  const domSelection = window.getSelection()
+  if (domSelection && !domSelection.isCollapsed && domSelection.toString().trim().length > 0 && !event.metaKey && !event.ctrlKey) {
+    return
+  }
+  event.preventDefault()
+  hideHoveredLinkNow()
+  openLinkUrl(href)
 }
 
 function setImageScale(percent: 25 | 50 | 75 | 100) {
@@ -2052,6 +2194,13 @@ const shell = ref<HTMLElement | null>(null)
 const imagePicker = ref<HTMLInputElement | null>(null)
 const filePicker = ref<HTMLInputElement | null>(null)
 const blockPosition = ref(-1)
+const blockHeadingLevel = ref<number | null>(null)
+function onBlockNodeChange({ node, pos }: { node: { type?: { name?: string }; attrs?: { level?: number } } | null; pos: number }) {
+  blockPosition.value = pos
+  blockHeadingLevel.value = node?.type?.name === 'heading' && typeof node.attrs?.level === 'number'
+    ? node.attrs.level
+    : null
+}
 const blockInsertPosition = ref<number | null>(null)
 const slashOpen = ref(false)
 const slashMenuEl = ref<HTMLElement | null>(null)
@@ -2714,7 +2863,7 @@ function onEditorKeydown(event: KeyboardEvent) {
     imageMenuRequested.value = true
   }
   if (event.key === 'Escape') {
-    if (linkDialog.value || tableMenu.value || findOpen.value || helpOpen.value) {
+    if (linkDialog.value || tableMenu.value || findOpen.value || helpOpen.value || toolbarOverflowOpen.value) {
       event.preventDefault()
       event.stopPropagation()
     }
@@ -2722,6 +2871,7 @@ function onEditorKeydown(event: KeyboardEvent) {
     closeTableMenu()
     hideSelectionMenu()
     slashOpen.value = false
+    toolbarOverflowOpen.value = false
     findOpen.value = false
     helpOpen.value = false
     return
@@ -2787,6 +2937,13 @@ function dismissTransientUi() {
   return true
 }
 
+const blockTypeOptions = computed(() => [
+  { value: 'paragraph', label: '正文' },
+  ...(props.allowH1 ? [{ value: 'h1', label: '一级标题' }] : []),
+  { value: 'h2', label: '二级标题' },
+  { value: 'h3', label: '三级标题' },
+  { value: 'h4', label: '四级标题' },
+])
 function setBlockType(value: string) {
   const chain = editor.value?.chain().focus()
   if (!chain) return
@@ -2854,10 +3011,130 @@ const peerMarks = computed(() => {
     })
 })
 
+interface ToolbarTrailingItem {
+  id: string
+  title: string
+  ariaLabel: string
+  icon: string
+  label?: string
+  active?: boolean
+  ariaPressed?: boolean
+  ariaExpanded?: boolean
+  ariaControls?: string
+  preventMouseDown?: boolean
+  width: number
+  run: () => void
+}
+const toolbarEl = ref<HTMLElement | null>(null)
+const toolbarCoreEl = ref<HTMLElement | null>(null)
+const toolbarOverflowEl = ref<HTMLElement | null>(null)
+const toolbarVisibleCount = ref(Number.POSITIVE_INFINITY)
+const toolbarOverflowOpen = ref(false)
+let toolbarResizeObserver: ResizeObserver | null = null
+
+const toolbarTrailingItems = computed<ToolbarTrailingItem[]>(() => {
+  const e = editor.value
+  if (!e) return []
+  const items: ToolbarTrailingItem[] = [
+    { id: 'align-left', title: '左对齐', ariaLabel: '左对齐', icon: 'ri-align-left', active: e.isActive({ textAlign: 'left' }), ariaPressed: e.isActive({ textAlign: 'left' }), width: 34, run: () => e.chain().focus().setTextAlign('left').run() },
+    { id: 'align-center', title: '居中', ariaLabel: '居中', icon: 'ri-align-center', active: e.isActive({ textAlign: 'center' }), ariaPressed: e.isActive({ textAlign: 'center' }), width: 34, run: () => e.chain().focus().setTextAlign('center').run() },
+    { id: 'align-right', title: '右对齐', ariaLabel: '右对齐', icon: 'ri-align-right', active: e.isActive({ textAlign: 'right' }), ariaPressed: e.isActive({ textAlign: 'right' }), width: 34, run: () => e.chain().focus().setTextAlign('right').run() },
+    { id: 'bullet-list', title: '无序列表', ariaLabel: '无序列表', icon: 'ri-list-unordered', active: e.isActive('bulletList'), ariaPressed: e.isActive('bulletList'), width: 34, run: () => e.chain().focus().toggleBulletList().run() },
+    { id: 'ordered-list', title: '有序列表', ariaLabel: '有序列表', icon: 'ri-list-ordered-2', active: e.isActive('orderedList'), ariaPressed: e.isActive('orderedList'), width: 34, run: () => e.chain().focus().toggleOrderedList().run() },
+    { id: 'task-list', title: '任务列表', ariaLabel: '任务列表', icon: 'ri-list-check-3', active: e.isActive('taskList'), ariaPressed: e.isActive('taskList'), width: 34, run: () => toggleTaskList() },
+    { id: 'link', title: '链接', ariaLabel: '链接', icon: 'ri-link', width: 34, run: () => toggleLinkFromToolbar() },
+    { id: 'screenshot', title: '截图并插入', ariaLabel: '截图并插入', icon: 'ri-scissors-cut-line', width: 34, run: () => { void insertScreenshot() } },
+    { id: 'image', title: '图片', ariaLabel: '图片', icon: 'ri-image-add-line', width: 34, run: () => chooseImage() },
+  ]
+  if (!props.compact) {
+    items.push({ id: 'table', title: '表格', ariaLabel: '表格', icon: 'ri-table-2', width: 34, run: () => insertTable() })
+  }
+  if (e.isActive('table')) {
+    items.push({ id: 'delete-table', title: '删除整个表格（可撤销）', ariaLabel: '删除当前表格', icon: 'ri-delete-bin-line', label: '删除表格', preventMouseDown: true, width: 92, run: () => runTableAction('deleteTable') })
+  }
+  items.push(
+    { id: 'insert-more', title: '更多内容块（输入 / 也可打开）', ariaLabel: '更多内容块（输入 / 也可打开）', icon: 'ri-add-circle-line', ariaExpanded: slashOpen.value && !slashFromInput.value, ariaControls: slashMenuId, width: 34, run: () => toggleInsertMenu() },
+    { id: 'find', title: '查找替换（Ctrl/⌘+F）', ariaLabel: '查找替换', icon: 'ri-search-line', ariaExpanded: findOpen.value, width: 34, run: () => (findOpen.value ? closeSearch() : openSearch()) },
+    { id: 'clear-format', title: '清除格式', ariaLabel: '清除格式', icon: 'ri-format-clear', width: 34, run: () => clearFormatting() },
+    { id: 'help', title: '快捷键帮助（Ctrl/⌘+/）', ariaLabel: '快捷键帮助（Ctrl/⌘+/）', icon: 'ri-question-line', width: 34, run: () => { helpOpen.value = true } },
+  )
+  return items
+})
+
+const visibleTrailingTools = computed(() =>
+  props.toolbarTarget ? toolbarTrailingItems.value.slice(0, toolbarVisibleCount.value) : toolbarTrailingItems.value,
+)
+const overflowTrailingTools = computed(() =>
+  props.toolbarTarget && toolbarVisibleCount.value < toolbarTrailingItems.value.length
+    ? toolbarTrailingItems.value.slice(toolbarVisibleCount.value)
+    : [],
+)
+
+function measureToolbarOverflow() {
+  if (!props.toolbarTarget || !toolbarEl.value) {
+    toolbarVisibleCount.value = Number.POSITIVE_INFINITY
+    toolbarOverflowOpen.value = false
+    return
+  }
+  const totalWidth = toolbarEl.value.clientWidth
+  if (totalWidth <= 0) return
+  const coreWidth = toolbarCoreEl.value?.offsetWidth ?? 0
+  const available = Math.max(0, totalWidth - 24 - coreWidth - 6)
+  const items = toolbarTrailingItems.value
+  const needed = items.reduce((sum, item) => sum + item.width, 0)
+  if (needed <= available) {
+    toolbarVisibleCount.value = items.length
+    toolbarOverflowOpen.value = false
+    return
+  }
+  const budget = Math.max(0, available - 38)
+  let used = 0
+  let count = 0
+  for (const item of items) {
+    if (used + item.width > budget) break
+    used += item.width
+    count++
+  }
+  toolbarVisibleCount.value = count
+}
+
+function dismissToolbarOverflow(event: Event) {
+  if (!toolbarOverflowOpen.value) return
+  const target = event.target as Node | null
+  if (target && toolbarOverflowEl.value?.contains(target)) return
+  toolbarOverflowOpen.value = false
+}
+
+function runOverflowTool(item: ToolbarTrailingItem) {
+  toolbarOverflowOpen.value = false
+  item.run()
+}
+
+watch([toolbarEl, () => props.toolbarTarget], ([el, target]) => {
+  toolbarResizeObserver?.disconnect()
+  toolbarResizeObserver = null
+  if (!el || !target) {
+    toolbarVisibleCount.value = Number.POSITIVE_INFINITY
+    toolbarOverflowOpen.value = false
+    return
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    toolbarResizeObserver = new ResizeObserver(measureToolbarOverflow)
+    toolbarResizeObserver.observe(el)
+  }
+  void nextTick(measureToolbarOverflow)
+}, { flush: 'post' })
+
+watch(() => toolbarTrailingItems.value.length, () => {
+  if (props.toolbarTarget) void nextTick(measureToolbarOverflow)
+})
+
 watch(() => props.peers, scheduleMeasure, { deep: true })
 onMounted(() => {
   scheduleMeasure()
   window.addEventListener('resize', scheduleMeasure)
+  window.addEventListener('resize', measureToolbarOverflow)
+  document.addEventListener('pointerdown', dismissToolbarOverflow, true)
   document.addEventListener('pointerdown', dismissSlashMenu, true)
   document.addEventListener('scroll', dismissSlashMenu, true)
   window.addEventListener('resize', dismissSlashMenu)
@@ -3224,9 +3501,13 @@ watch(
 onBeforeUnmount(() => {
   invalidateExternalUploads()
   clearUploadedLocalImagePreviews()
+  toolbarResizeObserver?.disconnect()
+  toolbarResizeObserver = null
   clearTimeout(findTimer)
   searchCache = null
   window.removeEventListener('resize', scheduleMeasure)
+  window.removeEventListener('resize', measureToolbarOverflow)
+  document.removeEventListener('pointerdown', dismissToolbarOverflow, true)
   document.removeEventListener('pointerdown', dismissSlashMenu, true)
   document.removeEventListener('scroll', dismissSlashMenu, true)
   window.removeEventListener('resize', dismissSlashMenu)
@@ -3287,36 +3568,43 @@ onBeforeUnmount(() => {
         <span>编辑工具</span>
         <i :class="toolbarOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>
       </button>
-    <div v-show="toolbarTarget || toolbarOpen" class="advanced-toolbar" role="toolbar" aria-label="文档格式工具栏" @mousedown="preserveToolbarSelection" @keydown="onToolbarKeydown">
-      <button type="button" title="撤销" :disabled="!editor.can().undo()" @click="editor.chain().focus().undo().run()" aria-label="撤销"><i class="ri-arrow-go-back-line" aria-hidden="true"></i></button>
-      <button type="button" title="重做" :disabled="!editor.can().redo()" @click="editor.chain().focus().redo().run()" aria-label="重做"><i class="ri-arrow-go-forward-line" aria-hidden="true"></i></button>
-      <span class="tool-sep"></span>
-      <select aria-label="段落样式" :value="editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : editor.isActive('heading', { level: 4 }) ? 'h4' : 'paragraph'" @change="setBlockType(($event.target as HTMLSelectElement).value)">
-        <option value="paragraph">正文</option><option v-if="allowH1" value="h1">一级标题</option><option value="h2">二级标题</option><option value="h3">三级标题</option><option value="h4">四级标题</option>
-      </select>
-      <button type="button" title="粗体" :class="{ active: editor.isActive('bold') }" :aria-pressed="editor.isActive('bold')" @click="editor.chain().focus().toggleBold().run()" aria-label="粗体"><i class="ri-bold" aria-hidden="true"></i></button>
-      <button type="button" title="斜体" :class="{ active: editor.isActive('italic') }" :aria-pressed="editor.isActive('italic')" @click="editor.chain().focus().toggleItalic().run()" aria-label="斜体"><i class="ri-italic" aria-hidden="true"></i></button>
-      <button type="button" title="下划线" :class="{ active: editor.isActive('underline') }" :aria-pressed="editor.isActive('underline')" @click="editor.chain().focus().toggleUnderline().run()" aria-label="下划线"><i class="ri-underline" aria-hidden="true"></i></button>
-      <button type="button" title="删除线" :class="{ active: editor.isActive('strike') }" :aria-pressed="editor.isActive('strike')" @click="editor.chain().focus().toggleStrike().run()" aria-label="删除线"><i class="ri-strikethrough" aria-hidden="true"></i></button>
-      <button type="button" title="行内代码" :class="{ active: editor.isActive('code') }" :aria-pressed="editor.isActive('code')" @click="editor.chain().focus().toggleCode().run()" aria-label="行内代码"><i class="ri-code-line" aria-hidden="true"></i></button>
-      <details class="tool-palette"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div><button v-for="color in COLOR_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`文字颜色 ${color}`" @click="editor.chain().focus().setColor(color).run()"></button></div></details>
-      <details class="tool-palette"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div><button v-for="color in HIGHLIGHT_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`高亮颜色 ${color}`" @click="editor.chain().focus().toggleHighlight({ color }).run()"></button></div></details>
-      <span class="tool-sep"></span>
-      <button type="button" title="左对齐" :class="{ active: editor.isActive({ textAlign: 'left' }) }" :aria-pressed="editor.isActive({ textAlign: 'left' })" @click="editor.chain().focus().setTextAlign('left').run()" aria-label="左对齐"><i class="ri-align-left" aria-hidden="true"></i></button>
-      <button type="button" title="居中" :class="{ active: editor.isActive({ textAlign: 'center' }) }" :aria-pressed="editor.isActive({ textAlign: 'center' })" @click="editor.chain().focus().setTextAlign('center').run()" aria-label="居中"><i class="ri-align-center" aria-hidden="true"></i></button>
-      <button type="button" title="右对齐" :class="{ active: editor.isActive({ textAlign: 'right' }) }" :aria-pressed="editor.isActive({ textAlign: 'right' })" @click="editor.chain().focus().setTextAlign('right').run()" aria-label="右对齐"><i class="ri-align-right" aria-hidden="true"></i></button>
-      <button type="button" title="无序列表" :class="{ active: editor.isActive('bulletList') }" :aria-pressed="editor.isActive('bulletList')" @click="editor.chain().focus().toggleBulletList().run()" aria-label="无序列表"><i class="ri-list-unordered" aria-hidden="true"></i></button>
-      <button type="button" title="有序列表" :class="{ active: editor.isActive('orderedList') }" :aria-pressed="editor.isActive('orderedList')" @click="editor.chain().focus().toggleOrderedList().run()" aria-label="有序列表"><i class="ri-list-ordered-2" aria-hidden="true"></i></button>
-      <button type="button" title="任务列表" :class="{ active: editor.isActive('taskList') }" :aria-pressed="editor.isActive('taskList')" @click="toggleTaskList" aria-label="任务列表"><i class="ri-list-check-3" aria-hidden="true"></i></button>
-      <button type="button" title="链接" @click="toggleLinkFromToolbar" aria-label="链接"><i class="ri-link" aria-hidden="true"></i></button>
-      <button type="button" title="截图并插入" @click="insertScreenshot" aria-label="截图并插入"><i class="ri-scissors-cut-line" aria-hidden="true"></i></button>
-      <button type="button" title="图片" @click="chooseImage" aria-label="图片"><i class="ri-image-add-line" aria-hidden="true"></i></button>
-      <button v-if="!compact" type="button" title="表格" @click="insertTable" aria-label="表格"><i class="ri-table-2" aria-hidden="true"></i></button>
-      <button v-if="editor.isActive('table')" type="button" title="删除整个表格（可撤销）" aria-label="删除当前表格" @mousedown.prevent @click="runTableAction('deleteTable')"><i class="ri-delete-bin-line" aria-hidden="true"></i><span>删除表格</span></button>
-      <button type="button" title="更多内容块（输入 / 也可打开）" :aria-expanded="slashOpen && !slashFromInput" :aria-controls="slashMenuId" @click="toggleInsertMenu" aria-label="更多内容块（输入 / 也可打开）"><i class="ri-add-circle-line" aria-hidden="true"></i></button>
-      <button type="button" title="查找替换（Ctrl/⌘+F）" aria-label="查找替换" :aria-expanded="findOpen" @click="findOpen ? closeSearch() : openSearch()"><i class="ri-search-line" aria-hidden="true"></i></button>
-      <button type="button" title="清除格式" @click="clearFormatting" aria-label="清除格式"><i class="ri-format-clear" aria-hidden="true"></i></button>
-      <button type="button" title="快捷键帮助（Ctrl/⌘+/）" @click="helpOpen = true" aria-label="快捷键帮助（Ctrl/⌘+/）"><i class="ri-question-line" aria-hidden="true"></i></button>
+    <div v-show="toolbarTarget || toolbarOpen" ref="toolbarEl" class="advanced-toolbar" role="toolbar" aria-label="文档格式工具栏" @mousedown="preserveToolbarSelection" @keydown="onToolbarKeydown">
+      <div ref="toolbarCoreEl" class="toolbar-core">
+        <button type="button" title="撤销" :disabled="!editor.can().undo()" @click="editor.chain().focus().undo().run()" aria-label="撤销"><i class="ri-arrow-go-back-line" aria-hidden="true"></i></button>
+        <button type="button" title="重做" :disabled="!editor.can().redo()" @click="editor.chain().focus().redo().run()" aria-label="重做"><i class="ri-arrow-go-forward-line" aria-hidden="true"></i></button>
+        <span class="tool-sep"></span>
+        <WaoSelect
+          class="toolbar-block-select"
+          size="compact"
+          preserve-focus
+          menu-width="148px"
+          aria-label="段落样式"
+          :model-value="editor.isActive('heading', { level: 1 }) ? 'h1' : editor.isActive('heading', { level: 2 }) ? 'h2' : editor.isActive('heading', { level: 3 }) ? 'h3' : editor.isActive('heading', { level: 4 }) ? 'h4' : 'paragraph'"
+          :options="blockTypeOptions"
+          @change="setBlockType"
+        />
+        <button type="button" title="粗体" :class="{ active: editor.isActive('bold') }" :aria-pressed="editor.isActive('bold')" @click="editor.chain().focus().toggleBold().run()" aria-label="粗体"><i class="ri-bold" aria-hidden="true"></i></button>
+        <button type="button" title="斜体" :class="{ active: editor.isActive('italic') }" :aria-pressed="editor.isActive('italic')" @click="editor.chain().focus().toggleItalic().run()" aria-label="斜体"><i class="ri-italic" aria-hidden="true"></i></button>
+        <button type="button" title="下划线" :class="{ active: editor.isActive('underline') }" :aria-pressed="editor.isActive('underline')" @click="editor.chain().focus().toggleUnderline().run()" aria-label="下划线"><i class="ri-underline" aria-hidden="true"></i></button>
+        <button type="button" title="删除线" :class="{ active: editor.isActive('strike') }" :aria-pressed="editor.isActive('strike')" @click="editor.chain().focus().toggleStrike().run()" aria-label="删除线"><i class="ri-strikethrough" aria-hidden="true"></i></button>
+        <button type="button" title="行内代码" :class="{ active: editor.isActive('code') }" :aria-pressed="editor.isActive('code')" @click="editor.chain().focus().toggleCode().run()" aria-label="行内代码"><i class="ri-code-line" aria-hidden="true"></i></button>
+        <details class="tool-palette"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div><button v-for="color in COLOR_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`文字颜色 ${color}`" @click="editor.chain().focus().setColor(color).run()"></button></div></details>
+        <details class="tool-palette"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div><button v-for="color in HIGHLIGHT_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`高亮颜色 ${color}`" @click="editor.chain().focus().toggleHighlight({ color }).run()"></button></div></details>
+        <span v-if="visibleTrailingTools.length" class="tool-sep"></span>
+      </div>
+      <button v-for="item in visibleTrailingTools" :key="item.id" type="button" :title="item.title" :aria-label="item.ariaLabel" :class="{ active: item.active }" :aria-pressed="item.ariaPressed" :aria-expanded="item.ariaExpanded" :aria-controls="item.ariaControls" @mousedown="item.preventMouseDown ? $event.preventDefault() : undefined" @click="item.run()">
+        <i :class="item.icon" aria-hidden="true"></i><span v-if="item.label">{{ item.label }}</span>
+      </button>
+      <div v-if="overflowTrailingTools.length" ref="toolbarOverflowEl" class="toolbar-overflow">
+        <button type="button" class="toolbar-overflow-toggle" :class="{ active: toolbarOverflowOpen }" title="展开更多工具" aria-label="更多格式工具" :aria-expanded="toolbarOverflowOpen" @mousedown.prevent @click="toolbarOverflowOpen = !toolbarOverflowOpen">
+          <i class="ri-arrow-right-double-line" aria-hidden="true"></i>
+        </button>
+        <div v-if="toolbarOverflowOpen" class="toolbar-overflow-panel" role="group" aria-label="收起的格式工具">
+          <button v-for="item in overflowTrailingTools" :key="item.id" type="button" :title="item.title" :aria-label="item.ariaLabel" :class="{ active: item.active }" :aria-pressed="item.ariaPressed" :aria-expanded="item.ariaExpanded" :aria-controls="item.ariaControls" @mousedown="item.preventMouseDown ? $event.preventDefault() : undefined" @click="runOverflowTool(item)">
+            <i :class="item.icon" aria-hidden="true"></i><span v-if="item.label">{{ item.label }}</span>
+          </button>
+        </div>
+      </div>
       <template v-if="$slots['toolbar-options']"><span class="tool-sep"></span><slot name="toolbar-options" /></template>
     </div>
     </div>
@@ -3383,10 +3671,10 @@ onBeforeUnmount(() => {
             <button type="button" title="添加到待办" aria-label="添加到待办" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" class="selection-task" @mousedown.prevent @click="addSelectionTask"><i class="ri-checkbox-circle-line" aria-hidden="true"></i></button>
             <button type="button" title="润色选中文字" aria-label="润色选中文字" v-if="selectionActionsEnabled && selectedText && !linkSelectionActive" @mousedown.prevent @click="startPolish"><i class="ri-magic-line" aria-hidden="true"></i></button>
             <button type="button" class="selection-generate" title="根据选中文字生图" aria-label="生图" v-if="selectionImage && selectedText && !linkSelectionActive" @mousedown.prevent @click="startSelectionImage"><i class="ri-image-add-line" aria-hidden="true"></i><span>生图</span></button>
-            <button v-if="selectionCanLink" type="button" :title="linkSelectionActive ? '编辑链接' : '添加链接'" :aria-label="linkSelectionActive ? '编辑链接' : '添加链接'" @mousedown.prevent @click="openLinkEditor"><i class="ri-link" aria-hidden="true"></i></button>
-            <button type="button" title="在新窗口打开链接" aria-label="在新窗口打开链接" v-if="selectionCanLink && linkSelectionActive" @mousedown.prevent @click="openActiveLink"><i class="ri-external-link-line" aria-hidden="true"></i></button>
+            <button v-if="selectionCanLink && linkSelectionActive" type="button" title="在新窗口打开链接" aria-label="在新窗口打开链接" @mousedown.prevent @click="openActiveLink"><i class="ri-external-link-line" aria-hidden="true"></i></button>
+            <button v-if="selectionCanLink" type="button" :title="linkSelectionActive ? '编辑链接' : '添加链接'" :aria-label="linkSelectionActive ? '编辑链接' : '添加链接'" @mousedown.prevent @click="openLinkEditor"><i :class="linkSelectionActive ? 'ri-pencil-line' : 'ri-link'" aria-hidden="true"></i></button>
             <button v-if="selectionCanLink && linkSelectionActive" type="button" aria-label="复制链接" title="复制链接" @mousedown.prevent @click="copyText(editor.getAttributes('link').href)"><i class="ri-file-copy-line" /></button>
-            <button type="button" title="移除链接" aria-label="移除链接" v-if="selectionCanLink && linkSelectionActive" @mousedown.prevent @click="removeActiveLink"><i class="ri-link-unlink-m" aria-hidden="true"></i></button>
+            <button v-if="selectionCanLink && linkSelectionActive" type="button" title="移除链接" aria-label="移除链接" @mousedown.prevent @click="removeActiveLink"><i class="ri-link-unlink-m" aria-hidden="true"></i></button>
             <template v-if="advanced && multipleCells(editor)"><span class="selection-divider" aria-hidden="true"></span>
             <button v-for="action in tableActions" :key="action.command" type="button" :title="action.label" :aria-label="action.label" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i></button>
             </template>
@@ -3456,11 +3744,33 @@ onBeforeUnmount(() => {
         @compositionstart="composing = true"
         @compositionend="composing = false; editor && updateSlashMenu(editor)"
         @click="onEditorContentClick"
+        @mouseover="onEditorContentMouseOver"
+        @mouseleave="scheduleHideHoveredLink"
+        @scroll.passive="hideHoveredLinkNow"
       />
-      <DragHandle v-if="editor && advanced && !readonly" :editor="editor" :on-node-change="({ pos }) => blockPosition = pos" class="block-drag-handle">
+      <DragHandle v-if="editor && advanced && !readonly" :editor="editor" :on-node-change="onBlockNodeChange" class="block-drag-handle" :data-heading-level="blockHeadingLevel || undefined">
+        <span v-if="blockHeadingLevel" class="block-heading-badge" aria-hidden="true">H{{ blockHeadingLevel }}</span>
         <button type="button" aria-label="在此块后插入内容" title="插入内容" @mousedown.prevent @click.stop="insertAtBlock"><i class="ri-add-line" aria-hidden="true"></i></button>
         <span class="block-grip" title="拖动调整段落顺序" aria-hidden="true"><i class="ri-draggable"></i></span>
       </DragHandle>
+      <Teleport to="body">
+        <div
+          v-if="hoveredLink && !readonly && !linkDialog"
+          class="link-hover-toolbar"
+          role="toolbar"
+          aria-label="链接操作"
+          :style="{ left: `${hoveredLink.x}px`, top: `${hoveredLink.y}px`, zIndex: menuZIndex + 1 }"
+          @mouseenter="cancelHideHoveredLink"
+          @mouseleave="scheduleHideHoveredLink"
+          @mousedown.prevent
+        >
+          <button type="button" title="在浏览器打开链接" aria-label="在浏览器打开链接" @click="openHoveredLink"><i class="ri-external-link-line" aria-hidden="true"></i></button>
+          <button type="button" title="编辑链接" aria-label="编辑链接" @click="editHoveredLink"><i class="ri-pencil-line" aria-hidden="true"></i></button>
+          <button type="button" :title="hoveredLink.copied ? '已复制链接' : '复制链接'" aria-label="复制链接" @click="copyHoveredLink"><i :class="hoveredLink.copied ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true"></i></button>
+          <span class="link-hover-sep" aria-hidden="true"></span>
+          <button type="button" title="取消链接" aria-label="取消链接" @click="unlinkHoveredLink"><i class="ri-link-unlink-m" aria-hidden="true"></i></button>
+        </div>
+      </Teleport>
       <Teleport to="body">
       <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
         <div v-if="!slashFromInput" class="slash-search"><i class="ri-search-line" aria-hidden="true"></i><input ref="slashSearchInput" v-model="slashQuery" aria-label="搜索内容块" placeholder="搜索内容块…" role="combobox" aria-autocomplete="list" aria-expanded="true" :aria-controls="slashMenuId" :aria-activedescendant="filteredSlashActions[slashIndex] ? `${slashMenuId}-${filteredSlashActions[slashIndex]!.id}` : undefined" @input="slashIndex = 0" /></div>
@@ -3856,7 +4166,11 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-pop);
 }
 .editor-tools.docked { position: relative; margin: 0; }
-.docked .advanced-toolbar { margin: 0; border: 0; border-bottom: 1px solid var(--wao-divider); border-radius: 0; box-shadow: none; padding: 5px 12px; }
+.docked .advanced-toolbar { position: relative; flex-wrap: nowrap; margin: 0; border: 0; border-bottom: 1px solid var(--wao-divider); border-radius: 0; box-shadow: none; padding: 5px 12px; }
+.toolbar-core { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.editor-tools:not(.docked) .toolbar-core { display: contents; }
+.toolbar-overflow { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; margin-left: auto; }
+.toolbar-overflow-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 4px 6px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
 .toolbar-toggle {
   display: flex;
   align-items: center;
@@ -3910,6 +4224,8 @@ onBeforeUnmount(() => {
 .advanced-toolbar button:disabled { opacity: .35; cursor: default; }
 .advanced-toolbar :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .advanced-toolbar select { min-width: 76px; padding: 0 7px; }
+.advanced-toolbar :deep(.toolbar-block-select .wao-select-trigger) { min-width: 88px; border-color: transparent; background: transparent; padding: 0 6px 0 8px; }
+.advanced-toolbar :deep(.toolbar-block-select .wao-select-trigger:hover) { background: var(--wao-bg-hover); border-color: transparent; }
 .tool-sep { width: 1px; height: 20px; margin: 0 3px; background: var(--wao-divider); }
 .tool-palette { position: relative; }
 .tool-palette summary { display: grid; place-items: center; list-style: none; }
@@ -4621,12 +4937,18 @@ onBeforeUnmount(() => {
 .md-body :deep(.tiptap) {
   outline: none;
   padding: 7px 9px;
+  font-family: var(--wao-font);
   font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-body);
   line-height: var(--wao-line-body);
   color: var(--wao-text);
   caret-color: var(--wao-text);
   overflow-wrap: anywhere;
   min-height: inherit;
+}
+.md-body :deep(strong),
+.md-body :deep(b) {
+  font-weight: var(--wao-weight-heading);
 }
 .md.ro .md-body :deep(.tiptap) {
   padding: 0;
@@ -4766,11 +5088,17 @@ onBeforeUnmount(() => {
 }
 .md-body :deep(blockquote > :last-child) { margin-bottom: 0; }
 .md-body :deep(a) {
-  color: var(--wao-primary-text);
+  color: var(--wao-link);
   text-decoration: none;
+  border-radius: var(--wao-radius-checkbox);
+  padding: 1px 2px;
+  margin: 0 -2px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 .md-body :deep(a:hover) {
-  text-decoration: underline;
+  background: var(--wao-link-hover-bg);
+  text-decoration: none;
 }
 .md-body :deep(img) {
   max-width: 100%;
@@ -4813,6 +5141,54 @@ onBeforeUnmount(() => {
 .link-editor-popover .link-dialog h2 { font-size:var(--wao-font-section); }
 .selection-menu.link-actions { background:var(--wao-bg-card); color:var(--wao-text); border:1px solid var(--wao-line-control); box-shadow:var(--wao-shadow-pop); border-radius:var(--wao-radius-control); }
 .selection-menu.link-actions button:hover { background:var(--wao-bg-hover); }
+.link-hover-toolbar {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-pop);
+}
+.link-hover-toolbar::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 10px;
+}
+.link-hover-toolbar button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.link-hover-toolbar button:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.link-hover-toolbar .ri-check-line {
+  color: var(--wao-note-save);
+}
+.link-hover-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--wao-line);
+  flex: none;
+}
 .md-body :deep(table) { color:var(--wao-text); }
 .md-body :deep(td),.md-body :deep(th) { position:relative; padding:var(--wao-space-1); border-color:var(--wao-line); }
 .md-body :deep(td p),.md-body :deep(th p) { margin:0; min-height:1.5em; }
@@ -4825,7 +5201,50 @@ onBeforeUnmount(() => {
    where possible, so a change of focus never moves the text. */
 .md-editor-wrap.block-controls { margin-inline-start: calc(-1 * var(--editor-outset, 0px)); }
 .block-controls .md-body { position: relative; padding-inline-start: 44px; }
-.block-drag-handle { display: flex; align-items: center; padding-right: 2px; color: var(--wao-text-3); cursor: grab; }
+.block-drag-handle { position: relative; display: flex; align-items: center; height: 24px; padding-right: 2px; color: var(--wao-text-3); cursor: grab; }
+.block-drag-handle[data-heading-level='1'] { margin-top: 7px; }
+.block-drag-handle[data-heading-level='2'] { margin-top: 5px; }
+.block-drag-handle[data-heading-level='3'] { margin-top: 2px; }
+.block-heading-badge {
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 0;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--wao-text-faint);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+.md-editor-wrap:not(.block-controls) .md-body :deep(:is(h1, h2, h3, h4)) {
+  position: relative;
+}
+.md-editor-wrap:not(.block-controls) .md-body :deep(:is(h1, h2, h3, h4)::before) {
+  position: absolute;
+  right: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--wao-text-faint);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.md-editor-wrap:not(.block-controls) .md-body :deep(h1::before) { content: 'H1'; }
+.md-editor-wrap:not(.block-controls) .md-body :deep(h2::before) { content: 'H2'; }
+.md-editor-wrap:not(.block-controls) .md-body :deep(h3::before) { content: 'H3'; }
+.md-editor-wrap:not(.block-controls) .md-body :deep(h4::before) { content: 'H4'; }
+.md-editor-wrap:not(.block-controls) .md-body :deep(:is(h1, h2, h3, h4):hover::before) {
+  opacity: 1;
+}
 .block-drag-handle button, .block-grip {
   display: grid;
   place-items: center;

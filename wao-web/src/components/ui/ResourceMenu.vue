@@ -44,11 +44,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', close))
   </Teleport>
 </template>
 <style scoped>
-.resource-trigger { flex: 0 0 28px; width: 28px; height: 28px; border: 0; border-radius: 6px; color: var(--wao-text-2); background: transparent; cursor: pointer; }
+.resource-trigger { display: inline-grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--wao-radius-control); color: var(--wao-text-2); background: transparent; line-height: 1; cursor: pointer; }
+.resource-trigger i { display: block; line-height: 1; }
 .resource-trigger:hover { background: var(--wao-bg-hover); }
 .resource-mask { position: fixed; inset: 0; z-index: 1000; }
-.resource-menu { position: fixed; z-index: 1001; width: 220px; max-height: calc(100dvh - 24px); overflow: auto; padding: 6px; border: 1px solid var(--wao-line); border-radius: 10px; background: var(--wao-bg-card); box-shadow: 0 8px 30px #0002; }
-.resource-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; border: 0; border-radius: 6px; padding: 8px 12px; background: transparent; color: var(--wao-text); cursor: pointer; text-align: left; }
+.resource-menu { position: fixed; z-index: 1001; width: 212px; max-height: calc(100dvh - 24px); overflow: auto; padding: 6px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-nav); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
+.resource-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; border: 0; border-radius: var(--wao-radius-control); padding: 6px 10px; background: transparent; color: var(--wao-text); font-size: var(--wao-font-body); cursor: pointer; text-align: left; }
 .resource-menu button:hover,.resource-menu button:focus-visible { background: var(--wao-bg-hover); }
 .resource-menu .danger { color: var(--wao-danger-strong); }
 </style>

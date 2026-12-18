@@ -12,6 +12,7 @@ import { usePresence } from '@/stores/presence'
 import type { PresenceMode } from '@/api/presence'
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import NoteAiSettingsForm from '@/components/notes/NoteAiSettingsForm.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -594,14 +595,23 @@ async function bindFeishu() {
                     <button type="button" class="btn-ghost sm" @click="presence.retry">重新读取</button>
                   </div>
                 </div>
-                <select id="presence-mode" class="value-select" :disabled="!presence.policy || presence.saving"
-                  :value="presence.policy?.mode ?? ''" @change="presence.save(($event.target as HTMLSelectElement).value as PresenceMode)">
-                  <option v-if="!presence.policy" value="">{{ presence.error ? '暂不可用' : '读取中…' }}</option>
-                  <option value="FULL">WAO 和电脑活跃状态</option>
-                  <option value="WAO">仅 WAO 活跃状态</option>
-                  <option value="ONLINE">仅在线或离线</option>
-                  <option value="HIDDEN">隐藏状态</option>
-                </select>
+                <WaoSelect
+                  id="presence-mode"
+                  class="settings-select"
+                  size="compact"
+                  :disabled="!presence.policy || presence.saving"
+                  :model-value="presence.policy?.mode ?? ''"
+                  :placeholder="presence.error ? '暂不可用' : '读取中…'"
+                  :options="[
+                    { value: 'FULL', label: 'WAO 和电脑活跃状态' },
+                    { value: 'WAO', label: '仅 WAO 活跃状态' },
+                    { value: 'ONLINE', label: '仅在线或离线' },
+                    { value: 'HIDDEN', label: '隐藏状态' },
+                  ]"
+                  align="end"
+                  aria-label="在线状态"
+                  @change="presence.save($event as PresenceMode)"
+                />
               </div>
             </template>
             <template v-else-if="section.id === 'common'">
@@ -620,7 +630,7 @@ async function bindFeishu() {
               </div>
               <div class="pref-row" data-field="surface">
                 <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label><div class="pref-desc">主题与底色在当前设备上立即生效。</div></div>
-                <select id="surface-theme" v-model="theme.surface.value" class="value-select"><option value="mist">雾蓝灰</option><option value="neutral">中性灰</option></select>
+                <WaoSelect id="surface-theme" v-model="theme.surface.value" class="settings-select" size="compact" align="end" aria-label="工作区底色" :options="[{ value: 'mist', label: '雾蓝灰' }, { value: 'neutral', label: '中性灰' }]" />
               </div>
               <PageLayoutPreference :key="session.userId" data-field="layout" />
               <div class="control-style-preferences" data-field="controls">
@@ -674,16 +684,16 @@ async function bindFeishu() {
                   <div class="pref-name">庆祝动画</div>
                   <div class="pref-desc">创建任务或项目、完成任务时播放。跨设备保存，开启后立即预览。</div>
                 </div>
-                <select
+                <WaoSelect
                   v-model="personalPreferenceForm.celebration"
-                  class="value-select"
+                  class="settings-select"
+                  size="compact"
+                  align="end"
                   aria-label="庆祝动画"
                   :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
-                  @change="savePersonalPreference('celebration', personalPreferenceForm.celebration)"
-                >
-                  <option value="细腻纸屑">细腻纸屑</option>
-                  <option value="关闭">关闭</option>
-                </select>
+                  :options="[{ value: '细腻纸屑', label: '细腻纸屑' }, { value: '关闭', label: '关闭' }]"
+                  @change="savePersonalPreference('celebration', $event as Celebration)"
+                />
                 <span v-if="personalPreferenceSaving === 'celebration'" class="row-saving">保存中…</span>
               </div>
             </template>
@@ -693,16 +703,16 @@ async function bindFeishu() {
                   <div class="pref-name">每周起始日</div>
                   <div class="pref-desc">按当前成员跨设备保存，立即影响日程与「本周」分组。</div>
                 </div>
-                <select
+                <WaoSelect
                   v-model="personalPreferenceForm.weekStart"
-                  class="value-select"
+                  class="settings-select"
+                  size="compact"
+                  align="end"
                   aria-label="每周起始日"
                   :disabled="!!personalPreferenceSaving || preferences.loading || !preferences.loaded || !!preferences.loadError"
-                  @change="savePersonalPreference('weekStart', personalPreferenceForm.weekStart)"
-                >
-                  <option value="周一">周一</option>
-                  <option value="周日">周日</option>
-                </select>
+                  :options="[{ value: '周一', label: '周一' }, { value: '周日', label: '周日' }]"
+                  @change="savePersonalPreference('weekStart', $event as WeekStart)"
+                />
                 <span v-if="personalPreferenceSaving === 'weekStart'" class="row-saving">保存中…</span>
               </div>
             </template>
@@ -1327,6 +1337,7 @@ async function bindFeishu() {
 }
 .value-select:focus { border-color: var(--wao-primary); outline: none; box-shadow: 0 0 0 3px var(--wao-primary-soft); }
 .value-select:disabled { opacity: .6; cursor: wait; }
+.settings-select { flex: 0 0 auto; min-width: 132px; }
 .row-saving { color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
 .personal-preference-save-error { border-top: 1px solid var(--wao-divider-2); }
 .language-boundary { padding-top: 12px; }

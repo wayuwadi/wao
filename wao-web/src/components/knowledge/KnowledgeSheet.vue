@@ -20,6 +20,15 @@ let generation = 0
 let mounted = false
 let acceptedContent = ''
 let lastSnapshot = ''
+const DEFAULT_SHEET_FONT_FAMILY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif"
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(item => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
+}
 function teardown() {
   subscription?.dispose(); subscription = null
   workbook = null
@@ -32,7 +41,7 @@ function publish() {
   if (serialized === lastSnapshot) return
   lastSnapshot = serialized
   const content = workbookContent(snapshot)
-  acceptedContent = JSON.stringify(content)
+  acceptedContent = canonicalJson(content)
   emit('change', content)
 }
 async function load() {
@@ -40,19 +49,66 @@ async function load() {
   loading.value = true; error.value = ''
   try {
     const snapshot = readWorkbook(props.content, `kb-${props.documentId ?? 'workbook'}`)
-    const [{ createUniver, LocaleType, CommandType, mergeLocales }, { UniverSheetsCorePreset }, { default: zhCN }, { UniverSheetsFilterPreset }, { default: filterZhCN }, { UniverSheetsSortPreset }, { default: sortZhCN }] = await loadSheetRuntime()
+    const [presetsMod, { UniverSheetsCorePreset }, { default: zhCN }, { UniverSheetsFilterPreset }, { default: filterZhCN }, { UniverSheetsSortPreset }, { default: sortZhCN }] = await loadSheetRuntime()
+    const { createUniver, LocaleType, CommandType, mergeLocales } = presetsMod
+    const defaultTheme = Object.prototype.hasOwnProperty.call(presetsMod, 'defaultTheme') ? presetsMod.defaultTheme : undefined
+    const defaultStyles = Object.prototype.hasOwnProperty.call(presetsMod, 'DEFAULT_STYLES') ? presetsMod.DEFAULT_STYLES : undefined
+    if (defaultStyles && typeof defaultStyles === 'object') defaultStyles.ff = DEFAULT_SHEET_FONT_FAMILY
     if (!mounted || token !== generation || !host.value) return
     subscription?.dispose(); subscription = null
     if (workbook) instance?.univerAPI.disposeUnit(workbook.getId())
     workbook = null
+    const sheetTheme = defaultTheme
+      ? {
+          ...defaultTheme,
+          primary: {
+            ...defaultTheme.primary,
+            50: '#EEF3FF',
+            100: '#E1EAFF',
+            500: '#3370FF',
+            600: '#245BDB',
+          },
+          gray: {
+            ...defaultTheme.gray,
+            50: '#F5F6F7',
+            100: '#EDEFF2',
+            200: '#E4E6EB',
+          },
+        }
+      : undefined
     // Keep Univer's workbook focus registration: direct typing relies on it to
     // enter cell editing and commit on Enter (not just update the formula bar).
-    instance ??= createUniver({ locale: LocaleType.ZH_CN, locales: { [LocaleType.ZH_CN]: mergeLocales(zhCN, filterZhCN, sortZhCN) }, darkMode: effective.value === 'dark',
-      presets: [UniverSheetsCorePreset({ container: host.value, header: true, ribbonType: 'grid', toolbar: true, formulaBar: true, footer: { sheetBar: true, statisticBar: true, zoomSlider: true, menus: true } }), UniverSheetsFilterPreset(), UniverSheetsSortPreset()] })
+    instance ??= createUniver({
+      locale: LocaleType.ZH_CN,
+      locales: { [LocaleType.ZH_CN]: mergeLocales(zhCN, filterZhCN, sortZhCN) },
+      theme: sheetTheme,
+      darkMode: effective.value === 'dark',
+      presets: [
+        UniverSheetsCorePreset({
+          container: host.value,
+          header: true,
+          ribbonType: 'simple',
+          toolbar: true,
+          formulaBar: true,
+          footer: { sheetBar: true, statisticBar: true, zoomSlider: true, menus: true },
+          menu: {
+            'sheet.menu.paste': { hidden: true },
+            'sheet.command.set-range-font-family': { hidden: true },
+            'sheet.command.set-range-font-increase': { hidden: true },
+            'sheet.command.set-range-font-decrease': { hidden: true },
+            'sheet.command.set-shrink-to-fit': { hidden: true },
+            'sheet.command.set-text-rotation': { hidden: true },
+            'sheet.command.add-range-protection-from-toolbar': { hidden: true },
+          },
+        }),
+        UniverSheetsFilterPreset(),
+        UniverSheetsSortPreset(),
+      ],
+    })
     workbook = instance.univerAPI.createWorkbook(snapshot as IWorkbookData)
     await workbook.getWorkbookPermission().setMode(props.disabled ? 'viewer' : 'owner')
     if (!mounted || token !== generation || !workbook) return
-    acceptedContent = JSON.stringify(props.content)
+    acceptedContent = canonicalJson(props.content)
     lastSnapshot = JSON.stringify(workbook.save())
     subscription = workbook.onCommandExecuted(command => { if (command.type === CommandType.MUTATION) publish() })
   } catch (cause) {
@@ -65,7 +121,7 @@ async function flush() {
   publish()
 }
 watch(() => [props.documentId, props.content] as const, ([id, value], [previousId]) => {
-  if (mounted && (id !== previousId || JSON.stringify(value) !== acceptedContent)) void load()
+  if (mounted && (id !== previousId || canonicalJson(value) !== acceptedContent)) void load()
 })
 watch(() => props.disabled, () => { if (mounted) void load() })
 watch(effective, value => instance?.univerAPI.toggleDarkMode(value === 'dark'))
@@ -96,7 +152,11 @@ defineExpose({ flush, exportExcel })
 </template>
 <style scoped>
 .knowledge-sheet { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
-.sheet-engine { flex: 1; width: 100%; min-height: 0; overflow: hidden; }
+.sheet-engine { flex: 1; width: 100%; min-height: 0; overflow: hidden; font-family: var(--wao-font); }
+.sheet-engine :deep([data-u-comp="ribbon-header-menu"]:empty) { display: none; }
+.sheet-engine :deep(:has(> [data-u-comp="ribbon-toolbar"])) { height: 38px; padding-inline: var(--wao-space-1); background: var(--wao-bg-card); border-bottom-color: var(--wao-line); }
+.sheet-engine :deep([data-u-comp="ribbon-toolbar"] > div) { gap: 4px; padding-inline: 6px; }
+.sheet-engine :deep(footer) { border-top: 1px solid var(--wao-line); background: var(--wao-bg-card); }
 .sheet-hidden { visibility: hidden; }
 .sheet-state { padding: var(--wao-space-2); color: var(--wao-text); }
 .sheet-state button { margin-left: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); padding: var(--wao-space-1); }

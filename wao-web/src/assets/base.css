@@ -58,6 +58,25 @@ select,
 button {
   font-family: inherit;
 }
+select:not([multiple]):not([size]):not([class*="univer-"]) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  border-radius: var(--wao-radius-control);
+  background-color: var(--wao-bg-card);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.5 6.25L8 9.75L11.5 6.25' stroke='%238890A0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease;
+}
+select:not([multiple]):not([size]):not([class*="univer-"]):hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+}
+select:not([multiple]):not([size]):not([class*="univer-"]):focus-visible {
+  border-color: var(--wao-primary);
+}
 input::placeholder,
 textarea::placeholder {
   color: var(--wao-text-faint);
@@ -82,21 +101,26 @@ button:disabled {
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--wao-line-strong);
+  background-color: transparent;
   border-radius: 6px;
   border: 3px solid transparent;
   background-clip: content-box;
+}
+*:hover::-webkit-scrollbar-thumb,
+[data-scroll-indicator='active']::-webkit-scrollbar-thumb {
+  background-color: var(--wao-line-strong);
+}
+*:hover::-webkit-scrollbar-thumb:hover {
+  background-color: var(--wao-text-faint);
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-[data-scroll-indicator='idle']::-webkit-scrollbar-thumb {
-  background-color: transparent;
-}
 @supports not selector(::-webkit-scrollbar) {
-  [data-scroll-indicator] { scrollbar-color: var(--wao-line-strong) transparent; }
-  [data-scroll-indicator='idle'] { scrollbar-color: transparent transparent; }
+  * { scrollbar-color: transparent transparent; }
+  *:hover,
+  [data-scroll-indicator='active'] { scrollbar-color: var(--wao-line-strong) transparent; }
 }
 
 /* 手机使用滑动浏览，避免桌面滚动条挤占正文和快捷标签。 */

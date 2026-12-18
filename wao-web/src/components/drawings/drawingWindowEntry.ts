@@ -10,12 +10,12 @@ import { http } from '@/api/http'
 import { useSessionStore } from '@/stores/session'
 import { toast } from '@/composables/toast'
 import ToastHost from '@/components/ui/ToastHost.vue'
-import DrawingsView from '@/views/DrawingsView.vue'
+import DrawingsGalleryView from '@/views/DrawingsGalleryView.vue'
 import { connectDrawingWindow } from './drawingWindowBridge'
 
 export async function mountDrawingWindow(token: string, protect: (save: () => Promise<boolean>) => void) {
   const quick = ref(false)
-  const editor = ref<InstanceType<typeof DrawingsView>>()
+  const editor = ref<InstanceType<typeof DrawingsGalleryView>>()
   let closing = false
   async function save() {
     try {
@@ -52,11 +52,11 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
     ? '/node_modules/@excalidraw/excalidraw/dist/prod/' : import.meta.env.BASE_URL + 'assets/' })
   applyPersonalActionIcons(document.documentElement.style)
   const pinia = createPinia()
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: DrawingsView }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: DrawingsGalleryView }] })
   const app = createApp(() => [
     h(RouterView, null, {
       default: ({ Component }: { Component: VNode }) =>
-        cloneVNode(Component, { ref: editor, initialSidebarCollapsed: context.sidebar === false }, true),
+        cloneVNode(Component, { ref: editor, detachedWindow: true, initialDrawingId: context.drawing || '' }, true),
     }),
     h(ToastHost),
   ])

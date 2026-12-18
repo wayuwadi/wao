@@ -127,9 +127,10 @@ watch(() => props.tabs, async (tabs, previous) => {
 <style scoped>
 .drawing-tabs {
   display: flex;
+  align-items: center;
   flex-shrink: 0;
   gap: 4px;
-  padding: 2px var(--wao-space-1);
+  padding: 4px var(--wao-space-1);
   border-bottom: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
   min-inline-size: 0;
@@ -138,6 +139,7 @@ watch(() => props.tabs, async (tabs, previous) => {
 .tab-page {
   flex: none;
   inline-size: 28px;
+  min-block-size: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--wao-radius-control);
@@ -150,22 +152,33 @@ watch(() => props.tabs, async (tabs, previous) => {
 .tab-page:hover:enabled { background: var(--wao-bg-hover); }
 .drawing-tab {
   display: flex;
+  align-items: center;
   min-inline-size: 0;
   flex: 0 1 auto;
-  max-inline-size: 15rem;
+  max-inline-size: 16rem;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
+  color: var(--wao-text-2);
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.drawing-tab:hover:not(.selected) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .drawing-tab.selected {
-  background: var(--wao-primary-soft);
+  border-color: var(--wao-line);
+  background: var(--wao-bg-card);
   color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+  box-shadow: var(--wao-shadow-card);
 }
 .drawing-tab button {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-inline-size: 0;
   min-block-size: 28px;
-  padding: 0 var(--wao-space-1);
+  padding: 0 6px 0 var(--wao-space-1);
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -175,13 +188,24 @@ watch(() => props.tabs, async (tabs, previous) => {
   cursor: pointer;
 }
 .drawing-tab [role="tab"] { flex: 1 1 auto; overflow: hidden; }
-.drawing-tab i { flex: none; }
-.drawing-tab button:hover { background: var(--wao-bg-hover); }
+.drawing-tab i { flex: none; font-size: var(--wao-font-help); }
 .drawing-tab button[data-detaching] { cursor: grabbing; background: var(--wao-primary-soft); }
 .drawing-tab button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .drawing-tab button[aria-disabled='true'] { cursor: wait; }
 .drawing-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drawing-tab .tab-close { flex-shrink: 0; justify-content: center; inline-size: 28px; }
+.drawing-tab .tab-close {
+  flex-shrink: 0;
+  justify-content: center;
+  inline-size: 24px;
+  min-block-size: 24px;
+  margin-right: 2px;
+  padding: 0;
+  color: var(--wao-text-3);
+}
+.drawing-tab .tab-close:hover { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+@media (hover: hover) and (pointer: fine) {
+  .drawing-tab:not(.selected):not(:hover):not(:focus-within) .tab-close { opacity: 0; }
+}
 @media (pointer: coarse) {
   .tab-page { inline-size: 44px; }
   .drawing-tab button { min-block-size: 44px; }

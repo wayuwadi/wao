@@ -213,8 +213,9 @@ describe('知识库详情目录体验', () => {
     useDataStore().kbs.find(kb => kb.id === 'k3')!.ownerId = 'm1'
     const wrapper = await mountView('/kb/k3', true)
     await wrapper.get('.library-star').trigger('click')
-    expect(wrapper.get('select option[value="仅自己"]').text()).toContain('只有我')
-    expect(wrapper.get('select option[value="成员可编辑"]').text()).toContain('组织内成员')
+    const perms = wrapper.findAll('.kb-perm-options [role="radio"]')
+    expect(perms.map(node => node.text()).join(' ')).toContain('只有我')
+    expect(perms.map(node => node.text()).join(' ')).toContain('组织内成员')
   })
 
   it('画板保存失败时留在原画板，重试成功才能切换到首页', async () => {
@@ -347,7 +348,11 @@ describe('知识库详情目录体验', () => {
     let finishMove!: (value: typeof original) => void
     vi.mocked(apiMoveKnowledgeNode).mockReturnValueOnce(new Promise(resolve => { finishMove = resolve }))
     await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
-    await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').setValue(original.folders[1].id)
+    await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').trigger('click')
+    const moveOption = [...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === original.folders[1].name)!
+    moveOption.click()
+    await flushPromises()
     useSessionStore(pinia).account!.accountId = 'another-account'
     await flushPromises()
     finishMove({ ...original, name: '旧账号的延迟目录回执' })
@@ -693,9 +698,15 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.get('.library-home').text()).toContain('没有匹配的文件夹或文档')
     await wrapper.get('.home-clear-search').trigger('click')
     expect(wrapper.findAll('.home-document-name')).toHaveLength(2)
-    await wrapper.get('[aria-label="首页文档排序"]').setValue('updated')
+    await wrapper.get('[aria-label="首页文档排序"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '最近更新')!.click()
+    await flushPromises()
     expect(wrapper.findAll('.home-document-name').map(node => node.text())).toEqual(['Beta 方案', 'Alpha 方案'])
-    await wrapper.get('[aria-label="首页文档排序"]').setValue('title')
+    await wrapper.get('[aria-label="首页文档排序"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '按名称')!.click()
+    await flushPromises()
     expect(wrapper.findAll('.home-document-name').map(node => node.text())).toEqual(['Alpha 方案', 'Beta 方案'])
     expect(JSON.stringify(data.kbById('k3')!.folders)).toBe(before)
   })
@@ -753,10 +764,13 @@ describe('知识库详情目录体验', () => {
     data.docs.d8!.updated = '2026-09-20T10:00:00Z'
     const wrapper = await mountView('/kb/kb-notes')
     const titles = (selector: string) => wrapper.findAll(selector).map(node => node.text())
-    expect((wrapper.get('[aria-label="小记目录时间排序"]').element as HTMLSelectElement).value).toBe('desc')
+    expect(wrapper.get('[aria-label="小记目录时间排序"]').attributes('data-value')).toBe('desc')
     expect(titles('.tree .doc-node')).toEqual([data.docs.d8!.title, data.docs.d7!.title])
     expect(titles('.home-document-name')).toEqual([data.docs.d8!.title, data.docs.d7!.title])
-    await wrapper.get('[aria-label="小记目录时间排序"]').setValue('asc')
+    await wrapper.get('[aria-label="小记目录时间排序"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '时间正序')!.click()
+    await flushPromises()
     expect(titles('.tree .doc-node')).toEqual([data.docs.d7!.title, data.docs.d8!.title])
     expect(titles('.home-document-name')).toEqual([data.docs.d7!.title, data.docs.d8!.title])
   })
@@ -801,7 +815,9 @@ describe('知识库详情目录体验', () => {
       expect(wrapper.find('.doc-node.on').exists()).toBe(true)
       const original = (wrapper.get('.markdown-editor-stub').element as HTMLTextAreaElement).value
       await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
-      await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').setValue(target.id)
+      await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').trigger('click')
+      ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find(el => el.textContent?.trim() === target.name)!.click()
       await flushPromises()
       expect(order).toHaveBeenCalledWith('k3', 'd:d7', `f:${target.id}`, expect.any(String), undefined)
       expect(data.kbById('k3')!.folders.find(folder => folder.id === target.id)?.docs).toContain('d7')
@@ -1088,7 +1104,10 @@ describe('知识库详情目录体验', () => {
     const row = wrapper.get('[data-tree-key="d:d7"]')
     expect(row.findAll('.label-chip').map(n => n.text())).toEqual(['阅读', '资料'])
     expect(row.text()).toContain('+1')
-    await wrapper.get('[aria-label="首页文档排序"]').setValue('updated')
+    await wrapper.get('[aria-label="首页文档排序"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '最近更新')!.click()
+    await flushPromises()
     expect(wrapper.get('.home-documents .tag-summary').text()).toContain('阅读')
   })
 

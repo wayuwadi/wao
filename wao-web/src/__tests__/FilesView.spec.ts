@@ -270,13 +270,23 @@ describe('FilesView', () => {
     expect(wrapper.findAll('[data-file-id]')).toHaveLength(2)
     expect(wrapper.get('.resource-summary').text()).toContain('找到 2 / 3 项')
     expect(wrapper.get('.resource-summary').text()).toContain('5 KB')
+async function chooseOption(wrapper: ReturnType<typeof mount>, ariaLabel: string, optionLabel: string) {
+  await wrapper.get(`[aria-label="${ariaLabel}"]`).trigger('click')
+  const option = [
+    ...wrapper.findAll('[role="option"]').map(node => node.element as HTMLButtonElement),
+    ...document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+  ].find(node => node.textContent?.trim() === optionLabel)
+  if (!option) throw new Error(`Option not found: ${optionLabel}`)
+  option.click()
+  await flushPromises()
+}
     expect(wrapper.get('.resource-summary').text()).not.toContain('约')
-    await wrapper.get('[aria-label="文件类型"]').setValue('sheet')
+    await chooseOption(wrapper, '文件类型', '表格')
     expect(wrapper.findAll('[data-file-id]')).toHaveLength(1)
     await wrapper.get('input[type="search"]').setValue('FINANCIAL')
     expect(wrapper.get('[data-file-id]').attributes('data-file-id')).toBe('f-1')
     await wrapper.get('.resource-summary button').trigger('click')
-    await wrapper.get('[aria-label="资源排序"]').setValue('size')
+    await chooseOption(wrapper, '资源排序', '大小从大到小')
     expect(wrapper.findAll('[data-file-id]').map((row) => row.attributes('data-file-id'))).toEqual([
       'f-1',
       'f-3',
@@ -366,16 +376,16 @@ describe('FilesView', () => {
     }
     await flushPromises()
     await wrapper.get('input[type="search"]').setValue('甲的查询')
-    await wrapper.get('[aria-label="文件类型"]').setValue('archive')
+    await wrapper.get('[aria-label="文件类型"]').trigger('click')
+    wrapper.findAll('[role="option"]').find(node => node.text().includes('压缩包'))!.trigger('click')
+    await flushPromises()
     wrapper.unmount()
     const second = mount(FilesView, {
       global: { plugins: [pinia], stubs: { FileSettingsModal: true } },
     })
     await flushPromises()
     expect((second.get('input[type="search"]').element as HTMLInputElement).value).toBe('甲的查询')
-    expect((second.get('[aria-label="文件类型"]').element as HTMLSelectElement).value).toBe(
-      'archive',
-    )
+    expect(second.get('[aria-label="文件类型"]').attributes('data-value')).toBe('archive')
     session.account = {
       accountId: 'account-b',
       member: { id: 'member-b', name: '乙', initial: '乙', color: '', role: '' },
@@ -384,7 +394,7 @@ describe('FilesView', () => {
     }
     await flushPromises()
     expect((second.get('input[type="search"]').element as HTMLInputElement).value).toBe('')
-    expect((second.get('[aria-label="文件类型"]').element as HTMLSelectElement).value).toBe('all')
+    expect(second.get('[aria-label="文件类型"]').attributes('data-value')).toBe('all')
     second.unmount()
   })
 

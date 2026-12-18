@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ConversationArchiveWriter {
     private static final String DIRECT_KEY = ConversationService.directKey(Set.of("wg", "wd"));
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final Pattern IMAGE_NAME = Pattern.compile("(?i).*\\.(?:png|jpe?g|gif|webp|bmp|avif)$");
     private final ConversationDailyArchiveMapper db;
     private final KbMapper libraries;
     private final KnowledgeService knowledge;
@@ -70,6 +72,10 @@ public class ConversationArchiveWriter {
 
     private DocBlockDto attachment(ConversationDailyArchiveMapper.Entry row, int idx, String name) {
         String path = "/api/conversations/" + row.roomId() + "/files/" + row.seq() + "/" + idx;
-        return new DocBlockDto(null, null, "附件 · " + name + "  " + path, null, null);
+        String safe = name.replace("[", "\\[").replace("]", "\\]").replace("\r", " ").replace("\n", " ");
+        String content = IMAGE_NAME.matcher(name.strip()).matches()
+                ? "![" + safe + "](" + path + ")"
+                : "[附件 · " + safe + "](" + path + ")";
+        return new DocBlockDto(null, null, content, null, null);
     }
 }

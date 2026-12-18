@@ -77,12 +77,13 @@ describe('设置页成员偏好', () => {
     await router.isReady()
 
     const wrapper = mount(SettingsView, { global: { plugins: [router] } })
-    const weekStart = wrapper.get<HTMLSelectElement>('select[aria-label="每周起始日"]')
-    const celebration = wrapper.get<HTMLSelectElement>('select[aria-label="庆祝动画"]')
-
-    await weekStart.setValue('周日')
+    await wrapper.get('[aria-label="每周起始日"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '周日')!.click()
     await flushPromises()
-    await celebration.setValue('关闭')
+    await wrapper.get('[aria-label="庆祝动画"]').trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '关闭')!.click()
     await flushPromises()
 
     expect(preferenceApi.savePreference).toHaveBeenCalledWith('week-start', '周日')
@@ -105,11 +106,13 @@ describe('设置页成员偏好', () => {
     await router.isReady()
 
     const wrapper = mount(SettingsView, { global: { plugins: [router] } })
-    const weekStart = wrapper.get<HTMLSelectElement>('select[aria-label="每周起始日"]')
-    await weekStart.setValue('周日')
+    const weekStart = wrapper.get('[aria-label="每周起始日"]')
+    await weekStart.trigger('click')
+    ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(el => el.textContent?.trim() === '周日')!.click()
     await flushPromises()
 
-    expect(weekStart.element.value).toBe('周一')
+    expect(weekStart.attributes('data-value')).toBe('周一')
     expect(wrapper.get('.personal-preference-save-error').text()).toContain('网络不可用')
     await wrapper.get('.personal-preference-save-error button').trigger('click')
     await flushPromises()

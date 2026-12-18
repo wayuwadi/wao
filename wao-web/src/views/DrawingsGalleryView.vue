@@ -1,0 +1,2091 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch, type Ref } from 'vue'
+import { routeLocationKey } from 'vue-router'
+import {
+  copyDrawing,
+  createDrawing,
+  createDrawingGroup,
+  deleteDrawing,
+  fetchDrawing,
+  fetchDrawingGroups,
+  fetchDrawings,
+  moveDrawing,
+  renameDrawing,
+  renameDrawingGroup,
+  saveDrawingOrder,
+  type DrawingFile,
+  type DrawingFileSummary,
+  type DrawingGroup,
+} from '@/api/drawings'
+import { readDrawingSnapshot, writeDrawingSnapshot } from '@/utils/drawingDrafts'
+import {
+  getCachedDrawingPreview,
+  invalidateDrawingPreview,
+  parseDrawingPreview,
+  setCachedDrawingPreview,
+  type ParsedDrawingPreview,
+} from '@/utils/drawingPreviewCache'
+import { vScrollIndicator } from '@/utils/scrollbar'
+import { absoluteTime, relativeTime } from '@/utils/time'
+import { useNow } from '@/composables/now'
+import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
+import { useDrawingWindow } from '@/stores/drawingWindow'
+import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import { useTabsStore } from '@/stores/tabs'
+import { moduleTab } from '@/config/nav'
+import { desktopHost } from '@/utils/desktopHost'
+import { drawingWorkspace } from '@/utils/drawingWorkspace'
+import { useConfirmAction } from '@/composables/confirmAction'
+import { toast } from '@/composables/toast'
+import type { ContextAction } from '@/types/contextAction'
+import DrawingCardPreview from '@/components/drawings/DrawingCardPreview.vue'
+import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
+import { startDrawingDetach } from '@/components/drawings/detachDrawing'
+import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
+import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
+import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
+import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import KnowledgeCollectDialog from '@/components/knowledge/KnowledgeCollectDialog.vue'
+
+const DrawingsView = defineAsyncComponent(() => import('./DrawingsView.vue'))
+const DrawingPhotoDialog = defineAsyncComponent(() => import('@/components/drawings/DrawingPhotoDialog.vue'))
+
+const props = withDefaults(defineProps<{
+  detachedWindow?: boolean
+  initialDrawingId?: string
+}>(), {
+  detachedWindow: false,
+  initialDrawingId: '',
+})
+
+const session = useSessionStore()
+const data = useDataStore()
+const now = useNow(60_000)
+const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
+const tabPanelId = `drawings-gallery-panel-${useId()}`
+const drawingWindow = !props.detachedWindow && desktopHost()?.drawingWindow ? useDrawingWindow() : null
+const localRoute = inject(routeLocationKey, null)
+const quickDrawing = inject<Ref<boolean> | null>('wao-quick-drawing', null)
+const workspaceState = computed(() => drawingWorkspace(session.account?.accountId, session.userId))
+
+const files = ref<DrawingFileSummary[]>([])
+const groups = ref<DrawingGroup[]>([])
+const assignments = ref<Record<string, string>>({})
+const order = ref<string[]>([])
+const orderRevision = ref(0)
+const orderSaving = ref(false)
+const dragging = ref<{ kind: 'file' | 'group'; id: string } | null>(null)
+const dropTarget = ref<{ kind: 'file' | 'group'; id: string; position: 'before' | 'after' | 'inside' } | null>(null)
+const loading = ref(true)
+const loadError = ref('')
+
+const search = ref('')
+const originFilter = ref<'all' | 'personal' | 'knowledge'>('all')
+const selectedGroup = ref<string>('__all__')
+const directoryOpen = ref(true)
+const collapsedDirectoryGroups = reactive<Record<string, boolean>>({})
+
+const openIds = ref<string[]>([])
+const mountedEditorIds = ref<string[]>([])
+const MAX_ALIVE_EDITORS = 6
+const activeId = ref<string | null>(null)
+const tabBusy = ref(false)
+const editorRefs = new Map<string, { flush?: () => Promise<number> }>()
+const editorTitle = ref('')
+const savingTitle = ref(false)
+const busy = ref(false)
+const photoOpen = ref(false)
+const collectingFile = ref<DrawingFileSummary | null>(null)
+const lightboxFile = ref<DrawingFileSummary | null>(null)
+const lightboxZoom = ref(1)
+const lightboxPan = reactive({ x: 0, y: 0 })
+const lightboxDragging = ref(false)
+let dragOrigin = { x: 0, y: 0, panX: 0, panY: 0 }
+let pendingDetachId: string | undefined
+let initialDrawingConsumed = false
+
+function setEditorRef(id: string, instance: unknown) {
+  if (instance && typeof instance === 'object') {
+    editorRefs.set(id, instance as { flush?: () => Promise<number> })
+  } else {
+    editorRefs.delete(id)
+  }
+}
+
+function touchMountedEditor(id: string) {
+  const next = mountedEditorIds.value.filter(item => item !== id)
+  next.push(id)
+  while (next.length > MAX_ALIVE_EDITORS) next.shift()
+  mountedEditorIds.value = next
+}
+
+function initialFileFor(id: string): DrawingFile | undefined {
+  const file = files.value.find(item => item.id === id)
+  const cached = previewMap[id]
+  if (!file || !cached?.sceneJson) return undefined
+  return { ...file, revision: cached.revision, sceneJson: cached.sceneJson }
+}
+
+const dialogMode = ref<'new-group' | 'rename-group' | 'rename-file' | null>(null)
+const dialogTargetId = ref('')
+const dialogName = ref('')
+const dialogError = ref('')
+const dialogSaving = ref(false)
+
+const contextMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
+
+const previewMap = reactive<Record<string, ParsedDrawingPreview>>({})
+const previewState = reactive<Record<string, 'idle' | 'loading' | 'loaded' | 'error'>>({})
+
+let disposed = false
+const activeNetworkFetches = new Set<string>()
+const networkQueue: DrawingFileSummary[] = []
+const activeHydrations = new Set<string>()
+const MAX_CONCURRENT_NETWORK = 2
+let previewAbort = new AbortController()
+let observer: IntersectionObserver | null = null
+const observedCards = new Map<Element, DrawingFileSummary>()
+
+const snapshotScope = computed(() => JSON.stringify([session.account?.accountId, session.userId]))
+
+function storePreview(file: DrawingFileSummary, sceneJson: string) {
+  const parsed = setCachedDrawingPreview(snapshotScope.value, file.id, parseDrawingPreview(sceneJson, file.revision))
+  previewMap[file.id] = parsed
+  previewState[file.id] = 'loaded'
+}
+
+function hydrateFromMemory(list: DrawingFileSummary[]) {
+  const scope = snapshotScope.value
+  for (const file of list) {
+    const hit = getCachedDrawingPreview(scope, file.id, file.revision)
+    if (hit) {
+      previewMap[file.id] = hit
+      previewState[file.id] = 'loaded'
+    }
+  }
+}
+
+function enqueuePreview(file: DrawingFileSummary, priority = false) {
+  if (disposed) return
+  const scope = snapshotScope.value
+  const mem = getCachedDrawingPreview(scope, file.id, file.revision)
+  if (mem) {
+    previewMap[file.id] = mem
+    previewState[file.id] = 'loaded'
+    return
+  }
+  if (previewMap[file.id]?.revision === file.revision && previewState[file.id] === 'loaded') return
+  if (activeHydrations.has(file.id) || activeNetworkFetches.has(file.id)) return
+  if (networkQueue.some(item => item.id === file.id)) return
+  // 先走本地 IndexedDB 缓存（毫秒级并行读取，不占网络并发额度）；未命中或版本更新时才排队走网络。
+  activeHydrations.add(file.id)
+  previewState[file.id] = 'loading'
+  void readDrawingSnapshot(scope, file.id)
+    .catch(() => undefined)
+    .then(cached => {
+      activeHydrations.delete(file.id)
+      if (disposed) return
+      if (cached && cached.revision === file.revision && cached.sceneJson) {
+        storePreview(file, cached.sceneJson)
+        return
+      }
+      if (activeNetworkFetches.has(file.id) || networkQueue.some(item => item.id === file.id)) return
+      if (priority) networkQueue.unshift(file)
+      else networkQueue.push(file)
+      void drainNetworkQueue()
+    })
+}
+
+async function drainNetworkQueue() {
+  while (!disposed && activeNetworkFetches.size < MAX_CONCURRENT_NETWORK && networkQueue.length) {
+    const next = networkQueue.shift()!
+    if (previewMap[next.id]?.revision === next.revision && previewState[next.id] === 'loaded') continue
+    activeNetworkFetches.add(next.id)
+    previewState[next.id] = 'loading'
+    void fetchSinglePreview(next).finally(() => {
+      activeNetworkFetches.delete(next.id)
+      void drainNetworkQueue()
+    })
+  }
+}
+
+async function fetchSinglePreview(file: DrawingFileSummary) {
+  const scope = snapshotScope.value
+  try {
+    const fetched = await fetchDrawing(file.id, previewAbort.signal)
+    if (disposed) return
+    storePreview(file, fetched.sceneJson)
+    // 持久化写入本地 IndexedDB 快照，下次进入或重启应用直接命中本地缓存，不再重复拉取。
+    void writeDrawingSnapshot(scope, { id: fetched.id, revision: fetched.revision, sceneJson: fetched.sceneJson }).catch(() => undefined)
+  } catch {
+    if (!disposed) previewState[file.id] = 'error'
+  }
+}
+
+function registerCardElement(file: DrawingFileSummary, el: Element | null) {
+  if (!observer && typeof IntersectionObserver !== 'undefined') {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const item = observedCards.get(entry.target)
+        if (item) enqueuePreview(item)
+      }
+    }, { rootMargin: '220px 0px' })
+  }
+  if (!el) return
+  observedCards.set(el, file)
+  if (observer) observer.observe(el)
+  else enqueuePreview(file)
+}
+
+function fileGroupId(fileId: string): string {
+  const assigned = assignments.value[fileId]
+  return assigned && groups.value.some(g => g.id === assigned) ? assigned : ''
+}
+
+function fileGroupName(fileId: string): string {
+  const gid = fileGroupId(fileId)
+  return gid ? groups.value.find(g => g.id === gid)?.name || '未分组' : '未分组'
+}
+
+function fileSourceLabel(file: DrawingFileSummary): string {
+  return file.kbId ? data.kbById(file.kbId)?.name || '知识库' : '个人草图'
+}
+
+const originScopedFiles = computed(() => files.value.filter(file => {
+  if (originFilter.value === 'personal') return !file.kbId
+  if (originFilter.value === 'knowledge') return !!file.kbId
+  return true
+}))
+
+const groupStats = computed(() => {
+  const counts = new Map<string, number>()
+  for (const file of originScopedFiles.value) {
+    const gid = fileGroupId(file.id)
+    counts.set(gid, (counts.get(gid) ?? 0) + 1)
+  }
+  const named = groups.value
+    .map(group => ({ id: group.id, name: group.name, count: counts.get(group.id) ?? 0, custom: true }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+  const ungroupedCount = counts.get('') ?? 0
+  return [
+    ...named,
+    { id: '', name: '未分组', count: ungroupedCount, custom: false },
+  ]
+})
+
+const filteredFiles = computed(() => {
+  const q = search.value.trim().toLocaleLowerCase()
+  const list = originScopedFiles.value.filter(file => {
+    if (selectedGroup.value !== '__all__' && fileGroupId(file.id) !== selectedGroup.value) return false
+    if (!q) return true
+    const titleMatch = (file.title || '未命名草图').toLocaleLowerCase().includes(q)
+    const groupMatch = fileGroupName(file.id).toLocaleLowerCase().includes(q)
+    const sourceMatch = fileSourceLabel(file).toLocaleLowerCase().includes(q)
+    const keywordMatch = (previewMap[file.id]?.keywords ?? []).some(k => k.toLocaleLowerCase().includes(q))
+    return titleMatch || groupMatch || sourceMatch || keywordMatch
+  })
+  return list.slice().sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+})
+
+function compareByManualOrder(prefix: 'g' | 'f', a: { id: string; updatedAt?: string; name?: string }, b: { id: string; updatedAt?: string; name?: string }) {
+  const ai = order.value.indexOf(`${prefix}:${a.id}`)
+  const bi = order.value.indexOf(`${prefix}:${b.id}`)
+  if (ai >= 0 && bi >= 0) return ai - bi
+  if (ai >= 0) return -1
+  if (bi >= 0) return 1
+  if (prefix === 'f') return (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0)
+  return (a.name ?? '').localeCompare(b.name ?? '', 'zh-CN')
+}
+
+function allOrderKeys(): string[] {
+  const sortedGroups = groups.value.slice().sort((a, b) => compareByManualOrder('g', a, b)).map(g => `g:${g.id}`)
+  const sortedFiles = files.value.slice().sort((a, b) => compareByManualOrder('f', a, b)).map(f => `f:${f.id}`)
+  return [...sortedGroups, ...sortedFiles]
+}
+
+async function persistReorder(dragKey: string, targetKey: string, after: boolean) {
+  if (orderSaving.value || dragKey === targetKey) return
+  const keys = allOrderKeys().filter(item => item !== dragKey)
+  const index = keys.indexOf(targetKey)
+  if (index < 0) return
+  keys.splice(index + (after ? 1 : 0), 0, dragKey)
+  const previousOrder = order.value
+  order.value = keys
+  orderSaving.value = true
+  try {
+    const nextRev = await saveDrawingOrder(keys, orderRevision.value)
+    orderRevision.value = nextRev
+  } catch {
+    order.value = previousOrder
+    toast('目录排序保存失败，正在同步最新顺序', 'ri-error-warning-line')
+    void loadAll()
+  } finally {
+    orderSaving.value = false
+  }
+}
+
+function onRailDragStart(event: DragEvent, kind: 'file' | 'group', id: string) {
+  if (orderSaving.value || search.value.trim()) {
+    event.preventDefault()
+    return
+  }
+  dragging.value = { kind, id }
+  event.dataTransfer?.setData('text/plain', `${kind}:${id}`)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function onRailDragOver(event: DragEvent, kind: 'file' | 'group', id: string) {
+  const active = dragging.value
+  if (!active || (active.kind === kind && active.id === id)) return
+  // 分组不能拖进单个画板里
+  if (active.kind === 'group' && kind === 'file') return
+  // 未分组虚拟项不能参与分组间排序，仅接受画板移入
+  if (active.kind === 'group' && !id) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  if (active.kind === 'file' && kind === 'group') {
+    dropTarget.value = { kind, id, position: 'inside' }
+    return
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const position = event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
+  dropTarget.value = { kind, id, position }
+}
+
+function clearRailDrag() {
+  dragging.value = null
+  dropTarget.value = null
+}
+
+async function onRailDrop(event: DragEvent, targetKind: 'file' | 'group', targetId: string) {
+  event.preventDefault()
+  const active = dragging.value
+  const currentDrop = dropTarget.value
+  clearRailDrag()
+  if (!active || (active.kind === targetKind && active.id === targetId)) return
+
+  if (active.kind === 'group' && targetKind === 'group' && targetId) {
+    await persistReorder(`g:${active.id}`, `g:${targetId}`, currentDrop?.position === 'after')
+    return
+  }
+
+  if (active.kind === 'file') {
+    const file = files.value.find(item => item.id === active.id)
+    if (!file) return
+    if (targetKind === 'group') {
+      const targetGroupId = targetId || null
+      if ((fileGroupId(file.id) || null) !== targetGroupId) {
+        await handleMoveGroup(file, targetGroupId)
+      }
+      const firstInGroup = directoryGroups.value.find(g => g.id === targetId)?.files.find(f => f.id !== file.id)
+      if (firstInGroup) await persistReorder(`f:${file.id}`, `f:${firstInGroup.id}`, false)
+      return
+    }
+    if (targetKind === 'file') {
+      const targetGroup = fileGroupId(targetId)
+      if (fileGroupId(file.id) !== targetGroup) {
+        await handleMoveGroup(file, targetGroup || null)
+      }
+      await persistReorder(`f:${file.id}`, `f:${targetId}`, currentDrop?.position === 'after')
+    }
+  }
+}
+
+const directoryGroups = computed(() => {
+  const q = search.value.trim().toLocaleLowerCase()
+  const counts = new Map<string, number>()
+  for (const file of originScopedFiles.value) {
+    const gid = fileGroupId(file.id)
+    counts.set(gid, (counts.get(gid) ?? 0) + 1)
+  }
+  const ordered = [
+    ...groups.value
+      .slice()
+      .sort((a, b) => compareByManualOrder('g', a, b))
+      .map(group => ({ id: group.id, name: group.name, count: counts.get(group.id) ?? 0, custom: true })),
+    { id: '', name: '未分组', count: counts.get('') ?? 0, custom: false },
+  ]
+  return ordered
+    .map(group => ({
+      ...group,
+      files: originScopedFiles.value
+        .filter(file => fileGroupId(file.id) === group.id)
+        .filter(file => !q || (file.title || '未命名草图').toLocaleLowerCase().includes(q) || group.name.toLocaleLowerCase().includes(q))
+        .sort((a, b) => compareByManualOrder('f', a, b)),
+    }))
+    .filter(group => !q || group.files.length > 0)
+})
+
+const activeFile = computed(() => files.value.find(file => file.id === activeId.value) ?? null)
+const activeIndex = computed(() => activeId.value ? filteredFiles.value.findIndex(file => file.id === activeId.value) : -1)
+const openTabs = computed(() => openIds.value
+  .map(id => files.value.find(file => file.id === id))
+  .filter((file): file is DrawingFileSummary => !!file)
+  .map(file => ({ id: file.id, title: file.title || '未命名草图' })))
+
+function persistOpenTabs() {
+  workspaceState.value.write(openIds.value, activeId.value || '')
+}
+
+async function flushCurrentEditor(): Promise<boolean> {
+  const id = activeId.value
+  const currentEditor = id ? editorRefs.get(id) : undefined
+  if (!id || !currentEditor?.flush) return true
+  try {
+    await currentEditor.flush()
+    return true
+  } catch (cause) {
+    toast(cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试', 'ri-error-warning-line')
+    return false
+  }
+}
+
+async function refreshDrawingPreviewAfterLeave(leavingId: string | null) {
+  if (!leavingId) return
+  try {
+    const list = await fetchDrawings()
+    if (disposed) return
+    files.value = list
+    const refreshed = list.find(item => item.id === leavingId)
+    if (refreshed && previewMap[leavingId]?.revision !== refreshed.revision) {
+      invalidateDrawingPreview(snapshotScope.value, leavingId)
+      delete previewMap[leavingId]
+      previewState[leavingId] = 'idle'
+      enqueuePreview(refreshed, true)
+    }
+  } catch { /* 静默刷新，不阻塞画板墙切换 */ }
+}
+
+const groupSelectOptions = computed(() => [
+  { value: '', label: '未分组' },
+  ...groups.value.map(group => ({ value: group.id, label: group.name })),
+])
+
+async function loadAll() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const [list, groupIndex] = await Promise.all([fetchDrawings(), fetchDrawingGroups()])
+    if (disposed) return
+    files.value = list
+    groups.value = groupIndex.groups
+    assignments.value = Object.fromEntries(groupIndex.assignments.map(item => [item.fileId, item.groupId]))
+    order.value = groupIndex.order?.slice() ?? []
+    orderRevision.value = groupIndex.revision ?? 0
+    // 恢复上次未关闭的画板页签（首次加载时过滤已删除项）
+    if (!openIds.value.length) {
+      const restored = workspaceState.value.read().ids.filter(id => list.some(item => item.id === id))
+      if (restored.length) openIds.value = restored
+    } else {
+      openIds.value = openIds.value.filter(id => list.some(item => item.id === id))
+    }
+    const requested = props.initialDrawingId || (typeof localRoute?.query.drawing === 'string' ? localRoute.query.drawing : '')
+    if (!initialDrawingConsumed && requested && !activeId.value) {
+      initialDrawingConsumed = true
+      const match = list.find(item => item.id === requested)
+      if (match) {
+        if (!openIds.value.includes(match.id)) openIds.value = [...openIds.value, match.id]
+        touchMountedEditor(match.id)
+        activeId.value = match.id
+        editorTitle.value = match.title || '未命名草图'
+      }
+    }
+    hydrateFromMemory(list)
+    // 预热首屏 9 张可见卡片缩略图（优先命中本地缓存）。
+    for (const file of list.slice(0, 9)) enqueuePreview(file)
+  } catch (cause) {
+    if (!disposed) loadError.value = cause instanceof Error ? cause.message : '加载草图列表失败，请重试'
+  } finally {
+    if (!disposed) loading.value = false
+  }
+}
+
+async function openDrawing(file: DrawingFileSummary) {
+  if (tabBusy.value) return
+  lightboxFile.value = null
+  if (activeId.value === file.id) return
+  const leavingId = activeId.value
+  if (leavingId) {
+    tabBusy.value = true
+    const ok = await flushCurrentEditor()
+    tabBusy.value = false
+    if (!ok) return
+  }
+  // 若目标画板尚未加载到内存，尝试秒读本地 IndexedDB 快照以便编辑器 0ms 渲染
+  if (!previewMap[file.id]) {
+    const cached = await readDrawingSnapshot(snapshotScope.value, file.id).catch(() => undefined)
+    if (cached && cached.revision === file.revision && cached.sceneJson) {
+      storePreview(file, cached.sceneJson)
+    }
+  }
+  if (!openIds.value.includes(file.id)) openIds.value = [...openIds.value, file.id]
+  touchMountedEditor(file.id)
+  activeId.value = file.id
+  editorTitle.value = file.title || '未命名草图'
+  persistOpenTabs()
+  if (leavingId) void refreshDrawingPreviewAfterLeave(leavingId)
+}
+
+async function selectTab(id: string) {
+  const target = files.value.find(item => item.id === id)
+  if (target) await openDrawing(target)
+}
+
+async function closeTab(id: string) {
+  if (tabBusy.value) return
+  const index = openIds.value.indexOf(id)
+  if (index < 0) return
+  const closingActive = activeId.value === id
+  if (closingActive) {
+    tabBusy.value = true
+    const ok = await flushCurrentEditor()
+    tabBusy.value = false
+    if (!ok) return
+  }
+  const nextIds = openIds.value.filter(item => item !== id)
+  openIds.value = nextIds
+  mountedEditorIds.value = mountedEditorIds.value.filter(item => item !== id)
+  editorRefs.delete(id)
+  if (closingActive) {
+    const neighborId = nextIds[Math.min(index, nextIds.length - 1)] ?? null
+    if (neighborId) touchMountedEditor(neighborId)
+    activeId.value = neighborId
+    editorTitle.value = neighborId ? (files.value.find(item => item.id === neighborId)?.title || '未命名草图') : ''
+    void refreshDrawingPreviewAfterLeave(id)
+  }
+  persistOpenTabs()
+}
+
+async function backToGallery() {
+  if (tabBusy.value || !activeId.value) return
+  const leavingId = activeId.value
+  tabBusy.value = true
+  const ok = await flushCurrentEditor()
+  tabBusy.value = false
+  if (!ok) return
+  activeId.value = null
+  persistOpenTabs()
+  void refreshDrawingPreviewAfterLeave(leavingId)
+}
+
+async function detachDrawing(targetId?: string) {
+  if (tabBusy.value) return
+  if (drawingWindow) {
+    if (drawingWindow.moving) return
+    pendingDetachId = targetId || activeId.value || openIds.value[0] || undefined
+    await drawingWindow.open(pendingDetachId).catch(() => {})
+    pendingDetachId = undefined
+    return
+  }
+  const tabs = useTabsStore()
+  const floating = useFloatingTabsStore()
+  tabs.ensureBackground(moduleTab('drawings'))
+  floating.float('drawings')
+}
+
+function dockDetachedWindow() {
+  window.dispatchEvent(new Event('wao-dock-drawings'))
+}
+
+function closeActiveDrawing(): boolean {
+  if (!activeId.value) return false
+  void closeTab(activeId.value)
+  return true
+}
+
+async function prepareWindowMove() {
+  if (savingTitle.value || tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')
+  const currentEditor = activeId.value ? editorRefs.get(activeId.value) : undefined
+  if (activeId.value && currentEditor?.flush) {
+    await currentEditor.flush()
+  }
+  return { drawing: pendingDetachId || activeId.value || undefined, sidebar: false }
+}
+
+const unbindDrawingWindow = drawingWindow?.bind(prepareWindowMove)
+
+if (props.detachedWindow && localRoute) {
+  watch(() => localRoute.query.drawing, value => {
+    if (typeof value !== 'string' || !value || value === activeId.value) return
+    const match = files.value.find(item => item.id === value)
+    if (match) void openDrawing(match)
+  })
+}
+if (props.detachedWindow && quickDrawing) {
+  watch(quickDrawing, value => {
+    if (!value) return
+    quickDrawing.value = false
+    void handleCreateDrawing()
+  })
+}
+
+defineExpose({ prepareWindowMove, closeActiveDrawing })
+
+async function navigateSibling(delta: -1 | 1) {
+  const next = filteredFiles.value[activeIndex.value + delta]
+  if (!next) return
+  await openDrawing(next)
+}
+
+async function commitEditorTitle() {
+  const file = activeFile.value
+  if (!file || savingTitle.value) return
+  const nextTitle = editorTitle.value.trim()
+  if (!nextTitle || nextTitle === file.title) {
+    editorTitle.value = file.title
+    return
+  }
+  savingTitle.value = true
+  try {
+    const updated = await renameDrawing(file.id, nextTitle)
+    files.value = files.value.map(item => item.id === file.id ? { ...item, ...updated } : item)
+  } catch {
+    toast('重命名失败，请重试', 'ri-error-warning-line')
+    editorTitle.value = file.title
+  } finally {
+    savingTitle.value = false
+  }
+}
+
+async function handleCreateDrawing() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const targetGroup = selectedGroup.value && selectedGroup.value !== '__all__' ? selectedGroup.value : undefined
+    const created = await createDrawing('未命名草图', targetGroup)
+    files.value = [created, ...files.value]
+    if (targetGroup) assignments.value = { ...assignments.value, [created.id]: targetGroup }
+    storePreview(created, created.sceneJson)
+    await openDrawing(created)
+  } catch {
+    toast('新建草图失败，请稍后重试', 'ri-error-warning-line')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function savePhotoDrawing(title: string, sceneJson: string, requestId: string) {
+  const targetGroup = selectedGroup.value && selectedGroup.value !== '__all__' ? selectedGroup.value : undefined
+  const created = await createDrawing(title, targetGroup, { sceneJson, requestId })
+  photoOpen.value = false
+  files.value = [created, ...files.value.filter(item => item.id !== created.id)]
+  if (targetGroup) assignments.value = { ...assignments.value, [created.id]: targetGroup }
+  storePreview(created, created.sceneJson)
+  await openDrawing(created)
+}
+
+function downloadPhotoScene(title: string, sceneJson: string) {
+  const blob = new Blob([sceneJson], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${(title || '草图').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')}.excalidraw`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+async function handleMoveGroup(file: DrawingFileSummary, groupId: string | null) {
+  const normalized = groupId || null
+  const previous = assignments.value[file.id]
+  if ((previous ?? null) === normalized) return
+  try {
+    await moveDrawing(file.id, normalized)
+    const next = { ...assignments.value }
+    if (normalized) next[file.id] = normalized
+    else delete next[file.id]
+    assignments.value = next
+    toast(`已移至「${normalized ? groups.value.find(g => g.id === normalized)?.name || '分组' : '未分组'}」`, 'ri-folder-transfer-line')
+  } catch {
+    toast('移动分组失败，请重试', 'ri-error-warning-line')
+  }
+}
+
+async function handleDuplicate(file: DrawingFileSummary) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const copied = await copyDrawing(file.id)
+    files.value = [copied, ...files.value]
+    storePreview(copied, copied.sceneJson)
+    toast(`已复制「${copied.title}」`, 'ri-file-copy-line')
+  } catch {
+    toast('复制草图失败，请重试', 'ri-error-warning-line')
+  } finally {
+    busy.value = false
+  }
+}
+
+function confirmDelete(file: DrawingFileSummary) {
+  confirmAction({
+    title: '删除草图',
+    confirmLabel: '移入回收站',
+    danger: true,
+    description: `「${file.title || '未命名草图'}」将移入回收站，7 天内可恢复。`,
+    run: async () => {
+      await deleteDrawing(file.id)
+      files.value = files.value.filter(item => item.id !== file.id)
+      openIds.value = openIds.value.filter(id => id !== file.id)
+      mountedEditorIds.value = mountedEditorIds.value.filter(id => id !== file.id)
+      editorRefs.delete(file.id)
+      if (activeId.value === file.id) activeId.value = openIds.value[0] ?? null
+      if (lightboxFile.value?.id === file.id) lightboxFile.value = null
+      persistOpenTabs()
+      toast('已移入回收站', 'ri-delete-bin-line')
+    },
+  })
+}
+
+function openDialog(mode: 'new-group' | 'rename-group' | 'rename-file', targetId = '', initial = '') {
+  dialogMode.value = mode
+  dialogTargetId.value = targetId
+  dialogName.value = initial
+  dialogError.value = ''
+}
+
+async function submitDialog() {
+  const name = dialogName.value.trim()
+  if (!name || dialogSaving.value) return
+  dialogSaving.value = true
+  dialogError.value = ''
+  try {
+    if (dialogMode.value === 'new-group') {
+      const created = await createDrawingGroup(name)
+      groups.value = [...groups.value, created]
+      selectedGroup.value = created.id
+      toast(`已新建分组「${created.name}」`, 'ri-folder-add-line')
+    } else if (dialogMode.value === 'rename-group') {
+      await renameDrawingGroup(dialogTargetId.value, name)
+      groups.value = groups.value.map(g => g.id === dialogTargetId.value ? { ...g, name } : g)
+      toast('分组名称已更新', 'ri-check-line')
+    } else if (dialogMode.value === 'rename-file') {
+      const updated = await renameDrawing(dialogTargetId.value, name)
+      files.value = files.value.map(f => f.id === dialogTargetId.value ? { ...f, ...updated } : f)
+      if (activeId.value === dialogTargetId.value) editorTitle.value = updated.title
+      toast('草图名称已更新', 'ri-check-line')
+    }
+    dialogMode.value = null
+  } catch (cause) {
+    dialogError.value = cause instanceof Error ? cause.message : '操作失败，请重试'
+  } finally {
+    dialogSaving.value = false
+  }
+}
+
+function openCardMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummary) {
+  event.preventDefault()
+  event.stopPropagation()
+  const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  const actions: ContextAction[] = [
+    { id: 'open', label: '打开编辑', icon: 'ri-edit-line', run: () => { void openDrawing(file) } },
+    { id: 'preview', label: '大图预览', icon: 'ri-zoom-in-line', run: () => openLightbox(file) },
+    { id: 'rename', label: '重命名', icon: 'ri-input-cursor-move', run: () => openDialog('rename-file', file.id, file.title) },
+    { id: 'copy', label: '复制草图', icon: 'ri-file-copy-line', run: () => { void handleDuplicate(file) } },
+    { id: 'collect', label: '存入知识库', icon: 'ri-book-marked-line', disabled: !!file.kbId, run: () => { collectingFile.value = file } },
+    { id: 'delete', label: '移入回收站', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true, run: () => confirmDelete(file) },
+  ]
+  void contextMenu.value?.openAt(event, file.title || '未命名草图', actions, anchor)
+}
+
+function openGroupContextMenu(event: MouseEvent, group: { id: string; name: string; custom: boolean }) {
+  if (!group.custom) return
+  event.preventDefault()
+  event.stopPropagation()
+  void contextMenu.value?.openAt(event, group.name, [
+    { id: 'rename-group', label: '重命名分组', icon: 'ri-edit-line', run: () => openDialog('rename-group', group.id, group.name) },
+    { id: 'new-group', label: '新建分组', icon: 'ri-folder-add-line', run: () => openDialog('new-group') },
+  ])
+}
+
+function resetLightboxTransform() {
+  lightboxZoom.value = 1
+  lightboxPan.x = 0
+  lightboxPan.y = 0
+}
+
+function stepLightboxZoom(delta: number) {
+  const next = Math.min(5, Math.max(0.5, Math.round((lightboxZoom.value + delta) * 100) / 100))
+  lightboxZoom.value = next
+  if (next <= 1) {
+    lightboxPan.x = 0
+    lightboxPan.y = 0
+  }
+}
+
+function toggleLightboxDoubleClick() {
+  if (lightboxZoom.value > 1.1) resetLightboxTransform()
+  else lightboxZoom.value = 2.2
+}
+
+function onLightboxWheel(event: WheelEvent) {
+  event.preventDefault()
+  const factor = event.deltaY < 0 ? 1.16 : 0.86
+  const next = Math.min(5, Math.max(0.5, Math.round(lightboxZoom.value * factor * 100) / 100))
+  lightboxZoom.value = next
+  if (next <= 1) {
+    lightboxPan.x = 0
+    lightboxPan.y = 0
+  }
+}
+
+function onLightboxPointerDown(event: PointerEvent) {
+  if (event.button !== 0 || lightboxZoom.value <= 1) return
+  lightboxDragging.value = true
+  dragOrigin = { x: event.clientX, y: event.clientY, panX: lightboxPan.x, panY: lightboxPan.y }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+
+function onLightboxPointerMove(event: PointerEvent) {
+  if (!lightboxDragging.value) return
+  lightboxPan.x = dragOrigin.panX + (event.clientX - dragOrigin.x)
+  lightboxPan.y = dragOrigin.panY + (event.clientY - dragOrigin.y)
+}
+
+function onLightboxPointerUp(event: PointerEvent) {
+  if (!lightboxDragging.value) return
+  lightboxDragging.value = false
+  try { (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId) } catch { /* ignore */ }
+}
+
+function openLightbox(file: DrawingFileSummary) {
+  resetLightboxTransform()
+  lightboxFile.value = file
+  enqueuePreview(file, true)
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (!lightboxFile.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    lightboxFile.value = null
+  } else if (event.key === '+' || event.key === '=') {
+    event.preventDefault()
+    stepLightboxZoom(0.25)
+  } else if (event.key === '-') {
+    event.preventDefault()
+    stepLightboxZoom(-0.25)
+  } else if (event.key === '0') {
+    event.preventDefault()
+    resetLightboxTransform()
+  }
+}
+
+watch(filteredFiles, list => {
+  void nextTick(() => {
+    for (const file of list.slice(0, 9)) enqueuePreview(file)
+  })
+})
+
+watch(() => localRoute?.query.drawing, requested => {
+  if (typeof requested !== 'string' || !requested || requested === activeId.value) return
+  const match = files.value.find(item => item.id === requested)
+  if (match) void openDrawing(match)
+})
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown, true)
+  void loadAll()
+  // 后台静默预热画布引擎分包，首次点开任意画板即可毫秒级进入编辑
+  window.setTimeout(() => {
+    if (!disposed) void import('@/components/drawings/DrawingCanvas.vue').catch(() => undefined)
+  }, 150)
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  unbindDrawingWindow?.()
+  previewAbort.abort()
+  observer?.disconnect()
+  observedCards.clear()
+  window.removeEventListener('keydown', onGlobalKeydown, true)
+})
+</script>
+
+<template>
+  <section class="drawings-gallery-shell" aria-label="草图画板">
+    <!-- 独立窗口已拉出时的占位提示，避免双窗编辑冲突 -->
+    <div v-if="drawingWindow?.detached" class="detached-placeholder">
+      <WaoEmptyState
+        icon="ri-picture-in-picture-line"
+        title="草图已在独立窗口打开"
+        description="你可以继续在独立窗口编辑画板，或随时收回主窗口。"
+      >
+        <template #actions>
+          <WaoButton variant="primary" @click="drawingWindow.show()">切换到独立窗口</WaoButton>
+          <WaoButton @click="drawingWindow.show({ type: 'close' })">收回主窗口</WaoButton>
+        </template>
+      </WaoEmptyState>
+    </div>
+
+    <template v-else>
+      <!-- 多 Tab 栏：有打开的画板时常驻顶部；支持拖出独立窗口 -->
+      <div v-if="openTabs.length" class="gallery-tab-strip">
+        <button
+          type="button"
+          class="gallery-home-tab"
+          :class="{ selected: !activeId }"
+          :aria-pressed="!activeId"
+          title="返回画板墙预览"
+          @click="backToGallery"
+        >
+          <i class="ri-layout-grid-line" aria-hidden="true" />
+          <span>画板墙</span>
+        </button>
+        <DrawingWorkspaceTabs
+          class="gallery-workspace-tabs"
+          :tabs="openTabs"
+          :active-id="activeId || ''"
+          :panel-id="tabPanelId"
+          :busy="tabBusy"
+          :detachable="!!drawingWindow"
+          @select="selectTab"
+          @close="closeTab"
+          @detach="detachDrawing"
+        />
+      </div>
+
+    <!-- 编辑态顶栏：切换页签或回画板墙时保留已打开画板实例，切换毫秒级无重新加载 -->
+    <header v-if="activeId && activeFile" class="editor-topbar">
+      <button type="button" class="back-btn" @click="backToGallery">
+        <i class="ri-arrow-left-line" aria-hidden="true" />
+        <span>画板墙</span>
+      </button>
+      <span class="topbar-sep" aria-hidden="true">/</span>
+      <input
+        v-model="editorTitle"
+        class="editor-title-input"
+        aria-label="画板名称"
+        placeholder="未命名草图"
+        @blur="commitEditorTitle"
+        @keydown.enter="($event.target as HTMLInputElement).blur()"
+      />
+      <WaoSelect
+        class="editor-group-select"
+        size="compact"
+        :model-value="fileGroupId(activeFile.id)"
+        :options="groupSelectOptions"
+        aria-label="画板所属分组"
+        @change="handleMoveGroup(activeFile, $event || null)"
+      />
+      <button
+        v-if="detachedWindow"
+        type="button"
+        class="secondary-act"
+        title="收回主窗口"
+        aria-label="收回主窗口"
+        @click="dockDetachedWindow"
+      >
+        <i class="ri-login-box-line" aria-hidden="true" />
+        <span>收回</span>
+      </button>
+      <button
+        v-else
+        type="button"
+        class="icon-act"
+        title="在独立窗口打开（也可直接拖出上方页签）"
+        aria-label="在独立窗口打开草图"
+        :disabled="tabBusy || !!drawingWindow?.moving"
+        @pointerdown="drawingWindow && startDrawingDetach($event, () => detachDrawing(activeFile!.id))"
+        @click="detachDrawing(activeFile.id)"
+      >
+        <i class="ri-picture-in-picture-line" aria-hidden="true" />
+      </button>
+      <div class="editor-nav-arrows">
+        <button type="button" class="icon-act" title="上一张画板" aria-label="上一张画板" :disabled="activeIndex <= 0" @click="navigateSibling(-1)">
+          <i class="ri-arrow-up-s-line" aria-hidden="true" />
+        </button>
+        <button type="button" class="icon-act" title="下一张画板" aria-label="下一张画板" :disabled="activeIndex < 0 || activeIndex >= filteredFiles.length - 1" @click="navigateSibling(1)">
+          <i class="ri-arrow-down-s-line" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+    <div v-if="mountedEditorIds.length" v-show="!!activeId" :id="tabPanelId" class="editor-host">
+      <div
+        v-for="id in mountedEditorIds"
+        :key="id"
+        v-show="id === activeId"
+        class="editor-pane-slot"
+      >
+        <DrawingsView
+          :ref="el => setEditorRef(id, el)"
+          :drawing-id="id"
+          :initial-file="initialFileFor(id)"
+          embedded
+          external-title
+        />
+      </div>
+    </div>
+
+    <!-- 浏览态：顶部筛选条 + 左侧可折目录树 + 右侧流式预览画廊 -->
+    <div v-show="!activeId" class="gallery-surface">
+      <header class="gallery-header">
+        <div class="header-top">
+          <div class="header-title">
+            <h1>草图</h1>
+            <span class="total-count">{{ files.length }} 张画板</span>
+          </div>
+          <div class="header-controls">
+            <label class="search-box">
+              <i class="ri-search-line" aria-hidden="true" />
+              <input v-model="search" type="search" aria-label="搜索草图标题、分组或节点文字" placeholder="搜索画板、分组或图中文字" />
+              <button v-if="search" type="button" class="search-clear" aria-label="清空搜索" @click="search = ''">
+                <i class="ri-close-line" aria-hidden="true" />
+              </button>
+            </label>
+            <div class="origin-tabs" role="tablist" aria-label="草图来源筛选">
+              <button type="button" role="tab" :aria-selected="originFilter === 'all'" :class="{ active: originFilter === 'all' }" @click="originFilter = 'all'">全部</button>
+              <button type="button" role="tab" :aria-selected="originFilter === 'personal'" :class="{ active: originFilter === 'personal' }" @click="originFilter = 'personal'">个人</button>
+              <button type="button" role="tab" :aria-selected="originFilter === 'knowledge'" :class="{ active: originFilter === 'knowledge' }" @click="originFilter = 'knowledge'">知识库</button>
+            </div>
+            <button
+              type="button"
+              class="directory-rail-toggle"
+              :class="{ active: directoryOpen }"
+              :aria-pressed="directoryOpen"
+              title="切换左侧分组目录"
+              @click="directoryOpen = !directoryOpen"
+            >
+              <i class="ri-node-tree" aria-hidden="true" />
+              <span>目录</span>
+            </button>
+            <button
+              v-if="detachedWindow"
+              type="button"
+              class="secondary-act"
+              title="收回主窗口"
+              @click="dockDetachedWindow"
+            >
+              <i class="ri-login-box-line" aria-hidden="true" />
+              <span>收回主窗口</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="secondary-act"
+              title="独立悬浮窗口打开草图"
+              :disabled="tabBusy || !!drawingWindow?.moving"
+              @click="detachDrawing()"
+            >
+              <i class="ri-picture-in-picture-line" aria-hidden="true" />
+              <span>悬浮</span>
+            </button>
+            <button type="button" class="secondary-act" title="拍照转草图" @click="photoOpen = true">
+              <i class="ri-camera-lens-line" aria-hidden="true" />
+              <span>拍照转草图</span>
+            </button>
+            <button type="button" class="primary-create" :disabled="busy" @click="handleCreateDrawing">
+              <i class="ri-add-line" aria-hidden="true" />
+              <span>新建画板</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 类似小记的横向分组胶囊栏（按数量排序，右键可重命名） -->
+        <div class="group-pills" role="navigation" aria-label="草图分组筛选">
+          <button
+            type="button"
+            class="group-pill"
+            :class="{ active: selectedGroup === '__all__' }"
+            @click="selectedGroup = '__all__'"
+          >
+            <span>全部</span>
+            <small>{{ originScopedFiles.length }}</small>
+          </button>
+          <button
+            v-for="group in groupStats"
+            :key="group.id || '__ungrouped__'"
+            type="button"
+            class="group-pill"
+            :class="{ active: selectedGroup === group.id }"
+            @click="selectedGroup = group.id"
+            @contextmenu="openGroupContextMenu($event, group)"
+          >
+            <span>{{ group.name }}</span>
+            <small>{{ group.count }}</small>
+          </button>
+          <button type="button" class="group-pill add-group-pill" @click="openDialog('new-group')">
+            <i class="ri-add-line" aria-hidden="true" />
+            <span>新建分组</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="gallery-body">
+        <!-- 左侧轻量目录导航：支持拖拽调整画板与分组顺序 -->
+        <aside v-if="directoryOpen" v-scroll-indicator class="directory-rail" aria-label="草图分组目录" @dragend="clearRailDrag">
+          <div v-for="group in directoryGroups" :key="group.id || '__ungrouped__'" class="rail-group">
+            <div
+              class="rail-group-head"
+              :class="{
+                active: selectedGroup === group.id,
+                'drag-source': dragging?.kind === 'group' && dragging.id === group.id,
+                'drop-before': dropTarget?.kind === 'group' && dropTarget.id === group.id && dropTarget.position === 'before',
+                'drop-after': dropTarget?.kind === 'group' && dropTarget.id === group.id && dropTarget.position === 'after',
+                'drop-inside': dropTarget?.kind === 'group' && dropTarget.id === group.id && dropTarget.position === 'inside',
+              }"
+              :draggable="group.custom && !search.trim() && !orderSaving"
+              @dragstart="group.custom && onRailDragStart($event, 'group', group.id)"
+              @dragover="onRailDragOver($event, 'group', group.id)"
+              @drop="onRailDrop($event, 'group', group.id)"
+              @contextmenu="openGroupContextMenu($event, group)"
+            >
+              <button
+                type="button"
+                class="rail-chevron"
+                :aria-label="collapsedDirectoryGroups[group.id] ? '展开分组' : '折叠分组'"
+                @click="collapsedDirectoryGroups[group.id] = !collapsedDirectoryGroups[group.id]"
+              >
+                <i :class="collapsedDirectoryGroups[group.id] ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+              </button>
+              <button type="button" class="rail-group-btn" @click="selectedGroup = selectedGroup === group.id ? '__all__' : group.id">
+                <span>{{ group.name }}</span>
+                <small>{{ group.files.length }}</small>
+              </button>
+            </div>
+            <div v-if="!collapsedDirectoryGroups[group.id]" class="rail-items">
+              <button
+                v-for="file in group.files"
+                :key="file.id"
+                type="button"
+                class="rail-item"
+                :class="{
+                  'drag-source': dragging?.kind === 'file' && dragging.id === file.id,
+                  'drop-before': dropTarget?.kind === 'file' && dropTarget.id === file.id && dropTarget.position === 'before',
+                  'drop-after': dropTarget?.kind === 'file' && dropTarget.id === file.id && dropTarget.position === 'after',
+                }"
+                :draggable="!search.trim() && !orderSaving"
+                :title="file.title || '未命名草图'"
+                @dragstart="onRailDragStart($event, 'file', file.id)"
+                @dragover="onRailDragOver($event, 'file', file.id)"
+                @drop="onRailDrop($event, 'file', file.id)"
+                @click="openDrawing(file)"
+                @contextmenu="openCardMenu($event, file)"
+              >
+                <span>{{ file.title || '未命名草图' }}</span>
+              </button>
+              <p v-if="!group.files.length" class="rail-empty">暂无画板</p>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 右侧流式画板预览画廊 -->
+        <div v-scroll-indicator class="gallery-stage">
+          <div v-if="loading && !files.length" class="gallery-grid" aria-busy="true">
+            <div v-for="n in 9" :key="n" class="drawing-card skeleton-card">
+              <div class="card-preview skeleton-box" />
+              <div class="card-footer">
+                <span class="skeleton-line" />
+                <span class="skeleton-line short" />
+              </div>
+            </div>
+          </div>
+          <WaoEmptyState
+            v-else-if="loadError"
+            icon="ri-error-warning-line"
+            title="草图列表读取失败"
+            :description="loadError"
+          >
+            <template #actions>
+              <WaoButton @click="loadAll">重试</WaoButton>
+            </template>
+          </WaoEmptyState>
+          <WaoEmptyState
+            v-else-if="!filteredFiles.length"
+            icon="ri-artboard-line"
+            :title="search ? '没有匹配的画板' : '当前分组还没有画板'"
+            :description="search ? '试试更换关键词，或切换到「全部」分组查看。' : '新建一张画板或拍照转草图，随时梳理架构与流程。'"
+          >
+            <template #actions>
+              <WaoButton v-if="search || selectedGroup !== '__all__'" @click="search = ''; selectedGroup = '__all__'; originFilter = 'all'">查看全部画板</WaoButton>
+              <WaoButton v-else variant="primary" @click="handleCreateDrawing">新建画板</WaoButton>
+            </template>
+          </WaoEmptyState>
+          <div v-else class="gallery-grid">
+            <article
+              v-for="file in filteredFiles"
+              :key="file.id"
+              :ref="el => registerCardElement(file, el as Element | null)"
+              class="drawing-card"
+              tabindex="0"
+              @click="openDrawing(file)"
+              @keydown.enter="openDrawing(file)"
+              @contextmenu="openCardMenu($event, file)"
+            >
+              <div class="card-preview">
+                <DrawingCardPreview v-if="previewMap[file.id]" :preview="previewMap[file.id]" />
+                <div v-else-if="previewState[file.id] === 'error'" class="preview-loading">
+                  <i class="ri-error-warning-line" aria-hidden="true" />
+                  <button type="button" class="preview-retry" @click.stop="enqueuePreview(file, true)">重试加载预览</button>
+                </div>
+                <div v-else class="preview-loading" role="status">
+                  <i v-if="previewState[file.id] === 'loading'" class="ri-loader-4-line spin" aria-hidden="true" />
+                  <span>{{ previewState[file.id] === 'loading' ? '加载预览中…' : '准备预览…' }}</span>
+                </div>
+                <div class="card-overlay-actions">
+                  <button
+                    type="button"
+                    class="overlay-btn"
+                    title="大图预览"
+                    aria-label="大图预览"
+                    @click.stop="openLightbox(file)"
+                  >
+                    <i class="ri-zoom-in-line" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="overlay-btn"
+                    title="更多操作"
+                    :aria-label="`${file.title || '未命名草图'}的操作`"
+                    aria-haspopup="menu"
+                    @click.stop="openCardMenu($event, file)"
+                  >
+                    <i class="ri-more-fill" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <div class="card-footer">
+                <div class="card-title-row">
+                  <h2 class="card-title" :title="file.title || '未命名草图'">{{ file.title || '未命名草图' }}</h2>
+                  <time class="card-time" :title="absoluteTime(file.updatedAt)">{{ relativeTime(file.updatedAt, now) }}</time>
+                </div>
+                <p v-if="previewMap[file.id]?.keywords.length" class="card-keywords" :title="previewMap[file.id]!.keywords.join(' · ')">
+                  {{ previewMap[file.id]!.keywords.join(' · ') }}
+                </p>
+                <div class="card-meta">
+                  <span class="meta-chip group-chip">
+                    <i class="ri-folder-3-line" aria-hidden="true" />
+                    {{ fileGroupName(file.id) }}
+                  </span>
+                  <span v-if="file.kbId" class="meta-chip kb-chip">
+                    <i class="ri-book-2-line" aria-hidden="true" />
+                    {{ fileSourceLabel(file) }}
+                  </span>
+                  <span v-if="previewMap[file.id]?.elementCount" class="meta-count">
+                    {{ previewMap[file.id]!.elementCount }} 元素
+                  </span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </div>
+    </template>
+
+    <!-- 大图快速预览弹层（无需打开完整编辑器即可看清细节） -->
+    <div v-if="lightboxFile" class="lightbox-mask" role="dialog" aria-modal="true" :aria-label="`预览：${lightboxFile.title}`" @click="lightboxFile = null">
+      <div class="lightbox-card" @click.stop>
+        <header class="lightbox-head">
+          <div class="lightbox-title">
+            <strong>{{ lightboxFile.title || '未命名草图' }}</strong>
+            <span class="meta-chip group-chip">{{ fileGroupName(lightboxFile.id) }}</span>
+            <time :title="absoluteTime(lightboxFile.updatedAt)">更新于 {{ relativeTime(lightboxFile.updatedAt, now) }}</time>
+          </div>
+          <div class="lightbox-actions">
+            <div class="lightbox-zoom-bar" role="group" aria-label="缩放预览">
+              <button type="button" class="icon-act" title="缩小 (-)" aria-label="缩小预览" :disabled="lightboxZoom <= 0.5" @click="stepLightboxZoom(-0.25)">
+                <i class="ri-subtract-line" aria-hidden="true" />
+              </button>
+              <button type="button" class="zoom-reset-btn" title="恢复 100% (0)" @click="resetLightboxTransform">{{ Math.round(lightboxZoom * 100) }}%</button>
+              <button type="button" class="icon-act" title="放大 (+)" aria-label="放大预览" :disabled="lightboxZoom >= 5" @click="stepLightboxZoom(0.25)">
+                <i class="ri-add-line" aria-hidden="true" />
+              </button>
+            </div>
+            <WaoButton variant="primary" @click="openDrawing(lightboxFile)">进入编辑</WaoButton>
+            <button type="button" class="icon-act" aria-label="关闭预览" @click="lightboxFile = null">
+              <i class="ri-close-line" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <div
+          class="lightbox-canvas"
+          :class="{ zoomable: lightboxZoom > 1, dragging: lightboxDragging }"
+          @wheel="onLightboxWheel"
+          @dblclick="toggleLightboxDoubleClick"
+          @pointerdown="onLightboxPointerDown"
+          @pointermove="onLightboxPointerMove"
+          @pointerup="onLightboxPointerUp"
+          @pointercancel="onLightboxPointerUp"
+        >
+          <div v-if="!previewMap[lightboxFile.id]" class="preview-loading">
+            <i class="ri-loader-4-line spin" aria-hidden="true" />
+            <span>正在加载完整画布…</span>
+          </div>
+          <div
+            v-else
+            class="lightbox-viewport"
+            :style="{ transform: `translate(${lightboxPan.x}px, ${lightboxPan.y}px) scale(${lightboxZoom})` }"
+          >
+            <DrawingCardPreview :preview="previewMap[lightboxFile.id]" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <ContextActionMenu ref="contextMenu" />
+    <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+    <DrawingPhotoDialog
+      v-if="photoOpen && session.userId"
+      :owner="session.userId"
+      :save-drawing="savePhotoDrawing"
+      :download-drawing="downloadPhotoScene"
+      @close="photoOpen = false"
+    />
+    <KnowledgeCollectDialog
+      v-if="collectingFile"
+      :source="{ kind: 'drawing', id: collectingFile.id, title: collectingFile.title || '未命名草图', flush: async () => collectingFile!.revision }"
+      @close="collectingFile = null"
+      @saved="loadAll"
+    />
+    <SettingsDialogShell
+      v-if="dialogMode"
+      :title="dialogMode === 'new-group' ? '新建分组' : dialogMode === 'rename-group' ? '重命名分组' : '重命名草图'"
+      width="420px"
+      height="auto"
+      appearance="compact"
+      :mask-closable="false"
+      :close-disabled="dialogSaving"
+      @close="dialogMode = null"
+    >
+      <form id="drawing-gallery-dialog-form" class="dialog-form" @submit.prevent="submitDialog">
+        <label>
+          <span>名称</span>
+          <input v-model="dialogName" maxlength="80" :disabled="dialogSaving" autofocus required />
+        </label>
+        <p v-if="dialogError" class="dialog-error" role="alert">{{ dialogError }}</p>
+      </form>
+      <template #footer>
+        <div class="dialog-footer">
+          <WaoButton :disabled="dialogSaving" @click="dialogMode = null">取消</WaoButton>
+          <WaoButton type="submit" form="drawing-gallery-dialog-form" variant="primary" :loading="dialogSaving" :disabled="!dialogName.trim()">确定</WaoButton>
+        </div>
+      </template>
+    </SettingsDialogShell>
+  </section>
+</template>
+
+<style scoped>
+.drawings-gallery-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+}
+.detached-placeholder {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: var(--wao-space-4);
+}
+.gallery-tab-strip {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  border-bottom: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  padding-left: var(--wao-space-1);
+}
+.gallery-home-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  margin-right: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gallery-home-tab:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.gallery-home-tab.selected {
+  border-color: var(--wao-line);
+  background: var(--wao-bg-card);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+  box-shadow: var(--wao-shadow-card);
+}
+.gallery-workspace-tabs { flex: 1; min-width: 0; border-bottom: 0; }
+
+/* 编辑态顶栏 */
+.editor-topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex: 0 0 auto;
+  min-height: 48px;
+  padding: 6px var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+}
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+}
+.back-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.topbar-sep { color: var(--wao-text-faint); }
+.editor-title-input {
+  flex: 1;
+  min-width: 120px;
+  max-width: 420px;
+  height: 32px;
+  padding: 0 var(--wao-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  outline: none;
+}
+.editor-title-input:hover { background: var(--wao-bg-hover); }
+.editor-title-input:focus { background: var(--wao-bg-card); border-color: var(--wao-line-control); }
+.editor-group-select { flex: 0 0 auto; min-width: 112px; margin-left: auto; }
+.editor-nav-arrows { display: inline-flex; align-items: center; gap: 4px; }
+.editor-host { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.editor-pane-slot { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.editor-pane-slot > :deep(*) { flex: 1; min-width: 0; min-height: 0; }
+.gallery-surface { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+/* 画廊头部 */
+.gallery-header {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px var(--wao-space-3) 12px;
+  border-bottom: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+}
+.header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px var(--wao-space-2);
+}
+.header-title {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.header-title h1 {
+  margin: 0;
+  font-size: var(--wao-font-title);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.25;
+}
+.preview-badge {
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+.total-count {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+.header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+.search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 220px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+}
+.search-box:focus-within {
+  border-color: var(--wao-primary);
+  background: var(--wao-bg-card);
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+}
+.search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.search-clear:hover { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+
+.origin-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.origin-tabs button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.origin-tabs button:hover { color: var(--wao-text); }
+.origin-tabs button.active {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+  box-shadow: var(--wao-shadow-card);
+}
+
+.directory-rail-toggle,
+.secondary-act,
+.primary-create {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--wao-radius-control);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.directory-rail-toggle,
+.secondary-act {
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+}
+.directory-rail-toggle:hover,
+.secondary-act:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.directory-rail-toggle.active {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.primary-create {
+  border: 0;
+  background: var(--wao-note-save);
+  color: var(--wao-on-primary);
+  font-weight: var(--wao-weight-heading);
+}
+.primary-create:hover:not(:disabled) { background: var(--wao-note-save-hover); }
+
+/* 横向分组胶囊栏 */
+.group-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease, border-color .12s ease;
+}
+.group-pill:hover { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+.group-pill.active {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.group-pill small {
+  color: var(--wao-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.group-pill.active small { color: var(--wao-primary-text); }
+.add-group-pill {
+  border-style: dashed;
+  border-color: var(--wao-line-control);
+  background: transparent;
+  color: var(--wao-text-3);
+}
+.add-group-pill:hover { border-color: var(--wao-primary); color: var(--wao-primary-text); background: var(--wao-primary-soft); }
+
+/* 主体两栏 */
+.gallery-body {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 左侧轻量目录树 */
+.directory-rail {
+  flex: 0 0 228px;
+  width: 228px;
+  overflow-y: auto;
+  padding: 10px var(--wao-space-1) var(--wao-space-3);
+  border-right: 1px solid var(--wao-line);
+  background: var(--wao-bg-card);
+}
+.rail-group + .rail-group { margin-top: 6px; }
+.rail-group-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--wao-radius-control);
+}
+.rail-group-head:hover { background: var(--wao-bg-hover); }
+.rail-group-head.active { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.rail-group-head[draggable='true'] { cursor: grab; }
+.rail-group-head[draggable='true']:active { cursor: grabbing; }
+.rail-group-head.drop-inside {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
+  background: var(--wao-primary-soft);
+}
+.rail-chevron {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.rail-group-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  text-align: left;
+  cursor: pointer;
+}
+.rail-group-btn span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rail-group-btn small {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.rail-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 2px 22px;
+}
+.rail-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+}
+.rail-item[draggable='true'] { cursor: grab; }
+.rail-item[draggable='true']:active { cursor: grabbing; }
+.rail-item:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.rail-group-head.drag-source,
+.rail-item.drag-source { opacity: .4; }
+.rail-group-head.drop-before::before,
+.rail-group-head.drop-after::after,
+.rail-item.drop-before::before,
+.rail-item.drop-after::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary);
+}
+.rail-group-head.drop-before::before,
+.rail-item.drop-before::before { top: 0; }
+.rail-group-head.drop-after::after,
+.rail-item.drop-after::after { bottom: 0; }
+.rail-item span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rail-empty {
+  margin: 2px 0 4px 2px;
+  color: var(--wao-text-faint);
+  font-size: var(--wao-font-caption);
+}
+
+/* 右侧画板卡片流（默认 3×3 九宫格预览） */
+.gallery-stage {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 12px var(--wao-space-2) var(--wao-space-3);
+}
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.drawing-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.drawing-card:hover {
+  border-color: var(--wao-primary-line);
+  box-shadow: var(--wao-shadow-card-hover);
+  transform: translateY(-1px);
+}
+.drawing-card:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.card-preview {
+  position: relative;
+  height: 176px;
+  padding: 4px;
+  background-color: var(--wao-bg-card);
+  background-image: radial-gradient(var(--wao-line) 1px, transparent 1px);
+  background-size: 16px 16px;
+  border-bottom: 1px solid var(--wao-divider);
+  overflow: hidden;
+}
+.preview-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.preview-retry {
+  padding: 2px 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-primary-text);
+  font: inherit;
+  cursor: pointer;
+}
+.preview-retry:hover { background: var(--wao-primary-soft); }
+.card-overlay-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.drawing-card:is(:hover, :focus-within) .card-overlay-actions { opacity: 1; }
+.overlay-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  box-shadow: var(--wao-shadow-card);
+  cursor: pointer;
+}
+.overlay-btn:hover { color: var(--wao-primary-text); border-color: var(--wao-primary-line); }
+
+.card-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  flex: 1;
+}
+.card-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+.card-title {
+  margin: 0;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-time {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.card-keywords {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  font-size: var(--wao-font-caption);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-chip { background: var(--wao-bg-sub); color: var(--wao-text-2); }
+.kb-chip { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.meta-count {
+  margin-left: auto;
+  color: var(--wao-text-faint);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 骨架屏 */
+.skeleton-card { pointer-events: none; }
+.skeleton-box { background: var(--wao-bg-sub); }
+.skeleton-line { display: block; height: 14px; border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); }
+.skeleton-line.short { width: 52%; height: 12px; }
+
+/* 大图预览弹层 */
+.lightbox-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: var(--wao-space-3);
+  background: var(--wao-mask-bg);
+}
+.lightbox-card {
+  display: flex;
+  flex-direction: column;
+  width: min(1360px, 95vw);
+  height: min(880px, 92vh);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-modal);
+  overflow: hidden;
+}
+.lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  padding: 10px var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-line);
+}
+.lightbox-title {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-width: 0;
+}
+.lightbox-title strong {
+  font-size: var(--wao-font-section);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lightbox-title time { color: var(--wao-text-3); font-size: var(--wao-font-caption); white-space: nowrap; }
+.lightbox-actions { display: inline-flex; align-items: center; gap: var(--wao-space-1); }
+.lightbox-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: var(--wao-space-1);
+  padding: 2px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.lightbox-zoom-bar .icon-act { width: 28px; height: 28px; border: 0; background: transparent; }
+.zoom-reset-btn {
+  min-width: 48px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.zoom-reset-btn:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.lightbox-canvas {
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+  background-color: var(--wao-bg-card);
+  background-image: radial-gradient(var(--wao-line) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow: hidden;
+  user-select: none;
+}
+.lightbox-canvas.zoomable { cursor: grab; }
+.lightbox-canvas.dragging { cursor: grabbing; }
+.lightbox-viewport {
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  transition: transform .08s ease-out;
+}
+.lightbox-canvas.dragging .lightbox-viewport { transition: none; }
+
+.icon-act {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+.icon-act:hover:not(:disabled) { background: var(--wao-bg-hover); color: var(--wao-text); }
+.icon-act:disabled { opacity: .4; cursor: not-allowed; }
+
+.dialog-form { display: grid; gap: var(--wao-space-2); padding: var(--wao-space-3); }
+.dialog-form label { display: grid; gap: var(--wao-space-1); font-size: var(--wao-font-help); color: var(--wao-text-2); }
+.dialog-form input {
+  width: 100%;
+  min-height: var(--wao-control-height);
+  padding: 0 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font: inherit;
+}
+.dialog-error { margin: 0; color: var(--wao-danger-strong); font-size: var(--wao-font-help); }
+.dialog-footer { display: flex; justify-content: flex-end; gap: var(--wao-space-1); }
+
+.spin { display: inline-block; animation: waoSpin .9s linear infinite; }
+
+@media (max-width: 1120px) {
+  .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 960px) {
+  .directory-rail { display: none; }
+  .search-box { width: 100%; }
+}
+@media (max-width: 640px) {
+  .gallery-grid { grid-template-columns: 1fr; }
+}
+@media (hover: none), (pointer: coarse) {
+  .card-overlay-actions { opacity: 1; }
+  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .primary-create { min-height: 44px; min-width: 44px; }
+}
+</style>

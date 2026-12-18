@@ -71,6 +71,11 @@ describe('电子表格工作簿', () => {
     await wrapper.setProps({ content: updates[0]![0] as ReturnType<typeof workbookContent> })
     await vi.dynamicImportSettled(); await flushPromises()
     expect(engine.create).toHaveBeenCalledTimes(1)
+    // 模拟后端/MySQL JSON 返回时键顺序变化：仍不应重建正在编辑的表格。
+    const saved = updates[0]![0] as ReturnType<typeof workbookContent>
+    await wrapper.setProps({ content: { markdown: saved.markdown, document: saved.document, version: saved.version } })
+    await vi.dynamicImportSettled(); await flushPromises()
+    expect(engine.create).toHaveBeenCalledTimes(1)
     await wrapper.setProps({ disabled: true })
     await vi.dynamicImportSettled(); await flushPromises()
     expect(engine.editable).toHaveBeenLastCalledWith('viewer')
