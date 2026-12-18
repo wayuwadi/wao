@@ -1,6 +1,7 @@
 // The webview gets only a login hint. A stored password goes directly to the fixed WAO endpoint.
-use super::{json, open, text, Keychain, Result, Value, Vault};
-use std::{fs, io::ErrorKind, path::Path};
+use super::{json, open, open_local_db, request, text, Client, Keychain, Result, Value, Vault};
+use reqwest::cookie::Jar;
+use std::{fs, io::ErrorKind, path::Path, sync::Arc, time::Duration};
 
 #[cfg(windows)]
 const ITEM: &str = "remembered-login-v1";
@@ -162,6 +163,80 @@ fn mac_record(
     Ok((record, legacy))
 }
 
+#[allow(dead_code)]
+pub(super) fn can_connect(root: &Path, profile: &str) -> bool {
+    if profile == "local" || !super::valid(profile) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return read_hint(root).is_some_and(|hint| hint["profile"] == profile);
+    }
+    #[cfg(windows)]
+    {
+        return true;
+    }
+}
+
+pub(super) fn connect(
+    root: &Path,
+    service: &str,
+    profile: &str,
+) -> Result<(Client, Arc<Jar>, Value)> {
+    if profile == "local" || !super::valid(profile) {
+        return Err("独立本地空间无需联网".into());
+    }
+    let mut keychain = super::Keychain::Silent;
+    #[cfg(target_os = "macos")]
+    let record = {
+        let hint = read_hint(root).ok_or("请先登录一次以启用本机快速连接")?;
+        if hint["profile"] != profile {
+            return Err("登录账号已变化，请重新登录".into());
+        }
+        let (record, _) = mac_record(
+            &hint,
+            &mut keychain,
+            |item, access| read(service, item, access),
+            |p| super::Keychain::Silent.secret(p, false),
+        )?;
+        record
+    };
+    #[cfg(windows)]
+    let record = {
+        let _ = root;
+        read(service, ITEM, &mut keychain)?.ok_or("请先登录一次以启用本机快速连接")?
+    };
+    if record["profile"] != profile {
+        return Err("登录账号已变化，请重新登录".into());
+    }
+    let email = text(&record, "email")?.trim();
+    let password = text(&record, "password")?;
+    let cookies = Arc::new(Jar::default());
+    let client = Client::builder()
+        .cookie_provider(cookies.clone())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .build()?;
+    let auth = request(
+        &client,
+        "auth/email/login",
+        &json!({"email": email, "password": password}),
+    )?;
+    let account = text(&auth, "accountId")?;
+    let member = text(&auth["member"], "id")?;
+    let actual_profile = super::hash(format!("{account}\0{member}").as_bytes());
+    if actual_profile != profile {
+        return Err("账号身份已变化，请重新输入密码".into());
+    }
+    let identity = json!({
+        "account": account,
+        "member": member,
+        "name": auth["member"]["name"],
+        "auth": auth
+    });
+    Ok((client, cookies, identity))
+}
+
 fn login_item(email: &str, password: &str, profile: &str, auto: bool, _secret: String) -> Value {
     #[cfg(target_os = "macos")]
     return json!({"email":email, "password":password, "profile":profile, "auto":auto, "workspaceKey":_secret});
@@ -251,6 +326,18 @@ fn authenticate(
         .zip(record["workspaceKey"].as_str());
     #[cfg(windows)]
     let remembered = None;
+    if saved && args["localFirst"] == true && !migrate && (automatic || args["remember"] == true) {
+        if let Some(target_profile) = record["profile"].as_str().filter(|p| super::valid(p)) {
+            if root.join(format!("{target_profile}.db")).exists() {
+                if !active.is_empty() && target_profile != active {
+                    return Err("请使用原账号重新登录，当前草稿已保留".into());
+                }
+                let (vault, _) =
+                    open_local_db(root.to_owned(), target_profile, keychain, remembered)?;
+                return Ok(vault);
+            }
+        }
+    }
     let (vault, _secret) =
         open(root.to_owned(), &credentials, keychain, remembered).map_err(|e| {
             if !saved && e.to_string().starts_with("钥匙串需要授权") {

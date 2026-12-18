@@ -13,6 +13,7 @@ import {
 import { atMinute, mergeFeeds, type ExternalMeeting } from '@/utils/agenda'
 import type { CalendarRange } from '@/utils/calendarRange'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { desktopHost } from '@/utils/desktopHost'
 
 interface LocalAgendaRecord {
   id: string
@@ -222,7 +223,14 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     },
     { immediate: true },
   )
+  const onDesktopDataChanged = () => {
+    void refresh()
+  }
   onMounted(() => {
+    if (desktopHost()?.localFirst) {
+      window.addEventListener('wao-data-changed', onDesktopDataChanged)
+      return
+    }
     localPoll.start(false)
     feedPoll.start(false)
   })
@@ -230,6 +238,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     epoch++
     version++
     feedVersion++
+    window.removeEventListener('wao-data-changed', onDesktopDataChanged)
     localPoll.stop()
     feedPoll.stop()
   })

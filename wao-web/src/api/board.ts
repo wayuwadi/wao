@@ -86,10 +86,10 @@ export const apiGetTask = (id: string) => get<Task>(`/api/tasks/${encodeURICompo
 // 内容 / 参考域
 export const fetchKbs = () => get<KnowledgeBase[]>('/api/kbs')
 export const fetchKbGroups = () => get<KbGroup[]>('/api/kb-groups')
-/** 普通文档仅取目录，小记保留正文；打开文档时另外读取详情。 */
+/** 普通文档仅取目录，小记保留正文；打开文档时另外读取详情；桌面端本地优先完整文档保留 detailLoaded。 */
 export async function fetchDocs(): Promise<Doc[]> {
   const res = await http.get<ApiResponse<Doc[]>>('/api/docs/catalog')
-  return res.data.data.map(doc => ({ ...doc, detailLoaded: false }))
+  return res.data.data.map(doc => ({ ...doc, detailLoaded: doc.detailLoaded === true }))
 }
 /** Explicit global search snapshot: all active documents including bodies, never merged into edit drafts. */
 export const fetchSearchDocuments = () => get<Doc[]>('/api/docs')

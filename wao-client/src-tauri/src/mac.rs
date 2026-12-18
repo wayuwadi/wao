@@ -348,6 +348,34 @@ fn connect(path: &Path, key: &str, readonly: bool) -> Result<Connection> {
         PRAGMA user_version=1; COMMIT;",
         )?;
     }
+    if !readonly {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS domain_cache(
+                cache_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS local_outbox(
+                id TEXT PRIMARY KEY,
+                domain TEXT NOT NULL,
+                method TEXT NOT NULL,
+                path TEXT NOT NULL,
+                query TEXT NOT NULL DEFAULT '',
+                body TEXT,
+                created_at INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS media_cache(
+                path TEXT PRIMARY KEY,
+                file_name TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                byte_size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                last_accessed INTEGER NOT NULL
+            );",
+        )?;
+    }
     Ok(db)
 }
 
@@ -674,37 +702,57 @@ fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     }
     Ok(v["data"].clone())
 }
+fn open_local_db(
+    root: PathBuf,
+    profile: &str,
+    keychain: &mut Keychain,
+    remembered: Option<(&str, &str)>,
+) -> Result<(Vault, String)> {
+    if profile != "local" && !valid(profile) {
+        return Err("无效工作区".into());
+    }
+    fs::create_dir_all(&root)?;
+    let file = root.join(format!("{profile}.db"));
+    if profile != "local" && !file.exists() {
+        return Err("请先联网登录".into());
+    }
+    #[cfg(all(target_os = "macos", feature = "live-dev"))]
+    let secret = {
+        let _ = remembered;
+        keychain.local_secret(&root, profile, !file.exists())?
+    };
+    #[cfg(not(all(target_os = "macos", feature = "live-dev")))]
+    let secret = saved_login::workspace_key(profile, remembered, || {
+        keychain.secret(profile, !file.exists())
+    })?;
+    let db = connect(&file, &secret, false)?;
+    let screenshot_key = hash(format!("wao-screenshot-v1/{profile}/{secret}").as_bytes());
+    if read(&db, "device")?.is_none() {
+        set(&db, "device", &random()?[..32])?
+    }
+    set(&db, "profile", profile)?;
+    let vault = Vault {
+        #[cfg(target_os = "macos")]
+        files: Default::default(),
+        cookies: Arc::new(reqwest::cookie::Jar::default()),
+        prepared: None,
+        profile: profile.to_string(),
+        screenshot_key,
+        db,
+        client: None,
+        root,
+        preview: None,
+        avatar_cache: std::collections::HashMap::new(),
+    };
+    Ok((vault, secret))
+}
 fn open(
     root: PathBuf,
     args: &Value,
     keychain: &mut Keychain,
     remembered: Option<(&str, &str)>,
 ) -> Result<(Vault, String)> {
-    let cookies = Arc::new(reqwest::cookie::Jar::default());
-    let (profile, client, identity) = if args["email"].is_string() {
-        let c = Client::builder()
-            .cookie_provider(cookies.clone())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(45))
-            .build()?;
-        #[cfg(all(target_os = "macos", feature = "live-dev"))]
-        let auth = if let Some(record) = args.get("resume") {
-            saved_login::resume(&c, &cookies, record)?
-        } else {
-            request(&c, "auth/email/login", args)?
-        };
-        #[cfg(not(all(target_os = "macos", feature = "live-dev")))]
-        let auth = request(&c, "auth/email/login", args)?;
-        let account = text(&auth, "accountId")?;
-        let member = text(&auth["member"], "id")?;
-        (
-            hash(format!("{account}\0{member}").as_bytes()),
-            Some(c),
-            Some(
-                json!({"account":account,"member":member,"name":auth["member"]["name"],"auth":auth}),
-            ),
-        )
-    } else {
+    if !args["email"].is_string() {
         let id = text(args, "profile")?;
         if id != "local" && !valid(id) {
             return Err("无效工作区".into());
@@ -713,48 +761,34 @@ fn open(
         if unsafe { wao_unlock() } != 1 {
             return Err("本机解锁已取消".into());
         }
-        (id.to_string(), None, None)
-    };
-    fs::create_dir_all(&root)?;
-    let file = root.join(format!("{profile}.db"));
-    if profile != "local" && client.is_none() && !file.exists() {
-        return Err("请先联网登录".into());
+        return open_local_db(root, id, keychain, None);
     }
-    // Authenticate the account before opening or creating any database.
+    let cookies = Arc::new(reqwest::cookie::Jar::default());
+    let c = Client::builder()
+        .cookie_provider(cookies.clone())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .build()?;
     #[cfg(all(target_os = "macos", feature = "live-dev"))]
-    let secret = {
-        debug_assert!(remembered.is_none());
-        if args["email"].is_string() && args.get("resume").is_some_and(|record| record["profile"] != profile) {
-            return Err("账号身份已变化，请重新输入 WAO 账号密码".into());
-        }
-        keychain.local_secret(&root, &profile, !file.exists())?
+    let auth = if let Some(record) = args.get("resume") {
+        saved_login::resume(&c, &cookies, record)?
+    } else {
+        request(&c, "auth/email/login", args)?
     };
     #[cfg(not(all(target_os = "macos", feature = "live-dev")))]
-    let secret = saved_login::workspace_key(&profile, remembered, || {
-        keychain.secret(&profile, !file.exists())
-    })?;
-    let db = connect(&file, &secret, false)?;
-    let screenshot_key = hash(format!("wao-screenshot-v1/{profile}/{secret}").as_bytes());
-    if let Some(identity) = identity {
-        set(&db, "identity", &identity.to_string())?
+    let auth = request(&c, "auth/email/login", args)?;
+    let account = text(&auth, "accountId")?;
+    let member = text(&auth["member"], "id")?;
+    let profile = hash(format!("{account}\0{member}").as_bytes());
+    let identity = json!({"account":account,"member":member,"name":auth["member"]["name"],"auth":auth});
+    #[cfg(all(target_os = "macos", feature = "live-dev"))]
+    if args.get("resume").is_some_and(|record| record["profile"] != profile) {
+        return Err("账号身份已变化，请重新输入 WAO 账号密码".into());
     }
-    if read(&db, "device")?.is_none() {
-        set(&db, "device", &random()?[..32])?
-    }
-    set(&db, "profile", &profile)?;
-    let vault = Vault {
-        #[cfg(target_os = "macos")]
-        files: Default::default(),
-        cookies,
-        prepared: None,
-        profile,
-        screenshot_key,
-        db,
-        client,
-        root,
-        preview: None,
-        avatar_cache: std::collections::HashMap::new(),
-    };
+    let (mut vault, secret) = open_local_db(root, &profile, keychain, remembered)?;
+    set(&vault.db, "identity", &identity.to_string())?;
+    vault.client = Some(c);
+    vault.cookies = cookies;
     Ok((vault, secret))
 }
 fn info(v: &Vault) -> Result<Value> {
@@ -763,6 +797,7 @@ fn info(v: &Vault) -> Result<Value> {
     identity["profile"] = json!(v.profile);
     identity["device"] = json!(read(&v.db, "device")?);
     identity["online"] = json!(v.client.is_some());
+    identity["canConnect"] = json!(v.client.is_some() || saved_login::can_connect(&v.root, &v.profile));
     identity["folder"] = json!(read(&v.db, "folder")?);
     identity["lastBackup"] = json!(read(&v.db, "lastBackup")?);
     for k in ["lastServer", "serverEnabled"] {
@@ -841,6 +876,123 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
                 set(db, &key, value)?;
             }
             return Ok(json!(read(db, &key)?));
+        }
+        "domain_cache_all" => {
+            let mut stmt = db.prepare("SELECT cache_key, payload, updated_at FROM domain_cache")?;
+            let mut rows = stmt.query([])?;
+            let mut out = serde_json::Map::new();
+            while let Some(r) = rows.next()? {
+                let key: String = r.get(0)?;
+                let raw: String = r.get(1)?;
+                let updated_at: i64 = r.get(2)?;
+                if let Ok(payload) = serde_json::from_str::<Value>(&raw) {
+                    out.insert(key, json!({"payload": payload, "updatedAt": updated_at}));
+                }
+            }
+            return Ok(Value::Object(out));
+        }
+        "domain_cache_put" => {
+            let entries = a["entries"].as_array().ok_or("缓存格式错误")?;
+            let tx = db.transaction()?;
+            let ts = now();
+            for entry in entries {
+                let key = text(entry, "key")?;
+                let payload = entry.get("payload").ok_or("缺少缓存内容")?.to_string();
+                let updated_at = entry["updatedAt"].as_i64().unwrap_or(ts);
+                tx.execute(
+                    "INSERT OR REPLACE INTO domain_cache (cache_key, payload, updated_at) VALUES (?,?,?)",
+                    params![key, payload, updated_at],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(Value::Null);
+        }
+        "domain_cache_delete" => {
+            let keys = a["keys"].as_array().ok_or("缺少删除键")?;
+            let tx = db.transaction()?;
+            for k in keys {
+                let key = k.as_str().ok_or("键格式错误")?;
+                tx.execute("DELETE FROM domain_cache WHERE cache_key=?", [key])?;
+            }
+            tx.commit()?;
+            return Ok(Value::Null);
+        }
+        "outbox_list" => {
+            let mut stmt = db.prepare(
+                "SELECT id, domain, method, path, query, body, created_at, attempts, last_error FROM local_outbox ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = vec![];
+            while let Some(r) = rows.next()? {
+                let body_raw: Option<String> = r.get(5)?;
+                let body = body_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                out.push(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "domain": r.get::<_, String>(1)?,
+                    "method": r.get::<_, String>(2)?,
+                    "path": r.get::<_, String>(3)?,
+                    "query": r.get::<_, String>(4)?,
+                    "body": body,
+                    "createdAt": r.get::<_, i64>(6)?,
+                    "attempts": r.get::<_, i64>(7)?,
+                    "lastError": r.get::<_, Option<String>>(8)?,
+                }));
+            }
+            return Ok(json!(out));
+        }
+        "outbox_enqueue" => {
+            let id = text(a, "id")?;
+            let domain = text(a, "domain")?;
+            let method = text(a, "method")?;
+            let path = text(a, "path")?;
+            let query = a["query"].as_str().unwrap_or("");
+            let body = match a.get("body") {
+                Some(Value::Null) | None => None,
+                Some(val) => Some(val.to_string()),
+            };
+            let created_at = a["createdAt"].as_i64().unwrap_or_else(now);
+            db.execute(
+                "INSERT OR REPLACE INTO local_outbox (id, domain, method, path, query, body, created_at, attempts, last_error) VALUES (?,?,?,?,?,?,?,0,NULL)",
+                params![id, domain, method, path, query, body, created_at],
+            )?;
+            return Ok(Value::Null);
+        }
+        "outbox_remove" => {
+            let ids = a["ids"].as_array().ok_or("缺少队列编号")?;
+            let tx = db.transaction()?;
+            for item in ids {
+                let id = item.as_str().ok_or("编号格式错误")?;
+                tx.execute("DELETE FROM local_outbox WHERE id=?", [id])?;
+            }
+            tx.commit()?;
+            return Ok(Value::Null);
+        }
+        "outbox_fail" => {
+            let id = text(a, "id")?;
+            let err = text(a, "error")?;
+            db.execute(
+                "UPDATE local_outbox SET attempts=attempts+1, last_error=? WHERE id=?",
+                params![err, id],
+            )?;
+            return Ok(Value::Null);
+        }
+        "media_cache_stats" => {
+            return web_protocol::media_cache_stats(&v.root, &v.profile, db);
+        }
+        "media_cache_clear" => {
+            return web_protocol::clear_media_cache(&v.root, &v.profile, db);
+        }
+        "media_cache_evict" => {
+            let paths: Vec<String> = a["paths"]
+                .as_array()
+                .ok_or("缺少路径列表")?
+                .iter()
+                .filter_map(|p| p.as_str().map(str::to_owned))
+                .collect();
+            web_protocol::evict_media_paths(&v.root, &v.profile, db, &paths)?;
+            return Ok(Value::Null);
         }
         "list" => return Ok(json!(list(db, a["query"].as_str().unwrap_or(""))?)),
         "commit" => commit(db, &a["rows"])?,
@@ -1354,6 +1506,32 @@ async fn workspace(
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
+        if action == "connect_session" {
+            if v.client.is_some() {
+                return info(v);
+            }
+            if v.profile == "local" {
+                return Err("独立本地空间无需联网".into());
+            }
+            #[cfg(feature = "live-dev")]
+            if local_only {
+                return Err("开发版当前以离线模式运行".into());
+            }
+            let current_profile = v.profile.clone();
+            let vault_root = v.root.clone();
+            drop(guard);
+            let (client, cookies, identity) =
+                saved_login::connect(&vault_root, &login_service, &current_profile)?;
+            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let vault = guard
+                .as_mut()
+                .filter(|v| v.profile == current_profile)
+                .ok_or("工作区已切换")?;
+            set(&vault.db, "identity", &identity.to_string())?;
+            vault.client = Some(client);
+            vault.cookies = cookies;
+            return info(vault);
+        }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
             let files = v.files.clone();
@@ -2242,6 +2420,76 @@ mod tests {
             cloud_status(&source)?,
             data.len()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn domain_cache_and_outbox_persist_across_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile = "d".repeat(64);
+        let file = root.join(format!("{profile}.db"));
+        let key = random()?;
+        let reopen = || -> Result<Vault> {
+            Ok(Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: Arc::default(),
+                prepared: None,
+                profile: profile.clone(),
+                screenshot_key: hash(b"synthetic"),
+                db: connect(&file, &key, false)?,
+                client: None,
+                root: root.clone(),
+                preview: None,
+                avatar_cache: std::collections::HashMap::new(),
+            })
+        };
+        let mut vault = reopen()?;
+        handle(
+            &mut vault,
+            "domain_cache_put",
+            &json!({
+                "entries": [
+                    {"key": "vault:groups", "payload": [{"id": "g1", "name": "常用"}], "updatedAt": 100},
+                    {"key": "calendar:agenda", "payload": {"a1": {"id": "a1"}}, "updatedAt": 200}
+                ]
+            }),
+        )?;
+        handle(
+            &mut vault,
+            "outbox_enqueue",
+            &json!({
+                "id": "op-1",
+                "domain": "calendar",
+                "method": "PUT",
+                "path": "/api/calendar/agenda/a1",
+                "query": "",
+                "body": {"action": "SAVE"},
+                "createdAt": 101
+            }),
+        )?;
+        handle(
+            &mut vault,
+            "outbox_fail",
+            &json!({"id": "op-1", "error": "网络超时"}),
+        )?;
+        drop(vault);
+
+        let mut vault = reopen()?;
+        let all = handle(&mut vault, "domain_cache_all", &Value::Null)?;
+        assert_eq!(all["vault:groups"]["payload"][0]["name"], "常用");
+        assert_eq!(all["calendar:agenda"]["updatedAt"], 200);
+        let outbox = handle(&mut vault, "outbox_list", &Value::Null)?;
+        assert_eq!(outbox.as_array().unwrap().len(), 1);
+        assert_eq!(outbox[0]["attempts"], 1);
+        assert_eq!(outbox[0]["lastError"], "网络超时");
+
+        handle(&mut vault, "domain_cache_delete", &json!({"keys": ["vault:groups"]}))?;
+        handle(&mut vault, "outbox_remove", &json!({"ids": ["op-1"]}))?;
+        let all_after = handle(&mut vault, "domain_cache_all", &Value::Null)?;
+        assert!(all_after.get("vault:groups").is_none());
+        assert_eq!(handle(&mut vault, "outbox_list", &Value::Null)?, json!([]));
         Ok(())
     }
 }

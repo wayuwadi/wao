@@ -135,6 +135,10 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     const pages = [
       () => import('../../wao-web/src/views/TodoView.vue'),
       () => import('../../wao-web/src/views/NotesView.vue'),
+      () => import('../../wao-web/src/views/KnowledgeWorkspaceView.vue'),
+      () => import('../../wao-web/src/views/KbDetailView.vue'),
+      () => import('../../wao-web/src/views/VaultView.vue'),
+      () => import('../../wao-web/src/views/DrawingsGalleryView.vue'),
       () => import('../../wao-web/src/views/FilesView.vue'),
       () => import('../../wao-web/src/views/CalendarView.vue'),
     ]

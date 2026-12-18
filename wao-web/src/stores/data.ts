@@ -366,6 +366,9 @@ export const useDataStore = defineStore('data', () => {
       if (preview) {
         projects.value = preview.projects
         kbs.value = preview.kbs
+        for (const doc of preview.docs ?? []) {
+          if (canCacheDoc(doc) && !docs[doc.id] && !docPending(doc.id)) docs[doc.id] = doc
+        }
         tasks.value = preview.tasks.filter(task => !taskDeletionBlocked(task.id))
         taskSnapshotReady.value = true
         rememberSubBases(tasks.value, new Set())
@@ -1524,7 +1527,9 @@ export const useDataStore = defineStore('data', () => {
 
   /** 单篇详情并发去重；失败保持目录和本地草稿，不能把未加载正文当成空文档。 */
   function ensureDocLoaded(id: string): Promise<boolean> {
-    if (!apiLive.value && docs[id] && docs[id]!.bodyLoaded !== false && docs[id]!.detailLoaded !== false) return Promise.resolve(true)
+    if ((!apiLive.value || desktopHost()?.localFirst) && docs[id] && docs[id]!.bodyLoaded !== false && docs[id]!.detailLoaded !== false) {
+      return Promise.resolve(true)
+    }
     const existing = docRequests.get(id)
     if (existing) return existing
     const generation = docMemberGeneration

@@ -1,5 +1,6 @@
 import { toRaw } from "vue";
 import { clone, create, seconds, uid, type Row, type Kind } from "./sync";
+import type { LocalStore } from "./localStore";
 import type {
   AxiosInstance,
   AxiosAdapter,
@@ -18,10 +19,16 @@ export type Account = {
   identities: unknown[];
   createdAt: string;
 };
+
 export type Host = {
   open(args: object): Promise<Account>;
-  localDrawings?(accountId: string, member: string): ReturnType<typeof import("./drawingCache").drawingCache> | undefined;
-  cacheDrawingGroups?(index: import("../../../wao-web/src/types/drawingDirectory").DrawingGroupIndex): void;
+  localDrawings?(
+    accountId: string,
+    member: string,
+  ): ReturnType<typeof import("./drawingCache").drawingCache> | undefined;
+  cacheDrawingGroups?(
+    index: import("../../../wao-web/src/types/drawingDirectory").DrawingGroupIndex,
+  ): void;
   resumeLogin?(): Promise<Account | undefined>;
   lock(): Promise<void>;
   account?: Account;
@@ -32,7 +39,13 @@ export type Host = {
   persist(rows: Row[]): Promise<void>;
   offline: boolean;
   sync(): Promise<void>;
+  localFirst?: boolean;
+  canConnect?: boolean;
+  domainStore?: LocalStore;
+  ensureConnected?(): Promise<boolean>;
+  evictMedia?(paths: string[]): Promise<void>;
 };
+
 type Data = Record<string, any>;
 const kinds: Record<string, Kind[]> = {
   docs: ["doc", "note"],
@@ -48,13 +61,53 @@ const lists = [
   "/api/docs/archived",
   "/api/files",
   "/api/images",
+  "/api/reference-images",
+  "/api/materials/files",
+  "/api/materials/chat",
+  "/api/materials/recent",
+  "/api/task-labels",
+  "/api/task-templates",
+  "/api/doc-templates",
+  "/api/favorites",
+  "/api/vault",
   "/api/schedule",
   "/api/suggestions",
   "/api/goals",
   "/api/jobs",
 ];
+
 const visible = (row: Row) =>
   !row.deleted && (!row.deadline || row.deadline > seconds());
+
+function buildQueryString(config: InternalAxiosRequestConfig): string {
+  const rawUrl = config.url || "";
+  const qIndex = rawUrl.indexOf("?");
+  const params = new URLSearchParams(qIndex >= 0 ? rawUrl.slice(qIndex + 1) : "");
+  if (config.params && typeof config.params === "object") {
+    for (const [k, v] of Object.entries(config.params as Record<string, unknown>)) {
+      if (v === undefined || v === null) continue;
+      if (Array.isArray(v)) {
+        params.delete(k);
+        for (const item of v) params.append(k, String(item));
+      } else {
+        params.set(k, String(v));
+      }
+    }
+  }
+  return params.toString();
+}
+
+function normalizeHeaders(headers: unknown): Record<string, string> | undefined {
+  if (!headers || typeof headers !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (k.toLowerCase() === "x-wao-account-id" && typeof v === "string") {
+      out["X-WAO-Account-Id"] = v;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function webRow(row: Row, rows: Row[], member: string): Data {
   const v = row.value,
     raw = row.web || {};
@@ -66,10 +119,15 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
   const common = { ...raw, id, title };
   if (v.kind === "kb") {
     const docs = rows.filter(
-      (r) => visible(r) && r.value.parent === id && r.value.kind === "doc",
+      (r) =>
+        visible(r) &&
+        r.value.parent === id &&
+        r.value.kind === "doc" &&
+        !r.web?.archived,
     );
+    const rawFolders: Data[] = Array.isArray(raw.folders) ? raw.folders : [];
     const ids = new Set([
-      ...(raw.folders ?? []).map((folder: Data) => folder.id),
+      ...rawFolders.map((folder: Data) => folder.id),
       ...(v.folder ? [v.folder] : []),
       ...docs.map((r) => r.value.folder || v.folder || "f-" + id),
     ]);
@@ -80,17 +138,25 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       ownerId: owner,
       icon: raw.icon || "ri-book-2-line",
       color: raw.color || "#4358d6",
-      project: null,
+      project: raw.project ?? null,
       perm: v.status || "仅自己",
-      folders: [...ids].map((f, i) => ({
-        id: f,
-        name:
-          raw.folders?.find((x: Data) => x.id === f)?.name ||
-          "文档" + (i ? " " + (i + 1) : ""),
-        docs: docs
+      folders: [...ids].map((f, i) => {
+        const meta = rawFolders.find((x: Data) => x.id === f);
+        const existingOrder: string[] = Array.isArray(meta?.docs) ? meta.docs : [];
+        const docIds = docs
           .filter((r) => (r.value.folder || v.folder || "f-" + id) === f)
-          .map((r) => r.value.id),
-      })),
+          .map((r) => r.value.id);
+        const docSet = new Set(docIds);
+        const ordered = [
+          ...existingOrder.filter((did) => docSet.has(did)),
+          ...docIds.filter((did) => !existingOrder.includes(did)),
+        ];
+        return {
+          id: f,
+          name: meta?.name || "文档" + (i ? " " + (i + 1) : ""),
+          docs: ordered,
+        };
+      }),
     };
   }
   if (v.kind === "doc" || v.kind === "note")
@@ -105,6 +171,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       blocks: raw.blocks || [{ p: body }],
       content: v.rich || { version: 1, document: null, markdown: body },
       bodyLoaded: true,
+      detailLoaded: true,
       kbId: v.kind === "note" ? "kb-notes" : v.parent,
       folderId:
         v.folder || (v.kind === "note" ? "kb-notes-f" : "f-" + v.parent),
@@ -163,37 +230,116 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
     kbId: v.parent,
   };
 }
-// Only use versioned, clean snapshots as a first paint. They are never a server acknowledgement.
+
+// Only use versioned, clean snapshots as a first paint unless localFirst is explicitly requested.
 // Do not share mutable task arrays or editor objects with the native sync model.
-export function localPreview(rows: Row[], member: string, domain: "notes" | "workspace") {
-  const notes: Data[] = [], kbs: Data[] = [], projects: Data[] = [], tasks: Data[] = [];
+export function localPreview(
+  rows: Row[],
+  member: string,
+  domain: "notes" | "workspace",
+  includeLocalEdits = false,
+) {
+  const notes: Data[] = [],
+    docs: Data[] = [],
+    kbs: Data[] = [],
+    projects: Data[] = [],
+    tasks: Data[] = [];
   const now = seconds();
   for (const item of rows) {
     const r = toRaw(item);
     const v = r.value;
-    if ((domain === "notes" ? v.kind !== "note" : !["kb", "project", "task"].includes(v.kind)) ||
-        !r.base || !r.web || r.web.id !== v.id || r.dirty || r.deleted || r.purge || r.refresh ||
-        r.blocked || r.flight || r.taskFlight || r.conflict || (v.shared && !r.deadline) ||
-        (r.deadline && r.deadline <= now)) continue;
+    if (
+      (domain === "notes"
+        ? v.kind !== "note"
+        : !["kb", "project", "task", "doc"].includes(v.kind)) ||
+      r.deleted ||
+      r.purge ||
+      (v.shared && !r.deadline) ||
+      (r.deadline && r.deadline <= now)
+    )
+      continue;
+    if (!includeLocalEdits) {
+      if (
+        !r.base ||
+        !r.web ||
+        r.web.id !== v.id ||
+        r.dirty ||
+        r.refresh ||
+        r.blocked ||
+        r.flight ||
+        r.taskFlight ||
+        r.conflict
+      )
+        continue;
+      if (v.kind === "doc") continue;
+    }
     if (v.kind === "note") {
-      if (r.web.author !== member || v.shared || !r.web.rev) continue;
-      notes.push({ ...webRow(r, [], member), detailLoaded: false });
+      if (!includeLocalEdits && (r.web?.author !== member || v.shared || !r.web?.rev))
+        continue;
+      if (v.shared && !includeLocalEdits) continue;
+      notes.push({
+        ...webRow(r, [], member),
+        detailLoaded: includeLocalEdits ? true : false,
+      });
+    } else if (v.kind === "doc") {
+      if (!r.web?.archived) docs.push(webRow(r, [], member));
     } else if (v.kind === "task") {
-      if (r.web.editVersion && Array.isArray(r.web.subs)) tasks.push(r.web);
-    } else if (v.kind === "project") projects.push(r.web);
-    else if (Array.isArray(r.web.folders)) kbs.push(r.web);
+      const built = r.web && !includeLocalEdits ? r.web : webRow(r, [], member);
+      if ((includeLocalEdits || r.web?.editVersion) && Array.isArray(built.subs))
+        tasks.push(built);
+    } else if (v.kind === "project") {
+      projects.push(includeLocalEdits ? webRow(r, [], member) : r.web!);
+    } else if (v.kind === "kb") {
+      const built = includeLocalEdits ? webRow(r, rows, member) : r.web;
+      if (built && Array.isArray(built.folders)) kbs.push(built);
+    }
   }
-  const snapshot = { notes, tasks, projects, kbs };
-  try { return structuredClone(snapshot); }
-  catch { return clone(snapshot); } // Nested Vue proxies after a local commit.
+  const snapshot = { notes, docs, tasks, projects, kbs };
+  try {
+    return structuredClone(snapshot);
+  } catch {
+    return clone(snapshot);
+  } // Nested Vue proxies after a local commit.
 }
 
-export function readLocal(host: Host, path: string) {
+function offlineFallback(host: Host, path: string, queryString = ""): Data | undefined {
   const user = host.account!.member;
   if (path === "/api/members") return [user];
   if (path === "/api/org") return { id: "local", name: "本机", memberCount: 1 };
-  if (path === "/api/drawings/groups") return host.localDrawings?.(host.account!.accountId, user.id)?.groups ?? { groups: [], assignments: [] };
+  if (path === "/api/drawings/groups") {
+    return (
+      host.localDrawings?.(host.account!.accountId, user.id)?.groups ?? {
+        groups: [],
+        assignments: [],
+      }
+    );
+  }
+  if (path === "/api/docs/archived") {
+    const kbId = new URLSearchParams(queryString).get("kbId") || "";
+    return host.rows
+      .filter((r) => visible(r) && r.value.kind === "doc" && r.value.parent === kbId && r.web?.archived)
+      .map((r) => webRow(r, host.rows, user.id));
+  }
+  if (path === "/api/calendar/agenda") {
+    return host.domainStore?.readRoute(path, queryString, { offline: true }) ?? [];
+  }
   if (lists.includes(path)) return [];
+  return undefined;
+}
+
+export function readLocal(host: Host, path: string, queryString = "") {
+  const user = host.account!.member;
+  const isLocalFirstReal = !!host.localFirst && host.account!.accountId !== "local";
+  if (host.domainStore) {
+    const cached = host.domainStore.readRoute(path, queryString, {
+      offline: host.offline || !host.online || !navigator.onLine,
+    });
+    if (cached !== undefined) return cached;
+  }
+  if (!isLocalFirstReal) {
+    const fallback = offlineFallback(host, path, queryString);
+    if (fallback !== undefined) return fallback;
+  }
   const [, , domain, id, extra, operation] = path.split("/");
   if (domain === "tasks" && extra === "operations" && operation) {
     const row = host.rows.find(
@@ -212,7 +358,13 @@ export function readLocal(host: Host, path: string) {
     const found = rows.find((r) => r.value.id === id);
     return found ? webRow(found, host.rows, user.id) : undefined;
   }
-  const result = rows.map((r) => webRow(r, host.rows, user.id));
+  const activeRows =
+    domain === "docs"
+      ? rows.filter((r) => !r.web?.archived)
+      : domain === "drawings"
+        ? rows.filter((r) => !r.web?.trashed)
+        : rows;
+  const result = activeRows.map((r) => webRow(r, host.rows, user.id));
   if (domain === "kbs")
     result.push({
       id: "kb-notes",
@@ -236,44 +388,236 @@ export function readLocal(host: Host, path: string) {
     });
   return result;
 }
+
 export async function writeLocal(
   host: Host,
   method: string,
   path: string,
   data: Data,
-) {
+  queryString = "",
+  headers?: Record<string, string>,
+): Promise<Data | null> {
+  const m = method.toLowerCase();
+  if (host.domainStore) {
+    const handled = await host.domainStore.writeRoute(m, path, queryString, data, headers);
+    if (handled.handled) {
+      if (handled.evictedMediaPaths?.length) {
+        await host.evictMedia?.(handled.evictedMediaPaths);
+      }
+      return (handled.data as Data | null) ?? null;
+    }
+  }
   const user = host.account!.member;
+  const isRealAccount = host.account!.accountId !== "local";
+  const isLocalFirstReal = !!host.localFirst && isRealAccount;
   const [, , domain, id, extra, op] = path.split("/");
-  const note = domain === "docs" && id === "notes" && extra && method === "put";
+  const note = domain === "docs" && id === "notes" && extra && m === "put";
   const taskOp =
-    domain === "tasks" && extra === "operations" && op && method === "put";
-  const localFolder = host.account!.accountId === "local" &&
-    domain === "kbs" && extra === "folders" &&
-    ((method === "post" && !op) || (method === "patch" && !!op));
-  if (!kinds[domain] || (extra && !note && !taskOp && !localFolder))
+    domain === "tasks" && extra === "operations" && op && m === "put";
+  const kbFolder =
+    domain === "kbs" &&
+    extra === "folders" &&
+    (host.account!.accountId === "local" || isLocalFirstReal) &&
+    ((m === "post" && !op) || ((m === "patch" || m === "delete") && !!op));
+  const kbOrder =
+    isLocalFirstReal &&
+    domain === "kbs" &&
+    extra === "document-order" &&
+    m === "put";
+  const kbDirMove =
+    isLocalFirstReal &&
+    domain === "kbs" &&
+    extra === "directory-parent" &&
+    m === "put";
+  const docArchive =
+    isLocalFirstReal &&
+    domain === "docs" &&
+    id &&
+    extra === "archive" &&
+    (m === "post" || m === "delete");
+  const drawingTrash =
+    isLocalFirstReal &&
+    domain === "drawings" &&
+    id &&
+    extra === "trash" &&
+    m === "post";
+  const drawingCopy =
+    isLocalFirstReal &&
+    domain === "drawings" &&
+    id &&
+    extra === "copy" &&
+    m === "post";
+
+  if (
+    !kinds[domain] ||
+    (extra &&
+      !note &&
+      !taskOp &&
+      !kbFolder &&
+      !kbOrder &&
+      !kbDirMove &&
+      !docArchive &&
+      !drawingTrash &&
+      !drawingCopy)
+  )
     throw Error("此操作需要联网，输入已保留");
+
   const old = host.rows.find(
     (r) =>
       visible(r) &&
       kinds[domain].includes(r.value.kind) &&
       r.value.id === (note ? extra : id),
   );
-  if (localFolder) {
+
+  // ---- 知识库分组 / 排序 / 目录迁移 ----
+  if (kbFolder) {
     if (!old) throw Error("未找到知识库");
-    const name = data.name?.trim();
-    if (!name || name.length > 120) throw Error("请输入 1 到 120 个字符的分组名称");
     const row = clone(old);
     const folders: Data[] = webRow(row, host.rows, user.id).folders;
-    const folder = op ? folders.find((item) => item.id === op) : { id: uid(), name, docs: [] };
+    if (m === "delete") {
+      row.web = { ...row.web, folders: folders.filter((f) => f.id !== op) };
+      if (row.value.folder === op) row.value.folder = row.web.folders[0]?.id ?? null;
+      if (!isRealAccount) row.dirty = true;
+      await host.persist([row]);
+      if (isRealAccount && host.domainStore) {
+        await host.domainStore.enqueue({ domain: "knowledge", method: "delete", path });
+      }
+      return null;
+    }
+    const name = data.name?.trim();
+    if (!name || name.length > 120) throw Error("请输入 1 到 120 个字符的分组名称");
+    const folder = op
+      ? folders.find((item) => item.id === op)
+      : { id: isRealAccount ? `local-${uid()}` : uid(), name, docs: [] };
     if (!folder) throw Error("未找到分组");
     folder.name = name;
     if (!op) folders.push(folder);
     row.value.folder ??= folder.id;
     row.web = { ...row.web, folders };
-    row.dirty = true;
+    if (!isRealAccount) row.dirty = true;
     await host.persist([row]);
+    if (isRealAccount && host.domainStore) {
+      await host.domainStore.enqueue({
+        domain: "knowledge",
+        method: m,
+        path,
+        body: { name },
+        localId: !op ? folder.id : undefined,
+      });
+    }
     return folder;
   }
+
+  if (kbOrder) {
+    if (!old) throw Error("未找到知识库");
+    const row = clone(old);
+    const folders: Data[] = webRow(row, host.rows, user.id).folders;
+    const orderList: Array<{ folderId: string; docIds: string[] }> = Array.isArray(data.folders)
+      ? data.folders
+      : [];
+    for (const item of orderList) {
+      const folder = folders.find((f) => f.id === item.folderId);
+      if (folder && Array.isArray(item.docIds)) folder.docs = [...item.docIds];
+    }
+    row.web = { ...row.web, folders };
+    await host.persist([row]);
+    if (host.domainStore) {
+      await host.domainStore.enqueue({
+        domain: "knowledge",
+        method: "put",
+        path,
+        body: data,
+        coalesceKey: `kb-order:${id}`,
+      });
+    }
+    return null;
+  }
+
+  if (kbDirMove) {
+    if (!old) throw Error("未找到知识库");
+    const row = clone(old);
+    const directory = { ...(row.web?.directory || {}) };
+    if (data.node && data.parent !== undefined) {
+      directory[data.node] = data.parent;
+    }
+    row.web = { ...row.web, directory };
+    await host.persist([row]);
+    if (host.domainStore) {
+      await host.domainStore.enqueue({ domain: "knowledge", method: "put", path, body: data });
+    }
+    return webRow(row, host.rows, user.id);
+  }
+
+  // ---- 文档归档 / 取消归档 ----
+  if (docArchive) {
+    if (!old) throw Error("未找到文档");
+    const row = clone(old);
+    const archived = m === "post";
+    row.web = { ...row.web, archived };
+    row.dirty = false;
+    await host.persist([row]);
+    const kbId = row.value.parent || "";
+    if (host.domainStore) {
+      const key = `docs:archived:${kbId}`;
+      if (host.domainStore.has(key)) {
+        const list = host.domainStore.get<Data[]>(key) || [];
+        const docObj = webRow(row, host.rows, user.id);
+        await host.domainStore.set(
+          key,
+          archived
+            ? [docObj, ...list.filter((d) => d.id !== id)]
+            : list.filter((d) => d.id !== id),
+        );
+      }
+      await host.domainStore.enqueue({ domain: "docs", method: m, path });
+    }
+    return webRow(row, host.rows, user.id);
+  }
+
+  // ---- 草图移入回收站 / 复制 ----
+  if (drawingTrash) {
+    if (!old) throw Error("未找到草图");
+    const row = clone(old);
+    row.deleted = true;
+    row.dirty = false;
+    row.purge = !old.base && !old.flight;
+    await host.persist([row]);
+    if (host.domainStore) {
+      await host.domainStore.enqueue({ domain: "drawings", method: "post", path });
+    }
+    return null;
+  }
+
+  if (drawingCopy) {
+    if (!old) throw Error("未找到草图");
+    const copy = create("drawing", old.value.parent ? host.rows.find((r) => r.value.id === old.value.parent) : undefined);
+    const now = new Date().toISOString();
+    copy.value.title = `${old.value.title} 副本`;
+    copy.value.body = old.value.body;
+    copy.value.parent = old.value.parent ?? null;
+    copy.web = {
+      ...copy.web,
+      id: copy.value.id,
+      title: copy.value.title,
+      sceneJson: old.value.body || "{}",
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      kbId: old.value.parent ?? null,
+    };
+    copy.dirty = false;
+    await host.persist([copy]);
+    if (host.domainStore) {
+      await host.domainStore.enqueue({
+        domain: "drawings",
+        method: "post",
+        path,
+        localId: copy.value.id,
+      });
+    }
+    return webRow(copy, host.rows, user.id);
+  }
+
   if (note && old) return webRow(old, host.rows, user.id);
   if (taskOp) {
     if (data.accountId !== host.account!.accountId || data.task?.id !== id)
@@ -285,30 +629,66 @@ export async function writeLocal(
     }
     data = { ...data.task, localOperation: op };
   }
-  if (!old && !(note || taskOp || (!id && method === "post")))
+  if (!old && !(note || taskOp || (!id && m === "post")))
     throw Error("请先联网下载此内容");
-  if (old && !["put", "patch", "delete"].includes(method))
+  if (old && !["put", "patch", "delete"].includes(m))
     throw Error("此操作需要联网");
-  if (method === "delete") {
-    if (!old || domain !== "docs") throw Error("此删除操作需要联网");
-    await host.persist([
-      { ...old, deleted: true, dirty: true, purge: !old.base && !old.flight },
-    ]);
-    return null;
+
+  if (m === "delete") {
+    if (!old) throw Error("未找到内容");
+    if (domain === "docs") {
+      await host.persist([
+        { ...old, deleted: true, dirty: true, purge: !old.base && !old.flight },
+      ]);
+      return null;
+    }
+    if (isLocalFirstReal && ["tasks", "projects", "kbs"].includes(domain)) {
+      const purged = !old.base && !old.flight;
+      await host.persist([
+        { ...old, deleted: true, dirty: false, purge: purged },
+      ]);
+      if (host.domainStore) {
+        await host.domainStore.enqueue({ domain, method: "delete", path });
+      }
+      return null;
+    }
+    throw Error("此删除操作需要联网");
   }
+
   const kind = old?.value.kind || (note ? "note" : kinds[domain][0]);
   const parentId = data.kbId || data.project || old?.value.parent;
   const parent = host.rows.find((r) => visible(r) && r.value.id === parentId);
   if (kind === "doc" && !old) {
     if (parent?.value.kind !== "kb") throw Error("请先下载所属知识库");
     const folders: Data[] = webRow(parent, host.rows, user.id).folders;
-    if (!folders.some((folder) => folder.id === (data.folderId ?? parent.value.folder)))
+    if (
+      !folders.some(
+        (folder) => folder.id === (data.folderId ?? parent.value.folder),
+      )
+    )
       throw Error("请先创建或选择知识库分组");
   }
-  if (old?.blocked) throw Error("本机修改已保留，正在等待同步，请稍后重试");
-  if (kind === "kb" && old) throw Error("知识库权限和目录管理需要联网");
+  if (old?.blocked)
+    throw Error("本机修改已保留，正在等待同步，请稍后重试");
+  if (kind === "kb" && old && !isLocalFirstReal)
+    throw Error("知识库权限和目录管理需要联网");
+
+  const hasExtendedDocFields =
+    isRealAccount &&
+    !taskOp &&
+    (data.tags !== undefined ||
+      data.links !== undefined ||
+      data.images?.length ||
+      data.sourceInputIds?.length ||
+      data.pageType === "spreadsheet" ||
+      old?.web?.pageType === "spreadsheet" ||
+      (kind === "doc" &&
+        ((data.folderId || old?.value.folder || "").startsWith("local-") ||
+          (parentId || "").startsWith("local-"))));
+
   if (
-    host.account!.accountId !== "local" &&
+    !isLocalFirstReal &&
+    isRealAccount &&
     !taskOp &&
     (data.tags?.length ||
       data.links?.length ||
@@ -316,6 +696,7 @@ export async function writeLocal(
       data.sourceInputIds?.length)
   )
     throw Error("此项含需要联网的字段，输入已保留");
+
   const row = old ? clone(old) : create(kind, parent);
   const before = webRow(row, host.rows, user.id);
   if (
@@ -326,6 +707,7 @@ export async function writeLocal(
         data.revision !== before.revision))
   )
     throw Error("内容已修改，请刷新后重试");
+
   const now = new Date().toISOString();
   row.web = {
     ...row.web,
@@ -344,11 +726,7 @@ export async function writeLocal(
     v.parent = data.project || null;
     v.folder = data.parentTaskId || null;
     if (v.parent && !parent) throw Error("请先下载所属项目");
-    if (
-      v.parent &&
-      !v.parent.startsWith("local-") &&
-      host.account!.accountId !== "local"
-    ) {
+    if (v.parent && !v.parent.startsWith("local-") && isRealAccount) {
       v.shared = true;
       row.deadline = old?.deadline || parent?.deadline || seconds() + 604800;
     }
@@ -365,27 +743,104 @@ export async function writeLocal(
     (data.title ?? data.name ?? (old ? v.title : "")).trim() ||
     v.body?.split("\n")[0]?.slice(0, 60) ||
     v.title;
-  v.status = data.status ?? v.status;
+  v.status = data.status ?? data.perm ?? v.status;
   v.due = data.due ?? v.due;
   v.folder = data.folderId ?? data.parentTaskId ?? v.folder;
+
+  const useOutbox =
+    isLocalFirstReal &&
+    host.domainStore &&
+    (kind === "kb" ||
+      (kind === "project" &&
+        (!old ||
+          data.area !== undefined ||
+          data.status !== undefined ||
+          data.due !== undefined ||
+          data.icon !== undefined ||
+          data.visAll !== undefined ||
+          data.taskGroups !== undefined ||
+          data.members !== undefined ||
+          data.notifyEnabled !== undefined)) ||
+      hasExtendedDocFields ||
+      (kind === "doc" && old && !old.base && !old.dirty));
+
+  if (useOutbox && host.domainStore) {
+    row.dirty = false;
+    await host.persist([row]);
+    if (!old && m === "post") {
+      await host.domainStore.enqueue({
+        domain,
+        method: "post",
+        path,
+        body: data,
+        localId: v.id,
+      });
+    } else if (note) {
+      await host.domainStore.enqueue({
+        domain: "notes",
+        method: "put",
+        path,
+        body: data,
+        coalesceKey: `note:${extra}`,
+      });
+    } else {
+      const patchBody = { ...data };
+      if (domain === "docs") {
+        if (old?.base?.version) {
+          const baseRev = Number(old.base.version.split(":")[0]);
+          const existingQueued = host.domainStore
+            .getOutbox()
+            .find((o) => o.id === `coalesce:doc:${v.id}`);
+          patchBody.expectedRev = existingQueued
+            ? (existingQueued.body as Data | null)?.expectedRev
+            : baseRev || undefined;
+        } else {
+          delete patchBody.expectedRev;
+        }
+        if (old?.dirty && patchBody.content === undefined && v.rich) {
+          patchBody.content = v.rich;
+          patchBody.title = patchBody.title ?? v.title;
+        }
+      }
+      await host.domainStore.enqueue({
+        domain,
+        method: m,
+        path,
+        body: patchBody,
+        coalesceKey: domain === "docs" ? `doc:${v.id}` : undefined,
+      });
+    }
+    return webRow(row, host.rows, user.id);
+  }
+
   row.dirty = true;
   await host.persist([row]);
   return webRow(row, host.rows, user.id);
 }
+
 // WKWebView's custom scheme can drop streamed file parts. Keep the boundary
 // generated with the bytes, including all conversation fields used on retry.
 export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
   const path = config.url ?? "";
-  if (config.method !== "post" || !(config.data instanceof FormData) ||
-      !(path === "/api/images" ||
-        path === "/api/reference-images" ||
-        /^\/api\/materials\/files(?:\/[a-f0-9]{32}\/versions)?$/.test(path) ||
-        /^\/api\/conversations\/[^/]+\/(?:files|messages\/\d+\/images)$/.test(path) ||
-        /^\/api\/tasks\/[^/]+\/comments\/images$/.test(path))) return;
+  if (
+    config.method !== "post" ||
+    !(config.data instanceof FormData) ||
+    !(
+      path === "/api/images" ||
+      path === "/api/reference-images" ||
+      /^\/api\/materials\/files(?:\/[a-f0-9]{32}\/versions)?$/.test(path) ||
+      /^\/api\/conversations\/[^/]+\/(?:files|messages\/\d+\/images)$/.test(path) ||
+      /^\/api\/tasks\/[^/]+\/comments\/images$/.test(path)
+    )
+  )
+    return;
   const form = new Response(config.data);
   config.headers.setContentType(form.headers.get("Content-Type")!);
   config.data = await form.arrayBuffer();
 }
+
+const ALWAYS_ONLINE_RE =
+  /^\/api\/(?:conversations|ai|lookup|assistant|tianren|share|client|updates|agy-quota|presence)\b|^\/api\/materials\/shares\b|^\/api\/docs\/[^/]+\/public-shares\b|^\/api\/docs\/notes\/(?:ai-|polish-|visual-recap|originals)|^\/api\/drawings\/(?:photo-jobs|layout-jobs)|^\/api\/tasks\/[^/]+\/nl|^\/api\/calendar\/important-dates\/date-conversion$/;
 
 export function installTransport(
   http: AxiosInstance,
@@ -394,7 +849,8 @@ export function installTransport(
 ) {
   http.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const path = (config.url || "").split("?")[0],
-      method = config.method || "get";
+      method = (config.method || "get").toLowerCase(),
+      queryString = buildQueryString(config);
     const ok = (data: unknown) => ({
       data: { code: 0, message: "success", data },
       status: 200,
@@ -408,7 +864,7 @@ export function installTransport(
         : config.data || {};
     if (path === "/api/auth/email/login") return ok(await host.open(body()));
     if (path === "/api/auth/session") {
-      const current = host.account ?? await host.resumeLogin?.();
+      const current = host.account ?? (await host.resumeLogin?.());
       if (current) return ok(current);
       throw Object.assign(Error("请登录"), { status: 401 });
     }
@@ -417,10 +873,200 @@ export function installTransport(
       return ok(null);
     }
     if (!host.account || !path.startsWith("/api/")) return network(config);
-    const local = () => readLocal(host, path);
-    const preference = /^\/api\/preferences\/[^/]+$/.test(path);
+
     const session = host.account;
     const isolated = session.accountId === "local";
+    const isLocalFirst = !!host.localFirst && !isolated;
+    const preference = /^\/api\/preferences\/[^/]+$/.test(path);
+
+    const checkAccount = () => {
+      if (
+        session.accountId !== host.account?.accountId ||
+        session.member.id !== host.account?.member.id
+      )
+        throw Error("账号已切换");
+    };
+
+    const connectIfNeeded = async () => {
+      if (!host.online && host.canConnect && navigator.onLine && !host.offline) {
+        await host.ensureConnected?.();
+        checkAccount();
+      }
+    };
+
+    const sendOnline = async () => {
+      await connectIfNeeded();
+      await prepareDesktopUpload(config);
+      checkAccount();
+      const result = await network(config);
+      checkAccount();
+      return result;
+    };
+
+    // ---- 本地优先模式（7 大模块全本地读写 + 按需静默连网） ----
+    if (isLocalFirst) {
+      // 1. 文档协同在场本地 0ms 短路
+      if (/^\/api\/docs\/[^/]+\/presence$/.test(path)) {
+        if (method === "post") {
+          return ok({ peers: [], rev: body()?.rev ?? 1, doc: null });
+        }
+        return ok(null);
+      }
+
+      // 2. 始终直连远端的实时接口（消息、AI、划词、分享、外部日历连接/断开等）
+      const feedWrite =
+        /^\/api\/calendar\/agenda\/feeds\/[^/]+$/.test(path) && method !== "get";
+      if (ALWAYS_ONLINE_RE.test(path) || feedWrite) {
+        const result = await sendOnline();
+        if (feedWrite && result.status === 200) {
+          const envelope =
+            typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+          if (envelope?.code === 0) {
+            await host.domainStore?.syncCacheFromResponse(
+              "get",
+              path,
+              queryString,
+              undefined,
+              method === "delete" ? null : envelope.data,
+            );
+          }
+        }
+        return result;
+      }
+
+      // 3. 偏好设置：读先看本机 SQLCipher，写直接落盘 + 幂等入队
+      if (preference) {
+        if (method === "get") {
+          const saved = await host.preference(path);
+          if (saved !== null) return ok({ value: saved });
+          if (!host.offline && navigator.onLine && (host.online || host.canConnect)) {
+            try {
+              const result = await sendOnline();
+              const envelope =
+                typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+              if (envelope?.code === 0) {
+                await host.preference(path, envelope.data?.value ?? "");
+              }
+              return result;
+            } catch {
+              return ok({ value: "" });
+            }
+          }
+          return ok({ value: "" });
+        }
+        const value = body()?.value ?? "";
+        await host.preference(path, value);
+        await host.domainStore?.enqueue({
+          domain: "preferences",
+          method: "put",
+          path,
+          body: { value },
+          coalesceKey: `pref:${path}`,
+        });
+        return ok(null);
+      }
+
+      // 4. 二进制文件/图片上传（在线执行，完成后回写本地列表缓存）
+      if (method === "post" && config.data instanceof FormData) {
+        if (host.offline || !navigator.onLine) {
+          throw Error("上传文件需要联网");
+        }
+        const result = await sendOnline();
+        if (result.status >= 200 && result.status < 300) {
+          const envelope =
+            typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+          if (envelope?.code === 0) {
+            await host.domainStore?.syncCacheFromResponse(
+              method,
+              path,
+              queryString,
+              undefined,
+              envelope.data,
+            );
+          }
+        }
+        return result;
+      }
+
+      // 5. GET：本地优先命中，未命中且可连网时回源一次并写入本地缓存
+      if (method === "get") {
+        const saved = readLocal(host, path, queryString);
+        const allowEmptyCollection =
+          Array.isArray(saved) &&
+          saved.length === 0 &&
+          host.rows.length === 0 &&
+          !host.offline &&
+          navigator.onLine &&
+          (host.online || host.canConnect) &&
+          /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
+
+        if (saved !== undefined && !allowEmptyCollection) {
+          return ok(saved);
+        }
+
+        if (!host.offline && navigator.onLine && (host.online || host.canConnect)) {
+          try {
+            const result = await sendOnline();
+            if (result.status === 200) {
+              const envelope =
+                typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+              if (envelope?.code === 0) {
+                if (path === "/api/drawings/groups")
+                  host.cacheDrawingGroups?.(envelope.data);
+                await host.domainStore?.syncCacheFromResponse(
+                  method,
+                  path,
+                  queryString,
+                  undefined,
+                  envelope.data,
+                );
+              }
+            }
+            return result;
+          } catch (e) {
+            if (saved !== undefined) return ok(saved);
+            const fallback = offlineFallback(host, path, queryString);
+            if (fallback !== undefined) return ok(fallback);
+            throw e;
+          }
+        }
+
+        if (saved !== undefined) return ok(saved);
+        const fallback = offlineFallback(host, path, queryString);
+        if (fallback !== undefined) return ok(fallback);
+        throw Error("当前离线，此内容尚未缓存到本地");
+      }
+
+      // 6. 写操作：优先写本地 SQLCipher + outbox，不再立即触发 sync()
+      try {
+        const localResult = await writeLocal(
+          host,
+          method,
+          path,
+          body(),
+          queryString,
+          normalizeHeaders(config.headers),
+        );
+        return ok(localResult);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const canPassthrough =
+          msg === "此操作需要联网，输入已保留" ||
+          msg === "此删除操作需要联网";
+        if (
+          canPassthrough &&
+          !host.offline &&
+          navigator.onLine &&
+          (host.online || host.canConnect)
+        ) {
+          return sendOnline();
+        }
+        throw err;
+      }
+    }
+
+    // ---- 非本地优先（兼容原有在线优先 / 独立本地空间模式） ----
+    const local = () => readLocal(host, path, queryString);
     const offlinePreference = async () => {
       if (method === "get") return ok({ value: await host.preference(path) });
       if (method === "put" && isolated) {
@@ -444,23 +1090,16 @@ export function installTransport(
             r.value.id === body().task?.id,
         ))
     ) {
-      const result = await writeLocal(host, method, path, body());
+      const result = await writeLocal(host, method, path, body(), queryString);
       if (host.online && !host.offline) void host.sync();
       return ok(result);
     }
     if (host.online && !host.offline && navigator.onLine) {
       try {
-        await prepareDesktopUpload(config);
-        if (session.accountId !== host.account?.accountId || session.member.id !== host.account?.member.id)
-          throw Error("账号已切换");
-        const result = await network(config);
-        if (
-          session.accountId !== host.account?.accountId ||
-          session.member.id !== host.account?.member.id
-        )
-          throw Error("账号已切换");
+        const result = await sendOnline();
         if (method === "get" && path === "/api/drawings/groups" && result.status === 200) {
-          const envelope = typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+          const envelope =
+            typeof result.data === "string" ? JSON.parse(result.data) : result.data;
           if (envelope?.code === 0) host.cacheDrawingGroups?.(envelope.data);
         }
         if (preference && result.status === 200) {
@@ -497,7 +1136,7 @@ export function installTransport(
       }
     }
     if (method !== "get")
-      return ok(await writeLocal(host, method, path, body()));
+      return ok(await writeLocal(host, method, path, body(), queryString));
     const saved = local();
     if (saved === undefined) throw Error("当前离线，此功能需要联网");
     return ok(saved);

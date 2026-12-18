@@ -26,6 +26,7 @@ declare global {
     waoChatVersion?: string
     waoDesktop?: {
       installedVersion?: string
+      localFirst?: boolean
       focusWorkspace?(): Promise<void>
       syncAgyQuota?(): Promise<unknown>
       startScreenshot?(options?: {
@@ -57,7 +58,7 @@ declare global {
         auto?: boolean
       }): Promise<AuthSession>
       previewRows?(accountId: string, member: string, domain: 'notes' | 'workspace'): {
-        notes: Doc[]; kbs: KnowledgeBase[]; tasks: Task[]; projects: Project[]
+        notes: Doc[]; docs?: Doc[]; kbs: KnowledgeBase[]; tasks: Task[]; projects: Project[]
       } | undefined
       localDrawings?(accountId: string, member: string): {
         list(): DrawingFileSummary[]

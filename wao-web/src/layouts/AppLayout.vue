@@ -99,6 +99,9 @@ async function refreshDesktop(event: Event) {
   if (changed.has('task')) domains.push('tasks')
   if (changed.has('project')) domains.push('projects')
   if (changed.has('kb')) domains.push('knowledge')
+  if (data.loadStates.vault === 'loaded') domains.push('vault')
+  if (data.loadStates.files === 'loaded') domains.push('files')
+  if (data.loadStates.images === 'loaded') domains.push('images')
   if (domains.length) await data.hydrate(domains)
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
@@ -590,6 +593,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     box-sizing: border-box;
     background: var(--wao-bg-card);
     border-top: 1px solid var(--wao-line);
+    transition: background-color 0.35s ease, border-color 0.35s ease;
   }
   .mobile-keyboard-open .mobile-main-nav, .mobile-keyboard-open .fab { display: none; }
   .shell.mobile-keyboard-open .main { padding-bottom: 0; }
@@ -638,6 +642,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   height: 100vh;
   overflow: hidden;
   background: var(--wao-bg-page);
+  transition: background-color 0.35s ease;
 }
 .main {
   container: app-main / inline-size;
@@ -816,5 +821,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 @media (max-width: 760px) {
   .mobile-main-nav > button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -3px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell,
+  .mobile-main-nav {
+    transition: none;
+  }
 }
 </style>

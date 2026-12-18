@@ -8,6 +8,7 @@ import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.controller.MacController;
 import cn.wayuwa.wao.dto.TaskDto;
 import cn.wayuwa.wao.dto.KbDto;
+import cn.wayuwa.wao.dto.DocDto;
 import cn.wayuwa.wao.dto.FolderDto;
 import cn.wayuwa.wao.dto.CreateFolderRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -168,5 +169,25 @@ class MacSyncTest {
         when(members.accountId(http)).thenReturn("b");
         var other=new MacController.Piece("b","other",device,digest,1,null);
         assertThatThrownBy(()->c.piece("get",other,http)).isInstanceOf(cn.wayuwa.wao.common.NotFoundException.class);
+    }
+
+    @Test void spreadsheetDocsAreIncludedInDocFingerprintsAndPull() {
+        var knowledge = mock(KnowledgeService.class);
+        sync = new MacSync(knowledge, null, tasks, null, jdbc, new ObjectMapper(), null);
+        when(knowledge.listKbs()).thenReturn(List.of(
+                new KbDto("kb1", "资料库", null, null, null, false, "", List.of(new FolderDto("f1", "默认", List.of("sheet1", "draw1"))), "m", "仅自己", false)));
+        var sheet = new DocDto("sheet1", "排期表", "m", "2026-12-18T00:00:00Z", "2026-12-18T00:00:00Z",
+                false, List.of(), List.of(), null, List.of(), "kb1", "f1", 3, List.of(), true, false, "spreadsheet", null);
+        var drawing = new DocDto("draw1", "画板", "m", "2026-12-18T00:00:00Z", "2026-12-18T00:00:00Z",
+                false, List.of(), List.of(), null, List.of(), "kb1", "f1", 1, List.of(), true, false, "drawing", "dr1");
+        when(knowledge.catalog(false)).thenReturn(List.of(sheet, drawing));
+
+        var fps = sync.fingerprints("m");
+        assertThat(fps).containsKey("doc");
+        var page = sync.pull("m", "doc", Map.of());
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.items().get(0).id()).isEqualTo("sheet1");
+        assertThat(page.web()).containsKey("sheet1");
+        assertThat(page.web()).doesNotContainKey("draw1");
     }
 }

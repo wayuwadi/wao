@@ -44,6 +44,185 @@ fn private_version_path(path: &str) -> bool {
         && revision.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
+const MAX_CACHEABLE_MEDIA_BYTES: usize = 200 * 1024 * 1024;
+
+fn valid_media_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(super) fn is_cacheable_media_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "api", "images", id, "raw" | "preview"] => valid_media_id(id),
+        ["", "api", "reference-images", id, "raw" | "preview"] => valid_media_id(id),
+        ["", "api", "files", id, "download"] => valid_media_id(id),
+        _ => private_version_path(path) || chat_file_path(path),
+    }
+}
+
+fn eviction_paths_for_delete(path: &str) -> Vec<String> {
+    let parts: Vec<_> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "api", "images", id] if valid_media_id(id) => {
+            vec![format!("/api/images/{id}/raw"), format!("/api/images/{id}/preview")]
+        }
+        ["", "api", "reference-images", id] if valid_media_id(id) => {
+            vec![
+                format!("/api/reference-images/{id}/raw"),
+                format!("/api/reference-images/{id}/preview"),
+            ]
+        }
+        ["", "api", "files", id] if valid_media_id(id) => {
+            vec![format!("/api/files/{id}/download")]
+        }
+        _ => vec![],
+    }
+}
+
+fn media_cache_dir(root: &Path, profile: &str) -> PathBuf {
+    root.join("media-cache").join(profile)
+}
+
+fn build_media_response(
+    bytes: Vec<u8>,
+    content_type: &str,
+    content_disposition: &str,
+) -> Result<Reply> {
+    let mut builder = Response::builder()
+        .status(200)
+        .header("Content-Type", if content_type.is_empty() { "application/octet-stream" } else { content_type })
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("X-WAO-Local-Cache", "hit");
+    if !content_disposition.is_empty() {
+        builder = builder.header("Content-Disposition", content_disposition);
+    }
+    Ok(builder.body(bytes)?)
+}
+
+fn media_cache_lookup(db: &Connection, path: &str) -> Result<Option<(String, String, String)>> {
+    Ok(db
+        .query_row(
+            "SELECT sha256, content_type, file_name FROM media_cache WHERE path=?",
+            [path],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?)
+}
+
+fn write_media_blob(root: &Path, profile: &str, bytes: &[u8]) -> Result<String> {
+    use std::io::Write;
+    let dir = media_cache_dir(root, profile);
+    fs::create_dir_all(&dir)?;
+    let sha = hash(bytes);
+    let target = dir.join(&sha);
+    if target.try_exists()? {
+        return Ok(sha);
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    if let Err(err) = temp.persist_noclobber(&target) {
+        if err.error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(err.error.into());
+        }
+    }
+    Ok(sha)
+}
+
+fn media_cache_upsert(
+    db: &Connection,
+    path: &str,
+    content_disposition: &str,
+    content_type: &str,
+    byte_size: usize,
+    sha256: &str,
+) -> Result<()> {
+    let clean_disp: String = content_disposition
+        .chars()
+        .filter(|ch| *ch != '\r' && *ch != '\n')
+        .take(512)
+        .collect();
+    db.execute(
+        "INSERT OR REPLACE INTO media_cache (path, file_name, content_type, byte_size, sha256, last_accessed) VALUES (?,?,?,?,?,?)",
+        params![path, clean_disp, content_type, byte_size as i64, sha256, now()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn evict_media_paths(
+    root: &Path,
+    profile: &str,
+    db: &Connection,
+    paths: &[String],
+) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let dir = media_cache_dir(root, profile);
+    for path in paths {
+        let sha: Option<String> = db
+            .query_row("SELECT sha256 FROM media_cache WHERE path=?", [path], |r| r.get(0))
+            .optional()?;
+        db.execute("DELETE FROM media_cache WHERE path=?", [path])?;
+        if let Some(sha) = sha {
+            if super::valid(&sha) {
+                let remaining: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM media_cache WHERE sha256=?",
+                    [&sha],
+                    |r| r.get(0),
+                )?;
+                if remaining == 0 {
+                    let _ = fs::remove_file(dir.join(&sha));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn media_cache_stats(root: &Path, profile: &str, db: &Connection) -> Result<Value> {
+    let (count, total_bytes): (i64, i64) = db.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM media_cache",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let dir = media_cache_dir(root, profile);
+    let mut disk_bytes: u64 = 0;
+    if dir.try_exists()? {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                disk_bytes = disk_bytes.saturating_add(entry.metadata()?.len());
+            }
+        }
+    }
+    Ok(json!({
+        "count": count,
+        "totalBytes": total_bytes,
+        "diskBytes": disk_bytes,
+        "dir": dir.to_string_lossy(),
+    }))
+}
+
+pub(super) fn clear_media_cache(root: &Path, profile: &str, db: &Connection) -> Result<Value> {
+    let stats = media_cache_stats(root, profile, db)?;
+    db.execute("DELETE FROM media_cache", [])?;
+    let dir = media_cache_dir(root, profile);
+    if dir.try_exists()? {
+        fs::remove_dir_all(&dir)?;
+    }
+    Ok(json!({
+        "clearedCount": stats["count"],
+        "clearedBytes": stats["diskBytes"],
+    }))
+}
+
 fn collect_chat_attachment(method: &str, path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     let ["", "api", "materials", "chat", room, seq, idx] = parts.as_slice() else {
@@ -68,7 +247,7 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     let state = app.state::<State>();
     let (cookies, root) = {
         let guard = state.lock().map_err(|_| "工作区已锁定")?;
-        let vault = guard.as_ref().filter(|v| v.client.is_some()).ok_or("请先联网登录")?;
+        let vault = guard.as_ref().ok_or("请先解锁当前工作区")?;
         if label != "main" && label != communication_label(&vault.profile) {
             return Err("工作区已切换".into());
         }
@@ -204,7 +383,10 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let lookup_request = (chat || dictionary) && lookup::allowed(req.method().as_str(), dest.path());
     let state = app.state::<State>();
     let note = label.starts_with("quick-note-");
-    let session = {
+    let cacheable_media = req.method() == "GET"
+        && dest.query().is_none()
+        && is_cacheable_media_path(dest.path());
+    let (session, media_hit) = {
         let guard = state.lock().map_err(|_| "工作区锁定")?;
         // Check the owner and read any offline bytes under the same vault lock.
         let note_image = note && guard.as_ref().is_some_and(|v|
@@ -216,17 +398,47 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         )) {
             return Ok(error(403, "此窗口无权访问该资源"));
         }
-        if req.method() == "GET"
+        let media_hit = if cacheable_media {
+            if let Some(v) = guard.as_ref() {
+                if let Some((sha, ct, disp)) = media_cache_lookup(&v.db, dest.path())? {
+                    Some((v.root.clone(), v.profile.clone(), sha, ct, disp))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if media_hit.is_none()
+            && req.method() == "GET"
             && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
         {
-            if let Some(v) = guard.as_ref().filter(|v| v.client.is_none()) {
+            if let Some(v) = guard.as_ref() {
                 if let Some(asset) = cached_asset(&v.db, dest.path())? {
                     return Ok(asset);
                 }
             }
         }
-        guard.as_ref().and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c)))
+        (
+            guard.as_ref().and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c))),
+            media_hit,
+        )
     };
+    if let Some((cache_root, cache_profile, sha, ct, disp)) = media_hit {
+        let file_path = media_cache_dir(&cache_root, &cache_profile).join(&sha);
+        if let Ok(bytes) = fs::read(&file_path) {
+            if !bytes.is_empty() && hash(&bytes) == sha {
+                return build_media_response(bytes, &ct, &disp);
+            }
+        }
+        if let Ok(guard) = state.lock() {
+            if let Some(v) = guard.as_ref().filter(|v| v.profile == cache_profile) {
+                let _ = v.db.execute("DELETE FROM media_cache WHERE path=?", [dest.path()]);
+            }
+        }
+    }
     let Some((profile, client)) = session else {
         return Ok(if dest.path() == "/api/auth/session" {
             error(401, "请登录")
@@ -261,6 +473,8 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
                 .body(bytes)?);
         }
     }
+    let asset_path = dest.path().to_owned();
+    let is_delete = req.method() == "DELETE";
     let mut remote = client.request(req.method().clone(), dest);
     for (name, value) in req.headers() {
         let lower = name.as_str();
@@ -285,7 +499,6 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         .header("X-WAO-Client-Platform", client_platform());
     let asset = req.method() == "GET"
         && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
-    let asset_path = req.uri().path().to_owned();
     if path.starts_with("/api/materials/files") {
         remote = remote.timeout(Duration::from_secs(300));
     } else if req.method() == "GET" && chat_file_path(&path) {
@@ -330,12 +543,65 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("image/png"));
+    let resp_status = response.status();
+    let resp_content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let resp_content_disposition = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let bytes = response.bytes()?.to_vec();
+    let is_image_path = asset_path.starts_with("/api/images/")
+        || asset_path.starts_with("/api/reference-images/");
+    let lower_ct = resp_content_type.trim().to_ascii_lowercase();
+    let should_cache_media = cacheable_media
+        && resp_status == reqwest::StatusCode::OK
+        && !bytes.is_empty()
+        && bytes.len() <= MAX_CACHEABLE_MEDIA_BYTES
+        && !lower_ct.starts_with("application/json")
+        && !(is_image_path && lower_ct.starts_with("text/html"));
+    let delete_evictions = if is_delete && resp_status.is_success() {
+        eviction_paths_for_delete(&asset_path)
+    } else {
+        vec![]
+    };
+    let cached_root = if should_cache_media {
+        let guard = state.lock().map_err(|_| "工作区锁定")?;
+        guard
+            .as_ref()
+            .filter(|v| v.profile == profile)
+            .map(|v| v.root.clone())
+    } else {
+        None
+    };
+    let written_sha = match cached_root {
+        Some(ref root) => write_media_blob(root, &profile, &bytes).ok(),
+        None => None,
+    };
     {
         let mut guard = state.lock().map_err(|_| "工作区锁定")?;
         let Some(v) = guard.as_mut().filter(|v| v.profile == profile) else {
             return Ok(error(409, "工作区已切换"));
         };
+        if let Some(sha) = written_sha {
+            let _ = media_cache_upsert(
+                &v.db,
+                &asset_path,
+                &resp_content_disposition,
+                &resp_content_type,
+                bytes.len(),
+                &sha,
+            );
+        }
+        if !delete_evictions.is_empty() {
+            let _ = evict_media_paths(&v.root, &profile, &v.db, &delete_evictions);
+        }
         if cacheable_avatar && !bytes.is_empty() && bytes.len() <= 512 * 1024 {
             if v.avatar_cache.len() >= 256 && !v.avatar_cache.contains_key(&path) {
                 v.avatar_cache.clear();
@@ -600,5 +866,54 @@ mod chat_file_tests {
             assert!(!chat_file_path(&format!("/api/conversations/{room}/{suffix}")));
         }
         assert!(!chat_file_path("/api/vault/files/1"));
+    }
+
+    #[test]
+    fn media_cache_paths_and_disk_roundtrip() -> super::super::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let profile = "a".repeat(64);
+        let db = super::super::connect(&root.join("w.db"), &super::super::random()?, false)?;
+
+        assert!(super::is_cacheable_media_path("/api/images/img_1-a/raw"));
+        assert!(super::is_cacheable_media_path("/api/images/img_1-a/preview"));
+        assert!(super::is_cacheable_media_path("/api/reference-images/ref1/raw"));
+        assert!(super::is_cacheable_media_path("/api/files/file_1/download"));
+        let hex32 = "b38ea07402954070bbbe50dcbdf0d985";
+        assert!(super::is_cacheable_media_path(&format!("/api/materials/files/{hex32}/versions/3")));
+        assert!(super::is_cacheable_media_path(&format!("/api/conversations/{hex32}/files/1/2")));
+        assert!(!super::is_cacheable_media_path("/api/files/file_1/preview"));
+        assert!(!super::is_cacheable_media_path("/api/vault"));
+
+        let bytes = b"fake-png-bytes-123";
+        let sha = super::write_media_blob(root, &profile, bytes)?;
+        let path = "/api/images/img_1/raw";
+        super::media_cache_upsert(&db, path, "inline; filename=\"a.png\"", "image/png", bytes.len(), &sha)?;
+
+        let hit = super::media_cache_lookup(&db, path)?.unwrap();
+        assert_eq!(hit.0, sha);
+        assert_eq!(hit.1, "image/png");
+        let reply = super::build_media_response(
+            std::fs::read(super::media_cache_dir(root, &profile).join(&hit.0))?,
+            &hit.1,
+            &hit.2,
+        )?;
+        assert_eq!(reply.status().as_u16(), 200);
+        assert_eq!(reply.headers().get("x-wao-local-cache").unwrap(), "hit");
+        assert_eq!(reply.body(), bytes);
+
+        let stats = super::media_cache_stats(root, &profile, &db)?;
+        assert_eq!(stats["count"], 1);
+        assert_eq!(stats["diskBytes"], bytes.len() as u64);
+
+        super::evict_media_paths(root, &profile, &db, &[path.to_string()])?;
+        assert!(super::media_cache_lookup(&db, path)?.is_none());
+        assert!(!super::media_cache_dir(root, &profile).join(&sha).exists());
+
+        super::media_cache_upsert(&db, path, "", "image/png", bytes.len(), &super::write_media_blob(root, &profile, bytes)?)?;
+        let cleared = super::clear_media_cache(root, &profile, &db)?;
+        assert_eq!(cleared["clearedCount"], 1);
+        assert!(!super::media_cache_dir(root, &profile).exists());
+        Ok(())
     }
 }

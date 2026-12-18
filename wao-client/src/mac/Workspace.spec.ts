@@ -295,7 +295,7 @@ it.each(["success", "failed", "keychain", "consent", "legacy", "paused"])(
       expect(view.vm.savedLogin.notice).toContain("始终允许");
     }
     expect(await host.resumeLogin!()).toBeUndefined();
-    expect(calls).toEqual(mode === "paused" ? [] : [{ email, saved: true, automatic: true }]);
+    expect(calls).toEqual(mode === "paused" ? [] : [{ email, saved: true, automatic: true, localFirst: true }]);
     expect(JSON.stringify(localStorage)).not.toContain(email);
     view.unmount();
   },
@@ -462,15 +462,18 @@ it("404 附件只请求一次即归入失效附件，不阻塞备份提示且支
   view.unmount();
 });
 
-it("指纹一致时跳过 sync/pull，focus 冷却期内不重复触发，立即同步可强制校验", async () => {
+it("本地优先模式下 focus 不触发同步，长空闲有待提交改动时静默同步，立即同步可强制校验", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
   native.mockReturnValue(true);
   const calls: string[] = [];
-  remote.mockImplementation(async (cmd: string, { action }) => {
+  let idleSeconds = 120;
+  remote.mockImplementation(async (cmd: string, { action } = {}) => {
+    if (cmd === "desktop_idle_seconds") return idleSeconds;
     if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
     if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     if (action === "preference" || action === "startup") return action === "startup" ? false : null;
+    if (action === "media_cache_stats") return { count: 0, totalBytes: 0, diskBytes: 0 };
     if (action === "sync/status") {
       calls.push("status");
       return {
@@ -503,18 +506,96 @@ it("指纹一致时跳过 sync/pull，focus 冷却期内不重复触发，立即
     vi.advanceTimersByTime(65_000);
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(calls).toEqual(["status"]);
+    expect(calls).toEqual([]);
 
-    calls.length = 0;
-    await host.details();
-    const syncBtn = view.findAll("button").find((b) => b.text() === "立即同步")!;
-    await syncBtn.trigger("click");
+    // 存在待提交队列且空闲未满 15 分钟时不触发；空闲 >= 15 分钟后静默同步
+    await host.domainStore!.enqueue({
+      domain: "vault",
+      method: "post",
+      path: "/api/vault/groups",
+      body: { name: "离线新增" },
+    });
+    vi.advanceTimersByTime(300_000);
     await flushPromises();
-    expect(calls.filter((c) => c === "status")).toHaveLength(1);
-    expect(calls.filter((c) => c === "pull")).toHaveLength(6);
+    expect(calls).toEqual([]);
+
+    idleSeconds = 950;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ code: 0, data: { id: "vg-new" } }), { status: 200 }),
+    );
+    try {
+      vi.advanceTimersByTime(300_000);
+      await flushPromises();
+      expect(calls).toContain("status");
+      expect(fetchSpy).toHaveBeenCalled();
+
+      calls.length = 0;
+      await host.details();
+      const syncBtn = view.findAll("button").find((b) => b.text() === "立即同步")!;
+      await syncBtn.trigger("click");
+      await flushPromises();
+      expect(calls.filter((c) => c === "status")).toHaveLength(1);
+      expect(calls.filter((c) => c === "pull")).toHaveLength(6);
+      expect(view.text()).toContain("本地媒体缓存");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+it("本地优先启动在已有本机数据时零网络请求秒开，并支持清理媒体缓存", async () => {
+  const cachedNote: Row = {
+    key: "k-local",
+    value: { id: "n-local", kind: "note", title: "已有小记", body: "内容", shared: false, version: "1:false:f" },
+    base: { id: "n-local", kind: "note", title: "已有小记", body: "内容", shared: false, version: "1:false:f" },
+    web: { id: "n-local", title: "已有小记", author: "m1", rev: 1 },
+    deadline: 0,
+    files: [],
+  };
+  let cleared = false;
+  native.mockReturnValue(true);
+  remote.mockImplementation(async (cmd: string, { action } = {}) => {
+    if (action === "login_hint") return { email: "u@example.invalid", auto: true };
+    if (action === "open") return { profile: "a".repeat(64), account: "a1", member: "m1", online: false, canConnect: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify([cachedNote])).buffer;
+    if (action === "media_cache_stats") {
+      return cleared
+        ? { count: 0, totalBytes: 0, diskBytes: 0 }
+        : { count: 12, totalBytes: 20480, diskBytes: 20480 };
+    }
+    if (action === "media_cache_clear") {
+      cleared = true;
+      return { clearedCount: 12, clearedBytes: 20480 };
+    }
+    if (action === "startup") return false;
+  });
+
+  const view = mount(Workspace);
+  try {
+    for (const dialog of view.findAll("dialog")) {
+      Object.assign(dialog.element, { showModal: vi.fn(), close: vi.fn() });
+    }
+    const host = view.vm as unknown as Host & { details(): Promise<void> };
+    const opened = await host.resumeLogin!();
+    expect(opened?.accountId).toBe("a1");
+    await flushPromises();
+    expect(remote.mock.calls.some(([, p]) => String(p?.action || "").startsWith("sync/"))).toBe(false);
+
+    await host.details();
+    expect(view.text()).toContain("12 项");
+    const clearBtn = view.findAll("button").find((b) => b.text() === "清理本地媒体缓存")!;
+    await clearBtn.trigger("click");
+    await flushPromises();
+    const confirmBtn = view.findAll("button").find((b) => b.text() === "确认继续")!;
+    await confirmBtn.trigger("click");
+    await flushPromises();
+    expect(cleared).toBe(true);
+    expect(view.text()).toContain("已清理 12 项");
+  } finally {
+    view.unmount();
   }
 });
 

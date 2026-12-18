@@ -29,6 +29,7 @@ import {
   serializePersistedFailures,
   type AssetFailureMap,
 } from "./attachments";
+import { createLocalStore, type DomainCacheEntry, type OutboxItem } from "./localStore";
 import type { Account } from "./transport";
 import { toast, dismissToast } from "../../../wao-web/src/composables/toast";
 import { requiresLoginPassword } from "../../../wao-web/src/utils/desktopLogin";
@@ -58,6 +59,7 @@ type Session = {
   account?: string;
   name?: string;
   online: boolean;
+  canConnect?: boolean;
   folder?: string;
   lastBackup?: string;
   lastServer?: string;
@@ -117,6 +119,70 @@ const call = <T = void,>(action: string, args: unknown = {}) =>
     profile: session.value?.profile || "",
     args,
   });
+const localFirstKey = "wao-local-first";
+const localFirst = ref(localStorage.getItem(localFirstKey) !== "0");
+function setLocalFirst(enabled: boolean) {
+  localFirst.value = enabled;
+  localStorage.setItem(localFirstKey, enabled ? "1" : "0");
+}
+const domainStore = createLocalStore({
+  async putCache(entries) {
+    await call("domain_cache_put", { entries });
+  },
+  async deleteCache(keys) {
+    await call("domain_cache_delete", { keys });
+  },
+  async enqueueOutbox(item) {
+    await call("outbox_enqueue", item);
+  },
+  async removeOutbox(ids) {
+    await call("outbox_remove", { ids });
+  },
+  async failOutbox(id, error) {
+    await call("outbox_fail", { id, error });
+  },
+});
+const outboxItems = shallowRef<OutboxItem[]>([]);
+domainStore.onChange(() => {
+  outboxItems.value = domainStore.getOutbox();
+});
+const mediaCacheStats = ref<{ count: number; totalBytes: number; diskBytes: number; dir?: string }>({
+  count: 0,
+  totalBytes: 0,
+  diskBytes: 0,
+});
+const clearingMediaCache = ref(false);
+const mediaCacheNotice = ref("");
+async function refreshMediaStats() {
+  if (!isTauri() || !session.value) return;
+  try {
+    const stats = await call<{ count: number; totalBytes: number; diskBytes: number; dir?: string }>("media_cache_stats");
+    if (stats && typeof stats.count === "number") mediaCacheStats.value = stats;
+  } catch { /* ignore */ }
+}
+async function clearMediaCache() {
+  if (clearingMediaCache.value || !session.value) return;
+  if (!(await ask("清理本机缓存的图片与文件？不会删除笔记、文档和云端原件，下次查看在线资源时会重新缓存。"))) {
+    return;
+  }
+  clearingMediaCache.value = true;
+  try {
+    const cleared = await call<{ clearedCount: number; clearedBytes: number }>("media_cache_clear");
+    await refreshMediaStats();
+    mediaCacheNotice.value = cleared
+      ? `已清理 ${cleared.clearedCount} 项，释放 ${domainStore.formatByteSize(cleared.clearedBytes || 0)}`
+      : "已清理本地媒体缓存";
+  } catch (e) {
+    mediaCacheNotice.value = String(e);
+  } finally {
+    clearingMediaCache.value = false;
+  }
+}
+async function evictMedia(paths: string[]) {
+  if (!paths.length || !isTauri() || !session.value) return;
+  await call("media_cache_evict", { paths }).catch(() => {});
+  void refreshMediaStats();
+}
 const recovery = ref(""),
   restoreKey = ref(""),
   preview = ref<Row[]>([]),
@@ -145,6 +211,7 @@ async function saveShotPreferences(folder?: "choose" | "reset") {
 watch(settings, open => {
   if (!open) return;
   void refreshScreenshotPermissions();
+  void refreshMediaStats();
   if (!shotPreferences.value) void invoke<ShotPreferences>("screenshot_preferences")
     .then(value => { shotPreferences.value = value; }).catch(fail);
 });
@@ -183,6 +250,7 @@ function bindUpdateGuard(save?: () => Promise<boolean>) {
 }
 const installedVersion = ref("");
 async function saveForUpdate() {
+  await syncBeforeLeave(8000);
   if (!saveWorkspace || busy.value || failure.value || !(await saveWorkspace())) return false;
   await writes;
   return !saving.value && !failure.value && !busy.value && !syncing.value;
@@ -480,8 +548,13 @@ async function resumeLogin() {
   const slowLogin = setTimeout(() => (waitingForLogin.value = true), 2000);
   try {
     const hint = await savedLogin.hint();
-    if (!hint?.auto || !navigator.onLine || session.value) return;
-    return await open({ email: hint.email, automatic: true, saved: true });
+    if (!hint?.auto || (!localFirst.value && !navigator.onLine) || session.value) return;
+    return await open({
+      email: hint.email,
+      automatic: true,
+      saved: true,
+      localFirst: localFirst.value,
+    });
   } catch (error) {
     const reason = String(error);
     if (reason === "需要手动授权登录钥匙串") {
@@ -498,6 +571,34 @@ async function resumeLogin() {
     waitingForLogin.value = false;
   }
 }
+let connectPromise: Promise<boolean> | null = null;
+let connectBlockedUntil = 0;
+async function ensureConnected(force = false): Promise<boolean> {
+  const current = session.value;
+  if (!current || current.profile === "local") return false;
+  if (current.online) return true;
+  if (!current.canConnect || !navigator.onLine) return false;
+  if (!force && Date.now() < connectBlockedUntil) return false;
+  if (connectPromise) return connectPromise;
+  const owner = generation;
+  const profileId = current.profile;
+  connectPromise = (async () => {
+    try {
+      const updated = await call<Session>("connect_session");
+      if (owner !== generation || !session.value || session.value.profile !== profileId) return false;
+      session.value = updated;
+      offline.value = !updated.online;
+      connectBlockedUntil = 0;
+      return !!updated.online;
+    } catch {
+      connectBlockedUntil = Date.now() + 60_000;
+      return false;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+  return connectPromise;
+}
 async function open(args: object) {
   if (busy.value || failure.value) throw Error(failure.value || "请稍后重试");
   await writes;
@@ -512,11 +613,15 @@ async function open(args: object) {
     updater.reset();
     communicationBadge.value = { count: 0 };
     releaseQuickNote();
+    connectBlockedUntil = 0;
     session.value = s;
-    lookupEnabled.value = !windows && s.online && localStorage.getItem("lookup-bar:" + s.profile) !== "0";
+    lookupEnabled.value =
+      !windows &&
+      (s.online || (localFirst.value && !!s.canConnect)) &&
+      localStorage.getItem("lookup-bar:" + s.profile) !== "0";
     screenshotPerms.value = null;
     void refreshScreenshotPermissions();
-    offline.value = !s.online;
+    offline.value = localFirst.value ? !navigator.onLine : !s.online;
     rows.value = [];
     preview.value = [];
     backups.value = [];
@@ -524,6 +629,7 @@ async function open(args: object) {
     restoreKey.value = "";
     message.value = "";
     error.value = "";
+    mediaCacheNotice.value = "";
     pins.value = JSON.parse(localStorage.getItem("pin-" + s.profile) || "[]");
     generation++;
     syncing.value = false;
@@ -538,9 +644,15 @@ async function open(args: object) {
     }
     drawingGroups = undefined;
     const groups = preference("drawing-groups-v1").catch(() => null);
-    taskCopies = new Map(await call<[string, string][]>("task_drafts"));
     const failureCache = preference("asset-failures-v1").catch(() => null);
-    const snapshot = await invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile });
+    const [draftRows, cachedDomains, cachedOutbox, snapshot] = await Promise.all([
+      call<[string, string][]>("task_drafts").catch(() => [] as [string, string][]),
+      call<Record<string, DomainCacheEntry>>("domain_cache_all").catch(() => ({})),
+      call<OutboxItem[]>("outbox_list").catch(() => [] as OutboxItem[]),
+      invoke<ArrayBuffer>("workspace_snapshot", { profile: s.profile }),
+    ]);
+    taskCopies = new Map(draftRows || []);
+    domainStore.hydrate(cachedDomains, cachedOutbox);
     rows.value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshot));
     assetFailures.value = parsePersistedFailures(await failureCache);
     nowTick.value = seconds();
@@ -549,7 +661,12 @@ async function open(args: object) {
       if (Array.isArray(index?.groups) && Array.isArray(index.assignments)) drawingGroups = index;
     } catch { /* The live index will replace an unreadable cache. */ }
     error.value = "";
-    if (s.online) void sync("open");
+    if (!localFirst.value) {
+      if (s.online) void sync("open");
+    } else if (s.online || (rows.value.length === 0 && s.canConnect && navigator.onLine)) {
+      void sync("open");
+    }
+    void refreshMediaStats();
     void updater.check(); void checkUi();
   } finally {
     busy.value = false;
@@ -558,12 +675,21 @@ async function open(args: object) {
   void automaticBackup();
   return account.value!;
 }
+async function syncBeforeLeave(timeoutMs = 8000) {
+  const hasPending = pending.value.length > 0 || outboxItems.value.length > 0;
+  if (!hasPending || !session.value || session.value.profile === "local" || !navigator.onLine) return;
+  await Promise.race([
+    sync("shutdown").catch(() => {}),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
 async function lock() {
-  const pending: Promise<void>[] = []
+  const pendingLock: Promise<void>[] = []
   window.dispatchEvent(new CustomEvent("wao-file-before-lock", {
-    detail: { waitUntil: (work: Promise<void>) => pending.push(work) },
+    detail: { waitUntil: (work: Promise<void>) => pendingLock.push(work) },
   }))
-  await Promise.all(pending)
+  await Promise.all(pendingLock)
+  await syncBeforeLeave(5000);
   await draftQueue;
   await writes;
   if (failure.value || saving.value || busy.value)
@@ -581,6 +707,9 @@ async function lock() {
   lookupEnabled.value = false;
   taskCopies = new Map();
   drawingGroups = undefined;
+  domainStore.reset();
+  connectBlockedUntil = 0;
+  mediaCacheStats.value = { count: 0, totalBytes: 0, diskBytes: 0 };
   rows.value = [];
   if (answer) finishDecision(false);
   popup.value?.close?.();
@@ -639,25 +768,107 @@ async function pushTask(row: Row, check: () => void) {
     throw Error("任务未确认，将按原操作重试");
   await persist([taskSaved(live, result.data)]);
 }
-type SyncTrigger = "open" | "manual" | "online" | "write" | "focus" | "timer";
-const FOCUS_SYNC_COOLDOWN = 60;
-const IDLE_SYNC_INTERVAL = 180;
+type SyncTrigger = "open" | "manual" | "online" | "write" | "focus" | "idle" | "backup" | "shutdown";
+const IDLE_CHECK_INTERVAL = 300_000;
+const IDLE_THRESHOLD_SECONDS = 900;
+const MAX_SYNC_AGE_SECONDS = 21_600;
+const CLASSIC_IDLE_SYNC_INTERVAL = 180;
 let lastSyncAt = 0;
 let syncedFingerprints: Partial<Record<Kind, string>> = {};
 let pendingWriteSync = false;
 
+async function sendDirectToServer(req: {
+  method: string;
+  url: string;
+  body: unknown;
+  headers?: Record<string, string>;
+}) {
+  const init: RequestInit = {
+    method: req.method.toUpperCase(),
+    headers: {
+      ...(req.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(req.headers || {}),
+    },
+    ...(req.body !== undefined ? { body: JSON.stringify(req.body) } : {}),
+  };
+  const response = await fetch(req.url, init);
+  const data = await response.json().catch(() => null);
+  return { status: response.status, data };
+}
+
+async function refreshDomainSnapshots(check: () => void) {
+  if (!isTauri()) return;
+  const nowDate = new Date();
+  const fromDate = new Date(nowDate.getTime() - 90 * 86400_000).toLocaleDateString("sv-SE");
+  const toDate = new Date(nowDate.getTime() + 180 * 86400_000).toLocaleDateString("sv-SE");
+  const endpoints: Array<{ path: string; query?: string }> = [
+    { path: "/api/kb-groups" },
+    { path: "/api/doc-templates" },
+    { path: "/api/favorites" },
+    { path: "/api/docs/note-tags" },
+    { path: "/api/areas" },
+    { path: "/api/members" },
+    { path: "/api/org" },
+    { path: "/api/task-labels" },
+    { path: "/api/task-templates" },
+    { path: "/api/drawings/groups" },
+    { path: "/api/drawings/library" },
+    { path: "/api/calendar/agenda", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
+    { path: "/api/calendar/holidays", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
+    { path: "/api/calendar/holidays/settings" },
+    { path: "/api/calendar/important-dates", query: `from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}` },
+    { path: "/api/vault" },
+    { path: "/api/files" },
+    { path: "/api/images" },
+    { path: "/api/reference-images" },
+    { path: "/api/materials/files" },
+    { path: "/api/materials/chat" },
+    { path: "/api/materials/recent" },
+  ];
+  const queue = [...endpoints];
+  const worker = async () => {
+    while (queue.length) {
+      check();
+      const target = queue.shift()!;
+      const query = target.query || "";
+      const url = query ? `${target.path}?${query}` : target.path;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const envelope = await res.json().catch(() => null);
+        if (envelope?.code === 0) {
+          check();
+          if (target.path === "/api/drawings/groups") cacheDrawingGroups(envelope.data);
+          await domainStore.syncCacheFromResponse("get", target.path, query, undefined, envelope.data);
+        }
+      } catch {
+        /* 单个扩展接口失败不中断整体同步 */
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+
+async function retryOutboxItem(id: string) {
+  if (!session.value || session.value.profile === "local" || !navigator.onLine) return;
+  if (!(await ensureConnected(true))) return;
+  await domainStore.retryOutbox(id, sendDirectToServer);
+}
+
+async function discardOutboxItem(id: string) {
+  await domainStore.discardOutbox(id);
+}
+
 async function sync(trigger: SyncTrigger = "write") {
-  if (updating.value || !session.value?.online || failure.value) return;
+  if (updating.value || !session.value || session.value.profile === "local" || failure.value) return;
+  if (!session.value.online) {
+    if (!navigator.onLine || !(await ensureConnected(trigger === "manual"))) {
+      if (trigger === "manual") message.value = "当前离线，未同步更改已保存在本机";
+      return;
+    }
+  }
   if (syncing.value) {
     if (trigger === "write") pendingWriteSync = true;
-    return;
-  }
-  if (
-    trigger === "focus" &&
-    pending.value.length === 0 &&
-    lastSyncAt > 0 &&
-    seconds() - lastSyncAt < FOCUS_SYNC_COOLDOWN
-  ) {
     return;
   }
   if (trigger === "manual") {
@@ -676,6 +887,22 @@ async function sync(trigger: SyncTrigger = "write") {
   try {
     await writes;
     check();
+    let replayedCount = 0;
+    if (domainStore.outboxCount() > 0) {
+      message.value = "提交本地更改";
+      const summary = await domainStore.replay(sendDirectToServer);
+      check();
+      replayedCount = summary.synced;
+      const aliasedLocalIds = Object.keys(summary.aliases);
+      if (aliasedLocalIds.length) {
+        const toPurge = rows.value
+          .filter((r) => !r.dirty && aliasedLocalIds.includes(r.value.id))
+          .map((r) => ({ ...r, purge: true }));
+        if (toPurge.length) await store(toPurge);
+        syncedFingerprints = {};
+      }
+      if (summary.synced > 0) syncedFingerprints = {};
+    }
     const status = await call<{
       protocol: number;
       partner?: string;
@@ -863,9 +1090,15 @@ async function sync(trigger: SyncTrigger = "write") {
       }
     }
 
+    if (trigger === "manual" || trigger === "open" || replayedCount > 0) {
+      message.value = "刷新本地快照";
+      await refreshDomainSnapshots(check);
+      notifyWorkspace(["kb", "doc", "note", "project", "task", "drawing"]);
+    }
     lastSyncAt = seconds();
     nowTick.value = lastSyncAt;
     message.value = "上次同步 " + new Date().toLocaleTimeString();
+    void refreshMediaStats();
   } catch (e) {
     if (run === generation) {
       offline.value =
@@ -1024,8 +1257,13 @@ async function probeCloud() {
   if (run === generation) cloudStatus.value = result;
 }
 async function backup(manual = true) {
-  const s = session.value;
+  let s = session.value;
   if (!s || updating.value || busy.value || failure.value) return;
+  if (manual && !s.online && s.canConnect && navigator.onLine) {
+    await ensureConnected(true);
+    s = session.value;
+    if (!s) return;
+  }
   if (
     manual &&
     s.online &&
@@ -1036,6 +1274,11 @@ async function backup(manual = true) {
   )
     return;
   if (s !== session.value || busy.value) return;
+  if (manual && localFirst.value && (pending.value.length > 0 || outboxItems.value.length > 0) && navigator.onLine) {
+    await sync("backup").catch(() => {});
+    s = session.value;
+    if (!s || busy.value) return;
+  }
   const cloud =
     !!s.folder && (manual || seconds() - Number(s.lastBackup || 0) >= 86400);
   const server =
@@ -1132,9 +1375,10 @@ async function quick(kind: string) {
     if (session.value) window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
     return;
   }
-  if (kind === "toggle-chat" && session.value?.online) {
+  if (kind === "toggle-chat" && session.value && session.value.profile !== "local") {
     if (updating.value) return;
     try {
+      if (!session.value.online) await ensureConnected(true);
       await call("open_communication", { toggle: true });
     } catch (cause) {
       error.value = String(cause);
@@ -1192,10 +1436,12 @@ const lookupIndex = commands.findIndex(item => item.id === "lookup");
 const lookupEnabled = ref(false);
 let lookupChange = Promise.resolve();
 const awaitingLookupPermission = computed(() =>
-  session.value?.online && lookupEnabled.value && !screenshotPerms.value?.accessibility,
+  (session.value?.online || (localFirst.value && !!session.value?.canConnect)) &&
+  lookupEnabled.value &&
+  !screenshotPerms.value?.accessibility,
 );
 watch([session, lookupEnabled, () => screenshotPerms.value?.accessibility], ([current, enabled, granted], _, cleanup) => {
-  if (!current?.online || windows || granted === undefined) return;
+  if (!current || current.profile === "local" || (!current.online && !(localFirst.value && current.canConnect)) || windows || granted === undefined) return;
   if (enabled && !granted) {
     const notice = toast("跨应用划词需要辅助功能权限。授权后，拖选或双击文字即可显示工具条。", "ri-cursor-line", {
       duration: 10000,
@@ -1205,7 +1451,12 @@ watch([session, lookupEnabled, () => screenshotPerms.value?.accessibility], ([cu
   }
   // Apply permission changes and explicit toggles in order, only to this login.
   lookupChange = lookupChange.catch(() => {}).then(async () => {
-    if (current === session.value) await call("lookup_toolbar", { enabled: enabled && granted });
+    if (current === session.value) {
+      if (enabled && granted && !session.value?.online) await ensureConnected();
+      if (current === session.value && session.value?.online) {
+        await call("lookup_toolbar", { enabled: enabled && granted });
+      }
+    }
   });
   void lookupChange.catch(e => {
     if (current === session.value) toast(String(e), "ri-error-warning-line");
@@ -1372,19 +1623,20 @@ onMounted(() => {
   };
   const onOnline = () => {
     offline.value = false;
+    connectBlockedUntil = 0;
     const cleared = clearTransientFailures(assetFailures.value);
     if (Object.keys(cleared).length !== Object.keys(assetFailures.value).length) {
       assetFailures.value = cleared;
       void persistAssetFailures(cleared);
     }
-    void sync("online");
+    if (!localFirst.value) void sync("online");
     void updater.check(); void checkUi();
   };
   const onFocus = () => {
     // Refresh the Dock even when the latest unread count remains zero.
     if (!windows) communicationBadge.value = { ...communicationBadge.value };
     if (settings.value || lookupEnabled.value) void refreshScreenshotPermissions();
-    void sync("focus");
+    if (!localFirst.value) void sync("focus");
     void updater.check(); void checkUi();
   };
   window.addEventListener("offline", onOffline);
@@ -1395,20 +1647,32 @@ onMounted(() => {
   const tUpdate = setInterval(() => {
     if (session.value) { void updater.check(); void checkUi(); }
   }, updateInterval);
-  const tSync = setInterval(() => {
+  const runIdleCheck = async () => {
     if (awaitingLookupPermission.value) void refreshScreenshotPermissions();
     today.value = new Date().toLocaleDateString("sv-SE");
     nowTick.value = seconds();
-    if (
-      pending.value.length > 0 ||
-      !lastSyncAt ||
-      seconds() - lastSyncAt >= IDLE_SYNC_INTERVAL
-    ) {
-      void sync("timer");
-    } else if (assetPlan.value.due.length > 0) {
-      void downloadAssets(generation);
+    if (!session.value || session.value.profile === "local" || syncing.value || busy.value || failure.value) return;
+    if (!localFirst.value) {
+      if (
+        pending.value.length > 0 ||
+        !lastSyncAt ||
+        seconds() - lastSyncAt >= CLASSIC_IDLE_SYNC_INTERVAL
+      ) {
+        void sync("idle");
+      } else if (assetPlan.value.due.length > 0) {
+        void downloadAssets(generation);
+      }
+      return;
     }
-  }, 30000);
+    if (!navigator.onLine) return;
+    const hasPending = pending.value.length > 0 || outboxItems.value.length > 0;
+    const stale = lastSyncAt > 0 && seconds() - lastSyncAt >= MAX_SYNC_AGE_SECONDS;
+    if (!hasPending && !stale) return;
+    const idleSec = await invoke<number | null>("desktop_idle_seconds").catch(() => null);
+    const isIdle = idleSec === -1 || (typeof idleSec === "number" && idleSec >= IDLE_THRESHOLD_SECONDS);
+    if (isIdle) void sync("idle");
+  };
+  const tSync = setInterval(() => void runIdleCheck(), localFirst.value ? IDLE_CHECK_INTERVAL : 30_000);
   const tBackup = setInterval(() => void automaticBackup(), 300000);
   const tCloud = setInterval(() => {
     if (settings.value) void probeCloud().catch(fail);
@@ -1442,10 +1706,13 @@ const status = computed(() => {
   if (rows.value.some(r => r.blocked)) return "部分修改仅保存在本机，其他内容照常同步";
   if (session.value?.profile === "local") return "仅保存在本机";
   if (offline.value) return "离线工作";
-  if (pending.value.length) return "已保存到本机，等待同步";
+  const queuedCount = pending.value.length + outboxItems.value.length;
+  if (queuedCount) return `已保存到本机（${queuedCount} 项待同步）`;
+  if (localFirst.value) return message.value || "本地优先 · 毫秒级直读";
   return message.value || "正在连接";
 });
 const online = computed(() => !!session.value?.online);
+const canConnect = computed(() => !!session.value?.canConnect);
 async function details(section?: string) {
   settings.value = true;
   await nextTick();
@@ -1547,7 +1814,10 @@ defineExpose({
   drawingWindow: windows ? undefined : (operation: "open" | "show" | "close", token: string) =>
     call("drawing_window", { operation, token }),
   openQuickNote: windows ? undefined : openQuickNote,
-  openCommunication: (room?: string, message?: number) => call("open_communication", { room, message }),
+  openCommunication: async (room?: string, message?: number) => {
+    if (!session.value?.online) await ensureConnected(true);
+    return call("open_communication", { room, message });
+  },
   setCommunicationUnread: (count: number, room?: string, message?: number) => {
     communicationBadge.value = { profile: session.value?.profile, count, room, message };
   },
@@ -1555,7 +1825,7 @@ defineExpose({
   notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
-    return localPreview(rows.value, member, domain);
+    return localPreview(rows.value, member, domain, localFirst.value);
   },
   taskAlarm: (owner: string, member: string, change?: {
     key: string; expected: number; at: number; title: string; child: boolean
@@ -1597,7 +1867,12 @@ defineExpose({
   open,
   lock,
   online,
+  canConnect,
   offline,
+  localFirst,
+  domainStore,
+  ensureConnected,
+  evictMedia,
   account,
   rows,
   persist,
@@ -1638,8 +1913,8 @@ defineExpose({
         </button>
       </header>
       <p data-mac-setting="mac-sync" tabindex="-1" role="status">{{ session.name || "独立本地空间" }} · {{ status }}</p>
-      <p v-if="session.online">
-        本机 {{ rows.length }} 条 · 待提交 {{ pending.length }} 条 · 待下载附件
+      <p v-if="session.profile !== 'local'">
+        本机 {{ rows.length }} 条 · 待提交 {{ pending.length + outboxItems.length }} 条 · 待下载附件
         {{ assetPending }} 个
         <span v-if="assetFailedItems.length"
           >· 失效附件 {{ assetFailedItems.length }} 个</span
@@ -1648,16 +1923,45 @@ defineExpose({
           >（其中 {{ assetPlan.retrying.length }} 个等待退避重试）</span
         >
       </p>
+      <p v-if="session.profile !== 'local'">
+        <label><input
+          type="checkbox"
+          :checked="localFirst"
+          @change="setLocalFirst(($event.target as HTMLInputElement).checked)"
+        /> 本地优先模式（读写和图片全部先走本机，手动或长空闲静默同步）</label>
+      </p>
       <p v-if="session.online && assetPending">
         当前快照仅含已落库的资料和附件。下载完成后请再次备份。
       </p>
       <p v-if="failure" role="status">正在自动重试保存，请保持窗口打开</p>
-      <WaoButton v-if="session.online" :disabled="syncing" @click="sync('manual')"
+      <WaoButton v-if="session.profile !== 'local'" :disabled="syncing" @click="sync('manual')"
         >{{ syncing ? "正在同步…" : "立即同步" }}</WaoButton
       >
       <WaoButton :disabled="busy || !!failure" @click="leave"
         >锁定 / 切换账号</WaoButton
       >
+      <div v-if="isTauri()" class="media-cache-box">
+        <span>本地媒体缓存：{{ mediaCacheStats.count }} 项 · {{ domainStore.formatByteSize(mediaCacheStats.diskBytes || 0) }}</span>
+        <WaoButton
+          :disabled="clearingMediaCache || mediaCacheStats.count === 0"
+          @click="clearMediaCache"
+        >{{ clearingMediaCache ? "清理中…" : "清理本地媒体缓存" }}</WaoButton>
+        <p v-if="mediaCacheNotice" role="status">{{ mediaCacheNotice }}</p>
+      </div>
+      <details v-if="outboxItems.length" class="asset-issues">
+        <summary>待同步队列（{{ outboxItems.length }}）</summary>
+        <div v-for="item in outboxItems" :key="item.id" class="asset-issue-row">
+          <div class="asset-issue-meta">
+            <strong>{{ item.domain }} · {{ item.method.toUpperCase() }} {{ item.path }}</strong>
+            <span v-if="item.lastError">{{ item.lastError }}</span>
+            <span v-else>等待联网同步</span>
+          </div>
+          <div class="asset-issue-actions">
+            <WaoButton :disabled="syncing || offline" @click="retryOutboxItem(item.id)">重试</WaoButton>
+            <WaoButton :disabled="syncing" @click="discardOutboxItem(item.id)">放弃</WaoButton>
+          </div>
+        </div>
+      </details>
       <details v-if="copies.length" class="saved-copies">
         <summary>自动保留的本机副本（{{ copies.length }}）</summary>
         <p>两边的修改无法合并时，工作区显示最新版本。本机修改保存在这里，可展开查看和复制。</p>
@@ -1911,7 +2215,7 @@ defineExpose({
       <p v-if="recovery">
         <code>{{ recovery }}</code> <button @click="recovery = ''">隐藏</button>
       </p>
-      <p v-if="session.online">
+      <p v-if="session.online || session.canConnect">
         {{
           session.serverEnabled === "1"
             ? "已开启每日服务器备份。"
@@ -1921,7 +2225,7 @@ defineExpose({
       </p>
       <p v-else>当前离线，仅可备份到所选文件夹。</p>
       <WaoButton
-        :disabled="busy || (!session.online && !session.folder)"
+        :disabled="busy || (!session.online && !session.canConnect && !session.folder)"
         @click="backup()"
         >立即备份</WaoButton
       >
@@ -1966,9 +2270,10 @@ defineExpose({
       />
       <WaoButton :disabled="busy" @click="restore()">选择本机备份</WaoButton>
       <WaoButton
-        v-if="session.online"
+        v-if="session.online || session.canConnect"
         @click="
-          call<typeof backups>('backups')
+          ensureConnected(true)
+            .then(() => call<typeof backups>('backups'))
             .then((v) => (backups = v))
             .catch(fail)
         "
@@ -2109,6 +2414,15 @@ pre {
 .saved-copies pre {
   user-select: text;
   -webkit-user-select: text;
+}
+.media-cache-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--wao-text-secondary);
+  font-size: 13px;
 }
 .asset-issues {
   margin: 10px 0;

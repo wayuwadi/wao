@@ -121,7 +121,7 @@ public class MacSync {
             for (DocDto d : knowledge.catalog(false)) {
                 boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
                 if (note && !member.equals(d.author())) continue;
-                if ("drawing".equals(d.pageType()) || "spreadsheet".equals(d.pageType())) continue;
+                if ("drawing".equals(d.pageType())) continue;
                 boolean shared = !member.equals(note ? d.author() : owners.get(d.kbId()));
                 String version = docVersion(d, shared);
                 if (note) noteVersions.put(d.id(), version);
@@ -168,7 +168,7 @@ public class MacSync {
             for (DocDto d : knowledge.catalog(false)) {
                 boolean note = KnowledgeService.NOTES_KB_ID.equals(d.kbId());
                 if (note && !member.equals(d.author())) continue;
-                if (note != kind.equals("note") || "drawing".equals(d.pageType()) || "spreadsheet".equals(d.pageType())) continue;
+                if (note != kind.equals("note") || "drawing".equals(d.pageType())) continue;
                 total++;
                 removed.remove(d.id());
                 boolean shared = !member.equals(note ? d.author() : owners.get(d.kbId()));

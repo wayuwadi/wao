@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import axios from "../../../wao-web/node_modules/axios/index.js";
+import { createLocalStore } from "./localStore";
+import { clone, create, type Row } from "./sync";
+import { installTransport, type Host } from "./transport";
+
+function makeHost(localFirst = true) {
+  const rows: Row[] = [];
+  const prefs = new Map<string, string>();
+  const domainStore = createLocalStore();
+  domainStore.hydrate(
+    {
+      "kb-groups": { payload: [{ id: "g1", name: "常用" }], updatedAt: 1 },
+      "vault:groups": { payload: [{ id: "vg1", group: "常用", items: [], isDefault: true }], updatedAt: 1 },
+      "calendar:agenda": {
+        payload: {
+          items: [
+            {
+              id: "ag1",
+              revision: 1,
+              occurrence: "2026-12-18",
+              part: 0,
+              entry: {
+                title: "本地日程",
+                start: "2026-12-18T10:00",
+                end: "2026-12-18T11:00",
+                allDay: false,
+                location: "",
+                notes: "",
+                repeat: "NONE",
+                until: null,
+                remind: null,
+              },
+            },
+          ],
+          ranges: [{ from: "2026-12-01", to: "2026-12-31" }],
+        },
+        updatedAt: 1,
+      },
+      "files:list": { payload: [{ id: "f1", name: "设计.pdf", projectId: "p1" }], updatedAt: 1 },
+    },
+    [],
+  );
+
+  const kb = create("kb");
+  kb.value.id = "kb1";
+  kb.value.title = "工程知识库";
+  kb.value.folder = "fld1";
+  kb.base = clone(kb.value);
+  kb.dirty = false;
+  kb.web = { id: "kb1", name: "工程知识库", folders: [{ id: "fld1", name: "默认", docs: ["doc1"] }] };
+  const doc = create("doc", kb);
+  doc.value.id = "doc1";
+  doc.value.title = "架构文档";
+  doc.value.body = "正文";
+  doc.value.version = "2:false:fld1";
+  doc.base = clone(doc.value);
+  doc.dirty = false;
+  doc.web = { id: "doc1", title: "架构文档", kbId: "kb1", folderId: "fld1", rev: 2, pageType: "document" };
+  rows.push(kb, doc);
+
+  const syncSpy = vi.fn(async () => {});
+  const ensureConnectedSpy = vi.fn(async () => {
+    host.online = true;
+    return true;
+  });
+  const evictMediaSpy = vi.fn(async () => {});
+
+  const host: Host = {
+    account: {
+      accountId: "acc1",
+      member: { id: "m1", name: "娃哥", initial: "娃", color: "#4358d6", role: "admin" },
+      identities: [],
+      createdAt: "2026-01-01",
+    },
+    online: true,
+    offline: false,
+    localFirst,
+    canConnect: true,
+    rows,
+    domainStore,
+    sync: syncSpy,
+    ensureConnected: ensureConnectedSpy,
+    evictMedia: evictMediaSpy,
+    open: vi.fn(),
+    lock: vi.fn(),
+    async preference(key: string, value?: string) {
+      if (value !== undefined) prefs.set(key, value);
+      return prefs.get(key) ?? null;
+    },
+    async persist(batch: Row[]) {
+      const byKey = new Map(batch.map((r) => [r.key, r]));
+      const next = [
+        ...batch.filter((r) => !r.purge && r.deadline >= 0),
+        ...rows.filter((r) => !byKey.has(r.key)),
+      ];
+      rows.splice(0, rows.length, ...next);
+    },
+  };
+
+  return { host, syncSpy, ensureConnectedSpy, evictMediaSpy, prefs };
+}
+
+describe("transport localFirst", () => {
+  it("在线状态下面向核心域和 7 大扩展域全走本地读写，零网络、零自动 sync，presence 本地短路", async () => {
+    const { host, syncSpy } = makeHost(true);
+    const network = vi.fn(async (cfg) => ({
+      data: { code: 0, message: "success", data: { fromNetwork: cfg.url } },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    // 1. 知识库与文档正文秒读本地
+    const docsRes = await http.get("/api/docs/catalog");
+    expect(docsRes.data.data).toHaveLength(1);
+    const docRes = await http.get("/api/docs/doc1");
+    expect(docRes.data.data.bodyLoaded).toBe(true);
+    expect(docRes.data.data.content.markdown).toBe("正文");
+
+    // 2. 协同在场本地 0ms 短路
+    const presence = await http.post("/api/docs/doc1/presence", { line: 1, editing: true, rev: 2 });
+    expect(presence.data.data).toEqual({ peers: [], rev: 2, doc: null });
+
+    // 3. 日程通过 Axios config.params 查询本地缓存，零网络
+    const agendaRes = await http.get("/api/calendar/agenda", {
+      params: { from: "2026-12-01", to: "2026-12-31" },
+    });
+    expect(agendaRes.data.data).toHaveLength(1);
+    expect(agendaRes.data.data[0].entry.title).toBe("本地日程");
+
+    // 4. 资料库按 projectId 查询
+    const filesRes = await http.get("/api/files", { params: { projectId: "p1" } });
+    expect(filesRes.data.data).toHaveLength(1);
+
+    // 5. 偏好设置写本地并入队，不触发网络或 sync
+    await http.put("/api/preferences/todo-display-v1", { value: "quadrant" });
+    expect((await http.get("/api/preferences/todo-display-v1")).data.data.value).toBe("quadrant");
+
+    // 6. 知识库新建分组 + 新建表格文档 + 添加标签 + 归档全本地完成
+    const folderRes = await http.post("/api/kbs/kb1/folders", { name: "表格" });
+    const folderId = folderRes.data.data.id;
+    const sheetDoc = await http.post("/api/docs", {
+      kbId: "kb1",
+      folderId,
+      pageType: "spreadsheet",
+      title: "排期表",
+      content: { version: 1, document: { type: "spreadsheet" }, markdown: "{}" },
+    });
+    expect(sheetDoc.data.data.pageType).toBe("spreadsheet");
+    await http.patch(`/api/docs/${sheetDoc.data.data.id}`, { tags: ["Q4"] });
+    await http.post("/api/docs/doc1/archive");
+    expect((await http.get("/api/docs/catalog")).data.data.map((d: { id: string }) => d.id)).toEqual([
+      sheetDoc.data.data.id,
+    ]);
+
+    // 7. 密码本离线写 + 本地 reveal
+    const vItem = await http.post("/api/vault/items", {
+      groupId: "vg1",
+      name: "阿里云",
+      user: "dev",
+      secret: "pass123",
+    });
+    const rev = await http.post(`/api/vault/items/${vItem.data.data.id}/reveal`);
+    expect(rev.data.data).toEqual({ secret: "pass123" });
+
+    expect(network).not.toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
+    expect(host.domainStore!.outboxCount()).toBeGreaterThan(0);
+  });
+
+  it("缓存未命中或聊天/AI 等实时接口按需静默连网，并回写缓存", async () => {
+    const { host, ensureConnectedSpy } = makeHost(true);
+    host.online = false; // 启动时本地秒开未建立在线 client
+    const network = vi.fn(async (cfg) => {
+      if (cfg.url === "/api/doc-templates") {
+        return {
+          data: { code: 0, message: "success", data: [{ id: "tpl1", name: "周报模板" }] },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+        };
+      }
+      return {
+        data: { code: 0, message: "success", data: [{ id: "room1" }] },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config: cfg,
+      };
+    });
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    // 首次未缓存的模板列表按需连网拉取一次并缓存，第二次零网络秒读
+    const t1 = await http.get("/api/doc-templates");
+    expect(t1.data.data).toEqual([{ id: "tpl1", name: "周报模板" }]);
+    const t2 = await http.get("/api/doc-templates");
+    expect(t2.data.data).toEqual([{ id: "tpl1", name: "周报模板" }]);
+    expect(ensureConnectedSpy).toHaveBeenCalledTimes(1);
+    expect(network).toHaveBeenCalledTimes(1);
+
+    // 聊天接口始终走远端
+    const chatRes = await http.get("/api/conversations");
+    expect(chatRes.data.data).toEqual([{ id: "room1" }]);
+    expect(network).toHaveBeenCalledTimes(2);
+  });
+
+  it("关闭 localFirst 开关时退回原有在线优先与写后 sync 行为", async () => {
+    const { host, syncSpy } = makeHost(false);
+    const network = vi.fn(async (cfg) => ({
+      data: { code: 0, message: "success", data: { id: "doc1", title: "线上" } },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    await http.get("/api/docs/doc1");
+    await http.patch("/api/docs/doc1", { title: "修改" });
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+  });
+});
