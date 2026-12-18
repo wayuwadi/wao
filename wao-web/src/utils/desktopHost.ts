@@ -22,6 +22,7 @@ declare global {
     waoCaptureChat?: (filename: string, mode?: 'gif' | 'scroll' | 'ocr', acceptDraft?: (file: File) => string) => Promise<File | null>
     waoPreviewLinkHead?: (url: string) => Promise<string | null>
     waoOpenExternalLink?: (url: string) => Promise<void>
+    waoOpenQuickNote?: () => Promise<boolean>
     waoChatVersion?: string
     waoDesktop?: {
       installedVersion?: string

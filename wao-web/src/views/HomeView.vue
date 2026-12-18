@@ -108,7 +108,7 @@ function begin(kind: 'rest' | 'writing', replay = false) {
 function rest(replay = false) { begin('rest', replay) }
 async function write(replay = false) {
   if (!replay) {
-    const openQuickNote = desktopHost()?.openQuickNote
+    const openQuickNote = window.waoOpenQuickNote ?? desktopHost()?.openQuickNote
     if (openQuickNote) {
       entryError.value = ''
       clearSurprises()

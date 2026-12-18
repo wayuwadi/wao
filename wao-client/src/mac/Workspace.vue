@@ -1108,6 +1108,9 @@ async function openQuickNote(): Promise<boolean> {
     return false
   } finally { openingNote = false }
 }
+if (!windows && typeof window !== "undefined") {
+  (window as Window & { waoOpenQuickNote?: () => Promise<boolean> }).waoOpenQuickNote = openQuickNote;
+}
 async function quick(kind: string) {
   // Read receipts arrive from the separate chat process, including on scroll.
   // Refresh unread badges without activating the workspace or changing Spaces.
@@ -1311,6 +1314,10 @@ function openSettings(event: KeyboardEvent) {
 }
 const cleanups: (() => void)[] = [];
 onBeforeUnmount(() => {
+  if (!windows && typeof window !== "undefined") {
+    const win = window as Window & { waoOpenQuickNote?: () => Promise<boolean> };
+    if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
+  }
   releaseQuickNote()
   if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
