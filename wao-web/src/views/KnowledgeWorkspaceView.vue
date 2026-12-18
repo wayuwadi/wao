@@ -477,7 +477,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .navigation-label { display: flex; justify-content: space-between; margin: 12px var(--wao-space-1) 4px; }
 .navigation-empty, .tree-search-hint { padding: var(--wao-space-1); overflow-wrap: anywhere; }
 .home-directory { position: relative; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; max-width: 32%; border-right: 1px solid var(--wao-line); background: var(--wao-bg-tab); }
-.all-tree { --knowledge-tree-indent: 24px; overflow: auto; min-height: 0; padding: 0 var(--wao-space-1) var(--wao-space-2); }
+.all-tree { --knowledge-tree-indent: 12px; overflow: auto; min-height: 0; padding: 0 var(--wao-space-1) var(--wao-space-2); }
 .tree-library + .tree-library { margin-top: var(--wao-space-2); }
 .tree-library-title { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; font-weight: var(--wao-weight-heading); }
 .tree-library-title:hover { background: var(--wao-bg-hover); }
@@ -511,7 +511,7 @@ h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); m
 .library-title > i { flex-shrink: 0; }
 .library-count { flex-shrink: 0; margin-left: auto; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .library-description { margin: 0 0 var(--wao-space-2); color: var(--wao-text-3); font-size: var(--wao-font-help); overflow-wrap: anywhere; }
-.index-library { --knowledge-tree-indent: 24px; }
+.index-library { --knowledge-tree-indent: 14px; }
 .recent-row button:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
 .index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-leader { align-self: center; flex: 1; min-width: 16px; border-bottom: 1px dotted var(--wao-line-strong); margin-inline: var(--wao-space-1); }

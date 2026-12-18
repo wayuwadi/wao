@@ -130,12 +130,12 @@ function onKey(event: KeyboardEvent, node: DirectoryNode) {
 .knowledge-tree { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .knowledge-directory { min-width: 0; }
 .directory-more { width: 100%; margin-top: var(--wao-space-1); padding-inline: var(--wao-space-1); font-size: var(--wao-font-help); }
-.tree-node { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 36px; gap: 4px; padding: 4px 6px 4px min(var(--knowledge-tree-max-indent, 52%), calc(6px + var(--tree-depth) * var(--knowledge-tree-indent, 24px))); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); font: inherit; font-size: var(--wao-font-body); text-align: left; cursor: pointer; }
-.tree-node--comfortable { min-height: 40px; gap: var(--wao-space-1); }
+.tree-node { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 36px; gap: 2px; padding: 4px 6px 4px min(var(--knowledge-tree-max-indent, 44%), calc(4px + var(--tree-depth) * var(--knowledge-tree-indent, 12px))); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); font: inherit; font-size: var(--wao-font-body); text-align: left; cursor: pointer; }
+.tree-node--comfortable { min-height: 40px; gap: 4px; }
 .tree-node:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
 .tree-node[aria-current='page'] { background: var(--wao-primary-soft); color: var(--wao-primary-text); font-weight: var(--wao-weight-heading); }
 .tree-node:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; background: var(--wao-primary-soft); }
-.tree-caret { display: inline-flex; align-items: center; justify-content: center; width: 20px; min-height: 28px; flex: 0 0 20px; color: var(--wao-text-weak); }
+.tree-caret { display: inline-flex; align-items: center; justify-content: center; width: 16px; min-height: 28px; flex: 0 0 16px; color: var(--wao-text-weak); }
 .node-icon { flex: 0 0 auto; color: var(--wao-text-3); }
 .tree-node[aria-current="page"] .node-icon { color: var(--wao-primary-text); }
 .node-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -287,35 +287,35 @@
   --wao-primary-text: #a4b0ff;
   --wao-link: #58a6ff;
   --wao-link-hover-bg: rgba(88, 166, 255, 0.16);
-  --wao-primary-soft: #252b4d;
-  --wao-primary-soft-2: #1e2442;
-  --wao-primary-tint: #131624;
-  --wao-primary-line: #333a63;
+  --wao-primary-soft: rgba(96, 122, 255, 0.16);
+  --wao-primary-soft-2: rgba(96, 122, 255, 0.12);
+  --wao-primary-tint: #252525;
+  --wao-primary-line: rgba(130, 152, 255, 0.3);
 
-  /* 背景层级：由深到浅 */
-  --wao-bg-page: #0f1115;
-  --wao-bg-side: #13151c;
-  --wao-bg-card: #1a1c24;
-  --wao-bg-sub: #161820;
-  --wao-bg-sub-2: #1d1f28;
-  --wao-bg-tab: #21242e;
-  --wao-bg-hover: #252830;
-  --wao-bg-hover-2: #2a2d38;
+  /* 背景层级：参考微信 Mac 深色模式中性炭灰，去掉偏蓝冷底色 */
+  --wao-bg-page: #191919;
+  --wao-bg-side: #232323;
+  --wao-bg-card: #222222;
+  --wao-bg-sub: #1e1e1e;
+  --wao-bg-sub-2: #262626;
+  --wao-bg-tab: #2a2a2a;
+  --wao-bg-hover: #2c2c2c;
+  --wao-bg-hover-2: #333333;
 
-  /* 文字层级：由高到低 */
-  --wao-text: #f0f1f5;
-  --wao-text-2: #c4c7d2;
-  --wao-text-3: #afb4c2;
-  --wao-text-weak: #9da3b3;
-  --wao-text-faint: #9299a9;
-  --wao-text-faint-2: #828a9b;
+  /* 文字层级：柔和中性浅灰白，护眼不发蓝 */
+  --wao-text: #e8e8e8;
+  --wao-text-2: #c6c6c6;
+  --wao-text-3: #9e9e9e;
+  --wao-text-weak: #888888;
+  --wao-text-faint: #737373;
+  --wao-text-faint-2: #606060;
 
-  /* 边框 / 分隔线 */
-  --wao-line: #2d303b;
-  --wao-line-control: #363945;
-  --wao-line-strong: #3e424f;
-  --wao-divider: #23262e;
-  --wao-divider-2: #1d1f26;
+  /* 边框 / 分隔线：中性深灰发丝线 */
+  --wao-line: #323232;
+  --wao-line-control: #3d3d3d;
+  --wao-line-strong: #4a4a4a;
+  --wao-divider: #2b2b2b;
+  --wao-divider-2: #252525;
 
   /* 语义色：降低饱和度、压暗背景，避免刺眼 */
   --wao-success: #4caf7c;
@@ -363,23 +363,23 @@
   --wao-media-overlay-danger-bg: rgba(220, 38, 38, 0.9);
 
   /* 深色侧栏交互表面与双色立体图标 Token */
-  --wao-nav-hover-bg: rgba(255, 255, 255, 0.075);
+  --wao-nav-hover-bg: rgba(255, 255, 255, 0.07);
   --wao-nav-hover-border: rgba(255, 255, 255, 0.08);
   --wao-nav-hover-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
-  --wao-nav-active-bg: #222738;
-  --wao-nav-active-border: rgba(164, 176, 255, 0.22);
-  --wao-nav-active-shadow: 0 3px 10px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --wao-nav-active-bg: #303030;
+  --wao-nav-active-border: rgba(255, 255, 255, 0.1);
+  --wao-nav-active-shadow: 0 3px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --wao-nav-press-bg: rgba(255, 255, 255, 0.11);
   --wao-nav-search-pill-bg: rgba(255, 255, 255, 0.075);
   --wao-nav-search-pill-border: rgba(255, 255, 255, 0.09);
-  --wao-nav-badge-ring: 0 0 0 1.5px #13151c;
-  --wao-nav-badge-ring-active: 0 0 0 1.5px #222738;
+  --wao-nav-badge-ring: 0 0 0 1.5px #232323;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #303030;
   --wao-nav-avatar-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.14), 0 1px 4px rgba(0, 0, 0, 0.35);
 
-  --wao-nav-icon-base: #9aa5bc;
-  --wao-nav-icon-base-end: #7d88a1;
-  --wao-nav-icon-soft: #4d576e;
-  --wao-nav-icon-cutout: #171b26;
+  --wao-nav-icon-base: #a3a3a3;
+  --wao-nav-icon-base-end: #858585;
+  --wao-nav-icon-soft: #525252;
+  --wao-nav-icon-cutout: #232323;
   --wao-nav-icon-gleam: rgba(255, 255, 255, 0.22);
   --wao-nav-icon-shadow: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
   --wao-nav-icon-active-shadow: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.44));
@@ -544,23 +544,23 @@
   --wao-shot-pin-bg: rgba(255, 255, 255, 0.98);
 }
 :root[data-theme='dark'] {
-  --wao-im-selected: #253856;
-  --wao-im-outgoing: #264575;
+  --wao-im-selected: #2f2f2f;
+  --wao-im-outgoing: #284b6e;
   --wao-im-violet: #9d97ff;
   --wao-im-ice: #7ad0fe;
 
   /* 截图与贴图工作室 HUD（深色模式） */
-  --wao-shot-hud-bg: rgba(26, 28, 36, 0.94);
-  --wao-shot-hud-bg-2: rgba(33, 36, 46, 0.96);
-  --wao-shot-hud-border: rgba(240, 241, 245, 0.14);
-  --wao-shot-hud-text: #f0f1f5;
-  --wao-shot-hud-muted: #afb4c2;
-  --wao-shot-hud-hover: rgba(164, 176, 255, 0.16);
-  --wao-shot-mask: rgba(6, 8, 14, 0.56);
+  --wao-shot-hud-bg: rgba(34, 34, 34, 0.94);
+  --wao-shot-hud-bg-2: rgba(42, 42, 42, 0.96);
+  --wao-shot-hud-border: rgba(232, 232, 232, 0.14);
+  --wao-shot-hud-text: #e8e8e8;
+  --wao-shot-hud-muted: #9e9e9e;
+  --wao-shot-hud-hover: rgba(255, 255, 255, 0.12);
+  --wao-shot-mask: rgba(0, 0, 0, 0.56);
   --wao-shot-selection-ring: #7c8cff;
-  --wao-shot-handle-bg: #1a1c24;
+  --wao-shot-handle-bg: #222222;
   --wao-shot-handle-border: #a4b0ff;
-  --wao-shot-pin-bg: rgba(26, 28, 36, 0.98);
+  --wao-shot-pin-bg: rgba(34, 34, 34, 0.98);
 }
 
 :root[data-surface='mist']:not([data-theme='dark']) {
@@ -581,7 +581,7 @@
   --wao-nav-badge-ring: 0 0 0 1.5px #fafafa;
 }
 :root[data-surface='mist'][data-theme='dark'] {
-  --wao-bg-page: #15191f;
-  --wao-bg-side: #1b222b;
-  --wao-nav-badge-ring: 0 0 0 1.5px #1b222b;
+  --wao-bg-page: #191919;
+  --wao-bg-side: #232323;
+  --wao-nav-badge-ring: 0 0 0 1.5px #232323;
 }

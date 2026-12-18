@@ -2497,7 +2497,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 var(--wao-space-1) var(--wao-space-1);
-  --directory-indent: 24px;
+  --directory-indent: 12px;
 }
 .folder-row {
   display: flex;
@@ -3285,7 +3285,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   width: 100%;
   height: 36px;
   margin: 0;
-  padding: 0 4px 0 min(52%, calc(6px + var(--node-depth) * var(--directory-indent)));
+  padding: 0 4px 0 min(44%, calc(4px + var(--node-depth) * var(--directory-indent)));
   border-radius: var(--wao-radius-control);
   cursor: grab;
 }
@@ -3293,13 +3293,13 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .directory-row:hover, .directory-row:focus-within { background: var(--wao-bg-hover); }
 .directory-row.selected, .directory-row.selected:hover, .directory-row.selected .tree-row-actions { background: var(--wao-bg-hover-2); }
 .directory-row.drag-source { opacity: .4; }
-.tree-caret, .tree-caret-spacer { flex: 0 0 20px; width: 20px; height: 28px; }
+.tree-caret, .tree-caret-spacer { flex: 0 0 16px; width: 16px; height: 28px; }
 .tree-caret { display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
 .tree-caret:hover { background: var(--wao-bg-hover-2); }
 .directory-row .folder-btn, .directory-row .doc-node {
   flex: 1 1 auto;
   height: 34px;
-  padding: 0 4px;
+  padding: 0 2px;
   gap: 0;
   text-align: left;
   background: transparent;
@@ -3331,7 +3331,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   content: '';
   position: absolute;
   z-index: 2;
-  left: min(52%, calc(6px + var(--node-depth) * var(--directory-indent)));
+  left: min(44%, calc(4px + var(--node-depth) * var(--directory-indent)));
   right: 4px;
   height: 2px;
   border-radius: 2px;
@@ -3371,7 +3371,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .directory-row .doc-node { gap: 6px; }
 .directory-row .folder-btn { gap: var(--wao-space-1); }
 .home-documents.home-directory-index { padding-left: 0; }
-.home-directory-index { --knowledge-tree-indent: 24px; }
+.home-directory-index { --knowledge-tree-indent: 14px; }
 .home-directory-index :deep(.tree-node) { gap: var(--wao-space-1); font-size: var(--wao-font-body); color: var(--wao-text); }
 .home-directory-index :deep(.tree-caret) { color: var(--wao-text-3); }
 .home-directory-index :deep(.node-title) { flex: 0 1 auto; }
@@ -3420,7 +3420,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   .directory-collapsed > .document-pane > .doc-bar:has(.document-name) { padding-inline: var(--wao-space-1); }
   .doc-bar:has(.document-name) .doc-location { flex-basis: 100%; min-height: 36px; }
   .directory-collapsed:not(.document-focused) .doc-bar:has(.document-name) .doc-location { padding-left: 48px; }
-  .home-directory-index { --knowledge-tree-indent: 16px; }
+  .home-directory-index { --knowledge-tree-indent: 12px; }
   .home-directory-index :deep(.tree-node) { gap: 4px; font-size: var(--wao-font-body); }
   .doc-wrap { padding: 10px var(--wao-space-2) var(--wao-space-4); }
   .doc-title { font-size: calc(var(--wao-font-reading) * 1.5); }
