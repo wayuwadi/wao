@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Popover } from 'ant-design-vue'
-import { buildStages, formatUpdateChangeTime } from '@/utils/updateProgress'
+import { buildStages, formatUpdateChangeAuthor, formatUpdateChangeTime } from '@/utils/updateProgress'
 
 const props = defineProps<{ host: NonNullable<Window['waoDesktop']>; compact: boolean }>()
 const update = computed(() => props.host.update)
@@ -44,12 +44,19 @@ function start() {
   void props.host.restartUpdate()
 }
 const changeItems = computed(() =>
-  (update.value.changes ?? []).map((title, index) => ({
-    title,
-    time: formatUpdateChangeTime(update.value.changeTimes?.[index]),
-  })),
+  (update.value.changes ?? []).map((title, index) => {
+    const rawAuthor = update.value.changeAuthors?.[index]
+    return {
+      title,
+      time: formatUpdateChangeTime(update.value.changeTimes?.[index]),
+      author: formatUpdateChangeAuthor(rawAuthor),
+      rawAuthor: typeof rawAuthor === 'string' ? rawAuthor.trim() : '',
+    }
+  }),
 )
 const hasChangeTimes = computed(() => changeItems.value.some(item => item.time !== null))
+const hasChangeAuthors = computed(() => changeItems.value.some(item => Boolean(item.author)))
+const hasChangeMeta = computed(() => hasChangeTimes.value || hasChangeAuthors.value)
 const open = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 function show(visible: boolean) {
@@ -102,16 +109,25 @@ onBeforeUnmount(() => clearTimeout(timer))
         <template v-if="update.behind">
           <strong>{{ available ? (update.problem ? '准备未完成' : '后台准备中') : '更新已就绪' }} · 落后 {{ update.behind }} 个版本</strong>
           <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
-          <ul v-if="changeItems.length" :class="{ 'with-times': hasChangeTimes }" aria-label="最近更新" tabindex="0">
+          <ul v-if="changeItems.length" :class="{ 'with-times': hasChangeMeta }" aria-label="最近更新" tabindex="0">
             <li v-for="(item, index) in changeItems" :key="index">
-              <template v-if="hasChangeTimes">
-                <time
-                  v-if="item.time"
-                  class="change-time wao-tabular"
-                  :datetime="item.time.iso"
-                  :title="item.time.full"
-                >{{ item.time.short }}</time>
-                <span v-else class="change-time" aria-hidden="true">—</span>
+              <template v-if="hasChangeMeta">
+                <span class="change-meta">
+                  <template v-if="hasChangeTimes">
+                    <time
+                      v-if="item.time"
+                      class="change-time wao-tabular"
+                      :datetime="item.time.iso"
+                      :title="item.time.full"
+                    >{{ item.time.short }}</time>
+                    <span v-else class="change-time" aria-hidden="true">—</span>
+                  </template>
+                  <span
+                    v-if="hasChangeAuthors"
+                    class="change-author"
+                    :title="item.rawAuthor || undefined"
+                  >{{ item.author || '—' }}</span>
+                </span>
                 <span class="change-title">{{ item.title }}</span>
               </template>
               <template v-else>{{ item.title }}</template>
@@ -227,7 +243,7 @@ onBeforeUnmount(() => clearTimeout(timer))
   }
 }
 .update-trigger:focus-visible { outline: 2px solid var(--wao-primary); }
-.update-tip { max-width: min(416px, 76vw); max-height: 70dvh; overflow: auto; overflow-wrap: anywhere; color: var(--wao-text); }
+.update-tip { max-width: min(440px, 78vw); max-height: 70dvh; overflow: auto; overflow-wrap: anywhere; color: var(--wao-text); }
 .update-tip p { margin: var(--wao-space-1) 0 0; white-space: pre-line; max-height: 10em; overflow: auto; color: var(--wao-text-3); }
 .update-tip ul {
   max-height: 34dvh; overflow: auto; overscroll-behavior: contain; margin: var(--wao-space-1) 0;
@@ -244,6 +260,12 @@ onBeforeUnmount(() => clearTimeout(timer))
   gap: 2px 10px;
   align-items: baseline;
 }
+.change-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
 .change-time {
   min-width: 74px;
   color: var(--wao-text-3);
@@ -251,11 +273,23 @@ onBeforeUnmount(() => clearTimeout(timer))
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.change-author {
+  display: inline-block;
+  min-width: 36px;
+  padding: 0 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  text-align: center;
+}
 .change-title {
   min-width: 0;
   color: var(--wao-text);
 }
-@media (max-width: 440px) {
+@media (max-width: 480px) {
   .update-tip ul.with-times li {
     grid-template-columns: minmax(0, 1fr);
   }

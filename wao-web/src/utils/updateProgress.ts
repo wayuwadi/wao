@@ -48,3 +48,20 @@ export function formatUpdateChangeTime(
     iso: date.toISOString(),
   }
 }
+
+const AUTHOR_DISPLAY_MAP: Record<string, string> = {
+  wage: '娃哥',
+  wayu: '娃哥',
+  大娃: '娃哥',
+  wadi: '娃弟',
+  二娃: '娃弟',
+  娃弟: '娃弟',
+}
+
+export function formatUpdateChangeAuthor(author?: string): string {
+  const trimmed = typeof author === 'string' ? author.trim() : ''
+  if (!trimmed) return ''
+  const mapped = AUTHOR_DISPLAY_MAP[trimmed.toLowerCase()]
+  if (mapped) return mapped
+  return trimmed.slice(0, 16)
+}

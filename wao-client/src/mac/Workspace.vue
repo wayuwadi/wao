@@ -3,7 +3,7 @@ import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch 
 import { upgradePrompt, windowNames, withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
-import { formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
+import { formatUpdateChangeAuthor, formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import UpgradeProgress from "./UpgradeProgress.vue";
 import { autoUpdate, waitForIdle, UpdateBlocked, updateInterval } from "./autoUpdate";
@@ -295,12 +295,19 @@ const updater = autoUpdate({
 });
 const updating = computed(() => applyingUi.value || updater.state.phase === "installing");
 const updaterChangeItems = computed(() =>
-  updater.state.changes.map((title, index) => ({
-    title,
-    time: formatUpdateChangeTime(updater.state.changeTimes[index]),
-  })),
+  updater.state.changes.map((title, index) => {
+    const rawAuthor = updater.state.changeAuthors[index];
+    return {
+      title,
+      time: formatUpdateChangeTime(updater.state.changeTimes[index]),
+      author: formatUpdateChangeAuthor(rawAuthor),
+      rawAuthor: typeof rawAuthor === "string" ? rawAuthor.trim() : "",
+    };
+  }),
 );
 const hasUpdaterChangeTimes = computed(() => updaterChangeItems.value.some((item) => item.time !== null));
+const hasUpdaterChangeAuthors = computed(() => updaterChangeItems.value.some((item) => Boolean(item.author)));
+const hasUpdaterChangeMeta = computed(() => hasUpdaterChangeTimes.value || hasUpdaterChangeAuthors.value);
 const blocking = ref<HTMLDialogElement>();
 const updateProblem = ref<HTMLDialogElement>();
 const updateReason = ref("");
@@ -1856,16 +1863,25 @@ defineExpose({
       <p>{{ updater.state.message }}</p>
       <details v-if="updaterChangeItems.length" class="updater-changes">
         <summary>落后 {{ updater.state.behind }} 个版本 · 最近更新</summary>
-        <ul :class="{ 'with-times': hasUpdaterChangeTimes }">
+        <ul :class="{ 'with-times': hasUpdaterChangeMeta }">
           <li v-for="(item, index) in updaterChangeItems" :key="index">
-            <template v-if="hasUpdaterChangeTimes">
-              <time
-                v-if="item.time"
-                class="updater-change-time"
-                :datetime="item.time.iso"
-                :title="item.time.full"
-              >{{ item.time.short }}</time>
-              <span v-else class="updater-change-time" aria-hidden="true">—</span>
+            <template v-if="hasUpdaterChangeMeta">
+              <span class="updater-change-meta">
+                <template v-if="hasUpdaterChangeTimes">
+                  <time
+                    v-if="item.time"
+                    class="updater-change-time"
+                    :datetime="item.time.iso"
+                    :title="item.time.full"
+                  >{{ item.time.short }}</time>
+                  <span v-else class="updater-change-time" aria-hidden="true">—</span>
+                </template>
+                <span
+                  v-if="hasUpdaterChangeAuthors"
+                  class="updater-change-author"
+                  :title="item.rawAuthor || undefined"
+                >{{ item.author || '—' }}</span>
+              </span>
               <span class="updater-change-title">{{ item.title }}</span>
             </template>
             <template v-else>{{ item.title }}</template>
@@ -2144,12 +2160,30 @@ pre {
   align-items: baseline;
   margin-top: 6px;
 }
+.updater-change-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
 .updater-change-time {
   min-width: 74px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--wao-text-secondary);
   white-space: nowrap;
+}
+.updater-change-author {
+  display: inline-block;
+  min-width: 36px;
+  padding: 0 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: 999px;
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
 }
 .updater-change-title {
   min-width: 0;

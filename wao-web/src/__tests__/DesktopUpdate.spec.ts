@@ -147,7 +147,7 @@ it('后台准备好后展示可直接重启，不会主动安装', async () => {
   view.unmount()
 })
 
-it('每条更新带 commit 时间时采用双列对齐展示并支持悬停完整时间，无时间时保持纯列表', async () => {
+it('每条更新带 commit 时间和作者时采用双列对齐展示（含娃哥/娃弟映射），无元信息时保持纯列表', async () => {
   vi.useFakeTimers()
   const now = new Date(2026, 11, 18, 22, 16)
   vi.setSystemTime(now)
@@ -158,9 +158,10 @@ it('每条更新带 commit 时间时采用双列对齐展示并支持悬停完�
       phase: 'ready',
       current: '2.0.0-alpha.1720',
       version: '2.0.0-alpha.1725',
-      behind: 2,
-      changes: ['升级首页为方向 A 昼夜留白布局', '精简飞书风格日程编辑卡片'],
-      changeTimes: [sameYearSec, lastYearSec],
+      behind: 3,
+      changes: ['升级首页为方向 A 昼夜留白布局', '精简飞书风格日程编辑卡片', '开源贡献者优化'],
+      changeTimes: [sameYearSec, lastYearSec, sameYearSec],
+      changeAuthors: ['wage', '娃弟', 'alice'],
       notes: '',
       message: '',
     },
@@ -173,20 +174,27 @@ it('每条更新带 commit 时间时采用双列对齐展示并支持悬停完�
   const list = view.get('ul[aria-label="最近更新"]')
   expect(list.classes()).toContain('with-times')
   const times = list.findAll('time.change-time')
-  expect(times).toHaveLength(2)
+  expect(times).toHaveLength(3)
   expect(times[0]!.text()).toBe('12-18 21:50')
   expect(times[0]!.attributes('title')).toBe('2026-12-18 21:50')
   expect(times[1]!.text()).toBe('25-12-30')
   expect(times[1]!.attributes('title')).toBe('2025-12-30 09:15')
+
+  const authors = list.findAll('.change-author')
+  expect(authors.map(node => node.text())).toEqual(['娃哥', '娃弟', 'alice'])
+  expect(authors[0]!.attributes('title')).toBe('wage')
+
   expect(list.findAll('.change-title').map(node => node.text())).toEqual([
     '升级首页为方向 A 昼夜留白布局',
     '精简飞书风格日程编辑卡片',
+    '开源贡献者优化',
   ])
 
   await view.setProps({
-    host: { ...host, update: { ...host.update, changeTimes: undefined } },
+    host: { ...host, update: { ...host.update, changeTimes: undefined, changeAuthors: undefined } },
   })
   expect(view.get('ul[aria-label="最近更新"]').classes()).not.toContain('with-times')
   expect(view.find('time.change-time').exists()).toBe(false)
+  expect(view.find('.change-author').exists()).toBe(false)
   view.unmount()
 })

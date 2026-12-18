@@ -13,6 +13,8 @@ pub(super) struct Tip {
     changes: Vec<String>,
     #[serde(default, rename = "changeTimes")]
     change_times: Vec<i64>,
+    #[serde(default, rename = "changeAuthors")]
+    change_authors: Vec<String>,
     #[serde(rename = "failedAt")]
     failed_at: Option<u64>,
 }
@@ -31,9 +33,11 @@ impl Tip {
         let count = behind.min(30);
         let changes: Vec<_> = self.changes.iter().take(count).collect();
         let change_times: Vec<_> = self.change_times.iter().take(count).collect();
+        let change_authors: Vec<_> = self.change_authors.iter().take(count).collect();
         Some(json!({
             "version": self.version, "current": current.to_string(),
             "behind": behind, "changes": changes, "changeTimes": change_times,
+            "changeAuthors": change_authors,
             "commit": self.commit,
             "needsBuild": ready != Some(&self.commit),
             "preparationFailed": self.failed_at.is_some() && ready != Some(&self.commit)
@@ -204,12 +208,14 @@ mod tests {
             version: "2.0.0-alpha.100".into(),
             changes: vec!["new".into(), "older".into(), "already installed".into()],
             change_times: vec![1700000200, 1700000100, 1700000000],
+            change_authors: vec!["wage".into(), "娃弟".into(), "other".into()],
         };
         let current = Version::parse("2.0.0-alpha.98").unwrap();
         let result = tip.display(&current, None).unwrap();
         assert_eq!(result["behind"], 2);
         assert_eq!(result["changes"], json!(["new", "older"]));
         assert_eq!(result["changeTimes"], json!([1700000200, 1700000100]));
+        assert_eq!(result["changeAuthors"], json!(["wage", "娃弟"]));
         assert_eq!(result["needsBuild"], true);
         assert_eq!(result["preparationFailed"], true);
         let legacy: Tip = serde_json::from_str(&json!({
@@ -219,6 +225,7 @@ mod tests {
             "failedAt": null
         }).to_string()).unwrap();
         assert_eq!(legacy.display(&current, None).unwrap()["changeTimes"], json!([]));
+        assert_eq!(legacy.display(&current, None).unwrap()["changeAuthors"], json!([]));
         assert_eq!(
             tip.display(&current, Some(&tip.commit)).unwrap()["preparationFailed"],
             false

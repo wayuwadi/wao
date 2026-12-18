@@ -43,26 +43,34 @@ export function monitor(root, git, build, { installed, stamp }) {
     const remote = git('ls-remote', '--exit-code', 'origin', 'refs/heads/main').split(/\s/)[0]
     if (!/^[a-f0-9]{40}$/.test(remote)) throw Error('远端版本异常')
     const previous = read(available)
-    if (previous?.commit === remote && Array.isArray(previous?.changeTimes) && !id) return previous
+    if (previous?.commit === remote && Array.isArray(previous?.changeTimes) && Array.isArray(previous?.changeAuthors) && !id) return previous
     git('fetch', '--quiet', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main')
     const commit = git('rev-parse', 'refs/remotes/origin/main')
     git('merge-base', '--is-ancestor', 'HEAD', commit)
     const count = git('rev-list', '--first-parent', '--count', commit)
     const config = JSON.parse(git('show', commit + ':wao-client/src-tauri/tauri.macos.conf.json'))
     const version = mainVersion(config.version, count)
-    const entries = git('log', '--first-parent', '-30', '--format=%ct%x09%s', commit)
+    const entries = git('log', '--first-parent', '-30', '--format=%ct%x09%an%x09%s', commit)
       .split('\n')
       .filter(Boolean)
       .map(line => {
-        const match = /^(\d+)\t(.*)$/.exec(line)
-        const time = match ? Number(match[1]) : 0
-        const rawTitle = match ? match[2] : line
+        const threePart = /^(\d+)\t([^\t]*)\t(.*)$/.exec(line)
+        if (threePart) {
+          const time = Number(threePart[1])
+          const author = threePart[2].trim().slice(0, 32)
+          const title = threePart[3].replace(/^[a-z]+(?:\([^)]+\))?!?[:：]\s*/i, '').slice(0, 180)
+          return { time: Number.isFinite(time) ? time : 0, author, title }
+        }
+        const twoPart = /^(\d+)\t(.*)$/.exec(line)
+        const time = twoPart ? Number(twoPart[1]) : 0
+        const rawTitle = twoPart ? twoPart[2] : line
         const title = rawTitle.replace(/^[a-z]+(?:\([^)]+\))?!?[:：]\s*/i, '').slice(0, 180)
-        return { time: Number.isFinite(time) ? time : 0, title }
+        return { time: Number.isFinite(time) ? time : 0, author: '', title }
       })
     const changes = entries.map(entry => entry.title)
     const changeTimes = entries.map(entry => entry.time)
-    const target = { commit, version, changes, changeTimes }
+    const changeAuthors = entries.map(entry => entry.author)
+    const target = { commit, version, changes, changeTimes, changeAuthors }
     publish(available, target)
     return target
   }
