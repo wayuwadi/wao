@@ -1,15 +1,26 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { autoCollect } from '@/composables/lookupPreferences'
 import { invalidateWordbook } from '@/composables/wordbookCache'
 import { bookmarkWord, lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
-import { defaultTarget, shortEnglish, type LookupInput } from '@/composables/lookup'
+import {
+  defaultTarget,
+  parseLookupDefinition,
+  shortEnglish,
+  type LookupInput,
+} from '@/composables/lookup'
 import LookupIpa from './LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
-const props = defineProps<{ input: LookupInput; confirm?: boolean; pinned: boolean }>()
-const emit = defineEmits<{ close: []; pin: []; accept: [] }>()
+const props = defineProps<{
+  input: LookupInput
+  confirm?: boolean
+  pinned: boolean
+  embedded?: boolean
+  backLabel?: string
+}>()
+const emit = defineEmits<{ close: []; pin: []; accept: []; back: [] }>()
 const target = ref<Language>(props.input.target ?? defaultTarget(props.input.text))
 const result = ref<LookupResult>()
 const busy = ref(false),
@@ -22,6 +33,15 @@ const action = ref(props.input.action)
 const owner = props.input.owner || ''
 const manual = !autoCollect(props.input.text.trim(), owner)
 const collecting = ref(false)
+const isShortTerm = computed(() => shortEnglish(props.input.text))
+const parsedAnswer = computed(() => {
+  const answer = result.value?.answer ?? ''
+  if (!result.value) return { part: undefined, meaning: '', example: '' }
+  if (action.value !== 'explain' && (!!result.value.word || isShortTerm.value)) {
+    return parseLookupDefinition(answer)
+  }
+  return { part: undefined, meaning: answer, example: '' }
+})
 function announce() {
   if (owner) invalidateWordbook(owner)
   window.dispatchEvent(new Event('wao-wordbook-change'))
@@ -130,40 +150,77 @@ async function copy() {
 <template>
   <section
     class="lookup-card"
+    :class="{ embedded }"
     role="dialog"
     aria-label="查词与翻译"
     @keydown.esc.stop="emit('close')"
   >
-    <header>
-      <strong
-        ><i class="ri-translate-2" aria-hidden="true" />
-        {{
-          action === 'explain' ? '解释' : result?.word || result?.pending ? '查词' : '翻译'
-        }}</strong
-      >
-      <select
-        v-if="action !== 'explain'"
-        v-model="target"
-        :disabled="busy || result?.pending"
-        aria-label="翻译成"
-        @change="changeTarget"
-      >
-        <option value="ZH">中文</option>
-        <option value="EN">英语</option>
-      </select>
-      <button
-        :aria-pressed="pinned"
-        :aria-label="pinned ? '取消固定' : '固定'"
-        @click="emit('pin')"
-      >
-        <i :class="pinned ? 'ri-pushpin-fill' : 'ri-pushpin-line'" />
-      </button>
-      <button aria-label="关闭" @click="emit('close')"><i class="ri-close-line" /></button>
+    <header class="card-header">
+      <div class="header-lead">
+        <button v-if="backLabel" type="button" class="back-btn" @click="emit('back')">
+          <i class="ri-arrow-left-line" aria-hidden="true" /><span>{{ backLabel }}</span>
+        </button>
+        <strong v-else>
+          <i class="ri-translate-2" aria-hidden="true" />
+          {{
+            action === 'explain' ? '解释' : result?.word || result?.pending ? '查词' : '翻译'
+          }}
+        </strong>
+        <span v-if="backLabel && action === 'explain'" class="mode-badge">解释</span>
+      </div>
+      <div class="header-tools">
+        <label v-if="action !== 'explain'" class="lang-choice">
+          <select
+            v-model="target"
+            :disabled="busy || result?.pending"
+            aria-label="翻译成"
+            @change="changeTarget"
+          >
+            <option value="ZH">中文</option>
+            <option value="EN">英语</option>
+          </select>
+          <i class="ri-arrow-down-s-line" aria-hidden="true" />
+        </label>
+        <button
+          type="button"
+          class="icon-btn"
+          :aria-pressed="pinned"
+          :aria-label="pinned ? '取消固定' : '固定'"
+          @click="emit('pin')"
+        >
+          <i :class="pinned ? 'ri-pushpin-fill' : 'ri-pushpin-line'" aria-hidden="true" />
+        </button>
+        <button
+          v-if="!embedded"
+          type="button"
+          class="icon-btn"
+          aria-label="关闭"
+          @click="emit('close')"
+        >
+          <i class="ri-close-line" aria-hidden="true" />
+        </button>
+      </div>
     </header>
     <div class="body" aria-live="polite">
-      <div class="source" :class="{ term: result?.word }">{{ input.text }}</div>
+      <div v-if="isShortTerm" class="headword">
+        <div class="source term" lang="en">{{ input.text }}</div>
+        <div v-if="result" class="pronunciation">
+          <LookupIpa :term="result.word?.term ?? input.text" />
+          <button
+            v-if="voice"
+            type="button"
+            class="audio-btn"
+            aria-label="朗读英文"
+            title="使用本机语音朗读"
+            @click="pronounce(input.text)"
+          >
+            <i class="ri-volume-up-line" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div v-else class="source source-quote">{{ input.text }}</div>
       <template v-if="confirm">
-        <p>
+        <p class="confirm-note">
           所选文字将发送至 WAO 已配置的 AI 服务。{{
             action === 'save'
               ? '查询结果将保存到个人单词本。'
@@ -172,52 +229,75 @@ async function copy() {
                 : '可在结果中手动加入单词本。'
           }}
         </p>
-        <WaoButton variant="primary" @click="run()">开始查询</WaoButton>
+        <div><WaoButton variant="primary" @click="run()">开始查询</WaoButton></div>
       </template>
       <template v-if="result">
-        <div v-if="shortEnglish(input.text)" class="pronunciation">
-          <button
-            v-if="voice"
-            aria-label="朗读英文"
-            title="使用本机语音朗读"
-            @click="pronounce(input.text)"
-          >
-            <i class="ri-volume-up-line" /> 朗读
-          </button>
-          <LookupIpa :term="result.word?.term ?? input.text" />
+        <div class="answer">
+          <p class="meaning">
+            <span v-if="parsedAnswer.part" class="part">{{ parsedAnswer.part }}</span
+            >{{ parsedAnswer.meaning }}
+          </p>
+          <p v-if="parsedAnswer.example" class="collocation">{{ parsedAnswer.example }}</p>
         </div>
-        <p class="answer">{{ result.answer }}</p>
-        <small v-if="result.word" class="saved"
-          ><i class="ri-check-line" /> 已收录到我的单词本 · 查过 {{ result.word.hits }} 次</small
-        >
-        <div v-if="result.pending">
-          未收录 <button :disabled="busy" @click="run(false, '', undefined, true)">重试收录</button>
-        </div>
-        <div class="actions">
-          <button v-if="!result.word && !result.pending" :disabled="busy" @click="bookmark">
-            <i class="ri-bookmark-line" /> 加入单词本
-          </button>
-          <button
-            v-if="input.context"
-            :disabled="busy"
-            @click="run(true, '解释这个词在原句中的含义', input.context)"
-          >
-            发送原句并解释
-          </button>
-          <button :disabled="busy" @click="run(true, '请举一个自然的工作场景例句，附上中文翻译')">
-            举个例子
-          </button>
+        <div class="meta-bar">
+          <small v-if="result.word" class="saved" title="已收录到我的单词本">
+            <i class="ri-check-line" aria-hidden="true" /> 已收录 · 查过 {{ result.word.hits }} 次
+          </small>
+          <div v-else-if="result.pending" class="pending">
+            未收录
+            <button
+              type="button"
+              class="retry-btn"
+              :disabled="busy"
+              @click="run(false, '', undefined, true)"
+            >
+              重试收录
+            </button>
+          </div>
+          <div class="actions">
+            <button
+              v-if="!result.word && !result.pending"
+              type="button"
+              :disabled="busy"
+              @click="bookmark"
+            >
+              <i class="ri-bookmark-line" aria-hidden="true" /> 加入单词本
+            </button>
+            <button
+              v-if="input.context"
+              type="button"
+              :disabled="busy"
+              @click="run(true, '解释这个词在原句中的含义', input.context)"
+            >
+              发送原句并解释
+            </button>
+            <button
+              type="button"
+              :disabled="busy"
+              @click="run(true, '请举一个自然的工作场景例句，附上中文翻译')"
+            >
+              举个例子
+            </button>
+          </div>
         </div>
         <p v-if="reply" class="reply">{{ reply }}</p>
       </template>
-      <p v-if="busy">
+      <p v-if="busy" class="status-text">
         正在{{ collecting || result?.pending ? '收录' : result ? '回答' : '查询' }}…
       </p>
-      <p v-if="error" role="alert">
-        {{ error }} <button v-if="!result && input.text.length <= 4000" @click="run()">重试</button>
+      <p v-if="error" role="alert" class="status-text">
+        {{ error }}
+        <button
+          v-if="!result && input.text.length <= 4000"
+          type="button"
+          class="retry-btn"
+          @click="run()"
+        >
+          重试
+        </button>
       </p>
     </div>
-    <footer v-if="result">
+    <footer v-if="result" class="card-footer">
       <form @submit.prevent="question.trim() && run(true, question.trim())">
         <input
           v-model="question"
@@ -226,45 +306,89 @@ async function copy() {
           maxlength="500"
           :disabled="busy"
         />
-        <button aria-label="发送追问" :disabled="busy || !question.trim()">
-          <i class="ri-send-plane-fill" />
+        <button
+          type="submit"
+          class="send-btn"
+          aria-label="发送追问"
+          :disabled="busy || !question.trim()"
+        >
+          <i class="ri-send-plane-fill" aria-hidden="true" />
         </button>
       </form>
-      <button @click="copy"><i class="ri-file-copy-line" /> {{ copied || '复制' }}</button>
+      <button type="button" class="copy-btn" @click="copy">
+        <i class="ri-file-copy-line" aria-hidden="true" /> {{ copied || '复制' }}
+      </button>
     </footer>
   </section>
 </template>
 <style scoped>
+.lookup-card,
+.lookup-card * {
+  box-sizing: border-box;
+}
 .lookup-card {
   display: flex;
   flex-direction: column;
   max-height: inherit;
+  min-height: 0;
   color: var(--wao-text);
   background: var(--wao-bg-card);
-  font: var(--wao-font-body)/1.65 var(--wao-font);
+  font: var(--wao-font-body)/1.55 var(--wao-font);
   border-radius: var(--wao-radius-card);
   overflow: hidden;
 }
-header,
-footer,
+.lookup-card.embedded {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+}
+.card-header,
+.header-lead,
+.header-tools,
+.card-footer,
 form,
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
 }
-header,
-footer {
-  padding: 10px 14px;
+.card-header,
+.card-footer {
   flex: none;
 }
-header {
+.card-header {
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px 6px 12px;
   border-bottom: 1px solid var(--wao-line);
 }
-strong {
-  flex: 1;
+.header-lead {
+  gap: 8px;
+  min-width: 0;
 }
-button,
+.header-lead strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-body);
+  font-weight: 600;
+}
+.header-lead strong i {
+  font-size: var(--wao-font-section);
+  color: var(--wao-primary-text);
+}
+.header-tools {
+  gap: 4px;
+  flex: none;
+}
+.card-footer {
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--wao-line);
+}
+button:not(.wao-button),
 input,
 select {
   font: inherit;
@@ -272,78 +396,288 @@ select {
   color: inherit;
   background: transparent;
   min-width: 0;
-  padding: 5px 8px;
   border-radius: var(--wao-radius-control);
 }
-button,
+button:not(.wao-button),
 select {
   cursor: pointer;
 }
-button:disabled {
+button:not(.wao-button):disabled,
+select:disabled {
   opacity: 0.55;
   cursor: default;
 }
-button:hover:not(:disabled),
-button[aria-pressed='true'],
-.actions button {
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  margin-left: -4px;
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  color: var(--wao-primary-text);
+}
+.back-btn:hover:not(:disabled) {
+  background: var(--wao-primary-soft);
+}
+.mode-badge {
+  padding: 1px 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  background: var(--wao-bg-sub-2);
+  border-radius: var(--wao-radius-checkbox);
+}
+.lang-choice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--wao-radius-control);
+}
+.lang-choice select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 4px 22px 4px 8px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  background: transparent;
+  outline: none;
+}
+.lang-choice option {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+}
+.lang-choice i {
+  position: absolute;
+  right: 5px;
+  pointer-events: none;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text-3);
+}
+.lang-choice:hover {
+  background: var(--wao-bg-hover);
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--wao-text-3);
+}
+.icon-btn i {
+  font-size: var(--wao-font-section);
+}
+.icon-btn:hover:not(:disabled),
+.icon-btn[aria-pressed='true'] {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
 }
-header i {
-  font-size: var(--wao-font-section);
-}
 .body {
-  overflow: auto;
-  padding: 14px 16px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
-.source {
-  max-height: 7em;
-  overflow: auto;
-  color: var(--wao-text-3);
+.body:hover {
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+.body::-webkit-scrollbar,
+.source-quote::-webkit-scrollbar {
+  width: 6px;
+}
+.body::-webkit-scrollbar-track,
+.source-quote::-webkit-scrollbar-track {
+  background: transparent;
+}
+.body::-webkit-scrollbar-thumb,
+.source-quote::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: var(--wao-radius-pill);
+}
+.body:hover::-webkit-scrollbar-thumb,
+.source-quote:hover::-webkit-scrollbar-thumb {
+  background: var(--wao-line-strong);
+}
+.body:hover::-webkit-scrollbar-thumb:hover,
+.source-quote:hover::-webkit-scrollbar-thumb:hover {
+  background: var(--wao-text-faint);
+}
+.headword {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 .term {
   font-size: var(--wao-font-title);
+  line-height: 1.25;
   font-weight: 600;
   color: var(--wao-text);
 }
-.pronunciation {
-  display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  flex-wrap: wrap;
+.source-quote {
+  max-height: 4.8em;
+  overflow-y: auto;
+  padding-left: 8px;
+  border-left: 2px solid var(--wao-line-strong);
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  color: var(--wao-text-3);
+  white-space: pre-wrap;
 }
-.pronunciation button {
+.pronunciation {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.audio-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   color: var(--wao-primary-text);
-  padding-inline: 0;
+}
+.audio-btn:hover:not(:disabled) {
+  background: var(--wao-primary-soft);
+}
+.confirm-note {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+  line-height: 1.55;
 }
 .answer {
-  font-size: var(--wao-font-section);
-  margin: 8px 0;
+  white-space: pre-wrap;
+}
+.meaning {
+  margin: 0;
+  font-size: var(--wao-font-body);
+  line-height: 1.6;
+  color: var(--wao-text);
+}
+.part {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-tint);
+  border-radius: var(--wao-radius-checkbox);
+}
+.collocation {
+  margin: 4px 0 0;
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  color: var(--wao-text-3);
+}
+.meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 .saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--wao-success-strong);
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
+}
+.pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.retry-btn {
+  padding: 2px 8px;
+  font-size: var(--wao-font-caption);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
 }
 .actions {
-  margin-top: 10px;
+  gap: 6px;
   flex-wrap: wrap;
-  font-size: var(--wao-font-help);
+  margin-left: auto;
+}
+.actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.actions button:hover:not(:disabled) {
+  background: var(--wao-primary-soft-2);
 }
 .reply,
 form,
-footer > button {
+.copy-btn {
   background: var(--wao-bg-sub-2);
   border-radius: var(--wao-radius-control);
 }
 .reply {
-  padding: 10px;
+  margin: 0;
+  padding: 8px 10px;
+  font-size: var(--wao-font-help);
+  line-height: 1.55;
+  white-space: pre-wrap;
 }
-form,
-input {
+.status-text {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+form {
   flex: 1;
   min-width: 0;
+  padding: 2px 4px 2px 10px;
+  gap: 4px;
+}
+form input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  font-size: var(--wao-font-help);
+  outline: none;
+}
+.send-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--wao-primary-text);
+}
+.send-btn:hover:not(:disabled) {
+  background: var(--wao-primary-soft);
+}
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  flex: none;
+}
+.copy-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
 }
 [role='alert'] {
   color: var(--wao-danger-strong);

@@ -34,6 +34,16 @@ export function shortEnglish(text: string) {
     text.split(/\s+/).length <= 8
   )
 }
+export function parseLookupDefinition(text: string) {
+  const part = text.match(
+    /^(?:adj|adv|n|v|vt|vi|prep|conj|pron|det|interj|num|phr)\.(?=\s|[\u3400-\u9fff])/i,
+  )?.[0]
+  const body = part ? text.slice(part.length).trimStart() : text
+  const at = body.search(/(?:常用)?搭配[：:]/)
+  return at > 0
+    ? { part, meaning: body.slice(0, at).trimEnd(), example: body.slice(at) }
+    : { part, meaning: body, example: '' }
+}
 export function readLookupSelection(): LookupInput | undefined {
   const el = document.activeElement
   if (el instanceof HTMLTextAreaElement && el.closest('.im-compose')) {

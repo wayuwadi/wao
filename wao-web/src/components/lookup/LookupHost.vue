@@ -174,6 +174,8 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-pop);
 }
 .active {
+  display: flex;
+  flex-direction: column;
   width: min(410px, calc(100vw - 24px));
   max-height: min(620px, calc(100dvh - 28px));
 }

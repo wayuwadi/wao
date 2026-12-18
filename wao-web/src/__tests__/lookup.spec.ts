@@ -243,3 +243,42 @@ it('关闭短语自动收录后保留翻译和手动收录入口', async () => {
   expect(bookmarkWord).not.toHaveBeenCalled()
   card.unmount()
 })
+
+it('Mac 查词窗口把返回操作并入卡片顶栏，点击继续查词回到输入框', async () => {
+  const win = mount(LookupWindow, {
+    props: {
+      read: async () => ({ text: 'parallel', permission: true, action: 'translate', owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close: vi.fn<() => Promise<void>>(),
+    },
+  })
+  await flushPromises()
+  expect(win.find('.window > .back').exists()).toBe(false)
+  const back = win.get('.lookup-card .card-header .back-btn')
+  expect(back.text()).toContain('继续查词')
+  await back.trigger('click')
+  await flushPromises()
+  expect(win.find('textarea').exists()).toBe(true)
+  win.unmount()
+})
+
+it('查词卡片拆分词性与搭配并在同一行展示收录状态与快捷操作，复制保留完整原文', async () => {
+  const full = 'adj. 平行的；并行的；类似的。搭配：parallel lines 平行线'
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  const card = mount(LookupCard, {
+    props: {
+      input: { text: 'parallel', word: { ...word, term: 'parallel', meaning: full } },
+      pinned: false,
+    },
+  })
+  await flushPromises()
+  expect(card.get('.part').text()).toBe('adj.')
+  expect(card.get('.meaning').text()).toContain('平行的；并行的；类似的。')
+  expect(card.get('.collocation').text()).toBe('搭配：parallel lines 平行线')
+  expect(card.get('.meta-bar .saved').text()).toContain('已收录 · 查过 2 次')
+  expect(card.find('.meta-bar .actions button').exists()).toBe(true)
+  await card.get('.copy-btn').trigger('click')
+  expect(writeText).toHaveBeenCalledWith(full)
+  card.unmount()
+})

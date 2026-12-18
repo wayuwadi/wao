@@ -4,7 +4,7 @@ import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
 import { readLookupOptions } from '@/composables/lookupPreferences'
-import { openLookup, shortEnglish } from '@/composables/lookup'
+import { openLookup, parseLookupDefinition, shortEnglish } from '@/composables/lookup'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -62,17 +62,9 @@ const filtered = computed(() => !!search.value.trim() || state.value !== 'all')
 const overLimit = computed(() => draft.value.length > 4000)
 
 // 只拆出明确的词性和搭配标记，未识别的释义按原文展示。
-function definition(text: string) {
-  const part = text.match(
-    /^(?:adj|adv|n|v|vt|vi|prep|conj|pron|det|interj|num|phr)\.(?=\s|[\u3400-\u9fff])/i,
-  )?.[0]
-  const body = part ? text.slice(part.length).trimStart() : text
-  const at = body.search(/(?:常用)?搭配[：:]/)
-  return at > 0
-    ? { part, meaning: body.slice(0, at).trimEnd(), example: body.slice(at) }
-    : { part, meaning: body, example: '' }
-}
-const entries = computed(() => rows.value.map((word) => ({ word, ...definition(word.meaning) })))
+const entries = computed(() =>
+  rows.value.map((word) => ({ word, ...parseLookupDefinition(word.meaning) })),
+)
 function clearDraft() {
   draft.value = ''
   editor.value?.focus()

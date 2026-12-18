@@ -70,60 +70,112 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
 </script>
 <template>
   <main class="window">
-    <p v-if="error && !query">{{ error }}</p>
-    <form v-if="!query" @submit.prevent="submit()">
-      <textarea
-        ref="editor"
-        :disabled="!ready"
-        v-model="text"
-        placeholder="输入或粘贴单词、短语或句子"
-        aria-label="待查文字"
-        @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())"
-      />
-      <p>查询时将以上文字发送至 WAO 配置的 AI 服务。英文单词与短语按你的查词设置收录。</p>
-      <button :disabled="!text.trim() || text.length > 4000">
-        {{ text.length > 4000 ? '一次最多 4000 字' : '查询 ↵' }}
-      </button>
-    </form>
-    <template v-else>
-      <button class="back" @click="back">← 继续查词</button>
-      <LookupCard
-        :input="{ text: query, action, owner }"
-        :pinned="pinned"
-        @pin="pin"
-        @close="close"
-      />
-    </template>
+    <div v-if="!query" class="compose">
+      <p v-if="error" class="notice">{{ error }}</p>
+      <form class="compose-form" @submit.prevent="submit()">
+        <textarea
+          ref="editor"
+          :disabled="!ready"
+          v-model="text"
+          placeholder="输入或粘贴单词、短语或句子"
+          aria-label="待查文字"
+          @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())"
+        />
+        <div class="compose-foot">
+          <p class="compose-hint">
+            查询时将以上文字发送至 WAO 配置的 AI 服务。英文单词与短语按你的查词设置收录。
+          </p>
+          <button type="submit" :disabled="!text.trim() || text.length > 4000">
+            {{ text.length > 4000 ? '一次最多 4000 字' : '查询 ↵' }}
+          </button>
+        </div>
+      </form>
+    </div>
+    <LookupCard
+      v-else
+      embedded
+      back-label="继续查词"
+      :input="{ text: query, action, owner }"
+      :pinned="pinned"
+      @back="back"
+      @pin="pin"
+      @close="close"
+    />
   </main>
 </template>
 <style scoped>
-:global(body) {
+:global(html),
+:global(body),
+:global(#app) {
+  height: 100%;
   margin: 0;
-  background: var(--wao-bg-page);
+  padding: 0;
+  background: var(--wao-bg-card);
 }
 .window {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
   color: var(--wao-text);
-  font: var(--wao-font-body)/1.6 var(--wao-font);
-  padding: 12px;
-  max-height: calc(100dvh - 74px);
+  font: var(--wao-font-body)/1.55 var(--wao-font);
+}
+.compose {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  background: var(--wao-bg-page);
+}
+.compose-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.notice {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
 }
 textarea {
+  flex: 1;
+  min-height: 120px;
   width: 100%;
-  height: 34vh;
   box-sizing: border-box;
   resize: none;
   font: inherit;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
-  padding: 12px;
+  padding: 10px 12px;
   color: inherit;
   background: var(--wao-bg-card);
+  outline: none;
 }
-p {
-  font-size: var(--wao-font-help);
+textarea:focus {
+  border-color: var(--wao-primary);
+}
+.compose-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: none;
+}
+.compose-hint {
+  margin: 0;
+  flex: 1;
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
   color: var(--wao-text-3);
 }
 button {
+  flex: none;
   font: inherit;
   border: 0;
   border-radius: var(--wao-radius-control);
@@ -134,9 +186,6 @@ button {
 }
 button:disabled {
   opacity: 0.55;
-}
-.back {
-  background: transparent;
-  color: var(--wao-primary-text);
+  cursor: default;
 }
 </style>
