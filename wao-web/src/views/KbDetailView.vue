@@ -2413,7 +2413,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   width: min(var(--directory-width, 260px), 40%);
   flex-shrink: 0;
   border-right: 1px solid var(--wao-line);
-  background: var(--wao-bg-tab);
+  background: var(--wao-bg-sub);
   display: flex;
   flex-direction: column;
   min-height: 0;

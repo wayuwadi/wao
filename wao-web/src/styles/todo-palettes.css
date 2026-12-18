@@ -3,11 +3,27 @@
   --wao-todo-list-bg: color-mix(in srgb,var(--wao-todo-gradient-start) 2%,var(--wao-bg-card));
   --wao-todo-detail-bg: color-mix(in srgb,var(--wao-todo-gradient-end) 1%,var(--wao-bg-card));
 }
+:root[data-theme='dark'] [data-todo-palette] {
+  --wao-todo-nav-bg: linear-gradient(180deg,color-mix(in srgb,var(--wao-todo-gradient-start) 9%,var(--wao-bg-tab)),color-mix(in srgb,var(--wao-todo-gradient-end) 5%,var(--wao-bg-sub)));
+  --wao-todo-list-bg: var(--wao-bg-page);
+  --wao-todo-detail-bg: var(--wao-bg-card);
+}
+:root[data-theme='dark'] [data-todo-palette='default'] {
+  --wao-todo-nav-bg: linear-gradient(180deg,var(--wao-bg-tab),var(--wao-bg-sub));
+  --wao-todo-list-bg: var(--wao-bg-page);
+  --wao-todo-detail-bg: var(--wao-bg-card);
+}
 .task-workspace[data-todo-palette] {
+  background:var(--wao-todo-list-bg);
+}
+:root:not([data-theme='dark']) .task-workspace[data-todo-palette],
+:root[data-theme='dark'] .task-workspace[data-todo-palette]:not([data-todo-palette='default']) {
   --wao-primary-soft: color-mix(in srgb,var(--wao-todo-gradient-start) 14%,var(--wao-bg-card));
   --wao-bg-hover: color-mix(in srgb,var(--wao-todo-gradient-start) 8%,var(--wao-bg-card));
   --wao-bg-sub: color-mix(in srgb,var(--wao-todo-gradient-start) 5%,var(--wao-bg-card));
-  background:var(--wao-todo-list-bg);
+}
+:root[data-theme='dark'] .task-workspace[data-todo-palette='default'] {
+  --wao-primary-soft: var(--wao-bg-hover-2);
 }
 .task-workspace[data-todo-palette] .task-navigation { background:var(--wao-todo-nav-bg); }
 .task-workspace[data-todo-palette] .checklist-tasks { background:transparent; }

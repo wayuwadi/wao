@@ -1086,6 +1086,28 @@ async function recover(row: Row) {
     fail(e);
   }
 }
+async function openQuickNote(): Promise<boolean> {
+  if (windows || !session.value || !props.serveQuickNote) return false
+  if (updating.value || openingNote) return true
+  openingNote = true
+  try {
+    if (!quickNote) {
+      const token = crypto.randomUUID()
+      quickNote = { token, close: props.serveQuickNote(token) }
+    }
+    await call("quick_note", { token: quickNote.token })
+    return true
+  } catch (cause) {
+    // A UI-only update can reach an older host before its native upgrade.
+    const reason = cause instanceof Error ? cause.message : String(cause)
+    if (reason !== "未知操作") {
+      error.value = reason
+      return true
+    }
+    releaseQuickNote()
+    return false
+  } finally { openingNote = false }
+}
 async function quick(kind: string) {
   // Read receipts arrive from the separate chat process, including on scroll.
   // Refresh unread badges without activating the workspace or changing Spaces.
@@ -1111,26 +1133,7 @@ async function quick(kind: string) {
     catch (e) { error.value = String(e); }
     return;
   }
-  if (kind === "note" && !windows && session.value && props.serveQuickNote) {
-    if (updating.value || openingNote) return
-    openingNote = true
-    try {
-      if (!quickNote) {
-        const token = crypto.randomUUID()
-        quickNote = { token, close: props.serveQuickNote(token) }
-      }
-      await call("quick_note", { token: quickNote.token })
-      return
-    } catch (cause) {
-      // A UI-only update can reach an older host before its native upgrade.
-      const reason = cause instanceof Error ? cause.message : String(cause)
-      if (reason !== "未知操作") {
-        error.value = reason
-        return
-      }
-      releaseQuickNote()
-    } finally { openingNote = false }
-  }
+  if (kind === "note" && await openQuickNote()) return
   if (kind === "lookup") {
     if (windows || !session.value || updating.value) return;
     try {
@@ -1521,6 +1524,7 @@ defineExpose({
   },
   drawingWindow: windows ? undefined : (operation: "open" | "show" | "close", token: string) =>
     call("drawing_window", { operation, token }),
+  openQuickNote: windows ? undefined : openQuickNote,
   openCommunication: (room?: string, message?: number) => call("open_communication", { room, message }),
   setCommunicationUnread: (count: number, room?: string, message?: number) => {
     communicationBadge.value = { profile: session.value?.profile, count, room, message };

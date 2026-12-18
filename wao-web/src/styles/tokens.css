@@ -292,15 +292,15 @@
   --wao-primary-tint: #252525;
   --wao-primary-line: rgba(130, 152, 255, 0.3);
 
-  /* 背景层级：参考微信 Mac 深色模式中性炭灰，去掉偏蓝冷底色 */
+  /* 背景层级：参考微信 Mac 深色模式中性炭灰，多栏过渡柔和无突兀跳变 */
   --wao-bg-page: #191919;
-  --wao-bg-side: #232323;
-  --wao-bg-card: #222222;
+  --wao-bg-side: #1d1d1d;
   --wao-bg-sub: #1e1e1e;
-  --wao-bg-sub-2: #262626;
-  --wao-bg-tab: #2a2a2a;
-  --wao-bg-hover: #2c2c2c;
-  --wao-bg-hover-2: #333333;
+  --wao-bg-tab: #202020;
+  --wao-bg-card: #222222;
+  --wao-bg-sub-2: #252525;
+  --wao-bg-hover: #292929;
+  --wao-bg-hover-2: #313131;
 
   /* 文字层级：柔和中性浅灰白，护眼不发蓝 */
   --wao-text: #e8e8e8;
@@ -366,20 +366,20 @@
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.07);
   --wao-nav-hover-border: rgba(255, 255, 255, 0.08);
   --wao-nav-hover-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
-  --wao-nav-active-bg: #303030;
-  --wao-nav-active-border: rgba(255, 255, 255, 0.1);
+  --wao-nav-active-bg: #2c2c2c;
+  --wao-nav-active-border: rgba(255, 255, 255, 0.09);
   --wao-nav-active-shadow: 0 3px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --wao-nav-press-bg: rgba(255, 255, 255, 0.11);
   --wao-nav-search-pill-bg: rgba(255, 255, 255, 0.075);
   --wao-nav-search-pill-border: rgba(255, 255, 255, 0.09);
-  --wao-nav-badge-ring: 0 0 0 1.5px #232323;
-  --wao-nav-badge-ring-active: 0 0 0 1.5px #303030;
+  --wao-nav-badge-ring: 0 0 0 1.5px #1d1d1d;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #2c2c2c;
   --wao-nav-avatar-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.14), 0 1px 4px rgba(0, 0, 0, 0.35);
 
   --wao-nav-icon-base: #a3a3a3;
   --wao-nav-icon-base-end: #858585;
   --wao-nav-icon-soft: #525252;
-  --wao-nav-icon-cutout: #232323;
+  --wao-nav-icon-cutout: #1d1d1d;
   --wao-nav-icon-gleam: rgba(255, 255, 255, 0.22);
   --wao-nav-icon-shadow: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
   --wao-nav-icon-active-shadow: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.44));
@@ -582,6 +582,6 @@
 }
 :root[data-surface='mist'][data-theme='dark'] {
   --wao-bg-page: #191919;
-  --wao-bg-side: #232323;
-  --wao-nav-badge-ring: 0 0 0 1.5px #232323;
+  --wao-bg-side: #1d1d1d;
+  --wao-nav-badge-ring: 0 0 0 1.5px #1d1d1d;
 }

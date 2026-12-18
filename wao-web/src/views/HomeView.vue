@@ -23,6 +23,7 @@ import { useWeatherStore } from '@/stores/weather'
 import { useSessionStore } from '@/stores/session'
 import { usePreferenceStore } from '@/stores/preferences'
 import { livingWeather } from '@/components/home/livingWeather'
+import { desktopHost } from '@/utils/desktopHost'
 const data = useDataStore()
 const weather = useWeatherStore()
 const session = useSessionStore()
@@ -105,7 +106,23 @@ function begin(kind: 'rest' | 'writing', replay = false) {
   else requestWritingJourney()
 }
 function rest(replay = false) { begin('rest', replay) }
-function write(replay = false) { begin('writing', replay) }
+async function write(replay = false) {
+  if (!replay) {
+    const openQuickNote = desktopHost()?.openQuickNote
+    if (openQuickNote) {
+      entryError.value = ''
+      clearSurprises()
+      companions.value?.settle()
+      try {
+        const opened = await openQuickNote()
+        if (opened) return
+      } catch {
+        // 桌面端快速小记不可用时回退至默认小记入口
+      }
+    }
+  }
+  begin('writing', replay)
+}
 </script>
 
 <template>

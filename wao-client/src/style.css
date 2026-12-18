@@ -27,10 +27,10 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --client-bg-page: #191919;
-  --client-bg-side: #232323;
+  --client-bg-side: #1d1d1d;
   --client-bg-card: #222222;
-  --client-bg-sub: #262626;
-  --client-bg-hover: #2e2e2e;
+  --client-bg-sub: #202020;
+  --client-bg-hover: #292929;
   --client-primary: #5365d8;
   --client-primary-hover: #5869d5;
   --client-primary-text: #a4b0ff;

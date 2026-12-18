@@ -118,6 +118,15 @@ describe('娃与娃Time 仪式感模式', () => {
     expect(wrapper.text()).toContain('今日一卦')
     expect(wrapper.get('.rest-entrance').text()).toContain('休息一下')
     expect(wrapper.get('.writing-entrance').text()).toContain('写点东西')
+
+    const openQuickNote = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('waoDesktop', { openQuickNote })
+    await wrapper.get('.writing-entrance').trigger('click')
+    await flushPromises()
+    expect(openQuickNote).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.path).toBe('/')
+    vi.unstubAllGlobals()
+
     wrapper.unmount()
   })
 
