@@ -6,10 +6,12 @@ struct EmojiPanel: View {
     var responding = false
     var backspace: (() -> Void)?
     let choose: (String) -> Void
+    @State private var displayedRecent: [ChatEmoji]?
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: ChatEmoji.columns)
     private let dailyColumns = Array(repeating: GridItem(.flexible(minimum: 40), spacing: 2), count: 6)
 
     var body: some View {
+        let recent = displayedRecent ?? space.recentEmoji
         VStack(spacing: 4) {
             HStack(spacing: 2) {
                 LazyVGrid(columns: dailyColumns, spacing: 2) {
@@ -24,7 +26,7 @@ struct EmojiPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("最近使用").font(.footnote).foregroundStyle(.secondary)
                     LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(space.recentEmoji) { emoji in tile(emoji, recent: true) }
+                        ForEach(recent) { emoji in tile(emoji, recent: true) }
                     }
                     Text("默认表情").font(.footnote).foregroundStyle(.secondary)
                     LazyVGrid(columns: columns, spacing: 2) {
@@ -33,11 +35,15 @@ struct EmojiPanel: View {
                 }
             }
         }
+        .onAppear {
+            displayedRecent = space.recentEmoji
+        }
     }
 
     private func tile(_ emoji: ChatEmoji, recent: Bool = false) -> some View {
         let value = responding ? emoji.reaction : emoji.draftToken
         return Button {
+            if displayedRecent == nil { displayedRecent = space.recentEmoji }
             space.rememberEmoji(emoji)
             choose(value)
         } label: {
