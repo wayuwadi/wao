@@ -10,6 +10,7 @@ import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import WaoLogo from '@/components/WaoLogo.vue'
+import AllInWaoEasterEgg from '@/components/overlays/AllInWaoEasterEgg.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
@@ -209,9 +210,54 @@ function detach() {
   if (chat) chat.focus()
   else go('communication')
 }
+const BRAND_EASTER_TAPS = 3
+const BRAND_EASTER_WINDOW_MS = 700
+const easterOpen = ref(false)
+const easterOrigin = ref<{ x: number; y: number } | null>(null)
+const brandCharging = ref(false)
+let brandTapCount = 0
+let brandTapTimer: ReturnType<typeof setTimeout> | undefined
+
+function resetBrandCombo() {
+  clearTimeout(brandTapTimer)
+  brandTapTimer = undefined
+  brandTapCount = 0
+  brandCharging.value = false
+}
+
+function onBrandClick(event: MouseEvent) {
+  clearTimeout(brandTapTimer)
+  brandTapCount += 1
+  if (brandTapCount >= BRAND_EASTER_TAPS) {
+    event.preventDefault()
+    const target = event.currentTarget as HTMLElement | null
+    const rect = target?.getBoundingClientRect?.()
+    const x =
+      event.clientX > 0
+        ? event.clientX
+        : rect && rect.width > 0
+          ? Math.round(rect.left + rect.width / 2)
+          : undefined
+    const y =
+      event.clientY > 0
+        ? event.clientY
+        : rect && rect.height > 0
+          ? Math.round(rect.top + rect.height / 2)
+          : undefined
+    easterOrigin.value = x !== undefined && y !== undefined ? { x, y } : null
+    resetBrandCombo()
+    easterOpen.value = true
+    return
+  }
+  brandCharging.value = brandTapCount === BRAND_EASTER_TAPS - 1
+  brandTapTimer = setTimeout(resetBrandCombo, BRAND_EASTER_WINDOW_MS)
+  emit('navigate')
+}
+
 onBeforeUnmount(() => {
   clearTimeout(clickTimer)
   clearPreviewTimers()
+  resetBrandCombo()
 })
 function goSettings() { emit('navigate'); void router.push('/settings') }
 function closeLink(link: ChatLinkTab) {
@@ -240,7 +286,14 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
     <PaneResizeHandle v-if="!isMobile" :storage-key="widthKey" label="全局导航宽度"
       :default-width="nav.collapsed ? compactWidth : 236" :min="compactWidth" :max="420" @resize="resizeNavigation" />
     <div class="side-heading">
-      <RouterLink class="side-brand" to="/" aria-label="WAO 首页" title="首页" @click="emit('navigate')">
+      <RouterLink
+        class="side-brand"
+        :class="{ charging: brandCharging }"
+        to="/"
+        aria-label="WAO 首页"
+        title="首页"
+        @click="onBrandClick"
+      >
         <WaoLogo :wordmark="!isCollapsed" />
       </RouterLink>
     </div>
@@ -323,6 +376,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       @hold-change="onHoldChange('todo', $event)" @busy-change="busy = $event"
       @close="closePreview" @navigate="closePreview(); go('todo')" />
     <ContextActionMenu ref="contextMenu" />
+    <AllInWaoEasterEgg :open="easterOpen" :origin="easterOrigin" @close="easterOpen = false" />
   </aside>
 </template>
 
@@ -389,8 +443,15 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   color: var(--wao-primary-text);
   text-decoration: none;
   border-radius: var(--wao-radius-nav);
+  transition:
+    background-color 0.16s ease,
+    transform 0.16s ease;
 }
 .side-brand:hover { background: var(--wao-nav-hover-bg); }
+.side-brand.charging {
+  background: var(--wao-primary-soft);
+  transform: scale(1.04);
+}
 .side-nav-icon {
   position: relative;
   width: 20px;

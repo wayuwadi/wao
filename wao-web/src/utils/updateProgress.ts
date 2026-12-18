@@ -9,3 +9,42 @@ export const buildStages = {
 } as const
 
 export type BuildStage = keyof typeof buildStages
+
+export interface UpdateChangeTime {
+  short: string
+  full: string
+  iso: string
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+export function formatUpdateChangeTime(
+  seconds?: number,
+  now = new Date(),
+): UpdateChangeTime | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return null
+  }
+  const date = new Date(seconds * 1000)
+  if (Number.isNaN(date.getTime())) return null
+
+  const year = date.getFullYear()
+  const month = pad2(date.getMonth() + 1)
+  const day = pad2(date.getDate())
+  const hour = pad2(date.getHours())
+  const minute = pad2(date.getMinutes())
+
+  const full = `${year}-${month}-${day} ${hour}:${minute}`
+  const short =
+    year === now.getFullYear()
+      ? `${month}-${day} ${hour}:${minute}`
+      : `${String(year).slice(-2)}-${month}-${day}`
+
+  return {
+    short,
+    full,
+    iso: date.toISOString(),
+  }
+}

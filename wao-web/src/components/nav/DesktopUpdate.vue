@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Popover } from 'ant-design-vue'
-import { buildStages } from '@/utils/updateProgress'
+import { buildStages, formatUpdateChangeTime } from '@/utils/updateProgress'
 
 const props = defineProps<{ host: NonNullable<Window['waoDesktop']>; compact: boolean }>()
 const update = computed(() => props.host.update)
@@ -43,6 +43,13 @@ function start() {
   show(false)
   void props.host.restartUpdate()
 }
+const changeItems = computed(() =>
+  (update.value.changes ?? []).map((title, index) => ({
+    title,
+    time: formatUpdateChangeTime(update.value.changeTimes?.[index]),
+  })),
+)
+const hasChangeTimes = computed(() => changeItems.value.some(item => item.time !== null))
 const open = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 function show(visible: boolean) {
@@ -95,8 +102,20 @@ onBeforeUnmount(() => clearTimeout(timer))
         <template v-if="update.behind">
           <strong>{{ available ? (update.problem ? '准备未完成' : '后台准备中') : '更新已就绪' }} · 落后 {{ update.behind }} 个版本</strong>
           <div class="update-versions">{{ update.current }} → {{ update.version }}</div>
-          <ul v-if="update.changes?.length" aria-label="最近更新" tabindex="0">
-            <li v-for="(change, index) in update.changes" :key="index">{{ change }}</li>
+          <ul v-if="changeItems.length" :class="{ 'with-times': hasChangeTimes }" aria-label="最近更新" tabindex="0">
+            <li v-for="(item, index) in changeItems" :key="index">
+              <template v-if="hasChangeTimes">
+                <time
+                  v-if="item.time"
+                  class="change-time wao-tabular"
+                  :datetime="item.time.iso"
+                  :title="item.time.full"
+                >{{ item.time.short }}</time>
+                <span v-else class="change-time" aria-hidden="true">—</span>
+                <span class="change-title">{{ item.title }}</span>
+              </template>
+              <template v-else>{{ item.title }}</template>
+            </li>
           </ul>
           <div v-if="update.behind > (update.changes?.length || 0)" class="update-versions">仅列出最近 {{ update.changes?.length }} 项</div>
           <p v-if="available">可继续使用 WAO。现在点击升级，将在更新包就绪后自动保存并重启。</p>
@@ -208,12 +227,38 @@ onBeforeUnmount(() => clearTimeout(timer))
   }
 }
 .update-trigger:focus-visible { outline: 2px solid var(--wao-primary); }
-.update-tip { max-width: min(348px, 68vw); max-height: 70dvh; overflow: auto; overflow-wrap: anywhere; color: var(--wao-text); }
+.update-tip { max-width: min(416px, 76vw); max-height: 70dvh; overflow: auto; overflow-wrap: anywhere; color: var(--wao-text); }
 .update-tip p { margin: var(--wao-space-1) 0 0; white-space: pre-line; max-height: 10em; overflow: auto; color: var(--wao-text-3); }
 .update-tip ul {
   max-height: 34dvh; overflow: auto; overscroll-behavior: contain; margin: var(--wao-space-1) 0;
   padding: var(--wao-space-1) 0 var(--wao-space-1) var(--wao-space-2);
   border-block: 1px solid var(--wao-line); font-size: var(--wao-font-help); line-height: 1.6;
+}
+.update-tip ul.with-times {
+  list-style: none;
+  padding-left: 0;
+}
+.update-tip ul.with-times li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: baseline;
+}
+.change-time {
+  min-width: 74px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.change-title {
+  min-width: 0;
+  color: var(--wao-text);
+}
+@media (max-width: 440px) {
+  .update-tip ul.with-times li {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .update-tip ul li + li { margin-top: var(--wao-space-1); }
 .update-versions, .update-tip p { color: var(--wao-text-3); font-size: var(--wao-font-caption); }

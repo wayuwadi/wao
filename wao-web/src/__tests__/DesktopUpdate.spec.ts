@@ -146,3 +146,47 @@ it('后台准备好后展示可直接重启，不会主动安装', async () => {
   expect(restartUpdate).toHaveBeenCalledOnce()
   view.unmount()
 })
+
+it('每条更新带 commit 时间时采用双列对齐展示并支持悬停完整时间，无时间时保持纯列表', async () => {
+  vi.useFakeTimers()
+  const now = new Date(2026, 11, 18, 22, 16)
+  vi.setSystemTime(now)
+  const sameYearSec = Math.floor(new Date(2026, 11, 18, 21, 50).getTime() / 1000)
+  const lastYearSec = Math.floor(new Date(2025, 11, 30, 9, 15).getTime() / 1000)
+  const host = {
+    update: {
+      phase: 'ready',
+      current: '2.0.0-alpha.1720',
+      version: '2.0.0-alpha.1725',
+      behind: 2,
+      changes: ['升级首页为方向 A 昼夜留白布局', '精简飞书风格日程编辑卡片'],
+      changeTimes: [sameYearSec, lastYearSec],
+      notes: '',
+      message: '',
+    },
+    restartUpdate: vi.fn(),
+  } as unknown as NonNullable<Window['waoDesktop']>
+  const view = mount(DesktopUpdate, { props: { host, compact: true } })
+  view.getComponent({ name: 'Popover' }).vm.$emit('open-change', true)
+  await view.vm.$nextTick()
+
+  const list = view.get('ul[aria-label="最近更新"]')
+  expect(list.classes()).toContain('with-times')
+  const times = list.findAll('time.change-time')
+  expect(times).toHaveLength(2)
+  expect(times[0]!.text()).toBe('12-18 21:50')
+  expect(times[0]!.attributes('title')).toBe('2026-12-18 21:50')
+  expect(times[1]!.text()).toBe('25-12-30')
+  expect(times[1]!.attributes('title')).toBe('2025-12-30 09:15')
+  expect(list.findAll('.change-title').map(node => node.text())).toEqual([
+    '升级首页为方向 A 昼夜留白布局',
+    '精简飞书风格日程编辑卡片',
+  ])
+
+  await view.setProps({
+    host: { ...host, update: { ...host.update, changeTimes: undefined } },
+  })
+  expect(view.get('ul[aria-label="最近更新"]').classes()).not.toContain('with-times')
+  expect(view.find('time.change-time').exists()).toBe(false)
+  view.unmount()
+})

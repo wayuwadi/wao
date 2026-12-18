@@ -43,16 +43,26 @@ export function monitor(root, git, build, { installed, stamp }) {
     const remote = git('ls-remote', '--exit-code', 'origin', 'refs/heads/main').split(/\s/)[0]
     if (!/^[a-f0-9]{40}$/.test(remote)) throw Error('远端版本异常')
     const previous = read(available)
-    if (previous?.commit === remote && !id) return previous
+    if (previous?.commit === remote && Array.isArray(previous?.changeTimes) && !id) return previous
     git('fetch', '--quiet', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main')
     const commit = git('rev-parse', 'refs/remotes/origin/main')
     git('merge-base', '--is-ancestor', 'HEAD', commit)
     const count = git('rev-list', '--first-parent', '--count', commit)
     const config = JSON.parse(git('show', commit + ':wao-client/src-tauri/tauri.macos.conf.json'))
     const version = mainVersion(config.version, count)
-    const changes = git('log', '--first-parent', '-30', '--format=%s', commit)
-      .split('\n').map(title => title.replace(/^[a-z]+(?:\([^)]+\))?!?[:：]\s*/i, '').slice(0, 180))
-    const target = { commit, version, changes }
+    const entries = git('log', '--first-parent', '-30', '--format=%ct%x09%s', commit)
+      .split('\n')
+      .filter(Boolean)
+      .map(line => {
+        const match = /^(\d+)\t(.*)$/.exec(line)
+        const time = match ? Number(match[1]) : 0
+        const rawTitle = match ? match[2] : line
+        const title = rawTitle.replace(/^[a-z]+(?:\([^)]+\))?!?[:：]\s*/i, '').slice(0, 180)
+        return { time: Number.isFinite(time) ? time : 0, title }
+      })
+    const changes = entries.map(entry => entry.title)
+    const changeTimes = entries.map(entry => entry.time)
+    const target = { commit, version, changes, changeTimes }
     publish(available, target)
     return target
   }

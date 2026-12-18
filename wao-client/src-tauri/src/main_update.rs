@@ -11,6 +11,8 @@ pub(super) struct Tip {
     commit: String,
     version: String,
     changes: Vec<String>,
+    #[serde(default, rename = "changeTimes")]
+    change_times: Vec<i64>,
     #[serde(rename = "failedAt")]
     failed_at: Option<u64>,
 }
@@ -26,10 +28,13 @@ impl Tip {
         if behind == 0 || !version.cmp_precedence(current).is_gt() || !valid_sha(&self.commit) {
             return None;
         }
-        let changes: Vec<_> = self.changes.iter().take(behind.min(30)).collect();
+        let count = behind.min(30);
+        let changes: Vec<_> = self.changes.iter().take(count).collect();
+        let change_times: Vec<_> = self.change_times.iter().take(count).collect();
         Some(json!({
             "version": self.version, "current": current.to_string(),
-            "behind": behind, "changes": changes, "commit": self.commit,
+            "behind": behind, "changes": changes, "changeTimes": change_times,
+            "commit": self.commit,
             "needsBuild": ready != Some(&self.commit),
             "preparationFailed": self.failed_at.is_some() && ready != Some(&self.commit)
         }))
@@ -198,13 +203,22 @@ mod tests {
             failed_at: Some(123),
             version: "2.0.0-alpha.100".into(),
             changes: vec!["new".into(), "older".into(), "already installed".into()],
+            change_times: vec![1700000200, 1700000100, 1700000000],
         };
         let current = Version::parse("2.0.0-alpha.98").unwrap();
         let result = tip.display(&current, None).unwrap();
         assert_eq!(result["behind"], 2);
         assert_eq!(result["changes"], json!(["new", "older"]));
+        assert_eq!(result["changeTimes"], json!([1700000200, 1700000100]));
         assert_eq!(result["needsBuild"], true);
         assert_eq!(result["preparationFailed"], true);
+        let legacy: Tip = serde_json::from_str(&json!({
+            "commit": "a".repeat(40),
+            "version": "2.0.0-alpha.100",
+            "changes": ["new", "older"],
+            "failedAt": null
+        }).to_string()).unwrap();
+        assert_eq!(legacy.display(&current, None).unwrap()["changeTimes"], json!([]));
         assert_eq!(
             tip.display(&current, Some(&tip.commit)).unwrap()["preparationFailed"],
             false

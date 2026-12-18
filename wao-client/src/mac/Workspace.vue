@@ -3,7 +3,7 @@ import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch 
 import { upgradePrompt, windowNames, withSavedWindows } from "./uiWindows";
 import { localPreview } from "./transport";
 import { drawingCache } from "./drawingCache";
-import type { BuildStage } from "../../../wao-web/src/utils/updateProgress";
+import { formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
 import UpgradeProgress from "./UpgradeProgress.vue";
 import { autoUpdate, waitForIdle, UpdateBlocked, updateInterval } from "./autoUpdate";
@@ -294,6 +294,13 @@ const updater = autoUpdate({
   },
 });
 const updating = computed(() => applyingUi.value || updater.state.phase === "installing");
+const updaterChangeItems = computed(() =>
+  updater.state.changes.map((title, index) => ({
+    title,
+    time: formatUpdateChangeTime(updater.state.changeTimes[index]),
+  })),
+);
+const hasUpdaterChangeTimes = computed(() => updaterChangeItems.value.some((item) => item.time !== null));
 const blocking = ref<HTMLDialogElement>();
 const updateProblem = ref<HTMLDialogElement>();
 const updateReason = ref("");
@@ -1847,9 +1854,23 @@ defineExpose({
       <p v-if="ui?.recovery">界面资源缺失，下次启动恢复上一版。</p>
       <p v-if="uiMessage" role="status">{{ uiMessage }}</p>
       <p>{{ updater.state.message }}</p>
-      <details v-if="updater.state.changes.length">
+      <details v-if="updaterChangeItems.length" class="updater-changes">
         <summary>落后 {{ updater.state.behind }} 个版本 · 最近更新</summary>
-        <ul><li v-for="(change, index) in updater.state.changes" :key="index">{{ change }}</li></ul>
+        <ul :class="{ 'with-times': hasUpdaterChangeTimes }">
+          <li v-for="(item, index) in updaterChangeItems" :key="index">
+            <template v-if="hasUpdaterChangeTimes">
+              <time
+                v-if="item.time"
+                class="updater-change-time"
+                :datetime="item.time.iso"
+                :title="item.time.full"
+              >{{ item.time.short }}</time>
+              <span v-else class="updater-change-time" aria-hidden="true">—</span>
+              <span class="updater-change-title">{{ item.title }}</span>
+            </template>
+            <template v-else>{{ item.title }}</template>
+          </li>
+        </ul>
       </details>
       <WaoButton v-if="updater.state.phase === 'available'" :disabled="applyingUi" @click="updater.restart">{{ updater.state.problem ? '重试升级' : '就绪后重启升级' }}</WaoButton>
       <WaoButton v-else-if="updater.state.phase === 'ready'" :disabled="applyingUi" @click="updater.restart">重启并升级</WaoButton>
@@ -2111,5 +2132,26 @@ pre {
   display: flex;
   flex-shrink: 0;
   gap: 6px;
+}
+.updater-changes ul.with-times {
+  list-style: none;
+  padding-left: 0;
+}
+.updater-changes ul.with-times li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: baseline;
+  margin-top: 6px;
+}
+.updater-change-time {
+  min-width: 74px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wao-text-secondary);
+  white-space: nowrap;
+}
+.updater-change-title {
+  min-width: 0;
 }
 </style>

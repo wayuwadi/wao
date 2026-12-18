@@ -25,9 +25,9 @@ export const updateInterval = 60_000;
 
 type Release = {
   version: string; notes?: string; current?: string; behind?: number;
-  changes?: string[]; needsBuild?: boolean; preparationFailed?: boolean;
+  changes?: string[]; changeTimes?: number[]; needsBuild?: boolean; preparationFailed?: boolean;
 };
-const emptyDetails = { buildStartedAt: 0, buildStage: "prepare" as BuildStage, current: "", behind: 0, changes: [] as string[], problem: "" };
+const emptyDetails = { buildStartedAt: 0, buildStage: "prepare" as BuildStage, current: "", behind: 0, changes: [] as string[], changeTimes: [] as number[], problem: "" };
 export function autoUpdate(options: {
   online: () => boolean;
   buildMain?: (report: (stage: BuildStage) => void) => Promise<Release>;
@@ -106,8 +106,9 @@ export function autoUpdate(options: {
         if (run !== epoch) return;
         next = Date.now() + updateInterval;
       }
+      const hasNewTimes = Boolean(release?.changeTimes?.length && !state.changeTimes.length);
       if (ready && (!release || (release.version === state.version &&
-          !!release.needsBuild === needsBuild && !!release.preparationFailed === preparationFailed))) return;
+          !!release.needsBuild === needsBuild && !!release.preparationFailed === preparationFailed && !hasNewTimes))) return;
       if (!release && localFailed) {
         state.phase = "error";
         state.message = "本机更新未通过校验，请重新准备更新包。当前版本可继续使用。";
@@ -119,6 +120,7 @@ export function autoUpdate(options: {
       state.current = release?.current || "";
       state.behind = release?.behind || 0;
       state.changes = release?.changes || [];
+      state.changeTimes = release?.changeTimes || [];
       state.problem = "";
       state.version = release?.version || "";
       state.notes = release?.notes?.trim() || "";

@@ -262,6 +262,7 @@
   --wao-time-btn-shadow: 0 8px 26px rgba(111, 163, 224, 0.2);
   --wao-time-glow: 0 0 18px rgba(126, 226, 184, 0.45);
   --wao-time-pill-glow: 0 0 18px rgba(111, 163, 224, 0.2);
+  --wao-time-pill-divider: rgba(226, 236, 255, 0.22);
   --wao-time-hero-size: clamp(28px, 3.6vw, 42px);
   --wao-time-clock-size: clamp(46px, 5.4vw, 72px);
 
@@ -276,6 +277,7 @@
   --wao-home-pill-bg: rgba(255, 255, 255, 0.76);
   --wao-home-pill-hover: rgba(255, 255, 255, 0.96);
   --wao-home-pill-border: rgba(26, 28, 35, 0.1);
+  --wao-home-pill-divider: rgba(26, 28, 35, 0.14);
   --wao-home-pill-height: 34px;
   --wao-home-pill-shadow: 0 1px 4px rgba(24, 39, 75, 0.04);
   --wao-home-clock-size: clamp(46px, 5.4vw, 72px);
@@ -285,6 +287,59 @@
   --wao-home-alert-dot: #d99b26;
   --wao-home-muted-dot: #9aa0ae;
   --wao-home-bubble-shadow: 0 6px 20px rgba(16, 25, 48, 0.12);
+
+  /* ALL IN WAO 全屏彩蛋深空光学 Token */
+  --wao-easter-bg: #070b18;
+  --wao-easter-aurora-1: radial-gradient(
+    ellipse 72% 58% at 50% 34%,
+    rgba(86, 101, 233, 0.28),
+    rgba(30, 48, 118, 0.18) 44%,
+    transparent 74%
+  );
+  --wao-easter-aurora-2: radial-gradient(
+    ellipse 64% 50% at 72% 72%,
+    rgba(54, 158, 212, 0.16),
+    rgba(119, 101, 237, 0.14) 42%,
+    transparent 72%
+  );
+  --wao-easter-grid: rgba(164, 184, 248, 0.045);
+  --wao-easter-text: #f4f7ff;
+  --wao-easter-text-2: rgba(214, 224, 248, 0.84);
+  --wao-easter-text-3: rgba(154, 172, 212, 0.72);
+  --wao-easter-headline-bg: linear-gradient(
+    118deg,
+    #ffffff 12%,
+    #cbd6ff 42%,
+    #7ee2b8 70%,
+    #a8b7ff 96%
+  );
+  --wao-easter-hero-size: clamp(44px, 7.5vw, 88px);
+  --wao-easter-lead-size: clamp(16px, 2vw, 21px);
+  --wao-easter-surface: rgba(18, 27, 56, 0.58);
+  --wao-easter-surface-hover: rgba(34, 49, 98, 0.78);
+  --wao-easter-border: rgba(188, 206, 255, 0.14);
+  --wao-easter-border-strong: rgba(168, 192, 255, 0.34);
+  --wao-easter-ring: rgba(142, 166, 255, 0.24);
+  --wao-easter-ring-soft: rgba(111, 163, 224, 0.12);
+  --wao-easter-emblem-bg: radial-gradient(
+    circle at 50% 42%,
+    rgba(86, 101, 233, 0.24),
+    rgba(14, 21, 46, 0.78) 68%
+  );
+  --wao-easter-glow: 0 0 42px rgba(86, 101, 233, 0.34), 0 0 96px rgba(126, 226, 184, 0.14);
+  --wao-easter-card-shadow: 0 12px 34px rgba(4, 8, 20, 0.36);
+  --wao-easter-btn-bg: linear-gradient(135deg, rgba(86, 101, 233, 0.34), rgba(22, 34, 72, 0.86));
+  --wao-easter-btn-hover: linear-gradient(135deg, rgba(102, 118, 248, 0.5), rgba(32, 48, 96, 0.94));
+  --wao-easter-btn-shadow: 0 10px 30px rgba(86, 101, 233, 0.28);
+  --wao-easter-dot-indigo: #7c8eff;
+  --wao-easter-dot-sky: #60b8ff;
+  --wao-easter-dot-amber: #f5b951;
+  --wao-easter-dot-violet: #b694ff;
+  --wao-easter-dot-mint: #5ce0a8;
+  --wao-easter-dot-coral: #ff8585;
+  --wao-easter-dot-cyan: #54dce0;
+  --wao-easter-dot-pink: #f47cb2;
+  --wao-easter-dot-gold: #ffd479;
 }
 
 @media (max-width: 760px) {
@@ -594,6 +649,7 @@
   --wao-home-pill-bg: rgba(22, 33, 62, 0.58);
   --wao-home-pill-hover: rgba(34, 49, 88, 0.8);
   --wao-home-pill-border: rgba(226, 236, 255, 0.14);
+  --wao-home-pill-divider: rgba(226, 236, 255, 0.22);
   --wao-home-pill-shadow: none;
   --wao-home-ring-stroke: rgba(147, 178, 240, 0.18);
   --wao-home-rain-color: rgba(164, 196, 242, 0.22);

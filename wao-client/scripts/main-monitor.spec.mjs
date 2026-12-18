@@ -20,7 +20,7 @@ function fixture({ onTestFinished }) {
       case 'ls-remote': case 'rev-parse': return remote.commit
       case 'rev-list': return remote.commit[0] === 'a' ? '105' : '106'
       case 'show': return '{"version":"2.0.0-alpha.3"}'
-      case 'log': return 'feat(mac): 新功能\nfix: 修复缺陷'
+      case 'log': return '1700000200\tfeat(mac): 新功能\n1700000100\tfix: 修复缺陷'
       case 'status': case 'fetch': case 'merge': case 'merge-base': return ''
       default: throw Error(command)
     }
@@ -35,7 +35,11 @@ it('首次检测就提前准备，不生成重启请求，已就绪时不会重�
   const build = vi.fn()
   run(build)
   run(build)
-  expect(read('available.json')).toMatchObject({ version: '2.0.0-alpha.105', changes: ['新功能', '修复缺陷'] })
+  expect(read('available.json')).toMatchObject({
+    version: '2.0.0-alpha.105',
+    changes: ['新功能', '修复缺陷'],
+    changeTimes: [1700000200, 1700000100],
+  })
   expect(git.mock.calls.filter(([command]) => command === 'fetch')).toHaveLength(1)
   expect(git.mock.calls.filter(([command]) => command === 'merge')).toHaveLength(1)
   expect(build).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commit: 'a'.repeat(40) }), '')

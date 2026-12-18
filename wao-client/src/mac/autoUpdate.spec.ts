@@ -202,7 +202,7 @@ it("Windows 每分钟检查新包，断网、无更新或验签失败时保留�
 
 const mainTip = {
   version: "2.0.0-alpha.25", current: "2.0.0-alpha.23",
-  behind: 2, changes: ["优化小记工具", "修复聊天滚动"], needsBuild: true,
+  behind: 2, changes: ["优化小记工具", "修复聊天滚动"], changeTimes: [1700000200, 1700000100], needsBuild: true,
 };
 it("更新包仍在准备时，点击加入构建，验签成功才等待保存、安装与重启", async () => {
   const opts = setup();
@@ -211,7 +211,7 @@ it("更新包仍在准备时，点击加入构建，验签成功才等待保存�
   const wait = vi.fn(async () => true);
   const u = autoUpdate({ ...opts, wait, prepareLocal: async () => mainTip, buildMain });
   await u.check();
-  expect(u.state).toMatchObject({ phase: "available", behind: 2, changes: mainTip.changes });
+  expect(u.state).toMatchObject({ phase: "available", behind: 2, changes: mainTip.changes, changeTimes: mainTip.changeTimes });
   expect(buildMain).not.toHaveBeenCalled();
   const update = u.restart();
   await u.restart();
@@ -250,7 +250,7 @@ it("构建期间退出账号不会在下一会话自动重启", async () => {
   const upgrade = u.restart();
   u.reset();
   await upgrade;
-  expect(u.state).toMatchObject({ phase:"idle", changes:[], behind:0 });
+  expect(u.state).toMatchObject({ phase:"idle", changes:[], changeTimes:[], behind:0 });
   expect(opts.install).not.toHaveBeenCalled();
   expect(relaunch).not.toHaveBeenCalled();
 });

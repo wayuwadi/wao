@@ -83,7 +83,7 @@ declare global {
       update: {
         kind?: 'ui'; phase: string; version: string; notes: string; message: string
         buildStage?: BuildStage; buildStartedAt?: number
-        current?: string; behind?: number; changes?: string[]; problem?: string
+        current?: string; behind?: number; changes?: string[]; changeTimes?: number[]; problem?: string
       }
       restartUpdate(): Promise<void>
       bindUpdateGuard(save?: () => Promise<boolean>): void
