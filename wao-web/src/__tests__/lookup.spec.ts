@@ -10,6 +10,7 @@ import {
   defaultTarget,
   lookupSentence,
   openLookup,
+  parseLookupDefinition,
   readLookupSelection,
 } from '@/composables/lookup'
 
@@ -280,5 +281,43 @@ it('查词卡片拆分词性与搭配并在同一行展示收录状态与快捷�
   expect(card.find('.meta-bar .actions button').exists()).toBe(true)
   await card.get('.copy-btn').trigger('click')
   expect(writeText).toHaveBeenCalledWith(full)
+  card.unmount()
+})
+
+it('同面板聚合展示翻译、场景解释与 AI 音标，并支持点击重新解读刷新缓存释义', async () => {
+  const parsed = parseLookupDefinition(
+    'n. 松弛；Slack。\n解释：常见于职场和开发团队使用的即时通讯协作软件。\n搭配：Slack channel 工作群频道\n音标：/slæk/',
+  )
+  expect(parsed).toEqual({
+    ipa: '/slæk/',
+    part: 'n.',
+    meaning: '松弛；Slack。',
+    explain: '常见于职场和开发团队使用的即时通讯协作软件。',
+    example: '搭配：Slack channel 工作群频道',
+  })
+
+  vi.mocked(lookup).mockResolvedValueOnce({
+    word: { ...word, term: 'Slack', meaning: 'n. 松弛；Slack。\n解释：团队协作即时通讯软件。' },
+    ipa: '/slæk/',
+    answer: 'n. 松弛；Slack。\n解释：团队协作即时通讯软件。',
+    pending: false,
+  })
+  const card = mount(LookupCard, {
+    props: { input: { text: 'Slack', word: { ...word, term: 'Slack', meaning: 'n. 松弛。' } }, pinned: false },
+  })
+  await flushPromises()
+  expect(card.find('.explanation').exists()).toBe(false)
+
+  await card.get('[title*="重新用 AI 生成"]').trigger('click')
+  await flushPromises()
+  expect(lookup).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      text: 'Slack',
+      translateOnly: false,
+      refresh: true,
+    }),
+  )
+  expect(card.get('.explanation').text()).toContain('团队协作即时通讯软件。')
+  expect(card.get('.ipa').text()).toBe('/slæk/')
   card.unmount()
 })

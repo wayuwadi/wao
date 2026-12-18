@@ -65,5 +65,17 @@ class LookupControllerTest {
         mvc.perform(bookmark).andExpect(status().isOk()).andExpect(jsonPath("$.data.hits").value(1));
         when(session.accountId(any())).thenReturn("b");
         mvc.perform(search).andExpect(jsonPath("$.data").isEmpty());
+
+        when(session.accountId(any())).thenReturn("a");
+        when(client.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn(
+                "{\"entry\":true,\"ipa\":\"/slæk/\",\"answer\":\"n. Slack。\",\"explain\":\"团队聊天工具。\",\"example\":\"\"}");
+        var refreshReq = post("/api/lookup").contentType("application/json").content("""
+                {"requestId":"%s","text":"Slack","target":"ZH","translateOnly":false,"refresh":true}
+                """.formatted(UUID.randomUUID()));
+        mvc.perform(refreshReq)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ipa").value("/slæk/"))
+                .andExpect(jsonPath("$.data.word.term").value("Slack"));
     }
 }

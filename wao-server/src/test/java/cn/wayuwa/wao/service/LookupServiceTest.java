@@ -58,6 +58,34 @@ class LookupServiceTest {
         ask("ship","例子");
         ask("We ship tomorrow",null);
         assertThrows(BadRequestException.class, () -> ask("flag",null));
-        verify(book,never()).record(any(), any(), any(), any());
+        verifyNoInteractions(book);
+    }
+
+    @Test void aggregatesIpaAndExplainAndSupportsRefreshOverwrite() {
+        when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn(
+                "{\"entry\":true,\"ipa\":\"slæk\",\"answer\":\"n. 松弛；Slack。\",\"explain\":\"常指团队协作即时通讯软件。\",\"example\":\"Slack channel 工作群频道\"}");
+        String expectedFormatted = "n. 松弛；Slack。\n解释：常指团队协作即时通讯软件。\n搭配：Slack channel 工作群频道\n音标：/slæk/";
+        when(book.record("a", id, "Slack", expectedFormatted, true)).thenReturn(
+                new WordbookService.Word("id", "Slack", expectedFormatted, 3, false, 4, null, null));
+
+        var result = service.lookup("a", new LookupService.Query(
+                id, "Slack", LookupService.Language.ZH, null, null, false, true));
+        assertEquals("/slæk/", result.ipa());
+        assertEquals(expectedFormatted, result.answer());
+        verify(book, never()).savedMeaning(anyString(), anyString());
+        verify(book).record("a", id, "Slack", expectedFormatted, true);
+    }
+
+    @Test void translateOnlyShortTermStillReturnsExplainAndIpaWithoutStoring() {
+        when(api.complete(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),
+                eq(DeepSeekPurpose.LOOKUP))).thenReturn(
+                "{\"entry\":true,\"ipa\":\"/ˈslæk/\",\"answer\":\"n. 松弛；Slack。\",\"explain\":\"团队聊天协作工具。\",\"example\":\"\"}");
+        var result = service.lookup("a", new LookupService.Query(
+                id, "Slack", LookupService.Language.ZH, null, null, true, false));
+        assertNull(result.word());
+        assertEquals("/ˈslæk/", result.ipa());
+        assertTrue(result.answer().contains("解释：团队聊天协作工具。"));
+        verifyNoInteractions(book);
     }
 }

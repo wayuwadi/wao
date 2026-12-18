@@ -15,6 +15,7 @@ export interface LookupResult {
   answer: string
   word: Word | null
   pending: boolean
+  ipa?: string | null
 }
 export interface LookupQuery {
   requestId: string
@@ -23,6 +24,7 @@ export interface LookupQuery {
   translateOnly: boolean
   question?: string
   context?: string
+  refresh?: boolean
 }
 export async function lookup(query: LookupQuery) {
   const response = await http.post<ApiResponse<LookupResult>>('/api/lookup', query, {

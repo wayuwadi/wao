@@ -36,11 +36,13 @@ const collecting = ref(false)
 const isShortTerm = computed(() => shortEnglish(props.input.text))
 const parsedAnswer = computed(() => {
   const answer = result.value?.answer ?? ''
-  if (!result.value) return { part: undefined, meaning: '', example: '' }
+  if (!result.value) {
+    return { ipa: undefined, part: undefined, meaning: '', explain: '', example: '' }
+  }
   if (action.value !== 'explain' && (!!result.value.word || isShortTerm.value)) {
     return parseLookupDefinition(answer)
   }
-  return { part: undefined, meaning: answer, example: '' }
+  return { ipa: undefined, part: undefined, meaning: answer, explain: '', example: '' }
 })
 function announce() {
   if (owner) invalidateWordbook(owner)
@@ -95,6 +97,7 @@ async function run(
   ask = '',
   context?: string,
   retry = false,
+  refresh = false,
 ) {
   if (busy.value) return
   error.value = ''
@@ -114,13 +117,16 @@ async function run(
           requestId: ask ? crypto.randomUUID() : requestId,
           text: props.input.text.trim(),
           target: target.value,
-          translateOnly: switched || translateOnly || !!props.input.word || manual,
+          translateOnly: refresh
+            ? !!props.input.translateOnly || manual
+            : switched || translateOnly || !!props.input.word || manual,
           question:
             ask ||
             (action.value === 'explain'
               ? '请用中文解释所选内容的含义、用法和语气，附一个简短例子。'
               : undefined),
           context,
+          ...(refresh ? { refresh: true } : {}),
         })
     if (data.word && !ask) announce()
     if (!alive) return
@@ -136,6 +142,14 @@ async function run(
   } finally {
     busy.value = false
   }
+}
+function reinterpret() {
+  if (busy.value) return
+  action.value = undefined
+  switched = false
+  requestId = crypto.randomUUID()
+  reply.value = copied.value = ''
+  void run(!!props.input.translateOnly, '', undefined, false, true)
 }
 async function copy() {
   try {
@@ -205,7 +219,10 @@ async function copy() {
       <div v-if="isShortTerm" class="headword">
         <div class="source term" lang="en">{{ input.text }}</div>
         <div v-if="result" class="pronunciation">
-          <LookupIpa :term="result.word?.term ?? input.text" />
+          <LookupIpa
+            :term="result.word?.term ?? input.text"
+            :fallback="result.ipa || parsedAnswer.ipa"
+          />
           <button
             v-if="voice"
             type="button"
@@ -237,6 +254,10 @@ async function copy() {
             <span v-if="parsedAnswer.part" class="part">{{ parsedAnswer.part }}</span
             >{{ parsedAnswer.meaning }}
           </p>
+          <div v-if="parsedAnswer.explain" class="explanation">
+            <span class="explain-label">解释</span>
+            <p>{{ parsedAnswer.explain }}</p>
+          </div>
           <p v-if="parsedAnswer.example" class="collocation">{{ parsedAnswer.example }}</p>
         </div>
         <div class="meta-bar">
@@ -277,6 +298,15 @@ async function copy() {
               @click="run(true, '请举一个自然的工作场景例句，附上中文翻译')"
             >
               举个例子
+            </button>
+            <button
+              v-if="isShortTerm && target === 'ZH' && action !== 'explain'"
+              type="button"
+              :disabled="busy"
+              title="重新用 AI 生成音标、译义与场景解释"
+              @click="reinterpret"
+            >
+              <i class="ri-refresh-line" aria-hidden="true" /> 重新解读
             </button>
           </div>
         </div>
@@ -579,6 +609,33 @@ select:disabled {
   font-size: var(--wao-font-help);
   line-height: 1.5;
   color: var(--wao-text-3);
+}
+.explanation {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  font-size: var(--wao-font-help);
+  line-height: 1.55;
+  color: var(--wao-text-2);
+}
+.explanation p {
+  margin: 0;
+  min-width: 0;
+}
+.explain-label {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.5;
 }
 .meta-bar {
   display: flex;

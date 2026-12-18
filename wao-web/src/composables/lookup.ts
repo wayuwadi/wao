@@ -1,4 +1,5 @@
 import type { Word, Language } from '@/api/lookup'
+import { normalizeIpa } from '@/composables/lookupIpa'
 
 export interface LookupInput {
   text: string
@@ -35,14 +36,48 @@ export function shortEnglish(text: string) {
   )
 }
 export function parseLookupDefinition(text: string) {
-  const part = text.match(
+  let ipa: string | undefined
+  const meaningLines: string[] = []
+  const explainLines: string[] = []
+  const exampleLines: string[] = []
+
+  for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const ipaMatch = line.match(/^音标[：:]\s*(.+)$/i)
+    if (ipaMatch) {
+      const normalized = normalizeIpa(ipaMatch[1])
+      if (normalized) ipa = normalized
+      continue
+    }
+    const explainMatch = line.match(/^(?:解释|说明)[：:]\s*(.+)$/)
+    if (explainMatch) {
+      explainLines.push(explainMatch[1]!.trim())
+      continue
+    }
+    if (/^(?:常用)?搭配[：:].+$/.test(line)) {
+      exampleLines.push(line)
+      continue
+    }
+    meaningLines.push(line)
+  }
+
+  const combined = meaningLines.join('\n').trim()
+  const part = combined.match(
     /^(?:adj|adv|n|v|vt|vi|prep|conj|pron|det|interj|num|phr)\.(?=\s|[\u3400-\u9fff])/i,
   )?.[0]
-  const body = part ? text.slice(part.length).trimStart() : text
+  const body = part ? combined.slice(part.length).trimStart() : combined
   const at = body.search(/(?:常用)?搭配[：:]/)
-  return at > 0
-    ? { part, meaning: body.slice(0, at).trimEnd(), example: body.slice(at) }
-    : { part, meaning: body, example: '' }
+  const meaning = at > 0 ? body.slice(0, at).trimEnd() : body
+  if (at > 0) exampleLines.unshift(body.slice(at))
+
+  return {
+    ipa,
+    part,
+    meaning,
+    explain: explainLines.join(' ').trim(),
+    example: exampleLines.join('\n').trim(),
+  }
 }
 export function readLookupSelection(): LookupInput | undefined {
   const el = document.activeElement

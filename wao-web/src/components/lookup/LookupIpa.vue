@@ -1,20 +1,41 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { loadLookupIpa, lookupIpa } from '@/composables/lookupIpa'
+import { loadLookupIpa, lookupIpa, normalizeIpa } from '@/composables/lookupIpa'
 
-const props = defineProps<{ term: string; compact?: boolean }>()
+const props = defineProps<{ term: string; fallback?: string | null; compact?: boolean }>()
 onMounted(loadLookupIpa)
-const ipa = computed(() => lookupIpa(props.term))
+
+const resolved = computed(() => {
+  const local = lookupIpa(props.term)
+  if (local && !local.inferred) {
+    return { readings: local.readings, phrase: local.phrase, source: 'local' as const }
+  }
+  const ai = normalizeIpa(props.fallback)
+  if (ai) {
+    return { readings: [ai], phrase: false, source: 'ai' as const }
+  }
+  if (local) {
+    return { readings: local.readings, phrase: local.phrase, source: 'inferred' as const }
+  }
+  return undefined
+})
+
 const label = computed(() => {
-  if (!ipa.value) return ''
-  const name = ipa.value.phrase ? '美式音标（逐词）' : '美式音标'
-  return name + ' ' + ipa.value.readings.join('、')
+  if (!resolved.value) return ''
+  let name = '美式音标'
+  if (resolved.value.source === 'ai') name = '美式音标（AI 补充）'
+  else if (resolved.value.source === 'inferred') {
+    name = resolved.value.phrase ? '美式音标（逐词参考）' : '美式音标（拆词参考）'
+  } else if (resolved.value.phrase) {
+    name = '美式音标（逐词）'
+  }
+  return name + ' ' + resolved.value.readings.join('、')
 })
 </script>
 
 <template>
-  <span v-if="ipa" class="ipa" lang="en-US" :title="label" :aria-label="label">
-    {{ compact ? ipa.readings[0] : ipa.readings.join(' · ') }}
+  <span v-if="resolved" class="ipa" lang="en-US" :title="label" :aria-label="label">
+    {{ compact ? resolved.readings[0] : resolved.readings.join(' · ') }}
   </span>
 </template>
 

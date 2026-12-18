@@ -323,7 +323,7 @@ onBeforeUnmount(() => {
             >
           </WaoEmptyState>
           <article
-            v-for="{ word, part, meaning, example } in entries"
+            v-for="{ word, ipa, part, meaning, explain, example } in entries"
             :key="word.id"
             class="entry"
             :aria-label="word.term"
@@ -349,11 +349,11 @@ onBeforeUnmount(() => {
                   <i class="ri-volume-up-line" aria-hidden="true" />
                 </button>
               </div>
-              <LookupIpa v-if="shortEnglish(word.term)" :term="word.term" compact />
+              <LookupIpa v-if="shortEnglish(word.term)" :term="word.term" :fallback="ipa" compact />
             </div>
             <button class="definition" type="button" @click="openLookup({ text: word.term, word })">
               <span v-if="part" class="part">{{ part }}</span
-              >{{ meaning }}<span v-if="example" class="example">{{ example }}</span>
+              >{{ meaning }}<span v-if="explain" class="explain-inline">{{ explain }}</span><span v-if="example" class="example">{{ example }}</span>
             </button>
             <div class="metadata">
               <span>查过 {{ word.hits }} 次</span>
@@ -747,6 +747,12 @@ time::before {
   padding: 0 6px;
   margin-right: 7px;
   font-weight: 600;
+}
+.explain-inline {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
 }
 .example {
   display: block;

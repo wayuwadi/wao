@@ -60,6 +60,11 @@ public class WordbookService {
 
     @Transactional
     public Word record(String owner, UUID requestId, String term, String meaning) {
+        return record(owner, requestId, term, meaning, false);
+    }
+
+    @Transactional
+    public Word record(String owner, UUID requestId, String term, String meaning, boolean overwriteMeaning) {
         String id = UUID.randomUUID().toString();
         try {
             db.update("INSERT INTO lookup_receipt(account_id,request_id,word_id) VALUES(?,?,?)",
@@ -68,10 +73,16 @@ public class WordbookService {
             return recorded(owner, requestId);
         }
         byte[] key = key(term);
-        db.update("""
-                INSERT INTO lookup_word(id,account_id,term,term_key,meaning) VALUES(?,?,?,?,?)
-                ON DUPLICATE KEY UPDATE hits=hits+1, last_seen=CURRENT_TIMESTAMP(3), revision=revision+1
-                """, id, owner, term, key, meaning);
+        String sql = overwriteMeaning
+                ? """
+                  INSERT INTO lookup_word(id,account_id,term,term_key,meaning) VALUES(?,?,?,?,?)
+                  ON DUPLICATE KEY UPDATE meaning=VALUES(meaning), last_seen=CURRENT_TIMESTAMP(3), revision=revision+1
+                  """
+                : """
+                  INSERT INTO lookup_word(id,account_id,term,term_key,meaning) VALUES(?,?,?,?,?)
+                  ON DUPLICATE KEY UPDATE hits=hits+1, last_seen=CURRENT_TIMESTAMP(3), revision=revision+1
+                  """;
+        db.update(sql, id, owner, term, key, meaning);
         Word word = db.queryForObject("SELECT * FROM lookup_word WHERE account_id=? AND term_key=?",
                 ROW, owner, key);
         if (!id.equals(word.id())) {
