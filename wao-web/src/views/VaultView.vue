@@ -5,20 +5,28 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
+import { useSessionStore } from '@/stores/session'
 import { copyText } from '@/utils/clipboard'
 import { toast } from '@/composables/toast'
 import { useNarrowWorkspace } from '@/composables/viewport'
 import { useClientPagination } from '@/composables/clientPagination'
+import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import type { VaultItem } from '@/types'
 
 const data = useDataStore()
+const session = useSessionStore()
 const workspace = ref<HTMLElement | null>(null)
 const isMobile = useNarrowWorkspace(workspace)
+const groupWidth = ref(200)
+const itemWidth = ref(540)
+const cardMode = ref(true)
+const copiedBadge = ref('')
+let copiedTimer: number | null = null
 const groupId = ref('all')
 const selId = ref<string | null>(null)
 const newGroupOpen = ref(false)
@@ -42,8 +50,83 @@ const items = computed<FlatItem[]>(() =>
 const query = ref('')
 const filtered = computed(() => items.value.filter((item) =>
   (groupId.value === 'all' || item.groupId === groupId.value) &&
-  `${item.name} ${item.user} ${item.site}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()),
+  `${item.name} ${item.user} ${item.site} ${item.note ?? ''}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()),
 ))
+const activeGroupLabel = computed(() => groups.value.find((g) => g.id === groupId.value)?.label ?? '全部')
+
+function itemVisual(item: Pick<VaultItem, 'name' | 'user' | 'site' | 'icon'>): { icon: string; tone: string } {
+  const text = `${item.name} ${item.user} ${item.site}`.toLowerCase()
+  if (/wi-?fi|宽带|路由/.test(text)) return { icon: 'ri-wifi-line', tone: 'tone-teal' }
+  if (/邮箱|mail|@/.test(text)) return { icon: 'ri-mail-line', tone: 'tone-blue' }
+  if (/服务器|server|ssh|root|跳板|linux|db|sql|mysql|redis|内网|\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(text)) {
+    return { icon: 'ri-server-line', tone: 'tone-amber' }
+  }
+  if (/银行|卡|支付|财务|报销/.test(text)) return { icon: 'ri-bank-card-line', tone: 'tone-rose' }
+  if (/https?:\/\//i.test(item.site || '')) return { icon: 'ri-global-line', tone: 'tone-indigo' }
+  return { icon: item.icon || 'ri-key-2-line', tone: 'tone-default' }
+}
+
+function siteHost(raw?: string): string {
+  if (!raw?.trim()) return ''
+  try {
+    const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+    return new URL(normalized).host || raw.trim()
+  } catch {
+    return raw.trim()
+  }
+}
+
+function openSite(raw?: string) {
+  if (!raw?.trim()) return
+  const normalized = /^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`
+  try {
+    const url = new URL(normalized)
+    if (!/^https?:$/.test(url.protocol)) return
+    if (window.waoOpenExternalLink) {
+      void window.waoOpenExternalLink(url.href)
+      return
+    }
+    window.open(url.href, '_blank', 'noopener,noreferrer')
+  } catch { /* 非法网址不跳转 */ }
+}
+
+function flashCopied(key: string) {
+  copiedBadge.value = key
+  if (copiedTimer != null) window.clearTimeout(copiedTimer)
+  copiedTimer = window.setTimeout(() => {
+    if (copiedBadge.value === key) copiedBadge.value = ''
+    copiedTimer = null
+  }, 1500)
+}
+
+onBeforeUnmount(() => {
+  if (copiedTimer != null) window.clearTimeout(copiedTimer)
+})
+
+function quickCopyUser(item: FlatItem) {
+  if (!item.user) {
+    toast('该条目未填写用户名', 'ri-information-line')
+    return
+  }
+  void copyText(item.user, '已复制用户名')
+  flashCopied(`u:${item.id}`)
+}
+
+async function quickCopyPassword(item: FlatItem) {
+  if (!item.hasSecret) {
+    toast('该条目未设置密码', 'ri-lock-line')
+    return
+  }
+  const secret = sel.value?.id === item.id && revealed.value != null
+    ? revealed.value
+    : await data.revealVaultItem(item.id)
+  if (secret == null) {
+    toast('未能获取密码', 'ri-error-warning-line')
+    return
+  }
+  void copyText(secret, '已复制密码')
+  flashCopied(`p:${item.id}`)
+}
 const { page: vaultPage, pageCount: vaultPageCount, visible: visibleItems } = useClientPagination(filtered, [groupId, query])
 watch(vaultPage, () => { selId.value = null })
 watch(query, () => { selId.value = null })
@@ -303,11 +386,13 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   <div ref="workspace" class="vault wao-page-frame">
     <div class="vault-workspace">
-    <div v-scroll-indicator class="group-col" :class="{ managing: managingGroups }">
+    <div class="group-col" :class="{ managing: managingGroups }" :style="isMobile ? undefined : { width: `${groupWidth}px` }">
+      <div v-scroll-indicator class="group-scroll">
         <div class="vault-heading"><div class="vtitle">密码库</div><button class="group-manage" :class="{ on: managingGroups }" @click="managingGroups = !managingGroups"><i class="ri-settings-4-line"></i>{{ managingGroups ? '完成分组管理' : '分组管理' }}</button></div>
         <div class="col-label">分组</div>
         <template v-for="g in groups" :key="g.id">
           <button v-if="g.id === 'all' || !managingGroups" class="group-btn" :class="{ on: g.on, 'drop-target': dropTargetId === g.id }" @click="pickGroup(g.id)" @dragover="overItemGroup($event, g.id)" @dragleave="dropTargetId = null" @drop.prevent="dropItem(g.id)">
+            <i class="gb-icon" :class="g.id === 'all' ? 'ri-shield-keyhole-line' : 'ri-folder-3-line'" aria-hidden="true" />
             <span class="gb-label">{{ g.label }}</span><span class="gb-count wao-tabular">{{ g.count }}</span>
           </button>
           <div
@@ -334,11 +419,32 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         </template>
         <button class="group-add" @click="newGroupOpen = true"><i class="ri-add-line"></i>新建分组</button>
       </div>
+      <PaneResizeHandle
+        v-if="!isMobile"
+        :storage-key="`wao:vault-group-width:${session.currentUser.id}`"
+        label="调整密码库分组栏宽度"
+        :default-width="200"
+        :min="152"
+        :max="340"
+        @resize="groupWidth = $event"
+      />
+    </div>
 
     <div class="vault-main">
     <div class="vtop">
+      <div class="vtop-title">
+        <h2>{{ activeGroupLabel }}</h2>
+        <span class="vtop-count wao-tabular">{{ filtered.length }} 条</span>
+      </div>
       <div class="spacer"></div>
-      <input v-model="query" class="vault-search f-input" type="search" aria-label="搜索密码条目" placeholder="搜索名称、账号或网址" />
+      <div class="vault-search-box">
+        <i class="ri-search-line" aria-hidden="true" />
+        <input v-model="query" class="vault-search f-input" type="search" aria-label="搜索密码条目" placeholder="搜索名称、账号、网址或备注" />
+      </div>
+      <div class="view-switch" role="group" aria-label="密码本视图切换">
+        <button type="button" :class="{ on: cardMode }" title="卡片墙视图" aria-label="卡片墙视图" @click="cardMode = true"><i class="ri-layout-grid-line" aria-hidden="true" /></button>
+        <button type="button" :class="{ on: !cardMode }" title="列表视图" aria-label="列表视图" @click="cardMode = false"><i class="ri-list-check" aria-hidden="true" /></button>
+      </div>
       <button class="btn-primary" @click="openNewItem"><i class="ri-add-line"></i>添加条目</button>
     </div>
 
@@ -355,15 +461,72 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
     <div class="cols">
 
-      <div v-scroll-indicator class="item-col">
-        <button v-for="it in visibleItems" :key="it.id" class="item-btn" :class="{ on: sel?.id === it.id, dragging: draggedItemId === it.id }" :draggable="!managingGroups && !movingItem" title="拖到左侧分组可移动条目" @dragstart="startItemDrag($event, it.id)" @dragend="endItemDrag" @click="selId = it.id">
-          <div class="item-icon"><i :class="it.icon"></i></div>
-          <div class="item-main">
-            <div class="item-name">{{ it.name }}</div>
-            <div class="item-user">{{ it.user }}</div>
+      <div class="item-col" :class="{ 'is-cards': cardMode }" :style="isMobile ? undefined : { width: `${itemWidth}px` }">
+        <div v-scroll-indicator class="item-scroll">
+        <div class="item-list-wrap" :class="{ 'card-grid': cardMode }">
+          <div
+            v-for="it in visibleItems"
+            :key="it.id"
+            role="button"
+            tabindex="0"
+            class="item-btn"
+            :class="{ on: sel?.id === it.id, dragging: draggedItemId === it.id, 'is-card': cardMode }"
+            :draggable="!managingGroups && !movingItem"
+            title="点击查看详情，拖到左侧分组可移动条目"
+            @dragstart="startItemDrag($event, it.id)"
+            @dragend="endItemDrag"
+            @click="selId = it.id"
+            @keydown.enter.prevent="selId = it.id"
+            @keydown.space.prevent="selId = it.id"
+          >
+            <div class="item-card-top">
+              <div class="item-icon" :class="itemVisual(it).tone"><i :class="itemVisual(it).icon" aria-hidden="true"></i></div>
+              <div class="item-main">
+                <div class="item-title-row">
+                  <div class="item-name">{{ it.name }}</div>
+                  <span v-if="groupId === 'all' && cardMode" class="item-group-pill">{{ it.groupName }}</span>
+                </div>
+                <div class="item-user wao-mono">{{ it.user || siteHost(it.site) || '未填写账号' }}</div>
+                <div v-if="cardMode && it.site && it.user" class="item-host">{{ siteHost(it.site) }}</div>
+              </div>
+              <i class="ri-arrow-right-s-line item-go"></i>
+            </div>
+            <div v-if="cardMode" class="item-quick-bar" @click.stop>
+              <button
+                type="button"
+                class="quick-copy-btn"
+                :class="{ copied: copiedBadge === `u:${it.id}` }"
+                :disabled="!it.user"
+                title="一键复制用户名"
+                @click="quickCopyUser(it)"
+              >
+                <i :class="copiedBadge === `u:${it.id}` ? 'ri-check-line' : 'ri-user-line'" aria-hidden="true" />
+                <span>{{ copiedBadge === `u:${it.id}` ? '已复制' : '账号' }}</span>
+              </button>
+              <button
+                type="button"
+                class="quick-copy-btn"
+                :class="{ copied: copiedBadge === `p:${it.id}` }"
+                :disabled="!it.hasSecret"
+                title="一键复制密码"
+                @click="quickCopyPassword(it)"
+              >
+                <i :class="copiedBadge === `p:${it.id}` ? 'ri-check-line' : 'ri-key-2-line'" aria-hidden="true" />
+                <span>{{ copiedBadge === `p:${it.id}` ? '已复制' : '密码' }}</span>
+              </button>
+              <button
+                v-if="it.site"
+                type="button"
+                class="quick-copy-icon"
+                title="在浏览器打开网址"
+                aria-label="在浏览器打开网址"
+                @click="openSite(it.site)"
+              >
+                <i class="ri-external-link-line" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <i class="ri-arrow-right-s-line item-go"></i>
-        </button>
+        </div>
         <div v-if="!items.length && data.loadStates.vault === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
         <WaoEmptyState v-else-if="filtered.length === 0 && !data.vaultError" :title="query.trim() ? '没有匹配的条目' : '这个分组还没有条目'" :description="query.trim() ? '试试其他名称、账号或网址。' : '添加条目后，可以在这里查看和复制。'">
           <template #actions>
@@ -372,6 +535,16 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           </template>
         </WaoEmptyState>
         <WaoPagination v-if="vaultPageCount > 1" v-model:page="vaultPage" :page-count="vaultPageCount" :total="filtered.length" aria-label="密码条目查询结果分页" />
+        </div>
+        <PaneResizeHandle
+          v-if="!isMobile"
+          :storage-key="`wao:vault-items-width:${session.currentUser.id}`"
+          label="调整密码条目区与详情区宽度"
+          :default-width="540"
+          :min="260"
+          :max="920"
+          @resize="itemWidth = $event"
+        />
       </div>
 
       <div v-if="detailOpen" v-scroll-indicator class="detail-col" :class="{ 'detail-page': isMobile }">
@@ -381,10 +554,10 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         </div>
         <template v-if="sel">
           <div class="d-head">
-            <div class="d-icon"><i :class="sel.icon"></i></div>
-            <div>
+            <div class="d-icon" :class="itemVisual(sel).tone"><i :class="itemVisual(sel).icon"></i></div>
+            <div class="d-title-block">
               <div class="d-name">{{ sel.name }}</div>
-              <div class="d-sub">{{ sel.groupName }} · 更新于 {{ sel.updated }}</div>
+              <div class="d-sub"><span class="detail-group-pill">{{ sel.groupName }}</span><span>更新于 {{ sel.updated }}</span></div>
             </div>
             <div class="spacer"></div>
             <button class="f-icon" title="编辑" @click="openEditItem"><i class="ri-edit-line"></i></button>
@@ -393,7 +566,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           <div class="fields">
             <div class="field-row">
               <span class="f-key">用户名</span>
-              <span class="f-val wao-mono">{{ sel.user }}</span>
+              <span class="f-val wao-mono">{{ sel.user || '—' }}</span>
               <button class="f-btn" @click="copyUser">复制</button>
             </div>
             <div class="field-row">
@@ -406,10 +579,12 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
             </div>
             <div v-if="sel.site" class="field-row">
               <span class="f-key">网址</span>
-              <span class="f-site">{{ sel.site }}</span>
+              <a class="f-site" :href="/^https?:\/\//i.test(sel.site) ? sel.site : `https://${sel.site}`" target="_blank" rel="noopener noreferrer" @click.prevent="openSite(sel.site)">{{ sel.site }}</a>
+              <button class="f-icon" title="在浏览器打开" aria-label="在浏览器打开" @click="openSite(sel.site)"><i class="ri-external-link-line" /></button>
+              <button class="f-btn" @click="copyText(sel.site, '已复制网址')">复制</button>
             </div>
           </div>
-          <div v-if="sel.note" class="note"><i class="ri-sticky-note-line"></i>{{ sel.note }}</div>
+          <div v-if="sel.note" class="note"><i class="ri-sticky-note-line"></i><span>{{ sel.note }}</span></div>
         </template>
         <div v-else class="empty">选择左侧条目查看详情</div>
       </div>
@@ -475,7 +650,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .vault { height: 100%; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden; }
 .vtop, .banner { flex-shrink: 0; }
 .vault .cols { flex: 1; min-height: 0; }
-.group-col, .item-col, .detail-col { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.group-col, .item-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.group-scroll, .item-scroll, .detail-col { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.group-scroll, .item-scroll { flex: 1; }
 
 .vault-search { max-width: 260px; }
 .group-choices { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -492,13 +669,75 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   flex: 1;
 }
 .vtop {
-  min-height: 40px;
-  padding: 4px 12px;
+  min-height: 48px;
+  padding: 6px var(--wao-space-2);
   display: flex;
   align-items: center;
   gap: 10px;
+  background: var(--wao-bg-card);
 }
-.vtop .vault-search { min-height: 32px; padding-block: 4px; }
+.vtop-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-width: 0;
+}
+.vtop-title h2 {
+  margin: 0;
+  font-size: var(--wao-font-section);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  white-space: nowrap;
+}
+.vtop-count {
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.vault-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: min(260px, 100%);
+}
+.vault-search-box > i {
+  position: absolute;
+  left: 10px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  pointer-events: none;
+}
+.vtop .vault-search {
+  min-height: 32px;
+  padding: 4px 10px 4px 30px;
+  background: var(--wao-bg-sub);
+}
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.view-switch button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.view-switch button.on {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-card-hover);
+}
 .vtitle {
   font-size: var(--wao-font-card-title);
   font-weight: var(--wao-weight-heading);
@@ -586,11 +825,22 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   min-height: 420px;
 }
 .group-col {
-  width: 186px;
+  position: relative;
+  width: 200px;
   flex-shrink: 0;
-  border-right: 1px solid var(--wao-divider);
-  background: var(--wao-bg-sub);
-  padding: 0 6px var(--wao-space-1);
+  border-right: 1px solid var(--wao-line);
+  background: var(--wao-bg-tab);
+}
+.group-scroll {
+  padding: 4px var(--wao-space-1) var(--wao-space-2);
+}
+.gb-icon {
+  flex: none;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text-3);
+}
+.group-btn.on .gb-icon {
+  color: var(--wao-primary-text);
 }
 .col-label {
   padding: 2px 8px 6px;
@@ -613,7 +863,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   font-size: var(--wao-font-body);
 }
 .group-btn:hover {
-  background: var(--wao-bg-tab);
+  background: var(--wao-bg-hover);
 }
 .group-btn.on {
   background: var(--wao-primary-soft);
@@ -647,31 +897,47 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .group-add {
   width: 100%;
-  margin-top: 6px;
+  margin-top: 8px;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: 1px dashed #d3d6df;
-  border-radius: 7px;
-  padding: 6px 9px;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  padding: 6px var(--wao-space-1);
   cursor: pointer;
-  background: none;
+  background: transparent;
   color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
+  font-size: var(--wao-font-help);
 }
 .group-add:hover {
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .item-col {
-  width: clamp(260px, 24cqi, 360px);
+  position: relative;
+  width: 540px;
+  max-width: 68%;
   container: vault-items / inline-size;
   flex-shrink: 0;
-  border-right: 1px solid var(--wao-divider);
-  overflow-y: auto;
+  border-right: 1px solid var(--wao-line);
+  background: var(--wao-bg-page);
+}
+.item-scroll {
+  padding: 12px;
+}
+.item-col:not(.is-cards) .item-scroll {
   padding: 6px;
+}
+.item-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.item-list-wrap.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
 }
 @container vault-items (max-width: 560px) {
   .item-col :deep(.wao-pagination) { padding-block: var(--wao-space-1); }
@@ -685,36 +951,142 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .item-btn {
   width: 100%;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  border: none;
-  border-radius: 9px;
-  padding: 5px var(--wao-space-1);
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  padding: 6px var(--wao-space-1);
   cursor: pointer;
   background: transparent;
   text-align: left;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.item-btn.is-card {
+  padding: 12px;
+  border-color: var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
 }
 .item-btn:hover {
   background: var(--wao-bg-hover);
 }
+.item-btn.is-card:hover {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
+  box-shadow: var(--wao-shadow-card-hover);
+}
 .item-btn.on {
   background: var(--wao-primary-soft);
 }
+.item-btn.is-card.on {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-shadow-card-hover);
+}
 .item-btn.dragging { opacity: .5; }
+.item-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.item-group-pill {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+}
+.item-host {
+  margin-top: 2px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-link);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.item-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wao-divider);
+}
+.quick-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.quick-copy-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+  border-color: var(--wao-line-strong);
+}
+.quick-copy-btn.copied {
+  border-color: var(--wao-note-save);
+  color: var(--wao-note-save);
+}
+.quick-copy-btn:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+.quick-copy-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.quick-copy-icon:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-link);
+}
 .item-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--wao-bg-tab);
+  width: 34px;
+  height: 34px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 .item-icon i {
-  font-size: 14px;
+  font-size: var(--wao-font-section);
   color: var(--wao-text-3);
 }
+.item-icon.tone-blue, .d-icon.tone-blue { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.item-icon.tone-blue i, .d-icon.tone-blue i { color: var(--wao-primary-text); }
+.item-icon.tone-amber, .d-icon.tone-amber { background: var(--wao-warning-bg); }
+.item-icon.tone-amber i, .d-icon.tone-amber i { color: var(--wao-warning-strong); }
+.item-icon.tone-teal, .d-icon.tone-teal { background: var(--wao-success-bg); }
+.item-icon.tone-teal i, .d-icon.tone-teal i { color: var(--wao-success-strong); }
+.item-icon.tone-rose, .d-icon.tone-rose { background: var(--wao-danger-bg); }
+.item-icon.tone-rose i, .d-icon.tone-rose i { color: var(--wao-danger-strong); }
+.item-icon.tone-indigo, .d-icon.tone-indigo { background: var(--wao-primary-soft); }
+.item-icon.tone-indigo i, .d-icon.tone-indigo i { color: var(--wao-link); }
 .item-main {
   flex: 1;
   min-width: 0;
@@ -738,9 +1110,49 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 
 .detail-col {
   flex: 1;
-  min-width: 0;
-  padding: 12px var(--wao-space-2);
+  min-width: 280px;
+  padding: var(--wao-space-3);
+  background: var(--wao-bg-card);
   overflow-wrap: anywhere;
+}
+.d-title-block {
+  min-width: 0;
+}
+.d-sub {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+}
+.detail-group-pill {
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+}
+.f-site {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--wao-font-body);
+  color: var(--wao-link);
+  text-decoration: none;
+}
+.f-site:hover { text-decoration: underline; }
+.note {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  line-height: 1.7;
+  white-space: pre-wrap;
 }
 .d-head {
   display: flex;
@@ -764,11 +1176,6 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .d-name {
   font-size: var(--wao-font-card-title);
   font-weight: 700;
-}
-.d-sub {
-  margin-top: 2px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
 }
 .fields {
   margin-top: 10px;
@@ -808,11 +1215,6 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   font-family: var(--wao-font-mono, monospace);
   letter-spacing: 0.5px;
   color: var(--wao-text);
-}
-.f-site {
-  flex: 1;
-  font-size: var(--wao-font-body);
-  color: var(--wao-primary-text);
 }
 .f-btn, .f-icon { flex-shrink: 0; }
 .f-btn {
@@ -859,15 +1261,11 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
 }
-.note {
-  margin-top: 12px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-  line-height: 1.7;
-}
 .note i {
-  font-size: 13px;
-  margin-right: 5px;
+  font-size: var(--wao-font-body);
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--wao-text-3);
 }
 
 .btn-primary {
@@ -1052,18 +1450,21 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .cols { flex-direction: column; min-height: 0; }
   .group-col {
     width: auto;
-    padding: 4px var(--wao-space-1);
     border-right: 0;
     border-bottom: 1px solid var(--wao-divider);
   }
-  .group-col:not(.managing) {
+  .group-scroll {
+    padding: 4px var(--wao-space-1);
+  }
+  .group-col:not(.managing) .group-scroll {
     display: flex;
     align-items: center;
     gap: 6px;
     overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
   }
-  .group-col:not(.managing)::-webkit-scrollbar { display: none; }
+  .group-col:not(.managing) .group-scroll::-webkit-scrollbar { display: none; }
   .group-col:not(.managing) .col-label { display: none; }
   .group-col:not(.managing) .group-btn,
   .group-col:not(.managing) .group-add {
@@ -1076,7 +1477,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .group-edit-row { min-height: 40px; }
   .group-action { width: 34px; height: 34px; }
 
-  .item-col { width: auto; border-right: 0; padding: 6px 6px 10px; }
+  .item-col { width: auto; max-width: none; border-right: 0; }
+  .item-scroll { padding: 6px 6px 10px; }
   .item-btn { min-height: 50px; }
   .item-go { display: block; }
 

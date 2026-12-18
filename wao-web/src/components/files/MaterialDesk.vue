@@ -30,7 +30,9 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
+import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
+import { vScrollIndicator } from '@/utils/scrollbar'
 import FileDisplayNameEditor from './FileDisplayNameEditor.vue'
 import MaterialIcon from './MaterialIcon.vue'
 import MaterialSearchDialog from './MaterialSearchDialog.vue'
@@ -76,22 +78,41 @@ const {
 } = useMaterialRecent()
 const previewPage = ref(1)
 const hasLocal = !!window.waoLocalFile
-const sections = [
+const navWidth = ref(216)
+const hideAiImages = ref(true)
+const primarySections = [
   { id: 'all', label: '全部资料', icon: 'ri-stack-line' },
   { id: 'recent', label: '最近使用', icon: 'ri-history-line' },
-  { id: 'private', label: '个人资料', icon: 'ri-lock-2-line' },
   { id: 'stars', label: '星标', icon: 'ri-star-line' },
-  { id: 'shares', label: '分享管理', icon: 'ri-share-forward-line' },
-  { id: 'page', label: '网页发布', icon: 'ri-global-line' },
-  { id: 'trash', label: '回收站', icon: 'ri-delete-bin-line' },
+  { id: 'private', label: '个人资料', icon: 'ri-lock-2-line' },
 ]
 const sources = [
   { id: 'chat', label: '消息', icon: 'ri-chat-3-line' },
-  { id: 'mine', label: '我上传的旧文件', icon: 'ri-upload-cloud-line' },
-  { id: 'project', label: '项目资料', icon: 'ri-folder-shared-line' },
   { id: 'image', label: '图片', icon: 'ri-image-line' },
+  { id: 'ai-image', label: 'AI 配图', icon: 'ri-sparkling-2-line' },
+  { id: 'project', label: '项目资料', icon: 'ri-folder-shared-line' },
   { id: 'link', label: '收藏链接', icon: 'ri-links-line' },
+  { id: 'page', label: '网页发布', icon: 'ri-global-line' },
+  { id: 'mine', label: '我上传的旧文件', icon: 'ri-upload-cloud-line' },
 ]
+const manageSections = [
+  { id: 'shares', label: '分享管理', icon: 'ri-share-forward-line' },
+  { id: 'trash', label: '回收站', icon: 'ri-delete-bin-line' },
+]
+const allNavSections = [...primarySections, ...sources, ...manageSections]
+const categoryMeta: Record<string, { label: string; icon: string }> = {
+  all: { label: '全部', icon: 'ri-apps-2-line' },
+  document: { label: '文档', icon: 'ri-file-text-line' },
+  sheet: { label: '表格', icon: 'ri-file-excel-2-line' },
+  presentation: { label: '演示', icon: 'ri-slideshow-line' },
+  image: { label: '图片', icon: 'ri-image-line' },
+  media: { label: '音视频', icon: 'ri-film-line' },
+  code: { label: '代码', icon: 'ri-code-s-slash-line' },
+  archive: { label: '压缩包', icon: 'ri-file-zip-line' },
+  page: { label: '托管网页', icon: 'ri-global-line' },
+  link: { label: '链接', icon: 'ri-links-line' },
+  other: { label: '其他', icon: 'ri-file-line' },
+}
 const filters = [
   { id: 'all', label: '所有类型' },
   ...fileCategories.slice(1),
@@ -99,6 +120,16 @@ const filters = [
   { id: 'page', label: '托管网页' },
   { id: 'link', label: '链接' },
 ]
+function isAutoAiImage(r: Material): boolean {
+  if (r.kind !== 'image') return false
+  return (
+    /^(?:文章总览图|思考图|选段生成图)(?:[-_.\s].*)?$/i.test(r.name) ||
+    /^(?:文章总览图|小记思考图|选段生成图)\b/.test(r.source)
+  )
+}
+function formatSource(source: string): string {
+  return source.replace(/\s*·\s*[0-9a-f-]{12,}$/i, '').trim() || source
+}
 const browse = useBrowsingState(
   'materials',
   {
@@ -122,7 +153,7 @@ const folder = computed(() => lib.value.folders.find((f) => f.id === browse.scop
 const title = computed(
   () =>
     folder.value?.name ||
-    [...sections, ...sources].find((v) => v.id === browse.scope)?.label ||
+    allNavSections.find((v) => v.id === browse.scope)?.label ||
     '全部资料',
 )
 const managing = computed(() => ['shares', 'trash'].includes(browse.scope))
@@ -146,20 +177,46 @@ watch(
 const index = computed(() => new Map(rows.value.map((r) => [r.key, r])))
 const stars = computed(() => new Set(lib.value.stars))
 const scopes = computed(() => new Set(folder.value?.keys))
-const results = computed(() => {
-  const terms = searchTerms(browse.query)
+const aiImageCount = computed(() => rows.value.filter(isAutoAiImage).length)
+const visibleSources = computed(() =>
+  sources.filter((s) => s.id !== 'ai-image' || aiImageCount.value > 0 || browse.scope === 'ai-image'),
+)
+function scopeCount(id: string): number {
+  switch (id) {
+    case 'all':
+      return rows.value.length - (hideAiImages.value ? aiImageCount.value : 0)
+    case 'trash':
+      return trash.value.length
+    case 'stars':
+      return rows.value.filter((r) => stars.value.has(r.key)).length
+    case 'ai-image':
+      return aiImageCount.value
+    case 'image':
+      return rows.value.filter((r) => r.kind === 'image' && (!hideAiImages.value || !isAutoAiImage(r))).length
+    case 'mine':
+      return rows.value.filter((r) => r.kind === 'file' && r.file.by === session.userId).length
+    case 'project':
+      return rows.value.filter((r) => !!r.projectId).length
+    default:
+      return rows.value.filter((r) => r.kind === id).length
+  }
+}
+const scopeRows = computed(() => {
   const candidates =
     browse.scope === 'recent'
       ? recent.value.map((k) => index.value.get(k)).filter((r): r is Material => !!r)
       : rows.value
-  const matches = candidates.filter((r) => {
-    if (browse.category !== 'all' && r.category !== browse.category) return false
-    if (!matchesResourceText(terms, r.text)) return false
+  return candidates.filter((r) => {
     if (folder.value) return scopes.value.has(r.key)
     switch (browse.scope) {
       case 'recent':
-      case 'all':
         return true
+      case 'all':
+        return !hideAiImages.value || !isAutoAiImage(r)
+      case 'ai-image':
+        return isAutoAiImage(r)
+      case 'image':
+        return r.kind === 'image' && (!hideAiImages.value || !isAutoAiImage(r))
       case 'mine':
         return r.kind === 'file' && r.file.by === session.userId
       case 'project':
@@ -169,6 +226,28 @@ const results = computed(() => {
       default:
         return r.kind === browse.scope
     }
+  })
+})
+const categoryPills = computed(() => {
+  const counts = new Map<string, number>()
+  for (const r of scopeRows.value) counts.set(r.category, (counts.get(r.category) ?? 0) + 1)
+  return filters
+    .map((f) => ({
+      id: f.id,
+      label: categoryMeta[f.id]?.label ?? f.label,
+      icon: categoryMeta[f.id]?.icon ?? 'ri-file-line',
+      count: f.id === 'all' ? scopeRows.value.length : (counts.get(f.id) ?? 0),
+    }))
+    .filter((p) => p.id === 'all' || p.count > 0 || browse.category === p.id)
+})
+const showAiToggle = computed(
+  () => aiImageCount.value > 0 && (browse.scope === 'all' || browse.scope === 'image'),
+)
+const results = computed(() => {
+  const terms = searchTerms(browse.query)
+  const matches = scopeRows.value.filter((r) => {
+    if (browse.category !== 'all' && r.category !== browse.category) return false
+    return matchesResourceText(terms, r.text)
   })
   return sortResources(
     matches,
@@ -297,6 +376,8 @@ watch(
     }
     if (!loaded || located === key) return
     if (!failures.value || index.value.has(key)) located = key
+    const linked = index.value.get(key)
+    if (linked && isAutoAiImage(linked)) hideAiImages.value = false
     go('all')
     const n = results.value.findIndex((r) => r.key === key)
     if (n < 0) {
@@ -495,67 +576,81 @@ function refreshAll() {
       "
     />
     <button v-if="nav" class="curtain" aria-label="收起资料导航" @click="nav = false" />
-    <nav :class="{ opened: nav }" aria-label="资料导航">
-      <h1>
-        资料
+    <div class="nav-pane" :class="{ opened: nav }" :style="{ width: `${navWidth}px` }">
+      <nav v-scroll-indicator aria-label="资料导航">
+        <h1>
+          资料
+          <button
+            title="上传设置"
+            @click="
+              () => {
+                nav = false
+                emit('settings')
+              }
+            "
+          >
+            <i class="ri-settings-3-line" />
+          </button>
+        </h1>
         <button
-          title="上传设置"
-          @click="
-            () => {
-              nav = false
-              emit('settings')
-            }
-          "
+          v-for="s in primarySections"
+          :key="s.id"
+          :class="{ on: browse.scope === s.id }"
+          @click="go(s.id)"
         >
-          <i class="ri-settings-3-line" />
+          <i :class="s.icon" /><span class="cut">{{ s.label }}</span>
+          <small v-if="ready && s.id !== 'recent'" class="wao-tabular">{{ scopeCount(s.id) }}</small>
         </button>
-      </h1>
-      <button
-        v-for="s in sections"
-        :key="s.id"
-        :class="{ on: browse.scope === s.id }"
-        @click="go(s.id)"
-      >
-        <i :class="s.icon" />{{ s.label }}
-        <small v-if="ready && s.id !== 'shares' && s.id !== 'recent'">{{
-          s.id === 'trash'
-            ? trash.length
-            : s.id === 'all'
-              ? rows.length
-              : rows.filter((r) => (s.id === 'stars' ? stars.has(r.key) : r.kind === s.id)).length
-        }}</small>
-      </button>
-      <h4>
-        资料夹<button title="新建资料夹" :disabled="!canEdit" @click="open('folder')">
-          <i class="ri-add-line" />
+        <h4>
+          资料夹<button title="新建资料夹" :disabled="!canEdit" @click="open('folder')">
+            <i class="ri-add-line" />
+          </button>
+        </h4>
+        <button
+          v-for="f in lib.folders"
+          :key="f.id"
+          :class="{ on: folder?.id === f.id }"
+          @click="go(f.id)"
+        >
+          <i class="ri-folder-3-fill" /><span class="cut">{{ f.name }}</span
+          ><small class="wao-tabular">{{ f.keys.filter((k) => index.has(k)).length }}</small>
         </button>
-      </h4>
-      <button
-        v-for="f in lib.folders"
-        :key="f.id"
-        :class="{ on: folder?.id === f.id }"
-        @click="go(f.id)"
-      >
-        <i class="ri-folder-3-fill" /><span class="cut">{{ f.name }}</span
-        ><small>{{ f.keys.filter((k) => index.has(k)).length }}</small>
-      </button>
-      <h4>来源</h4>
-      <button
-        v-for="s in sources"
-        :key="s.id"
-        :class="{ on: browse.scope === s.id }"
-        @click="go(s.id)"
-      >
-        <i :class="s.icon" />{{ s.label }}
-      </button>
-      <h4>分类管理</h4>
-      <button v-for="t in ['files', 'img', 'pages'] as const" :key="t" @click="emit('manage', t)">
-        <i class="ri-list-settings-line" />{{
-          t === 'files' ? '文件管理' : t === 'img' ? '图床管理' : '网页管理'
-        }}
-      </button>
-    </nav>
-    <section ref="body" class="center">
+        <h4>按来源</h4>
+        <button
+          v-for="s in visibleSources"
+          :key="s.id"
+          :class="{ on: browse.scope === s.id }"
+          @click="go(s.id)"
+        >
+          <i :class="s.icon" /><span class="cut">{{ s.label }}</span>
+          <small v-if="ready" class="wao-tabular">{{ scopeCount(s.id) }}</small>
+        </button>
+        <h4>整理与管理</h4>
+        <button
+          v-for="s in manageSections"
+          :key="s.id"
+          :class="{ on: browse.scope === s.id }"
+          @click="go(s.id)"
+        >
+          <i :class="s.icon" /><span class="cut">{{ s.label }}</span>
+          <small v-if="ready && s.id === 'trash'" class="wao-tabular">{{ scopeCount(s.id) }}</small>
+        </button>
+        <button v-for="t in ['files', 'img', 'pages'] as const" :key="t" @click="emit('manage', t)">
+          <i class="ri-list-settings-line" /><span class="cut">{{
+            t === 'files' ? '文件管理' : t === 'img' ? '图床管理' : '网页管理'
+          }}</span>
+        </button>
+      </nav>
+      <PaneResizeHandle
+        :storage-key="`wao:materials-nav-width:${session.currentUser.id}`"
+        label="调整资料导航宽度"
+        :default-width="216"
+        :min="172"
+        :max="360"
+        @resize="navWidth = $event"
+      />
+    </div>
+    <section ref="body" v-scroll-indicator class="center">
       <div class="tools">
         <button class="mobile" title="资料导航" @click="nav = true">
           <i class="ri-menu-line" />
@@ -639,7 +734,6 @@ function refreshAll() {
             <i class="ri-eraser-line" />
           </button>
           <span class="push" />
-          <WaoSelect v-model="browse.category" size="compact" align="end" aria-label="资料类型" :options="filters.map(f => ({ value: f.id, label: f.label }))" @change="reset" />
           <WaoSelect
             v-model="browse.sort"
             size="compact"
@@ -652,13 +746,52 @@ function refreshAll() {
             ]"
             @change="reset"
           />
-          <button
-            :title="browse.grid ? '列表视图' : '网格视图'"
-            @click="browse.grid = !browse.grid"
-          >
-            <i :class="browse.grid ? 'ri-list-check' : 'ri-grid-line'" />
-          </button>
+          <div class="view-switch" role="group" aria-label="资料视图切换">
+            <button type="button" :class="{ on: !browse.grid }" title="列表视图" aria-label="列表视图" @click="browse.grid = false">
+              <i class="ri-list-check" aria-hidden="true" />
+            </button>
+            <button type="button" :class="{ on: browse.grid }" title="网格视图" aria-label="网格视图" @click="browse.grid = true">
+              <i class="ri-layout-grid-line" aria-hidden="true" />
+            </button>
+          </div>
           <button title="刷新资料" @click="refreshAll"><i class="ri-refresh-line" /></button>
+        </div>
+        <div v-if="categoryPills.length > 2 || showAiToggle" class="type-pills" role="group" aria-label="按文件类型筛选">
+          <button
+            v-for="p in categoryPills"
+            :key="p.id"
+            type="button"
+            class="type-pill"
+            :class="{ on: browse.category === p.id }"
+            @click="
+              () => {
+                browse.category = p.id
+                reset()
+              }
+            "
+          >
+            <i :class="p.icon" aria-hidden="true" />
+            <span>{{ p.label }}</span>
+            <small class="wao-tabular">{{ p.count }}</small>
+          </button>
+          <button
+            v-if="showAiToggle"
+            type="button"
+            class="type-pill ai-toggle"
+            :class="{ on: hideAiImages }"
+            :aria-pressed="hideAiImages"
+            title="小记/文档自动生成的思考图与文章总览图默认收进「AI 配图」，点击可切换是否混排显示"
+            @click="
+              () => {
+                hideAiImages = !hideAiImages
+                reset()
+              }
+            "
+          >
+            <i class="ri-sparkling-2-line" aria-hidden="true" />
+            <span>{{ hideAiImages ? '已隐藏 AI 配图' : '隐藏 AI 配图' }}</span>
+            <small class="wao-tabular">{{ aiImageCount }}</small>
+          </button>
         </div>
         <div v-if="selected.length" class="batch">
           <button title="取消选择" @click="selection = []"><i class="ri-close-line" /></button>已选
@@ -714,19 +847,23 @@ function refreshAll() {
               <MaterialIcon :item="r" /><span class="cut">{{ r.name }}</span>
             </button>
             <span class="from cut" :title="r.source"
-              ><i
-                :class="
-                  r.kind === 'private'
-                    ? 'ri-lock-2-line'
-                    : r.kind === 'chat'
-                      ? 'ri-chat-3-line'
-                      : r.projectId
-                        ? 'ri-folder-line'
-                        : r.kind === 'page' || r.kind === 'link'
-                          ? 'ri-global-line'
-                          : 'ri-attachment-line'
-                "
-              /><span class="cut">{{ r.source }}</span></span
+              ><span class="from-pill"
+                ><i
+                  :class="
+                    r.kind === 'private'
+                      ? 'ri-lock-2-line'
+                      : r.kind === 'chat'
+                        ? 'ri-chat-3-line'
+                        : isAutoAiImage(r)
+                          ? 'ri-sparkling-2-line'
+                          : r.projectId
+                            ? 'ri-folder-line'
+                            : r.kind === 'page' || r.kind === 'link'
+                              ? 'ri-global-line'
+                              : 'ri-attachment-line'
+                  "
+                /><span class="cut">{{ formatSource(r.source) }}</span></span
+              ></span
             >
             <small class="date cut">{{ r.time }}</small>
             <button
@@ -777,7 +914,7 @@ function refreshAll() {
       </template>
     </section>
     <button v-if="item" class="shade" aria-label="收起资料详情" @click="current = ''" />
-    <aside v-if="item" :key="item.key">
+    <aside v-if="item" :key="item.key" v-scroll-indicator>
       <div class="bar">
         <h3>资料详情</h3>
         <span class="push" /><button title="关闭详情" @click="current = ''">
@@ -1115,15 +1252,21 @@ aside,
 .center {
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   min-width: 0;
 }
-nav {
-  width: 205px;
+.nav-pane {
+  position: relative;
+  display: flex;
   flex: none;
-  padding: var(--wao-space-3) 12px;
+  min-height: 0;
+  width: 216px;
   background: var(--wao-bg-sub);
   border-right: 1px solid var(--wao-line);
+}
+nav {
+  flex: 1;
+  width: 100%;
+  padding: var(--wao-space-2) 10px var(--wao-space-3);
 }
 h1,
 h2,
@@ -1228,11 +1371,11 @@ i {
 }
 .desk nav > button:not(.wao-button) {
   width: 100%;
-  padding: 9px 12px;
-  min-height: 40px;
+  padding: 7px 10px;
+  min-height: 34px;
   color: var(--wao-text-2);
   font-size: var(--wao-font-body);
-  margin-bottom: 2px;
+  margin-bottom: 1px;
 }
 .desk nav > button.on:not(.wao-button) {
   background: var(--wao-primary-soft);
@@ -1328,8 +1471,83 @@ kbd {
   font-size: var(--wao-font-caption);
 }
 .bar {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   color: var(--wao-text-3);
+}
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.desk .view-switch button:not(.wao-button) {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  color: var(--wao-text-3);
+}
+.desk .view-switch button.on:not(.wao-button) {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+.type-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.desk .type-pill:not(.wao-button) {
+  height: 28px;
+  padding: 0 10px;
+  gap: 5px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+}
+.desk .type-pill:not(.wao-button) i {
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.desk .type-pill:not(.wao-button) small {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.desk .type-pill.on:not(.wao-button) {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: 500;
+}
+.desk .type-pill.on:not(.wao-button) i,
+.desk .type-pill.on:not(.wao-button) small {
+  color: var(--wao-primary-text);
+}
+.desk .type-pill.ai-toggle:not(.wao-button) {
+  margin-left: auto;
+}
+.from-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.from-pill i {
+  font-size: var(--wao-font-caption);
 }
 .bar h2,
 .bar h3 {
@@ -1425,9 +1643,16 @@ article.active {
   flex-direction: column;
   align-items: stretch;
   min-width: 0;
+  background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   padding: 10px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.grid article:hover {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-strong);
+  box-shadow: var(--wao-shadow-card-hover);
 }
 .grid article.active,
 .grid article.checked {
@@ -1545,15 +1770,18 @@ p[role='alert'] {
   }
 }
 @container materials (max-width:780px) {
-  nav {
+  .nav-pane {
     display: none;
   }
-  nav.opened {
-    display: block;
+  .nav-pane.opened {
+    display: flex;
     position: absolute;
     inset: 0 auto 0 0;
     z-index: 4;
-    width: min(265px, 85%);
+    width: min(265px, 85%) !important;
+  }
+  .nav-pane :deep(.pane-resize-handle) {
+    display: none;
   }
   .desk .mobile:not(.wao-button) {
     display: inline-flex;

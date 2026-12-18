@@ -332,4 +332,34 @@ describe('密码条目拖拽换组', () => {
     expect(view.find('[role="alert"]').exists()).toBe(false)
     view.unmount()
   })
+
+  it('提供分组栏与条目区拖拽分隔线，并支持卡片快捷复制与视图切换', async () => {
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [group({ items: [item()] })]
+    revealApi.mockResolvedValueOnce({ secret: 'demo-secret' })
+    copySpy.mockReset()
+    const view = mount(VaultView)
+    const separators = view.findAll('[role="separator"]')
+    expect(separators.map((s) => s.attributes('aria-label'))).toEqual([
+      '调整密码库分组栏宽度',
+      '调整密码条目区与详情区宽度',
+    ])
+    await separators[0]!.trigger('keydown', { key: 'ArrowRight' })
+    expect((view.get('.group-col').element as HTMLElement).style.width).toBe('216px')
+    await separators[1]!.trigger('keydown', { key: 'ArrowRight' })
+    expect((view.get('.item-col').element as HTMLElement).style.width).toBe('556px')
+
+    expect(view.find('.item-list-wrap.card-grid').exists()).toBe(true)
+    const quickButtons = view.findAll('.quick-copy-btn')
+    await quickButtons[0]!.trigger('click')
+    expect(copySpy).toHaveBeenCalledWith('wadi', '已复制用户名')
+    await quickButtons[1]!.trigger('click')
+    await flushPromises()
+    expect(copySpy).toHaveBeenCalledWith('demo-secret', '已复制密码')
+
+    await view.get('button[aria-label="列表视图"]').trigger('click')
+    expect(view.find('.item-list-wrap.card-grid').exists()).toBe(false)
+    view.unmount()
+  })
 })

@@ -336,4 +336,56 @@ describe('资料工作区', () => {
     expect(md).toContain('/files?material=file%3Aa')
     expect(md).not.toContain('download')
   })
+  it('支持拖拽调整导航宽度，默认收起 AI 配图并提供类型快捷筛选与 AI 配图独立入口', async () => {
+    const { wrapper: w, data } = await setup()
+    data.imgs = [
+      {
+        id: 'ai-1',
+        name: '思考图.png',
+        url: '/api/images/ai-1',
+        size: '12 KB',
+        time: '今天',
+        from: '小记思考图 · f9f8fa04beb1615be9d1679c90076abc',
+        c1: '',
+        c2: '',
+      },
+      {
+        id: 'img-1',
+        name: '架构草图.png',
+        url: '/api/images/img-1',
+        size: '24 KB',
+        time: '今天',
+        from: '小记',
+        c1: '',
+        c2: '',
+      },
+    ]
+    await flushPromises()
+
+    const separator = w.get('[role="separator"][aria-label="调整资料导航宽度"]')
+    await separator.trigger('keydown', { key: 'ArrowRight' })
+    expect((w.get('.nav-pane').element as HTMLElement).style.width).toBe('232px')
+
+    // 默认隐藏思考图等 AI 配图，保留普通图片与文档
+    expect(w.findAll('article .name').map((b) => b.text())).toContain('架构草图.png')
+    expect(w.findAll('article .name').map((b) => b.text())).not.toContain('思考图.png')
+
+    // 点击快捷类型胶囊筛选图片
+    const imagePill = w.findAll('.type-pill').find((b) => b.text().includes('图片'))!
+    await imagePill.trigger('click')
+    expect(w.findAll('article .name').map((b) => b.text())).toEqual(['架构草图.png'])
+
+    // 点击 AI 配图开关可切换混排显示，并简化来源中的长哈希
+    const toggleAi = w.get('.type-pill.ai-toggle')
+    await toggleAi.trigger('click')
+    expect(w.findAll('article .name').map((b) => b.text())).toContain('思考图.png')
+    expect(w.text()).toContain('小记思考图')
+    expect(w.text()).not.toContain('f9f8fa04beb1615be9d1679c90076abc')
+
+    // 侧栏独立 AI 配图入口只显示 AI 配图
+    const aiNavBtn = w.findAll('nav button').find((b) => b.text().includes('AI 配图'))!
+    await aiNavBtn.trigger('click')
+    expect(w.findAll('article .name').map((b) => b.text())).toEqual(['思考图.png'])
+    w.unmount()
+  })
 })
