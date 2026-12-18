@@ -4,14 +4,103 @@ import {
   fetchAgenda,
   fetchFeed,
   providers,
+  type AgendaEntry,
   type AgendaFeed,
   type AgendaItem,
   type Mutation,
   type Provider,
 } from '@/api/agenda'
-import { mergeFeeds, type ExternalMeeting } from '@/utils/agenda'
+import { atMinute, mergeFeeds, type ExternalMeeting } from '@/utils/agenda'
 import type { CalendarRange } from '@/utils/calendarRange'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+
+interface LocalAgendaRecord {
+  id: string
+  revision: number
+  entry: AgendaEntry
+  excluded?: string[]
+}
+
+function localStorageKey(owner: string) {
+  return `wao:agenda-local:v1:${owner}`
+}
+
+function readLocalRecords(owner: string): LocalAgendaRecord[] {
+  if (!owner) return []
+  try {
+    const raw = JSON.parse(localStorage.getItem(localStorageKey(owner)) || '[]')
+    return Array.isArray(raw) ? raw.filter((r) => r?.id && r?.entry?.start && r?.entry?.end) : []
+  } catch {
+    return []
+  }
+}
+
+function writeLocalRecords(owner: string, records: LocalAgendaRecord[]) {
+  if (!owner) return
+  try {
+    localStorage.setItem(localStorageKey(owner), JSON.stringify(records))
+  } catch { /* ignore storage quota error */ }
+}
+
+function addDaysIso(day: string, offset: number): string {
+  const [y, m, d] = day.split('-').map(Number)
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + offset))
+  return dt.toISOString().slice(0, 10)
+}
+
+function shiftIsoDateTime(iso: string, dayOffset: number): string {
+  const day = iso.slice(0, 10)
+  const time = iso.slice(10)
+  return addDaysIso(day, dayOffset) + time
+}
+
+function dayDiff(fromDay: string, toDay: string): number {
+  return Math.round((Date.parse(`${toDay}T00:00:00Z`) - Date.parse(`${fromDay}T00:00:00Z`)) / 86400000)
+}
+
+function expandLocalAgenda(records: LocalAgendaRecord[], range: CalendarRange): AgendaItem[] {
+  const out: AgendaItem[] = []
+  for (const rec of records) {
+    const startDay = rec.entry.start.slice(0, 10)
+    const endDay = rec.entry.end.slice(0, 10)
+    const spanDays = Math.max(0, dayDiff(startDay, endDay))
+    const excluded = new Set(rec.excluded ?? [])
+    if (rec.entry.repeat === 'NONE') {
+      if (endDay >= range.from && startDay <= range.to && !excluded.has(startDay)) {
+        out.push({ id: rec.id, revision: rec.revision, occurrence: startDay, part: 0, entry: { ...rec.entry } })
+      }
+      continue
+    }
+    const maxDay = rec.entry.until && rec.entry.until < range.to ? rec.entry.until : range.to
+    const firstCandidate = addDaysIso(range.from, -spanDays)
+    let cursor = firstCandidate > startDay ? firstCandidate : startDay
+    const startDow = new Date(`${startDay}T00:00:00Z`).getUTCDay()
+    let guard = 0
+    while (cursor <= maxDay && guard++ < 400) {
+      const dow = new Date(`${cursor}T00:00:00Z`).getUTCDay()
+      const matches =
+        rec.entry.repeat === 'DAILY' ||
+        (rec.entry.repeat === 'WORKDAY' && dow >= 1 && dow <= 5) ||
+        (rec.entry.repeat === 'WEEKLY' && dow === startDow)
+      if (matches && !excluded.has(cursor)) {
+        const delta = dayDiff(startDay, cursor)
+        out.push({
+          id: rec.id,
+          revision: rec.revision,
+          occurrence: cursor,
+          part: 0,
+          entry: {
+            ...rec.entry,
+            start: shiftIsoDateTime(rec.entry.start, delta),
+            end: shiftIsoDateTime(rec.entry.end, delta),
+          },
+        })
+      }
+      cursor = addDaysIso(cursor, 1)
+    }
+  }
+  return out
+}
 
 export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
   const items = ref<AgendaItem[]>([])
@@ -27,6 +116,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     undo = ref<Mutation>()
   const manageFeeds = ref(false),
     preview = ref<ExternalMeeting>()
+  let localUndoSnapshot: LocalAgendaRecord[] | null = null
   const meetings = computed(() => mergeFeeds(Object.values(feeds.value)))
   const incomplete = computed(
     () =>
@@ -53,8 +143,14 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
       }
     } catch (ex) {
       if (token === version) {
-        unavailable.value = (ex as { status?: number })?.status === 404 && !items.value.length
-        error.value = '个人日程读取失败，忙闲信息不完整'
+        const is404 = (ex as { status?: number })?.status === 404
+        unavailable.value = is404 && !items.value.some((i) => i.revision > 0 && !readLocalRecords(owner.value).some((r) => r.id === i.id))
+        if (unavailable.value) {
+          items.value = expandLocalAgenda(readLocalRecords(owner.value), range.value)
+          error.value = ''
+        } else {
+          error.value = '个人日程读取失败，忙闲信息不完整'
+        }
       }
     } finally {
       if (token === version) loading.value = false
@@ -96,6 +192,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
       version++
       feedVersion++
       unavailable.value = false
+      localUndoSnapshot = null
       items.value = []
       feeds.value = {}
       feedErrors.value = {}
@@ -114,7 +211,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
   watch(
     [owner, () => range.value.from, () => range.value.to],
     () => {
-      items.value = []
+      items.value = unavailable.value ? expandLocalAgenda(readLocalRecords(owner.value), range.value) : []
       error.value = ''
       loading.value = false
       feeds.value = {}
@@ -136,12 +233,61 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     feedPoll.stop()
   })
 
+  function applyLocalMutation(change: Mutation) {
+    const records = readLocalRecords(owner.value)
+    if (change.action === 'UNDO') {
+      if (localUndoSnapshot) {
+        writeLocalRecords(owner.value, localUndoSnapshot)
+        localUndoSnapshot = null
+      }
+      items.value = expandLocalAgenda(readLocalRecords(owner.value), range.value)
+      return { id: change.id, revision: change.revision }
+    }
+    localUndoSnapshot = JSON.parse(JSON.stringify(records)) as LocalAgendaRecord[]
+    const idx = records.findIndex((r) => r.id === change.id)
+    const existing = idx >= 0 ? records[idx] : undefined
+    let nextRevision = (existing?.revision ?? 0) + 1
+    if (change.action === 'DELETE') {
+      if (existing) {
+        if (existing.entry.repeat !== 'NONE' && !change.future) {
+          existing.excluded = [...new Set([...(existing.excluded ?? []), change.occurrence])]
+          existing.revision = nextRevision
+        } else if (existing.entry.repeat !== 'NONE' && change.future && change.occurrence > existing.entry.start.slice(0, 10)) {
+          existing.entry.until = atMinute(change.occurrence, -1).slice(0, 10)
+          existing.revision = nextRevision
+        } else {
+          records.splice(idx, 1)
+        }
+      }
+    } else if (existing) {
+      if (existing.entry.repeat !== 'NONE' && !change.future) {
+        existing.excluded = [...new Set([...(existing.excluded ?? []), change.occurrence])]
+        existing.revision = nextRevision
+        records.push({
+          id: crypto.randomUUID(),
+          revision: 1,
+          entry: { ...change.entry, repeat: 'NONE', until: null },
+        })
+      } else {
+        existing.entry = { ...change.entry }
+        existing.revision = nextRevision
+        if (change.future) existing.excluded = []
+      }
+    } else {
+      nextRevision = 1
+      records.push({ id: change.id, revision: 1, entry: { ...change.entry } })
+    }
+    writeLocalRecords(owner.value, records)
+    items.value = expandLocalAgenda(records, range.value)
+    return { id: change.id, revision: nextRevision }
+  }
+
   async function mutate(change: Mutation) {
     const context = epoch
     if (!owner.value || saving.value) throw new Error('请等待当前日程保存完成')
     saving.value = true
     try {
-      const receipt = await changeAgenda(change)
+      const receipt = unavailable.value ? applyLocalMutation(change) : await changeAgenda(change)
       if (context !== epoch) return
       editing.value = undefined
       undo.value =
@@ -154,7 +300,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
           : change.action === 'DELETE'
             ? '已删除日程'
             : '日程已保存'
-      await refresh()
+      if (!unavailable.value) await refresh()
     } finally {
       if (context === epoch) saving.value = false
     }

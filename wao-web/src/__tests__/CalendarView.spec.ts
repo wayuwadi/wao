@@ -154,16 +154,17 @@ describe('日历成员隔离、清单与时间轴', () => {
     vi.mocked(apiPutTask).mockReset()
   })
 
-  it('并列未排期任务拖入时段保留截止，支持精确跨日调整及撤销', async () => {
+  it('未排期任务通过排期浮层拖入时段保留截止，支持精确跨日调整及撤销', async () => {
     const data = useDataStore(pinia), session = useSessionStore(pinia)
     const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
     session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' }); session.members = [me]
     data.tasks = [{ ...data.tasks[0]!, id: 'unplanned', title: '虚构周报', owner: me.id, status: '待办', start: '', due: '2026-11-10', startAt: null, endAt: null, editVersion: 'v0', subs: [], activity: [] }]
     let version = 0
     vi.mocked(apiPutTask).mockImplementation(async (_id, task) => ({ ...task, editVersion: `v${++version}` }))
-    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
     await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.find('.view-switch button:last-child').trigger('click')
+    await w.findAll('.calendar-menu-popover button').find(b => b.text().includes('任务排期'))!.trigger('click')
     await flushPromises()
     await w.get('[data-planner-task="unplanned"]').trigger('dragstart')
     await w.get('[data-time-day="2026-11-06"] [data-hour="23"]').trigger('drop')
@@ -183,23 +184,24 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(data.tasks[0]).toMatchObject({ endAt: '2026-11-07T00:00', due: '2026-11-10' })
   })
 
-  it('日历任务可检索，切换账号清空排期编辑与撤销入口', async () => {
+  it('日历任务可检索，切换账号清空排期编辑与撤销入口，且只看本人日程', async () => {
     const data = useDataStore(pinia), session = useSessionStore(pinia)
     const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
     const other = { ...me, id: 'wd', name: '另一账号' }
     session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' }); session.members = [me, other]
     data.tasks = [{ ...data.tasks[0]!, id: 'lookup', title: '虚构检索任务', owner: me.id, status: '待办', start: '2026-11-06', due: '', startAt: null, endAt: null, editVersion: 'v0', subs: [], activity: [] }]
-    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.findAll('.view-switch button')[1]!.trigger('click')
     await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.get('[aria-label="搜索日程事项"]').setValue('虚构检索任务')
     expect(w.get('.calendar-search-results').text()).toContain('虚构检索任务')
+    expect(w.find('.member-calendar').exists()).toBe(false)
     await w.get('.event').trigger('contextmenu')
     await flushPromises()
     expect(w.find('.planner-editor').exists()).toBe(true)
     session.accept({ accountId: 'a2', member: other, identities: [], createdAt: '2026-01-01T00:00:00' })
     await flushPromises()
     expect(w.find('.planner-editor').exists()).toBe(false)
-    expect(w.get('.member-calendar select').element).toHaveProperty('value', 'wd')
     expect(w.find('.schedule-feedback').exists()).toBe(false)
     expect(w.text()).not.toContain('虚构检索任务')
   })
@@ -217,17 +219,17 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(ui.modalEndAt).toBe(`${next}T00:00`)
   })
 
-  it('离开再返回恢复日历日期、视图与并列面板状态', async () => {
+  it('离开再返回恢复日历日期与视图状态，侧栏不常驻任务排期', async () => {
     const first = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    expect(first.find('.agenda-sidebar .calendar-task-planner').exists()).toBe(false)
     await first.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
-    await first.findAll('.view-switch button')[2]!.trigger('click')
-    await first.get('.planner-toggle').trigger('click')
+    await first.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
     first.unmount()
     const second = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(second.get('[aria-label="选择日程日期"]').element).toHaveProperty('value', '2026-12-17')
-    expect(second.get('.view-switch .on').text()).toBe('周')
+    expect(second.get('.view-switch .on').text()).toBe('月')
     expect(second.find('.calendar-task-planner').exists()).toBe(false)
   })
 
@@ -264,15 +266,26 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(810)
     rect.mockRestore();clock.mockRestore()
   })
-  it('手机初次隐藏排期面板，用户打开后的已有偏好仍保留',async()=>{
-    const width=window.innerWidth
-    Object.defineProperty(window,'innerWidth',{configurable:true,value:390})
-    const first=mount(CalendarView,{global:{plugins:[pinia,router]}})
-    expect(first.find('.calendar-task-planner').exists()).toBe(false)
-    await first.get('.planner-toggle').trigger('click');await flushPromises();first.unmount()
-    const second=mount(CalendarView,{global:{plugins:[pinia,router]}})
-    expect(second.find('.calendar-task-planner').exists()).toBe(true)
-    Object.defineProperty(window,'innerWidth',{configurable:true,value:width})
+  it('默认周视图并支持在时间格直接创建每天重复日程（服务端 404 时本地可用）', async () => {
+    const { fetchAgenda } = await import('@/api/agenda')
+    vi.mocked(fetchAgenda).mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404 }))
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '娃弟', initial: '弟', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await flushPromises()
+    expect(w.get('.view-switch .on').text()).toBe('周')
+    expect(w.find('.agenda-sidebar .calendar-task-planner').exists()).toBe(false)
+
+    await w.get('.new-agenda').trigger('click')
+    await flushPromises()
+    await w.get('.agenda-editor input[aria-label="日程主题"]').setValue('每日复盘')
+    await w.findAll('.repeat-pill').find(b => b.text() === '每天')!.trigger('click')
+    await w.get('.agenda-editor').trigger('submit')
+    await flushPromises()
+
+    expect(w.findAll('.timeline-event').filter(e => e.text().includes('每日复盘')).length).toBeGreaterThanOrEqual(1)
   })
 
   it('首页来源定位真实生日编辑器，保留明确分类和首页渠道', async () => {
@@ -348,7 +361,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(ui.modalEndAt).toBe(`${data.today}T10:00`)
   })
 
-  it('手机菜单保留所选日期的当天记录入口，查看其他成员时隐藏', async () => {
+  it('日程设置保留所选日期的当天记录入口，且仅展示本人日程', async () => {
     const session = useSessionStore(pinia)
     const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '成员' }
     const other = { ...me, id: 'wd', name: '另一成员' }
@@ -360,13 +373,11 @@ describe('日历成员隔离、清单与时间轴', () => {
     await wrapper.get('.date-picker').setValue('2026-10-08')
     expect(wrapper.get('.calendar-settings-menu > summary').attributes('aria-label')).toBe('日程设置')
     expect(wrapper.get('.mobile-day-records').text()).toContain('2026-10-08')
+    expect(wrapper.find('.member-calendar').exists()).toBe(false)
     await wrapper.get('.mobile-day-records').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/todo')
     expect(router.currentRoute.value.query.date).toBe('2026-10-08')
-    await wrapper.get('.member-calendar select').setValue('wd')
-    expect(wrapper.find('.mobile-day-records').exists()).toBe(false)
-    expect(wrapper.find('.day-records-btn').exists()).toBe(false)
   })
 
   it('移动跨日执行安排保留截止，失败保留并重试，撤销不覆盖后续修改', async () => {
@@ -378,6 +389,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     let version = 0
     vi.mocked(apiPutTask).mockImplementation(async (_id, task) => ({ ...task, editVersion: `v${++version}` }))
     const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await w.findAll('.view-switch button')[1]!.trigger('click')
     await w.get('[aria-label="选择日程日期"]').setValue('2026-10-07')
     await flushPromises()
     async function drag(from: string, to: string) {
@@ -406,6 +418,7 @@ describe('日历成员隔离、清单与时间轴', () => {
 
   it('合并日期选择后跨月自动收敛到有效日期，搜索可点击展开', async () => {
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
     await wrapper.get('[aria-label="选择日程日期"]').setValue('2026-01-31')
     await wrapper.get('[aria-label="下一时间段"]').trigger('click')
@@ -443,6 +456,7 @@ describe('日历成员隔离、清单与时间轴', () => {
 
   it('天气预览复用可关闭的对话框，Esc 返回日历原事项', async () => {
     const wrapper = mount(CalendarView, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
     const weather = useWeatherStore(pinia), today = useDataStore(pinia).today
     weather.forecast = { fetchedAt: new Date().toISOString(), days: [{ date: today, code: 0, low: 10, high: 20, rain: 0, wind: 0 }] }
@@ -517,6 +531,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     }]
 
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
 
     const monthEvents = wrapper.findAll('.event.completed')
@@ -554,6 +569,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     })
 
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.work-schedule').text()).toContain('本周 · 小周 · 双休')
@@ -625,10 +641,10 @@ describe('日历成员隔离、清单与时间轴', () => {
       message: '该年度法定放假与调休安排已收录' }] })
 
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('中国节假日')
-    expect(wrapper.text()).toContain('国际节日')
+    expect(wrapper.text()).toContain('春节')
     expect(wrapper.text()).toContain('母亲节')
     expect(wrapper.text()).toContain('春节调休上班')
     expect(wrapper.find('.day-mark.work').text()).toBe('班')
@@ -736,6 +752,7 @@ describe('日历成员隔离、清单与时间轴', () => {
       .mockResolvedValueOnce(emptyHolidayCalendar)
       .mockResolvedValueOnce({ events: [mothersDay], years: [] })
 
+    sessionStorage.setItem('wao-task-view-v1:a1:wg:calendar', JSON.stringify({ date: data.today, view: 'month' }))
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
     expect(wrapper.text()).not.toContain('母亲节')
@@ -807,6 +824,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     vi.mocked(deleteFamilyImportantDate).mockImplementation(async () => { items.splice(0) })
 
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
     await wrapper.find('.important-date-entry').trigger('click')
     expect(wrapper.find('.important-date-empty').text()).toContain('还没有提醒事项')
@@ -869,7 +887,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
     await flushPromises()
 
-    await wrapper.get('.calendar-create').trigger('click')
+    await wrapper.findAll('.calendar-menu-popover button').find(b => b.text().includes('新建任务 / 提醒'))!.trigger('click')
     const choice = document.querySelector('.create-choice-modal')!
     expect(choice.textContent).toContain('任务')
     expect(choice.textContent).toContain('提醒事项')
@@ -918,6 +936,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     vi.mocked(fetchAttendance).mockResolvedValue(attendance as never)
 
     const wrapper = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await wrapper.findAll('.view-switch button')[1]!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).not.toContain('11.00 h')
     await wrapper.find('.attendance-toggle').trigger('click')

@@ -90,7 +90,6 @@ const sources = [
   { id: 'chat', label: '消息', icon: 'ri-chat-3-line' },
   { id: 'image', label: '图片', icon: 'ri-image-line' },
   { id: 'ai-image', label: 'AI 配图', icon: 'ri-sparkling-2-line' },
-  { id: 'project', label: '项目资料', icon: 'ri-folder-shared-line' },
   { id: 'link', label: '收藏链接', icon: 'ri-links-line' },
   { id: 'page', label: '网页发布', icon: 'ri-global-line' },
   { id: 'mine', label: '我上传的旧文件', icon: 'ri-upload-cloud-line' },
@@ -922,8 +921,22 @@ function refreshAll() {
                   r.page.published === false ? '已下线' : '已发布'
                 }}</span>
               </div>
+              <div class="page-preview-stage" :class="{ offline: r.page.published === false }">
+                <iframe
+                  v-if="r.page.published !== false"
+                  class="page-thumb-frame"
+                  :src="absoluteUrl(r.url)"
+                  :sandbox="r.page.sourceType === 'MANUAL_UPLOAD' ? 'allow-scripts allow-same-origin' : 'allow-scripts'"
+                  loading="lazy"
+                  tabindex="-1"
+                  aria-hidden="true"
+                />
+                <div v-else class="page-offline-placeholder">
+                  <i class="ri-eye-off-line" aria-hidden="true" />
+                  <span>网页已下线</span>
+                </div>
+              </div>
               <div class="page-preview-body">
-                <div class="page-preview-icon"><i class="ri-global-line" aria-hidden="true" /></div>
                 <div class="page-preview-meta">
                   <span class="page-card-title cut">{{ r.name }}</span>
                   <span class="page-card-sub cut">{{ formatSource(r.source) }} · {{ r.time }}</span>
@@ -1782,11 +1795,26 @@ article.active {
 }
 .grid.image-gallery {
   gap: 10px;
-  grid-template-columns: repeat(auto-fill, minmax(min(144px, 100%), 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@container desk-list (max-width: 960px) {
+  .grid.image-gallery {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@container desk-list (max-width: 720px) {
+  .grid.image-gallery {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container desk-list (max-width: 480px) {
+  .grid.image-gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .grid.page-gallery {
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
+  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(min(272px, 100%), 1fr));
 }
 .grid article {
   position: relative;
@@ -1962,22 +1990,43 @@ article.active {
   background: var(--wao-bg-hover);
   color: var(--wao-text-3);
 }
+.page-preview-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--wao-bg-page);
+  border-bottom: 1px solid var(--wao-divider);
+}
+.page-thumb-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 400%;
+  height: 400%;
+  border: 0;
+  transform: scale(0.25);
+  transform-origin: top left;
+  pointer-events: none;
+  background: var(--wao-bg-card);
+}
+.page-offline-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
 .page-preview-body {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 12px 16px;
+  gap: 8px;
+  padding: 10px 12px;
   min-width: 0;
-}
-.page-preview-icon {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
 }
 .page-preview-meta {
   flex: 1;

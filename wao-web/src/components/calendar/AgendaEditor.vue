@@ -2,9 +2,26 @@
 import { computed, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import WaoField from '@/components/ui/WaoField.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
 import { atMinute, overlaps, type BusySlot } from '@/utils/agenda'
-import type { AgendaItem, Mutation } from '@/api/agenda'
+import type { AgendaEntry, AgendaItem, Mutation } from '@/api/agenda'
+
+const repeatChoices: { value: AgendaEntry['repeat']; label: string }[] = [
+  { value: 'NONE', label: '不重复' },
+  { value: 'DAILY', label: '每天' },
+  { value: 'WORKDAY', label: '工作日' },
+  { value: 'WEEKLY', label: '每周' },
+]
+const remindOptions = [
+  { value: 'none', label: '不提醒' },
+  { value: '0', label: '开始时提醒' },
+  { value: '5', label: '提前 5 分钟' },
+  { value: '10', label: '提前 10 分钟' },
+  { value: '15', label: '提前 15 分钟' },
+  { value: '30', label: '提前 30 分钟' },
+  { value: '60', label: '提前 1 小时' },
+  { value: '1440', label: '提前 1 天' },
+]
 
 const props = defineProps<{
   item: AgendaItem
@@ -60,6 +77,18 @@ watch(
   { flush: 'sync' },
 )
 const entry = computed(() => change.value.entry)
+const remindModel = computed({
+  get: () => (entry.value.remind == null ? 'none' : String(entry.value.remind)),
+  set: (v: string) => {
+    entry.value.remind = v === 'none' ? null : Number(v)
+  },
+})
+const scopeModel = computed({
+  get: () => (change.value.future ? 'future' : 'single'),
+  set: (v: string) => {
+    change.value.future = v === 'future'
+  },
+})
 const canRepeat = computed(() => !series || change.value.future)
 const warnings = computed(() =>
   entry.value.allDay
@@ -152,103 +181,145 @@ async function submit(deleting = false) {
 
 <template>
   <SettingsDialogShell
-    :title="original.revision ? '编辑日程' : '新建日程'"
-    icon="ri-calendar-line"
-    width="540px"
+    :title="original.revision ? '编辑日程' : '创建日程'"
+    icon="ri-calendar-event-line"
+    width="500px"
     height="auto"
     appearance="compact"
     :close-disabled="saving"
     @close="emit('close')"
   >
     <form class="agenda-editor" @submit.prevent="submit()" @input="confirmDelete = false">
-      <p v-if="restored && !conflict">
-        已恢复未保存草稿 <WaoButton variant="ghost" @click="reset">放弃草稿</WaoButton>
+      <p v-if="restored && !conflict" class="draft-bar">
+        <span>已恢复未保存草稿</span>
+        <WaoButton variant="ghost" @click="reset">放弃草稿</WaoButton>
       </p>
       <fieldset :disabled="saving">
-        <WaoField v-slot="{ id }" label="标题" required>
-          <input
-            :id="id"
-            v-model="entry.title"
-            data-autofocus
-            autofocus
-            required
-            maxlength="200"
-            placeholder="安排一段时间做什么？"
-          />
-        </WaoField>
-        <label
-          ><input type="checkbox" :checked="entry.allDay" @change="toggleAllDay" />
-          全天　·　北京时间</label
-        >
-        <div class="pair">
-          <WaoField v-slot="{ id }" label="开始">
-            <input
-              v-if="entry.allDay"
-              :id="id"
-              type="date"
-              :value="entry.start.slice(0, 10)"
-              @change="allDayInput('start', $event)"
-            />
-            <input v-else :id="id" v-model="entry.start" required type="datetime-local" />
-          </WaoField>
-          <WaoField v-slot="{ id }" label="结束">
-            <input
-              v-if="entry.allDay"
-              :id="id"
-              type="date"
-              :value="atMinute(entry.end.slice(0, 10), -1).slice(0, 10)"
-              @change="allDayInput('end', $event)"
-            />
-            <input v-else :id="id" v-model="entry.end" required type="datetime-local" />
-          </WaoField>
+        <input
+          v-model="entry.title"
+          class="title-input"
+          data-autofocus
+          autofocus
+          required
+          maxlength="200"
+          aria-label="日程主题"
+          placeholder="添加主题"
+        />
+
+        <div class="row-item">
+          <i class="ri-time-line row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <div class="time-inputs">
+              <input
+                v-if="entry.allDay"
+                type="date"
+                aria-label="开始日期"
+                :value="entry.start.slice(0, 10)"
+                @change="allDayInput('start', $event)"
+              />
+              <input v-else v-model="entry.start" required type="datetime-local" aria-label="开始时间" />
+              <span class="time-sep">—</span>
+              <input
+                v-if="entry.allDay"
+                type="date"
+                aria-label="结束日期"
+                :value="atMinute(entry.end.slice(0, 10), -1).slice(0, 10)"
+                @change="allDayInput('end', $event)"
+              />
+              <input v-else v-model="entry.end" required type="datetime-local" aria-label="结束时间" />
+            </div>
+            <label class="allday-toggle">
+              <input type="checkbox" :checked="entry.allDay" @change="toggleAllDay" />
+              <span>全天</span>
+            </label>
+          </div>
         </div>
-        <p v-if="warnings.length">
-          与 {{ warnings.map((s) => s.title).join('、') }} 重叠，可调整时间或继续保存。
+
+        <p v-if="warnings.length" class="warn-line">
+          <i class="ri-error-warning-line" aria-hidden="true" />
+          与 {{ warnings.map((s) => s.title).join('、') }} 时间重叠
         </p>
-        <p v-if="incomplete(entry.start, entry.end)">当前范围忙闲信息不完整。</p>
-        <WaoField v-if="series" v-slot="{ id }" label="应用范围">
-          <select :id="id" v-model="change.future">
-            <option :value="false">仅本次</option>
-            <option :value="true">本次及以后（替换后续例外）</option>
-          </select>
-        </WaoField>
-        <div class="pair">
-          <WaoField v-slot="{ id }" label="重复">
-            <select :id="id" v-model="entry.repeat" :disabled="!canRepeat">
-              <option value="NONE">不重复</option>
-              <option value="DAILY">每天</option>
-              <option value="WORKDAY">每个工作日（含调休）</option>
-              <option value="WEEKLY">每周</option>
-            </select>
-          </WaoField>
-          <WaoField v-slot="{ id }" label="站内提醒">
-            <select :id="id" v-model="entry.remind">
-              <option :value="null">不提醒</option>
-              <option :value="0">开始时</option>
-              <option v-for="n in [5, 10, 15, 30, 60, 1440]" :key="n" :value="n">
-                提前 {{ n === 1440 ? '1 天' : n + ' 分钟' }}
-              </option>
-            </select>
-          </WaoField>
+        <p v-if="incomplete(entry.start, entry.end)" class="warn-line">当前范围忙闲信息不完整。</p>
+
+        <div v-if="series" class="row-item">
+          <i class="ri-git-branch-line row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <WaoSelect
+              v-model="scopeModel"
+              size="compact"
+              aria-label="应用范围"
+              :options="[
+                { value: 'single', label: '仅修改本次日程' },
+                { value: 'future', label: '修改本次及以后所有重复' },
+              ]"
+            />
+          </div>
         </div>
-        <WaoField
-          v-if="entry.repeat !== 'NONE' && canRepeat"
-          v-slot="{ id }"
-          label="重复至（可选）"
-        >
-          <input :id="id" v-model="entry.until" type="date" :min="entry.start.slice(0, 10)" />
-        </WaoField>
-        <details :open="!!original.entry.location || !!original.entry.notes">
-          <summary>地点和备注</summary>
-          <WaoField v-slot="{ id }" label="地点"
-            ><input :id="id" v-model="entry.location" maxlength="300"
-          /></WaoField>
-          <WaoField v-slot="{ id }" label="备注">
-            <textarea :id="id" v-model="entry.notes" rows="3" maxlength="5000" />
-          </WaoField>
-        </details>
+
+        <div class="row-item">
+          <i class="ri-repeat-line row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <div class="repeat-pills" role="group" aria-label="重复规则">
+              <button
+                v-for="opt in repeatChoices"
+                :key="opt.value"
+                type="button"
+                class="repeat-pill"
+                :class="{ on: entry.repeat === opt.value }"
+                :disabled="!canRepeat"
+                @click="entry.repeat = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+            <div v-if="entry.repeat !== 'NONE' && canRepeat" class="until-row">
+              <span>重复至</span>
+              <input v-model="entry.until" type="date" aria-label="重复截止日期" :min="entry.start.slice(0, 10)" />
+              <span class="until-hint">留空长期重复</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-item">
+          <i class="ri-notification-3-line row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <WaoSelect
+              v-model="remindModel"
+              size="compact"
+              aria-label="提醒时间"
+              :options="remindOptions"
+            />
+          </div>
+        </div>
+
+        <div class="row-item">
+          <i class="ri-map-pin-line row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <input
+              v-model="entry.location"
+              class="plain-input"
+              maxlength="300"
+              aria-label="地点"
+              placeholder="添加地点（可选）"
+            />
+          </div>
+        </div>
+
+        <div class="row-item align-top">
+          <i class="ri-align-left row-ico" aria-hidden="true" />
+          <div class="row-body">
+            <textarea
+              v-model="entry.notes"
+              class="plain-textarea"
+              rows="2"
+              maxlength="5000"
+              aria-label="描述"
+              placeholder="添加描述或今日计划要点（可选）"
+            />
+          </div>
+        </div>
       </fieldset>
-      <p v-if="error || draftError || conflict" role="alert">
+      <p v-if="error || draftError || conflict" class="err-line" role="alert">
         {{ error || draftError || '日程已有新版本，已保留原输入。' }}
         <WaoButton v-if="conflict" variant="ghost" @click="discard(true)"
           >放弃草稿并重新读取</WaoButton
@@ -279,7 +350,7 @@ async function submit(deleting = false) {
 </template>
 <style scoped>
 .agenda-editor {
-  padding: var(--wao-space-4);
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-2);
   overflow: auto;
   font-size: var(--wao-font-body);
 }
@@ -288,33 +359,201 @@ fieldset {
   margin: 0;
   border: 0;
   display: grid;
-  gap: var(--wao-space-3);
+  gap: 12px;
   min-width: 0;
 }
-.pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
-  gap: var(--wao-space-2);
+.draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
 }
-summary {
+.title-input {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--wao-divider);
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 2px 10px;
+  font-size: var(--wao-font-title);
+  font-weight: 600;
+  color: var(--wao-text);
+  outline: none;
+}
+.title-input:focus {
+  border-bottom-color: var(--wao-primary);
+}
+.title-input::placeholder {
+  color: var(--wao-text-faint);
+  font-weight: 500;
+}
+.row-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.row-item.align-top {
+  align-items: flex-start;
+}
+.row-ico {
+  flex: none;
+  width: 18px;
+  text-align: center;
   color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
+}
+.row-item.align-top .row-ico {
+  margin-top: 6px;
+}
+.row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.time-inputs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.time-inputs input {
+  flex: 1 1 156px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+}
+.time-inputs input:focus {
+  border-color: var(--wao-primary);
+  outline: none;
+  background: var(--wao-bg-card);
+}
+.time-sep {
+  color: var(--wao-text-3);
+}
+.allday-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
   cursor: pointer;
 }
-p {
+.allday-toggle input {
+  accent-color: var(--wao-primary);
+}
+.repeat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.repeat-pill {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.repeat-pill:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.repeat-pill.on {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: 600;
+}
+.repeat-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.until-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.until-row input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font: inherit;
+}
+.until-hint {
+  color: var(--wao-text-faint);
+}
+.plain-input,
+.plain-textarea {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  padding: 6px 10px;
+  outline: none;
+}
+.plain-input:focus,
+.plain-textarea:focus {
+  border-color: var(--wao-primary);
+  background: var(--wao-bg-card);
+}
+.plain-textarea {
+  resize: vertical;
+  line-height: 1.6;
+}
+.warn-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
   color: var(--wao-warning-strong);
-  margin: var(--wao-space-1) 0;
+  font-size: var(--wao-font-caption);
+}
+.err-line {
+  margin: 10px 0 0;
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
   overflow-wrap: anywhere;
 }
 footer {
   position: sticky;
   bottom: 0;
   background: var(--wao-bg-card);
-  padding-block: var(--wao-space-1);
+  padding-top: 12px;
+  border-top: 1px solid var(--wao-divider);
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: var(--wao-space-2);
-  margin-top: var(--wao-space-4);
+  gap: var(--wao-space-1);
+  margin-top: 14px;
 }
 footer > :first-child {
   margin-right: auto;

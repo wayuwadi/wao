@@ -370,11 +370,12 @@ describe('资料工作区', () => {
     expect(w.findAll('article .name').map((b) => b.text())).toContain('架构草图.png')
     expect(w.findAll('article .name').map((b) => b.text())).not.toContain('思考图.png')
 
-    // 侧栏去重：不再重复展示旧版文件管理/图床管理/网页管理入口
+    // 侧栏去重：不再重复展示旧版文件管理/图床管理/网页管理入口，也去掉项目资料
     const navText = w.get('nav').text()
     expect(navText).not.toContain('文件管理')
     expect(navText).not.toContain('图床管理')
     expect(navText).not.toContain('网页管理')
+    expect(navText).not.toContain('项目资料')
 
     // 点击快捷类型胶囊筛选图片：自动切换图片宫格，点击图片直接弹预览不打开右侧详情抽屉
     const imagePill = w.findAll('.type-pill').find((b) => b.text().includes('图片'))!
@@ -399,6 +400,7 @@ describe('资料工作区', () => {
       const pageNavBtn = w.findAll('nav button').find((b) => b.text().includes('网页发布'))!
       await pageNavBtn.trigger('click')
       expect(w.find('.grid.page-gallery').exists()).toBe(true)
+      expect(w.get('.page-thumb-frame').attributes('src')).toContain('/api/pages/a')
       await w.get('article .page-card-trigger').trigger('click')
       expect(openExternal).toHaveBeenCalledWith(expect.stringContaining('/api/pages/a'))
       expect(w.find('aside').exists()).toBe(false)

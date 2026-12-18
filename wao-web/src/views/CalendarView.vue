@@ -12,6 +12,8 @@ import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
 import CountdownsView from '@/views/CountdownsView.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { scheduleAtTime, timeLanes, validateSchedule } from '@/utils/calendarPlanning'
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { moveTaskSchedule, sameSchedule, scheduleSnapshot, taskCalendarEntries, type TaskSchedule } from '@/utils/taskSchedule'
@@ -93,7 +95,8 @@ const weatherPanel = ref<InstanceType<typeof WeatherPanel> | null>(null)
 const attendancePanel = ref<InstanceType<typeof AttendancePanel> | null>(null)
 const sources = useCalendarSources()
 
-const calendarMemory = useTaskViewMemory('calendar', () => ({ date:data.today, view:'month', plannerOpen:window.innerWidth>640 }))
+const calendarMemory = useTaskViewMemory('calendar', () => ({ date:data.today, view:'week', plannerOpen:false }))
+const sidebarWidth = ref(242)
 const now = new Date(`${data.today}T00:00:00`)
 const calY = ref(now.getFullYear())
 const calM = ref(now.getMonth())
@@ -128,23 +131,15 @@ function dayAttendance(date: string) {
   return { status, caption, detail }
 }
 const selectedAttendanceDate = ref<string | null>(null)
-/** 日历默认只看当前人；切换后才加载另一成员的任务，避免跨成员任务默认混在一起。 */
-const calendarMemberId = ref(session.currentUser.id)
+/** 日程只看当前登录用户本人。 */
+const calendarMemberId = computed(() => session.currentUser.id)
 watch(() => sources.owner, () => {
   const memberId = session.userId
-  calendarMemberId.value = memberId
   attendanceMode.value = localStorage.getItem(`wao-attendance-mode:${memberId}`) === 'true'
 }, { immediate: true })
 watch(attendanceMode, (enabled) => {
-  if (calendarMemberId.value === session.userId) localStorage.setItem(`wao-attendance-mode:${session.currentUser.id}`, String(enabled))
+  localStorage.setItem(`wao-attendance-mode:${session.currentUser.id}`, String(enabled))
   if (!enabled) { selectedAttendanceDate.value = null; showAttendance.value = false }
-})
-watch(calendarMemberId, (memberId) => {
-  if (memberId !== session.currentUser.id) {
-    attendanceMode.value = false
-  } else {
-    attendanceMode.value = localStorage.getItem(`wao-attendance-mode:${memberId}`) === 'true'
-  }
 })
 
 const DOWS = computed(() => preferences.weekStart === '周日' ? ['日', '一', '二', '三', '四', '五', '六'] : ['一', '二', '三', '四', '五', '六', '日'])
@@ -383,8 +378,22 @@ function openAttendance() {
   closeNarrowSidebar()
   showAttendance.value = true
 }
-const displaySources = computed(() => ({ ...(agendaOwner.value && !unavailable.value ? { personal:'我的日程', external:'外部日程' } : {}),
-  tasks:'待办执行', deadline:'任务截止', dates:'节日与日期', other:'其他信息' }))
+const displaySources = computed(() => ({
+  ...(agendaOwner.value ? { personal: '我的日程' } : {}),
+  ...(agendaOwner.value && !unavailable.value && Object.keys(feeds.value).length ? { external: '外部日程' } : {}),
+  tasks: '待办执行',
+  deadline: '任务截止',
+  dates: '节日与日期',
+  other: '其他信息',
+}))
+const sourceDotClass: Record<string, string> = {
+  personal: 'dot-personal',
+  external: 'dot-external',
+  tasks: 'dot-tasks',
+  deadline: 'dot-deadline',
+  dates: 'dot-dates',
+  other: 'dot-other',
+}
 const hiddenSources = useTaskViewMemory('agenda-sources', () => ({ hidden:[] as string[] }))
 function toggleSource(key:string) {
   const shown = hiddenSources.value.hidden
@@ -690,6 +699,7 @@ const weekDays = computed(() => {
     const day = iso(date)
     return {
       iso: day,
+      dayNum: date.getDate(),
       label: `${date.getMonth() + 1}月${date.getDate()}日`,
       isToday: day === data.today,
       items: events.value.filter((event) => event.date === day),
@@ -702,12 +712,28 @@ const dayView = computed(() => {
   const day = iso(date)
   return [{
     iso: day,
+    dayNum: date.getDate(),
     label: `${date.getMonth() + 1}月${date.getDate()}日`,
     isToday: day === data.today,
     items: events.value.filter((event) => event.date === day),
     workWeek: showWorkWeek.value ? workWeekForDate(day, workSchedule.value) : null,
   }]
 })
+const rangeTitle = computed(() => {
+  if (viewMode.value === 'year') return `${calY.value}年`
+  if (viewMode.value === 'month') return `${calY.value}年${calM.value + 1}月`
+  if (viewMode.value === 'day') return `${calY.value}年${calM.value + 1}月${calD.value}日`
+  const first = weekDays.value[0]
+  const last = weekDays.value[6]
+  if (!first || !last) return `${calY.value}年${calM.value + 1}月`
+  const [y1, m1, d1] = first.iso.split('-').map(Number)
+  const [, m2, d2] = last.iso.split('-').map(Number)
+  return m1 === m2 ? `${y1}年${m1}月${d1}日 - ${d2}日` : `${y1}年${m1}月${d1}日 - ${m2}月${d2}日`
+})
+function formatMinuteClock(total: number): string {
+  const clamped = Math.max(0, Math.min(1440, total))
+  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`
+}
 const timelineDays = computed(() => viewMode.value === 'day' ? dayView.value : weekDays.value)
 const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items.filter(e=>!!e.endTime))])))
 const hours = Array.from({ length: 24 }, (_, hour) => hour)
@@ -755,7 +781,7 @@ function selectionStyle(day:string) {
   return slot ? {top:slot.from+'px',height:(slot.to-slot.from)+'px'} : null
 }
 function createAt(day:string, from=540,to=from+60) {
-  if(agendaOwner.value && !unavailable.value) editing.value=newAgenda(day,from,to)
+  if(agendaOwner.value) editing.value=newAgenda(day,from,to)
   else openCreateChoice(day,atMinute(day,from),atMinute(day,to))
 }
 function finishTimeSelection(){
@@ -1497,20 +1523,25 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
         <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
         <button v-if="holiday?.error" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
         <WaoButton variant="ghost" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
-        <WaoButton v-if="agendaOwner && !unavailable" variant="primary" class="new-agenda" @click="createAt(selectedDate)"><i class="ri-add-line" />新建日程</WaoButton>
-        <WaoButton class="calendar-create" variant="ghost" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>任务 / 提醒</span></WaoButton>
-        <div class="spacer"></div>
         <div class="date-navigation" aria-label="日期导航">
-          <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
-          <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" />
-          <button v-if="calendarMemberId === session.userId" class="day-records-btn" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })">查看当天记录</button>
           <button class="today-btn" @click="goToday">今天</button>
+          <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
           <button class="nav-btn" aria-label="下一时间段" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
+          <span class="range-title">{{ rangeTitle }}</span>
+          <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" />
+        </div>
+        <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate">
+          <button type="button" class="locate-chip" @click="locateCalendarTime('now')">当前时间</button>
+          <button type="button" class="locate-chip" @click="locateCalendarTime('work')">08:00</button>
         </div>
         <div class="spacer"></div>
         <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
+        <WaoButton v-if="agendaOwner" variant="primary" class="new-agenda" @click="createAt(selectedDate)"><i class="ri-add-line" />创建日程</WaoButton>
+        <WaoButton v-else class="calendar-create" variant="primary" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>创建</span></WaoButton>
         <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日程设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日程设置</span></summary><div class="calendar-menu-popover">
-          <button v-if="calendarMemberId === session.userId" class="mobile-day-records" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
+          <button type="button" @click="quickCreate(selectedDate)"><i class="ri-task-line"></i><span><b>新建任务 / 提醒</b><small>{{ selectedDate }}</small></span></button>
+          <button class="mobile-day-records" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
+          <button type="button" @click="plannerOpen = true"><i class="ri-calendar-todo-line"></i><span><b>任务排期</b><small>将待办安排到日程时段</small></span></button>
           <button type="button" @click="weatherPanel?.openSettings()"><i class="ri-sun-line"></i><span><b>天气位置</b><small>选择或更换天气城市</small></span></button>
           <button class="holiday-settings-entry" type="button" @click="openHolidaySettings"><i class="ri-earth-line"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
           <button type="button" @click="legacyDateManager = true"><i class="ri-calendar-event-line"></i><span><b>日期记录</b><small>倒数日、纪念日与生日</small></span></button>
@@ -1524,45 +1555,55 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
 
     <p v-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
     <div class="cal-body" :class="{ 'has-planner':sidebarOpen }">
-      <aside v-show="sidebarOpen" class="agenda-sidebar" aria-label="日程导航">
-        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索任务、考勤、提醒、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
+      <div v-show="sidebarOpen" class="agenda-sidebar-pane" :style="{ width: `${sidebarWidth}px` }">
+      <aside v-scroll-indicator class="agenda-sidebar" aria-label="日程导航">
         <AgendaMiniMonth :selected="selectedDate" :today="data.today" :days="markedDays" :labels="DOWS" @select="selectedDate=$event;closeNarrowSidebar()" />
+        <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索日程、任务、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
         <div class="source-list">
-        <label class="member-calendar"><i class="ri-user-line"></i><select v-model="calendarMemberId" title="选择要查看的成员日程"><option v-for="member in session.members" :key="member.id" :value="member.id">{{ member.id === session.currentUser.id ? `我的日程 · ${member.name}` : member.name }}</option></select></label>
-          <label v-for="(label,key) in displaySources" :key="key">
-            <input type="checkbox" :checked="!hiddenSources.hidden.includes(key)" @change="toggleSource(key)" />{{ label }}
+          <div class="source-heading">我的日历</div>
+          <label v-for="(label,key) in displaySources" :key="key" class="source-check">
+            <input type="checkbox" :checked="!hiddenSources.hidden.includes(key)" @change="toggleSource(key)" />
+            <span class="source-dot" :class="sourceDotClass[key]" aria-hidden="true" />
+            <span>{{ label }}</span>
           </label>
-          <label v-if="agendaOwner && !unavailable"><input v-model="showRhythm" type="checkbox" /> 今日节奏参考</label>
-          <small v-if="rhythmError">{{ rhythmError }}</small>
-          <small v-if="showRhythm && viewMode!=='day' && viewMode!=='week'">切换至日或周查看节奏</small>
-          <WaoButton v-if="calendarMemberId === session.userId" class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
-          <WaoButton v-if="unavailable" variant="ghost" @click="refresh">日程服务待更新 · 重试</WaoButton>
-          <WaoButton v-else-if="agendaOwner" variant="ghost" @click="manageFeeds=true">管理外部日程</WaoButton>
-        <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
+          <button v-if="unavailable && agendaOwner" type="button" class="local-sync-hint" title="服务端日程接口尚未发布，当前日程保存在本机；点击可重试连接" @click="refresh">
+            <i class="ri-computer-line" aria-hidden="true" />
+            <span>本机日程模式 · 点击重试同步</span>
+          </button>
+          <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>显示已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
         </div>
-      <details class="calendar-auxiliary">
-        <summary>天气与辅助信息<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用 · 展开重试</span></summary>
-        <div class="calendar-auxiliary-content">
-          <div class="calendar-visibility" role="group" aria-label="日程显示内容">
-            <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日程天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日程天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
-            <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示已保存卦名" :aria-checked="weather.prefs.readingsVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏已保存卦名" @click="toggleWeatherVisibility('readingsVisible')"><span>卦名</span><span class="visibility-track" aria-hidden="true"></span></button>
-            <button class="calendar-visibility-toggle work-week-visibility" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span>大小周</span><span class="visibility-track" aria-hidden="true"></span></button>
-            <button class="calendar-visibility-toggle attendance-toggle" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span>考勤</span><span class="visibility-track" aria-hidden="true"></span></button>
+        <details class="calendar-auxiliary">
+          <summary>天气与辅助工具<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用</span></summary>
+          <div class="calendar-auxiliary-content">
+            <div class="calendar-visibility" role="group" aria-label="日程显示内容">
+              <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日程天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日程天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
+              <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示已保存卦名" :aria-checked="weather.prefs.readingsVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏已保存卦名" @click="toggleWeatherVisibility('readingsVisible')"><span>卦名</span><span class="visibility-track" aria-hidden="true"></span></button>
+              <button class="calendar-visibility-toggle work-week-visibility" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span>大小周</span><span class="visibility-track" aria-hidden="true"></span></button>
+              <button class="calendar-visibility-toggle attendance-toggle" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span>考勤</span><span class="visibility-track" aria-hidden="true"></span></button>
+            </div>
+            <label v-if="agendaOwner && !unavailable" class="rhythm-check"><input v-model="showRhythm" type="checkbox" /> 今日节奏参考</label>
+            <small v-if="rhythmError">{{ rhythmError }}</small>
+            <div class="aux-links">
+              <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
+              <WaoButton v-if="agendaOwner && !unavailable" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
+            </div>
+            <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
           </div>
-        <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
-        </div>
-      </details>
-        <WaoButton v-show="!plannerOpen" class="planner-toggle" aria-label="任务排期" title="任务排期" :aria-pressed="plannerOpen" @click="plannerOpen=!plannerOpen"><i class="ri-calendar-todo-line" aria-hidden="true" /><span>任务排期</span></WaoButton>
-      <CalendarTaskPlanner v-if="plannerOpen" ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @close="plannerOpen=false" />
+        </details>
       </aside>
-      <div class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日程内容，可滚动查看">
-        <div class="cal-head">
-          <div class="month-title">{{ viewMode === 'year' ? `${calY} 年` : viewMode === 'week' ? `${weekDays[0]?.label} - ${weekDays[6]?.label}` : viewMode === 'day' ? dayView[0]?.label : month.title }}</div>
+      <PaneResizeHandle
+        :storage-key="`wao:calendar-sidebar-width:${session.currentUser.id}`"
+        label="调整日程导航宽度"
+        :default-width="242"
+        :min="196"
+        :max="340"
+        @resize="sidebarWidth = $event"
+      />
+      </div>
+      <div v-scroll-indicator class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日程内容，可滚动查看">
+        <div v-if="viewMode === 'month' || viewMode === 'year'" class="cal-head">
+          <div class="month-title">{{ viewMode === 'year' ? `${calY} 年` : month.title }}</div>
           <small v-if="viewMode === 'month'" class="calendar-scroll-hint">左右滑动查看日期，上下滑动查看各周</small>
-          <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate"><WaoButton variant="ghost" @click="locateCalendarTime('now')">当前时间</WaoButton><WaoButton variant="ghost" @click="locateCalendarTime('work')">08:00</WaoButton></div>
-          <div class="legend">
-            <span v-for="l in legend" :key="l.label" class="leg"><span class="leg-dot" :style="{ background: l.color }"></span>{{ l.label }}</span>
-          </div>
         </div>
         <template v-if="viewMode === 'month'"><div class="dows">
           <div v-for="d in DOWS" :key="d" class="dow">{{ d }}</div>
@@ -1613,12 +1654,13 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
         </div></template>
         <template v-else-if="viewMode === 'week' || viewMode === 'day'">
           <div class="timeline" :class="{ single: viewMode === 'day' }" @mouseup="finishTimeSelection">
-            <div class="time-axis-head"></div>
+            <div class="time-axis-head">GMT+8</div>
             <div v-for="(day, index) in timelineDays" :key="`head-${day.iso}`" class="week-date" role="button" tabindex="0" @keydown.enter="openDay(day.iso)" @keydown.space.prevent="openDay(day.iso)" @click="openDay(day.iso)" :class="{ today: day.isToday }">
-              {{ viewMode === 'week' ? DOWS[index] : '' }} {{ day.label }}
-              <span v-if="day.workWeek" class="timeline-work-week" :class="day.workWeek.type">{{ day.workWeek.label }} · {{ day.workWeek.restLabel }}</span>
+              <span class="week-dow">{{ viewMode === 'week' ? `周${DOWS[index]}` : day.label }}</span>
+              <span class="week-day-num wao-tabular" :class="{ today: day.isToday }">{{ day.dayNum }}</span>
+              <span v-if="day.workWeek" class="timeline-work-week" :class="day.workWeek.type">{{ day.workWeek.label }}</span>
             </div>
-            <div class="all-day-axis">全天<br />截止</div>
+            <div class="all-day-axis">全天</div>
             <div v-for="day in timelineDays" :key="`all-day-${day.iso}`" class="all-day-strip" :class="{ 'all-day-drop':dragTaskId }" @dragover.prevent @drop.stop.prevent="onDropDay(day.iso)">
               <small v-if="dragTaskId">拖到这里设为当日执行</small>
               <button v-if="dayAttendance(day.iso).caption" class="day-attendance" :class="dayAttendance(day.iso).status" @click="selectedAttendanceDate=day.iso">考勤 · {{ dayAttendance(day.iso).caption }}</button>
@@ -1658,23 +1700,25 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
               </div>
               <div v-if="day.iso===nowClock.slice(0,10)" class="now-line" :style="{top:minutes(nowClock.slice(11,16))+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
               <div v-if="resizing?.event.date===day.iso" class="resize-mark" :style="{top:minutes(resizing.end.slice(11,16))+'px'}">{{ resizing.end.slice(11,16) }}</div>
-              <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!"></div>
+              <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!">
+                <span>新建日程, {{ formatMinuteClock(selectedSlot(day.iso)!.from) }} - {{ formatMinuteClock(selectedSlot(day.iso)!.to) }}</span>
+              </div>
               <button
                 v-for="(event, eventIndex) in day.items.filter((item) => item.time && item.endTime)"
                 :key="eventIndex"
                 class="timeline-event" :aria-label="`${event.time}–${event.endTime} ${event.title}`" :data-short="minutes(event.endTime)-minutes(event.time)<42"
-                :class="{ past: pastEvent(event), completed: event.completed, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
+                :class="{ past: pastEvent(event), completed: event.completed, 'is-agenda': !!event.agenda, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
                 :style="eventStyle(event)"
                 :draggable="!resizing && (!!event.agenda || !!event.taskId && !event.completed)"
-                :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : event.title"
+                :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${event.time} - ${event.endTime}）`"
                 @dragstart="startEventDrag(event,$event)"
                 @dragend="onDragEnd"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
                 @mousedown.stop
                 @click="event.go?.()"
               >
-                <b>{{ event.time }}<time v-if="event.endTime">–{{ event.endTime }}</time></b>
-                <span>{{ event.title }}</span>
+                <span class="ev-card-title">{{ event.title }}<i v-if="event.agenda && event.agenda.entry.repeat !== 'NONE'" class="ri-repeat-line ev-repeat-ico" aria-hidden="true" /></span>
+                <b class="wao-tabular">{{ event.time }}<time v-if="event.endTime"> - {{ event.endTime }}</time></b>
                 <i v-if="(event.agenda || event.taskId && !event.completed) && event.endTime!=='24:00'" class="duration-grip"
                   title="拖动调整结束时间" @click.stop @pointerdown.stop.prevent="beginResize(event,$event)"
                   @pointermove.stop="updateResize" @pointerup.stop.prevent="finishResize" @pointercancel="resizing=undefined" />
@@ -1707,6 +1751,9 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
       </aside>
     </div>
 
+    <SettingsDialogShell v-if="plannerOpen" title="任务排期" width="440px" height="auto" appearance="compact" @close="plannerOpen = false">
+      <CalendarTaskPlanner ref="planner" :tasks="planningTasks" :projects="data.projects" :identity="plannerIdentity" :date="selectedDate" :loading="data.taskLoadState==='loading'" :load-error="data.taskLoadState==='error'" :save="applyTaskSchedule" @drag="onDragStart" @dragend="onDragEnd" @open="ui.openTask($event)" @retry="data.hydrate()" @close="plannerOpen=false" />
+    </SettingsDialogShell>
     <AgendaEditor v-if="editing && agendaOwner" :key="agendaOwner" :identity="plannerIdentity" :item="editing" :slots="occupied"
       :saving="saving" :save="saveAgenda" :incomplete="sourceWarning"
       @close="editing=undefined" @reload="reloadAgenda" @task="convertAgendaToTask" />
@@ -2006,60 +2053,143 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
 @media(max-width:900px) { .cal-body.has-planner { flex-direction:column; overflow:auto; } .cal-body.has-planner .cal-card { flex:1 0 400px; max-height:70dvh; } }
 
 .cal {
-  padding: 16px 24px;
+  padding: 0;
   height: 100%;
   box-sizing: border-box;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  max-width: var(--wao-content-max);
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
+  background: var(--wao-bg-card);
   animation: waoFadeUp 0.25s ease;
 }
-.view-switch { display: inline-flex; padding: 2px; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); }
-.view-switch button { border: 0; border-radius: 5px; padding: 4px 9px; background: transparent; color: var(--wao-text-3); cursor: pointer; font-size: var(--wao-font-body); }
-.view-switch button.on { background: var(--wao-primary); color: #fff; }
-.jump-select { height: 30px; border: 1px solid var(--wao-line-control); border-radius: 7px; background: var(--wao-bg-card); color: var(--wao-text-2); padding: 0 5px; }
+.cal-top {
+  display: grid;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--wao-line);
+  border-radius: 0;
+  background: var(--wao-bg-card);
+}
+.range-title {
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+  color: var(--wao-text);
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.date-navigation {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.date-picker {
+  width: 28px;
+  height: 28px;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+}
+.date-picker:hover {
+  background: var(--wao-bg-hover);
+}
+.locate-chip {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.locate-chip:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.view-switch { display: inline-flex; padding: 2px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-sub); }
+.view-switch button { border: 0; border-radius: var(--wao-radius-checkbox); padding: 4px 10px; background: transparent; color: var(--wao-text-3); cursor: pointer; font-size: var(--wao-font-help); }
+.view-switch button.on { background: var(--wao-bg-card); color: var(--wao-text); font-weight: 600; box-shadow: var(--wao-shadow-card-hover); }
+.jump-select { height: 30px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text-2); padding: 0 5px; }
 .timeline {
   display: grid;
-  grid-template-columns: 54px repeat(7, minmax(110px, 1fr));
-  min-width: 824px;
+  grid-template-columns: 58px repeat(7, minmax(110px, 1fr));
+  min-width: 828px;
   overflow: visible;
   align-items: start;
 }
 .timeline.single {
-  grid-template-columns: 54px minmax(0, 1fr);
+  grid-template-columns: 58px minmax(0, 1fr);
   min-width: 0;
 }
 .time-axis-head, .week-date {
   position: sticky;
   top: 0;
   z-index: 6;
-  height: 48px;
-  background: var(--wao-bg-sub);
+  height: 60px;
+  background: var(--wao-bg-card);
   border-bottom: 1px solid var(--wao-divider);
 }
+.time-axis-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 8px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-faint);
+}
 .week-date {
-  padding: 10px 6px;
-  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
-  font-weight: 600;
   border-left: 1px solid var(--wao-divider);
 }
-.week-date.today { color: var(--wao-primary-text); }
+.week-dow {
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+}
+.week-day-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: var(--wao-font-title);
+  font-weight: 600;
+  color: var(--wao-text);
+}
+.week-date.today .week-dow {
+  color: var(--wao-primary-text);
+}
+.week-day-num.today {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.all-day-axis { position:sticky; top:60px; z-index:4; align-self:stretch; padding-block:6px; background:var(--wao-bg-card); color:var(--wao-text-3); text-align:center; font-size:var(--wao-font-caption); border-bottom:1px solid var(--wao-divider); }
+.all-day-strip { position: sticky; top: 60px; z-index: 4; display: grid; gap: 2px; padding: 4px; max-height: 108px; min-height: 30px; overflow: auto; align-self: stretch; background: var(--wao-bg-card); border-left: 1px solid var(--wao-divider); border-bottom: 1px solid var(--wao-divider); }
 .time-axis {
   position: relative;
   height: 1440px;
-  background: var(--wao-bg-sub);
+  background: var(--wao-bg-card);
 }
 .time-axis span {
   position: absolute;
   left: 4px;
-  right: 5px;
+  right: 8px;
   transform: translateY(-7px);
   text-align: right;
-  color: var(--wao-text-3);
+  color: var(--wao-text-faint);
   font-size: var(--wao-font-caption);
 }
 .time-day {
@@ -2074,18 +2204,23 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
   right: 0;
   height: 60px;
   border-top: 1px solid var(--wao-divider-2);
-  cursor: crosshair;
+  cursor: pointer;
 }
 .time-slot:hover { background: var(--wao-primary-tint); }
 .time-selection {
   position: absolute;
   left: 3px;
   right: 3px;
-  z-index: 2;
-  border: 1px dashed var(--wao-primary);
-  border-radius: 6px;
-  background: rgba(67, 88, 214, .12);
+  z-index: 4;
+  padding: 4px 8px;
+  border-left: 3px solid var(--wao-primary);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
   pointer-events: none;
+  overflow: hidden;
 }
 .timeline-event {
   position: absolute;
@@ -2094,37 +2229,58 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
   z-index: 3;
   min-height: 24px;
   overflow: hidden;
-  padding: 3px 5px;
+  padding: 4px 7px;
   border: 0;
   border-left: 3px solid;
-  border-radius: 5px;
+  border-radius: var(--wao-radius-control);
   text-align: left;
-  color: var(--wao-text-2);
+  color: var(--wao-text);
   cursor: pointer;
+  transition: box-shadow 0.14s ease, filter 0.14s ease;
 }
-.timeline-event b, .timeline-event span { display: block; font-size: var(--wao-font-caption); line-height: 1.3; }
-.timeline-event span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.timeline-event.completed span {
+.timeline-event:hover {
+  box-shadow: var(--wao-shadow-card-hover);
+  z-index: 5;
+}
+.timeline-event .ev-card-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ev-repeat-ico {
+  flex: none;
+  font-size: var(--wao-font-caption);
+  opacity: 0.72;
+}
+.timeline-event b {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--wao-font-caption);
+  font-weight: 400;
+  color: var(--wao-text-2);
+  line-height: 1.25;
+}
+.timeline-event.completed .ev-card-title {
   color: var(--wao-text-weak);
   text-decoration: line-through;
 }
-.all-day-strip {
-  position: sticky;
-  top: 48px;
-  z-index: 4;
-  display: grid;
-  gap: 2px;
-  padding: 3px;
-}
 .all-day-strip button {
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--wao-radius-checkbox);
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
-  font-size: var(--wao-font-body);
-  padding: 2px 4px;
+  font-size: var(--wao-font-caption);
+  padding: 3px 6px;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .all-day-strip button.completed {
   color: var(--wao-text-weak);
@@ -2133,14 +2289,6 @@ useOverlayDismiss(() => showImportantDates.value, closeImportantDateManager)
 .year-view { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 14px; }.year-month { min-height: 100px; border: 1px solid var(--wao-line); border-radius: 9px; background: var(--wao-bg-card); color: var(--wao-text); text-align: left; padding: 12px; cursor: pointer; display: flex; flex-direction: column; gap: 8px; }.year-month span { color: var(--wao-text-weak); font-size: var(--wao-font-caption); }.year-month:hover { border-color: var(--wao-primary); }
 .spacer {
   flex: 1;
-}
-.cal-top {
-  display: grid;
-  gap: 9px;
-  padding: 10px 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: 12px;
-  background: var(--wao-bg-card);
 }
 .cal-heading-row { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
 .calendar-create { flex-shrink: 0; white-space: nowrap; }
@@ -2894,7 +3042,23 @@ button.holiday-status { cursor: pointer; }
   .calendar-auxiliary > summary { min-height: 44px; width: 100%; flex-wrap: wrap; }
 }
 
-.agenda-sidebar { flex:0 0 248px; min-width:0; padding:12px; overflow:auto; background:var(--wao-bg-card); border-right:1px solid var(--wao-line); }
+.agenda-sidebar-pane { position:relative; flex:none; display:flex; min-height:0; border-right:1px solid var(--wao-line); background:var(--wao-bg-sub); }
+.agenda-sidebar { flex:1; width:100%; min-width:0; padding:12px; overflow:auto; background:var(--wao-bg-sub); }
+.source-heading { font-size:var(--wao-font-caption); font-weight:600; color:var(--wao-text-3); padding:2px 2px 4px; }
+.source-check { display:flex; align-items:center; gap:7px; padding:4px 4px; border-radius:var(--wao-radius-control); cursor:pointer; font-size:var(--wao-font-help); color:var(--wao-text-2); }
+.source-check:hover { background:var(--wao-bg-hover); }
+.source-dot { width:8px; height:8px; border-radius:50%; flex:none; }
+.source-dot.dot-personal { background:var(--wao-primary); }
+.source-dot.dot-external { background:var(--wao-success); }
+.source-dot.dot-tasks { background:var(--wao-area-career); }
+.source-dot.dot-deadline { background:var(--wao-warning); }
+.source-dot.dot-dates { background:var(--wao-danger); }
+.source-dot.dot-other { background:var(--wao-text-3); }
+.local-sync-hint { display:inline-flex; align-items:center; gap:6px; margin-top:4px; padding:5px 8px; border:1px solid var(--wao-line); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); cursor:pointer; }
+.local-sync-hint:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
+.rhythm-check { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:var(--wao-font-help); color:var(--wao-text-2); cursor:pointer; }
+.aux-links { display:grid; gap:4px; margin-top:8px; }
+.now-line::before { content:''; position:absolute; left:-4px; top:-5px; width:8px; height:8px; border-radius:50%; background:var(--wao-danger); }
 .agenda-sidebar .calendar-search, .agenda-sidebar .calendar-search > input { position:relative; top:0; right:auto; width:100%; opacity:1; pointer-events:auto; }
 .agenda-sidebar .calendar-search > input, .agenda-sidebar .calendar-search:focus-within > input, .agenda-sidebar .calendar-search:hover > input { padding-inline:32px 8px; box-shadow:none; }
 .agenda-sidebar .calendar-search .search-toggle { position:absolute; left:0; border:none; background:transparent; }
@@ -2934,12 +3098,13 @@ button.holiday-status { cursor: pointer; }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
 .meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
-.cal .cal-body { position:relative; gap:0; }
-.cal .cal-card { border-radius:0; }
+.cal .cal-body { position:relative; gap:0; margin-top:0; }
+.cal .cal-card { border-radius:0; border:0; }
 .cal .cal-head { padding:var(--wao-space-1) var(--wao-space-2); }
 .cal .cal-head .legend { display:none; }
 @container app-main (max-width: 960px) {
-  .cal .agenda-sidebar { position:absolute; inset:0 auto 0 0; width:min(290px,90%); z-index:16; box-shadow:var(--wao-shadow-modal); }
+  .cal .agenda-sidebar-pane { position:absolute; inset:0 auto 0 0; width:min(290px,90%) !important; z-index:16; box-shadow:var(--wao-shadow-modal); }
+  .cal .agenda-sidebar-pane :deep(.pane-resize-handle) { display:none; }
   .cal .cal-body.has-planner { flex:1 0 420px; flex-direction:row; overflow:hidden; }
   .cal .cal-body.has-planner .cal-card { flex:1; max-height:none; }
   .cal .source-list label, .cal .moka-entry, .attendance-sidebar-toggle { min-height:44px; }
