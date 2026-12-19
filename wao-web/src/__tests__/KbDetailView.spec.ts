@@ -1653,4 +1653,68 @@ describe('知识库详情目录体验', () => {
     expect(wrapper.vm.$router.currentRoute.value.query.doc).toBeUndefined()
   })
 
+  it('保存失败时关闭页签提供保留草稿与放弃草稿逃生通道，绝不死锁且不堆叠错误提示', async () => {
+    const data = useDataStore(pinia)
+    const first = { kb: 'k3', doc: 'd7' }, second = { kb: 'k4', doc: 'd9' }
+    data.docs.d7!.kbId = first.kb
+    data.docs.d9!.kbId = second.kb
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/knowledge', component: KnowledgeWorkspaceView }] })
+    await router.push({ path: '/knowledge', query: first })
+    const host = defineComponent({
+      setup() { useShortcuts(); provide(pageKey, 'knowledge') },
+      template: '<aside data-wao-frame /><main data-wao-page="knowledge"><router-view /></main>',
+    })
+    const wrapper = mount(host, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { MarkdownEditor: true } } })
+    await flushPromises()
+    await router.push({ path: '/knowledge', query: second })
+    await flushPromises()
+    await router.push({ path: '/knowledge', query: first })
+    await flushPromises()
+
+    data.apiLive = true
+    const persistSpy = vi.spyOn(data, 'persistDocNow').mockImplementation(async (id) => {
+      data.markSaved(`doc:${id}`, false, '请先联网下载此内容')
+      return false
+    })
+    data.setDocEdit(first.doc, { title: '测试表格（失败草稿）' })
+    await flushPromises()
+
+    // 点击关闭第一个页签：弹出可逃生确认窗（Teleport 到 body），而不是死锁
+    const closeBtn = wrapper.findAll('.knowledge-tabs .tab-close')[0]!
+    await closeBtn.trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('文档尚未保存，是否关闭页签？')
+    expect(document.body.textContent).toContain('测试表格（失败草稿）')
+    expect(document.body.textContent).toContain('保留本机草稿并关闭')
+    expect(document.body.textContent).toContain('放弃草稿并关闭')
+    expect(wrapper.findAll('.knowledge-tabs [role=tab]')).toHaveLength(2)
+
+    // 选择「保留本机草稿并关闭」：页签顺利关闭且切到相邻文档，本机草稿仍保留
+    const keepBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '保留本机草稿并关闭') as HTMLButtonElement
+    expect(keepBtn).toBeTruthy()
+    keepBtn.click()
+    await flushPromises()
+    expect(router.currentRoute.value.query.doc).toBe(second.doc)
+    expect(wrapper.findAll('.knowledge-tabs [role=tab]')).toHaveLength(1)
+    expect(data.docEdits[first.doc]?.title).toBe('测试表格（失败草稿）')
+
+    // 第二个页签同样保存失败时，选择「放弃草稿并关闭」：清空草稿并顺利关闭回首页
+    data.setDocEdit(second.doc, { title: '待放弃草稿' })
+    await flushPromises()
+    const secondCloseBtn = wrapper.findAll('.knowledge-tabs .tab-close')[0]!
+    await secondCloseBtn.trigger('click')
+    await flushPromises()
+    const discardBtn = [...document.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '放弃草稿并关闭') as HTMLButtonElement
+    expect(discardBtn).toBeTruthy()
+    discardBtn.click()
+    await flushPromises()
+    expect(router.currentRoute.value.query.doc).toBeUndefined()
+    expect(wrapper.findAll('.knowledge-tabs [role=tab]')).toHaveLength(0)
+    expect(data.docEdits[second.doc]).toBeUndefined()
+    expect(data.docPending(second.doc)).toBe(false)
+
+    persistSpy.mockRestore()
+    wrapper.unmount()
+  })
+
 })

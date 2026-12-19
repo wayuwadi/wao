@@ -932,3 +932,65 @@ it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或�
     view.unmount();
   }
 });
+
+it("重启升级遇到保存失败文档时列出文档名并提供返回处理与保留本机草稿继续升级逃生出口", async () => {
+  const install = vi.fn();
+  remote.mockImplementation(async (_cmd, { action, args } = {}) => {
+    if (action === "update_windows") return [];
+    if (action === "install_update") install(args);
+  });
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    const host = view.vm as unknown as {
+      bindUpdateGuard: (
+        save?: () => Promise<boolean>,
+        inspect?: () => {
+          docs: Array<{ id: string; title: string; conflict: boolean; error: string }>;
+          tasks: Array<{ id: string; title: string }>;
+        },
+      ) => void;
+      update: { phase: string; version: string; problem?: string };
+      restartUpdate: () => Promise<void>;
+    };
+    host.bindUpdateGuard(
+      async () => false,
+      () => ({
+        docs: [{ id: "local-1", title: "测试表格", conflict: false, error: "请先联网下载此内容" }],
+        tasks: [],
+      }),
+    );
+    Object.assign(host.update, { phase: "ready", version: "2.0.2" });
+
+    // 1. 首次点击升级：弹出包含文档名和两个明确选项的确认窗，不卡死在「升级未完成：知道了」
+    const first = host.restartUpdate();
+    await flushPromises();
+    const decision = view.get(".decision[open]");
+    expect(decision.text()).toContain("部分内容尚未保存，是否继续升级？");
+    expect(decision.text()).toContain("测试表格");
+    expect(decision.text()).toContain("请先联网下载此内容");
+    expect(decision.text()).toContain("返回处理");
+    expect(decision.text()).toContain("保留本机草稿并继续升级");
+    expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
+
+    // 点击「返回处理」：回到就绪态，不安装
+    await decision.findAll("button").find((b) => b.text() === "返回处理")!.trigger("click");
+    await first;
+    expect(install).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(host.update.phase).toBe("ready");
+
+    // 2. 再次点击升级并选择「保留本机草稿并继续升级」：顺利完成安装与重启
+    const second = host.restartUpdate();
+    await flushPromises();
+    await view.get(".decision[open]").findAll("button").find((b) => b.text() === "保留本机草稿并继续升级")!.trigger("click");
+    await second;
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.2", windows: [] });
+    expect(relaunch).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+  }
+});

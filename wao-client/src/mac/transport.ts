@@ -79,6 +79,101 @@ const lists = [
 const visible = (row: Row) =>
   !row.deleted && (!row.deadline || row.deadline > seconds());
 
+function emptySpreadsheetContent() {
+  return {
+    version: 1,
+    document: {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: Array.from({ length: 20 }, () => ({
+            type: "tableRow",
+            content: Array.from({ length: 8 }, () => ({
+              type: "tableCell",
+              content: [{ type: "paragraph", content: [] }],
+            })),
+          })),
+        },
+      ],
+    },
+    markdown: "",
+  };
+}
+
+function resolveAliasId(host: Host, id?: string | null): string | undefined {
+  if (!id) return id ?? undefined;
+  return host.domainStore?.resolveAlias(id) ?? id;
+}
+
+export async function upsertRemoteDocRow(
+  host: Host,
+  payload: Data,
+  replaceLocalId?: string,
+): Promise<Row | null> {
+  if (!payload || typeof payload !== "object" || typeof payload.id !== "string" || !payload.id) {
+    return null;
+  }
+  const existing =
+    host.rows.find(
+      (r) =>
+        !r.deleted &&
+        (r.value.kind === "doc" || r.value.kind === "note") &&
+        (r.value.id === payload.id || (replaceLocalId && r.value.id === replaceLocalId)),
+    ) ?? null;
+  const kind: Kind = payload.kbId === "kb-notes" ? "note" : "doc";
+  const kb = host.rows.find(
+    (r) => visible(r) && r.value.kind === "kb" && r.value.id === payload.kbId,
+  );
+  const member = host.account?.member.id || "";
+  const owner = kind === "note" ? payload.author : kb?.web?.ownerId;
+  const shared = !!owner && !!member && owner !== member;
+  const rev = Number(payload.rev || 1);
+  const folder = payload.folderId ?? existing?.value.folder ?? null;
+  const hasBody = payload.bodyLoaded !== false;
+  const rich = hasBody
+    ? (payload.content ?? existing?.value.rich ?? null)
+    : (existing?.value.rich ?? payload.content ?? null);
+  const body =
+    (hasBody
+      ? (payload.content?.markdown ??
+        (Array.isArray(payload.blocks)
+          ? payload.blocks.map((b: Data) => b.p || b.h || "").join("\n")
+          : undefined))
+      : undefined) ??
+    existing?.value.body ??
+    "";
+  const remoteItem = {
+    id: payload.id,
+    kind,
+    title: payload.title ?? existing?.value.title ?? "",
+    body,
+    shared,
+    parent: payload.kbId ?? existing?.value.parent ?? null,
+    folder,
+    rich,
+    version: `${rev}:${shared}:${folder ?? ""}`,
+  };
+  const nextRow: Row = {
+    key: existing?.key || uid(),
+    copies: existing?.copies,
+    files: existing?.files || [],
+    value: existing?.dirty ? { ...existing.value, id: payload.id, shared } : remoteItem,
+    base: clone(remoteItem),
+    web: {
+      ...(existing?.web || {}),
+      ...payload,
+      id: payload.id,
+      rev,
+      ...(hasBody ? {} : existing?.web?.content ? { content: existing.web.content } : {}),
+    },
+    deadline: shared ? seconds() + 604800 : 0,
+    dirty: !!existing?.dirty,
+  };
+  await host.persist([nextRow]);
+  return nextRow;
+}
+
 function buildQueryString(config: InternalAxiosRequestConfig): string {
   const rawUrl = config.url || "";
   const qIndex = rawUrl.indexOf("?");
@@ -355,8 +450,11 @@ export function readLocal(host: Host, path: string, queryString = "") {
     (r) => visible(r) && kinds[domain].includes(r.value.kind),
   );
   if (id && !(domain === "docs" && id === "catalog")) {
-    const found = rows.find((r) => r.value.id === id);
-    return found ? webRow(found, host.rows, user.id) : undefined;
+    const resolvedId = resolveAliasId(host, id) || id;
+    const found = rows.find((r) => r.value.id === resolvedId);
+    if (!found) return undefined;
+    const built = webRow(found, host.rows, user.id);
+    return resolvedId !== id ? { ...built, id } : built;
   }
   const activeRows =
     domain === "docs"
@@ -462,11 +560,13 @@ export async function writeLocal(
   )
     throw Error("此操作需要联网，输入已保留");
 
+  const rawTargetId = note ? extra : id;
+  const targetId = resolveAliasId(host, rawTargetId);
   const old = host.rows.find(
     (r) =>
       visible(r) &&
       kinds[domain].includes(r.value.kind) &&
-      r.value.id === (note ? extra : id),
+      r.value.id === targetId,
   );
 
   // ---- 知识库分组 / 排序 / 目录迁移 ----
@@ -656,17 +756,24 @@ export async function writeLocal(
   }
 
   const kind = old?.value.kind || (note ? "note" : kinds[domain][0]);
-  const parentId = data.kbId || data.project || old?.value.parent;
+  const parentId = resolveAliasId(host, data.kbId || data.project || old?.value.parent);
+  const resolvedFolderId = resolveAliasId(host, data.folderId);
   const parent = host.rows.find((r) => visible(r) && r.value.id === parentId);
+  if (kind === "doc" && !old && data.pageType === "drawing") {
+    throw Error("此操作需要联网，输入已保留");
+  }
   if (kind === "doc" && !old) {
     if (parent?.value.kind !== "kb") throw Error("请先下载所属知识库");
     const folders: Data[] = webRow(parent, host.rows, user.id).folders;
     if (
       !folders.some(
-        (folder) => folder.id === (data.folderId ?? parent.value.folder),
+        (folder) => folder.id === (resolvedFolderId ?? parent.value.folder),
       )
     )
       throw Error("请先创建或选择知识库分组");
+  }
+  if (kind === "doc" && !old && data.pageType === "spreadsheet" && !data.content) {
+    data = { ...data, content: emptySpreadsheetContent() };
   }
   if (old?.blocked)
     throw Error("本机修改已保留，正在等待同步，请稍后重试");
@@ -684,7 +791,7 @@ export async function writeLocal(
       data.pageType === "spreadsheet" ||
       old?.web?.pageType === "spreadsheet" ||
       (kind === "doc" &&
-        ((data.folderId || old?.value.folder || "").startsWith("local-") ||
+        ((resolvedFolderId || old?.value.folder || "").startsWith("local-") ||
           (parentId || "").startsWith("local-"))));
 
   if (
@@ -709,10 +816,20 @@ export async function writeLocal(
   )
     throw Error("内容已修改，请刷新后重试");
 
+  const effectiveContent =
+    data.content &&
+    (data.pageType === "spreadsheet" || old?.web?.pageType === "spreadsheet") &&
+    !data.content.document
+      ? (old?.value.rich?.document ? old.value.rich : emptySpreadsheetContent())
+      : data.content;
+  const normalizedData =
+    effectiveContent !== data.content ? { ...data, content: effectiveContent } : data;
   const now = new Date().toISOString();
   row.web = {
     ...row.web,
-    ...data,
+    ...normalizedData,
+    ...(parentId && kind === "doc" ? { kbId: parentId } : {}),
+    ...(resolvedFolderId && kind === "doc" ? { folderId: resolvedFolderId } : {}),
     updated: now,
     updatedAt: now,
     created: old?.web?.created || now,
@@ -732,21 +849,23 @@ export async function writeLocal(
       row.deadline = old?.deadline || parent?.deadline || seconds() + 604800;
     }
   }
-  if (data.content) v.rich = data.content;
+  if (effectiveContent) v.rich = effectiveContent;
   v.body =
-    data.content?.markdown ??
+    effectiveContent?.markdown ??
     data.sceneJson ??
     data.desc ??
     data.goal ??
     data.blocks?.map((b: Data) => b.p || b.h || "").join("\n") ??
     v.body;
+  const fallbackTitle =
+    !old && kind === "doc" && data.pageType === "spreadsheet" ? "未命名表格" : v.title;
   v.title =
     (data.title ?? data.name ?? (old ? v.title : "")).trim() ||
     v.body?.split("\n")[0]?.slice(0, 60) ||
-    v.title;
+    fallbackTitle;
   v.status = data.status ?? data.perm ?? v.status;
   v.due = data.due ?? v.due;
-  v.folder = data.folderId ?? data.parentTaskId ?? v.folder;
+  v.folder = resolvedFolderId ?? data.parentTaskId ?? v.folder;
 
   const useOutbox =
     isLocalFirstReal &&
@@ -765,27 +884,38 @@ export async function writeLocal(
       hasExtendedDocFields ||
       (kind === "doc" && old && !old.base && !old.dirty));
 
+  const formatResult = () => {
+    const built = webRow(row, host.rows, user.id);
+    return rawTargetId && targetId && rawTargetId !== targetId
+      ? { ...built, id: rawTargetId }
+      : built;
+  };
+
   if (useOutbox && host.domainStore) {
     row.dirty = false;
     await host.persist([row]);
+    const outboxPath =
+      rawTargetId && targetId && rawTargetId !== targetId
+        ? path.replace(rawTargetId, targetId)
+        : path;
     if (!old && m === "post") {
       await host.domainStore.enqueue({
         domain,
         method: "post",
-        path,
-        body: data,
+        path: outboxPath,
+        body: normalizedData,
         localId: v.id,
       });
     } else if (note) {
       await host.domainStore.enqueue({
         domain: "notes",
         method: "put",
-        path,
-        body: data,
+        path: outboxPath,
+        body: normalizedData,
         coalesceKey: `note:${extra}`,
       });
     } else {
-      const patchBody = { ...data };
+      const patchBody = { ...normalizedData };
       if (domain === "docs") {
         if (old?.base?.version) {
           const baseRev = Number(old.base.version.split(":")[0]);
@@ -806,17 +936,17 @@ export async function writeLocal(
       await host.domainStore.enqueue({
         domain,
         method: m,
-        path,
+        path: outboxPath,
         body: patchBody,
         coalesceKey: domain === "docs" ? `doc:${v.id}` : undefined,
       });
     }
-    return webRow(row, host.rows, user.id);
+    return formatResult();
   }
 
   row.dirty = true;
   await host.persist([row]);
-  return webRow(row, host.rows, user.id);
+  return formatResult();
 }
 
 // WKWebView's custom scheme can drop streamed file parts. Keep the boundary
@@ -1018,6 +1148,15 @@ export function installTransport(
               if (envelope?.code === 0) {
                 if (path === "/api/drawings/groups")
                   host.cacheDrawingGroups?.(envelope.data);
+                if (
+                  /^\/api\/docs\/[^/]+$/.test(path) &&
+                  path !== "/api/docs/catalog" &&
+                  path !== "/api/docs/archived" &&
+                  path !== "/api/docs/note-tags" &&
+                  envelope.data?.id
+                ) {
+                  await upsertRemoteDocRow(host, envelope.data);
+                }
                 await host.domainStore?.syncCacheFromResponse(
                   method,
                   path,
@@ -1066,14 +1205,23 @@ export function installTransport(
         const msg = err instanceof Error ? err.message : String(err);
         const canPassthrough =
           msg === "此操作需要联网，输入已保留" ||
-          msg === "此删除操作需要联网";
+          msg === "此删除操作需要联网" ||
+          (msg === "请先联网下载此内容" && !/\/local-[0-9a-f]{32}\b/.test(path));
         if (
           canPassthrough &&
           !host.offline &&
           navigator.onLine &&
           (host.online || host.canConnect)
         ) {
-          return sendOnline();
+          const result = await sendOnline();
+          if (result.status >= 200 && result.status < 300 && /^\/api\/docs(?:\/[^/]+)?$/.test(path)) {
+            const envelope =
+              typeof result.data === "string" ? JSON.parse(result.data) : result.data;
+            if (envelope?.code === 0 && envelope.data?.id) {
+              await upsertRemoteDocRow(host, envelope.data);
+            }
+          }
+          return result;
         }
         throw err;
       }

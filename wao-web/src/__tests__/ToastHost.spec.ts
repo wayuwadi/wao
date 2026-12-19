@@ -46,4 +46,25 @@ describe('全局操作提示', () => {
     expect(useToastHost().items).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
   })
+  it('相同错误或状态提示去重不堆叠，并支持刷新计时与按 key 更新', async () => {
+    const firstId = toast('当前文档尚未保存，请先处理保存失败或版本冲突', 'ri-error-warning-line')
+    for (let i = 0; i < 5; i++) {
+      expect(toast('当前文档尚未保存，请先处理保存失败或版本冲突', 'ri-error-warning-line')).toBe(firstId)
+    }
+    expect(useToastHost().items).toHaveLength(1)
+
+    const statusId = toast('已复制')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(toast('已复制')).toBe(statusId)
+    expect(useToastHost().items).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(useToastHost().items.some(item => item.id === statusId)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(useToastHost().items.some(item => item.id === statusId)).toBe(false)
+
+    const keyed = toast('保存失败：网络断开', 'ri-error-warning-line', { key: 'doc-save' })
+    expect(toast('保存失败：服务器超时', 'ri-error-warning-line', { key: 'doc-save' })).toBe(keyed)
+    expect(useToastHost().items.filter(item => item.key === 'doc-save')).toHaveLength(1)
+    expect(useToastHost().items.find(item => item.key === 'doc-save')?.text).toBe('保存失败：服务器超时')
+  })
 })

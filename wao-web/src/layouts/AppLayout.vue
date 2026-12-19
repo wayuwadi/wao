@@ -42,6 +42,7 @@ import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
 import { useTabsStore } from '@/stores/tabs'
+import { useDocumentTabs } from '@/stores/documentTabs'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useUiStore } from '@/stores/ui'
@@ -107,6 +108,25 @@ async function refreshDesktop(event: Event) {
   if (domains.length) await data.hydrate(domains)
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
+async function migrateDesktopAliases(event: Event) {
+  const detail = (event as CustomEvent<{ docs?: Record<string, string> }>).detail
+  const docAliases = detail?.docs
+  if (!docAliases || typeof docAliases !== 'object') return
+  const docTabs = useDocumentTabs()
+  for (const [localId, remoteId] of Object.entries(docAliases)) {
+    if (!localId || !remoteId || localId === remoteId) continue
+    data.migrateLocalDocId(localId, remoteId)
+    docTabs.replaceId(localId, remoteId)
+    if (route.query.doc === localId) {
+      docTabs.migratingDocFrom = localId
+      try {
+        await router.replace({ query: { ...route.query, doc: remoteId } })
+      } finally {
+        if (docTabs.migratingDocFrom === localId) docTabs.migratingDocFrom = null
+      }
+    }
+  }
+}
 let chatLinkChannel: BroadcastChannel | undefined
 async function acceptChatLink({ data: message, origin }: MessageEvent) {
   if (origin !== window.location.origin || message?.type !== CHAT_LINK_CHANNEL || !session.account
@@ -159,6 +179,8 @@ onBeforeUnmount(() => {
 if (localHost) {
   onMounted(() => window.addEventListener('wao-data-changed', refreshDesktop))
   onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
+  onMounted(() => window.addEventListener('wao-id-aliases', migrateDesktopAliases))
+  onBeforeUnmount(() => window.removeEventListener('wao-id-aliases', migrateDesktopAliases))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))
   onBeforeUnmount(() => window.removeEventListener('wao-local-quick', quickAction))
 }

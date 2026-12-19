@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import axios from "../../../wao-web/node_modules/axios/index.js";
 import { createLocalStore } from "./localStore";
 import { clone, create, type Row } from "./sync";
-import { installTransport, type Host } from "./transport";
+import { installTransport, upsertRemoteDocRow, type Host } from "./transport";
 
 function makeHost(localFirst = true) {
   const rows: Row[] = [];
@@ -331,5 +331,181 @@ describe("transport localFirst", () => {
       roomId: "r1",
       seqs: [10],
     });
+  });
+
+  it("localFirst 新建表格带合法空表基线，回放后保留别名前后编辑均不误报请先联网下载", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg) => {
+      throw new Error("unexpected network " + cfg.url);
+    });
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    // 1. 新建空白表格：默认标题为「未命名表格」且初始化合法 20x8 空表结构，不会因 document=null 被后端拒收
+    const created = await http.post("/api/docs", {
+      kbId: "kb1",
+      folderId: "fld1",
+      title: "",
+      pageType: "spreadsheet",
+    });
+    const localId = created.data.data.id as string;
+    expect(localId.startsWith("local-")).toBe(true);
+    expect(created.data.data.title).toBe("未命名表格");
+    expect(created.data.data.content?.document?.type).toBe("doc");
+
+    // 2. 紧接着修改标题（即使前端未修改单元格，传入无 document 的占位也不破坏合法表格结构）
+    const renamed = await http.patch(`/api/docs/${localId}`, {
+      title: "测试表格",
+      content: { version: 1, document: null, markdown: "" },
+      expectedRev: 1,
+    });
+    expect(renamed.data.data.title).toBe("测试表格");
+    expect(renamed.data.data.content?.document?.type).toBe("doc");
+
+    // 3. 模拟后台自动同步回放完所有 outbox（outbox 清空），replay 仍返回 aliases 与 createdPayloads
+    const summary = await host.domainStore!.replay(async (req) => {
+      if (req.method === "post" && req.url === "/api/docs") {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              id: "doc_sheet_real",
+              kbId: "kb1",
+              folderId: "fld1",
+              title: "未命名表格",
+              pageType: "spreadsheet",
+              rev: 1,
+              content: created.data.data.content,
+              bodyLoaded: true,
+              detailLoaded: true,
+            },
+          },
+        };
+      }
+      if (req.method === "patch" && req.url === "/api/docs/doc_sheet_real") {
+        return {
+          status: 200,
+          data: {
+            code: 0,
+            data: {
+              id: "doc_sheet_real",
+              kbId: "kb1",
+              folderId: "fld1",
+              title: "测试表格",
+              pageType: "spreadsheet",
+              rev: 2,
+              content: renamed.data.data.content,
+              bodyLoaded: true,
+              detailLoaded: true,
+            },
+          },
+        };
+      }
+      return { status: 404, data: { message: "not found" } };
+    });
+
+    expect(summary.synced).toBe(2);
+    expect(summary.aliases[localId]).toBe("doc_sheet_real");
+    expect(host.domainStore!.resolveAlias(localId)).toBe("doc_sheet_real");
+
+    // 4. 原地替换为真实远端 ID 行后，即使页面尚未切换 URL 仍用旧 localId 发起 PATCH，也通过别名解析成功，不误报「请先联网下载此内容」
+    await upsertRemoteDocRow(
+      host,
+      summary.createdPayloads![localId]!.data as Record<string, unknown>,
+      localId,
+    );
+    expect(host.rows.some((r) => r.value.id === "doc_sheet_real")).toBe(true);
+    expect(host.rows.some((r) => r.value.id === localId)).toBe(false);
+
+    const racePatch = await http.patch(`/api/docs/${localId}`, {
+      title: "测试表格-二次编辑",
+      expectedRev: 1,
+    });
+    expect(racePatch.data.data.id).toBe(localId);
+    expect(racePatch.data.data.title).toBe("测试表格-二次编辑");
+
+    const realPatch = await http.patch("/api/docs/doc_sheet_real", {
+      title: "测试表格-正式ID编辑",
+      expectedRev: 2,
+    });
+    expect(realPatch.data.data.id).toBe("doc_sheet_real");
+    expect(realPatch.data.data.title).toBe("测试表格-正式ID编辑");
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 在线新建画板与编辑未缓存远端文档时透传并写入本地基线，仅离线未缓存才提示联网下载", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg) => {
+      if (cfg.method === "post" && cfg.url === "/api/docs") {
+        return {
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              id: "doc_draw_1",
+              kbId: "kb1",
+              folderId: "fld1",
+              title: "未命名画板",
+              pageType: "drawing",
+              drawingId: "drw_1",
+              rev: 1,
+              bodyLoaded: true,
+              detailLoaded: true,
+            },
+          },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+        };
+      }
+      if (cfg.method === "patch" && cfg.url === "/api/docs/remote_sheet_9") {
+        return {
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              id: "remote_sheet_9",
+              kbId: "kb1",
+              folderId: "fld1",
+              title: "远端表格",
+              pageType: "spreadsheet",
+              rev: 3,
+              bodyLoaded: true,
+              detailLoaded: true,
+            },
+          },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+        };
+      }
+      throw new Error("unexpected " + cfg.url);
+    });
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    // 1. 新建知识库画板：在线透传创建 drawingId，并回写本地 rows
+    const drawRes = await http.post("/api/docs", {
+      kbId: "kb1",
+      folderId: "fld1",
+      title: "",
+      pageType: "drawing",
+    });
+    expect(drawRes.data.data.drawingId).toBe("drw_1");
+    expect(host.rows.some((r) => r.value.id === "doc_draw_1")).toBe(true);
+
+    // 2. 在线编辑尚未拉入 host.rows 的远端表格：透传保存并写入本地基线，不误报「请先联网下载此内容」
+    const remotePatch = await http.patch("/api/docs/remote_sheet_9", { title: "远端表格" });
+    expect(remotePatch.data.data.id).toBe("remote_sheet_9");
+    expect(host.rows.some((r) => r.value.id === "remote_sheet_9")).toBe(true);
+
+    // 3. 真正离线时编辑未缓存文档才报「请先联网下载此内容」
+    host.offline = true;
+    await expect(http.patch("/api/docs/never_cached_doc", { title: "离线" })).rejects.toThrow(
+      "请先联网下载此内容",
+    );
   });
 });

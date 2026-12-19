@@ -3,6 +3,11 @@ import type { DrawingFile, DrawingFileSummary, DrawingGroupIndex } from '@/api/d
 import type { Doc, KnowledgeBase, Task, Project } from '@/types'
 import type { AuthSession } from '@/api/auth'
 
+export interface UnsavedUpgradeSummary {
+  docs: Array<{ id: string; title: string; conflict: boolean; error: string }>
+  tasks: Array<{ id: string; title: string }>
+}
+
 export interface DesktopTaskStorage {
   copies: ReadonlyMap<string, string>
   put(key: string, raw: string): Promise<void>
@@ -310,7 +315,7 @@ declare global {
         current?: string; behind?: number; changes?: string[]; changeTimes?: number[]; changeAuthors?: string[]; problem?: string
       }
       restartUpdate(): Promise<void>
-      bindUpdateGuard(save?: () => Promise<boolean>): void
+      bindUpdateGuard(save?: () => Promise<boolean>, inspectUnsaved?: () => UnsavedUpgradeSummary): void
       sync?(reason?: string): Promise<void>
     }
   }

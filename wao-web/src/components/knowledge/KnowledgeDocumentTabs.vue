@@ -13,7 +13,8 @@ import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue
 defineProps<{ panelId: string; hidden?: boolean }>()
 const data = useDataStore(), session = useSessionStore()
 const router = useRouter(), route = useRoute(), visible = usePageVisibility()
-const { memory } = storeToRefs(useDocumentTabs())
+const docTabs = useDocumentTabs()
+const { memory } = storeToRefs(docTabs)
 const active = computed(() => typeof route.query.doc === 'string' ? route.query.doc : '')
 const busy = ref(false)
 const resolved = computed(() => data.loadStates.docs === 'loaded' && data.loadStates.knowledge === 'loaded')
@@ -52,7 +53,12 @@ async function close(id: string) {
     const list = tabs.value, index = list.findIndex(tab => tab.id === id)
     const neighbor = list[index + 1] ?? list[index - 1]
     const kb = data.docById(id)?.kbId
-    if (!await navigate(neighbor?.id ?? '') || memory.value !== state) return
+    docTabs.closingTabId = id
+    try {
+      if (!await navigate(neighbor?.id ?? '') || memory.value !== state) return
+    } finally {
+      if (docTabs.closingTabId === id) docTabs.closingTabId = null
+    }
     if (!neighbor && kb) forgetKnowledgeResume([session.account?.accountId, session.userId].join(':'), new Set([kb]))
   }
   state.ids = state.ids.filter(item => item !== id)

@@ -37,6 +37,8 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
+import { useDocumentTabs } from '@/stores/documentTabs'
+import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
 import { useDocPresence } from '@/composables/docPresence'
 import { openEditorSelectionTask } from '@/composables/editorSelectionTask'
 import { toast } from '@/composables/toast'
@@ -72,29 +74,163 @@ const drawingEditor = ref<InstanceType<typeof KnowledgeDrawing> | null>(null)
 const props = withDefaults(defineProps<{ navigationHidden?: boolean; narrow?: boolean }>(), {
   navigationHidden: false, narrow: undefined,
 })
+interface UnsavedLeavePrompt {
+  docId: string
+  title: string
+  reason: string
+  conflict: boolean
+  closingTab: boolean
+  closingKbId?: string
+  proceed: () => Promise<void> | void
+}
+const unsavedLeavePrompt = ref<UnsavedLeavePrompt | null>(null)
+const unsavedLeaveBusy = ref(false)
+const unsavedLeaveError = ref('')
+let bypassGuardDocId: string | null = null
+
 // 同库跳转会先替换内嵌编辑器，须在切换 docId 前等待当前画板或表格保存。
 async function flushEmbeddedEditor() {
   documentEditor.value?.flush?.()
   if (drawingEditor.value) await drawingEditor.value.flush()
   else await sheetEditor.value?.flush()
 }
-async function canSwitchDocument() {
+function openUnsavedLeavePrompt(
+  id: string,
+  reason: string,
+  conflict: boolean,
+  proceed?: () => Promise<void> | void,
+) {
+  const docTabs = useDocumentTabs()
+  const closingTab = docTabs.closingTabId === id
+  const current = data.docById(id)
+  const fallbackTitle = current?.pageType === 'spreadsheet'
+    ? '未命名表格'
+    : current?.pageType === 'drawing'
+      ? '未命名画板'
+      : '未命名文档'
+  unsavedLeaveError.value = ''
+  unsavedLeavePrompt.value = {
+    docId: id,
+    title: data.docOf(id).title || fallbackTitle,
+    reason,
+    conflict,
+    closingTab,
+    closingKbId: current?.kbId || kbId.value,
+    proceed: proceed ?? (() => undefined),
+  }
+}
+async function executeUnsavedLeave(prompt: UnsavedLeavePrompt) {
+  const docTabs = useDocumentTabs()
+  unsavedLeavePrompt.value = null
+  unsavedLeaveError.value = ''
+  bypassGuardDocId = prompt.docId
   try {
-    if (documentEditor.value?.hasPendingUploads?.()) throw new Error('附件正在上传，完成后再切换文档')
-    await flushEmbeddedEditor()
-    const id = docId.value
-    if (id && data.apiLive && data.docById(id) && (data.docConflicts[id] ||
-      (data.docPending(id) && (!await data.persistDocNow(id) || data.docPending(id))))) {
-      throw new Error('当前文档尚未保存，请先处理保存失败或版本冲突')
+    await prompt.proceed()
+    if (prompt.closingTab) {
+      docTabs.removeTab(prompt.docId)
+      if (!docTabs.memory.ids.length && prompt.closingKbId) {
+        forgetKnowledgeResume([session.account?.accountId, session.userId].join(':'), new Set([prompt.closingKbId]))
+      }
     }
+  } finally {
+    if (bypassGuardDocId === prompt.docId) bypassGuardDocId = null
+  }
+}
+async function retryUnsavedLeave() {
+  const prompt = unsavedLeavePrompt.value
+  if (!prompt || unsavedLeaveBusy.value) return
+  unsavedLeaveBusy.value = true
+  unsavedLeaveError.value = ''
+  try {
+    await flushEmbeddedEditor()
+    if (data.docPending(prompt.docId)) {
+      const ok = await data.persistDocNow(prompt.docId)
+      if (!ok || data.docPending(prompt.docId)) {
+        const msg = data.saveState(`doc:${prompt.docId}`).errorMessage
+        throw new Error(msg ? `保存失败：${msg}` : '仍未保存到服务器，本机草稿已保留')
+      }
+    }
+    await executeUnsavedLeave(prompt)
+  } catch (cause) {
+    unsavedLeaveError.value = cause instanceof Error ? cause.message : '仍未保存到服务器，本机草稿已保留'
+  } finally {
+    unsavedLeaveBusy.value = false
+  }
+}
+async function keepDraftAndLeave() {
+  const prompt = unsavedLeavePrompt.value
+  if (!prompt || unsavedLeaveBusy.value) return
+  unsavedLeaveBusy.value = true
+  try {
+    await data.flushLocalDocDraft(prompt.docId).catch(() => undefined)
+    await executeUnsavedLeave(prompt)
+  } finally {
+    unsavedLeaveBusy.value = false
+  }
+}
+async function discardDraftAndLeave() {
+  const prompt = unsavedLeavePrompt.value
+  if (!prompt || unsavedLeaveBusy.value) return
+  unsavedLeaveBusy.value = true
+  try {
+    await data.discardDocDraft(prompt.docId)
+    await executeUnsavedLeave(prompt)
+  } finally {
+    unsavedLeaveBusy.value = false
+  }
+}
+function dismissUnsavedLeave() {
+  if (unsavedLeaveBusy.value) return
+  unsavedLeavePrompt.value = null
+  unsavedLeaveError.value = ''
+}
+async function canSwitchDocument(proceed?: () => Promise<void> | void) {
+  const id = docId.value
+  const docTabs = useDocumentTabs()
+  if (id && (bypassGuardDocId === id || docTabs.migratingDocFrom === id)) {
+    unsavedLeavePrompt.value = null
+    return true
+  }
+  try {
+    if (documentEditor.value?.hasPendingUploads?.()) {
+      toast('附件正在上传，完成后再切换文档', 'ri-error-warning-line')
+      return false
+    }
+    await flushEmbeddedEditor()
+    if (id && data.apiLive && data.docById(id)) {
+      if (!data.hasActualDocChanges(id)) {
+        unsavedLeavePrompt.value = null
+        return true
+      }
+      if (data.docConflicts[id]) {
+        openUnsavedLeavePrompt(id, '服务器已有其他窗口保存的新版本，本机草稿尚未合并。', true, proceed)
+        return false
+      }
+      if (data.docPending(id) && (!await data.persistDocNow(id) || data.docPending(id))) {
+        const msg = data.saveState(`doc:${id}`).errorMessage
+        openUnsavedLeavePrompt(
+          id,
+          msg ? `保存失败：${msg}。本机草稿已保留。` : '当前文档尚未保存到服务器，本机草稿已保留。',
+          false,
+          proceed,
+        )
+        return false
+      }
+    }
+    unsavedLeavePrompt.value = null
     return true
   } catch (cause) {
-    toast(cause instanceof Error ? cause.message : '尚未保存，请重试后再切换', 'ri-error-warning-line')
+    const message = cause instanceof Error ? cause.message : '尚未保存，请重试后再切换'
+    if (id && proceed) {
+      openUnsavedLeavePrompt(id, message, Boolean(data.docConflicts[id]), proceed)
+    } else {
+      toast(message, 'ri-error-warning-line')
+    }
     return false
   }
 }
-onBeforeRouteLeave(canSwitchDocument)
-onBeforeRouteUpdate(canSwitchDocument)
+onBeforeRouteLeave(to => canSwitchDocument(async () => { await router.push(to.fullPath) }))
+onBeforeRouteUpdate(to => canSwitchDocument(async () => { await router.push(to.fullPath) }))
 const route = useRoute()
 const router = useRouter()
 const data = useDataStore()
@@ -198,7 +334,15 @@ watch(() => [route.query.locate, route.query.doc], () => {
 }, { immediate: true })
 const docId = ref<string | null>((route.query.doc as string) || null)
 let documentNavigationRequest = 0
-watch(docId, () => { tocOpen.value = false; focused.value = false; characterCount.value = 0; closeDirectory() })
+watch(docId, () => { tocOpen.value = false; focused.value = false; characterCount.value = 0; unsavedLeavePrompt.value = null; closeDirectory() })
+watch(
+  [() => unsavedLeavePrompt.value?.docId, () => unsavedLeavePrompt.value?.docId ? data.docConflicts[unsavedLeavePrompt.value.docId] : undefined, () => unsavedLeavePrompt.value?.docId ? data.docPending(unsavedLeavePrompt.value.docId) : false],
+  ([id, conflict, pending]) => {
+    if (id && !conflict && !pending && !unsavedLeaveBusy.value && pageType.value !== 'drawing') {
+      unsavedLeavePrompt.value = null
+    }
+  },
+)
 watch(isMobile, () => { mobileTocOpen.value = false; mobileDirectoryOpen.value = false })
 watch([() => session.account?.accountId, () => session.userId, pageVisible], () => { mobileTocOpen.value = false; mobileDirectoryOpen.value = false })
 watch(() => props.navigationHidden, hidden => { if (hidden) { mobileTocOpen.value = false; mobileDirectoryOpen.value = false } })
@@ -567,13 +711,13 @@ async function selectDoc(id: string, recordVisit = false) {
   closeDirectory()
   const request = ++documentNavigationRequest, generation = workspaceGeneration
   if (id === docId.value) return
-  if (!await canSwitchDocument()) return
+  if (!await canSwitchDocument(() => selectDoc(id, recordVisit))) return
   if (generation !== workspaceGeneration || request !== documentNavigationRequest) return
   flushCurrentDoc()
   docId.value = id
   const location = { query: { ...route.query, doc: id, locate: undefined } }
-  if (recordVisit) void router.push(location)
-  else void router.replace(location)
+  if (recordVisit) await router.push(location)
+  else await router.replace(location)
 }
 let preparingDocumentTask = false
 async function addSelectionToTask(text: string) {
@@ -1469,6 +1613,11 @@ async function retryDocSave() {
     toast(reason ? `${reason}；本机草稿保持完整` : '仍未保存到服务器，本机草稿保持完整', 'ri-error-warning-line')
   }
 }
+async function discardCurrentDocDraft() {
+  if (!docId.value) return
+  await data.discardDocDraft(docId.value)
+  toast('已放弃未保存的本机草稿', 'ri-check-line')
+}
 async function loadServerConflict() {
   if (docId.value && await data.useServerDoc(docId.value)) toast('已载入服务器版本', 'ri-refresh-line')
 }
@@ -1598,12 +1747,12 @@ function runDirectoryAction(node: DirectoryNode, action: string) {
 async function goHome() {
   mobileDirectoryOpen.value = false
   const request = ++documentNavigationRequest, generation = workspaceGeneration
-  if (!await canSwitchDocument()) return
+  if (!await canSwitchDocument(() => goHome())) return
   if (generation !== workspaceGeneration || request !== documentNavigationRequest) return
   flushCurrentDoc()
   docId.value = null
   const query = { ...route.query }; delete query.doc
-  void router.replace({ query })
+  await router.replace({ query })
 }
 function switchKb(targetKbId: string) {
   flushCurrentDoc()
@@ -2038,7 +2187,11 @@ onBeforeUnmount(() => { workspaceGeneration++ })
               <button class="primary" @click="keepConflictCopy">本机草稿另存副本</button>
             </div>
             <div v-else-if="docId && data.docDraftErrors[docId]" class="doc-draft-warning" role="alert"><i class="ri-error-warning-line"></i>浏览器暂时无法写入离线草稿；请保持页面打开，并在网络恢复后点击保存重试。</div>
-            <div v-if="saveFailed && currentSaveState?.errorMessage && docId && !data.docConflicts[docId]" class="doc-draft-warning" role="alert">保存失败：{{ currentSaveState.errorMessage }}。本机草稿已保留，可点击上方“重试”。</div>
+            <div v-if="saveFailed && currentSaveState?.errorMessage && docId && !data.docConflicts[docId]" class="doc-draft-warning" role="alert">
+              <span class="doc-draft-warning-text">保存失败：{{ currentSaveState.errorMessage }}。本机草稿已保留，可点击“重试”或放弃草稿。</span>
+              <button type="button" class="doc-draft-action" @click="retryDocSave">重试</button>
+              <button type="button" class="doc-draft-action danger" @click="discardCurrentDocDraft">放弃草稿</button>
+            </div>
 
             <KnowledgeSheet v-if="pageType === 'spreadsheet'" ref="sheetEditor" :document-id="docId ?? undefined" :content="bodyContent" :disabled="!!(docId && data.docConflicts[docId])" @change="onContentChange" />
             <KnowledgeDrawing v-else-if="pageType === 'drawing' && base?.drawingId" ref="drawingEditor" :key="base.drawingId" :drawing-id="base.drawingId" embedded external-title />
@@ -2281,6 +2434,22 @@ onBeforeUnmount(() => { workspaceGeneration++ })
     </SettingsDialogShell>
   </div>
   <SettingsDialogShell v-if="shortcutsOpen" title="文档快捷键" icon="ri-keyboard-line" width="520px" height="auto" appearance="compact" @close="shortcutsOpen = false"><dl class="document-shortcuts"><div v-for="shortcut in documentShortcuts" :key="shortcut[0]"><dt>{{ shortcut[1] }}</dt><dd><kbd>{{ shortcut[0] }}</kbd></dd></div></dl><template #footer><WaoButton @click="shortcutsOpen = false">知道了</WaoButton></template></SettingsDialogShell>
+  <SettingsDialogShell v-if="unsavedLeavePrompt" :title="unsavedLeavePrompt.closingTab ? '文档尚未保存，是否关闭页签？' : '文档尚未保存，是否离开当前页？'" icon="ri-error-warning-line" width="520px" height="auto" appearance="compact" :close-disabled="unsavedLeaveBusy" @close="dismissUnsavedLeave">
+    <div class="unsaved-leave-body">
+      <p class="unsaved-leave-doc">文档：<b>{{ unsavedLeavePrompt.title }}</b></p>
+      <p>{{ unsavedLeavePrompt.reason }}</p>
+      <p class="unsaved-leave-tip">选择「保留本机草稿并{{ unsavedLeavePrompt.closingTab ? '关闭' : '离开' }}」后，草稿会继续安全保存在本机，下次打开可继续处理；选择「放弃草稿」将丢弃当前未同步改动。</p>
+      <p v-if="unsavedLeaveError" class="dialog-error" role="alert">{{ unsavedLeaveError }}</p>
+    </div>
+    <template #footer>
+      <div class="unsaved-leave-actions">
+        <WaoButton :disabled="unsavedLeaveBusy" @click="dismissUnsavedLeave">留在此页</WaoButton>
+        <WaoButton variant="danger" :disabled="unsavedLeaveBusy" @click="discardDraftAndLeave">放弃草稿并{{ unsavedLeavePrompt.closingTab ? '关闭' : '离开' }}</WaoButton>
+        <WaoButton :disabled="unsavedLeaveBusy" @click="keepDraftAndLeave">保留本机草稿并{{ unsavedLeavePrompt.closingTab ? '关闭' : '离开' }}</WaoButton>
+        <WaoButton v-if="!unsavedLeavePrompt.conflict" variant="primary" :loading="unsavedLeaveBusy" @click="retryUnsavedLeave">重试保存</WaoButton>
+      </div>
+    </template>
+  </SettingsDialogShell>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   <ChatShareDialog v-if="chatSource" :key="chatSource.id" :source="chatSource" @close="chatSource = undefined" />
   <NoteShareDialog v-if="shareNoteId" :key="shareNoteId" :note-id="shareNoteId" :note="data.docs[shareNoteId]?.kbId === 'kb-notes'" :title="data.docs[shareNoteId]?.title" @close="shareNoteId = ''" />
@@ -2432,7 +2601,16 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .doc-conflict { display:flex; align-items:center; gap:10px; margin:0 0 14px; padding:11px 12px; border:1px solid color-mix(in srgb,var(--wao-danger-strong) 35%,var(--wao-line)); border-radius:10px; background:var(--wao-danger-bg); color:var(--wao-danger-strong); }
 .doc-conflict > i { font-size:20px; }.doc-conflict > span { min-width:0; flex:1; display:flex; flex-direction:column; }.doc-conflict small { color:var(--wao-text-2); }
 .doc-conflict button { min-height:30px; border:1px solid var(--wao-line-control); border-radius:7px; padding:0 10px; background:var(--wao-bg-card); color:var(--wao-text-2); cursor:pointer; white-space:nowrap; }.doc-conflict button.primary { border:0; background:var(--wao-primary); color:#fff; }
-.doc-draft-warning { display:flex; align-items:center; gap:7px; margin:0 0 12px; padding:9px 11px; border-radius:8px; background:var(--wao-danger-bg); color:var(--wao-danger-strong); font-size:var(--wao-font-caption); }
+.doc-draft-warning { display:flex; align-items:center; flex-wrap:wrap; gap:var(--wao-space-1); margin:0 0 var(--wao-space-2); padding:var(--wao-space-1) var(--wao-space-2); border-radius:var(--wao-radius-control); background:var(--wao-danger-bg); color:var(--wao-danger-strong); font-size:var(--wao-font-caption); }
+.doc-draft-warning-text { flex:1; min-width:0; }
+.doc-draft-action { border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-2); padding:var(--wao-space-1) var(--wao-space-2); font-size:var(--wao-font-caption); cursor:pointer; white-space:nowrap; }
+.doc-draft-action:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
+.doc-draft-action.danger { border-color:var(--wao-danger-line); color:var(--wao-danger-strong); }
+.unsaved-leave-body { display:flex; flex-direction:column; gap:var(--wao-space-1); padding:var(--wao-space-2) var(--wao-space-3); font-size:var(--wao-font-body); color:var(--wao-text); }
+.unsaved-leave-body p { margin:0; line-height:1.5; }
+.unsaved-leave-doc { color:var(--wao-text); }
+.unsaved-leave-tip { font-size:var(--wao-font-caption); color:var(--wao-text-2); }
+.unsaved-leave-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:var(--wao-space-1); }
 @media (max-width: 760px) { .doc-conflict { align-items:stretch; flex-wrap:wrap; }.doc-conflict > span { flex-basis:calc(100% - 34px); }.doc-conflict button { flex:1; } }
 
 /* 左栏 */

@@ -61,7 +61,10 @@ function recoverSession() {
 }
 onMounted(() => {
   stopPresence = presence.start()
-  window.waoDesktop?.bindUpdateGuard?.(createWorkspaceReloader({ ...saveOptions, saveOnly: true }))
+  window.waoDesktop?.bindUpdateGuard?.(
+    createWorkspaceReloader({ ...saveOptions, saveOnly: true }),
+    () => useDataStore().inspectUnsavedForUpgrade?.() ?? { docs: [], tasks: [] },
+  )
   window.addEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.addEventListener('wao-workspace-reload', reloadWorkspace)
   window.addEventListener('wao-open-chat', openChat)

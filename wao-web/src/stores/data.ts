@@ -1148,6 +1148,134 @@ export const useDataStore = defineStore('data', () => {
     return { base: d, title, text, blocks, content }
   }
 
+  /** 判断文档是否真的存在尚未落库的改动；空/等价草稿顺手清理，避免阻塞关闭或升级。 */
+  function hasActualDocChanges(id: string): boolean {
+    if (docConflicts[id]) return true
+    const edit = docEdits.value[id]
+    if (!edit) {
+      if (docDirty[id]) docDirty[id] = false
+      if (saveStates[`doc:${id}`]?.failed) delete saveStates[`doc:${id}`]
+      return false
+    }
+    const base = docs[id]
+    if (base) {
+      const titleSame = (edit.title ?? base.title) === base.title
+      const contentSame = JSON.stringify(edit.content ?? resolvedRichContent(base)) === JSON.stringify(resolvedRichContent(base))
+      if (titleSame && contentSame && !edit.sourceInputIds?.length) {
+        cancelLocalDocDraft(id)
+        clearTimeout(docPersistTimers[id])
+        const { [id]: _dropped, ...rest } = docEdits.value
+        docEdits.value = rest
+        docDirty[id] = false
+        delete docDraftErrors[id]
+        if (saveStates[`doc:${id}`]?.failed) delete saveStates[`doc:${id}`]
+        removeLegacyLocalDocDraft(docDraftStorageKey(), id)
+        void removeDocumentDraft(useSessionStore().userId || 'anonymous', id).catch(() => undefined)
+        return false
+      }
+    }
+    return true
+  }
+
+  /** 明确放弃当前文档的未保存草稿或冲突状态，解除保存失败/冲突阻塞。 */
+  async function discardDocDraft(id: string): Promise<void> {
+    clearTimeout(docPersistTimers[id])
+    cancelLocalDocDraft(id)
+    docEditSequences[id] = (docEditSequences[id] ?? 0) + 1
+    if (id in docEdits.value) {
+      const { [id]: _dropped, ...rest } = docEdits.value
+      docEdits.value = rest
+    }
+    docDirty[id] = false
+    delete docConflicts[id]
+    delete docDraftErrors[id]
+    delete saveStates[`doc:${id}`]
+    removeLegacyLocalDocDraft(docDraftStorageKey(), id)
+    await removeDocumentDraft(useSessionStore().userId || 'anonymous', id).catch(() => undefined)
+  }
+
+  /** 本机离线新建的 local-* 文档同步获得真实服务端 ID 后，平滑迁移内存草稿、目录与保存状态。 */
+  function migrateLocalDocId(localId: string, remoteId: string): boolean {
+    if (!localId || !remoteId || localId === remoteId) return false
+    const hadAny = Boolean(
+      docs[localId] ||
+      docEdits.value[localId] ||
+      docDirty[localId] ||
+      docConflicts[localId] ||
+      saveStates[`doc:${localId}`] ||
+      kbs.value.some(kb => kb.folders.some(folder => folder.docs.includes(localId))),
+    )
+    if (!hadAny) return false
+    if (docs[localId]) {
+      if (!docs[remoteId]) docs[remoteId] = { ...docs[localId]!, id: remoteId }
+      delete docs[localId]
+    }
+    for (const kb of kbs.value) {
+      for (const folder of kb.folders) {
+        const index = folder.docs.indexOf(localId)
+        if (index < 0) continue
+        if (folder.docs.includes(remoteId)) folder.docs.splice(index, 1)
+        else folder.docs.splice(index, 1, remoteId)
+      }
+    }
+    clearTimeout(docPersistTimers[localId])
+    cancelLocalDocDraft(localId)
+    if (docEdits.value[localId]) {
+      const moved = docEdits.value[localId]!
+      const { [localId]: _dropped, ...rest } = docEdits.value
+      docEdits.value = { ...rest, [remoteId]: docEdits.value[remoteId] ?? moved }
+      if (docs[remoteId]) scheduleLocalDocDraft(remoteId, docEdits.value[remoteId]!, docs[remoteId]!)
+    }
+    if (docDirty[localId]) {
+      docDirty[remoteId] = true
+      delete docDirty[localId]
+    }
+    if (localId in docConflicts) {
+      docConflicts[remoteId] = docConflicts[localId] ?? null
+      delete docConflicts[localId]
+    }
+    if (localId in docDraftErrors) {
+      docDraftErrors[remoteId] = docDraftErrors[localId]!
+      delete docDraftErrors[localId]
+    }
+    if (saveStates[`doc:${localId}`]) {
+      saveStates[`doc:${remoteId}`] = saveStates[`doc:${localId}`]!
+      delete saveStates[`doc:${localId}`]
+    }
+    removeLegacyLocalDocDraft(docDraftStorageKey(), localId)
+    void removeDocumentDraft(useSessionStore().userId || 'anonymous', localId).catch(() => undefined)
+    if (docDirty[remoteId] && apiLive.value && !docConflicts[remoteId]) {
+      clearTimeout(docPersistTimers[remoteId])
+      docPersistTimers[remoteId] = setTimeout(() => void persistDocNow(remoteId), 100)
+    }
+    return true
+  }
+
+  /** 汇总当前尚未同步到服务器的文档与任务，供桌面端升级拦截弹窗展示。 */
+  function inspectUnsavedForUpgrade() {
+    const docIds = [...new Set([...Object.keys(docEdits.value), ...Object.keys(docConflicts)])]
+    const unsavedDocs = docIds
+      .filter(id => hasActualDocChanges(id))
+      .map(id => {
+        const resolved = docOf(id)
+        const fallbackTitle = resolved.base.pageType === 'spreadsheet'
+          ? '未命名表格'
+          : resolved.base.pageType === 'drawing'
+            ? '未命名画板'
+            : '未命名文档'
+        return {
+          id,
+          title: resolved.title || fallbackTitle,
+          conflict: Boolean(docConflicts[id]),
+          error: saveState(`doc:${id}`).errorMessage,
+        }
+      })
+    const unsavedTasks = Object.keys(taskDrafts.value)
+      .filter(id => taskSaveState(id) === 'error' || Boolean(taskConflicts[id]))
+      .map(id => ({ id, title: taskById(id)?.title || '未命名任务' }))
+    return { docs: unsavedDocs, tasks: unsavedTasks }
+  }
+
   /** 放弃发生冲突的本机草稿并载入服务器版；只由用户明确操作触发。 */
   async function useServerDoc(id: string): Promise<boolean> {
     const remote = docConflicts[id]
@@ -2320,12 +2448,12 @@ export const useDataStore = defineStore('data', () => {
     if (taskIds.some(id => taskSaveState(id) === 'error')) return false
     // An in-flight document write may schedule a newer draft; drain until stable.
     for (let attempt = 0; attempt < 10; attempt++) {
-      const ids = Object.keys(docEdits.value)
+      const ids = Object.keys(docEdits.value).filter(id => hasActualDocChanges(id))
       if (!ids.length) return true
       const results = await Promise.all(ids.map(persistDocNow))
       if (results.some(result => !result)) return false
     }
-    return Object.keys(docEdits.value).length === 0
+    return Object.keys(docEdits.value).filter(id => hasActualDocChanges(id)).length === 0
   }
 
   /** 旧评论接口成功后刷新版本；请求期间的新输入一律保留原版本以便冲突保护。 */
@@ -3365,6 +3493,7 @@ export const useDataStore = defineStore('data', () => {
     areaById, projectById, taskById, tasksByProject, kbById, docById,
     isDocArchived, archivedDocsOf, areaColor,
     docEdits, docConflicts, docDraftErrors, setDocEdit, flushLocalDocDraft, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
+    hasActualDocChanges, discardDocDraft, migrateLocalDocId, inspectUnsavedForUpgrade,
     useServerDoc, saveDocConflictCopy,
     applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,

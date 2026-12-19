@@ -35,6 +35,7 @@ export function autoUpdate(options: {
   prepare: () => Promise<Release | null>;
   beforeSave?: () => Promise<boolean>;
   save: () => Promise<boolean>;
+  confirmSkipSave?: () => Promise<boolean>;
   withSavedWindows?: (install: () => Promise<void>) => Promise<void>;
   install: (version: string) => Promise<void>;
   wait?: () => Promise<boolean>;
@@ -215,7 +216,16 @@ export function autoUpdate(options: {
       if (run !== epoch) return;
       enter("save");
       reason = "当前内容尚未保存，请处理保存提示后重试。";
-      if (!(await options.save())) throw Error();
+      if (!(await options.save())) {
+        if (!options.confirmSkipSave) throw Error();
+        const proceed = await options.confirmSkipSave();
+        if (run !== epoch) return;
+        if (!proceed) {
+          state.message = "更新包已就绪，请处理未保存内容后再次升级。";
+          state.phase = "ready";
+          return;
+        }
+      }
       if (run !== epoch) return;
       if (!installed) {
         const install = async () => {

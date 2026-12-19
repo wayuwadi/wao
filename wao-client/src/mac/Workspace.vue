@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { upgradePrompt, windowNames, withSavedWindows } from "./uiWindows";
-import { localPreview } from "./transport";
+import { localPreview, upsertRemoteDocRow } from "./transport";
 import { drawingCache } from "./drawingCache";
 import { formatUpdateChangeAuthor, formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -304,9 +304,18 @@ const saving = ref(0),
   unsaved = new Map<string, Row>();
 let writes = Promise.resolve(),
   generation = 0;
+type UnsavedUpgradeSummary = {
+  docs: Array<{ id: string; title: string; conflict: boolean; error: string }>;
+  tasks: Array<{ id: string; title: string }>;
+};
 let saveWorkspace: (() => Promise<boolean>) | undefined;
-function bindUpdateGuard(save?: () => Promise<boolean>) {
+let inspectUnsavedWorkspace: (() => UnsavedUpgradeSummary) | undefined;
+function bindUpdateGuard(
+  save?: () => Promise<boolean>,
+  inspectUnsaved?: () => UnsavedUpgradeSummary,
+) {
   saveWorkspace = save;
+  inspectUnsavedWorkspace = inspectUnsaved;
 }
 const installedVersion = ref("");
 async function saveForUpdate() {
@@ -347,13 +356,18 @@ async function applyUi() {
   finally { document.body.inert = wasInert; applyingUi.value = false }
 }
 let approvedWindows: string[] = []
-async function askUpgrade(detail: string, title: string, force = false) {
+async function askUpgrade(
+  detail: string,
+  title: string,
+  force = false,
+  labels?: { cancelLabel?: string; confirmLabel?: string },
+) {
   const owner = generation
   await call("update_prompt", { show: true })
   try {
     if (owner !== generation || !updating.value) return false
     blocking.value?.close()
-    const confirmed = await ask(detail, title, force)
+    const confirmed = await ask(detail, title, force, labels)
     return confirmed && owner === generation
   } finally {
     await call("update_prompt", { show: false })
@@ -392,6 +406,30 @@ const updater = autoUpdate({
     return true
   },
   save: saveForUpdate,
+  confirmSkipSave: async () => {
+    const summary = inspectUnsavedWorkspace?.();
+    const docItems = (summary?.docs ?? []).map((item) => {
+      const status = item.conflict
+        ? "版本冲突"
+        : item.error
+          ? `保存失败：${item.error}`
+          : "尚未同步";
+      return `文档「${item.title}」（${status}）`;
+    });
+    const taskItems = (summary?.tasks ?? []).map((item) => `任务「${item.title}」`);
+    const items = [...docItems, ...taskItems];
+    const detail = failure.value
+      ? `本机加密库写入尚未完成（${failure.value}）。您可以先返回重试，或忽略此提示直接继续升级。`
+      : items.length
+        ? `以下内容尚未保存到服务器：${items.join("、")}。本机草稿已保留，升级重启后可继续处理。是否保留本机草稿并继续升级？`
+        : "当前仍有未确认保存的内容，本机草稿已尽量保留。您可以先返回处理，或保留本机草稿并继续升级。";
+    return askUpgrade(
+      detail,
+      "部分内容尚未保存，是否继续升级？",
+      true,
+      { cancelLabel: "返回处理", confirmLabel: "保留本机草稿并继续升级" },
+    );
+  },
   withSavedWindows: async (install) => {
     const owner = generation
     const current = windows ? [] : await call<string[]>("update_windows")
@@ -505,10 +543,19 @@ const promptText = ref("");
 let answer: ((ok: boolean) => void) | undefined;
 const upgradeTitle = ref("")
 const forceUpgrade = ref(false)
-function ask(text: string, title = "", force = false) {
+const decisionCancelLabel = ref("")
+const decisionConfirmLabel = ref("")
+function ask(
+  text: string,
+  title = "",
+  force = false,
+  labels?: { cancelLabel?: string; confirmLabel?: string },
+) {
   if (answer || !confirmation.value) return Promise.resolve(false);
   upgradeTitle.value = title;
   forceUpgrade.value = force;
+  decisionCancelLabel.value = labels?.cancelLabel || "";
+  decisionConfirmLabel.value = labels?.confirmLabel || "";
   promptText.value = text;
   confirmation.value.showModal();
   return new Promise<boolean>((resolve) => {
@@ -518,6 +565,8 @@ function ask(text: string, title = "", force = false) {
 function finishDecision(ok: boolean) {
   const resolve = answer;
   answer = undefined;
+  decisionCancelLabel.value = "";
+  decisionConfirmLabel.value = "";
   confirmation.value?.close();
   resolve?.(ok);
 }
@@ -1030,10 +1079,54 @@ async function sync(trigger: SyncTrigger = "write") {
       replayedCount = summary.synced;
       const aliasedLocalIds = Object.keys(summary.aliases);
       if (aliasedLocalIds.length) {
+        const replacedLocalIds = new Set<string>();
+        const replayedDocAliases: Record<string, string> = {};
+        for (const [localId, remoteId] of Object.entries(summary.aliases)) {
+          domainStore.rememberAlias(localId, remoteId);
+          const created = summary.createdPayloads?.[localId];
+          const existingLocal = rows.value.find((r) => r.value.id === localId);
+          if (
+            created?.domain === "docs" &&
+            created.data &&
+            typeof created.data === "object"
+          ) {
+            await upsertRemoteDocRow(
+              {
+                account: account.value,
+                rows: rows.value,
+                persist,
+                online: online.value,
+                offline: offline.value,
+                domainStore,
+                open,
+                lock,
+                preference,
+                sync,
+              },
+              created.data as Record<string, unknown>,
+              localId,
+            );
+            replacedLocalIds.add(localId);
+            replayedDocAliases[localId] = remoteId;
+          } else if (
+            existingLocal &&
+            (existingLocal.value.kind === "doc" || existingLocal.value.kind === "note")
+          ) {
+            replayedDocAliases[localId] = remoteId;
+          }
+        }
         const toPurge = rows.value
-          .filter((r) => !r.dirty && aliasedLocalIds.includes(r.value.id))
+          .filter(
+            (r) =>
+              !r.dirty &&
+              aliasedLocalIds.includes(r.value.id) &&
+              !replacedLocalIds.has(r.value.id),
+          )
           .map((r) => ({ ...r, purge: true }));
         if (toPurge.length) await store(toPurge);
+        if (Object.keys(replayedDocAliases).length) {
+          notifyIdAliases(replayedDocAliases);
+        }
         syncedFingerprints = {};
       }
       if (summary.synced > 0) syncedFingerprints = {};
@@ -1161,7 +1254,15 @@ async function sync(trigger: SyncTrigger = "write") {
                 ? "资源不可用"
                 : "请检查内容后重试";
           await store([{ ...live, blocked, flight: undefined }]);
-        } else await store(acknowledge(rows.value, live, result));
+        } else {
+          await store(acknowledge(rows.value, live, result));
+          if (live.value.id.startsWith("local-") && result.id && result.id !== live.value.id) {
+            domainStore.rememberAlias(live.value.id, result.id);
+            if (live.value.kind === "doc" || live.value.kind === "note") {
+              notifyIdAliases({ [live.value.id]: result.id });
+            }
+          }
+        }
       }
       if (pushedKind) {
         delete syncedFingerprints[kind];
@@ -1253,6 +1354,10 @@ async function sync(trigger: SyncTrigger = "write") {
 }
 function notifyWorkspace(kinds: Kind[]) {
   window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
+}
+function notifyIdAliases(docs: Record<string, string>) {
+  if (!Object.keys(docs).length) return;
+  window.dispatchEvent(new CustomEvent("wao-id-aliases", { detail: { docs } }));
 }
 let downloading = -1;
 const nowTick = ref(seconds());
@@ -2514,9 +2619,9 @@ defineExpose({
     <strong v-if="upgradeTitle">{{ upgradeTitle }}</strong>
     <p id="decision-detail">{{ promptText }}</p>
     <div class="decision-actions">
-      <WaoButton @click="finishDecision(false)">{{ upgradeTitle ? "稍后升级" : "取消" }}</WaoButton>
+      <WaoButton @click="finishDecision(false)">{{ decisionCancelLabel || (upgradeTitle ? "稍后升级" : "取消") }}</WaoButton>
       <WaoButton :variant="forceUpgrade ? 'danger' : upgradeTitle ? 'primary' : 'secondary'" @click="finishDecision(true)">
-        {{ forceUpgrade ? "强制升级" : upgradeTitle ? "保存并继续升级" : "确认继续" }}
+        {{ decisionConfirmLabel || (forceUpgrade ? "强制升级" : upgradeTitle ? "保存并继续升级" : "确认继续") }}
       </WaoButton>
     </div>
   </dialog>

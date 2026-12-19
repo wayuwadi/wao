@@ -42,6 +42,7 @@ export type ReplaySummary = {
   failed: number;
   stopped: boolean;
   aliases: Record<string, string>;
+  createdPayloads?: Record<string, { domain: string; data: unknown }>;
 };
 
 const OUTBOX_META_KEY = "_meta:outbox";
@@ -222,11 +223,31 @@ function formatByteSize(bytes: number): string {
 export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
   const cache = new Map<string, DomainCacheEntry>();
   let outbox: OutboxItem[] = [];
+  let sessionAliases: Record<string, string> = {};
   let listeners: Array<() => void> = [];
 
   const notify = () => {
     for (const listener of listeners) listener();
   };
+
+  function rememberAlias(localId: string, remoteId: string) {
+    if (!localId || !remoteId || localId === remoteId) return;
+    sessionAliases[localId] = remoteId;
+  }
+
+  function resolveAlias(id: string): string {
+    if (!id) return id;
+    const meta = readMeta();
+    let current = id;
+    const visited = new Set<string>();
+    while (!visited.has(current)) {
+      visited.add(current);
+      const next = meta.aliases[current] || sessionAliases[current];
+      if (!next || next === current) break;
+      current = next;
+    }
+    return current;
+  }
 
   function readMeta(): OutboxMeta {
     const entry = cache.get(OUTBOX_META_KEY)?.payload as OutboxMeta | undefined;
@@ -260,6 +281,7 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
   function reset() {
     cache.clear();
     outbox = [];
+    sessionAliases = {};
     notify();
   }
 
@@ -390,10 +412,12 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
       body: unknown;
       headers?: Record<string, string>;
     }) => Promise<SendResult>,
+    onCreated?: (localId: string, remoteId: string, domain: string, payloadData: unknown) => void,
   ): Promise<"ok" | "permanent" | "transient"> {
     const meta = readMeta();
-    const url = resolveUrl(item, meta.aliases);
-    const body = item.body == null ? undefined : rewriteAliases(item.body, meta.aliases);
+    const effectiveAliases = { ...sessionAliases, ...meta.aliases };
+    const url = resolveUrl(item, effectiveAliases);
+    const body = item.body == null ? undefined : rewriteAliases(item.body, effectiveAliases);
     const headers = meta.headers[item.id];
     try {
       const response = await send({ method: item.method, url, body, headers });
@@ -407,6 +431,8 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
         const localId = meta.localIds[item.id];
         if (localId && payloadData && typeof payloadData === "object" && typeof payloadData.id === "string") {
           meta.aliases[localId] = payloadData.id;
+          rememberAlias(localId, payloadData.id);
+          onCreated?.(localId, payloadData.id, item.domain, deepCopy(payloadData));
           await writeMeta(meta);
           if (item.domain === "vault") {
             const secrets = get<Record<string, string | null>>(VAULT_SECRETS_KEY);
@@ -461,9 +487,14 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     let synced = 0;
     let failed = 0;
     let stopped = false;
+    const replayedAliases: Record<string, string> = {};
+    const createdPayloads: Record<string, { domain: string; data: unknown }> = {};
     const queue = [...outbox];
     for (const item of queue) {
-      const outcome = await sendOne(item, send);
+      const outcome = await sendOne(item, send, (localId, remoteId, domain, payloadData) => {
+        replayedAliases[localId] = remoteId;
+        createdPayloads[localId] = { domain, data: payloadData };
+      });
       if (outcome === "ok") synced++;
       else if (outcome === "permanent") failed++;
       else {
@@ -472,8 +503,8 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
         break;
       }
     }
-    const aliases = readMeta().aliases;
-    return { synced, failed, stopped, aliases };
+    const aliases = { ...readMeta().aliases, ...replayedAliases };
+    return { synced, failed, stopped, aliases, createdPayloads };
   }
 
   async function retryOutbox(
@@ -1273,6 +1304,8 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     retryOutbox,
     discardOutbox,
     replay,
+    rememberAlias,
+    resolveAlias,
     readRoute,
     writeRoute,
     syncCacheFromResponse,

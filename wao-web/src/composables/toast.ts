@@ -2,13 +2,14 @@ import { reactive } from 'vue'
 
 export interface ToastItem {
   id: number
+  key?: string
   text: string
   icon: string
   tone: 'status' | 'error'
   action?: { label: string; run: () => Promise<void> | void }
   busy?: boolean
 }
-export interface ToastOptions { tone?: ToastItem['tone']; duration?: number; action?: ToastItem['action'] }
+export interface ToastOptions { key?: string; tone?: ToastItem['tone']; duration?: number; action?: ToastItem['action'] }
 const state = reactive({ items: [] as ToastItem[] })
 let seq = 0
 const timers = new Map<number, { remaining: number; started: number; timer?: ReturnType<typeof setTimeout>; pauses: Set<string> }>()
@@ -45,10 +46,32 @@ export function pauseToast(id: number, reason: 'pointer' | 'focus', paused: bool
 }
 /** Existing error icons opt into persistent alerts; other legacy calls retain their duration. */
 export function toast(text: string, icon = 'ri-information-line', options: ToastOptions = {}) {
-  const id = ++seq
   const tone = options.tone ?? (['ri-error-warning-line', 'ri-close-circle-line'].includes(icon) ? 'error' : 'status')
   const duration = options.duration ?? (tone === 'error' ? 0 : 2600)
-  state.items.push({ id, text, icon, tone, action: options.action })
+  const existing = state.items.find(item =>
+    options.key !== undefined
+      ? item.key === options.key
+      : !item.key && item.tone === tone && item.text === text && item.action?.label === options.action?.label,
+  )
+  if (existing) {
+    existing.text = text
+    existing.icon = icon
+    existing.tone = tone
+    existing.action = options.action
+    existing.busy = false
+    const prevTimer = timers.get(existing.id)
+    if (prevTimer?.timer !== undefined) clearTimeout(prevTimer.timer)
+    if (duration > 0) {
+      const pauses = prevTimer?.pauses ?? new Set<string>()
+      timers.set(existing.id, { remaining: duration, started: Date.now(), pauses })
+      schedule(existing.id)
+    } else {
+      timers.delete(existing.id)
+    }
+    return existing.id
+  }
+  const id = ++seq
+  state.items.push({ id, key: options.key, text, icon, tone, action: options.action })
   if (duration > 0) {
     timers.set(id, { remaining: duration, started: Date.now(), pauses: new Set() })
     schedule(id)
