@@ -37,6 +37,7 @@ import { CellSelection } from '@tiptap/pm/tables'
 import { NodeSelection, TextSelection, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import NoteImageNavigator from '@/components/notes/NoteImageNavigator.vue'
+import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 import { notePreviewImages, type NotePreviewImage } from '@/utils/notePreviewImages'
 import { imageDisplayName } from '@/utils/imageDisplayName'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -295,11 +296,21 @@ const emit = defineEmits<{
 
 function noteSourceContent(): NoteSourceContent { return { title: props.noteAiOrigin?.title ?? '', markdown: props.modelValue, document: editor.value?.getJSON() as RichDocNode ?? null, blocks: props.noteAiOrigin?.blocks ?? [], links: props.noteAiOrigin?.links ?? [] } }
 const previewImage = ref<{ src: string; alt: string } | null>(null)
+const imageLightbox = ref<HTMLElement | null>(null)
+const previewPhoto = ref<HTMLImageElement | null>(null)
+const {
+  rotation: previewRotation,
+  syncFitScale: syncPreviewRotationFit,
+  rotate: rotatePreview,
+  resetRotation: resetPreviewRotation,
+  imageStyle: previewImageStyle,
+} = useImagePreviewRotation({ container: imageLightbox, image: previewPhoto, padX: 64, padY: 150 })
 const galleryImages = ref<NotePreviewImage[]>([])
 const galleryIndex = ref(0)
 let navigatingGallery = false
 let galleryTrigger: HTMLElement | null = null
 watch(previewImage, async image => {
+  resetPreviewRotation()
   if (!image) { await nextTick(); if (galleryTrigger?.isConnected) galleryTrigger.focus({ preventScroll: true }); galleryTrigger = null; return }
   if (navigatingGallery) return
   galleryTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -4206,6 +4217,7 @@ onBeforeUnmount(() => {
     </div>
     <div
       v-if="previewImage"
+      ref="imageLightbox"
       class="image-lightbox"
       role="dialog"
       aria-modal="true"
@@ -4222,8 +4234,23 @@ onBeforeUnmount(() => {
       >
         <i class="ri-close-line"></i>
       </button>
-      <img :src="previewImage.src" :alt="previewImage.alt" />
-      <NoteImageNavigator :images="galleryImages" :index="galleryIndex" @change="changeGallery" />
+      <img
+        ref="previewPhoto"
+        :src="previewImage.src"
+        :alt="previewImage.alt"
+        :data-rotation="previewRotation"
+        :style="previewImageStyle"
+        @load="syncPreviewRotationFit"
+      />
+      <NoteImageNavigator
+        :images="galleryImages"
+        :index="galleryIndex"
+        rotatable
+        :rotation="previewRotation"
+        @change="changeGallery"
+        @rotate="rotatePreview"
+        @reset-rotation="resetPreviewRotation"
+      />
     </div>
     <div v-if="linkDialog" class="link-editor-popover" :style="{ left: `${linkDialog.x}px`, top: `${linkDialog.y}px`, zIndex: menuZIndex + 1 }" @keydown.esc.stop.prevent="linkDialog = null; editor?.commands.focus()">
       <form v-dialog-focus class="link-dialog" role="dialog" aria-labelledby="link-dialog-title" @submit.prevent="saveLink">
@@ -5641,4 +5668,5 @@ onBeforeUnmount(() => {
   .block-drag-handle { display: none; }
   .writing .md-body :deep(.tiptap[contenteditable="true"]) { font-size: var(--wao-font-reading); }
 }
+.image-lightbox img { transform-origin: center; }
 </style>

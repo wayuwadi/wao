@@ -16,6 +16,7 @@ import { latestNoteContent, type NoteDraftSnapshot } from '@/utils/latestNoteCon
 import { readNoteDraft, writeNoteDraft, removeNoteDraft } from '@/utils/noteDraftStorage'
 import NoteWidthSwitch from './NoteWidthSwitch.vue'
 import NoteImageNavigator from '@/components/notes/NoteImageNavigator.vue'
+import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 import NoteReadingImages from './NoteReadingImages.vue'
 import { useNoteImageMode } from '@/composables/noteImageMode'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
@@ -176,6 +177,16 @@ const draftImages = computed(() => notePreviewImages(content.value ?? { version:
 const activeImage = ref<number | null>(null)
 const imagesPanel = ref<{ locate: (index: number) => void } | null>(null)
 const imagePreview = ref<NotePreviewImage | null>(null)
+const draftLightbox = ref<HTMLElement | null>(null)
+const draftLightboxPhoto = ref<HTMLImageElement | null>(null)
+const {
+  rotation: draftRotation,
+  syncFitScale: syncDraftFit,
+  rotate: rotateDraft,
+  resetRotation: resetDraftRotation,
+  imageStyle: draftImageStyle,
+} = useImagePreviewRotation({ container: draftLightbox, image: draftLightboxPhoto, padX: 64, padY: 150 })
+watch(imagePreview, resetDraftRotation)
 const galleryImages = ref<NotePreviewImage[]>([])
 const galleryIndex = ref(0)
 function changeGallery(index: number) { galleryIndex.value = index; imagePreview.value = galleryImages.value[index] ?? null }
@@ -792,7 +803,7 @@ async function uploadFile(file: File, done: (item: FileItem | null) => void) {
         </template>
       </NoteComposerTags>
     </div>
-    <Teleport to="body"><div v-if="imagePreview" class="composer-image-lightbox" role="dialog" aria-modal="true" :aria-label="imagePreview.alt || '小记图片预览'" @click.self="closeDraftImage" @keydown="imagePreviewKeys"><button ref="imageClose" type="button" aria-label="关闭图片预览" @click="closeDraftImage"><i class="ri-close-line" aria-hidden="true"></i></button><img :src="imagePreview.src" :alt="imagePreview.alt" /><NoteImageNavigator :images="galleryImages" :index="galleryIndex" @change="changeGallery" /></div></Teleport>
+    <Teleport to="body"><div v-if="imagePreview" ref="draftLightbox" class="composer-image-lightbox" role="dialog" aria-modal="true" :aria-label="imagePreview.alt || '小记图片预览'" @click.self="closeDraftImage" @keydown="imagePreviewKeys"><button ref="imageClose" type="button" aria-label="关闭图片预览" @click="closeDraftImage"><i class="ri-close-line" aria-hidden="true"></i></button><img ref="draftLightboxPhoto" :src="imagePreview.src" :alt="imagePreview.alt" :data-rotation="draftRotation" :style="draftImageStyle" @load="syncDraftFit" /><NoteImageNavigator :images="galleryImages" :index="galleryIndex" rotatable :rotation="draftRotation" @change="changeGallery" @rotate="rotateDraft" @reset-rotation="resetDraftRotation" /></div></Teleport>
     <Teleport to="body">
       <div v-if="exitOpen" class="note-exit-mask" @keydown="exitKeys">
         <section class="note-exit-dialog" role="dialog" aria-modal="true" aria-label="保存修改并退出？">
@@ -1142,4 +1153,5 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 @media (pointer: coarse) {
   .quick-layout :deep(.composer-tags button), .quick-layout .save-note { min-height: 44px; min-width: 44px; }
 }
+.composer-image-lightbox > img { transform-origin: center; }
 </style>

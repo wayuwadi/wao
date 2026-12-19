@@ -6,6 +6,14 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import { copyOriginalImage } from '@/utils/imageClipboard'
 import { useConversations } from '@/stores/conversations'
 import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
+import {
+  buildPreviewTransform,
+  clampPreviewPan,
+  isQuarterTurn,
+  measureImageRotatedFitScale,
+  stepRotation,
+  type PreviewRotation,
+} from '@/utils/imagePreviewTransform'
 
 export interface ChatPhoto {
   source: string | File
@@ -91,6 +99,8 @@ function actions(event: MouseEvent) {
   void menu.value?.openAt(event, '图片', [
     ...(current.value.seq ? [{ id: 'locate', label: '定位到原消息', icon: 'ri-focus-3-line', run: locate }] : []),
     { id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', disabled: !canCopy.value, run: copyPhoto },
+    { id: 'rotate-left', label: '向左旋转 90°', icon: 'ri-anticlockwise-2-line', disabled: !canRotate.value, run: () => rotate(-90) },
+    { id: 'rotate-right', label: '向右旋转 90°', icon: 'ri-clockwise-2-line', disabled: !canRotate.value, run: () => rotate(90) },
     { id: 'fit', label: '适应窗口', icon: 'ri-fullscreen-line', run: reset },
     { id: 'save', label: '保存图片', icon: 'ri-download-2-line', disabled: !src.value, run: () => dialog.value?.querySelector<HTMLElement>('.save')?.click() },
   ])
@@ -99,13 +109,61 @@ function actions(event: MouseEvent) {
 const scale = ref(1)
 const x = ref(0)
 const y = ref(0)
-const transform = computed(() => `translate(${x.value}px, ${y.value}px) scale(${scale.value})`)
+const rotation = ref<PreviewRotation>(0)
+const fitScale = ref(1)
+const canRotate = computed(() => !!src.value && !failed.value)
+const effectiveScale = computed(() => scale.value * fitScale.value)
+const transform = computed(() =>
+  buildPreviewTransform({
+    x: x.value,
+    y: y.value,
+    scale: scale.value,
+    fitScale: fitScale.value,
+    rotation: rotation.value,
+    includeIdentity: true,
+  })!,
+)
 let drag: { id: number; startX: number; startY: number; x: number; y: number } | undefined
 let moved = false
-function reset() {
+function updateFitScale() {
+  if (!isQuarterTurn(rotation.value)) {
+    fitScale.value = 1
+    return
+  }
+  if (!photo.value || !dialog.value) {
+    fitScale.value = 1
+    return
+  }
+  const padX = Number.parseFloat(getComputedStyle(dialog.value).getPropertyValue('--wao-space-4')) || 32
+  const availableWidth = Math.max(1, dialog.value.clientWidth - padX)
+  const availableHeight = Math.max(1, dialog.value.clientHeight - 144)
+  fitScale.value = measureImageRotatedFitScale(photo.value, availableWidth, availableHeight, rotation.value)
+}
+function onPhotoLoad() {
+  updateFitScale()
+  pan(x.value, y.value)
+}
+function resetZoom() {
   drag = undefined
   scale.value = 1
   x.value = y.value = 0
+}
+function reset() {
+  resetZoom()
+  rotation.value = 0
+  fitScale.value = 1
+}
+function handleResize() {
+  resetZoom()
+  updateFitScale()
+}
+function rotate(delta: number) {
+  if (!canRotate.value) return
+  menu.value?.close()
+  drag = undefined
+  rotation.value = stepRotation(rotation.value, delta)
+  x.value = y.value = 0
+  updateFitScale()
 }
 watch(selected, (source, _, cleanup) => {
   reset()
@@ -120,12 +178,16 @@ watch(selected, (source, _, cleanup) => {
 function pan(left: number, top: number) {
   const image = photo.value
   if (!image || !dialog.value) return
-  const limit = (offset: number, size: number, viewport: number) => {
-    const max = Math.max(0, (size * scale.value - viewport) / 2)
-    return Math.max(-max, Math.min(max, offset))
-  }
-  x.value = limit(left, image.offsetWidth, dialog.value.clientWidth)
-  y.value = limit(top, image.offsetHeight, dialog.value.clientHeight)
+  const clamped = clampPreviewPan(left, top, {
+    rotation: rotation.value,
+    baseWidth: image.offsetWidth,
+    baseHeight: image.offsetHeight,
+    effectiveScale: effectiveScale.value,
+    viewportWidth: dialog.value.clientWidth,
+    viewportHeight: dialog.value.clientHeight,
+  })
+  x.value = clamped.x
+  y.value = clamped.y
 }
 function zoom(factor: number, event?: MouseEvent) {
   if (!photo.value || !dialog.value) return
@@ -165,7 +227,7 @@ function end(event: PointerEvent) {
 function toggle(event: MouseEvent) {
   if (moved) return
   if (scale.value === 1) zoom(2, event)
-  else reset()
+  else resetZoom()
 }
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || event.defaultPrevented || event.altKey ||
@@ -183,6 +245,13 @@ function keydown(event: KeyboardEvent) {
     case '+': case '=': zoom(1.25); break
     case '-': zoom(0.8); break
     case '0': reset(); break
+    case 'r': case 'R': rotate(event.shiftKey ? -90 : 90); break
+    case 'l': case 'L':
+      if (!event.shiftKey) rotate(-90)
+      else return
+      break
+    case '[': rotate(-90); break
+    case ']': rotate(90); break
     case 'Escape': emit('close'); break
     default: return
   }
@@ -194,15 +263,22 @@ function nativeCopy(event: ClipboardEvent) {
   event.preventDefault()
   void copyPhoto()
 }
+let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   dialog.value?.showModal()
   document.addEventListener('copy', nativeCopy)
-  window.addEventListener('resize', reset)
+  window.addEventListener('resize', handleResize)
+  if (dialog.value && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(handleResize)
+    resizeObserver.observe(dialog.value)
+  }
 })
 onBeforeUnmount(() => {
   alive = false
+  resizeObserver?.disconnect()
+  resizeObserver = undefined
   document.removeEventListener('copy', nativeCopy)
-  window.removeEventListener('resize', reset)
+  window.removeEventListener('resize', handleResize)
   if (dialog.value?.open) dialog.value.close()
 })
 </script>
@@ -214,10 +290,10 @@ onBeforeUnmount(() => {
       <button class="close" type="button" aria-label="关闭原图" title="关闭原图 (Esc)" autofocus @click="emit('close')">
         <i class="ri-close-line" />
       </button>
-      <img v-if="src && !failed" ref="photo" :key="src" :src="src" :alt="label" draggable="false" :style="{ transform }"
-        :class="{ zoomed: scale > 1 }" @error="failed = true" @pointerdown="start" @pointermove="slide"
+      <img v-if="src && !failed" ref="photo" :key="src" :src="src" :alt="label" draggable="false" :data-rotation="rotation" :style="{ transform }"
+        :class="{ zoomed: scale > 1 }" @load="onPhotoLoad" @error="failed = true" @pointerdown="start" @pointermove="slide"
         @pointerup="end" @pointercancel="drag = undefined" @click="toggle">
-      <p v-else-if="failed" role="alert">图片加载失败 <button type="button" @click="failed = false">重试</button></p>
+      <p v-else-if="failed" role="alert">图片加载失败 <button type="button" @click="failed = false; reset()">重试</button></p>
       <p v-else role="status">正在读取图片…</p>
       <footer>
         <span v-if="busy || notice" class="notice" role="status">{{ busy ? '正在查找图片…' : notice }}</span>
@@ -231,8 +307,11 @@ onBeforeUnmount(() => {
           </button>
           <span class="divider" />
           <button type="button" aria-label="缩小图片" title="缩小图片 (−)" :disabled="scale <= 0.1" @click="zoom(0.8)"><i class="ri-zoom-out-line" /></button>
-          <button type="button" class="ratio" aria-label="适应窗口" title="适应窗口 (0)" @click="reset">{{ Math.round(scale * 100) }}%</button>
+          <button type="button" class="ratio" aria-label="适应窗口" title="适应窗口并重置旋转 (0)" @click="reset">{{ Math.round(scale * 100) }}%</button>
           <button type="button" aria-label="放大图片" title="放大图片 (+)" :disabled="scale >= 16" @click="zoom(1.25)"><i class="ri-zoom-in-line" /></button>
+          <span class="divider" />
+          <button type="button" class="rotate-left" aria-label="向左旋转 90°" title="向左旋转 90° (L / Shift+R)" :disabled="!canRotate" @click="rotate(-90)"><i class="ri-anticlockwise-2-line" aria-hidden="true" /></button>
+          <button type="button" class="rotate-right" aria-label="向右旋转 90°" title="向右旋转 90° (R)" :disabled="!canRotate" @click="rotate(90)"><i class="ri-clockwise-2-line" aria-hidden="true" /></button>
           <span class="divider" />
           <button v-if="current?.seq" class="locate" type="button" aria-label="定位到原消息" title="定位到原消息" @click="locate"><i class="ri-focus-3-line" /></button>
           <button class="copy" type="button" aria-label="复制图片" title="复制图片 (⌘C / Ctrl+C)" :disabled="!canCopy" @click="copyPhoto"><i class="ri-file-copy-line" /></button>
@@ -272,6 +351,7 @@ onBeforeUnmount(() => {
 img {
   max-width: calc(100% - var(--wao-space-4));
   max-height: calc(100% - 144px);
+  transform-origin: center;
   touch-action: none;
   cursor: zoom-in;
 }
@@ -310,7 +390,7 @@ footer {
 .ratio { width: 60px; color: var(--wao-primary-text); font-weight: 550; }
 .notice, p { padding: var(--wao-space-1) var(--wao-space-2); font-size: var(--wao-font-help); }
 @media (max-width: 420px) {
-  .tools { flex-wrap: wrap; }
+  .tools { flex-wrap: wrap; border-radius: var(--wao-radius-modal); }
   .tools .save, .tools .locate, .tools .copy {
     position: fixed;
     top: var(--wao-space-2);

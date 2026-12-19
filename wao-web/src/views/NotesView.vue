@@ -17,6 +17,7 @@ import type { CompanionStage } from '@/api/noteAiCompanion'
 import NoteMediaCopyDialog from '@/components/notes/NoteMediaCopyDialog.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
 import NoteImageNavigator from '@/components/notes/NoteImageNavigator.vue'
+import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 import { useNoteWritingWidth } from '@/composables/noteWritingWidth'
 import { publishNoteTagChange, replaceCachedNoteTags, replaceTagNames, useNoteTagChanges } from '@/utils/noteTagChanges'
 import NoteAiSettingsDialog from '@/components/notes/NoteAiSettingsDialog.vue'
@@ -295,6 +296,15 @@ function openImageMenu(event: MouseEvent) {
   imageMenu.value = { src: target.dataset.fullSrc || target.currentSrc || target.src, x: event.clientX, y: event.clientY }
 }
 const lightbox = ref<HTMLElement | null>(null)
+const lightboxPhoto = ref<HTMLImageElement | null>(null)
+const {
+  rotation: lightboxRotation,
+  syncFitScale: syncLightboxFit,
+  rotate: rotateLightbox,
+  resetRotation: resetLightboxRotation,
+  imageStyle: lightboxImageStyle,
+} = useImagePreviewRotation({ container: lightbox, image: lightboxPhoto, padX: 64, padY: 150 })
+watch(previewImage, resetLightboxRotation)
 let imageTrigger: HTMLElement | null = null
 async function openImage(image: NotePreviewImage, event: MouseEvent, images: NotePreviewImage[] = readerImages.value, index?: number) {
   imageTrigger = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : event.target instanceof HTMLImageElement ? event.target : event.currentTarget instanceof HTMLElement ? event.currentTarget : null
@@ -1711,8 +1721,8 @@ onMounted(() => { void loadPins(); void loadTagColors() })
       <div v-if="previewImage" ref="lightbox" class="note-image-lightbox" role="dialog" aria-modal="true"
         :aria-label="previewImage.alt || '小记图片预览'" tabindex="-1" @click.self="closeImage" @keydown.esc.stop.prevent="closeImage" @keydown="trapReaderFocus($event, lightbox)" @contextmenu="openImageMenu">
         <button type="button" class="note-image-close" aria-label="关闭图片预览" @click="closeImage"><i class="ri-close-line"></i></button>
-        <img :src="previewImage.src" :alt="previewImage.alt">
-        <NoteImageNavigator :images="previewImages" :index="previewImageIndex" @change="changePreviewImage" />
+        <img ref="lightboxPhoto" :src="previewImage.src" :alt="previewImage.alt" :data-rotation="lightboxRotation" :style="lightboxImageStyle" @load="syncLightboxFit">
+        <NoteImageNavigator :images="previewImages" :index="previewImageIndex" rotatable :rotation="lightboxRotation" @change="changePreviewImage" @rotate="rotateLightbox" @reset-rotation="resetLightboxRotation" />
       </div>
     </Teleport>
   </main>
@@ -2255,4 +2265,5 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .gallery .notes-workspace .notes-list { padding-inline: var(--wao-space-1); }
   .note-stream .note-card { padding: var(--wao-space-2); }
 }
+.note-image-lightbox img { max-height: calc(100dvh - 150px); transform-origin: center; }
 </style>

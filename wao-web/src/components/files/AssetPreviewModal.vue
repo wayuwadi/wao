@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchFilePreview, fetchTextAsset } from '@/api/board'
 import FileReader from '@/components/reader/FileReader.vue'
 import type { Anchor } from '@/components/reader/fileText'
@@ -8,6 +8,8 @@ import { loadChatDocumentPreview } from '@/utils/chatFilePreview'
 import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import ImageRotateControls from '@/components/ui/ImageRotateControls.vue'
+import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 
 export type AssetPreview = {
   kind: 'markdown' | 'image' | 'html' | 'text' | 'video'
@@ -28,6 +30,20 @@ const error = ref('')
 const markdown = ref('')
 const mediaVersion = ref(0)
 const truncated = ref(false)
+const imageStage = ref<HTMLElement | null>(null)
+const previewImageEl = ref<HTMLImageElement | null>(null)
+const {
+  rotation,
+  syncFitScale,
+  rotate,
+  resetRotation,
+  imageStyle,
+} = useImagePreviewRotation({
+  container: imageStage,
+  image: previewImageEl,
+  padX: 32,
+  padY: 88,
+})
 const htmlSandbox = computed(() => props.asset.sourceType === 'MANUAL_UPLOAD'
   ? 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups'
   : 'allow-scripts allow-modals allow-popups')
@@ -84,6 +100,7 @@ async function load() {
   mediaVersion.value++
   copyStatus.value = ''
   truncated.value = false
+  resetRotation()
   if (props.asset.kind !== 'markdown' && props.asset.kind !== 'text') {
     if (!mediaUrl.value) error.value = '没有可预览的地址，请刷新资源列表后重试。'
     else if (props.asset.kind !== 'video') loading.value = true
@@ -124,6 +141,7 @@ function isCurrentMedia(event: Event) {
 function mediaLoaded(event: Event) {
   if (!isCurrentMedia(event)) return
   loading.value = false
+  void nextTick(syncFitScale)
 }
 function mediaFailed(event: Event) {
   if (!isCurrentMedia(event)) return
@@ -132,9 +150,34 @@ function mediaFailed(event: Event) {
     ? '图片未能加载，请检查网络或刷新资源列表后重试。'
     : '网页未能加载，请检查网络后重试。'
 }
+function onKeydown(event: KeyboardEvent) {
+  if (props.asset.kind !== 'image' || !mediaUrl.value || loading.value || error.value) return
+  if (event.isComposing || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+  const dialog = imageStage.value?.closest('[role="dialog"]')
+  if (!dialog || (document.activeElement && !dialog.contains(document.activeElement))) return
+  if (event.target instanceof Element && event.target.closest('input, textarea, select, summary, [role="menu"]')) return
+  if (event.key === 'r' || event.key === 'R') {
+    rotate(event.shiftKey ? -90 : 90)
+  } else if ((event.key === 'l' || event.key === 'L') && !event.shiftKey) {
+    rotate(-90)
+  } else if (event.key === '[') {
+    rotate(-90)
+  } else if (event.key === ']') {
+    rotate(90)
+  } else if (event.key === '0' && !event.shiftKey) {
+    resetRotation()
+  } else {
+    return
+  }
+  event.preventDefault()
+}
 watch(() => [props.asset.kind, props.asset.id, props.asset.url, props.asset.sourceType], load, { immediate: true })
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+})
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('keydown', onKeydown)
   stopRequest()
 })
 </script>
@@ -180,8 +223,31 @@ onBeforeUnmount(() => {
           </a>
         </template>
       </VideoPreviewPlayer>
-      <div v-else-if="asset.kind === 'image' && mediaUrl" v-show="!loading && !error" class="image-preview">
-        <img :key="mediaVersion" :data-preview-version="mediaVersion" :src="mediaUrl" :alt="asset.name" decoding="async" @load="mediaLoaded" @error="mediaFailed" />
+      <div
+        v-else-if="asset.kind === 'image' && mediaUrl"
+        v-show="!loading && !error"
+        ref="imageStage"
+        class="image-preview"
+        :class="{ rotated: rotation !== 0 }"
+      >
+        <img
+          ref="previewImageEl"
+          :key="mediaVersion"
+          :data-preview-version="mediaVersion"
+          :data-rotation="rotation"
+          :src="mediaUrl"
+          :alt="asset.name"
+          :style="imageStyle"
+          decoding="async"
+          @load="mediaLoaded"
+          @error="mediaFailed"
+        />
+        <ImageRotateControls
+          v-if="!loading && !error"
+          :rotation="rotation"
+          @rotate="rotate"
+          @reset="resetRotation"
+        />
       </div>
       <iframe
         v-else-if="asset.kind === 'html' && mediaUrl"
@@ -238,15 +304,16 @@ onBeforeUnmount(() => {
 .image-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--wao-space-1); }
 .image-actions span { font-size: var(--wao-font-help); color: var(--wao-text-3); overflow-wrap: anywhere; }
 .image-preview {
+  position: relative;
   flex: 1;
   min-height: 0;
-  padding: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-2) 72px;
   display: grid;
   place-items: center;
   background: var(--wao-bg-sub);
-  overflow: auto;
+  overflow: hidden;
 }
-.image-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.image-preview img { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; object-fit: contain; transform-origin: center; }
 .html-preview { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--wao-bg-card); }
 .video-download-link {
   display: inline-flex;

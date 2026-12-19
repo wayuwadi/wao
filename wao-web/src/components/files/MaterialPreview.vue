@@ -10,6 +10,8 @@ import type { Material } from '@/utils/materials'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import FileReader from '@/components/reader/FileReader.vue'
 import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
+import ImageRotateControls from '@/components/ui/ImageRotateControls.vue'
+import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 const Pdf = defineAsyncComponent(() => import('@/components/chat/ChatPdfPreview.vue'))
 type Received = {
   kind: 'received'
@@ -21,6 +23,21 @@ type Received = {
   blob: Blob
 }
 const props = defineProps<{ item: Material | Received; expanded?: boolean; initialPage?: number }>()
+const imageStage = ref<HTMLElement | null>(null)
+const previewImageEl = ref<HTMLImageElement | null>(null)
+const {
+  rotation,
+  syncFitScale,
+  rotate,
+  resetRotation,
+  imageStyle,
+} = useImagePreviewRotation({
+  container: imageStage,
+  image: previewImageEl,
+  padX: 32,
+  padY: 88,
+})
+watch(() => props.expanded, resetRotation)
 const objectUrl = ref('')
 function release() {
   if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
@@ -60,6 +77,7 @@ const blocked = computed(() => kind.value !== 'video' && (props.item.bytes ?? 0)
 async function load() {
   request?.abort()
   release()
+  resetRotation()
   doc.value = undefined
   error.value = ''
   loading.value = imageFailed.value = false
@@ -111,12 +129,26 @@ onBeforeUnmount(() => {
       :media-type="videoMediaType"
       :compact="!expanded"
     />
-    <img
-      v-else-if="objectUrl || kind === 'image'"
-      :src="objectUrl || (expanded ? item.url : item.thumb)"
-      :alt="item.name"
-      @error="imageFailed = true"
-    />
+    <template v-else-if="objectUrl || kind === 'image'">
+      <div v-if="expanded" ref="imageStage" class="material-image-stage">
+        <img
+          ref="previewImageEl"
+          :src="objectUrl || item.url"
+          :alt="item.name"
+          :data-rotation="rotation"
+          :style="imageStyle"
+          @load="syncFitScale"
+          @error="imageFailed = true"
+        />
+        <ImageRotateControls :rotation="rotation" @rotate="rotate" @reset="resetRotation" />
+      </div>
+      <img
+        v-else
+        :src="objectUrl || item.thumb"
+        :alt="item.name"
+        @error="imageFailed = true"
+      />
+    </template>
     <Pdf v-else-if="doc?.kind === 'pdf'" :bytes="doc.bytes" :initial-page="initialPage" />
     <template v-else-if="doc && 'text' in doc">
       <small v-if="'truncated' in doc && doc.truncated">仅显示部分内容</small>
@@ -163,6 +195,25 @@ img {
   object-fit: contain;
   width: 100%;
   height: 100%;
+}
+.material-image-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--wao-space-2) var(--wao-space-2) 72px;
+  overflow: hidden;
+}
+.material-image-stage img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  transform-origin: center;
 }
 pre {
   margin: 0;

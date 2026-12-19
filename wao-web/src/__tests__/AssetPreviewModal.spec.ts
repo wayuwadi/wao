@@ -158,6 +158,34 @@ describe('资源预览生命周期', () => {
     wrappers.splice(wrappers.indexOf(wrapper), 1)
   })
 
+  it('图片预览支持左右旋转 90°、连续归零、重置并在切换资源时归零', async () => {
+    const wrapper = preview({ kind: 'image', name: '旋转图.png', url: '/rotate.png' })
+    await wrapper.get('.image-preview img').trigger('load')
+    await flushPromises()
+    const img = () => wrapper.get('.image-preview img')
+    const reset = () => wrapper.get('[aria-label="重置旋转"]')
+    expect((reset().element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.get('[aria-label="向右旋转 90°"]').trigger('click')
+    expect(img().attributes('data-rotation')).toBe('90')
+    expect((reset().element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.get('[aria-label="向右旋转 90°"]').trigger('click')
+    await wrapper.get('[aria-label="向右旋转 90°"]').trigger('click')
+    await wrapper.get('[aria-label="向右旋转 90°"]').trigger('click')
+    expect(img().attributes('data-rotation')).toBe('0')
+
+    await wrapper.get('[aria-label="向左旋转 90°"]').trigger('click')
+    expect(img().attributes('data-rotation')).toBe('270')
+    await reset().trigger('click')
+    expect(img().attributes('data-rotation')).toBe('0')
+
+    await wrapper.get('[aria-label="向右旋转 90°"]').trigger('click')
+    expect(img().attributes('data-rotation')).toBe('90')
+    await wrapper.setProps({ asset: { kind: 'image', name: '第二张.png', url: '/rotate-2.png' } })
+    await flushPromises()
+    expect(img().attributes('data-rotation')).toBe('0')
+  })
+
   it('Markdown 读取失败可以重试，正文链接处于弹窗焦点循环内', async () => {
     vi.mocked(fetchFilePreview).mockRejectedValueOnce(new Error('预览暂时不可用'))
       .mockResolvedValueOnce(result('[查看说明](https://example.test/help)'))
