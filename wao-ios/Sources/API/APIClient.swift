@@ -5,7 +5,7 @@ enum HTTPMethod: String {
 }
 
 enum APIError: LocalizedError, Equatable {
-    case invalidConfiguration, invalidResponse, unauthorized, conflict
+    case invalidConfiguration, invalidResponse, unauthorized, conflict, notFound
     case server(String)
     var errorDescription: String? {
         switch self {
@@ -13,8 +13,24 @@ enum APIError: LocalizedError, Equatable {
         case .invalidResponse: return "无法读取返回内容，请刷新重试"
         case .unauthorized: return "登录已过期，请重新登录"
         case .conflict: return "小记已在别处更新。可保留草稿或另存为新小记。"
+        case .notFound: return "当前服务端暂不支持此功能"
         case .server(let message): return message
         }
+    }
+}
+
+extension Error {
+    var isNotFoundError: Bool {
+        if let apiError = self as? APIError {
+            switch apiError {
+            case .notFound: return true
+            case .server(let message):
+                return message.contains("接口不存在") || message.contains("功能已下线") || message.contains("HTTP 404")
+            default:
+                return false
+            }
+        }
+        return false
     }
 }
 
@@ -112,9 +128,11 @@ actor APIClient {
             throw APIError.unauthorized
         }
         if http.statusCode == 409 && path.hasPrefix("/api/docs/") { throw APIError.conflict }
+        if http.statusCode == 404 { throw APIError.notFound }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 && path == "/api/auth/session" { throw APIError.unauthorized }
             let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            if failure?.code == 40400 { throw APIError.notFound }
             throw APIError.server(failure?.message ?? "请求失败（HTTP \(http.statusCode)）")
         }
         return data
@@ -124,6 +142,7 @@ actor APIClient {
         guard let result = try? JSONDecoder().decode(Envelope<Value>.self, from: raw) else {
             throw APIError.invalidResponse
         }
+        if result.code == 40400 { throw APIError.notFound }
         guard result.code == 0 else { throw APIError.server(result.message ?? "操作失败") }
         if let value = result.data { return value }
         if let empty = EmptyResponse() as? Value { return empty }
@@ -153,9 +172,11 @@ actor APIClient {
         if http.statusCode == 304 {
             return (304, Data(), responseEtag ?? etag)
         }
+        if http.statusCode == 404 { throw APIError.notFound }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 && path == "/api/auth/session" { throw APIError.unauthorized }
             let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            if failure?.code == 40400 { throw APIError.notFound }
             throw APIError.server(failure?.message ?? "请求失败（HTTP \(http.statusCode)）")
         }
         return (http.statusCode, data, responseEtag)
@@ -449,10 +470,38 @@ extension APIClient {
 extension APIClient {
     // A null feed means this member has not connected the selected provider.
     func agendaFeed(_ source: CalendarSource, day: String) async throws -> CalendarFeed? {
-        let path = "/api/calendar/agenda/feeds/" + source.rawValue + "?from=\(day)&to=\(day)"
+        try await agendaFeed(source, from: day, to: day)
+    }
+
+    func agendaFeed(_ source: CalendarSource, from: String, to: String) async throws -> CalendarFeed? {
+        let path = "/api/calendar/agenda/feeds/" + source.rawValue + "?from=\(from)&to=\(to)"
         let raw = try await load(path, method: .get)
         let envelope = try JSONDecoder().decode(Envelope<CalendarFeed>.self, from: raw)
+        if envelope.code == 40400 { throw APIError.notFound }
         guard envelope.code == 0 else { throw APIError.invalidResponse }
         return envelope.data
+    }
+
+    /// Multi-source external calendar feeds endpoint (`GET /api/calendar/agenda/feeds?from=...&to=...`),
+    /// with graceful fallback to legacy `/feeds/{provider}` endpoints and silent 404 degradation.
+    func agendaFeeds(from: String, to: String) async throws -> [ExternalCalendarFeed] {
+        do {
+            let feeds: [ExternalCalendarFeed] = try await get("/api/calendar/agenda/feeds?from=\(from)&to=\(to)")
+            return feeds
+        } catch {
+            guard error.isNotFoundError else { throw error }
+            var fallback: [ExternalCalendarFeed] = []
+            for (index, source) in CalendarSource.allCases.enumerated() {
+                do {
+                    if let legacy = try await agendaFeed(source, from: from, to: to) {
+                        fallback.append(ExternalCalendarFeed.fromLegacy(source: source, feed: legacy, order: index))
+                    }
+                } catch {
+                    if error.isNotFoundError { continue }
+                    continue
+                }
+            }
+            return fallback
+        }
     }
 }

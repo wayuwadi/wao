@@ -175,6 +175,14 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/tasks"): return (200, todos)
         case ("GET", "/api/preferences/smart-list/items"): return (200, ["hidden":"0"])
         case ("GET", "/api/calendar/agenda"): return (200, agenda)
+        case ("GET", "/api/calendar/agenda/feeds"):
+            return (200, [[
+                "id":"feed-feishu", "provider":"FEISHU", "sourceType":"ICS_URL",
+                "name":"工作日历", "color":"#3370FF", "accountName":"Feishu",
+                "enabled":true, "sortOrder":0, "hideTitle":false,
+                "events":[["key":"demo", "title":"阅读分享","allDay":false,
+                           "start":"2026-12-16T14:30:00","end":"2026-12-16T15:30:00"] as Object]
+            ] as Object])
         case ("GET", "/api/calendar/agenda/feeds/FEISHU"):
             return (200, ["events":[["key":"demo", "title":"阅读分享","allDay":false,
                                      "start":"2026-12-16T14:30:00","end":"2026-12-16T15:30:00"] as Object]])

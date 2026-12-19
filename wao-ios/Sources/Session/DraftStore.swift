@@ -194,6 +194,21 @@ struct DraftStore {
         try write(trimmed, key: "cache-agenda-feeds")
     }
 
+    func cachedExternalFeeds() -> [String: [ExternalCalendarFeed]] {
+        guard let data = try? Data(contentsOf: file("cache-external-feeds")) else { return [:] }
+        return (try? JSONDecoder().decode([String: [ExternalCalendarFeed]].self, from: data)) ?? [:]
+    }
+
+    func storeCachedExternalFeeds(_ map: [String: [ExternalCalendarFeed]]) throws {
+        var trimmed = map
+        if trimmed.count > 16 {
+            let keepKeys = trimmed.keys.sorted().suffix(16)
+            let allowed = Set(keepKeys)
+            trimmed = trimmed.filter { allowed.contains($0.key) }
+        }
+        try write(trimmed, key: "cache-external-feeds")
+    }
+
     func cachedContacts() -> [Member]? {
         guard let data = try? Data(contentsOf: file("cache-contacts")) else { return nil }
         return try? JSONDecoder().decode([Member].self, from: data)

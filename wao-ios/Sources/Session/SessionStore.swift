@@ -185,6 +185,7 @@ final class Workspace: ObservableObject {
     @Published var loadedTodos = false
     @Published var contacts: [Member] = []
     @Published private(set) var agendaRevision = 0
+    @Published private(set) var externalFeedsRevision = 0
     @Published private(set) var pendingSyncOps: [PendingSyncOp] = []
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
@@ -210,6 +211,7 @@ final class Workspace: ObservableObject {
     private var serverAgendaByDay: [String: [AgendaItem]] = [:]
     private var agendaByDay: [String: [AgendaItem]] = [:]
     private var agendaFeeds: [String: CalendarFeed] = [:]
+    private var externalFeedsByRange: [String: [ExternalCalendarFeed]] = [:]
     private var persistedInboxRooms: [Room] = []
     private var persistedInboxPeople: [Inbox.Person] = []
 
@@ -264,6 +266,7 @@ final class Workspace: ObservableObject {
             agendaByDay[day] = PendingSyncOp.applyAgenda(ops: ops, to: items, day: day)
         }
         agendaFeeds = drafts.cachedAgendaFeeds()
+        externalFeedsByRange = drafts.cachedExternalFeeds()
         contacts = drafts.cachedContacts() ?? []
         botsByRoom = drafts.cachedBots()
 
@@ -389,6 +392,39 @@ final class Workspace: ObservableObject {
             agendaFeeds.removeValue(forKey: drop)
         }
         try? drafts.storeCachedAgendaFeeds(agendaFeeds)
+    }
+
+    func cachedAgendaDays(_ days: [String]) -> [String: [AgendaItem]] {
+        var result: [String: [AgendaItem]] = [:]
+        for day in days {
+            if let items = cachedAgenda(day) {
+                result[day] = items
+            }
+        }
+        return result
+    }
+
+    func cachedExternalFeeds(from: String, to: String) -> [ExternalCalendarFeed] {
+        let key = "\(from):\(to)"
+        if let exact = externalFeedsByRange[key] { return exact }
+        // Fall back to any cached range that covers [from, to], or the latest cached list for source discovery.
+        for (rangeKey, feeds) in externalFeedsByRange {
+            let parts = rangeKey.split(separator: ":")
+            if parts.count == 2, String(parts[0]) <= from, String(parts[1]) >= to {
+                return feeds
+            }
+        }
+        return externalFeedsByRange.sorted(by: { $0.key > $1.key }).first?.value ?? []
+    }
+
+    func storeExternalFeeds(_ feeds: [ExternalCalendarFeed], from: String, to: String) {
+        let key = "\(from):\(to)"
+        externalFeedsByRange[key] = feeds
+        if externalFeedsByRange.count > 16, let drop = externalFeedsByRange.keys.sorted().first(where: { $0 != key }) {
+            externalFeedsByRange.removeValue(forKey: drop)
+        }
+        try? drafts.storeCachedExternalFeeds(externalFeedsByRange)
+        externalFeedsRevision += 1
     }
 
     // MARK: - Message Conversion Badges
@@ -1088,6 +1124,41 @@ final class Workspace: ObservableObject {
             storeAgenda(result, for: day)
             return nil
         } catch {
+            if error.isNotFoundError { return nil }
+            return error
+        }
+    }
+
+    @discardableResult
+    func refreshAgendaRange(days: [String]) async -> Error? {
+        guard let from = days.first, let to = days.last else { return nil }
+        do {
+            let items = try await api.agenda(from: from, to: to)
+            guard !Task.isCancelled else { return nil }
+            for day in days {
+                let matched = items.filter { PendingSyncOp.agendaMatches(entry: $0.entry, occurrence: $0.occurrence, day: day) }
+                serverAgendaByDay[day] = matched
+                agendaByDay[day] = PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: matched, day: day)
+            }
+            trimAgendaCache(keeping: from)
+            try? drafts.storeCachedAgenda(serverAgendaByDay)
+            agendaRevision += 1
+            return nil
+        } catch {
+            if error.isNotFoundError { return nil }
+            return error
+        }
+    }
+
+    @discardableResult
+    func refreshExternalFeeds(from: String, to: String) async -> Error? {
+        do {
+            let feeds = try await api.agendaFeeds(from: from, to: to)
+            guard !Task.isCancelled else { return nil }
+            storeExternalFeeds(feeds, from: from, to: to)
+            return nil
+        } catch {
+            if error.isNotFoundError { return nil }
             return error
         }
     }
