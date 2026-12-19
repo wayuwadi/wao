@@ -3171,6 +3171,144 @@ describe('统一编辑器分栏与链接', () => {
     expect(e.getMarkdown()).toContain('右栏内容')
     w.unmount()
   })
+  it('可在栏间位置插入新分栏，并支持拖拽调宽、均分与 Markdown 往返恢复', async () => {
+    const document: RichDocNode = {
+      type: 'doc',
+      content: [{
+        type: 'columns',
+        content: ['左栏', '右栏'].map(text => ({
+          type: 'column',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+        })),
+      }],
+    }
+    const w = await mountEditor({ modelValue: '', document, advanced: true, markdownLayout: true })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+
+    // 点击栏间「在此插入一栏」，新栏插在左栏和右栏之间
+    await w.get('[aria-label="在此插入一栏"]').trigger('click')
+    const cols = ((e.getJSON() as import('@tiptap/core').JSONContent).content![0]!.content ?? [])
+    expect(cols).toHaveLength(3)
+    expect(cols[0]!.content![0]!.content![0]!.text).toBe('左栏')
+    expect(cols[1]!.content![0]!.content).toBeUndefined()
+    expect(cols[2]!.content![0]!.content![0]!.text).toBe('右栏')
+
+    // 模拟拖拽第一条分隔线调整列宽，并在 Markdown 中持久化
+    const grid = w.get('.editor-columns-content').element as HTMLElement
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue({
+      width: 624, height: 100, top: 0, left: 0, right: 624, bottom: 100, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const gutter = w.findAll('.column-gutter:not(.column-gutter-end)')[0]!
+    gutter.element.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 200, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 260, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('pointerup', { clientX: 260, bubbles: true }))
+    await nextTick()
+
+    const resizedAttrs = e.getJSON().content![0]!.attrs as { colwidth?: number[] }
+    expect(resizedAttrs.colwidth).toHaveLength(3)
+    expect(resizedAttrs.colwidth![0]).toBeGreaterThan(40)
+    const markdown = e.getMarkdown()
+    expect(markdown).toContain('data-column-widths=')
+
+    // 双击分隔线恢复均分列宽
+    await gutter.trigger('dblclick')
+    expect((e.getJSON().content![0]!.attrs as { colwidth?: number[] | null }).colwidth).toBeNull()
+    w.unmount()
+
+    // 从序列化后的 Markdown 重开仍恢复自定义列宽
+    const reopened = await mountEditor({ modelValue: markdown, advanced: true, markdownLayout: true })
+    const restored = (reopened.vm as unknown as { editor: Editor }).editor
+    const restoredAttrs = restored.getJSON().content![0]!.attrs as { colwidth?: number[] }
+    expect(restoredAttrs.colwidth).toHaveLength(3)
+    expect(restoredAttrs.colwidth![0]).toBeGreaterThan(40)
+    reopened.unmount()
+  })
+  it('斜线菜单支持拼音首字母检索分栏（f / fl / fl3），并可直接插入三栏或四栏', async () => {
+    const w = await mountEditor({ modelValue: '', advanced: true })
+    const vm = w.vm as unknown as {
+      editor: Editor
+      slashQuery: string
+      filteredSlashActions: { id: string; label: string; shortcut?: string }[]
+      chooseSlash: (action: { id: string }) => void
+    }
+    vm.slashQuery = 'f'
+    await nextTick()
+    expect(vm.filteredSlashActions.map(item => item.id)).toEqual(expect.arrayContaining(['columns-2', 'columns-3', 'columns-4', 'file', 'divider']))
+
+    vm.slashQuery = 'fl3'
+    await nextTick()
+    expect(vm.filteredSlashActions.map(item => item.id)).toEqual(['columns-3'])
+    vm.chooseSlash(vm.filteredSlashActions[0]!)
+    await nextTick()
+    const doc = vm.editor.getJSON() as import('@tiptap/core').JSONContent
+    expect(doc.content![0]!.type).toBe('columns')
+    expect(doc.content![0]!.content).toHaveLength(3)
+    w.unmount()
+  })
+  it('表格悬停列缝与行缝显示蓝色加号并支持中间快速插列和插行', async () => {
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = (() => null) as typeof document.elementFromPoint
+    try {
+      const w = await mountEditor({
+        modelValue: '<table><tr><th><p>A1</p></th><th><p>B1</p></th></tr><tr><td><p>A2</p></td><td><p>B2</p></td></tr></table>',
+        advanced: true,
+        markdownLayout: true,
+      })
+      const table = w.get('table').element as HTMLTableElement
+      const rows = [...table.querySelectorAll('tr')]
+      const cells = [...table.querySelectorAll<HTMLTableCellElement>('th, td')]
+
+      vi.spyOn(table, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 100, right: 300, bottom: 180, width: 200, height: 80, x: 100, y: 100, toJSON: () => ({}),
+      })
+      vi.spyOn(rows[0]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40, x: 100, y: 100, toJSON: () => ({}),
+      })
+      vi.spyOn(rows[1]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 140, right: 300, bottom: 180, width: 200, height: 40, x: 100, y: 140, toJSON: () => ({}),
+      })
+      vi.spyOn(cells[0]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 100, right: 200, bottom: 140, width: 100, height: 40, x: 100, y: 100, toJSON: () => ({}),
+      })
+      vi.spyOn(cells[1]!, 'getBoundingClientRect').mockReturnValue({
+        left: 200, top: 100, right: 300, bottom: 140, width: 100, height: 40, x: 200, y: 100, toJSON: () => ({}),
+      })
+      vi.spyOn(cells[2]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 140, right: 200, bottom: 180, width: 100, height: 40, x: 100, y: 140, toJSON: () => ({}),
+      })
+      vi.spyOn(cells[3]!, 'getBoundingClientRect').mockReturnValue({
+        left: 200, top: 140, right: 300, bottom: 180, width: 100, height: 40, x: 200, y: 140, toJSON: () => ({}),
+      })
+
+      // 悬停在第一列与第二列中间缝隙（x = 200, y = 104），点击「在此插入一列」
+      cells[0]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 104, bubbles: true }))
+      await nextTick()
+      const colBtn = document.querySelector<HTMLButtonElement>('.table-quick-add[aria-label="在此插入一列"]')
+      expect(colBtn).not.toBeNull()
+      colBtn!.click()
+      await nextTick()
+      expect(w.findAll('tr')[0]!.findAll('th')).toHaveLength(3)
+
+      // 悬停在第一行与第二行中间缝隙（x = 106, y = 140），点击「在此插入一行」
+      const updatedRows = [...table.querySelectorAll('tr')]
+      vi.spyOn(updatedRows[0]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40, x: 100, y: 100, toJSON: () => ({}),
+      })
+      vi.spyOn(updatedRows[1]!, 'getBoundingClientRect').mockReturnValue({
+        left: 100, top: 140, right: 300, bottom: 180, width: 200, height: 40, x: 100, y: 140, toJSON: () => ({}),
+      })
+      updatedRows[0]!.querySelector('th')!.dispatchEvent(new MouseEvent('mousemove', { clientX: 106, clientY: 140, bubbles: true }))
+      await nextTick()
+      const rowBtn = document.querySelector<HTMLButtonElement>('.table-quick-add[aria-label="在此插入一行"]')
+      expect(rowBtn).not.toBeNull()
+      rowBtn!.click()
+      await nextTick()
+      expect(w.findAll('tr')).toHaveLength(3)
+      w.unmount()
+    } finally {
+      document.elementFromPoint = originalElementFromPoint
+    }
+  })
   it('没有选中文字也能用快捷键插入链接，裸域名自动补全并可修改文字', async () => {
     const w = await mountEditor({modelValue:'',advanced:true,markdownLayout:true,linkControls:true})
     const e = (w.vm as unknown as {editor:Editor}).editor

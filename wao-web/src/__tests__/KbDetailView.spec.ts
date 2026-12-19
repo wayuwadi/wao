@@ -1604,4 +1604,53 @@ describe('知识库详情目录体验', () => {
     expect(add).toHaveBeenLastCalledWith('k3', expect.any(String), undefined, 'drawing')
   })
 
+  it('文档目录路径合并到顶部面包屑，移除正文重复路径并支持点击跳转到上级目录或文档', async () => {
+    const data = useDataStore(pinia)
+    const library = data.kbById('k3')!
+    const rootFolder = library.folders[0]!
+    const subFolder = { id: 'f-sub', name: '开发部署', docs: ['d8'] }
+    library.folders.push(subFolder)
+    rootFolder.docs = rootFolder.docs.filter(id => id !== 'd8')
+    library.directory = {
+      [`f:${subFolder.id}`]: `f:${rootFolder.id}`,
+      'd:d7': `f:${subFolder.id}`,
+      'd:d8': 'd:d7',
+    }
+
+    const wrapper = await mountView('/kb/k3?doc=d8', true, true)
+
+    // 正文上方不再重复渲染独立目录路径
+    expect(wrapper.find('.document-path').exists()).toBe(false)
+
+    // 顶部面包屑按「知识库 > 根目录 > 子目录 > 上级文档 > 当前文档」顺序展示
+    const links = wrapper.findAll('.doc-location .breadcrumb-link')
+    expect(links.map(item => item.text())).toEqual([library.name, rootFolder.name, subFolder.name, data.docs.d7!.title])
+    expect(wrapper.get('.doc-location .document-name').text()).toBe(data.docs.d8!.title)
+    expect(wrapper.get('.doc-location').attributes('title')).toBe(
+      `${library.name} / ${rootFolder.name} / ${subFolder.name} / ${data.docs.d7!.title} / ${data.docs.d8!.title}`,
+    )
+
+    // 收起左侧目录后点击顶部文件夹路径，展开目录并定位高亮到该文件夹
+    await wrapper.get('.directory-toggle').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#kb-directory').isVisible()).toBe(false)
+    await links[2]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#kb-directory').isVisible()).toBe(true)
+    const folderNode = wrapper.get(`[data-node="f:${subFolder.id}"]`)
+    expect(document.activeElement).toBe(folderNode.element)
+    expect(wrapper.get(`[data-directory-key="f:${subFolder.id}"]`).classes()).toContain('located')
+
+    // 点击顶部上级文档路径，直接跳转到该上级文档
+    await links[3]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value.query.doc).toBe('d7')
+    expect(wrapper.get('.doc-location .document-name').text()).toBe(data.docs.d7!.title)
+
+    // 点击顶部知识库名称，返回知识库首页
+    await wrapper.get('.doc-location .library-name').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value.query.doc).toBeUndefined()
+  })
+
 })

@@ -457,8 +457,10 @@ function pinOutlineFromMini() {
   miniOutlineHover.value = false
   if (!outlineVisible.value) toggleOutline()
 }
-onBeforeUnmount(() => clearTimeout(miniOutlineTimer))
+onBeforeUnmount(() => { clearTimeout(miniOutlineTimer); clearTimeout(locatedNodeTimer) })
 const parentMap = computed(() => kb.value ? directoryParents(kb.value) : {})
+const locatedNodeKey = ref('')
+let locatedNodeTimer: ReturnType<typeof setTimeout> | undefined
 const docBreadcrumb = computed(() => {
   const path: { key: string; title: string; id: string; document: boolean }[] = []
   const visited = new Set<string>()
@@ -466,19 +468,34 @@ const docBreadcrumb = computed(() => {
   while (key && !visited.has(key)) {
     visited.add(key)
     const id = key.slice(2), document = key.startsWith('d:')
-    path.unshift({ key, id, document, title: document ? documentTitle(id) : kb.value?.folders.find(folder => folder.id === id)?.name ?? '' })
+    const title = document ? documentTitle(id) : kb.value?.folders.find(folder => folder.id === id)?.name ?? ''
+    if (title) path.unshift({ key, id, document, title })
     key = parentMap.value[key]
   }
   return path
 })
+const docLocationTitle = computed(() => {
+  if (!kb.value || !doc.value) return ''
+  return [kb.value.name, ...docBreadcrumb.value.map(item => item.title), doc.value.title || '未命名文档'].filter(Boolean).join(' / ')
+})
 async function goBreadcrumb(item: { key: string; id: string; document: boolean }) {
-  if (item.document) { await selectDoc(item.id); return }
+  if (item.document) { await selectDoc(item.id, true); return }
   focused.value = false
   if (!isMobile.value) directoryCollapsed.value = false
-  mobileDirectoryOpen.value = isMobile.value; treeQuery.value = ''; folderOpen[item.key] = true
+  mobileDirectoryOpen.value = isMobile.value
+  treeQuery.value = ''
+  let key: string | undefined = item.key
+  const visited = new Set<string>()
+  while (key && !visited.has(key)) {
+    visited.add(key)
+    folderOpen[key] = true
+    key = parentMap.value[key]
+  }
+  locatedNodeKey.value = item.key
+  clearTimeout(locatedNodeTimer)
+  locatedNodeTimer = setTimeout(() => { if (locatedNodeKey.value === item.key) locatedNodeKey.value = '' }, 1600)
   await nextTick()
-  const target = Array.from(treeElement.value?.querySelectorAll<HTMLButtonElement>('[data-node]') ?? []).find(node => node.dataset.node === item.key)
-  target?.scrollIntoView?.({ block: 'nearest' }); target?.focus()
+  await focusTreeNode(item.key)
 }
 
 const folderStates = computed(() => ({ ...(kb.value && !kb.value.notes ? groupLevelExpansion(kb.value) : {}), ...folderOpen }))
@@ -1709,6 +1726,7 @@ watch([kbId, currentIdentity], () => {
   newDocFolderId.value = null; newDocParent.value = null; creatingDoc.value = false; templatePickerOpen.value = false
   saveTemplateOpen.value = false; shareNoteId.value = ''; shareMenu.value = false; moreMenuOpen.value = false; shortcutsOpen.value = false
   drawingShare.value = undefined; chatSource.value = undefined
+  locatedNodeKey.value = ''; clearTimeout(locatedNodeTimer)
   focused.value = false; reading.value = false; mobileDirectoryOpen.value = false
   directoryContext.value?.close?.(); dismissConfirmation()
 }, { flush: 'sync' })
@@ -1772,7 +1790,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
         <p v-if="folderRenameError" role="alert">{{ folderRenameError }}</p>
         <p v-if="directoryError" role="alert">{{ directoryError }}</p>
         <p v-if="directoryQuery && !mixedRows.length" class="folder-empty">没有匹配的文件夹或文档</p>
-        <div v-for="node in renderedTreeRows" :key="node.key" class="directory-row" :class="[node.kind === 'folder' ? 'folder-row' : 'doc-row', { selected: docId === node.id, 'drag-source': draggingNode === node.key, 'drop-before': dropTarget?.key === node.key && dropTarget.placement === 'before', 'drop-inside': dropTarget?.key === node.key && dropTarget.placement === 'inside', 'drop-after': dropTarget?.key === node.key && dropTarget.placement === 'after' }]"
+        <div v-for="node in renderedTreeRows" :key="node.key" class="directory-row" :class="[node.kind === 'folder' ? 'folder-row' : 'doc-row', { selected: docId === node.id, located: locatedNodeKey === node.key, 'drag-source': draggingNode === node.key, 'drop-before': dropTarget?.key === node.key && dropTarget.placement === 'before', 'drop-inside': dropTarget?.key === node.key && dropTarget.placement === 'inside', 'drop-after': dropTarget?.key === node.key && dropTarget.placement === 'after' }]"
           :style="{ '--node-depth': Math.min(node.depth, 8) }" @contextmenu.prevent.stop="openDirectoryContext($event, node)" :draggable="node.kind === 'doc' && canDragNode(node.id)"
           :data-directory-key="node.key" @pointerdown="node.kind === 'folder' && startFolderPointer(node.key, $event)"
           @dragstart="startNodeDrag(node.key, $event)" @dragend="endNodeDrag" @dragover="dragOverNode(node.key, $event)" @dragleave="dragLeaveNode(node.key, $event)" @drop.prevent.stop="dropOnNode(node.key)">
@@ -1828,14 +1846,18 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             <button class="icon-act" title="复制知识库链接，仅有权限的成员可打开" aria-label="复制知识库链接" @click="copyLibraryLink"><i class="ri-links-line" /></button>
           </div>
           <div v-if="doc" class="doc-bar">
-            <div class="doc-location" :title="`${kb.name} / ${doc.title || '未命名文档'}`">
-              <button class="ellip library-name breadcrumb-link" @click="goHome">{{ kb.name }}</button>
-              <i class="ri-arrow-right-s-line b-sep"></i>
+            <nav class="doc-location" aria-label="文档所在目录" :title="docLocationTitle">
+              <button type="button" class="ellip library-name breadcrumb-link" :title="kb.name" @click="goHome">{{ kb.name }}</button>
+              <template v-for="item in docBreadcrumb" :key="item.key">
+                <i class="ri-arrow-right-s-line b-sep breadcrumb-sep" aria-hidden="true"></i>
+                <button type="button" class="ellip breadcrumb-link breadcrumb-ancestor" :title="item.title" @click="goBreadcrumb(item)">{{ item.title }}</button>
+              </template>
+              <i class="ri-arrow-right-s-line b-sep" aria-hidden="true"></i>
               <input v-if="pageType !== 'document'" class="sheet-title" :aria-label="pageType === 'drawing' ? '画布名称' : '表格名称'" :value="doc.title" @input="editTitle" />
               <span v-else class="ellip document-name">{{ doc.title || '未命名文档' }}</span>
               <TaskLabelChip v-if="base?.auto" class="tag-auto" tag="自动沉淀" />
               <TaskLabelChip v-if="currentArchived" class="tag-archived" tag="已归档" />
-            </div>
+            </nav>
             <button v-if="pageType === 'drawing' && base?.drawingId && !currentArchived" class="icon-act" type="button" title="在草图中查看" aria-label="在草图中查看" @click="router.push({ path: '/drawings', query: { drawing: base.drawingId } })"><i class="ri-artboard-line" /></button>
             <span v-if="saving || saveFailed || docSavedAt" class="document-save-status"><SaveHint :saving="saving" :saved-at="docSavedAt" :failed="saveFailed" /></span>
             <span v-else-if="base?.updated && pageType !== 'drawing'" class="document-save-status" :title="absoluteTime(base.updated)">更新于 {{ updatedLabel }}</span>
@@ -1966,7 +1988,6 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             </section></template>
           </section>
           <template v-if="doc">
-            <nav v-if="pageType === 'document' && docBreadcrumb.length" class="document-path" aria-label="文档所在目录"><template v-for="(item, index) in docBreadcrumb" :key="item.key"><i v-if="index" class="ri-arrow-right-s-line" aria-hidden="true"></i><button type="button" :title="item.title" @click="goBreadcrumb(item)">{{ item.title }}</button></template></nav>
             <textarea
               v-if="pageType === 'document'"
               ref="titleEl"
@@ -2703,9 +2724,11 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   flex-wrap: nowrap;
   min-width: 0;
 }
-.doc-location { display: flex; align-items: center; flex: 0 1 auto; font-size: var(--wao-font-body); min-width: 0; gap: 8px; overflow: hidden; white-space: nowrap; }
-.doc-location .library-name { flex: 0 1 auto; max-width: 90px; }
-.doc-location .document-name { flex: 1 1 auto; min-width: 0; font-weight: var(--wao-weight-heading); color: var(--wao-text); }
+.doc-location { display: flex; align-items: center; flex: 0 1 auto; font-size: var(--wao-font-body); min-width: 0; gap: 4px; overflow: hidden; white-space: nowrap; }
+.doc-location .library-name { margin-left: -4px; }
+.doc-location .library-name, .doc-location .breadcrumb-ancestor { flex: 0 2 auto; min-width: 0; max-width: 140px; }
+.doc-location .document-name { flex: 1 1 auto; min-width: 48px; font-weight: var(--wao-weight-heading); color: var(--wao-text); }
+.doc-location .b-sep { flex: none; }
 .doc-bar > .document-save-status, .doc-location:not(:has(+ .document-save-status)) { margin-right: auto; }
 .doc-location :is(.tag-auto, .tag-archived) { flex: none; }
 .doc-bar > :is(.collab, .realtime, .outline-toggle, .doc-info, .bar-sync, .save-retry, .bar-favorite, .bar-share, .doc-more-wrap) { flex-shrink: 0; }
@@ -2728,12 +2751,12 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 @container document-pane (max-width: 980px) {
   .document-save-status, .doc-info, .bar-favorite { display: none; }
   .doc-location { margin-right: auto; }
-  .doc-location .library-name { max-width: 60px; }
+  .doc-location .library-name, .doc-location .breadcrumb-ancestor { max-width: 96px; }
 }
 @container document-pane (max-width: 700px) {
   .doc-bar > :is(.bar-sync, .realtime, .bar-share) { display: none; }
   .doc-more-menu .more-share { display: flex; }
-  .doc-location .library-name, .doc-location .b-sep { display: none; }
+  .doc-location .library-name, .doc-location .breadcrumb-ancestor { max-width: 76px; }
 }
 @container document-pane (max-width: 420px) {
   .doc-bar .collab { display: none; }
@@ -3291,6 +3314,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 }
 .directory-row:active { cursor: grabbing; }
 .directory-row:hover, .directory-row:focus-within { background: var(--wao-bg-hover); }
+.directory-row.located { background: var(--wao-primary-soft); }
 .directory-row.selected, .directory-row.selected:hover, .directory-row.selected .tree-row-actions { background: var(--wao-bg-hover-2); }
 .directory-row.drag-source { opacity: .4; }
 .tree-caret, .tree-caret-spacer { flex: 0 0 16px; width: 16px; height: 28px; }
@@ -3385,10 +3409,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 .document-focused .doc-scroll:not(.library-home-scroll) .doc-col { max-width: 920px; }
 .document-focused .document-pane.content-narrow .doc-col { max-width: 650px; }
 .document-reading .doc-title:focus { background: transparent; box-shadow: none; }
-.document-path { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; margin-bottom: 4px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-.document-path button, .breadcrumb-link { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 2px 0; text-align: left; }
-.document-path button { max-width: 100%; overflow-wrap: anywhere; }
-.document-path button:hover, .breadcrumb-link:hover { color: var(--wao-primary-text); text-decoration: underline; }
+.breadcrumb-link { border: 0; background: transparent; color: var(--wao-text-3); font: inherit; cursor: pointer; padding: 2px 4px; border-radius: var(--wao-radius-control); text-align: left; transition: color .12s, background-color .12s; }
+.breadcrumb-link:hover { color: var(--wao-primary-text); background: var(--wao-bg-hover); }
 .document-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 2px; color: var(--wao-text-3); font-size: var(--wao-font-caption); line-height: 1.6; }
 .reading-label { color: var(--wao-primary-text); }
 .compact-save-status { display: none; }
@@ -3418,7 +3440,9 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   .doc-bar { gap: 4px; }
   .doc-bar:has(.document-name) { flex-wrap: wrap; justify-content: flex-end; }
   .directory-collapsed > .document-pane > .doc-bar:has(.document-name) { padding-inline: var(--wao-space-1); }
-  .doc-bar:has(.document-name) .doc-location { flex-basis: 100%; min-height: 36px; }
+  .doc-bar:has(.document-name) .doc-location { flex-basis: 100%; min-height: 36px; flex-wrap: wrap; row-gap: 2px; white-space: normal; }
+  .doc-bar:has(.document-name) .doc-location :is(.library-name, .breadcrumb-ancestor) { max-width: 100%; }
+  .doc-bar:has(.document-name) .doc-location .document-name { flex: 0 1 auto; max-width: 100%; }
   .directory-collapsed:not(.document-focused) .doc-bar:has(.document-name) .doc-location { padding-left: 48px; }
   .home-directory-index { --knowledge-tree-indent: 12px; }
   .home-directory-index :deep(.tree-node) { gap: 4px; font-size: var(--wao-font-body); }
@@ -3437,7 +3461,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   .tree-caret { flex-basis: 44px; width: 44px; height: 44px; }
   .tree-caret-spacer { flex-basis: 44px; }
   .tree-search input, .folder-input { font-size: var(--wao-font-reading); }
-  .document-mode, .icon-act, .toc-item, .document-path button, .outline-progress button, .doc-more-menu > button { min-height: 44px; }
+  .document-mode, .icon-act, .toc-item, .doc-location .breadcrumb-link, .outline-progress button, .doc-more-menu > button { min-height: 44px; }
+  .doc-location .breadcrumb-link { display: inline-flex; align-items: center; }
   .icon-act { min-width: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .kb-detail { animation: none; } }

@@ -495,6 +495,38 @@ async function resolveConflict(r: Row, remote: boolean) {
   else changes.push({ ...r, purge: true });
   store(changes);
 }
+async function retryPendingRow(r: Row) {
+  if (!rows.value.includes(r)) return;
+  await store([{ ...r, blocked: undefined, flight: undefined, taskFlight: undefined }]);
+  void sync("manual");
+}
+async function discardPendingRow(r: Row) {
+  if (
+    !(await ask(
+      r.base
+        ? "放弃此项本机未提交修改并恢复为已同步版本？"
+        : "移除此条仅保存在本机的未提交项？",
+    ))
+  )
+    return;
+  if (!rows.value.includes(r)) return fail("资料已有更新，请重新核对");
+  if (r.base) {
+    await store([
+      {
+        ...r,
+        value: clone(r.base),
+        dirty: false,
+        deleted: false,
+        blocked: undefined,
+        conflict: undefined,
+        flight: undefined,
+        taskFlight: undefined,
+      },
+    ]);
+  } else {
+    await store([{ ...r, dirty: false, blocked: undefined, purge: true }]);
+  }
+}
 let taskCopies = new Map<string, string>();
 let draftQueue = Promise.resolve();
 function taskStorage(owner: string, member: string) {
@@ -665,6 +697,8 @@ async function open(args: object) {
       if (s.online) void sync("open");
     } else if (s.online || (rows.value.length === 0 && s.canConnect && navigator.onLine)) {
       void sync("open");
+    } else if (s.canConnect && navigator.onLine) {
+      scheduleAutoSync("open", 1500);
     }
     void refreshMediaStats();
     void updater.check(); void checkUi();
@@ -700,6 +734,7 @@ async function lock() {
   }
   const labels = await call<string[]>("update_windows")
   await withSavedWindows(labels.filter(label => label.startsWith("quick-note-") || label.startsWith("drawing-")), lockWorkspace)
+  clearAutoSyncTimer();
   releaseQuickNote()
   updater.reset();
   communicationBadge.value = { count: 0 };
@@ -769,13 +804,53 @@ async function pushTask(row: Row, check: () => void) {
   await persist([taskSaved(live, result.data)]);
 }
 type SyncTrigger = "open" | "manual" | "online" | "write" | "focus" | "idle" | "backup" | "shutdown";
-const IDLE_CHECK_INTERVAL = 300_000;
-const IDLE_THRESHOLD_SECONDS = 900;
-const MAX_SYNC_AGE_SECONDS = 21_600;
-const CLASSIC_IDLE_SYNC_INTERVAL = 180;
+const AUTO_SYNC_DEBOUNCE_MS = 2500;
+const AUTO_SYNC_CHECK_INTERVAL = 30_000;
+const FOCUS_SYNC_COOLDOWN = 60;
+const AUTO_SYNC_PULL_SECONDS = 180;
 let lastSyncAt = 0;
 let syncedFingerprints: Partial<Record<Kind, string>> = {};
 let pendingWriteSync = false;
+let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearAutoSyncTimer() {
+  if (autoSyncTimer !== undefined) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = undefined;
+  }
+}
+
+function hasSyncablePending() {
+  const nowSec = seconds();
+  const hasDirtyRow = pending.value.some(
+    (r) =>
+      !r.blocked &&
+      !(r.deadline && r.deadline <= nowSec) &&
+      !r.value.parent?.startsWith("local-") &&
+      !r.value.folder?.startsWith("local-") &&
+      !!r.value.title.trim(),
+  );
+  if (hasDirtyRow) return true;
+  return outboxItems.value.some((item) => !item.lastError);
+}
+
+function scheduleAutoSync(trigger: SyncTrigger = "write", delayMs = AUTO_SYNC_DEBOUNCE_MS) {
+  clearAutoSyncTimer();
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = undefined;
+    if (
+      !session.value ||
+      session.value.profile === "local" ||
+      !navigator.onLine ||
+      failure.value ||
+      updating.value ||
+      busy.value
+    ) {
+      return;
+    }
+    void sync(trigger);
+  }, delayMs);
+}
 
 async function sendDirectToServer(req: {
   method: string;
@@ -1529,22 +1604,19 @@ const todayTasks = computed(
 );
 // Native tray commands run on blocking workers. Submit in order so an older
 // unread update cannot finish after the clear from a read receipt or logout.
+// Pending sync counts are intentionally excluded from the menu bar: background
+// auto-sync handles uploading quietly without distracting the user.
 let trayUpdate = Promise.resolve();
 watch(
   [
-    () => pending.value.length,
     () => session.value?.profile,
-    () => session.value?.online,
     todayTasks,
     communicationBadge,
   ] as const,
-  ([count, profile, online, due, badge]) => {
+  ([profile, due, badge]) => {
     if (!isTauri()) return;
     const unread = profile && badge.profile === profile ? badge.count : 0;
-    const status = [
-      due ? "今日 " + due : "",
-      online && count ? "↑ " + count : "",
-    ];
+    const status = [due ? "今日 " + due : ""];
     const args = {
       title: profile ? [unread ? "未读 " + unread : "", ...status].filter(Boolean).join(" ") : "",
       menuTitle: profile ? [unread || "", ...status].filter(Boolean).join(" ") : "",
@@ -1555,6 +1627,19 @@ watch(
     trayUpdate = trayUpdate.then(() => invoke<void>("workspace", { action: "tray", profile: profile || "", args })).catch(fail);
   },
   { immediate: true },
+);
+watch(
+  [
+    () => pending.value.length,
+    () => outboxItems.value.length,
+    () => session.value?.profile,
+  ] as const,
+  ([rowCount, outboxCount, profile]) => {
+    if (!profile || profile === "local" || !navigator.onLine) return;
+    if (rowCount + outboxCount > 0 && hasSyncablePending()) {
+      scheduleAutoSync("write", AUTO_SYNC_DEBOUNCE_MS);
+    }
+  },
 );
 // macOS usually consumes a registered key before it reaches WebKit. Keep the
 // focused window usable when another app owns the global key, or in live dev.
@@ -1583,6 +1668,7 @@ onBeforeUnmount(() => {
     const win = window as Window & { waoOpenQuickNote?: () => Promise<boolean> };
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
   }
+  clearAutoSyncTimer();
   releaseQuickNote()
   if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
@@ -1629,14 +1715,21 @@ onMounted(() => {
       assetFailures.value = cleared;
       void persistAssetFailures(cleared);
     }
-    if (!localFirst.value) void sync("online");
+    void sync("online");
     void updater.check(); void checkUi();
   };
   const onFocus = () => {
     // Refresh the Dock even when the latest unread count remains zero.
     if (!windows) communicationBadge.value = { ...communicationBadge.value };
     if (settings.value || lookupEnabled.value) void refreshScreenshotPermissions();
-    if (!localFirst.value) void sync("focus");
+    if (
+      navigator.onLine &&
+      session.value &&
+      session.value.profile !== "local" &&
+      (hasSyncablePending() || !lastSyncAt || seconds() - lastSyncAt >= FOCUS_SYNC_COOLDOWN)
+    ) {
+      void sync("focus");
+    }
     void updater.check(); void checkUi();
   };
   window.addEventListener("offline", onOffline);
@@ -1652,27 +1745,18 @@ onMounted(() => {
     today.value = new Date().toLocaleDateString("sv-SE");
     nowTick.value = seconds();
     if (!session.value || session.value.profile === "local" || syncing.value || busy.value || failure.value) return;
-    if (!localFirst.value) {
-      if (
-        pending.value.length > 0 ||
-        !lastSyncAt ||
-        seconds() - lastSyncAt >= CLASSIC_IDLE_SYNC_INTERVAL
-      ) {
-        void sync("idle");
-      } else if (assetPlan.value.due.length > 0) {
-        void downloadAssets(generation);
-      }
-      return;
-    }
     if (!navigator.onLine) return;
-    const hasPending = pending.value.length > 0 || outboxItems.value.length > 0;
-    const stale = lastSyncAt > 0 && seconds() - lastSyncAt >= MAX_SYNC_AGE_SECONDS;
-    if (!hasPending && !stale) return;
-    const idleSec = await invoke<number | null>("desktop_idle_seconds").catch(() => null);
-    const isIdle = idleSec === -1 || (typeof idleSec === "number" && idleSec >= IDLE_THRESHOLD_SECONDS);
-    if (isIdle) void sync("idle");
+    if (
+      hasSyncablePending() ||
+      !lastSyncAt ||
+      seconds() - lastSyncAt >= AUTO_SYNC_PULL_SECONDS
+    ) {
+      void sync("idle");
+    } else if (assetPlan.value.due.length > 0) {
+      void downloadAssets(generation);
+    }
   };
-  const tSync = setInterval(() => void runIdleCheck(), localFirst.value ? IDLE_CHECK_INTERVAL : 30_000);
+  const tSync = setInterval(() => void runIdleCheck(), AUTO_SYNC_CHECK_INTERVAL);
   const tBackup = setInterval(() => void automaticBackup(), 300000);
   const tCloud = setInterval(() => {
     if (settings.value) void probeCloud().catch(fail);
@@ -1928,7 +2012,7 @@ defineExpose({
           type="checkbox"
           :checked="localFirst"
           @change="setLocalFirst(($event.target as HTMLInputElement).checked)"
-        /> 本地优先模式（读写和图片全部先走本机，手动或长空闲静默同步）</label>
+        /> 本地优先模式（读写和图片全部先走本机，后台自动静默同步）</label>
       </p>
       <p v-if="session.online && assetPending">
         当前快照仅含已落库的资料和附件。下载完成后请再次备份。
@@ -1979,7 +2063,7 @@ defineExpose({
         </details>
       </details>
       <details v-for="row in rows.filter(r => r.blocked && !needsConflictPull(r))" :key="row.key">
-        <summary>{{ row.value.title }} · {{ row.blocked }}</summary>
+        <summary>{{ row.value.title || "（无标题）" }} · {{ row.blocked }}</summary>
         <pre>本机 · {{ row.value.body }}</pre>
         <template v-if="row.conflict !== undefined">
           <pre>远端 · {{ row.conflict?.body || "已删除或不可见" }}</pre>
@@ -1987,6 +2071,14 @@ defineExpose({
             >另存本机副本</WaoButton
           >
           <WaoButton @click="resolveConflict(row, true)">采用远端</WaoButton>
+        </template>
+        <template v-else>
+          <WaoButton :disabled="syncing || busy" @click="retryPendingRow(row)"
+            >重试同步</WaoButton
+          >
+          <WaoButton :disabled="syncing || busy" @click="discardPendingRow(row)"
+            >放弃本机修改</WaoButton
+          >
         </template>
       </details>
       <details v-if="session.online && partner">

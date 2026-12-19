@@ -462,18 +462,21 @@ it("404 附件只请求一次即归入失效附件，不阻塞备份提示且支
   view.unmount();
 });
 
-it("本地优先模式下 focus 不触发同步，长空闲有待提交改动时静默同步，立即同步可强制校验", async () => {
+it("本地优先模式下自动防抖静默同步、聚焦按冷却同步，且顶部菜单栏不再显示待同步箭头", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
   native.mockReturnValue(true);
   const calls: string[] = [];
-  let idleSeconds = 120;
-  remote.mockImplementation(async (cmd: string, { action } = {}) => {
-    if (cmd === "desktop_idle_seconds") return idleSeconds;
+  const trayPayloads: { title: string; menuTitle: string }[] = [];
+  remote.mockImplementation(async (cmd: string, { action, args } = {}) => {
     if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
     if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     if (action === "preference" || action === "startup") return action === "startup" ? false : null;
     if (action === "media_cache_stats") return { count: 0, totalBytes: 0, diskBytes: 0 };
+    if (action === "tray") {
+      trayPayloads.push({ title: String(args?.title || ""), menuTitle: String(args?.menuTitle || "") });
+      return;
+    }
     if (action === "sync/status") {
       calls.push("status");
       return {
@@ -484,6 +487,9 @@ it("本地优先模式下 focus 不触发同步，长空闲有待提交改动时
     if (action === "sync/bootstrap" || action === "sync/pull") {
       calls.push("pull");
       return { items: [], removed: [], more: false, total: 0 };
+    }
+    if (action === "sync/push") {
+      return [{ operation: args?.changes?.[0]?.operation || "op-1", id: "n-dirty", version: "1:false:f" }];
     }
   });
 
@@ -498,6 +504,7 @@ it("本地优先模式下 focus 不触发同步，长空闲有待提交改动时
     expect(calls.filter((c) => c === "status")).toHaveLength(1);
     expect(calls.filter((c) => c === "pull")).toHaveLength(6);
 
+    // 冷却期内 focus 不重复触发同步，冷却期（60s）后自动静默同步
     calls.length = 0;
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
@@ -506,29 +513,39 @@ it("本地优先模式下 focus 不触发同步，长空闲有待提交改动时
     vi.advanceTimersByTime(65_000);
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(calls).toEqual([]);
+    expect(calls).toContain("status");
 
-    // 存在待提交队列且空闲未满 15 分钟时不触发；空闲 >= 15 分钟后静默同步
-    await host.domainStore!.enqueue({
-      domain: "vault",
-      method: "post",
-      path: "/api/vault/groups",
-      body: { name: "离线新增" },
-    });
-    vi.advanceTimersByTime(300_000);
-    await flushPromises();
-    expect(calls).toEqual([]);
-
-    idleSeconds = 950;
+    // 写入本机待同步队列后，约 2.5s 防抖自动静默同步（无需等长空闲或手动点同步）
+    calls.length = 0;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ code: 0, data: { id: "vg-new" } }), { status: 200 }),
     );
     try {
-      vi.advanceTimersByTime(300_000);
+      await host.domainStore!.enqueue({
+        domain: "vault",
+        method: "post",
+        path: "/api/vault/groups",
+        body: { name: "自动同步分组" },
+      });
+      // 同时写入一条本机 dirty 行，确认菜单栏绝不出现 "↑" 提示
+      await host.persist([
+        {
+          key: "k-dirty",
+          value: { id: "n-dirty", kind: "note", title: "自动同步小记", body: "内容", shared: false },
+          dirty: true,
+          deadline: 0,
+          files: [],
+        } as unknown as Row,
+      ]);
+      await flushPromises();
+      expect(trayPayloads.every((p) => !p.title.includes("↑") && !p.menuTitle.includes("↑"))).toBe(true);
+
+      vi.advanceTimersByTime(3_000);
       await flushPromises();
       expect(calls).toContain("status");
       expect(fetchSpy).toHaveBeenCalled();
 
+      // 手动点击「立即同步」仍可强制全量校验
       calls.length = 0;
       await host.details();
       const syncBtn = view.findAll("button").find((b) => b.text() === "立即同步")!;

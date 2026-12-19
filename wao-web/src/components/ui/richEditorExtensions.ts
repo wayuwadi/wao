@@ -1,4 +1,5 @@
 import { normalizedLinkUrl } from '@/utils/contentLinks'
+import { parseColumnWidths, serializeColumnWidths } from '@/utils/columnWidths'
 import { marked } from 'marked'
 import ColumnsNodeView from './ColumnsNodeView.vue'
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core'
@@ -69,16 +70,35 @@ export function createColumns(preserveLayout: boolean) { return Node.create({
   content: 'column{2,5}',
   defining: true,
   draggable: true,
-  addAttributes() { return { uid: { default: null } } },
+  addAttributes() {
+    return {
+      uid: { default: null },
+      colwidth: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseColumnWidths(element.getAttribute('data-column-widths')),
+        renderHTML: () => ({}),
+      },
+    }
+  },
   parseHTML() { return [{ tag: 'div[data-columns]' }] },
   renderHTML({ node, HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-columns': String(node.childCount) }), 0]
+    const serialized = serializeColumnWidths(node.attrs.colwidth, node.childCount)
+    return [
+      'div',
+      mergeAttributes(HTMLAttributes, {
+        'data-columns': String(node.childCount),
+        ...(serialized ? { 'data-column-widths': serialized } : {}),
+      }),
+      0,
+    ]
   },
   addNodeView() { return VueNodeViewRenderer(ColumnsNodeView) },
   renderMarkdown(node, helpers) {
     const columns = node.content ?? []
     if (!preserveLayout) return columns.map(column => renderChildren(column, helpers)).join('\n\n---\n\n')
-    return `<div data-columns="${columns.length}">${columns.map(column => `<section data-column="">${marked.parse(renderChildren(column, helpers), { async: false }).trim()}</section>`).join('')}</div>`
+    const serialized = serializeColumnWidths(node.attrs?.colwidth, columns.length)
+    const widthAttr = serialized ? ` data-column-widths="${serialized}"` : ''
+    return `<div data-columns="${columns.length}"${widthAttr}>${columns.map(column => `<section data-column="">${marked.parse(renderChildren(column, helpers), { async: false }).trim()}</section>`).join('')}</div>`
   },
 }) }
 

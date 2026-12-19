@@ -2050,9 +2050,195 @@ function unlinkHoveredLink() {
   }
 }
 
-watch(() => props.readonly, (ro) => { if (ro) hideHoveredLinkNow() })
+interface TableQuickInsert {
+  axis: 'col' | 'row'
+  placement: 'before' | 'after'
+  cell: HTMLTableCellElement
+  lineLeft: number
+  lineTop: number
+  lineWidth: number
+  lineHeight: number
+  btnLeft: number
+  btnTop: number
+}
+
+const tableQuickInsert = ref<TableQuickInsert | null>(null)
+let tableQuickHideTimer: number | null = null
+
+function cancelHideTableQuickInsert() {
+  if (tableQuickHideTimer !== null) {
+    window.clearTimeout(tableQuickHideTimer)
+    tableQuickHideTimer = null
+  }
+}
+
+function hideTableQuickInsertNow() {
+  cancelHideTableQuickInsert()
+  tableQuickInsert.value = null
+}
+
+function scheduleHideTableQuickInsert() {
+  cancelHideTableQuickInsert()
+  tableQuickHideTimer = window.setTimeout(() => {
+    tableQuickInsert.value = null
+    tableQuickHideTimer = null
+  }, 220)
+}
+
+function onEditorContentMouseMove(event: MouseEvent) {
+  const e = editor.value
+  if (props.readonly || !e || !e.isEditable || tableMenu.value || slashOpen.value) {
+    if (tableQuickInsert.value) hideTableQuickInsertNow()
+    return
+  }
+  const target = event.target instanceof Element ? event.target : null
+  let table = target?.closest('table') as HTMLTableElement | null
+  if (!table) {
+    const tables = e.view.dom.querySelectorAll<HTMLTableElement>('table')
+    for (const candidate of tables) {
+      const rect = candidate.getBoundingClientRect()
+      if (
+        rect.width >= 10 &&
+        rect.height >= 10 &&
+        event.clientX >= rect.left - 26 &&
+        event.clientX <= rect.right + 12 &&
+        event.clientY >= rect.top - 26 &&
+        event.clientY <= rect.bottom + 12
+      ) {
+        table = candidate
+        break
+      }
+    }
+  }
+  if (!table) {
+    if (tableQuickInsert.value) scheduleHideTableQuickInsert()
+    return
+  }
+
+  const tableRect = table.getBoundingClientRect()
+  if (tableRect.width < 10 || tableRect.height < 10) return
+
+  let bestCol: { x: number; dist: number; placement: 'before' | 'after'; cell: HTMLTableCellElement } | null = null
+  const cells = table.querySelectorAll<HTMLTableCellElement>('tr > th, tr > td')
+  for (const cell of cells) {
+    const rect = cell.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) continue
+    const rightDist = Math.abs(event.clientX - rect.right)
+    if (!bestCol || rightDist < bestCol.dist) {
+      bestCol = { x: rect.right, dist: rightDist, placement: 'after', cell }
+    }
+    if (Math.abs(rect.left - tableRect.left) <= 3) {
+      const leftDist = Math.abs(event.clientX - rect.left)
+      if (leftDist < bestCol.dist) {
+        bestCol = { x: rect.left, dist: leftDist, placement: 'before', cell }
+      }
+    }
+  }
+
+  let bestRow: { y: number; dist: number; placement: 'before' | 'after'; cell: HTMLTableCellElement } | null = null
+  const rows = table.querySelectorAll<HTMLTableRowElement>('tr')
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex]!
+    const firstCell = row.querySelector<HTMLTableCellElement>('th, td')
+    if (!firstCell) continue
+    const rect = row.getBoundingClientRect()
+    if (rect.height <= 0) continue
+    const bottomDist = Math.abs(event.clientY - rect.bottom)
+    if (!bestRow || bottomDist < bestRow.dist) {
+      bestRow = { y: rect.bottom, dist: bottomDist, placement: 'after', cell: firstCell }
+    }
+    if (rowIndex === 0) {
+      const topDist = Math.abs(event.clientY - rect.top)
+      if (topDist < bestRow.dist) {
+        bestRow = { y: rect.top, dist: topDist, placement: 'before', cell: firstCell }
+      }
+    }
+  }
+
+  const nearTopStrip = event.clientY >= tableRect.top - 26 && event.clientY <= tableRect.top + 18
+  const nearLeftStrip = event.clientX >= tableRect.left - 26 && event.clientX <= tableRect.left + 22
+  const colThreshold = nearTopStrip ? 18 : 10
+  const rowThreshold = nearLeftStrip ? 16 : 9
+  const colMatch = bestCol && bestCol.dist <= colThreshold
+  const rowMatch = bestRow && bestRow.dist <= rowThreshold
+
+  if (!colMatch && !rowMatch) {
+    if (tableQuickInsert.value) scheduleHideTableQuickInsert()
+    return
+  }
+
+  let axis: 'col' | 'row'
+  if (colMatch && rowMatch) {
+    if (nearTopStrip && !nearLeftStrip) axis = 'col'
+    else if (nearLeftStrip && !nearTopStrip) axis = 'row'
+    else axis = bestCol!.dist <= bestRow!.dist ? 'col' : 'row'
+  } else {
+    axis = colMatch ? 'col' : 'row'
+  }
+
+  cancelHideTableQuickInsert()
+  if (axis === 'col' && bestCol) {
+    tableQuickInsert.value = {
+      axis: 'col',
+      placement: bestCol.placement,
+      cell: bestCol.cell,
+      lineLeft: Math.round(bestCol.x) - 1,
+      lineTop: Math.round(tableRect.top),
+      lineWidth: 2,
+      lineHeight: Math.round(tableRect.height),
+      btnLeft: Math.max(4, Math.min(window.innerWidth - 26, Math.round(bestCol.x) - 11)),
+      btnTop: Math.max(4, Math.round(tableRect.top) - 24),
+    }
+  } else if (bestRow) {
+    tableQuickInsert.value = {
+      axis: 'row',
+      placement: bestRow.placement,
+      cell: bestRow.cell,
+      lineLeft: Math.round(tableRect.left),
+      lineTop: Math.round(bestRow.y) - 1,
+      lineWidth: Math.round(tableRect.width),
+      lineHeight: 2,
+      btnLeft: Math.max(4, Math.round(tableRect.left) - 24),
+      btnTop: Math.max(4, Math.min(window.innerHeight - 26, Math.round(bestRow.y) - 11)),
+    }
+  }
+}
+
+function runTableQuickInsert() {
+  const item = tableQuickInsert.value
+  const e = editor.value
+  if (!item || !e || !e.isEditable) return
+  hideTableQuickInsertNow()
+  try {
+    const domPos = e.view.posAtDOM(item.cell, 0)
+    const clamped = Math.max(0, Math.min(domPos, e.state.doc.content.size))
+    e.view.dispatch(e.state.tr.setSelection(TextSelection.near(e.state.doc.resolve(clamped))))
+    const chain = e.chain().focus()
+    if (item.axis === 'col') {
+      if (item.placement === 'before') chain.addColumnBefore().run()
+      else chain.addColumnAfter().run()
+    } else {
+      if (item.placement === 'before') chain.addRowBefore().run()
+      else chain.addRowAfter().run()
+    }
+  } catch {
+    // 表格节点变化后忽略过期悬停句柄
+  }
+}
+
+watch(() => props.readonly, (ro) => { if (ro) { hideHoveredLinkNow(); hideTableQuickInsertNow() } })
 watch(linkDialog, (dialog) => { if (dialog) hideHoveredLinkNow() })
-onBeforeUnmount(() => { clearHoveredLinkTimers() })
+watch(tableMenu, (menu) => { if (menu) hideTableQuickInsertNow() })
+onMounted(() => {
+  window.addEventListener('scroll', hideTableQuickInsertNow, { capture: true, passive: true })
+  window.addEventListener('resize', hideTableQuickInsertNow, { passive: true })
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', hideTableQuickInsertNow, true)
+  window.removeEventListener('resize', hideTableQuickInsertNow)
+  clearHoveredLinkTimers()
+  hideTableQuickInsertNow()
+})
 
 /** 点击链接直接在新窗口/浏览器打开；桌面端优先交由系统浏览器打开。 */
 function onEditorContentClick(event: MouseEvent) {
@@ -2292,6 +2478,8 @@ interface SlashAction {
   label: string
   hint: string
   icon: string
+  shortcut?: string
+  keywords?: string
   run: () => void
   full?: boolean
 }
@@ -2304,7 +2492,7 @@ function insertCallout(kind = 'info') {
   insertBlock({ type: 'callout', attrs: { kind }, content: [{ type: 'paragraph' }] })
 }
 
-function insertColumns(count: 2) {
+function insertColumns(count: 2 | 3 | 4 = 2) {
   insertBlock({
     type: 'columns',
     content: Array.from({ length: count }, () => ({
@@ -2690,40 +2878,45 @@ watch([findText, findCaseSensitive], () => {
 })
 
 const slashActions = computed<SlashAction[]>(() => [
-  { id: 'h1', label: '一级标题', hint: '章节主标题', icon: 'ri-h-1', run: () => editor.value?.chain().focus().setHeading({ level: 1 }).run() },
-  { id: 'h2', label: '二级标题', hint: '章节标题', icon: 'ri-h-2', run: () => editor.value?.chain().focus().setHeading({ level: 2 }).run() },
-  { id: 'h3', label: '三级标题', hint: '子章节标题', icon: 'ri-h-3', run: () => editor.value?.chain().focus().setHeading({ level: 3 }).run() },
-  { id: 'h4', label: '四级标题', hint: '细分章节标题', icon: 'ri-h-4', run: () => editor.value?.chain().focus().setHeading({ level: 4 }).run() },
-  { id: 'paragraph', label: '正文', hint: '普通段落', icon: 'ri-text', run: () => editor.value?.chain().focus().setParagraph().run() },
-  { id: 'bullet', label: '无序列表', hint: '项目清单', icon: 'ri-list-unordered', run: () => editor.value?.chain().focus().toggleBulletList().run() },
-  { id: 'number', label: '有序列表', hint: '步骤清单', icon: 'ri-list-ordered-2', run: () => editor.value?.chain().focus().toggleOrderedList().run() },
-  { id: 'task', label: '任务列表', hint: '可勾选事项', icon: 'ri-list-check-3', run: toggleTaskList },
-  { id: 'quote', label: '引用', hint: '引用一段文字', icon: 'ri-double-quotes-l', run: () => editor.value?.chain().focus().toggleBlockquote().run() },
-  { id: 'callout-info', label: '信息提示块', hint: '补充说明与背景', icon: 'ri-information-line', run: () => insertCallout('info'), full: true },
-  { id: 'callout-success', label: '成功提示块', hint: '已完成或推荐做法', icon: 'ri-checkbox-circle-line', run: () => insertCallout('success'), full: true },
-  { id: 'callout-warning', label: '警告提示块', hint: '风险与注意事项', icon: 'ri-alert-line', run: () => insertCallout('warning'), full: true },
-  { id: 'callout-danger', label: '危险提示块', hint: '高风险或禁止事项', icon: 'ri-error-warning-line', run: () => insertCallout('danger'), full: true },
-  { id: 'table', label: '表格', hint: '3 × 3 可调整表格', icon: 'ri-table-2', run: insertTable, full: true },
-  { id: 'code', label: '代码块', hint: '代码编辑 · 语言、高亮与复制', icon: 'ri-code-box-line', run: () => editor.value?.chain().focus().toggleCodeBlock().run() },
-  { id: 'math-inline', label: '行内公式', hint: 'LaTeX 行内公式', icon: 'ri-functions', run: () => insertMath(false), full: true },
-  { id: 'math-block', label: '块级公式', hint: '独立展示 LaTeX 公式', icon: 'ri-functions', run: () => insertMath(true), full: true },
-  { id: 'diagram-flowchart', label: '流程图', hint: 'Mermaid 流程可视化', icon: 'ri-flow-chart', run: () => insertMermaid('flowchart'), full: true },
-  { id: 'diagram-sequence', label: '时序图', hint: 'Mermaid 交互时序', icon: 'ri-git-branch-line', run: () => insertMermaid('sequence'), full: true },
-  { id: 'diagram-mindmap', label: '思维导图', hint: 'Mermaid 层级脑图', icon: 'ri-node-tree', run: () => insertMermaid('mindmap'), full: true },
-  { id: 'columns-2', label: '分栏', hint: '默认两栏，最多五栏', icon: 'ri-layout-column-line', run: () => insertColumns(2), full: true },
-  { id: 'details', label: '折叠块', hint: '收起补充内容', icon: 'ri-arrow-right-s-line', run: insertDetails, full: true },
-  { id: 'screenshot', label: '截图', hint: '框选和标注后插入正文', icon: 'ri-scissors-cut-line', run: insertScreenshot },
-  { id: 'image', label: '图片', hint: '上传、粘贴或拖入', icon: 'ri-image-add-line', run: chooseImage },
-  { id: 'materials', label: '从资料引用', hint: '插入已有文件、图片或网页链接', icon: 'ri-folder-3-line', run: () => { materialPickerOpen.value = true }, full: true },
-  { id: 'file', label: '附件 / 音视频', hint: '上传到 WAO 文件库', icon: 'ri-attachment-2', run: () => filePicker.value?.click(), full: true },
-  { id: 'link-card', label: '链接卡片', hint: '安全展示外部地址', icon: 'ri-links-line', run: insertLinkCard, full: true },
-  { id: 'drawing', label: '画板', hint: '引用个人 Excalidraw 草图', icon: 'ri-shape-line', run: openDrawings, full: true },
-  { id: 'divider', label: '分隔线', hint: '分隔章节', icon: 'ri-separator', run: () => editor.value?.chain().focus().setHorizontalRule().run() },
+  { id: 'h1', label: '一级标题', hint: '章节主标题', icon: 'ri-h-1', shortcut: '/h1', keywords: 'bt bt1 yjbt biaoti heading title', run: () => editor.value?.chain().focus().setHeading({ level: 1 }).run() },
+  { id: 'h2', label: '二级标题', hint: '章节标题', icon: 'ri-h-2', shortcut: '/h2', keywords: 'bt bt2 ejbt biaoti heading', run: () => editor.value?.chain().focus().setHeading({ level: 2 }).run() },
+  { id: 'h3', label: '三级标题', hint: '子章节标题', icon: 'ri-h-3', shortcut: '/h3', keywords: 'bt bt3 sjbt biaoti heading', run: () => editor.value?.chain().focus().setHeading({ level: 3 }).run() },
+  { id: 'h4', label: '四级标题', hint: '细分章节标题', icon: 'ri-h-4', shortcut: '/h4', keywords: 'bt bt4 biaoti heading', run: () => editor.value?.chain().focus().setHeading({ level: 4 }).run() },
+  { id: 'paragraph', label: '正文', hint: '普通段落', icon: 'ri-text', shortcut: '/zw', keywords: 'zw zhengwen text', run: () => editor.value?.chain().focus().setParagraph().run() },
+  { id: 'bullet', label: '无序列表', hint: '项目清单', icon: 'ri-list-unordered', shortcut: '/lb', keywords: 'wxlb lb liebiao ul list', run: () => editor.value?.chain().focus().toggleBulletList().run() },
+  { id: 'number', label: '有序列表', hint: '步骤清单', icon: 'ri-list-ordered-2', shortcut: '/yxlb', keywords: 'yxlb lb liebiao ol list', run: () => editor.value?.chain().focus().toggleOrderedList().run() },
+  { id: 'task', label: '任务列表', hint: '可勾选事项', icon: 'ri-list-check-3', shortcut: '/db', keywords: 'rwlb db todo daiban check', run: toggleTaskList },
+  { id: 'quote', label: '引用', hint: '引用一段文字', icon: 'ri-double-quotes-l', shortcut: '/yy', keywords: 'yy yinyong blockquote', run: () => editor.value?.chain().focus().toggleBlockquote().run() },
+  { id: 'callout-info', label: '信息提示块', hint: '补充说明与背景', icon: 'ri-information-line', shortcut: '/ts', keywords: 'xxts ts tishikuai callout info', run: () => insertCallout('info'), full: true },
+  { id: 'callout-success', label: '成功提示块', hint: '已完成或推荐做法', icon: 'ri-checkbox-circle-line', shortcut: '/cgts', keywords: 'cgts ts tishikuai callout success', run: () => insertCallout('success'), full: true },
+  { id: 'callout-warning', label: '警告提示块', hint: '风险与注意事项', icon: 'ri-alert-line', shortcut: '/jgts', keywords: 'jgts ts tishikuai callout warning', run: () => insertCallout('warning'), full: true },
+  { id: 'callout-danger', label: '危险提示块', hint: '高风险或禁止事项', icon: 'ri-error-warning-line', shortcut: '/wxts', keywords: 'wxts ts tishikuai callout danger', run: () => insertCallout('danger'), full: true },
+  { id: 'table', label: '表格', hint: '3 × 3 可调整表格', icon: 'ri-table-2', shortcut: '/bg', keywords: 'bg biaoge table', run: insertTable, full: true },
+  { id: 'code', label: '代码块', hint: '代码编辑 · 语言、高亮与复制', icon: 'ri-code-box-line', shortcut: '/dm', keywords: 'dm dmk daima code', run: () => editor.value?.chain().focus().toggleCodeBlock().run() },
+  { id: 'math-inline', label: '行内公式', hint: 'LaTeX 行内公式', icon: 'ri-functions', shortcut: '/gs', keywords: 'hngs gs gongshi math latex', run: () => insertMath(false), full: true },
+  { id: 'math-block', label: '块级公式', hint: '独立展示 LaTeX 公式', icon: 'ri-functions', shortcut: '/kjgs', keywords: 'kjgs gs gongshi math latex', run: () => insertMath(true), full: true },
+  { id: 'diagram-flowchart', label: '流程图', hint: 'Mermaid 流程可视化', icon: 'ri-flow-chart', shortcut: '/lct', keywords: 'lct liuchengtu flowchart', run: () => insertMermaid('flowchart'), full: true },
+  { id: 'diagram-sequence', label: '时序图', hint: 'Mermaid 交互时序', icon: 'ri-git-branch-line', shortcut: '/sxt', keywords: 'sxt shixutu sequence', run: () => insertMermaid('sequence'), full: true },
+  { id: 'diagram-mindmap', label: '思维导图', hint: 'Mermaid 层级脑图', icon: 'ri-node-tree', shortcut: '/swdt', keywords: 'swdt naotu mindmap', run: () => insertMermaid('mindmap'), full: true },
+  { id: 'columns-2', label: '两栏', hint: '分栏 · 默认两栏，最多五栏', icon: 'ri-layout-column-line', shortcut: '/fl2', keywords: 'f fl fl2 fenlan fen 分栏 columns', run: () => insertColumns(2), full: true },
+  { id: 'columns-3', label: '三栏', hint: '使用分栏组织页面', icon: 'ri-layout-column-line', shortcut: '/fl3', keywords: 'f fl fl3 fenlan fen 分栏 columns', run: () => insertColumns(3), full: true },
+  { id: 'columns-4', label: '四栏', hint: '使用分栏组织页面', icon: 'ri-layout-column-line', shortcut: '/fl4', keywords: 'f fl fl4 fenlan fen 分栏 columns', run: () => insertColumns(4), full: true },
+  { id: 'details', label: '折叠块', hint: '收起补充内容', icon: 'ri-arrow-right-s-line', shortcut: '/zd', keywords: 'zd zdk zhedie details collapse', run: insertDetails, full: true },
+  { id: 'screenshot', label: '截图', hint: '框选和标注后插入正文', icon: 'ri-scissors-cut-line', shortcut: '/jt', keywords: 'jt jietu screenshot', run: insertScreenshot },
+  { id: 'image', label: '图片', hint: '上传、粘贴或拖入', icon: 'ri-image-add-line', shortcut: '/tp', keywords: 'tp tupian image img', run: chooseImage },
+  { id: 'materials', label: '从资料引用', hint: '插入已有文件、图片或网页链接', icon: 'ri-folder-3-line', shortcut: '/zl', keywords: 'zl ziliao material', run: () => { materialPickerOpen.value = true }, full: true },
+  { id: 'file', label: '附件 / 音视频', hint: '上传到 WAO 文件库', icon: 'ri-attachment-2', shortcut: '/fj', keywords: 'f fj fujian file attachment', run: () => filePicker.value?.click(), full: true },
+  { id: 'link-card', label: '链接卡片', hint: '安全展示外部地址', icon: 'ri-links-line', shortcut: '/lj', keywords: 'lj lianjie link', run: insertLinkCard, full: true },
+  { id: 'drawing', label: '画板', hint: '引用个人 Excalidraw 草图', icon: 'ri-shape-line', shortcut: '/hb', keywords: 'hb huaban ct caotu drawing', run: openDrawings, full: true },
+  { id: 'divider', label: '分隔线', hint: '分隔章节', icon: 'ri-separator', shortcut: '/fgx', keywords: 'f fg fgx fenge fengexian hr divider', run: () => editor.value?.chain().focus().setHorizontalRule().run() },
 ].filter((action) => ((props.advanced && !props.compact) || !action.full) && (action.id !== 'h1' || props.allowH1)))
 
 const filteredSlashActions = computed(() => {
   const query = slashQuery.value.trim().toLowerCase()
-  return slashActions.value.filter((item) => !query || `${item.label} ${item.hint} ${item.id}`.toLowerCase().includes(query))
+  if (!query) return slashActions.value
+  return slashActions.value.filter((item) =>
+    `${item.label} ${item.hint} ${item.id} ${item.shortcut ?? ''} ${item.keywords ?? ''}`.toLowerCase().includes(query),
+  )
 })
 
 watch([slashOpen, slashIndex, filteredSlashActions], () => nextTick(() => {
@@ -3745,8 +3938,9 @@ onBeforeUnmount(() => {
         @compositionend="composing = false; editor && updateSlashMenu(editor)"
         @click="onEditorContentClick"
         @mouseover="onEditorContentMouseOver"
-        @mouseleave="scheduleHideHoveredLink"
-        @scroll.passive="hideHoveredLinkNow"
+        @mousemove="onEditorContentMouseMove"
+        @mouseleave="scheduleHideHoveredLink(); scheduleHideTableQuickInsert()"
+        @scroll.passive="hideHoveredLinkNow(); hideTableQuickInsertNow()"
       />
       <DragHandle v-if="editor && advanced && !readonly" :editor="editor" :on-node-change="onBlockNodeChange" class="block-drag-handle" :data-heading-level="blockHeadingLevel || undefined">
         <span v-if="blockHeadingLevel" class="block-heading-badge" aria-hidden="true">H{{ blockHeadingLevel }}</span>
@@ -3772,12 +3966,44 @@ onBeforeUnmount(() => {
         </div>
       </Teleport>
       <Teleport to="body">
+        <template v-if="tableQuickInsert && !readonly && !tableMenu">
+          <div
+            class="table-quick-line"
+            aria-hidden="true"
+            :style="{
+              left: `${tableQuickInsert.lineLeft}px`,
+              top: `${tableQuickInsert.lineTop}px`,
+              width: `${tableQuickInsert.lineWidth}px`,
+              height: `${tableQuickInsert.lineHeight}px`,
+              zIndex: menuZIndex,
+            }"
+          />
+          <button
+            type="button"
+            class="table-quick-add"
+            :aria-label="tableQuickInsert.axis === 'col' ? '在此插入一列' : '在此插入一行'"
+            :title="tableQuickInsert.axis === 'col' ? '在此插入一列' : '在此插入一行'"
+            :style="{
+              left: `${tableQuickInsert.btnLeft}px`,
+              top: `${tableQuickInsert.btnTop}px`,
+              zIndex: menuZIndex + 1,
+            }"
+            @mouseenter="cancelHideTableQuickInsert"
+            @mouseleave="scheduleHideTableQuickInsert"
+            @mousedown.prevent
+            @click="runTableQuickInsert"
+          >
+            <i class="ri-add-line" aria-hidden="true"></i>
+          </button>
+        </template>
+      </Teleport>
+      <Teleport to="body">
       <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
         <div v-if="!slashFromInput" class="slash-search"><i class="ri-search-line" aria-hidden="true"></i><input ref="slashSearchInput" v-model="slashQuery" aria-label="搜索内容块" placeholder="搜索内容块…" role="combobox" aria-autocomplete="list" aria-expanded="true" :aria-controls="slashMenuId" :aria-activedescendant="filteredSlashActions[slashIndex] ? `${slashMenuId}-${filteredSlashActions[slashIndex]!.id}` : undefined" @input="slashIndex = 0" /></div>
         <div v-else class="slash-heading">插入内容<span>{{ filteredSlashActions.length }} 项</span></div>
         <div :id="slashMenuId" class="slash-options" role="listbox" aria-label="插入内容块">
           <button v-for="(action, index) in filteredSlashActions" :id="`${slashMenuId}-${action.id}`" :key="action.id" type="button" class="slash-option" :class="{ active: slashIndex === index }" role="option" :aria-selected="slashIndex === index" tabindex="-1" @mousedown.prevent @mousemove="slashIndex = index" @click="chooseSlash(action)">
-            <i :class="action.icon" aria-hidden="true"></i><span><b>{{ action.label }}</b><small>{{ action.hint }}</small></span>
+            <i :class="action.icon" aria-hidden="true"></i><span class="slash-copy"><b>{{ action.label }}</b><small>{{ action.hint }}</small></span><kbd v-if="action.shortcut" class="slash-shortcut">{{ action.shortcut }}</kbd>
           </button>
         </div>
         <div v-if="!filteredSlashActions.length" class="slash-empty">没有匹配的内容块</div>
@@ -4314,10 +4540,10 @@ onBeforeUnmount(() => {
 .slash-option { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); font: inherit; text-align: left; cursor: pointer; }
 .slash-option:hover,.slash-option.active { background: var(--wao-bg-hover); color: var(--wao-text); }
 .slash-option > i { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); font-size: var(--wao-font-section); }
-.slash-option span { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: var(--wao-space-1); }
-.slash-option small { text-align: right; }
-.slash-option b { flex: none; font-size: var(--wao-font-body); font-weight: 500; }
-.slash-option small,.slash-empty { color: var(--wao-text-3); font-size: var(--wao-font-help); }
+.slash-option .slash-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.slash-option b { flex: none; font-size: var(--wao-font-body); font-weight: 500; line-height: 1.35; }
+.slash-option small,.slash-empty { color: var(--wao-text-3); font-size: var(--wao-font-caption); line-height: 1.35; }
+.slash-shortcut { flex: none; font-family: var(--wao-font-mono); font-size: var(--wao-font-caption); color: var(--wao-text-weak); }
 .slash-empty { padding: var(--wao-space-2); text-align: center; }
 .slash-search { display: flex; flex-shrink: 0; align-items: center; gap: var(--wao-space-1); padding: 4px var(--wao-space-1); margin-bottom: 4px; border-bottom: 1px solid var(--wao-line); color: var(--wao-text-3); }
 .slash-search input { flex: 1; width: 100%; min-width: 0; min-height: 32px; border: 0; outline: 0; background: transparent; color: var(--wao-text); font: inherit; }
@@ -5120,7 +5346,7 @@ onBeforeUnmount(() => {
 .md-body :deep(div[data-columns='2']:not(.editor-columns)) { grid-template-columns:repeat(2,minmax(0,1fr)); }.md-body :deep(div[data-columns='3']:not(.editor-columns)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .md-body :deep(div[data-columns='4']:not(.editor-columns)) { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .md-body :deep(div[data-columns='5']:not(.editor-columns)) { grid-template-columns:repeat(5,minmax(0,1fr)); }
-.md-body :deep(section[data-column]) { min-width:0; padding:10px; border:1px dashed var(--wao-line-control); border-radius:8px; }
+.md-body :deep(div[data-columns]:not(.editor-columns) > section[data-column]) { min-width:0; padding:10px 12px; border:1px solid var(--wao-line); border-radius:var(--wao-radius-control); }
 .md-body :deep(.tableWrapper) { overflow-x:auto; margin:12px 0; }.md-body :deep(table) { border-collapse:collapse; width:100%; min-width:440px; }.md-body :deep(th),.md-body :deep(td) { min-width:90px; padding:7px 9px; border:1px solid var(--wao-line-control); vertical-align:top; }.md-body :deep(th) { background:var(--wao-bg-sub); }
 .md-body :deep(details:not(.image-toolbar-dropdown)) { margin:12px 0; padding:8px 11px; border:1px solid var(--wao-line-control); border-radius:9px; }.md-body :deep(summary:not(.image-toolbar-btn)) { cursor:pointer; font-weight:650; }
 @media (max-width: 680px) {
@@ -5188,6 +5414,35 @@ onBeforeUnmount(() => {
   margin: 0 3px;
   background: var(--wao-line);
   flex: none;
+}
+.table-quick-line {
+  position: fixed;
+  pointer-events: none;
+  background: var(--wao-link);
+  border-radius: var(--wao-radius-pill);
+}
+.table-quick-add {
+  position: fixed;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-link);
+  box-shadow: var(--wao-shadow-card-hover);
+  display: inline-grid;
+  place-items: center;
+  font-size: var(--wao-font-body);
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.table-quick-add:hover,
+.table-quick-add:focus-visible {
+  background: var(--wao-link);
+  border-color: var(--wao-link);
+  color: var(--wao-on-primary);
 }
 .md-body :deep(table) { color:var(--wao-text); }
 .md-body :deep(td),.md-body :deep(th) { position:relative; padding:var(--wao-space-1); border-color:var(--wao-line); }
