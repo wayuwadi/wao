@@ -175,9 +175,12 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
   })
 
   it.each([true, false])('快捷消息直接发一条喝水提醒，保留草稿和未读，群聊无入口（有未读 %s）', async unread => {
+    vi.setSystemTime(new Date(2026, 11, 19, 23, 7, 0))
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
+    const wadi = store.state.people.find(person => person.memberId === 'wadi')!
+    wadi.lastWaterAt = unread ? new Date(2026, 11, 19, 14, 49, 0).getTime() : 0
     if (!unread) for (const room of store.state.rooms) room.unread = 0
     vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
     vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
@@ -197,10 +200,15 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       button.click()
       button.click()
       await flushPromises()
+      const expectedText = unread
+        ? '记得喝水呀～上次喝水还是 14:49（已经 8 小时 18 分钟没喝啦）'
+        : '记得喝水呀～还没记录过喝水呢'
       expect(send).toHaveBeenCalledTimes(1)
       expect(send).toHaveBeenCalledWith('room-latest', expect.objectContaining({
-        body: '[喝水]记得喝水呀～', richBody: expect.stringContaining('WAO_WATER'),
+        body: `[喝水]${expectedText}`,
+        richBody: expect.stringContaining('WAO_WATER'),
       }), undefined)
+      expect(send.mock.calls[0]![1].richBody).toContain(expectedText)
       expect(button.textContent).toContain('已提醒')
       expect(button.disabled).toBe(true)
       expect(input.value).toBe('保留草稿')

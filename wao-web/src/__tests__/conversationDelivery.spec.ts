@@ -1750,25 +1750,37 @@ describe('聊天发送与阅读', () => {
   })
 
   it('提醒独立发送喝水表情，防止连点，不改动已有草稿或本人记录', async () => {
-    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
-    const ack = defer<number>()
-    const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
-    const record = vi.spyOn(api, 'recordWater')
-    await start()
-    await w.setProps({ people: waterPeople })
-    await w.get('textarea').setValue('还没写完')
-    const button = w.get('[aria-label="提醒对方喝水"]')
-    await button.trigger('click')
-    await button.trigger('click')
-    expect(button.text()).toBe('发送中…')
-    expect(send).toHaveBeenCalledTimes(1)
-    expect(send.mock.calls[0]![0]).toBe('r')
-    expect(send.mock.calls[0]![1]).toMatchObject({ body: '[喝水]记得喝水呀～', richBody: expect.stringContaining('WAO_WATER') })
-    ack.resolve(1)
-    await flushPromises()
-    expect(button.text()).toBe('已提醒')
-    expect(w.get('textarea').element.value).toBe('还没写完')
-    expect(record).not.toHaveBeenCalled()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 19, 23, 7, 0))
+      vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+      const ack = defer<number>()
+      const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
+      const record = vi.spyOn(api, 'recordWater')
+      await start()
+      const peerLastWaterAt = new Date(2026, 11, 19, 14, 49, 0).getTime()
+      await w.setProps({
+        people: waterPeople.map(p => p.memberId === 'other' ? { ...p, lastWaterAt: peerLastWaterAt } : p),
+      })
+      await w.get('textarea').setValue('还没写完')
+      const button = w.get('[aria-label="提醒对方喝水"]')
+      await button.trigger('click')
+      await button.trigger('click')
+      expect(button.text()).toBe('发送中…')
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0]![0]).toBe('r')
+      expect(send.mock.calls[0]![1]).toMatchObject({
+        body: '[喝水]记得喝水呀～上次喝水还是 14:49（已经 8 小时 18 分钟没喝啦）',
+        richBody: '<p><span data-chat-emoji="WAO_WATER" aria-label="喝水">[喝水]</span>记得喝水呀～上次喝水还是 14:49（已经 8 小时 18 分钟没喝啦）</p>',
+      })
+      ack.resolve(1)
+      await flushPromises()
+      expect(button.text()).toBe('已提醒')
+      expect(w.get('textarea').element.value).toBe('还没写完')
+      expect(record).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('旧服务端只提供提醒，群聊不出现喝水操作', async () => {

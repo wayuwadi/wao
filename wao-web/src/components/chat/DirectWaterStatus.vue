@@ -55,7 +55,7 @@ async function drink() {
       <span class="water-who"><i class="ri-drop-line" aria-hidden="true" />对方</span>
       <span>{{ other.text }}</span>
       <button type="button" class="water-action" :disabled="!!reminder" aria-label="提醒对方喝水"
-        :title="'给' + peer.name + '发送喝水提醒'" @click="active() && water.remindWater(room)">{{ reminder || '提醒喝水' }}</button>
+        :title="'给' + peer.name + '发送喝水提醒'" @click="active() && water.remindWater(room, peer.lastWaterAt)">{{ reminder || '提醒喝水' }}</button>
     </div>
     <div v-if="mine?.lastWaterAt != null" class="water-person" :title="'我 · ' + own.title">
       <span class="water-who"><i class="ri-drop-fill" aria-hidden="true" />我</span>
