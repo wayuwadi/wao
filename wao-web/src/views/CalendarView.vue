@@ -905,8 +905,6 @@ const DEFAULT_TIMELINE_LAYOUT: TimelineEventLayout = {
 const timelineLayoutMap = computed(
   () => new Map(timelineDays.value.flatMap((day) => [...layoutTimelineEvents(day.items.filter(isTimelineEventVisible))])),
 )
-const hoveredEventKey = ref<string | null>(null)
-const focusedEventKey = ref<string | null>(null)
 function eventLayout(event: CalEvt): TimelineEventLayout {
   return timelineLayoutMap.value.get(event) ?? DEFAULT_TIMELINE_LAYOUT
 }
@@ -915,10 +913,6 @@ function isEventSelected(event: CalEvt): boolean {
     return true
   }
   return false
-}
-function isEventElevated(event: CalEvt): boolean {
-  const key = eventKey(event)
-  return hoveredEventKey.value === key || focusedEventKey.value === key || isEventSelected(event)
 }
 function eventKey(event: CalEvt): string {
   if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
@@ -1562,16 +1556,12 @@ watch(viewMode, () => {
   cancelPointerDrag()
   cancelResize()
   selecting.value = null
-  hoveredEventKey.value = null
-  focusedEventKey.value = null
 })
 watch(plannerIdentity,()=>{
   draggingAgenda.value=undefined
   cancelPointerDrag()
   cancelResize()
   selecting.value=null
-  hoveredEventKey.value = null
-  focusedEventKey.value = null
   calendarSearch.value=''
   searchPreview.value=null
   showRhythm.value=false
@@ -2120,7 +2110,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                   'is-agenda': !!event.agenda,
                   'is-editable': isEventEditable(event),
                   'is-stacked': eventLayout(event).stackDepth > 0,
-                  'is-elevated': isEventElevated(event),
+                  'is-selected': isEventSelected(event),
                   'is-drag-origin': pointerDrag?.active && pointerDrag.eventKey === eventKey(event),
                   'is-resizing': resizing?.eventKey === eventKey(event),
                   'task-execution': event.taskId && !event.deadline,
@@ -2129,10 +2119,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 :style="eventStyle(event)"
                 :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${displayEventStart(event)} - ${displayEventEnd(event)}）`"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
-                @mouseenter="hoveredEventKey = eventKey(event)"
-                @mouseleave="hoveredEventKey === eventKey(event) && (hoveredEventKey = null)"
-                @focus="focusedEventKey = eventKey(event)"
-                @blur="focusedEventKey === eventKey(event) && (focusedEventKey = null)"
                 @mousedown.stop
                 @pointerdown.stop="beginEventPointerDrag(event, $event)"
                 @click="onTimelineEventClick(event)"
@@ -3022,11 +3008,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .timeline-event.is-agenda b {
   color: color-mix(in srgb, var(--wao-primary-text) 78%, var(--wao-text-3));
 }
-.timeline-event:hover,
-.timeline-event:focus-visible,
-.timeline-event.is-elevated {
+.timeline-event:hover {
   box-shadow: var(--wao-cal-event-hover-shadow);
-  z-index: 30;
+}
+.timeline-event.is-selected {
+  box-shadow: var(--wao-cal-event-hover-shadow);
 }
 .timeline-event .ev-card-title {
   display: flex;

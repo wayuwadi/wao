@@ -1761,16 +1761,12 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(w.get('.view-switch .on').text()).toBe('周')
     const { baseCard } = assertStacking()
 
-    // 悬停与聚焦底层日程时获得 is-elevated 置顶态
+    // 悬停底层日程时不改变层级、不置顶覆盖上层日程
     await baseCard.trigger('mouseenter')
-    expect(baseCard.classes()).toContain('is-elevated')
+    expect(baseCard.classes()).not.toContain('is-elevated')
+    expect(baseCard.classes()).not.toContain('is-selected')
+    expect(baseCard.attributes('style')).toContain('--ev-z: 3')
     await baseCard.trigger('mouseleave')
-    expect(baseCard.classes()).not.toContain('is-elevated')
-
-    await baseCard.trigger('focus')
-    expect(baseCard.classes()).toContain('is-elevated')
-    await baseCard.trigger('blur')
-    expect(baseCard.classes()).not.toContain('is-elevated')
 
     // 切到日视图同样保持层叠与并排规则
     await w.find('.view-switch button:last-child').trigger('click')
