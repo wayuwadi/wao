@@ -405,6 +405,65 @@ const displaySources = computed(() => ({
   other: '其他信息',
 }))
 const enabledExternalFeeds = computed(() => feeds.value.filter((f) => f.enabled !== false))
+interface ExternalAccountGroup {
+  key: string
+  label: string
+  color: string
+  feedIds: string[]
+  title: string
+}
+function externalAccountLabel(feed: { accountName?: string | null; name: string }): string {
+  const raw = feed.accountName?.trim() || ''
+  if (!raw) return feed.name
+  if (/feishu|lark/i.test(raw)) return '飞书'
+  return raw
+}
+const externalAccountGroups = computed<ExternalAccountGroup[]>(() => {
+  const map = new Map<string, { label: string; color: string; hasPrimaryColor: boolean; feedIds: string[]; subNames: string[]; rawAccounts: string[] }>()
+  const secondaryPattern = /节假|holiday|birthday|生日/i
+  for (const feed of enabledExternalFeeds.value) {
+    const label = externalAccountLabel(feed)
+    const key = label.toLocaleLowerCase()
+    const isPrimary = !secondaryPattern.test(feed.name)
+    const existing = map.get(key)
+    if (!existing) {
+      map.set(key, {
+        label,
+        color: feed.color,
+        hasPrimaryColor: isPrimary,
+        feedIds: [feed.id],
+        subNames: [feed.name],
+        rawAccounts: feed.accountName?.trim() ? [feed.accountName.trim()] : [],
+      })
+    } else {
+      existing.feedIds.push(feed.id)
+      if (!existing.subNames.includes(feed.name)) existing.subNames.push(feed.name)
+      if (!existing.hasPrimaryColor && isPrimary) {
+        existing.color = feed.color
+        existing.hasPrimaryColor = true
+      }
+      const raw = feed.accountName?.trim()
+      if (raw && !existing.rawAccounts.includes(raw)) existing.rawAccounts.push(raw)
+    }
+  }
+  return Array.from(map.entries()).map(([key, item]) => ({
+    key,
+    label: item.label,
+    color: item.color,
+    feedIds: item.feedIds,
+    title: `${item.rawAccounts[0] || item.label}（${item.subNames.join('、')}）`,
+  }))
+})
+function isExternalGroupVisible(group: ExternalAccountGroup): boolean {
+  const hidden = hiddenSources.value.hidden
+  return group.feedIds.some((id) => !hidden.includes(`ext:${id}`))
+}
+function toggleExternalGroup(group: ExternalAccountGroup) {
+  const keys = group.feedIds.map((id) => `ext:${id}`)
+  const visible = isExternalGroupVisible(group)
+  const rest = hiddenSources.value.hidden.filter((k) => !keys.includes(k))
+  hiddenSources.value.hidden = visible ? [...rest, ...keys] : rest
+}
 const canManageExternalFeeds = computed(() =>
   Boolean(agendaOwner.value && (!unavailable.value || hasMacCalendar.value)),
 )
@@ -1975,29 +2034,29 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           </div>
           <div v-show="externalCalendarOpen" class="sidebar-group-list">
             <label
-              v-for="feed in enabledExternalFeeds"
-              :key="feed.id"
+              v-for="group in externalAccountGroups"
+              :key="group.key"
               class="source-check"
-              :style="{ '--cal-check-color': feed.color }"
-              :title="feed.accountName ? `${feed.name} · ${feed.accountName}` : feed.name"
+              :style="{ '--cal-check-color': group.color }"
+              :title="group.title"
             >
               <input
                 class="feishu-check-input"
                 type="checkbox"
-                :checked="!hiddenSources.hidden.includes(`ext:${feed.id}`)"
-                @change="toggleSource(`ext:${feed.id}`)"
+                :checked="isExternalGroupVisible(group)"
+                @change="toggleExternalGroup(group)"
               />
               <span
                 class="feishu-check-box"
-                :class="{ checked: !hiddenSources.hidden.includes(`ext:${feed.id}`) }"
+                :class="{ checked: isExternalGroupVisible(group) }"
                 aria-hidden="true"
               >
                 <i class="ri-check-line" />
               </span>
-              <span class="source-label">{{ feed.name }}</span>
+              <span class="source-label">{{ group.label }}</span>
             </label>
             <button
-              v-if="!enabledExternalFeeds.length"
+              v-if="!externalAccountGroups.length"
               type="button"
               class="external-empty-entry"
               @click="manageFeeds = true"

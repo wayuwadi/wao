@@ -1593,7 +1593,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     }
   })
 
-  it('侧栏外部日历分组按来源独立配色与显隐，网格外部日程渲染对应自定义颜色并保持只读', async () => {
+  it('侧栏外部日历按账号/邮箱与飞书聚合展示并一键控制显隐，网格外部日程渲染对应自定义颜色并保持只读', async () => {
     const { fetchAgenda, fetchFeeds } = await import('@/api/agenda')
     vi.mocked(fetchAgenda).mockResolvedValue([])
     vi.mocked(fetchFeeds).mockResolvedValue([
@@ -1601,10 +1601,10 @@ describe('日历成员隔离、清单与时间轴', () => {
         id: 'ext-feishu',
         provider: 'MAC_EVENTKIT',
         sourceType: 'MAC_EVENTKIT',
-        name: '飞书日历',
+        name: '日历',
         color: '#3370FF',
         externalKey: 'cal-feishu',
-        accountName: 'Feishu',
+        accountName: 'caldav.feishu.cn',
         enabled: true,
         sortOrder: 0,
         hideTitle: false,
@@ -1626,15 +1626,32 @@ describe('日历成员隔离、清单与时间轴', () => {
         ],
       },
       {
+        id: 'ext-feishu-holiday',
+        provider: 'MAC_EVENTKIT',
+        sourceType: 'MAC_EVENTKIT',
+        name: '中国 节假日',
+        color: '#8F959E',
+        externalKey: 'cal-feishu-hol',
+        accountName: 'caldav.feishu.cn',
+        enabled: true,
+        sortOrder: 1,
+        hideTitle: false,
+        revision: 'r1b',
+        file: false,
+        syncedAt: '2026-12-16T08:00:00Z',
+        error: null,
+        events: [],
+      },
+      {
         id: 'ext-teams-a',
         provider: 'MAC_EVENTKIT',
         sourceType: 'MAC_EVENTKIT',
-        name: 'Teams - 邮箱 A',
+        name: 'Calendar',
         color: '#D9634C',
         externalKey: 'cal-teams-a',
-        accountName: 'Exchange A',
+        accountName: 'shangyx@yungoal.com',
         enabled: true,
-        sortOrder: 1,
+        sortOrder: 2,
         hideTitle: false,
         revision: 'r2',
         file: false,
@@ -1665,12 +1682,13 @@ describe('日历成员隔离、清单与时间轴', () => {
     await w.find('.view-switch button:last-child').trigger('click')
     await flushPromises()
 
+    // 同一账号下的多个子日历聚合为 1 项，仅展示「飞书」与对应邮箱
     const extGroup = w.get('.external-calendar-group')
     const extLabels = extGroup.findAll('.source-check')
     expect(extLabels).toHaveLength(2)
-    expect(extLabels[0]!.text()).toContain('飞书日历')
+    expect(extLabels[0]!.text()).toContain('飞书')
     expect(extLabels[0]!.attributes('style')).toContain('#3370FF')
-    expect(extLabels[1]!.text()).toContain('Teams - 邮箱 A')
+    expect(extLabels[1]!.text()).toContain('shangyx@yungoal.com')
     expect(extLabels[1]!.attributes('style')).toContain('#D9634C')
 
     const cardsBefore = w.findAll('.timeline-event')
@@ -1680,7 +1698,7 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(taCard.attributes('style')).toContain('#D9634C')
     expect(fsCard.classes()).not.toContain('is-editable')
 
-    // 取消勾选「飞书日历」，仅隐藏飞书事件，保留 Teams 事件
+    // 取消勾选「飞书」，一键隐藏该账号全部事件，保留邮箱账号事件
     await extLabels[0]!.get('input[type="checkbox"]').trigger('change')
     await flushPromises()
     const cardsAfter = w.findAll('.timeline-event')
