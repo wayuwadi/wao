@@ -2089,7 +2089,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
               <WaoButton v-if="canManageExternalFeeds" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
             </div>
-            <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
+            <div class="sidebar-weather-card">
+              <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
+            </div>
           </div>
         </details>
       </aside>
@@ -4521,7 +4523,137 @@ button.holiday-status { cursor: pointer; }
 .local-sync-hint { display:inline-flex; align-items:center; gap:6px; margin-top:4px; margin-left:18px; padding:5px 8px; border:1px solid var(--wao-line); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); cursor:pointer; }
 .local-sync-hint:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
 .rhythm-check { margin-top: 2px; }
-.aux-links { display:grid; gap:4px; margin-top:8px; }
+.aux-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wao-divider);
+}
+.agenda-sidebar .aux-links :deep(button) {
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px 0 18px;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  font-weight: 400;
+}
+.agenda-sidebar .aux-links :deep(button:hover) {
+  background: var(--wao-cal-sidebar-hover);
+  color: var(--wao-cal-text);
+}
+.agenda-sidebar .aux-links :deep(button i) {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+}
+.agenda-sidebar .sidebar-weather-card {
+  margin: 8px 4px 2px 12px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  overflow: hidden;
+}
+.agenda-sidebar .sidebar-weather-card:empty {
+  display: none;
+}
+.agenda-sidebar .sidebar-weather-card :deep(.weather-panel.weather-toolbar) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0 !important;
+  padding: 10px 10px 8px !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar header) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar header strong) {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar header button) {
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar header button:hover) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days) {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 8px;
+  width: 100%;
+  margin: 0;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days > span) {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+  line-height: 1.5;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days > span b) {
+  color: var(--wao-text-weak);
+  font-weight: 400;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days button) {
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: end;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days button:hover) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days a) {
+  grid-column: 1;
+  grid-row: 3;
+  justify-self: start;
+  font-size: var(--wao-cal-time-size);
+  color: var(--wao-text-weak);
+  text-decoration: none;
+  opacity: 0.8;
+}
+.agenda-sidebar .calendar-auxiliary-content :deep(.weather-panel.weather-toolbar .weather-two-days a:hover) {
+  color: var(--wao-text-2);
+  text-decoration: underline;
+}
 .now-line::before { content:''; position:absolute; left:-4px; top:-5px; width:8px; height:8px; border-radius:50%; background:var(--wao-danger); }
 .agenda-sidebar .calendar-search, .agenda-sidebar .calendar-search > input { position:relative; top:0; right:auto; width:100%; opacity:1; pointer-events:auto; }
 .agenda-sidebar .calendar-search > input, .agenda-sidebar .calendar-search:focus-within > input, .agenda-sidebar .calendar-search:hover > input { padding-inline:32px 8px; box-shadow:none; }
