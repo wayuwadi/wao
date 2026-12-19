@@ -1849,6 +1849,11 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(w.get('.toolbar-lunar').text()).toBe('丙午年冬月')
     expect(w.findAll('.week-lunar').some((el) => el.text() === '初八')).toBe(true)
     expect(w.find('.day-inspector').exists()).toBe(false)
+    // 点击顶部日期标题弹出苹果风迷你月历浮层，点击日期可直接跳转并关闭
+    await w.get('button.range-picker').trigger('click')
+    expect(w.find('.range-picker-popover').exists()).toBe(true)
+    await w.get('.range-picker-popover button[aria-label="2026-12-16"]').trigger('click')
+    expect(w.find('.range-picker-popover').exists()).toBe(false)
     // 侧栏「我的日历」不再展示「节日与日期」「其他信息」，且不渲染侧栏天气卡片
     expect(w.find('.agenda-sidebar').text()).not.toContain('节日与日期')
     expect(w.find('.agenda-sidebar').text()).not.toContain('其他信息')

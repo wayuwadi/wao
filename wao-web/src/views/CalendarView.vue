@@ -1969,6 +1969,17 @@ async function onDropTime(day: string, hour: number | null, event: DragEvent) {
   try { await applyTaskSchedule(id, scheduleAtTime(task, day, minute, dragScheduleDay.value), task.editVersion, scheduleSnapshot(task)) }
   catch (error) { toast(error instanceof Error ? error.message : '安排未保存，请重试', 'ri-error-warning-line') }
 }
+const rangePickerOpen = ref(false)
+const rangePickerWrap = ref<HTMLElement | null>(null)
+function onRangePickerOutside(event: MouseEvent) {
+  if (!rangePickerOpen.value) return
+  if (rangePickerWrap.value && !rangePickerWrap.value.contains(event.target as Node)) {
+    rangePickerOpen.value = false
+  }
+}
+onMounted(() => window.addEventListener('mousedown', onRangePickerOutside))
+onBeforeUnmount(() => window.removeEventListener('mousedown', onRangePickerOutside))
+useOverlayDismiss(() => rangePickerOpen.value, () => { rangePickerOpen.value = false })
 useOverlayDismiss(() => showWorkScheduleConfig.value, closeWorkScheduleConfig)
 useOverlayDismiss(() => showHolidaySettings.value, closeHolidaySettings)
 useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
@@ -2139,13 +2150,30 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <button class="today-btn" @click="goToday">今天</button>
               <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
               <button class="nav-btn" aria-label="下一时间段" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
-              <label class="range-picker" title="点击快速跳转日期">
-                <span class="range-title">{{ rangeTitle }}</span>
-                <i class="ri-arrow-down-s-line range-caret" aria-hidden="true" />
-                <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" />
-              </label>
-              <span v-if="toolbarLunarLabel" class="toolbar-lunar">{{ toolbarLunarLabel }}</span>
+              <div ref="rangePickerWrap" class="range-picker-wrap">
+                <button
+                  type="button"
+                  class="range-picker"
+                  title="点击快速跳转日期"
+                  :aria-expanded="rangePickerOpen"
+                  @click="rangePickerOpen = !rangePickerOpen"
+                >
+                  <span class="range-title">{{ rangeTitle }}</span>
+                  <i class="ri-arrow-down-s-line range-caret" aria-hidden="true" />
+                </button>
+                <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" tabindex="-1" />
+                <div v-if="rangePickerOpen" class="range-picker-popover" role="dialog" aria-label="快速选择日期">
+                  <AgendaMiniMonth
+                    :selected="selectedDate"
+                    :today="data.today"
+                    :days="markedDays"
+                    :labels="DOWS"
+                    @select="selectedDate = $event; rangePickerOpen = false"
+                  />
+                </div>
+              </div>
             </div>
+            <span v-if="toolbarLunarLabel" class="toolbar-lunar">{{ toolbarLunarLabel }}</span>
             <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate">
               <button type="button" class="locate-chip" @click="locateCalendarTime('now')">当前时间</button>
             </div>
@@ -2988,6 +3016,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   height: 30px;
   padding: 0 8px;
   margin-left: 4px;
+  border: 0;
+  background: transparent;
   border-radius: var(--wao-radius-control);
   cursor: pointer;
 }
@@ -4704,11 +4734,36 @@ button.holiday-status { cursor: pointer; }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
 .meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
+.range-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.range-picker-wrap .date-picker {
+  position: absolute;
+  inset: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.range-picker-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  width: 248px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop);
+}
 .toolbar-lunar {
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
   white-space: nowrap;
-  padding-left: 2px;
+  padding-left: 4px;
 }
 .week-lunar {
   font-size: var(--wao-cal-time-size);
