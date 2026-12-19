@@ -20,6 +20,7 @@ struct ConversationView: View {
     @State private var ready: Bool
     @State private var loading = false
     @State private var loadingEarlier = false
+    @State private var latestPageEtag: String?
     private var pending: [OutgoingMessage] { space.outgoing[chat.id] ?? [] }
     private var accepted: [Int] {
         pending.compactMap { if case .accepted(let seq) = $0.state { return seq }; return nil }
@@ -185,9 +186,12 @@ struct ConversationView: View {
                 catch { storageError = "无法读取本机草稿，请稍后重新打开对话" }
             }
             guard space.network.isOnline else { return }
+            var unchangedRounds = 0
             while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(for: .seconds(4))
+                let changed = await refresh()
+                unchangedRounds = changed ? 0 : unchangedRounds + 1
+                let delay = PollingBackoff.conversationSeconds(unchangedRounds: unchangedRounds)
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
         .onChange(of: space.inboxRevision) {
@@ -387,6 +391,7 @@ struct ConversationView: View {
 
     // Older edits can fall outside the latest page returned by polling.
     private func reloadMessage(_ seq: Int) async {
+        latestPageEtag = nil
         guard let page = try? await space.api.messages(chat.id, before: seq + 1),
               let current = page.messages.first(where: { $0.seq == seq }) else { return }
         reactionRevision += 1
@@ -395,6 +400,7 @@ struct ConversationView: View {
     }
 
     private func confirm(_ change: MessageChange, message: Message) {
+        latestPageEtag = nil
         reactionRevision += 1
         timeline.confirm(change, seq: message.seq)
         if change.recall {
@@ -603,6 +609,7 @@ struct ConversationView: View {
         defer { reacting = false }
         do {
             try await space.api.react(chat.id, seq: message.seq, emoji: emoji, active: active)
+            latestPageEtag = nil
             reactionRevision += 1
             timeline.setReaction(value, active: active)
             space.storeTimeline(timeline, in: chat.id)
@@ -702,8 +709,9 @@ struct ConversationView: View {
         }
     }
 
-    private func refresh(earlier: Bool = false) async {
-        guard !loading else { return }
+    @discardableResult
+    private func refresh(earlier: Bool = false) async -> Bool {
+        guard !loading else { return false }
         loading = true
         if earlier { loadingEarlier = true }
         defer {
@@ -718,12 +726,33 @@ struct ConversationView: View {
         let first = timeline.messages.first?.seq
         let latest = timeline.messages.last?.seq
         do {
-            let page = try await space.api.messages(chat.id, before: earlier ? first : nil)
+            let page: MessagePage
+            if earlier {
+                page = try await space.api.messages(chat.id, before: first)
+            } else {
+                let conditional = try await space.api.messagesConditional(
+                    chat.id,
+                    etag: ready && !timeline.messages.isEmpty ? latestPageEtag : nil
+                )
+                try Task.checkCancellation()
+                guard revision == reactionRevision else { return false }
+                switch conditional {
+                case .notModified(let tag):
+                    if let tag { latestPageEtag = tag }
+                    if error != nil { error = nil }
+                    await markRead()
+                    return false
+                case .modified(let fetched, let tag):
+                    latestPageEtag = tag
+                    page = fetched
+                }
+            }
             try Task.checkCancellation()
-            guard revision == reactionRevision else { return }
+            guard revision == reactionRevision else { return false }
             var next = timeline
             next.merge(page, earlier: earlier)
-            if next != timeline { timeline = next }
+            let changed = next != timeline
+            if changed { timeline = next }
             space.storeTimeline(timeline, in: chat.id)
             space.reconcile(page.messages, in: chat.id)
             if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
@@ -735,7 +764,11 @@ struct ConversationView: View {
             else if !ready || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
             if !ready { ready = true }
             if !earlier { await markRead() }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            return changed
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+            return false
+        }
     }
 
     private func markRead() async {

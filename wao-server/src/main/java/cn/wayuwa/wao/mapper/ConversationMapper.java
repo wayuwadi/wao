@@ -93,6 +93,132 @@ public interface ConversationMapper {
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
 
+    record InboxRoomStamp(long roomCount, long sumLastSeq, long sumReadSeq, long sumJoinedSeq,
+                          LocalDateTime maxUpdatedAt, long sumAvatarVersion, long flagsSum,
+                          long sumCompletedSeq, long sumLastMsgRev, long lastMsgRecalledCount,
+                          long metaLen, long unreadCount, long unreadSeqSum) {}
+    record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
+                          long groupAdminCount, long sumWaterAt, LocalDateTime maxClientUpdatedAt,
+                          long clientMetaLen) {}
+    record UrgentStamp(long pendingCount, long seqSum) {}
+    record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
+                     long sumQuoteRevision, long reactionCount, LocalDateTime maxReactionAt,
+                     long attachmentCount, long urgentCount) {}
+
+    @Select("""
+        SELECT COUNT(*) AS room_count,
+               COALESCE(SUM(r.last_seq), 0) AS sum_last_seq,
+               COALESCE(SUM(p.read_seq), 0) AS sum_read_seq,
+               COALESCE(SUM(p.joined_seq), 0) AS sum_joined_seq,
+               MAX(r.updated_at) AS max_updated_at,
+               COALESCE(SUM(r.avatar_version), 0) AS sum_avatar_version,
+               COALESCE(SUM(
+                   (CASE WHEN p.pinned THEN 1 ELSE 0 END)
+                 + (CASE WHEN p.muted THEN 2 ELSE 0 END)
+                 + (CASE WHEN p.flagged THEN 4 ELSE 0 END)
+                 + (CASE WHEN p.manual_unread THEN 8 ELSE 0 END)
+                 + (CASE WHEN r.avatar_outline THEN 16 ELSE 0 END)
+               ), 0) AS flags_sum,
+               COALESCE(SUM(COALESCE(p.completed_seq, 0)), 0) AS sum_completed_seq,
+               COALESCE(SUM(COALESCE(m.revision, 0)), 0) AS sum_last_msg_rev,
+               COALESCE(SUM(CASE WHEN m.recalled THEN 1 ELSE 0 END), 0) AS last_msg_recalled_count,
+               COALESCE(SUM(CHAR_LENGTH(r.title) + CHAR_LENGTH(COALESCE(r.description, ''))
+                 + CHAR_LENGTH(COALESCE(p.label, '')) + CHAR_LENGTH(COALESCE(r.avatar_text, ''))
+                 + CHAR_LENGTH(COALESCE(r.avatar_color, ''))), 0) AS meta_len,
+               COALESCE(SUM(COALESCE(u.unread, 0)), 0) AS unread_count,
+               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum
+        FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id
+        LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
+        LEFT JOIN (
+            SELECT up.room_id, COUNT(*) AS unread, COALESCE(SUM(um.seq), 0) AS seq_sum
+            FROM im_participant up
+            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved
+            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
+            WHERE up.member_id=#{me} AND up.read_seq < ur.last_seq
+              AND (um.sender_id IS NULL OR um.sender_id<>up.member_id) AND NOT um.recalled
+            GROUP BY up.room_id
+        ) u ON u.room_id=r.id
+        WHERE p.member_id=#{me} AND NOT r.dissolved
+        """)
+    InboxRoomStamp inboxRoomStamp(String me);
+
+    @Select("""
+        SELECT COUNT(*) AS peer_count,
+               COALESCE(SUM(p.joined_seq), 0) AS sum_joined_seq,
+               COALESCE(SUM(p.read_seq), 0) AS sum_read_seq,
+               COALESCE(SUM(COALESCE(v.version, 0)), 0) AS sum_avatar_version,
+               COALESCE(SUM(CASE WHEN p.group_admin THEN 1 ELSE 0 END), 0) AS group_admin_count,
+               COALESCE(SUM(p.last_water_at), 0) AS sum_water_at,
+               MAX(c.updated_at) AS max_client_updated_at,
+               COALESCE(SUM(CHAR_LENGTH(m.name) + CHAR_LENGTH(COALESCE(c.client_version, ''))
+                 + CHAR_LENGTH(COALESCE(c.client_platform, ''))), 0) AS client_meta_len
+        FROM im_participant a
+        JOIN im_room r ON r.id=a.room_id AND NOT r.dissolved
+        JOIN im_participant p ON a.room_id=p.room_id
+        JOIN member m ON m.id=p.member_id
+        LEFT JOIN im_avatar v ON v.member_id=p.member_id
+        LEFT JOIN im_member_client c ON c.member_id=p.member_id
+        WHERE a.member_id=#{me}
+        """)
+    InboxPeerStamp inboxPeerStamp(String me);
+
+    @Select("""
+        SELECT DISTINCT p.member_id
+        FROM im_participant a
+        JOIN im_room r ON r.id=a.room_id AND r.direct_key IS NOT NULL AND NOT r.dissolved
+        JOIN im_participant p ON p.room_id=a.room_id AND p.member_id<>#{me}
+        WHERE a.member_id=#{me}
+        ORDER BY p.member_id
+        """)
+    List<String> directPeers(String me);
+
+    @Select("""
+        SELECT COUNT(*) AS pending_count, COALESCE(SUM(u.seq), 0) AS seq_sum
+        FROM im_urgent_recipient u
+        JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
+        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved
+        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
+        WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
+        """)
+    UrgentStamp pendingUrgentStamp(String me);
+
+    @Select("""
+        SELECT w.msg_count, w.max_seq, w.min_seq, w.sum_revision, w.recalled_count, w.sum_quote_revision,
+               CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
+                   SELECT COUNT(*) FROM im_reaction r
+                   WHERE r.room_id=#{room} AND r.seq>=w.min_seq AND r.seq<=w.max_seq
+               ), 0) END AS reaction_count,
+               CASE WHEN w.msg_count = 0 THEN NULL ELSE (
+                   SELECT MAX(r.created_at) FROM im_reaction r
+                   WHERE r.room_id=#{room} AND r.seq>=w.min_seq AND r.seq<=w.max_seq
+               ) END AS max_reaction_at,
+               CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
+                   SELECT COUNT(*) FROM im_message_attachment f
+                   WHERE f.room_id=#{room} AND f.seq>=w.min_seq AND f.seq<=w.max_seq
+               ), 0) END AS attachment_count,
+               CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
+                   SELECT COUNT(*) FROM im_urgent_recipient u
+                   WHERE u.room_id=#{room} AND u.seq>=w.min_seq AND u.seq<=w.max_seq
+               ), 0) END AS urgent_count
+        FROM (
+            SELECT COUNT(*) AS msg_count,
+                   COALESCE(MAX(t.seq), 0) AS max_seq,
+                   COALESCE(MIN(t.seq), 0) AS min_seq,
+                   COALESCE(SUM(t.revision), 0) AS sum_revision,
+                   COALESCE(SUM(CASE WHEN t.recalled THEN 1 ELSE 0 END), 0) AS recalled_count,
+                   COALESCE(SUM(t.quote_revision), 0) AS sum_quote_revision
+            FROM (
+                SELECT m.seq, m.revision, m.recalled, COALESCE(q.revision, 0) AS quote_revision
+                FROM im_message m
+                LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>#{joinedSeq}
+                WHERE m.room_id=#{room} AND m.seq>#{joinedSeq} AND m.seq<#{before}
+                ORDER BY m.seq DESC LIMIT 60
+            ) t
+        ) w
+        """)
+    PageStamp pageStamp(String room, long joinedSeq, long before);
+
     @Select("""
         SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, r.last_seq, r.updated_at,
                p.joined_seq, p.read_seq, p.pinned, p.muted,
@@ -108,16 +234,28 @@ public interface ConversationMapper {
                               (SELECT f.file_name FROM im_message_attachment f
                                WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1))
                     ELSE LEFT(m.body,120) END AS preview,
-               (SELECT COUNT(*) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS unread,
-               (SELECT MIN(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS first_unread_seq,
-               (SELECT MAX(u.seq) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
-                AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS latest_unread_seq,
+               COALESCE(u.unread, 0) AS unread,
+               u.first_unread_seq,
+               u.latest_unread_seq,
                p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
                r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version
-        FROM im_participant p JOIN im_room r ON r.id=p.room_id
+        FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
+        LEFT JOIN (
+            SELECT up.room_id,
+                   COUNT(*) AS unread,
+                   MIN(um.seq) AS first_unread_seq,
+                   MAX(um.seq) AS latest_unread_seq
+            FROM im_participant up
+            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved
+            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
+            WHERE up.member_id=#{me}
+              AND up.read_seq < ur.last_seq
+              AND (um.sender_id IS NULL OR um.sender_id<>up.member_id)
+              AND NOT um.recalled
+            GROUP BY up.room_id
+        ) u ON u.room_id=r.id
         WHERE p.member_id=#{me} AND NOT r.dissolved ORDER BY p.pinned DESC, r.updated_at DESC, r.id
         """)
     List<Room> rooms(String me);

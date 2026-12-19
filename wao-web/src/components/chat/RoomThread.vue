@@ -1440,6 +1440,15 @@ async function nextPage() {
   pageEnd.value = lastLoaded.value + 60
   await reload()
 }
+function pageContentSignature(
+  msgs: im.Message[],
+  reacts: im.Reaction[],
+  atts: im.MessageAttachment[],
+): string {
+  return JSON.stringify([msgs, reacts, atts])
+}
+let lastRenderedPageSignature = ''
+
 async function reload() {
   if (!active() || !stream.value?.getClientRects().length || older.value) return
   const key = ++request
@@ -1450,32 +1459,57 @@ async function reload() {
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
     const snapshotMark = outbox.nextSyncMark()
+    const etagScope = session.account?.accountId && session.userId && !session.recoveryRequired
+      ? JSON.stringify([session.account.accountId, session.userId])
+      : ''
+    const canConditional = ready.value && rows.value.length > 0 && Boolean(etagScope)
     const incoming = before === undefined
-      ? await store.fetchLatestPage(props.room)
-      : await im.messages(id, before)
+      ? await store.fetchLatestPage(props.room, canConditional)
+      : await im.withConversationEtag(
+          etagScope,
+          canConditional && im.hasMessageEtag(etagScope, id, before) ? 'conditional' : 'capture',
+          () => im.messages(id, before),
+        )
     if (!active() || request !== key) return
-    const page = store.applyRecalls(props.room, incoming)
+    if ((incoming as unknown) === im.NOT_MODIFIED) {
+      issue.value = ''
+      if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
+      return
+    }
+    const page = store.applyRecalls(props.room, incoming as im.Page)
     // An older snapshot must not replace messages already displayed at the live edge.
     const last = page.messages[page.messages.length - 1]?.seq ?? 0
     if (before === undefined && last < lastLoaded.value) return
-    void store.warmRoomImages(id, page)
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
     const keep = gap ? [] : rows.value.filter((m) => m.seq < first)
-    if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
+    const nextRows = [...keep, ...page.messages]
+    const nextReactions = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
+    const nextAttachments = [
+      ...pageAttachments.value.filter((a) => !gap && a.seq < first),
+      ...(page.attachments ?? []),
+    ]
     const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
       minSeq: keep.length ? first : 0,
       maxSeq: page.messages[page.messages.length - 1]?.seq,
       isLatest: before === undefined,
     })
+    const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments)
+    if (ready.value && nextSignature === lastRenderedPageSignature && !advanceTo) {
+      outbox.reconcile(id, page.messages)
+      if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
+      issue.value = ''
+      if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
+      return
+    }
+    void store.warmRoomImages(id, page)
+    if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
     if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions })
-    rows.value = [...keep, ...page.messages]
-    reactions.value = [...reactions.value.filter((r) => !gap && r.seq < first), ...page.reactions]
-    pageAttachments.value = [
-      ...pageAttachments.value.filter((a) => !gap && a.seq < first),
-      ...(page.attachments ?? []),
-    ]
+    rows.value = nextRows
+    reactions.value = nextReactions
+    pageAttachments.value = nextAttachments
+    lastRenderedPageSignature = nextSignature
     outbox.reconcile(id, page.messages)
     if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
     issue.value = ''
@@ -1506,6 +1540,7 @@ async function reload() {
         reactions.value = []
         pageAttachments.value = []
         rows.value = []
+        lastRenderedPageSignature = ''
         summary.value = ''
         if (drawer.value === 'find') drawer.value = ''
         void store.refresh()
@@ -1528,6 +1563,7 @@ async function history() {
     rows.value.unshift(...page.messages)
     reactions.value.unshift(...page.reactions)
     if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value)
     hasOlder.value = page.messages.length === 60 && page.messages[0]!.seq > props.room.joinedSeq + 1
     await nextTick()
     if (el) {
@@ -2153,7 +2189,9 @@ async function save() {
   }
 }
 const pageRefreshMs = 4500
+const hiddenTabRefreshMs = 30_000
 const poll = createVisibilityPoller(reload, () => {
+  if (!props.visible) return hiddenTabRefreshMs
   if (issue.value) return 5000
   return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
 })
@@ -2193,6 +2231,7 @@ watch(
     rows.value = [...entry.page.messages]
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value)
     hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
     outbox.reconcile(id, entry.page.messages)
     ready.value = true

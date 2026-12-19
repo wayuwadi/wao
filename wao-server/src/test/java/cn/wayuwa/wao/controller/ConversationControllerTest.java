@@ -50,7 +50,73 @@ class ConversationControllerTest {
         var inbox = new ConversationService.Inbox(List.of(), List.of(), List.of());
         when(rooms.inbox("me")).thenReturn(inbox);
         when(presence.refresh("me", inbox, false)).thenReturn(java.util.Map.of("peer", ConversationPresence.Activity.COMPUTER));
-        assertThat(controller.list(request).data().onlineByMember()).containsEntry("peer", true);
+        var response = controller.list(request);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-cache, private");
+        assertThat(response.getHeaders().getETag()).isNotBlank();
+        assertThat(response.getBody().data().onlineByMember()).containsEntry("peer", true);
+    }
+
+    @Test void inboxUsesLightweightStampForEtag304AndSkipsHeavyQuery() {
+        when(current.id(request)).thenReturn("me");
+        var stamp = new ConversationService.InboxStamp("v1", List.of("peer"));
+        var inbox = new ConversationService.Inbox(List.of(), List.of(), List.of());
+        when(rooms.inboxStamp("me")).thenReturn(stamp);
+        when(rooms.inbox("me")).thenReturn(inbox);
+        when(presence.refresh("me", List.of("peer"), false))
+                .thenReturn(java.util.Map.of("peer", ConversationPresence.Activity.WAO));
+
+        var first = controller.list(request);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getHeaders().getCacheControl()).isEqualTo("no-cache, private");
+        String etag = first.getHeaders().getETag();
+        assertThat(etag).isNotBlank();
+        verify(rooms, times(1)).inbox("me");
+
+        // 命中 If-None-Match 返回 304，不触发 rooms.inbox() 重查询，仍刷新在线心跳。
+        when(request.getHeader(HttpHeaders.IF_NONE_MATCH)).thenReturn(etag);
+        var notModified = controller.list(request);
+        assertThat(notModified.getStatusCode()).isEqualTo(HttpStatus.NOT_MODIFIED);
+        assertThat(notModified.getHeaders().getCacheControl()).isEqualTo("no-cache, private");
+        assertThat(notModified.getHeaders().getETag()).isEqualTo(etag);
+        assertThat(notModified.getBody()).isNull();
+        verify(rooms, times(1)).inbox("me");
+        verify(presence, times(2)).refresh("me", List.of("peer"), false);
+
+        // 对方在线状态变化导致 ETag 变化，自动回到 200 并返回最新快照。
+        when(presence.refresh("me", List.of("peer"), false))
+                .thenReturn(java.util.Map.of("peer", ConversationPresence.Activity.OFFLINE));
+        var updated = controller.list(request);
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updated.getHeaders().getETag()).isNotEqualTo(etag);
+        verify(rooms, times(2)).inbox("me");
+    }
+
+    @Test void messagesPageChecksMembershipBeforeEtag304AndSkipsHeavyQuery() {
+        when(current.id(request)).thenReturn("me");
+        var page = new Page(List.of(message(1, "你好", false)), List.of());
+        when(rooms.pageStamp("me", "r", Long.MAX_VALUE, "")).thenReturn("stamp-1");
+        when(rooms.page("me", "r", Long.MAX_VALUE, "")).thenReturn(page);
+
+        var first = controller.page(request, "r", Long.MAX_VALUE, "");
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getHeaders().getCacheControl()).isEqualTo("no-cache, private");
+        String etag = first.getHeaders().getETag();
+        assertThat(etag).isNotBlank();
+        verify(rooms, times(1)).page("me", "r", Long.MAX_VALUE, "");
+
+        when(request.getHeader(HttpHeaders.IF_NONE_MATCH)).thenReturn(etag);
+        var notModified = controller.page(request, "r", Long.MAX_VALUE, "");
+        assertThat(notModified.getStatusCode()).isEqualTo(HttpStatus.NOT_MODIFIED);
+        assertThat(notModified.getHeaders().getCacheControl()).isEqualTo("no-cache, private");
+        assertThat(notModified.getHeaders().getETag()).isEqualTo(etag);
+        assertThat(notModified.getBody()).isNull();
+        verify(rooms, times(1)).page("me", "r", Long.MAX_VALUE, "");
+
+        // 退出房间后即使带匹配 ETag 也必须先触发成员权限校验返回 404，绝不返回 304。
+        when(rooms.pageStamp("me", "r", Long.MAX_VALUE, "")).thenThrow(new NotFoundException("会话不存在或已退出"));
+        assertThatThrownBy(() -> controller.page(request, "r", Long.MAX_VALUE, ""))
+                .isInstanceOf(NotFoundException.class);
     }
 
     @Test void missingIdentityOrMembershipCannotSummarize() {

@@ -73,4 +73,35 @@ describe('可见页面串行轮询', () => {
     expect(task).toHaveBeenCalledTimes(2)
     poller.stop()
   })
+
+  it('允许后台退避时，切到后台不立即触发而按长间隔退避，回到前台立刻补刷', async () => {
+    vi.useFakeTimers()
+    const target = visibilityDocument(false)
+    const task = vi.fn().mockResolvedValue(undefined)
+    const poller = createVisibilityPoller(
+      task,
+      () => (target.hidden ? 30_000 : 2_000),
+      target,
+      () => true,
+    )
+    poller.start()
+    await Promise.resolve()
+    expect(task).toHaveBeenCalledTimes(1)
+
+    // 切到后台时取消 2 秒短定时器并重排 30 秒退避，不立即触发请求
+    Object.defineProperty(target, 'hidden', { value: true })
+    target.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(task).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(task).toHaveBeenCalledTimes(2)
+
+    // 回到前台立即补一次刷新
+    Object.defineProperty(target, 'hidden', { value: false })
+    target.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    expect(task).toHaveBeenCalledTimes(3)
+    poller.stop()
+  })
 })

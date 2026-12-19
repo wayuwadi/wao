@@ -7,11 +7,17 @@ import cn.wayuwa.wao.dto.NotificationCenterDto;
 import cn.wayuwa.wao.dto.NotificationEventDto;
 import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import cn.wayuwa.wao.mapper.NotificationCenterMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 
 /** 聚合真实系统动态、登录频率并维护成员级已读水位。 */
@@ -30,6 +36,23 @@ public class NotificationCenterService {
         this.center = center;
         this.preferences = preferences;
         this.notificationSettings = notificationSettings;
+    }
+
+    /** 计算通知中心轻量 ETag；未变化时可直接返回 304，跳过完整聚合查询与 DTO 组装。 */
+    public String etag(String memberId, boolean includeInternal) {
+        NotificationCenterMapper.FeedStamp stamp = center.feedStamp(memberId);
+        if (stamp == null) return null;
+        OffsetDateTime readAt = readAt(memberId);
+        var policy = notificationSettings.personalPolicy(memberId);
+        String raw = "nc:" + memberId + ":" + includeInternal + ":" + LocalDate.now(ZONE)
+                + ":" + Objects.toString(readAt, "") + ":" + policy + ":" + stamp;
+        try {
+            String hex = HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8)));
+            return "\"" + hex.substring(0, 32) + "\"";
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
     }
 
     /** 返回当前成员的最近事件、团队登录频率与未读数量。 */

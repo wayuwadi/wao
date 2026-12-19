@@ -140,11 +140,41 @@ public class ConversationController {
     }
 
     @GetMapping
-    public ApiResponse<Inbox> list(HttpServletRequest request) {
+    public ResponseEntity<ApiResponse<Inbox>> list(HttpServletRequest request) {
         String me = actor(request);
-        Inbox inbox = service.inbox(me);
         boolean phone = "ios".equals(request.getParameter("client"));
-        return ApiResponse.ok(inbox.withPresence(presence.refresh(me, inbox, phone)));
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        InboxStamp stamp = service.inboxStamp(me);
+        if (stamp != null) {
+            Map<String, ConversationPresence.Activity> activity = presence.refresh(me, stamp.directPeers(), phone);
+            String etag = quotedHashEtag("inbox:" + me + ":" + stamp.token() + ":" + presenceSignature(activity));
+            if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+                ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
+                applyCacheControl(request, notModified, cacheControl);
+                return notModified.build();
+            }
+            Inbox inbox = service.inbox(me).withPresence(activity);
+            ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
+            applyCacheControl(request, ok, cacheControl);
+            return ok.body(ApiResponse.ok(inbox));
+        }
+        Inbox raw = service.inbox(me);
+        Inbox inbox = raw.withPresence(presence.refresh(me, raw, phone));
+        String etag = quotedHashEtag("inbox-fallback:" + me + ":" + inbox);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
+            applyCacheControl(request, notModified, cacheControl);
+            return notModified.build();
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
+        applyCacheControl(request, ok, cacheControl);
+        return ok.body(ApiResponse.ok(inbox));
+    }
+
+    private static String presenceSignature(Map<String, ConversationPresence.Activity> activity) {
+        if (activity == null || activity.isEmpty()) return "";
+        return new TreeMap<>(activity).toString();
     }
 
     @PostMapping("/{id}/water")
@@ -315,10 +345,35 @@ public class ConversationController {
     }
 
     @GetMapping("/{id}/messages")
-    public ApiResponse<Page> page(HttpServletRequest request, @PathVariable String id,
+    public ResponseEntity<ApiResponse<Page>> page(HttpServletRequest request, @PathVariable String id,
             @RequestParam(defaultValue = "9223372036854775807") long before,
             @RequestParam(defaultValue = "") String query) {
-        return ApiResponse.ok(service.page(actor(request), id, before, query));
+        String me = actor(request);
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String stamp = service.pageStamp(me, id, before, query);
+        if (stamp != null) {
+            String etag = quotedHashEtag("messages:" + stamp);
+            if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+                ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
+                applyCacheControl(request, notModified, cacheControl);
+                return notModified.build();
+            }
+            Page page = service.page(me, id, before, query);
+            ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
+            applyCacheControl(request, ok, cacheControl);
+            return ok.body(ApiResponse.ok(page));
+        }
+        Page page = service.page(me, id, before, query);
+        String etag = quotedHashEtag("messages-fallback:" + me + ":" + id + ":" + before + ":" + query + ":" + page);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
+            applyCacheControl(request, notModified, cacheControl);
+            return notModified.build();
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
+        applyCacheControl(request, ok, cacheControl);
+        return ok.body(ApiResponse.ok(page));
     }
 
     @PostMapping("/{id}/messages")

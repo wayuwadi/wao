@@ -120,11 +120,19 @@ struct RootView: View {
             }
         }
         .onDisappear { updates.stop() }
+        .onChange(of: tab) {
+            if tab == 0 && phase == .active && session.network.isOnline {
+                Task { await workspace.refreshInbox() }
+            }
+        }
         .task(id: phase == .active && session.network.isOnline) {
             guard phase == .active && session.network.isOnline else { workspace.pauseInbox(); return }
+            var unchangedRounds = 0
             while !Task.isCancelled {
-                await workspace.refreshInbox()
-                try? await Task.sleep(for: .seconds(4))
+                let changed = await workspace.refreshInboxCheckingChanges()
+                unchangedRounds = changed ? 0 : unchangedRounds + 1
+                let delay = PollingBackoff.inboxSeconds(unchangedRounds: unchangedRounds, onMessagesTab: tab == 0)
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
     }

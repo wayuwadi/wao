@@ -3,6 +3,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   fetchNotificationCenter,
   markNotificationCenterRead,
+  resetNotificationCenterEtag,
   type NotificationCenterSnapshot,
   type NotificationEvent,
 } from '@/api/notificationCenter'
@@ -141,9 +142,10 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
     else loading.value = !snapshot.value
     loadError.value = ''
     const member = session.currentUser.id
-    loadPromise = fetchNotificationCenter()
+    loadPromise = fetchNotificationCenter(Boolean(snapshot.value))
       .then((value) => {
         if (session.currentUser.id !== member) return false
+        if (value === null) return true
         const previous = snapshot.value
         if (previous && window.waoDesktop?.notifyCommentMention) {
           const seen = new Set(previous.events.map((event) => event.id))
@@ -248,7 +250,7 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
 
   const polling = createVisibilityPoller(
     refresh,
-    () => 60_000,
+    () => (document.hidden ? 180_000 : 60_000),
     document,
     () => !!window.waoDesktop || hasDesktopToolbar(),
   )
@@ -256,6 +258,7 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
   watch(
     () => session.currentUser.id,
     () => {
+      resetNotificationCenterEtag()
       snapshot.value = null
       localReadIds.value = new Set()
       notificationSnapshot.value = null

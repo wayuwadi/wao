@@ -22,6 +22,8 @@ public class SubtaskMoveService {
     private TodoHistoryService todoHistory;
     @org.springframework.beans.factory.annotation.Autowired
     private TaskLabelService labels;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskMentionService taskMentions;
     public SubtaskMoveService(TaskMapper mapper, TaskService tasks, WorkItemNumberMapper numbers, ObjectMapper json) {
         this.mapper = mapper; this.tasks = tasks; this.numbers = numbers; this.json = json;
     }
@@ -63,6 +65,12 @@ public class SubtaskMoveService {
         if (!sourceId.equals(targetId)) {
             writeSubs(target, to);
             for (String id : moving) { numbers.move(sourceId + "/" + id, targetId + "/" + id); if(labels!=null)labels.move(sourceId,id,targetId,id); }
+        }
+        if (taskMentions != null) {
+            taskMentions.syncFromJson(source.getId(), source.getDetailJson());
+            if (!sourceId.equals(targetId)) {
+                taskMentions.syncFromJson(target.getId(), target.getDetailJson());
+            }
         }
         if (todoHistory != null) {
             todoHistory.record(sourceBefore, source, memberId, "STEP_MOVED", null);
@@ -135,6 +143,10 @@ public class SubtaskMoveService {
         for (Step child : children) { numbers.move(sourceId + "/" + child.id(), targetId + "/" + child.id()); if(labels!=null)labels.move(sourceId,child.id(),targetId,child.id()); }
         from.removeIf(sub -> moving.contains(sub.id()));
         writeSubs(source, from);
+        if (taskMentions != null) {
+            taskMentions.syncFromJson(source.getId(), source.getDetailJson());
+            taskMentions.syncFromJson(target.getId(), target.getDetailJson());
+        }
         if (todoHistory != null) {
             todoHistory.record(before, source, memberId, "STEP_MOVED", null);
             todoHistory.record(null, target, memberId, "TASK_CREATED", null);

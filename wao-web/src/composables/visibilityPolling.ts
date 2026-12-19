@@ -54,8 +54,12 @@ export function createVisibilityPoller(
   }
 
   function onVisibilityChange() {
-    if (target.hidden && !allowHidden()) clearTimer()
-    else void trigger()
+    if (target.hidden) {
+      if (allowHidden()) schedule()
+      else clearTimer()
+    } else {
+      void trigger()
+    }
   }
 
   function start(immediate = true) {

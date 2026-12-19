@@ -233,7 +233,12 @@ const conversations = useConversations()
 useConversationAlerts()
 const conversationPoll = createVisibilityPoller(
   () => location.pathname === '/communication' && !document.hidden ? Promise.resolve() : conversations.refresh(),
-  () => conversations.error ? 8000 : 2000, document, () => !isMobileDevice(),
+  () => {
+    if (document.hidden) return 30_000
+    return conversations.error ? 8000 : 2000
+  },
+  document,
+  () => Boolean(localHost) && !isMobileDevice(),
 )
 function otherWindowRead(event: StorageEvent) {
   if (event.key === conversations.receiptKey()) void conversations.refresh()

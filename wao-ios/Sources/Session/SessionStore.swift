@@ -1,5 +1,27 @@
 import SwiftUI
 
+enum PollingBackoff {
+    static func inboxSeconds(unchangedRounds: Int, onMessagesTab: Bool) -> Double {
+        if !onMessagesTab {
+            return unchangedRounds >= 2 ? 20 : 12
+        }
+        switch max(0, unchangedRounds) {
+        case 0: return 4
+        case 1: return 6
+        case 2: return 8
+        default: return 12
+        }
+    }
+
+    static func conversationSeconds(unchangedRounds: Int) -> Double {
+        switch max(0, unchangedRounds) {
+        case 0: return 4
+        case 1: return 6
+        default: return 10
+        }
+    }
+}
+
 @MainActor
 final class SessionStore: ObservableObject {
     enum State: Equatable { case restoring, signedOut, signedIn(AuthSession) }
@@ -169,6 +191,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
 
     private var inboxRequest = 0
+    private var inboxEtag: String?
     private var notesRequest = 0
     private var todosRequest = 0
     private var lastWarmAt: Date?
@@ -733,45 +756,67 @@ final class Workspace: ObservableObject {
 
     func pauseInbox() {
         inboxRequest += 1
+        inboxEtag = nil
         if inbox.onlineByMember != nil { inbox.onlineByMember = nil }
         if inbox.activityByMember != nil { inbox.activityByMember = nil }
     }
 
     func refreshInbox() async {
+        _ = await refreshInboxCheckingChanges()
+    }
+
+    @discardableResult
+    func refreshInboxCheckingChanges() async -> Bool {
         inboxRequest += 1
         let request = inboxRequest
         do {
-            let result: Inbox = try await api.get("/api/conversations?client=ios")
-            guard !Task.isCancelled, request == inboxRequest else { return }
-            let changed = inbox != result
-            let peopleChanged = inbox.people != result.people
-            if peopleChanged { indexPeople(result.people) }
-            if changed { inbox = result }
-            if inboxError != nil { inboxError = nil }
-            if result.rooms != persistedInboxRooms || result.people != persistedInboxPeople {
-                persistedInboxRooms = result.rooms
-                persistedInboxPeople = result.people
-                try? drafts.storeCachedInbox(result)
-                let allowed = Set(result.rooms.map(\.id))
-                for key in timelines.keys where !allowed.contains(key) {
-                    timelines.removeValue(forKey: key)
-                    persistedSnapshots.removeValue(forKey: key)
-                    timelineOrder.removeAll { $0 == key }
+            let response: ConditionalGet<Inbox> = try await api.getConditional(
+                "/api/conversations?client=ios",
+                etag: loadedInbox ? inboxEtag : nil,
+                as: Inbox.self
+            )
+            guard !Task.isCancelled, request == inboxRequest else { return false }
+            switch response {
+            case .notModified(let tag):
+                if let tag { inboxEtag = tag }
+                if inboxError != nil { inboxError = nil }
+                if !loadedInbox { loadedInbox = true }
+                return false
+            case .modified(let result, let tag):
+                inboxEtag = tag
+                let changed = inbox != result
+                let peopleChanged = inbox.people != result.people
+                if peopleChanged { indexPeople(result.people) }
+                if changed { inbox = result }
+                if inboxError != nil { inboxError = nil }
+                if result.rooms != persistedInboxRooms || result.people != persistedInboxPeople {
+                    persistedInboxRooms = result.rooms
+                    persistedInboxPeople = result.people
+                    try? drafts.storeCachedInbox(result)
+                    let allowed = Set(result.rooms.map(\.id))
+                    for key in timelines.keys where !allowed.contains(key) {
+                        timelines.removeValue(forKey: key)
+                        persistedSnapshots.removeValue(forKey: key)
+                        timelineOrder.removeAll { $0 == key }
+                    }
+                    botsByRoom = botsByRoom.filter { allowed.contains($0.key) }
+                    let oldConversionsCount = messageConversions.count
+                    messageConversions = messageConversions.filter { allowed.contains($0.key) }
+                    if messageConversions.count != oldConversionsCount {
+                        persistMessageConversions()
+                    }
+                    drafts.pruneCachedTimelines(keeping: allowed)
                 }
-                botsByRoom = botsByRoom.filter { allowed.contains($0.key) }
-                let oldConversionsCount = messageConversions.count
-                messageConversions = messageConversions.filter { allowed.contains($0.key) }
-                if messageConversions.count != oldConversionsCount {
-                    persistMessageConversions()
-                }
-                drafts.pruneCachedTimelines(keeping: allowed)
+                if changed || !loadedInbox { inboxRevision += 1 }
+                if !loadedInbox { loadedInbox = true }
+                return changed
             }
-            if changed || !loadedInbox { inboxRevision += 1 }
         } catch {
-            guard !Task.isCancelled, request == inboxRequest else { return }
+            guard !Task.isCancelled, request == inboxRequest else { return false }
             if inboxError != error.localizedDescription { inboxError = error.localizedDescription }
         }
         if !loadedInbox { loadedInbox = true }
+        return false
     }
 
     @discardableResult

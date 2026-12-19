@@ -54,6 +54,8 @@ public class TaskService {
     private org.springframework.context.ApplicationEventPublisher events;
     @org.springframework.beans.factory.annotation.Autowired
     private ConversationService conversations;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskMentionService taskMentions;
 
     public TaskService(TaskMapper taskMapper, ObjectMapper json, FeishuCommentNotifier commentNotifier,
             FeishuTaskNotifier taskNotifier, MemberService members, ProjectService projects, WorkItemNumberService numbers) {
@@ -159,6 +161,7 @@ public class TaskService {
                 startAt, endAt, pdcaCycles).withWorkItemType(workItemType(req.workItemType(), null));
         e.setDetailJson(write(detail));
         taskMapper.insert(e);
+        syncMentions(e.getId(), detail);
         recordTodo(null, e, createdBy, "CREATED", null);
         announceCreated(e, createdBy);
         return toDto(e);
@@ -343,10 +346,12 @@ public class TaskService {
         e.setDetailJson(write(detail));
         if (previous == null) {
             taskMapper.insert(e);
+            syncMentions(e.getId(), detail);
             recordTodo(null, e, memberId, "CREATED", null);
             announceCreated(e, memberId);
         } else {
             taskMapper.updateById(e);
+            syncMentions(e.getId(), detail);
             e.setUpdatedAt(taskMapper.findUpdatedAt(id));
             recordTodo(previous, e, memberId, "TASK_CHANGED", null);
             announceNewSubs(e, previous, dto.subs(), memberId);
@@ -735,6 +740,7 @@ public class TaskService {
     public void delete(String id, String memberId) {
         TaskEntity previous = requireVisible(id, memberId);
         taskMapper.deleteById(id);
+        deleteMentions(id);
         recordTodo(previous, null, memberId, "DELETED", null);
     }
 
@@ -751,6 +757,7 @@ public class TaskService {
         if (!StringUtils.hasText(id)) return false;
         TaskEntity previous = taskMapper.selectById(id);
         if (taskMapper.deleteById(id) == 0) return false;
+        deleteMentions(id);
         if (previous != null) recordTodo(previous, null, previous.getOwnerId(), "DELETED", null);
         return true;
     }
@@ -784,10 +791,20 @@ public class TaskService {
             String activityText, String memberId) {
         List<Activity> activity = new ArrayList<>(nn(detail.activity()));
         activity.add(0, edit(activityText, memberId));
-        entity.setDetailJson(write(new TaskDetail(detail.parts(), detail.steps(), detail.subs(), detail.files(), detail.docs(),
+        TaskDetail updated = new TaskDetail(detail.parts(), detail.steps(), detail.subs(), detail.files(), detail.docs(),
                 detail.linkTasks(), comments, detail.custom(), activity, detail.images(), detail.groupId(),
-                detail.startAt(), detail.endAt(), detail.pdcaCycles(), detail.hostedPages(), detail.workItemType(), detail.schedulePeriod())));
+                detail.startAt(), detail.endAt(), detail.pdcaCycles(), detail.hostedPages(), detail.workItemType(), detail.schedulePeriod());
+        entity.setDetailJson(write(updated));
         taskMapper.updateDetail(entity.getId(), entity.getDetailJson());
+        syncMentions(entity.getId(), updated);
+    }
+
+    private void syncMentions(String taskId, TaskDetail detail) {
+        if (taskMentions != null) taskMentions.sync(taskId, detail);
+    }
+
+    private void deleteMentions(String taskId) {
+        if (taskMentions != null) taskMentions.delete(taskId);
     }
 
     private static String blankOr(String value, String fallback) {

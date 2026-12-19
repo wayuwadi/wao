@@ -5,18 +5,28 @@ import Testing
 
 private final class StubURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (Int, Data))?
+    static var headerHandler: ((URLRequest) throws -> (Int, [String: String], Data))?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
         do {
-            let (status, data) = try handler(request)
+            let status: Int
+            let headers: [String: String]
+            let data: Data
+            if let headerHandler = Self.headerHandler {
+                (status, headers, data) = try headerHandler(request)
+            } else if let handler = Self.handler {
+                let pair = try handler(request)
+                status = pair.0
+                headers = ["Content-Type": "application/json"]
+                data = pair.1
+            } else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                           headerFields: ["Content-Type": "application/json"])!
+                                           headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
@@ -29,12 +39,21 @@ private final class StubURLProtocol: URLProtocol {
 @Suite(.serialized) struct LocalFirstTests {
     private func makeClient(handler: ((URLRequest) throws -> (Int, Data))? = nil) -> APIClient {
         let config = URLSessionConfiguration.ephemeral
+        StubURLProtocol.headerHandler = nil
         if let handler {
             StubURLProtocol.handler = handler
             config.protocolClasses = [StubURLProtocol.self]
         } else {
             config.protocolClasses = [FixtureProtocol.self]
         }
+        return APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+    }
+
+    private func makeHeaderClient(handler: @escaping (URLRequest) throws -> (Int, [String: String], Data)) -> APIClient {
+        let config = URLSessionConfiguration.ephemeral
+        StubURLProtocol.handler = nil
+        StubURLProtocol.headerHandler = handler
+        config.protocolClasses = [StubURLProtocol.self]
         return APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
     }
 
@@ -273,6 +292,77 @@ private final class StubURLProtocol: URLProtocol {
         reopened.clearConversions(room: "chat", seq: 7)
         let afterRecall = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
         #expect(afterRecall.conversion(in: "chat", seq: 7).isEmpty)
+    }
+
+    @MainActor @Test func etag304SkipsInboxAndMessageDecodingAndResetsOnPause() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var seenIfNoneMatch: [String?] = []
+        let api = makeHeaderClient { request in
+            seenIfNoneMatch.append(request.value(forHTTPHeaderField: "If-None-Match"))
+            let path = request.url?.path ?? ""
+            if path == "/api/conversations" {
+                if request.value(forHTTPHeaderField: "If-None-Match") == "\"inbox-etag-1\"" {
+                    return (304, ["ETag": "\"inbox-etag-1\""], Data())
+                }
+                let body = """
+                {"rooms":[],"people":[],"onlineByMember":{"peer":true},"activityByMember":{"peer":"ONLINE"}}
+                """
+                return (200, ["Content-Type": "application/json", "ETag": "\"inbox-etag-1\""], self.envelope(body))
+            }
+            if path == "/api/conversations/r1/messages" {
+                if request.value(forHTTPHeaderField: "If-None-Match") == "\"msg-etag-1\"" {
+                    return (304, ["ETag": "\"msg-etag-1\""], Data())
+                }
+                let body = """
+                {"messages":[],"reactions":[],"attachments":[]}
+                """
+                return (200, ["Content-Type": "application/json", "ETag": "\"msg-etag-1\""], self.envelope(body))
+            }
+            return (404, ["Content-Type": "application/json"], self.envelope("null", code: 404, message: "not found"))
+        }
+
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: NetworkMonitor(initialOnline: true))
+        let firstChanged = await space.refreshInboxCheckingChanges()
+        #expect(firstChanged)
+        #expect(space.inboxRevision == 1)
+        #expect(seenIfNoneMatch.last == .some(nil))
+
+        // Second poll carries If-None-Match, hits 304, skips decode and does not bump inboxRevision.
+        let secondChanged = await space.refreshInboxCheckingChanges()
+        #expect(!secondChanged)
+        #expect(space.inboxRevision == 1)
+        #expect(seenIfNoneMatch.last == "\"inbox-etag-1\"")
+
+        // Background pause clears presence and ETag so foreground resume restores fresh online state.
+        space.pauseInbox()
+        #expect(space.inbox.onlineByMember == nil)
+        let resumedChanged = await space.refreshInboxCheckingChanges()
+        #expect(resumedChanged)
+        #expect(seenIfNoneMatch.last == .some(nil))
+        #expect(space.inbox.onlineByMember?["peer"] == true)
+
+        // Messages conditional endpoint also supports ETag -> 304.
+        let firstMessages = try await api.messagesConditional("r1", etag: nil)
+        guard case .modified(_, let msgTag) = firstMessages else {
+            Issue.record("Expected 200 modified for first messages request")
+            return
+        }
+        #expect(msgTag == "\"msg-etag-1\"")
+        let secondMessages = try await api.messagesConditional("r1", etag: msgTag)
+        guard case .notModified(let sameTag) = secondMessages else {
+            Issue.record("Expected 304 notModified for matching messages ETag")
+            return
+        }
+        #expect(sameTag == "\"msg-etag-1\"")
+
+        // Adaptive polling backoff schedule.
+        #expect(PollingBackoff.inboxSeconds(unchangedRounds: 0, onMessagesTab: true) == 4)
+        #expect(PollingBackoff.inboxSeconds(unchangedRounds: 3, onMessagesTab: true) == 12)
+        #expect(PollingBackoff.inboxSeconds(unchangedRounds: 0, onMessagesTab: false) == 12)
+        #expect(PollingBackoff.inboxSeconds(unchangedRounds: 2, onMessagesTab: false) == 20)
+        #expect(PollingBackoff.conversationSeconds(unchangedRounds: 0) == 4)
+        #expect(PollingBackoff.conversationSeconds(unchangedRounds: 2) == 10)
     }
 }
 #endif

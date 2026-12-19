@@ -32,21 +32,34 @@ public class TaskChangeStream {
         emitter.onCompletion(cleanup);
         emitter.onTimeout(() -> { cleanup.run(); emitter.complete(); });
         emitter.onError(error -> cleanup.run());
-        send(group, emitter, "ready");
+        send(group, emitter, "ready", "refresh");
         return emitter;
     }
 
     public void changed(String member) {
+        changed(member, null, null);
+    }
+
+    /** 发送成员级任务变更事件；单任务变更携带 taskId 与 action，其余回退全量 refresh。 */
+    public void changed(String member, String taskId, String action) {
         var group = member == null ? null : clients.get(member);
-        if (group != null) for (var emitter : group) send(group, emitter, "changed");
+        if (group == null) return;
+        String payload = payload(taskId, action);
+        for (var emitter : group) send(group, emitter, "changed", payload);
     }
 
     public void heartbeat() {
-        clients.values().forEach(group -> group.forEach(emitter -> send(group, emitter, "heartbeat")));
+        clients.values().forEach(group -> group.forEach(emitter -> send(group, emitter, "heartbeat", "refresh")));
     }
 
-    private void send(Set<SseEmitter> group, SseEmitter emitter, String event) {
-        try { emitter.send(SseEmitter.event().name(event).data("refresh")); }
+    private static String payload(String taskId, String action) {
+        if (taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,64}")) return "refresh";
+        String normalizedAction = "delete".equals(action) ? "delete" : "upsert";
+        return "{\"taskId\":\"" + taskId + "\",\"action\":\"" + normalizedAction + "\"}";
+    }
+
+    private void send(Set<SseEmitter> group, SseEmitter emitter, String event, String data) {
+        try { emitter.send(SseEmitter.event().name(event).data(data)); }
         catch (IOException | RuntimeException error) { group.remove(emitter); emitter.complete(); }
     }
 }

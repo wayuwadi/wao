@@ -5,7 +5,7 @@ import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
 import type { IdentitySelection } from '@/api/digitalMembers'
 import { reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
-import { connectTaskChanges } from '@/api/taskChanges'
+import { connectTaskChanges, type TaskChangeHint, type TaskChangeItem } from '@/api/taskChanges'
 import { PreviousTodoWriteRecovered } from '@/api/dayWorkspace'
 import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, type CompanionTicket } from '@/composables/quietCompanions'
 import { isTaskFinished } from '@/utils/projectCompletion'
@@ -100,7 +100,7 @@ import { flushActiveEditors } from '@/utils/editorFlushRegistry'
 import { readDocumentDraft, removeDocumentDraft, writeDocumentDraft, type DocumentDraft } from '@/utils/documentDrafts'
 import { nowIso, todayIso } from '@/utils/time'
 import { mergeSubtasks } from '@/utils/subtaskMerge'
-import { sameJson, mergeServerList } from '@/utils/mergeServerList'
+import { assignChangedFields, sameJson, mergeServerList } from '@/utils/mergeServerList'
 import { createResourceListLoader } from '@/utils/resourceListLoader'
 import { createReadRecovery } from '@/utils/readRecovery'
 import { isSessionPaused } from '@/utils/sessionRecovery'
@@ -618,6 +618,74 @@ export const useDataStore = defineStore('data', () => {
     syncTimer = null
     void syncFromServer()
   }
+
+  /** 按 SSE 附带的 taskId 执行单任务增量拉取与局部合并，失败或批量变更时平滑回退全量拉取。 */
+  async function syncTasksIncremental(changes: TaskChangeItem[]) {
+    if (!apiLive.value || !useSessionStore().userId || document.hidden) return
+    if (!changes.length) {
+      syncImmediately()
+      return
+    }
+    if (syncing) {
+      syncRequested = true
+      return
+    }
+    const requestIdentity = `${useSessionStore().account?.accountId}:${useSessionStore().userId}`
+    const requestedAt = Date.now()
+    let fallbackToFull = false
+    for (const change of changes) {
+      if (requestIdentity !== `${useSessionStore().account?.accountId}:${useSessionStore().userId}`) return
+      const protectedIds = taskProtectedIds(requestedAt)
+      if (change.action === 'delete') {
+        if (protectedIds.has(change.taskId) || pendingTaskIds.has(change.taskId)) continue
+        const idx = tasks.value.findIndex((item) => item.id === change.taskId)
+        if (idx >= 0) tasks.value.splice(idx, 1)
+        continue
+      }
+      try {
+        const remote = await apiGetTask(change.taskId)
+        if (requestIdentity !== `${useSessionStore().account?.accountId}:${useSessionStore().userId}`) return
+        const freshProtected = taskProtectedIds(requestedAt)
+        if (freshProtected.has(remote.id) || taskDeletionBlocked(remote.id)) continue
+        const existing = tasks.value.find((item) => item.id === remote.id)
+        if (existing) assignChangedFields(existing, remote)
+        else tasks.value.push(remote)
+        rememberSubBases([remote], freshProtected)
+      } catch (cause) {
+        if (requestIdentity !== `${useSessionStore().account?.accountId}:${useSessionStore().userId}`) return
+        const failure = cause as { status?: number; response?: { status?: number } }
+        const status = failure?.status ?? failure?.response?.status
+        if (status === 404) {
+          const freshProtected = taskProtectedIds(requestedAt)
+          if (!freshProtected.has(change.taskId) && !pendingTaskIds.has(change.taskId)) {
+            const idx = tasks.value.findIndex((item) => item.id === change.taskId)
+            if (idx >= 0) tasks.value.splice(idx, 1)
+          }
+        } else {
+          fallbackToFull = true
+          break
+        }
+      }
+    }
+    if (fallbackToFull) {
+      syncImmediately()
+      return
+    }
+    unchangedSyncRounds = 0
+    lastServerSyncFingerprint = serverSyncFingerprint(projects.value, tasks.value)
+    if (syncTimer) clearTimeout(syncTimer)
+    syncTimer = null
+    scheduleSync()
+  }
+
+  function handleTaskChangeHint(hint?: TaskChangeHint) {
+    if (!hint || hint.full || !hint.changes?.length) {
+      syncImmediately()
+      return
+    }
+    void syncTasksIncremental(hint.changes)
+  }
+
   /** 用服务端列表就地合并本地数组：更新已存在项、追加新项、移除已删除项，保持数组引用稳定。 */
   function mergeList<T extends { id: string }>(local: T[], remote: T[], protectedIds = new Set<string>()) {
     mergeServerList(local, remote, protectedIds, pendingTaskIds)
@@ -625,7 +693,7 @@ export const useDataStore = defineStore('data', () => {
 
   function startSync() {
     closeTaskStream?.()
-    closeTaskStream = connectTaskChanges(syncImmediately)
+    closeTaskStream = connectTaskChanges(handleTaskChangeHint)
     if (syncTimer) return
     scheduleSync()
     window.addEventListener('focus', syncImmediately)
@@ -3308,7 +3376,7 @@ export const useDataStore = defineStore('data', () => {
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
     hostedPages, hostedPageLoadState, hostedPageLoadError, refreshHostedPages, saveHostedPage, replaceHostedPage, deleteHostedPage, setPublication,
-    updateProject, deleteProject, syncFromServer, applyAiRunStatuses,
+    updateProject, deleteProject, syncFromServer, syncTasksIncremental, applyAiRunStatuses,
     taskGroupsOf, setTaskGroups, moveTaskToGroup,
     jobById, ensureAutomationLoaded, refreshAutomation,
     createJob, updateJob, deleteJob, runJob, pauseJob, resumeJob, reauthJob,

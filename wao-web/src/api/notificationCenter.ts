@@ -29,17 +29,37 @@ export interface NotificationCenterSnapshot {
   readAt: string | null
 }
 
-export async function fetchNotificationCenter() {
+let notificationCenterEtag = ''
+
+function responseEtag(headers: unknown): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined
+  const record = headers as Record<string, unknown> & { get?: (key: string) => unknown }
+  const raw = typeof record.get === 'function' ? record.get('etag') : (record.etag ?? record.ETag)
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
+export function resetNotificationCenterEtag() {
+  notificationCenterEtag = ''
+}
+
+export async function fetchNotificationCenter(conditional = false): Promise<NotificationCenterSnapshot | null> {
+  const etag = conditional ? notificationCenterEtag : ''
   const response = await http.get<ApiResponse<NotificationCenterSnapshot>>(
     '/api/notification-center',
     {
-      params: { _: Date.now(), includeInternal: true },
+      params: { includeInternal: true },
+      headers: etag ? { 'If-None-Match': etag } : undefined,
+      validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
     },
   )
+  const nextEtag = responseEtag(response.headers)
+  if (nextEtag) notificationCenterEtag = nextEtag
+  if (response.status === 304) return null
   return response.data.data
 }
 
 export async function markNotificationCenterRead() {
+  notificationCenterEtag = ''
   const response = await http.put<ApiResponse<string>>('/api/notification-center/read')
   return response.data.data
 }

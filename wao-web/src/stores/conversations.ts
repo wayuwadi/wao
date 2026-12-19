@@ -6,14 +6,21 @@ import { toast } from '@/composables/toast'
 import {
   acknowledgeUrgent,
   avatarUrl,
+  clearConversationEtags,
+  clearInboxEtag,
+  clearRoomMessageEtags,
   fileUrl,
+  hasMessageEtag,
   inbox,
+  NOT_MODIFIED,
   organizeRoom,
   read,
   messages as fetchMessages,
   profileAvatar,
+  withConversationEtag,
   type Inbox,
   type Message,
+  type NotModified,
   type Page,
   type Room,
 } from '@/api/conversations'
@@ -122,6 +129,22 @@ function inboxSignature(value: Inbox): string {
   return JSON.stringify([value.rooms, value.people, value.latestClientVersion ?? null])
 }
 
+function inboxFullSignature(value: Inbox): string {
+  return JSON.stringify([
+    value.rooms,
+    value.people,
+    value.calls,
+    value.latestClientVersion ?? null,
+    value.urgent ?? [],
+    value.onlineByMember ?? null,
+    value.activityByMember ?? null,
+  ])
+}
+
+function pageSignature(page: Page): string {
+  return JSON.stringify([page.messages, page.reactions, page.attachments ?? []])
+}
+
 function usesNativeChatScheme(): boolean {
   const protocol = typeof window === 'undefined' ? '' : window.location.protocol
   return protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
@@ -149,9 +172,11 @@ export const useConversations = defineStore('conversations', () => {
   const warmedRooms = new Set<string>()
   const warmingRooms = new Map<string, Promise<void>>()
   const prefetching = new Set<string>()
-  const latestPageRequests = new Map<string, Promise<Page>>()
+  const latestPageRequests = new Map<string, Promise<Page | NotModified>>()
   const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
+  const lastSavedPageSignatures = new Map<string, string>()
   let lastSavedInboxSignature = ''
+  let lastAppliedInboxSignature = ''
   let request = 0
 
   function currentScope(): string {
@@ -166,11 +191,20 @@ export const useConversations = defineStore('conversations', () => {
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
   }
 
-  function fetchLatestPage(room: Room): Promise<Page> {
-    const key = JSON.stringify([room.id, room.joinedSeq, room.lastSeq])
+  function fetchLatestPage(room: Room): Promise<Page>
+  function fetchLatestPage(room: Room, conditional: false): Promise<Page>
+  function fetchLatestPage(room: Room, conditional: boolean): Promise<Page | NotModified>
+  function fetchLatestPage(room: Room, conditional = false): Promise<Page | NotModified> {
+    const scope = currentScope()
+    const useConditional = conditional && Boolean(scope) && hasMessageEtag(scope, room.id)
+    const key = JSON.stringify([useConditional, room.id, room.joinedSeq, room.lastSeq])
     const existing = latestPageRequests.get(key)
     if (existing) return existing
-    const loading = fetchMessages(room.id).finally(() => {
+    const loading = withConversationEtag(
+      scope,
+      useConditional ? 'conditional' : 'capture',
+      () => fetchMessages(room.id),
+    ).finally(() => {
       if (latestPageRequests.get(key) === loading) latestPageRequests.delete(key)
     })
     latestPageRequests.set(key, loading)
@@ -216,6 +250,8 @@ export const useConversations = defineStore('conversations', () => {
     if (cached) rememberPage(room, cached.page)
     // Discard an inbox read started before the recall was committed.
     ++request
+    clearInboxEtag(scope)
+    clearRoomMessageEtags(scope, room.id)
     state.value = {
       ...state.value,
       rooms: state.value.rooms.map(item => (
@@ -224,6 +260,8 @@ export const useConversations = defineStore('conversations', () => {
           : item
       )),
     }
+    lastAppliedInboxSignature = inboxFullSignature(state.value)
+    lastSavedInboxSignature = inboxSignature(state.value)
     void saveInboxCache(scope, state.value)
   }
 
@@ -238,17 +276,23 @@ export const useConversations = defineStore('conversations', () => {
     if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
     const scope = currentScope()
     if (scope) {
-      void savePageCache(scope, room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
+      const sig = JSON.stringify([room.joinedSeq, pageSignature(page)])
+      if (lastSavedPageSignatures.get(room.id) !== sig) {
+        lastSavedPageSignatures.set(room.id, sig)
+        void savePageCache(scope, room.id, { joinedSeq: room.joinedSeq, lastSeq, page, fetchedAt })
+      }
     }
     void warmRoomImages(room.id, page, PREFETCH_ROOM_WARM_LIMIT)
   }
 
   function forgetPage(id: string) {
     recent.delete(id)
+    lastSavedPageSignatures.delete(id)
     warmedRooms.delete(id)
     evictRoomMemoryImages(id)
     const scope = currentScope()
     if (scope) {
+      clearRoomMessageEtags(scope, id)
       void deletePageCache(scope, id)
       void deleteRoomChatImages(scope, id)
     }
@@ -597,10 +641,12 @@ export const useConversations = defineStore('conversations', () => {
     recent.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
+    lastSavedPageSignatures.clear()
     pendingReads.clear()
     readRequests.clear()
     state.value = { rooms: [], people: [], calls: [], urgent: [] }
     ready.value = false
+    lastAppliedInboxSignature = ''
   }
 
   async function displayAvatar(scope: string, rawUrl: string, blob: Blob) {
@@ -751,6 +797,7 @@ export const useConversations = defineStore('conversations', () => {
       state.value = { ...cached.inbox, calls: [], urgent: [] }
       ready.value = true
       lastSavedInboxSignature = inboxSignature(state.value)
+      lastAppliedInboxSignature = inboxFullSignature(state.value)
     }
     const knownRooms = state.value.rooms.length ? state.value.rooms : (cached.inbox?.rooms ?? [])
     const validJoined = new Map(knownRooms.map((r) => [r.id, r.joinedSeq]))
@@ -763,6 +810,7 @@ export const useConversations = defineStore('conversations', () => {
         page: entry.page,
         fetchedAt: entry.fetchedAt,
       })
+      lastSavedPageSignatures.set(entry.roomId, JSON.stringify([entry.joinedSeq, pageSignature(entry.page)]))
       if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
     }
     await Promise.allSettled(
@@ -790,6 +838,10 @@ export const useConversations = defineStore('conversations', () => {
       prefetching.clear()
       error.value = ''
       lastSavedInboxSignature = ''
+      lastAppliedInboxSignature = ''
+      if (prevAccount && prevUser) {
+        clearConversationEtags(JSON.stringify([prevAccount, prevUser]))
+      }
       if (recovery && prevAccount && prevUser) {
         void clearConversationCache(JSON.stringify([prevAccount, prevUser]))
       }
@@ -804,11 +856,36 @@ export const useConversations = defineStore('conversations', () => {
     const scope = currentScope()
     if (!session.userId || session.recoveryRequired) return
     try {
-      const value = await inbox()
+      const raw = await withConversationEtag(
+        scope,
+        ready.value ? 'conditional' : 'capture',
+        () => inbox(),
+      )
       if (request !== key) return
+      if ((raw as unknown) === NOT_MODIFIED) {
+        clearTimeout(expiry)
+        presenceFresh.value = true
+        expiry = setTimeout(expirePresence, 60_000)
+        ready.value = true
+        error.value = ''
+        return
+      }
+      const value = raw
+      const fullSignature = inboxFullSignature(value)
+      if (ready.value && fullSignature === lastAppliedInboxSignature) {
+        clearTimeout(expiry)
+        presenceFresh.value = true
+        expiry = setTimeout(expirePresence, 60_000)
+        error.value = ''
+        return
+      }
       const validJoinedSeqs = new Map(value.rooms.map((r) => [r.id, r.joinedSeq]))
       for (const [id, entry] of recent) {
-        if (validJoinedSeqs.get(id) !== entry.joinedSeq) recent.delete(id)
+        if (validJoinedSeqs.get(id) !== entry.joinedSeq) {
+          recent.delete(id)
+          lastSavedPageSignatures.delete(id)
+          if (scope) clearRoomMessageEtags(scope, id)
+        }
       }
       for (const url of imageUrls.keys()) {
         const parsed = parseChatFileUrl(url)
@@ -822,16 +899,17 @@ export const useConversations = defineStore('conversations', () => {
         }
       }
       state.value = value
+      lastAppliedInboxSignature = fullSignature
       clearTimeout(expiry)
       presenceFresh.value = true
       expiry = setTimeout(expirePresence, 60_000)
       ready.value = true
       error.value = ''
       if (scope && scope === currentScope()) {
-        void pruneRoomPages(scope, validJoinedSeqs)
         const signature = inboxSignature(value)
         if (signature !== lastSavedInboxSignature) {
           lastSavedInboxSignature = signature
+          void pruneRoomPages(scope, validJoinedSeqs)
           void saveInboxCache(scope, value)
         }
         warmAvatars(value)
@@ -847,7 +925,11 @@ export const useConversations = defineStore('conversations', () => {
         clearChatImages()
         prefetching.clear()
         lastSavedInboxSignature = ''
-        if (scope) void clearConversationCache(scope)
+        lastAppliedInboxSignature = ''
+        if (scope) {
+          clearConversationEtags(scope)
+          void clearConversationCache(scope)
+        }
       }
       error.value = e instanceof Error ? e.message : '连接失败'
     }
@@ -880,10 +962,12 @@ export const useConversations = defineStore('conversations', () => {
         return
       }
       if (!pendingReads.has(staged) || scope !== currentScope()) return
+      clearInboxEtag(scope)
       state.value = {
         ...state.value,
         rooms: state.value.rooms.map((item) => applyRoomRead(item, target)),
       }
+      lastAppliedInboxSignature = inboxFullSignature(state.value)
       receiptConfirmed()
     }
     function commit() {
@@ -932,7 +1016,9 @@ export const useConversations = defineStore('conversations', () => {
     const scope = receiptKey()
     await acknowledgeUrgent(room, seq)
     if (scope !== receiptKey()) return
+    clearInboxEtag(currentScope())
     state.value = { ...state.value, urgent: state.value.urgent?.filter(item => item.roomId !== room || item.seq !== seq) }
+    lastAppliedInboxSignature = inboxFullSignature(state.value)
     receiptConfirmed()
   }
 

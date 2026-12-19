@@ -11,6 +11,7 @@ import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
 const api = vi.hoisted(() => ({
   fetch: vi.fn(),
   markRead: vi.fn(),
+  resetEtag: vi.fn(),
 }))
 
 vi.mock('@/api/notificationCenter', async (importOriginal) => {
@@ -19,6 +20,7 @@ vi.mock('@/api/notificationCenter', async (importOriginal) => {
     ...actual,
     fetchNotificationCenter: api.fetch,
     markNotificationCenterRead: api.markRead,
+    resetNotificationCenterEtag: api.resetEtag,
   }
 })
 
@@ -96,6 +98,7 @@ describe('通知中心', () => {
   beforeEach(() => {
     api.fetch.mockReset().mockResolvedValue(sample)
     api.markRead.mockReset().mockResolvedValue('2026-08-28T10:01:00+08:00')
+    api.resetEtag.mockReset()
   })
 
   it('后台读取真实未读数，打开后支持全部/未读筛选并可一键全部已读', async () => {
@@ -242,6 +245,20 @@ describe('通知中心', () => {
     await wrapper.get('[aria-label="打开通知设置"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=notifications')
+    wrapper.unmount()
+  })
+
+  it('后续刷新走 ETag 条件请求，304 保留已有列表且不报错', async () => {
+    api.fetch.mockReset().mockResolvedValueOnce(sample).mockResolvedValueOnce(null)
+    const { wrapper } = await mounted()
+    await flushPromises()
+    expect(api.fetch).toHaveBeenNthCalledWith(1, false)
+
+    await wrapper.find('.notification-trigger').trigger('click')
+    await flushPromises()
+    expect(api.fetch).toHaveBeenNthCalledWith(2, true)
+    expect(wrapper.text()).toContain('建设通知中心')
+    expect(wrapper.find('.inline-error').exists()).toBe(false)
     wrapper.unmount()
   })
 

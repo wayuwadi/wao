@@ -7,6 +7,10 @@ import cn.wayuwa.wao.dto.NotificationCenterDto;
 import cn.wayuwa.wao.service.NotificationCenterService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.OffsetDateTime;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -26,8 +30,22 @@ public class NotificationCenterController {
     }
 
     @GetMapping
-    public ApiResponse<NotificationCenterDto> get(HttpServletRequest request) {
-        return ApiResponse.ok(service.get(member(request), "true".equals(request.getParameter("includeInternal"))));
+    public ResponseEntity<ApiResponse<NotificationCenterDto>> get(HttpServletRequest request) {
+        String memberId = member(request);
+        boolean includeInternal = "true".equals(request.getParameter("includeInternal"));
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        String etag = service.etag(memberId, includeInternal);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(cacheControl)
+                    .eTag(etag)
+                    .build();
+        }
+        NotificationCenterDto dto = service.get(memberId, includeInternal);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().cacheControl(cacheControl);
+        if (etag != null) ok.eTag(etag);
+        return ok.body(ApiResponse.ok(dto));
     }
 
     @PutMapping("/read")

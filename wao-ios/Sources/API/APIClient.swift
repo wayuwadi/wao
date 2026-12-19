@@ -25,6 +25,11 @@ private struct Envelope<T: Decodable>: Decodable {
 }
 struct EmptyResponse: Decodable {}
 
+enum ConditionalGet<T> {
+    case modified(T, etag: String?)
+    case notModified(etag: String?)
+}
+
 // Never forward a login body or an attachment to a redirect destination.
 final class NoRedirect: NSObject, URLSessionTaskDelegate {
     typealias Progress = @Sendable (Int) -> Void
@@ -125,8 +130,46 @@ actor APIClient {
         throw APIError.invalidResponse
     }
 
+    private func loadConditional(_ path: String, etag: String?) async throws -> (status: Int, data: Data, etag: String?) {
+        guard !closed else { throw CancellationError() }
+        guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL),
+              url.host == baseURL.host, url.scheme == "https" else { throw APIError.invalidConfiguration }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = HTTPMethod.get.rawValue
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        if let etag, !etag.isEmpty {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await session.data(for: request, delegate: guardRedirect)
+        guard !closed else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        if http.statusCode == 401 && !path.hasPrefix("/api/auth/") {
+            let callback = onExpired
+            invalidate()
+            await callback?()
+            throw APIError.unauthorized
+        }
+        let responseEtag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 304 {
+            return (304, Data(), responseEtag ?? etag)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 && path == "/api/auth/session" { throw APIError.unauthorized }
+            let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            throw APIError.server(failure?.message ?? "请求失败（HTTP \(http.statusCode)）")
+        }
+        return (http.statusCode, data, responseEtag)
+    }
+
     func get<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
         try decode(await load(path, method: .get), as: type)
+    }
+    func getConditional<T: Decodable>(_ path: String, etag: String?, as type: T.Type = T.self) async throws -> ConditionalGet<T> {
+        let result = try await loadConditional(path, etag: etag)
+        if result.status == 304 {
+            return .notModified(etag: result.etag)
+        }
+        return .modified(try decode(result.data, as: type), etag: result.etag)
     }
     func send<T: Decodable>(_ path: String, method: HTTPMethod, body: (any Encodable)? = nil,
                             as type: T.Type = T.self) async throws -> T {
@@ -143,7 +186,7 @@ actor APIClient {
         return try await send("/api/conversations", method: .post,
                               body: Start(members: people, title: title, nonce: nonce, group: people.count > 1))
     }
-    func messages(_ room: String, before: Int? = nil, query: String = "") async throws -> MessagePage {
+    private func messagesPath(_ room: String, before: Int? = nil, query: String = "") throws -> String {
         var params = before.map { ["before=\($0)"] } ?? []
         if !query.trimmed.isEmpty {
             guard query.trimmed.utf16.count <= 120,
@@ -151,7 +194,13 @@ actor APIClient {
             else { throw APIError.server("搜索内容请控制在 120 个字符以内") }
             params.append("query=" + value)
         }
-        return try await get("/api/conversations/\(room)/messages" + (params.isEmpty ? "" : "?" + params.joined(separator: "&")))
+        return "/api/conversations/\(room)/messages" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))
+    }
+    func messages(_ room: String, before: Int? = nil, query: String = "") async throws -> MessagePage {
+        try await get(try messagesPath(room, before: before, query: query))
+    }
+    func messagesConditional(_ room: String, before: Int? = nil, query: String = "", etag: String? = nil) async throws -> ConditionalGet<MessagePage> {
+        try await getConditional(try messagesPath(room, before: before, query: query), etag: etag, as: MessagePage.self)
     }
     func read(_ room: String, through seq: Int) async throws {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)

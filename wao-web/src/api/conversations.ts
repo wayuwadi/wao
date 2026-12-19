@@ -115,13 +115,94 @@ export interface Draft {
   urgentRecipients?: string[]
 }
 const path = '/api/conversations'
+export const NOT_MODIFIED = Symbol('not-modified')
+export type NotModified = typeof NOT_MODIFIED
+
+type EtagMode = 'capture' | 'conditional'
+interface ActiveEtagContext {
+  scope: string
+  mode: EtagMode
+}
+
+let activeEtagContext: ActiveEtagContext | null = null
+const inboxEtags = new Map<string, string>()
+const messageEtags = new Map<string, string>()
+
+function messageEtagKey(scope: string, id: string, before?: number, query?: string) {
+  return JSON.stringify([scope, id, before ?? null, query ?? ''])
+}
+
+export function withConversationEtag<T>(scope: string, mode: EtagMode, run: () => T): T {
+  const prev = activeEtagContext
+  activeEtagContext = scope ? { scope, mode } : null
+  try {
+    return run()
+  } finally {
+    activeEtagContext = prev
+  }
+}
+
+export function hasInboxEtag(scope: string): boolean {
+  return Boolean(scope && inboxEtags.has(scope))
+}
+
+export function hasMessageEtag(scope: string, id: string, before?: number, query?: string): boolean {
+  return Boolean(scope && messageEtags.has(messageEtagKey(scope, id, before, query)))
+}
+
+export function clearInboxEtag(scope?: string) {
+  if (!scope) inboxEtags.clear()
+  else inboxEtags.delete(scope)
+}
+
+export function clearRoomMessageEtags(scope?: string, roomId?: string) {
+  if (!scope && !roomId) {
+    messageEtags.clear()
+    return
+  }
+  for (const key of [...messageEtags.keys()]) {
+    try {
+      const [entryScope, entryRoom] = JSON.parse(key) as [string, string]
+      if ((!scope || entryScope === scope) && (!roomId || entryRoom === roomId)) {
+        messageEtags.delete(key)
+      }
+    } catch {
+      messageEtags.delete(key)
+    }
+  }
+}
+
+export function clearConversationEtags(scope?: string) {
+  clearInboxEtag(scope)
+  clearRoomMessageEtags(scope)
+}
+
+function headerValue(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined
+  const record = headers as Record<string, unknown> & { get?: (key: string) => unknown }
+  const raw = typeof record.get === 'function' ? record.get(name) : (record[name] ?? record[name.toLowerCase()])
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+}
+
 async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
   return (await request).data.data
 }
 export const contacts = () => data<import('@/types').Member[]>(http.get(path + '/contacts'))
 export const filteredRooms = (group: 'mentions' | 'documents' | 'discussions') =>
   data<string[]>(http.get(path + '/filters/' + group))
-export const inbox = () => data<Inbox>(http.get(path))
+export async function inbox(): Promise<Inbox> {
+  const ctx = activeEtagContext
+  if (!ctx) return data<Inbox>(http.get(path))
+  const stored = ctx.mode === 'conditional' ? inboxEtags.get(ctx.scope) : undefined
+  const response = await http.get<ApiResponse<Inbox>>(path, {
+    headers: stored ? { 'If-None-Match': stored } : undefined,
+    validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
+  })
+  const nextEtag = headerValue(response.headers, 'etag') ?? stored
+  if (nextEtag) inboxEtags.set(ctx.scope, nextEtag)
+  if (response.status === 304) return NOT_MODIFIED as unknown as Inbox
+  return response.data.data
+}
 export const recordWater = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/water', { member }))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
@@ -172,8 +253,23 @@ export const addGroupBot = (id: string, input: GroupProfile) =>
   data<{ id: string; token: string; profile?: GroupBot }>(http.post(path + '/' + id + '/bots', input))
 export const removeGroupBot = (id: string, bot: string) =>
   data<void>(http.delete(path + '/' + id + '/bots/' + bot))
-export const messages = (id: string, before?: number, query?: string) =>
-  data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
+export async function messages(id: string, before?: number, query?: string): Promise<Page> {
+  const ctx = activeEtagContext
+  if (!ctx) {
+    return data<Page>(http.get(path + '/' + id + '/messages', { params: { before, query } }))
+  }
+  const key = messageEtagKey(ctx.scope, id, before, query)
+  const stored = ctx.mode === 'conditional' ? messageEtags.get(key) : undefined
+  const response = await http.get<ApiResponse<Page>>(path + '/' + id + '/messages', {
+    params: { before, query },
+    headers: stored ? { 'If-None-Match': stored } : undefined,
+    validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
+  })
+  const nextEtag = headerValue(response.headers, 'etag') ?? stored
+  if (nextEtag) messageEtags.set(key, nextEtag)
+  if (response.status === 304) return NOT_MODIFIED as unknown as Page
+  return response.data.data
+}
 export const taskCommentPreview = (id: string, seq: number, signal: AbortSignal) =>
   data<TaskCommentPreview>(http.get(path + '/' + id + '/messages/' + seq + '/task-comment', { signal }))
 export const fileUrl = (id: string, seq: number, idx = 0) =>

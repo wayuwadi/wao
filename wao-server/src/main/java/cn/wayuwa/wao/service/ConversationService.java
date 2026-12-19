@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,8 +34,26 @@ public class ConversationService {
     private final VaultCryptoService crypto;
     private final DesktopReleaseVersionService releaseVersions;
     private final Map<String, String> seenClients = new ConcurrentHashMap<>();
+    private final AtomicLong inboxMutationSeq = new AtomicLong();
+    private final Map<String, AtomicLong> roomMutationSeq = new ConcurrentHashMap<>();
     @Autowired(required = false)
     private ImagePreviewCache previewCache;
+
+    private void touchInbox() {
+        inboxMutationSeq.incrementAndGet();
+    }
+
+    private void touchRoom(String room) {
+        inboxMutationSeq.incrementAndGet();
+        if (room != null) {
+            roomMutationSeq.computeIfAbsent(room, ignored -> new AtomicLong()).incrementAndGet();
+        }
+    }
+
+    private long roomMutationVersion(String room) {
+        AtomicLong counter = room == null ? null : roomMutationSeq.get(room);
+        return counter == null ? 0L : counter.get();
+    }
 
     public ImagePreviewCache previewCache() {
         return previewCache;
@@ -65,12 +84,14 @@ public class ConversationService {
 
     private void advance(String room, long seq) {
         db.advance(room, seq);
+        touchRoom(room);
         events.publishEvent(new IPhonePushService.Message(room, seq));
     }
 
     public Long avatarVersion(String me) { return db.avatarVersion(me); }
     public long setAvatar(String me, byte[] bytes) {
         db.setAvatar(me, normalizeAvatar(bytes));
+        touchInbox();
         return db.avatarVersion(me);
     }
     private static byte[] normalizeAvatar(byte[] bytes) {
@@ -138,6 +159,8 @@ public class ConversationService {
     }
     public record Upload(String name, String type, byte[] bytes) {}
 
+    public record InboxStamp(String token, List<String> directPeers) {}
+
     public void recordClientVersion(String me, String rawVersion, String rawPlatform) {
         if (me == null || me.isBlank() || rawVersion == null) return;
         String version = rawVersion.trim();
@@ -148,6 +171,32 @@ public class ConversationService {
         if (signature.equals(seenClients.get(me))) return;
         db.upsertClientVersion(me, version, platform);
         seenClients.put(me, signature);
+        touchInbox();
+    }
+
+    @Transactional(readOnly = true)
+    public InboxStamp inboxStamp(String me) {
+        InboxRoomStamp roomStamp = db.inboxRoomStamp(me);
+        if (roomStamp == null) return null;
+        InboxPeerStamp peerStamp = db.inboxPeerStamp(me);
+        UrgentStamp urgentStamp = db.pendingUrgentStamp(me);
+        List<String> directPeers = db.directPeers(me);
+        List<CallMapper.Ring> rings = calls == null ? List.of() : calls.rings(me);
+        String globalLatest = releaseVersions == null ? "" : Objects.toString(releaseVersions.latestVersion(), "");
+        String token = inboxMutationSeq.get() + "|" + globalLatest + "|" + roomStamp + "|"
+                + peerStamp + "|" + urgentStamp + "|" + rings;
+        return new InboxStamp(token, directPeers == null ? List.of() : directPeers);
+    }
+
+    @Transactional(readOnly = true)
+    public String pageStamp(String me, String room, long before, String query) {
+        Access a = access(me, room, false);
+        String cleanedQuery = clean(query, 120);
+        if (!cleanedQuery.isEmpty()) return null;
+        PageStamp stamp = db.pageStamp(room, a.joinedSeq(), before);
+        if (stamp == null) return null;
+        return room + "|" + me + "|" + a.joinedSeq() + "|" + before + "|"
+                + roomMutationVersion(room) + "|" + stamp;
     }
 
     @Transactional(readOnly = true)
@@ -184,6 +233,7 @@ public class ConversationService {
         if (db.recordWater(room, me, at, at - 5 * 60_000L) == 0) {
             throw new ConflictException("本次私聊已记录喝水，满 5 分钟后可再次记录");
         }
+        touchInbox();
         return at;
     }
 
@@ -246,6 +296,7 @@ public class ConversationService {
         if (db.dissolved(id)) throw new ConflictException("群组已解散");
         if (db.access(id, me) == null) {
             for (String member : ids) db.join(id, member, 0);
+            touchRoom(id);
         }
         return id;
     }
@@ -304,6 +355,7 @@ public class ConversationService {
         if (Boolean.TRUE.equals(input.completed()) || Boolean.FALSE.equals(input.unread())) db.read(room, me, a.lastSeq());
         db.organize(room, me, input.flagged(), input.label() == null ? null : clean(input.label(),40),
             Boolean.TRUE.equals(input.completed()) ? Boolean.FALSE : input.unread(), input.completed(), a.lastSeq());
+        touchInbox();
     }
 
     private Access requireGroupOwner(String me, String room) {
@@ -323,6 +375,7 @@ public class ConversationService {
         if (a.ownerId().equalsIgnoreCase(member.strip())) throw new BadRequestException("群主身份无需设置");
         access(member, room, false);
         db.setGroupAdmin(room, member, admin);
+        touchInbox();
     }
 
     public void dissolve(String me, String room) {
@@ -330,6 +383,7 @@ public class ConversationService {
         db.removeBots(room);
         db.removeParticipants(room);
         db.dissolve(room);
+        touchRoom(room);
     }
     public List<Bot> bots(String me, String room) {
         if (access(me,room,false).direct()) throw new BadRequestException("请选择群聊");
@@ -356,6 +410,7 @@ public class ConversationService {
         byte[] png = profileImage(input.avatarImage());
         db.groupProfile(room, name, description, clean(input.avatarText(), 12), color,
                 input.avatarOutline(), input.avatarImage() != null, png);
+        touchInbox();
     }
 
     public Bot updateBot(String me, String room, String bot, Profile input) {
@@ -456,6 +511,7 @@ public class ConversationService {
         Set<String> selected = directory(members);
         for (String member : selected) checkRemoval(me, room, a, member);
         for (String member : selected) db.leave(room,member);
+        touchRoom(room);
     }
 
     private void checkRemoval(String me, String room, Access actor, String member) {
@@ -469,6 +525,7 @@ public class ConversationService {
     public void settings(String me, String room, Settings input) {
         Access a = access(me, room, true);
         db.preferences(room, me, input.pinned(), input.muted());
+        touchInbox();
         if (input.title() == null && input.invite() == null && input.remove() == null) return;
         if (a.direct()) throw new BadRequestException("请另建群聊，私聊历史不会带入群聊");
         if (!me.equals(a.ownerId()) && !a.groupAdmin() && (input.title() != null || input.invite() != null || !me.equals(input.remove())))
@@ -485,6 +542,7 @@ public class ConversationService {
             checkRemoval(me, room, a, input.remove());
             db.leave(room, input.remove());
         }
+        touchRoom(room);
     }
 
     @Transactional(readOnly = true)
@@ -571,16 +629,19 @@ public class ConversationService {
         for (String recipient : urgentRecipients(me, room, requested)) {
             db.addUrgentRecipient(room, seq, recipient);
         }
+        touchRoom(room);
     }
 
     public void acknowledgeUrgent(String me, String room, long seq) {
         visible(access(me, room, true), seq);
         db.acknowledgeUrgent(room, seq, me);
+        touchInbox();
     }
 
     public void read(String me, String room, long seq) {
         visible(access(me, room, true), seq);
         db.read(room, me, seq);
+        touchInbox();
     }
 
     private static final Pattern IMAGE_INDEX = Pattern.compile("\\sdata-chat-attachment=\"([0-9]+)\"");
@@ -717,6 +778,7 @@ public class ConversationService {
                 previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":");
             }
         }
+        touchRoom(room);
     }
 
     private static final int MAX_OWN_REACTIONS = 20;
@@ -732,10 +794,12 @@ public class ConversationService {
         visible(access(me, room, true), seq);
         if (emoji.isEmpty()) {
             db.clearReactions(room, seq, me);
+            touchRoom(room);
             return;
         }
         if (!active) {
             db.removeReaction(room, seq, me, emoji);
+            touchRoom(room);
             return;
         }
         if (!DEFAULT_REACTIONS.contains(emoji) && !emoji.matches("fs\\|[a-zA-Z0-9_-]{1,64}\\|[^\\p{Cntrl}|]{1,48}"))
@@ -745,6 +809,7 @@ public class ConversationService {
             throw new BadRequestException("单条消息最多添加 20 个不同表情");
         if (db.react(room, seq, me, emoji) != 1 && !db.hasReaction(room, seq, me, emoji))
             throw new ConflictException("消息已撤回");
+        touchRoom(room);
     }
 
     @Transactional(readOnly = true)

@@ -8,9 +8,16 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
-/** 通知中心只读聚合查询，不复制已有任务与 AI Run 事实。 */
+/** 通知中心只读聚合查询，不复制已有任务与 AI Run 事实；任务评论提及通过 task_mention 索引检索。 */
 @Mapper
 public interface NotificationCenterMapper {
+    record FeedStamp(
+            long routineCount, LocalDateTime maxRoutineAt,
+            long chatCount, LocalDateTime maxChatAt,
+            long mentionCount, LocalDateTime maxMentionAt, long mentionTextLen,
+            long aiRunCount, LocalDateTime maxAiRunAt,
+            long loginCount, LocalDateTime maxLoginAt) {}
+
     // Only explicit personal date, habit and task reminders join the feed; legacy organization cards stay hidden.
     String PERSONAL_ROUTINE_EVENTS = """
             SELECT CONCAT('routine:', n.id) AS event_id, 'INTERNAL' AS event_type,
@@ -20,6 +27,24 @@ public interface NotificationCenterMapper {
              WHERE n.member_id = #{memberId}
                AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
                     OR n.target_path LIKE '/todo?task=_%')
+            """;
+    String TASK_MENTION_EVENTS = """
+            SELECT tm.event_id,
+                   'INTERNAL' AS event_type,
+                   t.title,
+                   tm.comment_text AS detail,
+                   sender.name AS actor_name,
+                   tm.occurred_at,
+                   CASE WHEN tm.sub_id IS NOT NULL AND tm.sub_id <> ''
+                        THEN CONCAT('/projects/', t.project_id, '?task=', t.id, '&sub=', tm.sub_id)
+                        ELSE CONCAT('/projects/', t.project_id, '?task=', t.id) END AS target_path,
+                   'INFO' AS severity
+              FROM task_mention tm
+              JOIN task t ON t.id = tm.task_id
+              JOIN project p ON p.id = t.project_id
+              LEFT JOIN member sender ON sender.id = tm.author_member_id
+             WHERE tm.mentioned_member_id = #{memberId}
+               AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
             """;
     String EVENT_UNION = PERSONAL_ROUTINE_EVENTS + " UNION ALL " + """
             SELECT CONCAT('mention-chat:', c.id) AS event_id, 'INTERNAL' AS event_type,
@@ -31,42 +56,7 @@ public interface NotificationCenterMapper {
              WHERE c.source = 'WAO' AND c.deleted = 0 AND c.member_id <> #{memberId}
                AND LOCATE(CONCAT('@', recipient.name), c.content) > 0
                AND SUBSTRING(c.content, LOCATE(CONCAT('@', recipient.name), c.content) + CHAR_LENGTH(recipient.name) + 1) REGEXP '^([[:space:][:punct:]]|$)'
-            UNION ALL
-            SELECT CONCAT('mention-comment:', t.id, ':', comment.ordinality) AS event_id,
-                   'INTERNAL' AS event_type, t.title,
-                   comment.text AS detail, sender.name AS actor_name,
-                   STR_TO_DATE(LEFT(REPLACE(comment.time, 'T', ' '), 19), '%Y-%m-%d %H:%i:%s') AS occurred_at,
-                   CONCAT('/projects/', t.project_id, '?task=', t.id) AS target_path, 'INFO' AS severity
-              FROM task t
-              JOIN project p ON p.id = t.project_id
-              JOIN member recipient ON recipient.id = #{memberId}
-              JOIN JSON_TABLE(t.detail_json, '$.comments[*]' COLUMNS (
-                   ordinality FOR ORDINALITY, who VARCHAR(64) PATH '$.who',
-                   text TEXT PATH '$.text', time VARCHAR(64) PATH '$.time')) AS comment
-              LEFT JOIN member sender ON sender.id = comment.who
-             WHERE comment.who <> #{memberId}
-               AND LOCATE(CONCAT('@', recipient.name), comment.text) > 0
-               AND SUBSTRING(comment.text, LOCATE(CONCAT('@', recipient.name), comment.text) + CHAR_LENGTH(recipient.name) + 1) REGEXP '^([[:space:][:punct:]]|$)'
-               AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
-            UNION ALL
-            SELECT CONCAT('mention-sub-comment:', t.id, ':', comment.sub_id, ':', comment.ordinality) AS event_id,
-                   'INTERNAL' AS event_type, t.title,
-                   comment.text AS detail, sender.name AS actor_name,
-                   STR_TO_DATE(LEFT(REPLACE(comment.time, 'T', ' '), 19), '%Y-%m-%d %H:%i:%s') AS occurred_at,
-                   CONCAT('/projects/', t.project_id, '?task=', t.id, '&sub=', comment.sub_id) AS target_path, 'INFO' AS severity
-              FROM task t
-              JOIN project p ON p.id = t.project_id
-              JOIN member recipient ON recipient.id = #{memberId}
-              JOIN JSON_TABLE(t.detail_json, '$.subs[*]' COLUMNS (sub_id VARCHAR(64) PATH '$.id',
-                   NESTED PATH '$.comments[*]' COLUMNS (
-                   ordinality FOR ORDINALITY, who VARCHAR(64) PATH '$.who',
-                   text TEXT PATH '$.text', time VARCHAR(64) PATH '$.time'))) AS comment
-              LEFT JOIN member sender ON sender.id = comment.who
-             WHERE comment.who <> #{memberId}
-               AND LOCATE(CONCAT('@', recipient.name), comment.text) > 0
-               AND SUBSTRING(comment.text, LOCATE(CONCAT('@', recipient.name), comment.text) + CHAR_LENGTH(recipient.name) + 1) REGEXP '^([[:space:][:punct:]]|$)'
-               AND (p.owner_id = #{memberId} OR JSON_CONTAINS(p.detail_json, JSON_QUOTE(#{memberId}), '$.members'))
-            UNION ALL
+            """ + " UNION ALL " + TASK_MENTION_EVENTS + " UNION ALL " + """
             SELECT CONCAT('ai-run:', r.id) AS event_id, 'AI_RUN' AS event_type,
                    COALESCE(t.title, '已删除的开发任务') AS title,
                    CASE r.status WHEN 'succeeded' THEN 'AI 运行成功'
@@ -84,6 +74,37 @@ public interface NotificationCenterMapper {
                AND r.status NOT IN ('queued', 'claimed', 'running')
                AND r.requested_by = #{memberId}
             """;
+
+    @Select("""
+            SELECT
+              (SELECT COUNT(*) FROM internal_notification n
+                WHERE n.member_id = #{memberId}
+                  AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
+                       OR n.target_path LIKE '/todo?task=_%')) AS routine_count,
+              (SELECT MAX(n.created_at) FROM internal_notification n
+                WHERE n.member_id = #{memberId}
+                  AND (n.target_path = '/countdowns' OR n.target_path LIKE '/habits?habit=%'
+                       OR n.target_path LIKE '/todo?task=_%')) AS max_routine_at,
+              (SELECT COUNT(*) FROM shared_chat_message c
+                WHERE c.source = 'WAO' AND c.deleted = 0 AND c.member_id <> #{memberId}) AS chat_count,
+              (SELECT MAX(c.created_at) FROM shared_chat_message c
+                WHERE c.source = 'WAO' AND c.deleted = 0 AND c.member_id <> #{memberId}) AS max_chat_at,
+              (SELECT COUNT(*) FROM task_mention tm
+                WHERE tm.mentioned_member_id = #{memberId}) AS mention_count,
+              (SELECT MAX(tm.occurred_at) FROM task_mention tm
+                WHERE tm.mentioned_member_id = #{memberId}) AS max_mention_at,
+              (SELECT COALESCE(SUM(CHAR_LENGTH(tm.comment_text)), 0) FROM task_mention tm
+                WHERE tm.mentioned_member_id = #{memberId}) AS mention_text_len,
+              (SELECT COUNT(*) FROM ai_task_run r
+                WHERE r.requested_by = #{memberId} AND r.finished_at IS NOT NULL
+                  AND r.status NOT IN ('queued', 'claimed', 'running')) AS ai_run_count,
+              (SELECT MAX(r.finished_at) FROM ai_task_run r
+                WHERE r.requested_by = #{memberId} AND r.finished_at IS NOT NULL
+                  AND r.status NOT IN ('queued', 'claimed', 'running')) AS max_ai_run_at,
+              (SELECT COUNT(*) FROM account_login_event) AS login_count,
+              (SELECT MAX(logged_in_at) FROM account_login_event) AS max_login_at
+            """)
+    FeedStamp feedStamp(@Param("memberId") String memberId);
 
     @Select("SELECT events.* FROM (" + EVENT_UNION + ") events "
             + "ORDER BY events.occurred_at DESC, events.event_id DESC LIMIT #{limit}")

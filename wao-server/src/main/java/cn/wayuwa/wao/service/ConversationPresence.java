@@ -134,6 +134,12 @@ public class ConversationPresence {
         Set<String> direct = inbox.rooms().stream().filter(Room::direct).map(Room::id).collect(Collectors.toSet());
         List<String> peers = inbox.people().stream().filter(p -> direct.contains(p.roomId()))
                 .map(Person::memberId).filter(id -> !me.equals(id)).distinct().toList();
+        return refresh(me, peers, phone);
+    }
+
+    public Map<String, Activity> refresh(String me, List<String> directPeers, boolean phone) {
+        List<String> peers = directPeers == null ? List.of() : directPeers.stream()
+                .filter(id -> id != null && !me.equals(id)).distinct().toList();
         try {
             Map<String, Policy> policies = new HashMap<>();
             var members = new ArrayList<>(peers);
