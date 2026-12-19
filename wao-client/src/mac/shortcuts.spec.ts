@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
-import { commands, applyShortcuts, readShortcuts } from "./shortcuts";
+import { commands, applyShortcuts, readShortcuts, formatShortcutDisplay, shortcutFromKeyboardEvent } from "./shortcuts";
 vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
   register: vi.fn(), unregisterAll: vi.fn(),
 }));
@@ -140,4 +140,33 @@ it("重复改键不解绑当前全局快捷键，允许两项一起交换", asyn
   keys[2] = "Cmd+Shift+X";
   expect(await applyShortcuts(keys, vi.fn())).toBe("");
   expect(readShortcuts()).toEqual(keys);
+});
+
+it("Orca 待我决定默认使用 CommandOrControl+Shift+Slash 并展示为 ⌘ ⇧ ?", async () => {
+  const index = commands.findIndex(item => item.id === "orca-needs-you");
+  expect(index).toBeGreaterThan(-1);
+  const keys = readShortcuts();
+  expect(keys[index]).toBe("CommandOrControl+Shift+Slash");
+  expect(formatShortcutDisplay("CommandOrControl+Shift+Slash")).toBe("⌘ ⇧ ?");
+  expect(formatShortcutDisplay("CommandOrControl+Slash")).toBe("⌘ /");
+  expect(formatShortcutDisplay("Alt+Shift+O")).toBe("⌥ ⇧ O");
+
+  const quick = vi.fn();
+  expect(await applyShortcuts(keys, quick)).toBe("");
+  const call = vi.mocked(register).mock.calls.find(([key]) => key === "CommandOrControl+Shift+Slash");
+  expect(call).toBeTruthy();
+  call![1]({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+Slash" });
+  expect(quick).toHaveBeenCalledExactlyOnceWith("orca-needs-you");
+
+  expect(shortcutFromKeyboardEvent({ code: "Slash", key: "?", metaKey: true, shiftKey: true, ctrlKey: false, altKey: false, repeat: false } as KeyboardEvent)).toBe("CommandOrControl+Shift+Slash");
+  expect(shortcutFromKeyboardEvent({ code: "KeyO", key: "Ø", metaKey: false, shiftKey: true, ctrlKey: false, altKey: true, repeat: false } as KeyboardEvent)).toBe("Alt+Shift+O");
+  expect(shortcutFromKeyboardEvent({ code: "Slash", key: "?", metaKey: false, shiftKey: true, ctrlKey: false, altKey: false, repeat: false } as KeyboardEvent)).toBeNull();
+
+  vi.mocked(register).mockImplementation(async key => {
+    if (key === "CommandOrControl+Shift+Slash") throw Error("busy");
+  });
+  const errors = await applyShortcuts(keys, quick);
+  expect(errors).toContain("Orca 待我决定");
+  expect(errors).toContain("⌘ ⇧ ?");
+  expect(errors).toContain("占用");
 });

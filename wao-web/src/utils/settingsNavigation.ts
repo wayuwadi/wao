@@ -35,6 +35,7 @@ export const SETTINGS_ENTRIES: Partial<Record<Category, Entry[]>> = {
   desktop: [
     ['mac-startup', '开机自动启动', '登录系统时启动 WAO', 'ri-shut-down-line'],
     ['mac-keys', '全局快捷键', '查看、修改或停用系统快捷键', 'ri-keyboard-line'],
+    ['mac-orca', 'Orca 待我决定', '全局快捷键、菜单栏角标与待决定通知', 'ri-robot-2-line'],
     ['mac-capture', '截图与贴图', '录屏权限、辅助功能与截图设置', 'ri-screenshot-2-line'],
     ['mac-update', '软件更新', '安装包版本、界面版本与更新记录', 'ri-refresh-line'],
     ['mac-sync', '本机同步', '同步状态、本机副本与离线附件', 'ri-cloud-line'],
@@ -102,7 +103,8 @@ const aliases: Record<string, string> = {
   members: '创建账号 新增成员 管理员', pet: '宠物', shortcuts: '键盘 快捷方式',
   'mac-sync': '版本冲突 自动保留 本机副本',
   'mac-startup': '开机启动 自启动 开机自启', 'mac-capture': '截屏 权限 OCR 贴图',
-  'mac-update': '升级 版本更新 检查更新', 'mac-keys': '聊天快捷键 消息快捷键 画图快捷键 草图快捷键 便捷小记快捷键 快速小记快捷键 截图快捷键 贴图快捷键 热键',
+  'mac-update': '升级 版本更新 检查更新', 'mac-keys': '聊天快捷键 消息快捷键 画图快捷键 草图快捷键 便捷小记快捷键 快速小记快捷键 截图快捷键 贴图快捷键 热键 Orca 待决定快捷键',
+  'mac-orca': 'Orca 待决定 待我决定 Needs you 角标 通知 快捷键',
   capabilities: 'MCP CLI', about: '品牌 故事',
 }
 

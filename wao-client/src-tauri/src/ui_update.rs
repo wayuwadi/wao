@@ -425,8 +425,9 @@ pub(super) fn command(
             watch_trial(app.clone(), ui, seq);
             // The old workspace channel ends here. Recreate from the flushed draft on demand.
             super::quick_note::clear(app);
+            super::orca_picker::clear(app);
             for (label, window) in &windows {
-                if !label.starts_with("quick-note-") { window.reload()?; }
+                if !label.starts_with("quick-note-") && !label.starts_with("orca-picker-") { window.reload()?; }
             }
             Ok(Value::Null)
         }

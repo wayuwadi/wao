@@ -78,13 +78,13 @@ pub(super) struct DeliverRequest {
     pub(super) retry_request_id: Option<String>,
 }
 
-struct CommandOutput {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct CommandOutput {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-enum RunError {
+pub(crate) enum RunError {
     Timeout,
     Spawn(String),
 }
@@ -134,7 +134,7 @@ fn resolve_orca_executable_with(
     resolve_in_path(Path::new("orca"), path_var)
 }
 
-pub(super) fn resolve_orca_executable(home: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_orca_executable(home: &Path) -> Option<PathBuf> {
     let candidates = [
         PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca"),
         PathBuf::from("/usr/local/bin/orca"),
@@ -215,7 +215,7 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
     })
 }
 
-fn run_orca_command(
+pub(crate) fn run_orca_command(
     exe: &Path,
     home: &Path,
     args: &[String],
@@ -283,12 +283,40 @@ fn run_orca_command(
     })
 }
 
-pub(super) fn is_valid_bot_id(raw: &str) -> bool {
+pub(crate) fn is_valid_bot_id(raw: &str) -> bool {
     !raw.is_empty()
+        && raw != "access-request"
         && raw.len() <= 128
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(crate) fn is_valid_bot_item(num: u64) -> bool {
+    (1..=9_999_999_999).contains(&num)
+}
+
+pub(crate) fn build_bot_deep_link(bot_id: &str, bot_item: Option<u64>) -> Result<String> {
+    if !is_valid_bot_id(bot_id) {
+        return Err("Orca Bot 标识无效".into());
+    }
+    match bot_item {
+        Some(num) if !is_valid_bot_item(num) => Err("Orca 待决定编号无效".into()),
+        Some(num) => Ok(format!("orca://bot/{bot_id}?botItem={num}")),
+        None => Ok(format!("orca://bot/{bot_id}")),
+    }
+}
+
+pub(crate) fn open_bot_item(
+    app: &tauri::AppHandle,
+    bot_id: &str,
+    bot_item: Option<u64>,
+) -> Result<()> {
+    let url = build_bot_deep_link(bot_id, bot_item)?;
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|_| "无法打开 Orca，请确认已安装 Orca。")?;
+    Ok(())
 }
 
 pub(super) fn normalize_chat_id(raw: &str) -> Option<String> {
@@ -975,7 +1003,7 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
     Ok(response)
 }
 
-pub(super) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
+pub(crate) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
     if args["launchOnly"] == true {
         let status = Command::new("/usr/bin/open")
             .args(["-a", "Orca"])
@@ -994,6 +1022,21 @@ pub(super) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
     if !is_valid_bot_id(bot_id) {
         return Err("Orca Bot 标识无效".into());
     }
+    let bot_item = match args.get("botItem") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let num = value.as_u64().ok_or("Orca 待决定编号无效")?;
+            if !is_valid_bot_item(num) {
+                return Err("Orca 待决定编号无效".into());
+            }
+            Some(num)
+        }
+    };
+    if bot_item.is_some() {
+        open_bot_item(app, bot_id, bot_item)?;
+        return Ok(json!(true));
+    }
+
     let home = app.path().home_dir()?;
     let chat_id = args["chatId"].as_str().and_then(normalize_chat_id);
     let bot_name = args["botName"]
@@ -1023,10 +1066,7 @@ pub(super) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
         }
     }
 
-    let url = format!("orca://bot/{bot_id}");
-    app.opener()
-        .open_url(&url, None::<&str>)
-        .map_err(|_| "无法打开 Orca，请确认已安装 Orca。")?;
+    open_bot_item(app, bot_id, None)?;
     Ok(json!(true))
 }
 
@@ -1162,10 +1202,28 @@ mod tests {
         assert!(is_valid_bot_id("6e606fbf-8f4d-4d3b-8aa2-d937c012bc07"));
         assert!(is_valid_bot_id("bot_alpha-1"));
         assert!(!is_valid_bot_id(""));
+        assert!(!is_valid_bot_id("access-request"));
         assert!(!is_valid_bot_id("../evil"));
         assert!(!is_valid_bot_id("bot?x=1"));
         assert!(!is_valid_bot_id("bot with space"));
         assert!(!is_valid_bot_id(&"a".repeat(129)));
+
+        assert!(!is_valid_bot_item(0));
+        assert!(is_valid_bot_item(1));
+        assert!(is_valid_bot_item(9_999_999_999));
+        assert!(!is_valid_bot_item(10_000_000_000));
+
+        assert_eq!(
+            build_bot_deep_link("bot_alpha-1", None).unwrap(),
+            "orca://bot/bot_alpha-1"
+        );
+        assert_eq!(
+            build_bot_deep_link("bot_alpha-1", Some(42)).unwrap(),
+            "orca://bot/bot_alpha-1?botItem=42"
+        );
+        assert!(build_bot_deep_link("access-request", Some(1)).is_err());
+        assert!(build_bot_deep_link("bot_alpha-1", Some(0)).is_err());
+        assert!(build_bot_deep_link("bot_alpha-1", Some(10_000_000_000)).is_err());
 
         assert_eq!(
             normalize_chat_id("chat:orca_session_id:640f5d34-70da-42ad-9ddb-f0c4e1d61911"),
@@ -1181,6 +1239,20 @@ mod tests {
         assert!(!is_valid_uuid("not-a-uuid"));
         assert!(is_valid_handoff_id("wao_0123456789abcdef0123456789abcdef"));
         assert!(!is_valid_handoff_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn global_shortcut_parses_cmd_shift_slash() {
+        use std::str::FromStr;
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+        let shortcut = Shortcut::from_str("CommandOrControl+Shift+Slash")
+            .expect("CommandOrControl+Shift+Slash should parse");
+        assert_eq!(shortcut.key, Code::Slash);
+        #[cfg(target_os = "macos")]
+        assert_eq!(shortcut.mods, Modifiers::SUPER | Modifiers::SHIFT);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(shortcut.mods, Modifiers::CONTROL | Modifiers::SHIFT);
     }
 
     #[test]

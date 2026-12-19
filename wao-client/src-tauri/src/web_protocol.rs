@@ -1058,7 +1058,7 @@ pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8
             .unwrap();
     }
     #[cfg(feature = "live-dev")]
-    if label == "main" || label.starts_with("drawing-") || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") {
+    if label == "main" || label.starts_with("drawing-") || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") || label.starts_with("reader-") || label.starts_with("screenshot-") || label.starts_with("orca-picker-") {
         return dev_resource(app, req).unwrap_or_else(|_| error(503, "开发资源不可用，请检查 Vite"));
     }
     #[cfg(not(feature = "live-dev"))]

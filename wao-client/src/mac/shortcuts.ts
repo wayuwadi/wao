@@ -9,6 +9,7 @@ export const commands = [
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
   { id: "recoverPins", label: "恢复鼠标操作", key: "wao-recover-pins", fallback: "Alt+F4" },
   { id: "toggle-chat", label: "显示或隐藏聊天", key: "wao-toggle-chat", fallback: "CommandOrControl+Shift+L" },
+  { id: "orca-needs-you", label: "Orca 待我决定", key: "wao-orca-needs-you", fallback: "CommandOrControl+Shift+Slash" },
   { id: "lookup", label: "划词翻译", key: "wao-lookup", fallback: "" },
   { id: "shot-active", label: "截取前台窗口", key: "wao-shot-active", fallback: "" },
   { id: "shot-last", label: "重复上次选区", key: "wao-shot-last", fallback: "" },
@@ -26,15 +27,65 @@ const previousDefaults: Record<string, string> = {
 };
 
 // Treat modifier aliases and different modifier orders as the same Mac binding.
+function normalizeKeyToken(code: string) {
+  const lower = code.toLowerCase();
+  if (lower === "/" || lower === "?" || lower === "slash") return "slash";
+  return lower;
+}
+
 function bindingId(key: string) {
   const parts = key.toLowerCase().split("+");
-  const code = parts.pop();
+  const code = normalizeKeyToken(parts.pop() ?? "");
   return [...parts.map(part => {
     if (["cmd", "command", "commandorcontrol", "cmdorctrl", "super"].includes(part)) return "cmd";
     if (part === "control") return "ctrl";
     if (part === "option") return "alt";
     return part;
   }).sort(), code].join("+");
+}
+
+export function formatShortcutDisplay(key: string, isMac = true): string {
+  const trimmed = key.trim();
+  if (!trimmed) return "";
+  const parts = trimmed.split("+").map(part => part.trim()).filter(Boolean);
+  const hasShift = parts.slice(0, -1).some(part => part.toLowerCase() === "shift");
+  return parts.map((part, index) => {
+    const isLast = index === parts.length - 1;
+    const lower = part.toLowerCase();
+    if (isLast) {
+      if (lower === "slash" || lower === "/") return hasShift ? "?" : "/";
+      if (lower === "?") return "?";
+      return part.length === 1 ? part.toUpperCase() : part;
+    }
+    if (isMac) {
+      if (["commandorcontrol", "cmdorctrl", "command", "cmd", "super"].includes(lower)) return "⌘";
+      if (["control", "ctrl"].includes(lower)) return "⌃";
+      if (["alt", "option"].includes(lower)) return "⌥";
+      if (lower === "shift") return "⇧";
+    } else {
+      if (["commandorcontrol", "cmdorctrl", "control", "ctrl"].includes(lower)) return "Ctrl";
+      if (["alt", "option"].includes(lower)) return "Alt";
+      if (lower === "shift") return "Shift";
+    }
+    return part;
+  }).join(" ");
+}
+
+export function shortcutFromKeyboardEvent(event: KeyboardEvent): string | null {
+  if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return null;
+  if (!(event.metaKey || event.ctrlKey || event.altKey)) return null;
+  let mainKey = "";
+  const codeMatch = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code);
+  if (codeMatch) mainKey = codeMatch[1] || codeMatch[2] || "";
+  else if (event.code === "Slash") mainKey = "Slash";
+  else return null;
+  return [
+    event.metaKey && "CommandOrControl",
+    event.ctrlKey && "Control",
+    event.altKey && "Alt",
+    event.shiftKey && "Shift",
+    mainKey,
+  ].filter(Boolean).join("+");
 }
 
 export function readShortcuts() {
@@ -79,7 +130,7 @@ export async function applyShortcuts(keys: string[], quick: (id: string) => void
     if (bound.has(normalized)) throw Error("occupied");
     // Plain function keys do not intercept text input.
     const functionKey = /^(?:screenshot|pinClipboard|togglePins|recoverPins|shot-[a-z]+)$/.test(id) && /^F(?:[1-9]|1[0-9]|20)$/i.test(key);
-    if (!functionKey && (!/^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|Shift|Super)\+)+[a-z\d]+$/i.test(key)
+    if (!functionKey && (!/^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|Shift|Super)\+)+(?:[a-z\d]+|slash)$/i.test(key)
         || /^(shift\+)+[^+]+$|\+comma$/i.test(key)))
       throw Error("invalid");
     await register(key, (event) => {
@@ -109,7 +160,8 @@ export async function applyShortcuts(keys: string[], quick: (id: string) => void
           continue;
         } catch { /* Both keys are occupied. */ }
       }
-      errors.push(command.label + "组合键无效或已占用" + (restored ? "，已保留原快捷键" : "，请更换"));
+      const display = formatShortcutDisplay(key);
+      errors.push(`${command.label}快捷键${display ? `（${display}）` : ""}无效或已被系统/其他应用占用` + (restored ? "，已保留原快捷键" : "，请更换"));
     }
   }
   localStorage.setItem("wao-shot-keys-v2", "1");

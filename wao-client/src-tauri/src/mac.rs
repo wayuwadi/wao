@@ -72,6 +72,14 @@ mod agy_quota;
 #[path = "orca_bridge.rs"]
 mod orca_bridge;
 
+#[cfg(target_os = "macos")]
+#[path = "orca_monitor.rs"]
+mod orca_monitor;
+
+#[cfg(target_os = "macos")]
+#[path = "orca_picker.rs"]
+mod orca_picker;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -284,6 +292,20 @@ fn open_windows_tray(app: &tauri::AppHandle) {
 
 #[cfg(target_os = "macos")]
 static CHAT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+#[no_mangle]
+extern "C" fn wao_open_orca_item(bot_id: *const libc::c_char, bot_item: u64) {
+    let Some(app) = CHAT_APP.get() else { return };
+    if bot_id.is_null() { return }
+    let bot_id = unsafe { std::ffi::CStr::from_ptr(bot_id) }.to_string_lossy().into_owned();
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = orca_bridge::open_bot_item(&app, &bot_id, (bot_item > 0).then_some(bot_item)) {
+            eprintln!("打开 Orca 待决定卡片失败: {error}");
+        }
+    });
+}
 
 #[cfg(target_os = "macos")]
 #[no_mangle]
@@ -1494,6 +1516,25 @@ async fn workspace(
         if action == "orca_open_bot" {
             return orca_bridge::open_bot(&app, &args);
         }
+        #[cfg(target_os = "macos")]
+        if action == "orca_needs_you_snapshot" {
+            let home = app.path().home_dir()?;
+            return orca_monitor::snapshot(&app, &home, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_needs_you_trigger" {
+            let home = app.path().home_dir()?;
+            return orca_monitor::trigger(&app, &home);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_needs_you_item_detail" {
+            let home = app.path().home_dir()?;
+            return orca_monitor::item_detail(&home, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_needs_you_prefs" {
+            return orca_monitor::prefs(&app, &args);
+        }
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));
         }
@@ -1663,7 +1704,7 @@ async fn workspace(
                 unsafe { wao_chat_badge(unread) };
                 chat_bridge::update_badge(unread);
             }
-            if let Some(tray) = app.tray_by_id("mac") {
+            if let Some(_tray) = app.tray_by_id("mac") {
                 #[cfg(windows)]
                 {
                     if let Ok(mut target) = TRAY_CHAT_TARGET.lock() {
@@ -1676,14 +1717,15 @@ async fn workspace(
                             });
                     }
                     if let Some(base) = app.default_window_icon() {
-                        tray.set_icon(Some(windows_tray_icon(base, unread)))?;
+                        _tray.set_icon(Some(windows_tray_icon(base, unread)))?;
                     }
-                    tray.set_tooltip(args["title"].as_str())?;
+                    _tray.set_tooltip(args["title"].as_str())?;
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    tray.set_tooltip(args["title"].as_str().filter(|s| !s.is_empty()).or(Some("WAO")))?;
-                    tray.set_title(args["menuTitle"].as_str())?;
+                    let title = args["title"].as_str().unwrap_or("");
+                    let menu_title = args["menuTitle"].as_str().unwrap_or("");
+                    orca_monitor::update_tray_base(&app, title, menu_title);
                 }
             }
             return Ok(Value::Null);
@@ -2112,17 +2154,83 @@ fn menu_bar_icon() -> tauri::image::Image<'static> {
 // The state plugin shows and activates even newly created windows by default.
 // Capture shells (including standby) and pins manage their own visibility.
 fn restore_window_state(label: &str) -> bool {
-    !label.starts_with("quick-note-") && !label.starts_with("screenshot-") && !label.starts_with("drawing-")
+    !label.starts_with("quick-note-")
+        && !label.starts_with("screenshot-")
+        && !label.starts_with("drawing-")
+        && !label.starts_with("orca-picker-")
+}
+
+#[cfg(target_os = "macos")]
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    orca_snapshot: Option<&orca_monitor::OrcaNeedsYouSnapshot>,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItem};
+    let mut builder = MenuBuilder::new(app)
+        .text("open", "打开 WAO")
+        .text("communication", "打开消息")
+        .separator();
+
+    if let Some(snap) = orca_snapshot {
+        if !snap.running {
+            builder = builder.item(&MenuItem::with_id(app, "orca-status", "Orca 未运行", false, None::<&str>)?);
+        } else if snap.items.is_empty() {
+            builder = builder.item(&MenuItem::with_id(app, "orca-status", "Orca · 暂无待决定", false, None::<&str>)?);
+        } else {
+            builder = builder.item(&MenuItem::with_id(
+                app,
+                "orca-status",
+                format!("Orca 待我决定（{}）", snap.needs_you_count),
+                false,
+                None::<&str>,
+            )?);
+            for item in snap.items.iter().take(8) {
+                let short_title: String = item.title.chars().take(28).collect();
+                let label = format!("[{}] {} #{}", item.bot_name, short_title, item.number);
+                builder = builder.text(format!("orca-item:{}:{}", item.bot_id, item.number), label);
+            }
+            if snap.items.len() > 8 {
+                builder = builder.text(
+                    "orca-picker-open",
+                    format!("查看全部 {} 条…（⌘⇧?）", snap.items.len()),
+                );
+            }
+        }
+        builder = builder.separator();
+    }
+
+    builder
+        .text("screenshot", "截图")
+        .text("pin-clipboard", "贴图剪贴板")
+        .text("togglePins", "隐藏或显示所有贴图")
+        .text("restoreLast", "恢复上一个隐藏贴图")
+        .text("recoverPins", "关闭所有贴图的鼠标穿透")
+        .separator()
+        .text("note", "快速小记")
+        .text("task", "添加任务")
+        .text("drawing", "新建草图")
+        .separator()
+        .quit()
+        .build()
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn orca_picker_control() -> std::result::Result<Value, String> {
+    Err("仅支持 macOS".into())
 }
 
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(feature = "live-dev")]
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(State::default())
         .manage(lookup::LookupState::default())
-        .manage(screenshot::ScreenshotState::default())
+        .manage(screenshot::ScreenshotState::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(orca_monitor::OrcaMonitorState::default());
+    builder
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("local-navigation")
@@ -2154,6 +2262,10 @@ pub fn run() {
             desktop_idle_seconds,
             screenshot::screenshot_preferences,
             quick_note::quick_note_control,
+            #[cfg(target_os = "macos")]
+            orca_picker::orca_picker_control,
+            #[cfg(not(target_os = "macos"))]
+            orca_picker_control,
             lookup::lookup_input,
             lookup::lookup_save_draft,
             screenshot::screenshot_start,
@@ -2186,7 +2298,9 @@ pub fn run() {
             notification_sound::set_notification_sound_preference,
         ])
         .setup(|app| {
-            use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
+            use tauri::tray::TrayIconBuilder;
+            #[cfg(not(target_os = "macos"))]
+            use tauri::menu::MenuBuilder;
             #[cfg(target_os = "macos")]
             {
                 let _ = CHAT_APP.set(app.handle().clone());
@@ -2195,7 +2309,8 @@ pub fn run() {
                     if cli_grant::start(&home, app.state::<State>().inner().clone()).is_err() {
                         eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");
                     }
-                    agy_quota::start(app.handle().clone(), home, app.state::<State>().inner().clone());
+                    agy_quota::start(app.handle().clone(), home.clone(), app.state::<State>().inner().clone());
+                    orca_monitor::start(app.handle().clone(), home);
                 }
                 unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -2238,6 +2353,9 @@ pub fn run() {
                     }
                 })?;
             }
+            #[cfg(target_os = "macos")]
+            let menu = build_tray_menu(app.handle(), None)?;
+            #[cfg(not(target_os = "macos"))]
             let menu = MenuBuilder::new(app)
                 .text("open", "打开 WAO")
                 .text("communication", "打开消息")
@@ -2273,7 +2391,28 @@ pub fn run() {
                 });
             tray.menu(&menu)
                 .on_menu_event(|app, event| {
-                    let action = match event.id().as_ref() {
+                    let event_id = event.id().as_ref();
+                    #[cfg(target_os = "macos")]
+                    if let Some(rest) = event_id.strip_prefix("orca-item:") {
+                        if let Some((bot_id, raw_num)) = rest.split_once(':') {
+                            if let Ok(bot_item) = raw_num.parse::<u64>() {
+                                let bot_id = bot_id.to_owned();
+                                let app = app.clone();
+                                tauri::async_runtime::spawn_blocking(move || {
+                                    if let Err(error) = orca_bridge::open_bot_item(&app, &bot_id, Some(bot_item)) {
+                                        eprintln!("打开 Orca 待决定卡片失败: {error}");
+                                    }
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if event_id == "orca-picker-open" {
+                        let _ = orca_picker::show(app);
+                        return;
+                    }
+                    let action = match event_id {
                         id @ ("screenshot" | "pin-clipboard" | "togglePins" | "restoreLast" | "recoverPins") => {
                             screenshot::trigger_from_tray(app, id);
                             return;
@@ -2359,7 +2498,7 @@ mod tests {
 
     #[test]
     fn window_restore_never_surfaces_capture_or_preload_windows() {
-        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id", "drawing-id"] {
+        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id", "drawing-id", "orca-picker-main"] {
             assert!(!restore_window_state(label));
         }
         for label in ["main", "chat-id", "reader-id"] {

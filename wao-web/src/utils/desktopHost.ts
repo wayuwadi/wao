@@ -120,12 +120,80 @@ export interface OrcaOpenBotRequest {
   botId?: string
   botName?: string
   chatId?: string
+  botItem?: number
+}
+
+export interface OrcaDecisionOption {
+  label: string
+  detail?: string
+  recommended: boolean
+}
+
+export interface OrcaDecision {
+  question: string
+  replies: OrcaDecisionOption[]
+  multi: boolean
+}
+
+export interface OrcaNeedsYouItem {
+  uid: string
+  number: number
+  botId: string
+  botName: string
+  title: string
+  status: string
+  lastEventId: string
+  questionEventId?: string
+  questionGist: string
+  questionText: string
+  decisions: OrcaDecision[]
+  lastActivityAt: number
+  createdAt: number
+  updatedAt: number
+  dedupeKey: string
+}
+
+export interface OrcaBotRuntime {
+  id: string
+  name: string
+  agent: string
+  paused: boolean
+  specialty: string
+  needsYouCount: number
+  working: boolean
+  state: 'working' | 'idle' | 'paused' | 'offline'
+  unread: boolean
+  lastSummary: string
+  lastActivityAt: number
+}
+
+export interface OrcaNeedsYouSnapshot {
+  installed: boolean
+  running: boolean
+  updatedAt: number
+  worktreesUpdatedAt: number
+  needsYouCount: number
+  workingCount: number
+  items: OrcaNeedsYouItem[]
+  bots: OrcaBotRuntime[]
+  error?: string
+}
+
+export interface OrcaMonitorPrefs {
+  enabled: boolean
+  trayBadge: boolean
+  notifications: boolean
 }
 
 export interface WaoOrcaBridge {
   listBots(): Promise<OrcaStatusAndBots>
   send(request: OrcaSendRequest): Promise<OrcaSendResult>
   openBot(request: OrcaOpenBotRequest): Promise<boolean>
+  getNeedsYouSnapshot?(options?: { forceRefresh?: boolean; includeWorktrees?: boolean }): Promise<OrcaNeedsYouSnapshot>
+  triggerNeedsYou?(): Promise<{ action: 'noop' | 'opened' | 'picker'; count: number; botId?: string; botItem?: number }>
+  getItemDetail?(itemUid: string): Promise<Record<string, unknown>>
+  getMonitorPrefs?(): Promise<OrcaMonitorPrefs>
+  setMonitorPrefs?(prefs: Partial<OrcaMonitorPrefs>): Promise<OrcaMonitorPrefs>
 }
 
 // Only bundled builds install this object. The browser always uses its ordinary session.

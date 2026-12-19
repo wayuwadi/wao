@@ -56,6 +56,31 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
       return true
     }, true)
   })()
+} else if (params.has('orcaPickerWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('orca-picker-')) {
+  void (async () => {
+    const [, , { default: OrcaNeedsYouPicker }] = await Promise.all([
+      import('../../wao-web/src/styles/tokens.css'),
+      import('../../wao-web/node_modules/remixicon/fonts/remixicon.css'),
+      import('../../wao-web/src/components/orca/OrcaNeedsYouPicker.vue'),
+    ])
+    const win = getCurrentWindow()
+    const storedTheme = localStorage.getItem('wao-theme')
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
+    const theme = storedTheme === 'dark' || (storedTheme !== 'light' && prefersDark) ? 'dark' : 'light'
+    document.documentElement.setAttribute('data-wao-theme', theme)
+    createApp(OrcaNeedsYouPicker, {
+      getSnapshot: () => invoke('orca_picker_control', { action: 'snapshot' }),
+      refresh: () => invoke('orca_picker_control', { action: 'refresh' }),
+      openItem: (botId, botItem) => invoke('orca_picker_control', { action: 'open', args: { botId, botItem } }),
+      hide: () => invoke('orca_picker_control', { action: 'hide' }),
+      onUpdated: async handler => {
+        const unlisten = await win.listen('orca-needs-you-updated', event => handler(event.payload))
+        return unlisten
+      },
+    }).mount(document.getElementById('app'))
+    await invoke('orca_picker_control', { action: 'ready' })
+    protectUiWindow(win.label, async () => true, true)
+  })()
 } else if (params.has('screenshotOverlay')) {
   void (async () => {
     const [, , compMod] = await Promise.all([

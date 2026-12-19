@@ -4,6 +4,7 @@
 
 // macOS normally suppresses banners for the foreground application.
 extern void wao_open_chat_alert(const char *scope, const char *room);
+extern void wao_open_orca_item(const char *bot_id, unsigned long long bot_item);
 extern UNNotificationSound *wao_notification_sound_for_center(void);
 @interface WAOAlarmDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -12,9 +13,15 @@ extern UNNotificationSound *wao_notification_sound_for_center(void);
         didReceiveNotificationResponse:(UNNotificationResponse *)response
         withCompletionHandler:(void (^)(void))done {
     NSDictionary *info = response.notification.request.content.userInfo;
-    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
-        [info[@"scope"] isKindOfClass:NSString.class] && [info[@"room"] isKindOfClass:NSString.class]) {
-        wao_open_chat_alert([info[@"scope"] UTF8String], [info[@"room"] UTF8String]);
+    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        if ([info[@"kind"] isKindOfClass:NSString.class] &&
+            [info[@"kind"] isEqualToString:@"orca_needs_you"] &&
+            [info[@"botId"] isKindOfClass:NSString.class] &&
+            [info[@"botItem"] isKindOfClass:NSNumber.class]) {
+            wao_open_orca_item([info[@"botId"] UTF8String], [info[@"botItem"] unsignedLongLongValue]);
+        } else if ([info[@"scope"] isKindOfClass:NSString.class] && [info[@"room"] isKindOfClass:NSString.class]) {
+            wao_open_chat_alert([info[@"scope"] UTF8String], [info[@"room"] UTF8String]);
+        }
     }
     done();
 }
@@ -106,6 +113,41 @@ int wao_chat_alert(const char *scope, const char *room, const char *title) {
         [center requestAuthorizationWithOptions:chatOptions
             completionHandler:^(BOOL allowed, NSError *error) {
                 if (!allowed) { dispatch_semaphore_signal(signal); return; }
+                [center addNotificationRequest:request withCompletionHandler:^(NSError *err) {
+                    saved = !err;
+                    dispatch_semaphore_signal(signal);
+                }];
+            }];
+        return !timedOut(signal) && saved;
+    }
+}
+
+int wao_orca_needs_you_alert(
+    const char *uid,
+    const char *bot_id,
+    unsigned long long bot_item,
+    const char *title,
+    const char *body
+) {
+    if (!uid || !bot_id || !title || !body || !NSBundle.mainBundle.bundleIdentifier) return 0;
+    @autoreleasepool {
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = [NSString stringWithUTF8String:title] ?: @"Orca 需要你决定";
+        content.body = [NSString stringWithUTF8String:body] ?: @"";
+        content.sound = wao_notification_sound_for_center();
+        content.userInfo = @{
+            @"kind": @"orca_needs_you",
+            @"botId": [NSString stringWithUTF8String:bot_id] ?: @"",
+            @"botItem": @(bot_item),
+        };
+        NSString *key = [NSString stringWithFormat:@"orca.needs_you.%s", uid];
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
+        dispatch_semaphore_t signal = dispatch_semaphore_create(0);
+        __block BOOL saved = NO;
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+            completionHandler:^(BOOL allowed, NSError *error) {
+                if (!allowed || error) { dispatch_semaphore_signal(signal); return; }
                 [center addNotificationRequest:request withCompletionHandler:^(NSError *err) {
                     saved = !err;
                     dispatch_semaphore_signal(signal);

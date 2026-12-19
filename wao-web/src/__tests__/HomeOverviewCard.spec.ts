@@ -335,4 +335,102 @@ describe('首页概览胶囊', () => {
     await flushPromises()
     expect(wrapper.get('[aria-controls="home-agy-details"]').text()).toContain('暂无快照')
   })
+  it('无 waoOrcaBridge 时不渲染 Orca 胶囊；有桥接时展示待决、运行态并支持直跳与推送更新', async () => {
+    delete window.waoOrcaBridge
+    respondAgy([])
+    const plain = setup().wrapper
+    await flushPromises()
+    expect(plain.find('[aria-controls="home-orca-details"]').exists()).toBe(false)
+    plain.unmount()
+
+    const openBot = vi.fn().mockResolvedValue(true)
+    const getNeedsYouSnapshot = vi.fn().mockResolvedValue({
+      installed: true,
+      running: true,
+      updatedAt: Date.now(),
+      worktreesUpdatedAt: Date.now(),
+      needsYouCount: 1,
+      workingCount: 1,
+      error: undefined,
+      items: [
+        {
+          uid: 'u1',
+          number: 7,
+          botId: 'bot-wao',
+          botName: 'WAO-研发负责人',
+          title: '确认发布节奏',
+          status: 'needs_you',
+          lastEventId: 'e12',
+          questionEventId: 'e10',
+          questionGist: '是否直接合入 main？',
+          questionText: '是否直接合入 main？',
+          decisions: [
+            {
+              question: '合并策略',
+              multi: false,
+              replies: [{ label: '快进合并', recommended: true }],
+            },
+          ],
+          lastActivityAt: Date.now(),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          dedupeKey: 'u1:e10',
+        },
+      ],
+      bots: [
+        {
+          id: 'bot-wao',
+          name: 'WAO-研发负责人',
+          agent: 'antigravity',
+          paused: false,
+          specialty: '负责开发 WAO',
+          needsYouCount: 1,
+          working: true,
+          state: 'working',
+          unread: true,
+          lastSummary: '等待确认合并策略',
+          lastActivityAt: Date.now(),
+        },
+      ],
+    })
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot,
+      getNeedsYouSnapshot,
+    }
+    try {
+      const { wrapper } = setup()
+      await flushPromises()
+      const pill = wrapper.get('[aria-controls="home-orca-details"]')
+      expect(pill.text()).toContain('Orca')
+      expect(pill.text()).toContain('待决 1')
+      expect(pill.find('.pill-dot.alert').exists()).toBe(true)
+
+      await pill.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#home-orca-details').text()).toContain('确认发布节奏')
+      expect(wrapper.get('#home-orca-details').text()).toContain('快进合并 · 推荐')
+      await wrapper.get('.orca-item-head button').trigger('click')
+      expect(openBot).toHaveBeenCalledWith({ botId: 'bot-wao', botItem: 7 })
+
+      window.dispatchEvent(new CustomEvent('wao-orca-needs-you-updated', {
+        detail: {
+          installed: true,
+          running: true,
+          updatedAt: Date.now(),
+          worktreesUpdatedAt: Date.now(),
+          needsYouCount: 0,
+          workingCount: 0,
+          items: [],
+          bots: [],
+        },
+      }))
+      await flushPromises()
+      expect(pill.text()).toContain('空闲')
+      expect(pill.find('.pill-dot.alert').exists()).toBe(false)
+    } finally {
+      delete window.waoOrcaBridge
+    }
+  })
 })

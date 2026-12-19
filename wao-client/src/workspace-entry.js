@@ -91,6 +91,11 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     listBots: () => orcaBridgeCall('orca_bots', {}),
     send: request => orcaBridgeCall('orca_send', request),
     openBot: request => orcaBridgeCall('orca_open_bot', request),
+    getNeedsYouSnapshot: (options = {}) => orcaBridgeCall('orca_needs_you_snapshot', options),
+    triggerNeedsYou: () => orcaBridgeCall('orca_needs_you_trigger', {}),
+    getItemDetail: itemUid => orcaBridgeCall('orca_needs_you_item_detail', { itemUid }),
+    getMonitorPrefs: () => orcaBridgeCall('orca_needs_you_prefs', {}),
+    setMonitorPrefs: prefs => orcaBridgeCall('orca_needs_you_prefs', prefs),
   }
 }
 window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)

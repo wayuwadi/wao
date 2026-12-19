@@ -11,7 +11,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { commands, readShortcuts, applyShortcuts } from "./shortcuts";
+import { commands, readShortcuts, applyShortcuts, formatShortcutDisplay, shortcutFromKeyboardEvent } from "./shortcuts";
 import {
   getDesktopScreenshotPermissions,
   openDesktopScreenshotPermissions,
@@ -192,6 +192,65 @@ const backupStatus = ref("");
 const shortcutKeys = ref(readShortcuts());
 const shortcutStatus = ref("");
 const bindingKeys = ref(false);
+const recordingShortcutId = ref<string | null>(null);
+const orcaNeedsYouCount = ref(0);
+const orcaPrefs = ref<{ enabled: boolean; trayBadge: boolean; notifications: boolean }>({
+  enabled: true,
+  trayBadge: true,
+  notifications: true,
+});
+const orcaIndex = commands.findIndex(item => item.id === "orca-needs-you");
+function displayShortcutKey(key: string) {
+  return formatShortcutDisplay(key, !windows);
+}
+function startShortcutRecord(id: string, event: MouseEvent) {
+  (event.currentTarget as HTMLButtonElement).focus();
+  recordingShortcutId.value = id;
+  shortcutStatus.value = "";
+}
+function recordShortcutKey(index: number, event: KeyboardEvent) {
+  if (recordingShortcutId.value !== commands[index]?.id || event.key === "Tab") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Escape") {
+    recordingShortcutId.value = null;
+    return;
+  }
+  const combo = shortcutFromKeyboardEvent(event);
+  if (!combo) {
+    shortcutStatus.value = "请按住 ⌘、⌥ 或 ⌃ 再按一个字母、数字或 / 键";
+    return;
+  }
+  shortcutKeys.value[index] = combo;
+  recordingShortcutId.value = null;
+  void shortcuts();
+}
+async function setOrcaPref(patch: Partial<{ enabled: boolean; trayBadge: boolean; notifications: boolean }>) {
+  if (windows || !isTauri()) return;
+  const previous = { ...orcaPrefs.value };
+  orcaPrefs.value = { ...orcaPrefs.value, ...patch };
+  try {
+    const saved = await invoke<{ enabled: boolean; trayBadge: boolean; notifications: boolean }>("workspace", {
+      action: "orca_needs_you_prefs",
+      profile: "",
+      args: patch,
+    });
+    if (saved) orcaPrefs.value = saved;
+  } catch (e) {
+    orcaPrefs.value = previous;
+    fail(e);
+  }
+}
+async function restoreDefaultOrcaShortcut() {
+  if (orcaIndex < 0 || bindingKeys.value) return;
+  shortcutKeys.value[orcaIndex] = commands[orcaIndex]!.fallback;
+  await shortcuts();
+}
+async function disableOrcaShortcut() {
+  if (orcaIndex < 0 || bindingKeys.value) return;
+  shortcutKeys.value[orcaIndex] = "";
+  await shortcuts();
+}
 const screenshotPerms = ref<ScreenshotPermissionStatus | null>(null);
 const screenshotStatusMsg = ref("");
 type ShotPreferences = { auto_save: boolean; prefix: string; directory?: string; border: boolean; shadow: boolean; sound: boolean };
@@ -1451,6 +1510,12 @@ async function quick(kind: string) {
     if (session.value) window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
     return;
   }
+  if (kind === "orca-needs-you") {
+    if (windows || !isTauri()) return;
+    // Never activate or focus the WAO main window; 0 items is a strict no-op.
+    void invoke("workspace", { action: "orca_needs_you_trigger", profile: "", args: {} }).catch(() => {});
+    return;
+  }
   if (kind === "toggle-chat" && session.value && session.value.profile !== "local") {
     if (updating.value) return;
     try {
@@ -1613,6 +1678,8 @@ watch(
     () => session.value?.profile,
     todayTasks,
     communicationBadge,
+    orcaNeedsYouCount,
+    () => orcaPrefs.value.enabled && orcaPrefs.value.trayBadge,
   ] as const,
   ([profile, due, badge]) => {
     if (!isTauri()) return;
@@ -1683,6 +1750,26 @@ onMounted(() => {
   void listen<string>("lookup-error", (e) => fail(e.payload));
   void listen<string>("quick", (e) => void quick(e.payload));
   void listen("agy-quota-synced", () => window.dispatchEvent(new Event("wao-agy-quota-synced")));
+  if (!windows) {
+    void listen<{ needsYouCount?: number; running?: boolean }>("orca-needs-you-updated", (e) => {
+      orcaNeedsYouCount.value = e.payload?.running ? Number(e.payload.needsYouCount) || 0 : 0;
+      window.dispatchEvent(new CustomEvent("wao-orca-needs-you-updated", { detail: e.payload }));
+    });
+    void invoke<{ enabled: boolean; trayBadge: boolean; notifications: boolean }>("workspace", {
+      action: "orca_needs_you_prefs",
+      profile: "",
+      args: {},
+    }).then((prefs) => {
+      if (prefs) orcaPrefs.value = prefs;
+    }).catch(() => {});
+    void invoke<{ needsYouCount?: number; running?: boolean }>("workspace", {
+      action: "orca_needs_you_snapshot",
+      profile: "",
+      args: {},
+    }).then((snap) => {
+      orcaNeedsYouCount.value = snap?.running ? Number(snap.needsYouCount) || 0 : 0;
+    }).catch(() => {});
+  }
   void listen<{ resultId: string; action: string; brief?: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
     if (action !== "reference" && action !== "note" && action !== "task" && action !== "ai" && action !== "devtask") return;
@@ -2184,13 +2271,43 @@ defineExpose({
       <p v-if="windows">CommandOrControl 表示 Ctrl。</p>
       <p v-else>CommandOrControl 表示 ⌘，Alt 表示 ⌥，Shift 表示 ⇧。</p>
       <label class="shortcut-row" v-for="(command, index) in commands" :key="command.id">
-        {{ command.label }}
+        <span>{{ command.label }}<small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small></span>
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
+        <WaoButton
+          v-if="!windows && command.id === 'orca-needs-you'"
+          :disabled="bindingKeys"
+          @click="startShortcutRecord(command.id, $event)"
+          @keydown.capture="recordShortcutKey(index, $event)"
+          @blur="recordingShortcutId = null"
+        >{{ recordingShortcutId === command.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
       </label>
       <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
+      <p v-if="!windows">Orca 待我决定默认使用 ⌘ ⇧ ?（CommandOrControl+Shift+Slash）。若被 macOS 帮助菜单搜索或其他应用占用，请在下方或此处改绑。</p>
       <p v-if="!windows">划词翻译默认关闭。可填 CommandOrControl+Alt+L，应用后在其他应用选中文字按 ⌘⌥L，核对选区后按回车查询。首次读取需要辅助功能权限，无法读取时可粘贴。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
+      <template v-if="!windows && orcaIndex >= 0">
+        <h3 data-mac-setting="mac-orca" tabindex="-1">Orca 待我决定</h3>
+        <p>
+          当前快捷键：{{ displayShortcutKey(shortcutKeys[orcaIndex] || "") || "未设置" }}。
+          0 条待决定时静默不处理；1 条直跳对应 Orca 卡片；多条弹出全 Space 非激活选择器（1–9 秒跳）。
+        </p>
+        <div class="shot-perm-actions">
+          <WaoButton
+            :disabled="bindingKeys"
+            @click="startShortcutRecord('orca-needs-you', $event)"
+            @keydown.capture="recordShortcutKey(orcaIndex, $event)"
+            @blur="recordingShortcutId = null"
+          >{{ recordingShortcutId === "orca-needs-you" ? "请按组合键 · Esc 取消" : "录制快捷键" }}</WaoButton>
+          <WaoButton :disabled="bindingKeys" @click="restoreDefaultOrcaShortcut">恢复默认 ⌘ ⇧ ?</WaoButton>
+          <WaoButton :disabled="bindingKeys || !shortcutKeys[orcaIndex]" @click="disableOrcaShortcut">停用</WaoButton>
+        </div>
+        <div class="shot-perm-actions">
+          <label><input type="checkbox" :checked="orcaPrefs.enabled" @change="setOrcaPref({ enabled: !orcaPrefs.enabled })" />启用本机 Orca 待决定监控</label>
+          <label><input type="checkbox" :checked="orcaPrefs.trayBadge" :disabled="!orcaPrefs.enabled" @change="setOrcaPref({ trayBadge: !orcaPrefs.trayBadge })" />菜单栏显示 ⚡N 角标</label>
+          <label><input type="checkbox" :checked="orcaPrefs.notifications" :disabled="!orcaPrefs.enabled" @change="setOrcaPref({ notifications: !orcaPrefs.notifications })" />新待决定问题发送系统通知</label>
+        </div>
+      </template>
       <h3 data-mac-setting="mac-capture" tabindex="-1">截图与贴图</h3>
       <template v-if="screenshotPerms?.platform === 'macos'">
         <p>
