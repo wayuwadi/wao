@@ -527,7 +527,8 @@ describe('日历成员隔离、清单与时间轴', () => {
     const timelineEvent = wrapper.find('.timeline-event.completed')
     expect(timelineEvent.exists()).toBe(true)
     expect(timelineEvent.text()).toContain('已完成的时间段任务')
-    const allDayEvent = wrapper.find('.week-date .head-pill.completed')
+    expect(wrapper.find('.week-date .all-day-item').exists()).toBe(false)
+    const allDayEvent = wrapper.find('.all-day-row .all-day-item.completed')
     expect(allDayEvent.exists()).toBe(true)
     expect(allDayEvent.text()).toContain('已完成的截止任务')
   })
@@ -1407,6 +1408,170 @@ describe('日历成员隔离、清单与时间轴', () => {
       expect((line.element as HTMLElement).style.top).toBe('115px')
     } finally {
       dayClock.mockRestore()
+    }
+  })
+
+  it('日期表头与全天区彻底分离，5条全天任务默认折叠为2条+还有3项，支持点击展开与左侧箭头收起，且标题精简无冗余前缀', async () => {
+    const data = useDataStore(pinia)
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+    const base = data.tasks[0]!
+    const targetDay = '2026-12-19'
+    data.tasks = [
+      { ...base, id: 'ad-1', title: '今天 3', owner: me.id, status: '待办', due: targetDay, start: '', startAt: null, endAt: null, subs: [] },
+      { ...base, id: 'ad-2', title: '今天 2', owner: me.id, status: '待办', due: targetDay, start: '', startAt: null, endAt: null, subs: [] },
+      { ...base, id: 'ad-3', title: '今天 1', owner: me.id, status: '待办', due: targetDay, start: '', startAt: null, endAt: null, subs: [] },
+      { ...base, id: 'ad-4', title: '今天', owner: me.id, status: '待办', due: targetDay, start: '', startAt: null, endAt: null, subs: [] },
+      { ...base, id: 'ad-5', title: '测试 2，完成', owner: me.id, status: '待办', due: targetDay, start: targetDay, startAt: null, endAt: null, subs: [] },
+    ]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await w.get('[aria-label="选择日程日期"]').setValue(targetDay)
+    await w.findAll('.view-switch button')[2]!.trigger('click')
+    await flushPromises()
+
+    // 表头单元格绝不混入任何全天/任务条
+    expect(w.findAll('.week-date .all-day-item')).toHaveLength(0)
+    expect(w.findAll('.week-date .head-pill:not(.day-attendance)')).toHaveLength(0)
+
+    const satCell = w.get(`.all-day-cell[data-all-day-date="${targetDay}"]`)
+    const collapsedItems = satCell.findAll('.all-day-item')
+    expect(collapsedItems).toHaveLength(2)
+    // 主文本精简展示清晰标题，不含「截止 · 」「执行 · 当天截止 · 」前缀，tooltip 保留完整信息
+    expect(collapsedItems[0]!.get('.all-day-item-main').text()).toBe('今天 3')
+    expect(collapsedItems[0]!.get('.all-day-item-main').attributes('title')).toContain('任务截止 · 今天 3')
+    expect(collapsedItems[1]!.get('.all-day-item-main').text()).toBe('今天 2')
+
+    const moreBtn = satCell.get('.all-day-more')
+    expect(moreBtn.text()).toBe('还有 3 项')
+
+    const toggleBtn = w.get('.all-day-toggle-btn')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+
+    // 点击「还有 3 项」展开全部 5 条（其中同日执行+截止任务已合并为 1 条，共 5 条）
+    await moreBtn.trigger('click')
+    await flushPromises()
+    expect(w.get('.all-day-row').classes()).toContain('is-expanded')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    const expandedItems = satCell.findAll('.all-day-item')
+    expect(expandedItems).toHaveLength(5)
+    expect(expandedItems[4]!.get('.all-day-item-main').text()).toBe('测试 2，完成')
+    expect(expandedItems[4]!.get('.all-day-item-main').attributes('title')).toContain('执行 · 当天截止 · 测试 2，完成')
+    expect(satCell.get('.all-day-collapse').text()).toBe('收起')
+
+    // 点击左侧折叠箭头收起回默认 2 条
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(w.get('.all-day-row').classes()).not.toContain('is-expanded')
+    expect(satCell.findAll('.all-day-item')).toHaveLength(2)
+    expect(satCell.get('.all-day-more').text()).toBe('还有 3 项')
+
+    // 切换到日视图同样支持分离与 2 条折叠
+    await w.findAll('.view-switch button')[3]!.trigger('click')
+    await flushPromises()
+    const dayCell = w.get(`.all-day-cell[data-all-day-date="${targetDay}"]`)
+    expect(dayCell.findAll('.all-day-item')).toHaveLength(2)
+    expect(dayCell.get('.all-day-more').text()).toBe('还有 3 项')
+  })
+
+  it('全天任务条支持左侧圆圈直接勾选完成而不误开详情，点击主体打开详情，且拖拽排期不回归', async () => {
+    const data = useDataStore(pinia)
+    const session = useSessionStore(pinia)
+    const ui = useUiStore(pinia)
+    const openTaskSpy = vi.spyOn(ui, 'openTask').mockImplementation(() => {})
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+    const base = data.tasks[0]!
+    data.tasks = [
+      { ...base, id: 'chk-1', title: '核对发票', owner: me.id, status: '待办', due: '2026-12-19', start: '', startAt: null, endAt: null, parts: [], steps: [], subs: [], files: [], docs: [], linkTasks: [], comments: [], custom: [], activity: [], images: [] },
+      { ...base, id: 'drag-1', title: '整理周报', owner: me.id, status: '待办', due: '2026-12-19', start: '', startAt: null, endAt: null, parts: [], steps: [], subs: [], files: [], docs: [], linkTasks: [], comments: [], custom: [], activity: [], images: [] },
+    ]
+    vi.spyOn(data, 'flushTask').mockResolvedValue(undefined)
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-19')
+    await w.findAll('.view-switch button')[2]!.trigger('click')
+    await flushPromises()
+
+    const items = w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-item')
+    expect(items).toHaveLength(2)
+    const checkBtn = items[0]!.get('.all-day-task-check')
+    expect(checkBtn.attributes('aria-pressed')).toBe('false')
+
+    // 点击圆圈完成任务，不触发 openTask
+    await checkBtn.trigger('click')
+    await flushPromises()
+    expect(data.taskById('chk-1')?.status).toBe('已完成')
+    expect(openTaskSpy).not.toHaveBeenCalled()
+    expect(w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-item')[0]!.classes()).toContain('completed')
+    expect(w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-task-check')[0]!.attributes('aria-pressed')).toBe('true')
+
+    // 再次点击取消完成
+    await w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-task-check')[0]!.trigger('click')
+    await flushPromises()
+    expect(data.taskById('chk-1')?.status).toBe('待办')
+
+    // 点击任务条主体正常打开任务详情
+    await w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-item-main')[0]!.trigger('click')
+    expect(openTaskSpy).toHaveBeenCalledWith('chk-1')
+
+    // 拖拽全天任务到另一天全天区仍可正常调整执行日期
+    const draggableItem = w.findAll('.all-day-cell[data-all-day-date="2026-12-19"] .all-day-item')[1]!
+    await draggableItem.trigger('dragstart')
+    await w.get('.all-day-cell[data-all-day-date="2026-12-20"]').trigger('drop')
+    await flushPromises()
+    expect(data.taskById('drag-1')?.start).toBe('2026-12-20')
+  })
+
+  it('周视图时间轴行高按容器可用高度自适应填满07:00至23:00，正常桌面窗口不产生多余纵向溢出，极矮窗口保底28px', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    const OrigResizeObserver = globalThis.ResizeObserver
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { callbacks.push(cb) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+      await w.get('[aria-label="选择日程日期"]').setValue('2026-12-19')
+      await w.findAll('.view-switch button')[2]!.trigger('click')
+      await flushPromises()
+
+      const cardEl = w.get('.cal-card').element as HTMLElement
+      const weekDateEl = w.get('.week-date').element as HTMLElement
+      const allDayRowEl = w.get('.all-day-row').element as HTMLElement
+      Object.defineProperty(weekDateEl, 'offsetHeight', { configurable: true, value: 58 })
+      Object.defineProperty(allDayRowEl, 'offsetHeight', { configurable: true, value: 74 })
+
+      const fireResize = (height: number) => {
+        Object.defineProperty(cardEl, 'clientHeight', { configurable: true, value: height })
+        for (const cb of callbacks) {
+          cb([{ target: cardEl, contentRect: { height } } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      }
+
+      // 模拟常见 14/15 寸笔记本窗口：cal-card 高度 750px -> 可用 750 - 58 - 74 - 2 = 616px -> floor(616 / 17) = 36px/h
+      // 总高 17 * 36 = 612px <= 616px，消除纵向滚动条
+      fireResize(750)
+      await flushPromises()
+      expect((w.get('.time-axis').element as HTMLElement).style.height).toBe('612px')
+      expect((w.get('.time-day').element as HTMLElement).style.height).toBe('612px')
+      expect((w.get('.time-day [data-hour="23"]').element as HTMLElement).style.top).toBe('576px')
+
+      // 模拟极矮窗口：cal-card 高度 420px -> 保底 28px/h -> 总高 17 * 28 = 476px
+      fireResize(420)
+      await flushPromises()
+      expect((w.get('.time-axis').element as HTMLElement).style.height).toBe('476px')
+      expect((w.get('.time-day').element as HTMLElement).style.height).toBe('476px')
+    } finally {
+      if (OrigResizeObserver) vi.stubGlobal('ResizeObserver', OrigResizeObserver)
+      else vi.unstubAllGlobals()
     }
   })
 })

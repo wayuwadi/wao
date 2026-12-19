@@ -58,6 +58,8 @@ interface CalEvt {
   source?: string
   date: string
   title: string
+  tooltip?: string
+  dueSameDay?: boolean
   color: string
   completed?: boolean
   time?: string
@@ -424,16 +426,24 @@ const allEvents = computed<CalEvt[]>(() => {
   data.tasks
     .filter((t) => t.status!=='已放弃' && t.workItemType!=='note' && t.owner === calendarMemberId.value && (t.due || t.start || t.startAt)
       && (showCompletedTasks.value || !isTaskFinished(t)))
-    .forEach((t) => taskCalendarEntries(t, iso(horizon.from), iso(horizon.to)).forEach(entry => evs.push({
-      ...entry,
-      title: `${entry.label} · ${t.title}` + (t.status === '已完成' && !isTaskFinished(t) ? ' · 仍有 ' + t.subs.filter(sub => !sub.done).length + ' 项子项未收尾' : ''),
-      color: entry.deadline ? '#B9821F' : '#6957E6',
-      completed: isTaskFinished(t),
-      taskId: t.id,
-      kind: '任务',
-      sourceLabel: data.projectById(t.project)?.name ?? '个人事项',
-      go: () => ui.openTask(t.id),
-    })))
+    .forEach((t) => taskCalendarEntries(t, iso(horizon.from), iso(horizon.to)).forEach(entry => {
+      const pendingSubs = t.status === '已完成' && !isTaskFinished(t)
+        ? ` · 仍有 ${t.subs.filter(sub => !sub.done).length} 项子项未收尾`
+        : ''
+      const prefix = entry.deadline ? '任务截止' : entry.label
+      evs.push({
+        ...entry,
+        title: `${t.title}${pendingSubs}`,
+        tooltip: `${prefix} · ${t.title}${pendingSubs}`,
+        dueSameDay: !entry.deadline && entry.date === t.due,
+        color: entry.deadline ? '#B9821F' : '#6957E6',
+        completed: isTaskFinished(t),
+        taskId: t.id,
+        kind: '任务',
+        sourceLabel: data.projectById(t.project)?.name ?? '个人事项',
+        go: () => ui.openTask(t.id),
+      })
+    }))
   data.projects.forEach((p) => {
     p.msDates.forEach((d, i) => {
       const name = p.milestones[i]?.name
@@ -524,7 +534,7 @@ const searchPreview = ref<CalEvt | null>(null)
 const searchResults = computed(() => {
   const keyword = calendarSearch.value.trim().toLocaleLowerCase()
   if (!keyword) return []
-  return events.value.filter((event) => [event.title, event.kind, event.sourceLabel, event.date]
+  return events.value.filter((event) => [event.title, event.tooltip, event.kind, event.sourceLabel, event.date]
     .some((value) => value?.toLocaleLowerCase().includes(keyword))).slice(0, 30)
 })
 
@@ -604,15 +614,43 @@ const month = computed(() => {
   return { title: `${y} 年 ${m + 1} 月`, weeks }
 })
 
-/** 根据实际可用高度预留「还有 N 项」入口，并均分 07:00–23:00 的 17 小时行高。 */
+/** 根据实际可用高度预留「还有 N 项」入口，并自适应 07:00–23:00 的 17 小时行高以消除常见桌面窗口纵向滚动条。 */
+const MIN_HOUR_PX = 28
+const MAX_HOUR_PX = 80
+const ALL_DAY_COLLAPSED_LIMIT = 2
 const monthLimit=ref(4)
 const hourPx = ref(46)
 const hasManualTimelineScroll = ref(false)
+const allDayExpanded = ref(false)
 let monthObserver:ResizeObserver|undefined
 let nowTimer:ReturnType<typeof setInterval>
+
+function recalcHourPx(cardOverride?: HTMLElement | null, explicitHeight?: number) {
+  if (viewMode.value !== 'week' && viewMode.value !== 'day') return
+  const card = cardOverride ?? calendarRoot.value?.querySelector<HTMLElement>('.cal-card')
+  if (!card) return
+  const cardHeight = explicitHeight ?? card.clientHeight
+  if (cardHeight <= 200) return
+  const headerHeight = card.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 58
+  const allDayHeight = card.querySelector<HTMLElement>('.all-day-row')?.offsetHeight ?? 0
+  const avail = Math.floor(cardHeight - headerHeight - allDayHeight - 2)
+  if (avail <= 0) return
+  const nextPx = Math.max(MIN_HOUR_PX, Math.min(MAX_HOUR_PX, Math.floor(avail / TIMELINE_HOURS)))
+  if (nextPx !== hourPx.value) {
+    hourPx.value = nextPx
+    if (!hasManualTimelineScroll.value) {
+      void nextTick(() => {
+        const fitsWithoutScroll = card.clientHeight > 0 && card.scrollHeight <= card.clientHeight + 1
+        card.scrollTop = fitsWithoutScroll ? 0 : timelinePosition(card, TIMELINE_START_MIN)
+      })
+    }
+  }
+}
+
 onMounted(()=>{
   closeNarrowSidebar()
   nowTimer=setInterval(()=>{nowClock.value=nowIso()},30000)
+  void nextTick(() => recalcHourPx())
   if(typeof ResizeObserver==='undefined') return
   monthObserver=new ResizeObserver(([entry])=>{
     if(!entry) return
@@ -622,19 +660,7 @@ onMounted(()=>{
     }
     if(viewMode.value==='week' || viewMode.value==='day') {
       const card = entry.target as HTMLElement
-      const headerHeight = card.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 58
-      const avail = entry.contentRect.height - headerHeight
-      if (avail > 200) {
-        const nextPx = Math.max(40, Math.min(80, Math.floor(avail / TIMELINE_HOURS)))
-        if (nextPx !== hourPx.value) {
-          hourPx.value = nextPx
-          if (!hasManualTimelineScroll.value) {
-            void nextTick(() => {
-              card.scrollTop = timelinePosition(card, TIMELINE_START_MIN)
-            })
-          }
-        }
-      }
+      recalcHourPx(card, entry.contentRect.height || card.clientHeight)
     }
   })
   const card=calendarRoot.value?.querySelector('.cal-card')
@@ -742,6 +768,46 @@ function minutes(value?: string) {
 }
 const nowMinutes = computed(() => minutes(nowClock.value.slice(11, 16)))
 const showNowLine = computed(() => nowMinutes.value >= TIMELINE_START_MIN && nowMinutes.value <= TIMELINE_END_MIN)
+
+function dayAllDayItems(day: { items: CalEvt[] }): CalEvt[] {
+  return day.items.filter((item) => (!item.time || !item.endTime) && item.kind !== '考勤' && item.kind !== '天气')
+}
+function visibleAllDayItems(day: { items: CalEvt[] }): CalEvt[] {
+  const items = dayAllDayItems(day)
+  if (allDayExpanded.value || items.length <= ALL_DAY_COLLAPSED_LIMIT) return items
+  return items.slice(0, ALL_DAY_COLLAPSED_LIMIT)
+}
+function hiddenAllDayCount(day: { items: CalEvt[] }): number {
+  if (allDayExpanded.value) return 0
+  return Math.max(0, dayAllDayItems(day).length - ALL_DAY_COLLAPSED_LIMIT)
+}
+const hasOverflowAllDay = computed(() =>
+  timelineDays.value.some((day) => dayAllDayItems(day).length > ALL_DAY_COLLAPSED_LIMIT),
+)
+function toggleCalendarTaskComplete(taskId: string) {
+  if (!data.taskById(taskId)) return
+  data.toggleComplete(taskId)
+}
+function allDayItemClass(ev: CalEvt) {
+  return {
+    past: pastEvent(ev),
+    completed: ev.completed,
+    'is-task': !!ev.taskId,
+    'task-execution': !!ev.taskId && !ev.deadline,
+    'task-deadline': !!ev.taskId && !!ev.deadline,
+    'is-due-same-day': !!ev.dueSameDay,
+    'is-agenda': ev.source === 'personal',
+    'is-external': ev.source === 'external',
+    'is-date': !!ev.holiday || ev.kind === '重要日期',
+    'is-other': !ev.taskId && ev.source !== 'personal' && ev.source !== 'external' && !ev.holiday && ev.kind !== '重要日期',
+  }
+}
+watch([viewMode, () => visibleDates.value.from, () => visibleDates.value.to], () => {
+  allDayExpanded.value = false
+})
+watch([viewMode, allDayExpanded, () => timelineDays.value.map((d) => dayAllDayItems(d).length).join(',')], () => {
+  void nextTick(() => recalcHourPx())
+})
 function isTimelineEventVisible(event: CalEvt): boolean {
   if (!event.time || !event.endTime) return false
   const { start, end } = liveEventRange(event)
@@ -1111,13 +1177,16 @@ const calendarRoot = ref<HTMLElement|null>(null)
 function timelinePosition(element:HTMLElement, minute:number) {
   const day=element.querySelector<HTMLElement>('.time-day')
   if(!day)return 0
-  const sticky=element.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 0
+  const headerHeight=element.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 0
+  const allDayHeight=element.querySelector<HTMLElement>('.all-day-row')?.offsetHeight ?? 0
+  const sticky=headerHeight+allDayHeight
   const start=day.getBoundingClientRect().top-element.getBoundingClientRect().top+element.scrollTop-sticky
   const clamped=Math.max(TIMELINE_START_MIN, Math.min(TIMELINE_END_MIN, minute))
   return Math.max(0,start+minuteToTopPx(clamped))
 }
 function initialCalendarPosition(element:HTMLElement) {
   if(viewMode.value!=='week' && viewMode.value!=='day')return 0
+  if(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight + 1) return 0
   return timelinePosition(element, TIMELINE_START_MIN)
 }
 const rememberCalendarScroll=useTaskScrollMemory(calendarRoot,()=>`calendar:${viewMode.value}:${selectedDate.value}`,()=>[events.value.length,viewMode.value,selectedDate.value],initialCalendarPosition)
@@ -1135,7 +1204,10 @@ async function locateCalendarTime(kind:'now'|'schedule') {
   if(identity!==plannerIdentity.value)return
   const card=calendarRoot.value?.querySelector<HTMLElement>('[data-task-scroll="calendar-content"]')
   if(!card)return
-  card.scrollTop=timelinePosition(card,minute)
+  recalcHourPx(card)
+  await nextTick()
+  const fitsWithoutScroll = card.clientHeight > 0 && card.scrollHeight <= card.clientHeight + 1
+  card.scrollTop = fitsWithoutScroll ? 0 : timelinePosition(card, minute)
   rememberCalendarScroll.rememberElement(card)
 }
 
@@ -1702,7 +1774,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 class="event"
                 :class="{ past: pastEvent(ev), completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline }"
                 :aria-label="(ev.time ? ev.time + ' ' : '') + ev.title"
-                :title="(ev.time ? `${ev.time} ${ev.title}` : ev.title) + (ev.taskId ? '（拖动只调整执行安排）' : '')"
+                :title="(ev.time ? `${ev.time} ${ev.tooltip || ev.title}` : (ev.tooltip || ev.title)) + (ev.taskId ? '（拖动只调整执行安排）' : '')"
                 :draggable="!resizing && (!!ev.agenda || !!ev.taskId && !ev.completed)"
                 @contextmenu="ev.taskId && ($event.preventDefault(), editCalendarTask(ev.taskId))"
                 @click="ev.go?.()"
@@ -1726,7 +1798,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               class="week-date"
               role="button"
               tabindex="0"
-              :class="{ today: day.isToday, 'all-day-drop': dragTaskId || draggingAgenda }"
+              :class="{ today: day.isToday }"
               @keydown.enter="openDay(day.iso)"
               @keydown.space.prevent="openDay(day.iso)"
               @click="openDay(day.iso)"
@@ -1758,17 +1830,83 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 >
                   {{ dayAttendance(day.iso).caption }}
                 </button>
-                <button
-                  v-for="(ev, ei) in day.items.filter((item) => (!item.time || !item.endTime) && item.kind !== '考勤' && item.kind !== '天气')"
-                  :key="`hd-${ei}`"
-                  type="button"
-                  class="head-pill"
-                  :class="{ past: pastEvent(ev), completed: ev.completed, 'task-execution': ev.taskId && !ev.deadline, 'task-deadline': ev.taskId && ev.deadline }"
-                  :title="ev.title"
-                  @click.stop="ev.go?.()"
+              </div>
+            </div>
+            <div class="all-day-row" :class="{ 'is-expanded': allDayExpanded }">
+              <div class="all-day-row-grid">
+                <div class="all-day-axis-cell">
+                  <button
+                    v-if="hasOverflowAllDay || allDayExpanded"
+                    type="button"
+                    class="all-day-toggle-btn"
+                    :class="{ expanded: allDayExpanded }"
+                    :aria-expanded="allDayExpanded"
+                    :aria-label="allDayExpanded ? '收起全天事项' : '展开全部全天事项'"
+                    :title="allDayExpanded ? '收起全天事项' : '展开全部全天事项'"
+                    @click="allDayExpanded = !allDayExpanded"
+                  >
+                    <i :class="allDayExpanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+                  </button>
+                </div>
+                <div
+                  v-for="day in timelineDays"
+                  :key="`allday-${day.iso}`"
+                  class="all-day-cell"
+                  :data-all-day-date="day.iso"
+                  :class="{ 'is-drop-ready': dragTaskId || draggingAgenda, 'is-drop-over': dragOverDay === `allday:${day.iso}` }"
+                  @dragover.prevent="(dragTaskId || draggingAgenda) && (dragOverDay = `allday:${day.iso}`)"
+                  @dragleave="dragOverDay === `allday:${day.iso}` && (dragOverDay = null)"
+                  @drop.stop.prevent="onDropDay(day.iso)"
                 >
-                  {{ ev.title }}
-                </button>
+                  <div
+                    v-for="(ev, ei) in visibleAllDayItems(day)"
+                    :key="`ad-${eventKey(ev)}-${ei}`"
+                    class="all-day-item"
+                    :class="allDayItemClass(ev)"
+                    :draggable="!resizing && (!!ev.agenda || (!!ev.taskId && !ev.completed))"
+                    @contextmenu="ev.taskId && ($event.preventDefault(), editCalendarTask(ev.taskId))"
+                    @dragstart="startEventDrag(ev, $event)"
+                    @dragend="onDragEnd"
+                  >
+                    <button
+                      v-if="ev.taskId"
+                      type="button"
+                      class="all-day-task-check"
+                      :class="{ checked: ev.completed }"
+                      :aria-label="ev.completed ? `取消完成任务：${ev.title}` : `完成任务：${ev.title}`"
+                      :aria-pressed="!!ev.completed"
+                      :title="ev.completed ? '取消完成' : '标记完成'"
+                      @mousedown.stop
+                      @click.stop="toggleCalendarTaskComplete(ev.taskId)"
+                    >
+                      <i v-if="ev.completed" class="ri-check-line" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="all-day-item-main"
+                      :title="ev.tooltip || ev.title"
+                      @click.stop="ev.go?.()"
+                    >
+                      {{ ev.title }}
+                    </button>
+                  </div>
+                  <button
+                    v-if="hiddenAllDayCount(day) > 0"
+                    type="button"
+                    class="all-day-more"
+                    @click.stop="allDayExpanded = true"
+                  >
+                    还有 {{ hiddenAllDayCount(day) }} 项
+                  </button>
+                  <button
+                    v-else-if="allDayExpanded && dayAllDayItems(day).length > ALL_DAY_COLLAPSED_LIMIT"
+                    type="button"
+                    class="all-day-more all-day-collapse"
+                    @click.stop="allDayExpanded = false"
+                  >
+                    收起
+                  </button>
+                </div>
               </div>
             </div>
             <div class="time-axis" :style="{ height: `${TIMELINE_HOURS * hourPx}px` }">
@@ -2258,8 +2396,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .time-axis-head, .week-date {
   position: sticky;
   top: 0;
-  z-index: 6;
-  min-height: 58px;
+  z-index: 8;
+  height: 58px;
+  box-sizing: border-box;
   align-self: stretch;
   background: var(--wao-bg-card);
   border-bottom: 1px solid var(--wao-divider);
@@ -2275,13 +2414,14 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .week-date {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 6px 10px;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 8px 10px 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-cal-text-muted);
   border-left: 1px solid var(--wao-divider);
   min-width: 0;
+  overflow: hidden;
 }
 .week-head-top {
   display: flex;
@@ -2289,13 +2429,218 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  flex: none;
 }
 .week-head-bottom {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
+}
+.all-day-row {
+  grid-column: 1 / -1;
+  position: sticky;
+  top: 58px;
+  z-index: 7;
+  background: var(--wao-bg-card);
+  border-bottom: 1px solid var(--wao-divider);
+}
+.all-day-row.is-expanded {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.all-day-row-grid {
+  display: grid;
+  grid-template-columns: 58px repeat(7, minmax(110px, 1fr));
+  align-items: stretch;
+}
+.timeline.single .all-day-row-grid {
+  grid-template-columns: 58px minmax(0, 1fr);
+}
+.all-day-axis-cell {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 4px 0;
+  background: var(--wao-bg-card);
+}
+.all-day-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-cal-text-muted);
+  font-size: var(--wao-font-card-title);
+  cursor: pointer;
+}
+.all-day-toggle-btn:hover {
+  background: var(--wao-cal-sidebar-hover);
+  color: var(--wao-cal-text);
+}
+.all-day-toggle-btn:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.all-day-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  border-left: 1px solid var(--wao-divider);
+  background: var(--wao-bg-card);
+}
+.all-day-cell.is-drop-ready {
+  background: color-mix(in srgb, var(--wao-primary) 3%, var(--wao-bg-card));
+}
+.all-day-cell.is-drop-over {
+  background: var(--wao-primary-soft);
+  outline: 1px dashed var(--wao-primary);
+  outline-offset: -1px;
+}
+.all-day-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--wao-radius-checkbox);
+  border-left: 3px solid var(--wao-text-3);
+  background: var(--wao-bg-sub);
+  color: var(--wao-cal-text);
+  font-size: var(--wao-cal-event-title-size);
+  line-height: 1.25;
+  box-sizing: border-box;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+.all-day-item[draggable='true'] {
+  cursor: grab;
+}
+.all-day-item.task-execution {
+  border-left-color: var(--wao-area-finance);
+  background: color-mix(in srgb, var(--wao-area-finance) 12%, var(--wao-bg-card));
+}
+.all-day-item.task-execution:hover {
+  background: color-mix(in srgb, var(--wao-area-finance) 18%, var(--wao-bg-card));
+}
+.all-day-item.task-deadline {
+  border-left-color: var(--wao-warning);
+  background: color-mix(in srgb, var(--wao-warning) 15%, var(--wao-bg-card));
+}
+.all-day-item.task-deadline:hover {
+  background: color-mix(in srgb, var(--wao-warning) 22%, var(--wao-bg-card));
+}
+.all-day-item.is-agenda {
+  border-left-color: var(--wao-primary);
+  background: color-mix(in srgb, var(--wao-primary) 12%, var(--wao-bg-card));
+}
+.all-day-item.is-agenda:hover {
+  background: color-mix(in srgb, var(--wao-primary) 18%, var(--wao-bg-card));
+}
+.all-day-item.is-external {
+  border-left-color: var(--wao-success);
+  background: color-mix(in srgb, var(--wao-success) 13%, var(--wao-bg-card));
+}
+.all-day-item.is-external:hover {
+  background: color-mix(in srgb, var(--wao-success) 19%, var(--wao-bg-card));
+}
+.all-day-item.is-date {
+  border-left-color: var(--wao-danger);
+  background: color-mix(in srgb, var(--wao-danger) 11%, var(--wao-bg-card));
+}
+.all-day-item.is-date:hover {
+  background: color-mix(in srgb, var(--wao-danger) 17%, var(--wao-bg-card));
+}
+.all-day-item.completed {
+  opacity: 0.72;
+}
+.all-day-task-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1.5px solid var(--wao-area-finance);
+  border-radius: 50%;
+  background: var(--wao-bg-card);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-cal-time-size);
+  line-height: 1;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.all-day-item.task-deadline .all-day-task-check {
+  border-color: var(--wao-warning-strong);
+}
+.all-day-task-check:hover {
+  background: color-mix(in srgb, var(--wao-success) 14%, var(--wao-bg-card));
+  border-color: var(--wao-success);
+}
+.all-day-task-check.checked {
+  border-color: var(--wao-success);
+  background: var(--wao-success);
+  color: var(--wao-on-primary);
+}
+.all-day-task-check:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.all-day-item-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.all-day-item-main:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -1px;
+  border-radius: var(--wao-radius-checkbox);
+}
+.all-day-item.completed .all-day-item-main {
+  color: var(--wao-text-weak);
+  text-decoration: line-through;
+}
+.all-day-more {
+  align-self: flex-start;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-cal-text-muted);
+  font-size: var(--wao-cal-event-title-size);
+  line-height: 20px;
+  cursor: pointer;
+}
+.all-day-more:hover {
+  background: var(--wao-cal-sidebar-hover);
+  color: var(--wao-cal-text);
+}
+.all-day-more:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
 }
 .week-dow {
   flex: none;
@@ -2383,6 +2728,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .time-day {
   position: relative;
   height: 782px;
+  box-sizing: border-box;
   border-left: 1px solid var(--wao-divider);
   border-bottom: 1px solid var(--wao-divider);
   background: var(--wao-bg-card);
