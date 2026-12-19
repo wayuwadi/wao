@@ -401,8 +401,6 @@ const displaySources = computed(() => ({
   ...(agendaOwner.value ? { personal: '我的日程' } : {}),
   tasks: '待办执行',
   deadline: '任务截止',
-  dates: '节日与日期',
-  other: '其他信息',
 }))
 const enabledExternalFeeds = computed(() => feeds.value.filter((f) => f.enabled !== false))
 interface ExternalAccountGroup {
@@ -642,8 +640,8 @@ const events = computed(() => {
       out.push(activeColor && activeColor !== e.color ? { ...e, color: activeColor } : e)
       continue
     }
-    const source = e.source || (e.taskId ? (e.deadline ? 'deadline' : 'tasks') : e.holiday || e.kind === '重要日期' ? 'dates' : 'other')
-    if (!hidden.includes(source)) out.push(e)
+    const source = e.source || (e.taskId ? (e.deadline ? 'deadline' : 'tasks') : '')
+    if (!source || !hidden.includes(source)) out.push(e)
   }
   return out
 })
@@ -881,6 +879,14 @@ const rangeTitle = computed(() => {
   const [y1, m1, d1] = first.iso.split('-').map(Number)
   const [, m2, d2] = last.iso.split('-').map(Number)
   return m1 === m2 ? `${y1}年${m1}月${d1}日 - ${d2}日` : `${y1}年${m1}月${d1}日 - ${m2}月${d2}日`
+})
+const toolbarLunarLabel = computed(() => {
+  const full = lunarFullLabel(selectedDate.value)
+  if (!full) return ''
+  if (viewMode.value === 'day') return full
+  // 年/月/周视图展示干支年与农历月（例如「丙午年冬月」），日视图展示完整阴历
+  const match = full.match(/^(.+年(?:闰)?(?:正|冬|腊|[一二三四五六七八九十]+)月)/)
+  return match ? match[1]! : full
 })
 function formatMinuteClock(total: number): string {
   const clamped = Math.max(0, Math.min(1440, total))
@@ -2089,11 +2095,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
               <WaoButton v-if="canManageExternalFeeds" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
             </div>
-            <div class="sidebar-weather-card">
-              <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
-            </div>
           </div>
         </details>
+        <div v-show="false" aria-hidden="true">
+          <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
+        </div>
       </aside>
       <PaneResizeHandle
         :storage-key="`wao:calendar-sidebar-width:${session.currentUser.id}`"
@@ -2138,6 +2144,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 <i class="ri-arrow-down-s-line range-caret" aria-hidden="true" />
                 <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" />
               </label>
+              <span v-if="toolbarLunarLabel" class="toolbar-lunar">{{ toolbarLunarLabel }}</span>
             </div>
             <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate">
               <button type="button" class="locate-chip" @click="locateCalendarTime('now')">当前时间</button>
@@ -4697,9 +4704,15 @@ button.holiday-status { cursor: pointer; }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
 .meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
+.toolbar-lunar {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  white-space: nowrap;
+  padding-left: 2px;
+}
 .week-lunar {
   font-size: var(--wao-cal-time-size);
-  color: var(--wao-cal-time-text);
+  color: var(--wao-text-3);
   font-weight: 400;
   white-space: nowrap;
 }

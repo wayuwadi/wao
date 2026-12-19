@@ -1845,13 +1845,19 @@ describe('日历成员隔离、清单与时间轴', () => {
     await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
     await flushPromises()
 
-    // 周视图表头展示简短阴历（2026-12-16 为初八）且不展示日视图详情面板
+    // 周视图顶部日期行与表头均展示阴历（2026-12-16 为丙午年冬月初八）且不展示日视图详情面板
+    expect(w.get('.toolbar-lunar').text()).toBe('丙午年冬月')
     expect(w.findAll('.week-lunar').some((el) => el.text() === '初八')).toBe(true)
     expect(w.find('.day-inspector').exists()).toBe(false)
+    // 侧栏「我的日历」不再展示「节日与日期」「其他信息」，且不渲染侧栏天气卡片
+    expect(w.find('.agenda-sidebar').text()).not.toContain('节日与日期')
+    expect(w.find('.agenda-sidebar').text()).not.toContain('其他信息')
+    expect(w.find('.sidebar-weather-card').exists()).toBe(false)
 
-    // 切到日视图：表头与右侧详情面板均展示完整干支阴历（丙午年冬月初八）
+    // 切到日视图：顶部日期行、表头与右侧详情面板均展示完整干支阴历（丙午年冬月初八）
     await w.find('.view-switch button:last-child').trigger('click')
     await flushPromises()
+    expect(w.get('.toolbar-lunar').text()).toBe('丙午年冬月初八')
     expect(w.get('.week-lunar.is-full').text()).toBe('丙午年冬月初八')
     const inspector = w.get('.day-inspector')
     expect(inspector.text()).toContain('丙午年冬月初八')
