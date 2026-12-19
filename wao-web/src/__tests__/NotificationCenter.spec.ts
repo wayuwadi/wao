@@ -23,7 +23,7 @@ vi.mock('@/api/notificationCenter', async (importOriginal) => {
 })
 
 const sample: NotificationCenterSnapshot = {
-  unreadCount: 4,
+  unreadCount: 2,
   readAt: null,
   events: [
     {
@@ -84,24 +84,25 @@ async function mounted() {
   await router.isReady()
   const pinia = createPinia()
   return {
-    router, pinia,
+    router,
+    pinia,
     wrapper: mount(NotificationCenter, {
       global: { plugins: [router, pinia], stubs: { Teleport: true } },
     }),
   }
 }
 
-describe('右上角通知中心', () => {
+describe('通知中心', () => {
   beforeEach(() => {
     api.fetch.mockReset().mockResolvedValue(sample)
     api.markRead.mockReset().mockResolvedValue('2026-08-28T10:01:00+08:00')
   })
 
-  it('后台读取真实未读数，打开后展示动态并持久化当前成员已读', async () => {
+  it('后台读取真实未读数，打开后支持全部/未读筛选并可一键全部已读', async () => {
     const { wrapper } = await mounted()
     await flushPromises()
 
-    expect(wrapper.find('.notification-badge').text()).toBe('4')
+    expect(wrapper.find('.notification-badge').text()).toBe('2')
     await wrapper.find('.notification-trigger').trigger('click')
     await flushPromises()
 
@@ -109,6 +110,10 @@ describe('右上角通知中心', () => {
     expect(wrapper.text()).toContain('建设通知中心')
     expect(wrapper.text()).toContain('娃哥 · 创建了任务')
     expect(wrapper.text()).toContain('娃弟登录了 WAO')
+    expect(wrapper.findAll('.event-row.unread')).toHaveLength(2)
+
+    await wrapper.find('.mark-all-btn').trigger('click')
+    await flushPromises()
     expect(api.markRead).toHaveBeenCalledOnce()
     expect(wrapper.find('.notification-badge').exists()).toBe(false)
     wrapper.unmount()
@@ -119,7 +124,7 @@ describe('右上角通知中心', () => {
     await flushPromises()
     await wrapper.find('.notification-trigger').trigger('click')
     await flushPromises()
-    await wrapper.findAll('.notification-tabs > button')[1]!.trigger('click')
+    await wrapper.findAll('.feed-footer button').find((btn) => btn.text().includes('成员使用'))!.trigger('click')
 
     const rows = wrapper.findAll('.usage-row')
     expect(rows[0]!.text()).toContain('娃哥')
@@ -127,6 +132,9 @@ describe('右上角通知中心', () => {
     expect(rows[0]!.text()).toContain('8近 30 天')
     expect(rows[1]!.text()).toContain('尚未记录')
     expect(wrapper.text()).toContain('历史次数不会推测补齐')
+
+    await wrapper.get('.back-btn').trigger('click')
+    expect(wrapper.findAll('.event-row')).toHaveLength(2)
     wrapper.unmount()
   })
 
@@ -142,21 +150,21 @@ describe('右上角通知中心', () => {
     await wrapper.find('.notification-trigger').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('通知中心暂时不可用')
+    expect(wrapper.text()).toContain('通知暂时不可用')
     expect(wrapper.text()).toContain('网络暂时不可用')
-    await wrapper.find('.notification-state.error button').trigger('click')
+    await wrapper.find('.feed-state.error button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('建设通知中心')
     wrapper.unmount()
   })
 
-  it('报表入口沿用现有路由，事件入口回到对应任务', async () => {
+  it('统计入口沿用现有路由，点击通知条目跳转并标记已读', async () => {
     const { wrapper, router } = await mounted()
     await flushPromises()
     await wrapper.find('.notification-trigger').trigger('click')
     await flushPromises()
 
-    await wrapper.findAll('.report-links button')[0]!.trigger('click')
+    await wrapper.findAll('.feed-footer button').find((btn) => btn.text().includes('AI 统计'))!.trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/dashboard')
 
@@ -165,26 +173,36 @@ describe('右上角通知中心', () => {
     await wrapper.find('.event-row.clickable').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/projects/p1?task=t1')
+    expect(wrapper.find('.notification-badge').text()).toBe('1')
     wrapper.unmount()
   })
 
   it('同一任务提醒可重复打开已关闭详情，且不读取或打开不可访问任务', async () => {
-    api.fetch.mockResolvedValue({ ...sample, events:[{ ...sample.events[0]!, id:'routine:task', type:'INTERNAL', targetPath:'/todo?task=t1' }] })
+    api.fetch.mockResolvedValue({
+      ...sample,
+      events: [{ ...sample.events[0]!, id: 'routine:task', type: 'INTERNAL', targetPath: '/todo?task=t1' }],
+    })
     const { wrapper, router, pinia } = await mounted()
-    const data = useDataStore(pinia), ui = useUiStore(pinia)
-    data.tasks = [{id:'t1', title:'本人任务'} as Task]
+    const data = useDataStore(pinia)
+    const ui = useUiStore(pinia)
+    data.tasks = [{ id: 't1', title: '本人任务' } as Task]
     const hydrate = vi.spyOn(data, 'hydrate')
     await router.push('/todo?task=t1')
-    for (let attempt=0; attempt<2; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       ui.closeTask()
-      await wrapper.get('.notification-trigger').trigger('click'); await flushPromises()
-      await wrapper.get('.event-row.clickable').trigger('click'); await flushPromises()
+      await wrapper.get('.notification-trigger').trigger('click')
+      await flushPromises()
+      await wrapper.get('.event-row.clickable').trigger('click')
+      await flushPromises()
       expect(ui.openTaskId).toBe('t1')
       expect(router.currentRoute.value.fullPath).toBe('/todo?task=t1')
     }
-    ui.closeTask(); data.tasks=[]
-    await wrapper.get('.notification-trigger').trigger('click'); await flushPromises()
-    await wrapper.get('.event-row.clickable').trigger('click'); await flushPromises()
+    ui.closeTask()
+    data.tasks = []
+    await wrapper.get('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('.event-row.clickable').trigger('click')
+    await flushPromises()
     expect(ui.openTaskId).toBeNull()
     expect(hydrate).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -194,8 +212,11 @@ describe('右上角通知中心', () => {
     const path = '/projects/p1?task=t1&sub=s1'
     api.fetch.mockResolvedValue({ ...sample, events: [{ ...sample.events[0]!, targetPath: path }] })
     const { wrapper, router, pinia } = await mounted()
-    router.addRoute({ path: '/projects/:id', name: 'project',
-      redirect: to => ({ path: '/todo', query: { ...to.query, list: 'p1' } }) })
+    router.addRoute({
+      path: '/projects/:id',
+      name: 'project',
+      redirect: (to) => ({ path: '/todo', query: { ...to.query, list: 'p1' } }),
+    })
     useDataStore(pinia).tasks = [{ id: 't1', title: '已有任务' } as Task]
     const targetPath = '/todo?task=t1&sub=s1&list=p1'
     await router.push(targetPath)
@@ -207,21 +228,21 @@ describe('右上角通知中心', () => {
     wrapper.unmount()
   })
 
-  it('动态压成单行关键信息，固定短摘要不再产生省略号，并可进入通知设置', async () => {
+  it('展示类型标识、摘要与相对时间，并可进入通知设置', async () => {
     const { wrapper, router } = await mounted()
     await flushPromises()
     await wrapper.find('.notification-trigger').trigger('click')
     await flushPromises()
 
     const row = wrapper.get('.event-row')
-    expect(row.find('.event-label').exists()).toBe(false)
-    expect(row.get('.event-copy').text()).toContain('建设通知中心 · 娃哥 · 创建了任务')
-    expect(wrapper.get('.report-links').text()).toContain('Token 与次数')
-    expect(wrapper.get('.report-links').text()).not.toContain('...')
+    expect(row.get('.event-type-tag').text()).toBe('新建任务')
+    expect(row.get('.event-title').text()).toBe('建设通知中心')
+    expect(row.get('.event-detail').text()).toBe('娃哥 · 创建了任务')
 
     await wrapper.get('[aria-label="打开通知设置"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=notifications')
+    wrapper.unmount()
   })
 
   it('Escape 可关闭已经就位的抽屉', async () => {

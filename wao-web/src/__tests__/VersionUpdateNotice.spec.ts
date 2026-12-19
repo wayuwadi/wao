@@ -459,6 +459,48 @@ describe('顶栏更新入口', () => {
     expect(document.body.textContent).toContain(upcoming.title)
     expect(document.body.textContent).not.toContain('过期说明')
   })
+  it('紧凑头部不再展示臃肿横幅与大插画，左下角锚点也能获得舒展高度', async () => {
+    const anchor = document.createElement('button')
+    anchor.getBoundingClientRect = () =>
+      ({
+        left: 18,
+        right: 50,
+        top: 740,
+        bottom: 772,
+        width: 32,
+        height: 32,
+        x: 18,
+        y: 740,
+        toJSON: () => ({}),
+      }) as DOMRect
+    document.body.append(anchor)
+    vi.stubGlobal('innerWidth', 1280)
+    vi.stubGlobal('innerHeight', 800)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        ...Object.values(MODULES).map((item) => ({
+          path: item.path,
+          component: { template: '<div />' },
+        })),
+      ],
+    })
+    await router.push('/')
+    wrapper = mount(VersionUpdateNotice, {
+      attachTo: document.body,
+      props: { anchor },
+      global: { plugins: [createPinia(), router] },
+    })
+    await click('.update-entry')
+
+    const panel = document.querySelector<HTMLElement>('.update-panel')!
+    expect(document.querySelector('.arrival-callout')).toBeNull()
+    expect(document.querySelector('.arrival-hero')).toBeNull()
+    expect(parseFloat(panel.style.left)).toBeGreaterThanOrEqual(50)
+    expect(parseFloat(panel.style.maxHeight)).toBeGreaterThanOrEqual(400)
+  })
   it('Esc 恢复焦点，点击外部关闭，卸载后清除监听', async () => {
     await render()
     await click('.update-entry')

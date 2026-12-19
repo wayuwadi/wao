@@ -5,6 +5,7 @@ import DesktopUpdate from '@/components/nav/DesktopUpdate.vue'
 import NavCapturePopover from './NavCapturePopover.vue'
 import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
+import UserAccountMenu from '@/components/nav/UserAccountMenu.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
@@ -41,7 +42,6 @@ const avatar = computed(() => {
   const version = conversations.state.people.find(person => person.memberId === session.userId)?.avatarVersion
   return version ? conversations.resolveAvatar(avatarUrl(session.userId, version)) : undefined
 })
-const failedAvatar = ref<string>()
 const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
 const widthKey = computed(() => `wao:navigation-width:${session.currentUser.id}`)
@@ -259,7 +259,6 @@ onBeforeUnmount(() => {
   clearPreviewTimers()
   resetBrandCombo()
 })
-function goSettings() { emit('navigate'); void router.push('/settings') }
 function closeLink(link: ChatLinkTab) {
   const key = chatLinkTabKey(link.path)
   const next = key ? tabs.close(key) : null
@@ -298,14 +297,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       </RouterLink>
     </div>
     <div class="user-row">
-      <button class="user" type="button" :class="{ center: isCollapsed }"
-        :aria-label="`${session.currentUser.name}，成员、权限与系统设置`" title="成员、权限与系统设置" @click="goSettings">
-        <span class="avatar" :style="{ background: session.currentUser.color }">
-          <img v-if="avatar && failedAvatar !== avatar" :src="avatar" alt="" @error="failedAvatar = avatar" />
-          <template v-else>{{ session.currentUser.initial }}</template>
-        </span>
-        <span v-if="!isCollapsed" class="user-name">{{ session.currentUser.name }}</span>
-      </button>
+      <UserAccountMenu :collapsed="isCollapsed" :avatar="avatar" @navigate="emit('navigate')" />
       <slot name="tools" />
     </div>
 
@@ -700,63 +692,12 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   padding: 6px 8px;
   border-top: 1px solid var(--wao-line);
 }
-.user {
-  flex: 1;
-  min-width: 0;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border: 1px solid transparent;
-  background: none;
-  border-radius: var(--wao-radius-nav);
-  padding: 6px;
-  cursor: pointer;
-  justify-content: flex-start;
-  transition:
-    background-color 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
-}
-.user.center {
-  width: 44px;
-  min-height: 44px;
-  justify-content: center;
-}
-.user:hover {
-  background: var(--wao-nav-hover-bg);
-  border-color: var(--wao-nav-hover-border);
-  box-shadow: var(--wao-nav-hover-shadow);
-}
-.avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--wao-radius-pill);
-  color: var(--wao-on-primary);
-  font-size: var(--wao-font-caption);
-  font-weight: 600;
-  box-shadow: var(--wao-nav-avatar-ring);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
-.user-name {
-  font-size: var(--wao-font-body);
-  font-weight: 500;
-  color: var(--wao-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .side,
   .search,
   .compact-search-icon,
   .item,
-  .user,
   .side.collapsed .item .compact-label {
     transition: none;
   }
@@ -783,6 +724,5 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .item.active,
   .item.active:hover { background: var(--wao-primary-soft); border-color: var(--wao-primary-line); box-shadow: none; }
   .item-label { font-size: 13px; }
-  .user { min-height: 44px; }
 }
 </style>

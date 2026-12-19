@@ -2,39 +2,226 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import GlobalToolsMenu from '@/components/nav/GlobalToolsMenu.vue'
+import { useConversations } from '@/stores/conversations'
+import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
 
-beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()) })
-it('收纳低频入口，通知和更新状态传到入口，打开子面板后收起工具', async () => {
-  const router = createRouter({ history:createMemoryHistory(), routes:[{ path:'/', component:{template:'<div />'} }, { path:'/settings', component:{template:'<div />'} }] })
-  await router.push('/')
-  const Notification = defineComponent({ emits:['unread-change','opened'], template:'<button @click="$emit(\'opened\')">通知</button>' })
-  const Update = defineComponent({ emits:['available-change','arrival-change','opened'], template:'<button @click="$emit(\'opened\')">更新记录</button>' })
-  const wrapper = mount(GlobalToolsMenu, { global:{plugins:[router], stubs:{Teleport:true, NotificationCenter:Notification, VersionUpdateNotice:Update}} })
-  expect(wrapper.get('.tools-trigger').text()).toBe('')
-  expect(wrapper.get('.tools-trigger').attributes('aria-label')).toBe('动态')
-  expect(wrapper.find('.tools-trigger .ri-notification-3-line').exists()).toBe(true)
-  expect(wrapper.find('.tools-dot').exists()).toBe(false)
-  wrapper.findComponent(Notification).vm.$emit('unread-change', true); await flushPromises()
-  expect(wrapper.find('.tools-dot').exists()).toBe(true)
-  await wrapper.get('.tools-trigger').trigger('click')
-  expect(wrapper.get('.tools-panel').isVisible()).toBe(true)
-  await wrapper.findComponent(Notification).trigger('click')
-  expect(wrapper.get('.tools-panel').isVisible()).toBe(false)
-  wrapper.findComponent(Notification).vm.$emit('unread-change', false)
-  wrapper.findComponent(Update).vm.$emit('available-change', true); await flushPromises()
-  expect(wrapper.get('.tools-trigger').text()).toBe('')
-  expect(wrapper.get('.tools-trigger').attributes('aria-label')).toContain('可更新')
-  wrapper.findComponent(Update).vm.$emit('arrival-change', true); await flushPromises()
-  expect(wrapper.get('.tools-trigger').classes()).toContain('update-arriving')
-  wrapper.findComponent(Update).vm.$emit('arrival-change', false); await flushPromises()
-  expect(wrapper.get('.tools-trigger').classes()).not.toContain('update-arriving')
-  expect(wrapper.find('.tools-dot').exists()).toBe(true)
-  await wrapper.get('.tools-trigger').trigger('click')
-  await wrapper.findAll('.tools-row').find(row => row.text().includes('外观与偏好'))!.trigger('click')
-  await flushPromises()
-  expect(router.currentRoute.value.fullPath).toBe('/settings?tab=prefs')
-  expect(wrapper.get('.tools-panel').isVisible()).toBe(false)
-  wrapper.unmount()
+const api = vi.hoisted(() => ({
+  fetch: vi.fn<() => Promise<NotificationCenterSnapshot>>(),
+  markRead: vi.fn<() => Promise<string>>(),
+}))
+
+const historyLoader = vi.hoisted(() => ({
+  loadReleaseHistory: vi.fn(),
+}))
+
+vi.mock('@/api/notificationCenter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/notificationCenter')>()
+  return {
+    ...actual,
+    fetchNotificationCenter: api.fetch,
+    markNotificationCenterRead: api.markRead,
+  }
+})
+
+vi.mock('@/data/featureCatalog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/data/featureCatalog')>()
+  return {
+    ...actual,
+    loadReleaseHistory: () => historyLoader.loadReleaseHistory(),
+  }
+})
+
+const sampleSnapshot: NotificationCenterSnapshot = {
+  unreadCount: 2,
+  readAt: '2026-12-19T08:00:00+08:00',
+  events: [
+    {
+      id: 'task:1',
+      type: 'TASK_CREATED',
+      title: '完成铃铛通知面板重构',
+      detail: '指派给你',
+      actorName: '娃哥',
+      occurredAt: '2026-12-19T10:30:00+08:00',
+      targetPath: '/todo?task=t1',
+      severity: 'INFO',
+    },
+    {
+      id: 'ai:1',
+      type: 'AI_RUN',
+      title: '小记整理完成',
+      detail: '生成 3 条摘要',
+      actorName: null,
+      occurredAt: '2026-12-19T09:15:00+08:00',
+      targetPath: '/notes',
+      severity: 'SUCCESS',
+    },
+    {
+      id: 'login:1',
+      type: 'LOGIN',
+      title: '娃弟登录了 WAO',
+      detail: '通过飞书登录',
+      actorName: '娃弟',
+      occurredAt: '2026-12-19T07:00:00+08:00',
+      targetPath: null,
+      severity: 'INFO',
+    },
+  ],
+  loginUsage: [],
+}
+
+describe('左下角铃铛通知中心直达面板', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    api.fetch.mockReset().mockResolvedValue(sampleSnapshot)
+    api.markRead.mockReset().mockResolvedValue('2026-12-19T11:00:00+08:00')
+    historyLoader.loadReleaseHistory.mockReset().mockResolvedValue([])
+  })
+
+  it('点击小铃铛一次直达通知面板，支持筛选、全部已读、跳转以及切换到更新标签页', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/todo', component: { template: '<div />' } },
+        { path: '/notes', component: { template: '<div />' } },
+        { path: '/communication', component: { template: '<div />' } },
+        { path: '/settings', component: { template: '<div />' } },
+        { path: '/features', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const UpdateStub = defineComponent({
+      emits: ['available-change', 'updated-change', 'arrival-change', 'opened'],
+      template: '<span />',
+    })
+
+    const wrapper = mount(GlobalToolsMenu, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: { VersionUpdateNotice: UpdateStub },
+      },
+    })
+    await flushPromises()
+
+    // 未打开更新页签时不提前拉取历史更新 chunk
+    expect(historyLoader.loadReleaseHistory).not.toHaveBeenCalled()
+
+    const trigger = wrapper.get('.tools-trigger')
+    expect(trigger.attributes('data-desktop-action')).toBe('notifications')
+    expect(trigger.attributes('aria-label')).toContain('通知中心')
+    expect(wrapper.get('.notification-badge').text()).toBe('2')
+
+    // 1 次点击直接打开通知中心，不再有旧“动态”中转菜单或截图/外观项
+    await trigger.trigger('click')
+    await flushPromises()
+    const panel = document.body.querySelector<HTMLElement>('#notification-center-panel')!
+    expect(panel).not.toBeNull()
+    expect(panel.textContent).toContain('完成铃铛通知面板重构')
+    expect(panel.textContent).not.toContain('屏幕截图')
+    expect(panel.textContent).not.toContain('贴图剪贴板')
+    expect(panel.textContent).not.toContain('外观与偏好')
+
+    // 筛选未读仅展示 2 条未读，点击全部已读后清零
+    const unreadFilter = [...panel.querySelectorAll<HTMLButtonElement>('.filter-pill')].find((btn) =>
+      btn.textContent?.includes('未读'),
+    )!
+    unreadFilter.click()
+    await flushPromises()
+    expect(panel.querySelectorAll('.event-row')).toHaveLength(2)
+
+    panel.querySelector<HTMLButtonElement>('.mark-all-btn')!.click()
+    await flushPromises()
+    expect(api.markRead).toHaveBeenCalledOnce()
+    expect(wrapper.find('.notification-badge').exists()).toBe(false)
+    expect(panel.textContent).toContain('已全部读完')
+
+    // 更新状态同步到铃铛与「更新」Tab 提示点
+    wrapper.findComponent(UpdateStub).vm.$emit('available-change', true)
+    wrapper.findComponent(UpdateStub).vm.$emit('arrival-change', true)
+    await flushPromises()
+    expect(trigger.classes()).toContain('has-update')
+    expect(trigger.classes()).toContain('update-arriving')
+    expect(panel.querySelector('.tab-dot')).not.toBeNull()
+
+    // 切换到「更新」标签页按需加载历史更新
+    const updateTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
+      btn.textContent?.includes('更新'),
+    )!
+    updateTab.click()
+    await flushPromises()
+    expect(historyLoader.loadReleaseHistory).toHaveBeenCalledOnce()
+    expect(panel.querySelector('.release-updates-tab')).not.toBeNull()
+
+    // 切回通知并测试未读消息快捷条
+    useConversations().state.rooms = [
+      { id: 'r1', unread: 3, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
+    ]
+    const notifyTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
+      btn.textContent?.includes('通知'),
+    )!
+    notifyTab.click()
+    await flushPromises()
+    panel.querySelector<HTMLButtonElement>('.chat-unread-strip')!.click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/communication')
+    expect(document.body.querySelector('#notification-center-panel')).toBeNull()
+    wrapper.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('点击通知条目直接跳转目标并标已读，按 Escape 关闭并恢复焦点', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/todo', component: { template: '<div />' } },
+        { path: '/notes', component: { template: '<div />' } },
+        { path: '/settings', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const UpdateStub = defineComponent({
+      emits: ['available-change', 'updated-change', 'arrival-change', 'opened'],
+      template: '<span />',
+    })
+
+    const wrapper = mount(GlobalToolsMenu, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: { VersionUpdateNotice: UpdateStub },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('.tools-trigger').trigger('click')
+    await flushPromises()
+
+    const firstRow = document.body.querySelector<HTMLButtonElement>('#notification-center-panel .event-row.clickable')!
+    firstRow.click()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/todo?task=t1')
+    expect(document.body.querySelector('#notification-center-panel')).toBeNull()
+    expect(wrapper.get('.notification-badge').text()).toBe('1')
+
+    await wrapper.get('.tools-trigger').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('#notification-center-panel')).not.toBeNull()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(document.body.querySelector('#notification-center-panel')).toBeNull()
+    expect(document.activeElement).toBe(wrapper.get('.tools-trigger').element)
+
+    wrapper.unmount()
+    document.body.innerHTML = ''
+  })
 })

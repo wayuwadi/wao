@@ -201,6 +201,7 @@ describe('统一主菜单', () => {
       expect(icon.attributes('aria-hidden')).toBe('true')
     }
     await w.get('.user').trigger('click'); await flushPromises()
+    await w.findAll('.menu-row').find(row => row.text().includes('成员与系统设置'))!.trigger('click'); await flushPromises()
     expect(router.currentRoute.value.path).toBe('/settings')
     w.unmount()
   })

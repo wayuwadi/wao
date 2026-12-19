@@ -1,119 +1,542 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import NotificationCenter from '@/components/notifications/NotificationCenter.vue'
 import VersionUpdateNotice from '@/components/ui/VersionUpdateNotice.vue'
+import NotificationFeedPanel from '@/components/notifications/NotificationFeedPanel.vue'
+import ReleaseUpdatesTab from '@/components/release/ReleaseUpdatesTab.vue'
+import { useNotificationCenter } from '@/composables/useNotificationCenter'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { blockCompanions } from '@/composables/quietCompanions'
-
 import { useConversations } from '@/stores/conversations'
-import { useScreenshotCapture } from '@/composables/screenshotCapture'
-import { desktopHost } from '@/utils/desktopHost'
-import { toast } from '@/composables/toast'
-const { startFreeCapture, pinClipboard } = useScreenshotCapture()
-const isDesktop = !!desktopHost()?.startScreenshot
-async function triggerScreenshot() {
-  open.value = false
-  try {
-    await startFreeCapture()
-  } catch (err) {
-    if (!(err instanceof DOMException && err.name === 'NotAllowedError')) {
-      toast(err instanceof Error ? err.message : String(err), 'ri-error-warning-line')
-    }
-  }
+import { useSessionStore } from '@/stores/session'
+import type { ReleaseEdition, ReleaseHighlight } from '@/types/featureExplorer'
+
+type CenterTab = 'notifications' | 'updates'
+
+interface VersionNoticeExposed {
+  availableVersion?: string
+  upcoming?: ReleaseEdition | null
+  loading?: boolean
+  loadError?: string
+  saveError?: string
+  busy?: boolean
+  busyLabel?: string
+  load?: () => Promise<void>
+  update?: () => void
+  experience?: (item: ReleaseHighlight) => Promise<void>
 }
-async function triggerPinClipboard() {
-  open.value = false
-  try {
-    await pinClipboard()
-  } catch (err) {
-    toast(err instanceof Error ? err.message : String(err), 'ri-error-warning-line')
-  }
-}
-const chats = useConversations()
-function openUnread() {
-  open.value = false
-  void router.push({ path: '/communication', query: chats.unreadTarget })
-}
+
 const router = useRouter()
 const route = useRoute()
+const chats = useConversations()
+const session = useSessionStore()
+
 const open = ref(false)
-watch(open, value => blockCompanions('tools', value), { flush: 'sync' })
-onBeforeUnmount(() => blockCompanions('tools', false))
-const unread = ref(false)
+const activeTab = ref<CenterTab>('notifications')
 const updateAvailable = ref(false)
 const justUpdated = ref(false)
 const updateArriving = ref(false)
-const triggerLabel = computed(() => [
-  '动态', chats.unread && ('消息未读 ' + chats.unread), unread.value && '有未读通知',
-  updateAvailable.value ? '有新版本可更新' : justUpdated.value && '已更新',
-].filter(Boolean).join('，'))
+
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
-const position = ref({ left: '12px', top: '12px' })
+const closeButton = ref<HTMLButtonElement>()
+const versionNotice = ref<VersionNoticeExposed>()
+
+function close(restoreFocus = true) {
+  open.value = false
+  if (restoreFocus) trigger.value?.focus()
+}
+
+const notifications = useNotificationCenter({
+  onNavigate: () => close(false),
+})
+
+watch(open, (value) => blockCompanions('tools', value), { flush: 'sync' })
+onBeforeUnmount(() => blockCompanions('tools', false))
+
+const hasAlertDot = computed(
+  () => notifications.hasUnread.value || updateAvailable.value || chats.unread > 0,
+)
+
+const triggerLabel = computed(() =>
+  [
+    '通知中心',
+    notifications.hasUnread.value && `${notifications.unreadCount.value} 条未读`,
+    chats.unread > 0 && `消息未读 ${chats.unread}`,
+    updateAvailable.value ? '有新版本可更新' : justUpdated.value && '已更新',
+  ]
+    .filter(Boolean)
+    .join('，'),
+)
+
+const position = ref<Record<string, string>>({
+  left: '12px',
+  top: '12px',
+  width: '420px',
+  height: '580px',
+})
+
 function place() {
+  if (!open.value) return
+  const edge = 12
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  if (vw <= 560) {
+    position.value = {}
+    return
+  }
+  const width = Math.min(420, vw - edge * 2)
+  const height = Math.max(320, Math.min(600, vh - edge * 2))
   const rect = trigger.value?.getBoundingClientRect()
-  if (!rect) return
-  const height = panel.value?.offsetHeight ?? 0
-  const width = panel.value?.offsetWidth ?? 0
-  const left = Math.min(rect.left, window.innerWidth - width - 12)
-  const top = rect.bottom + 8 + height <= window.innerHeight - 12 ? rect.bottom + 8 : rect.top - height - 8
-  position.value = { left: `${Math.max(12, left)}px`, top: `${Math.max(12, top)}px` }
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    position.value = {
+      left: `${edge}px`,
+      top: `${edge}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    }
+    return
+  }
+  const canOpenRight = rect.right + edge + width <= vw - edge
+  const left = canOpenRight
+    ? rect.right + edge
+    : Math.max(edge, Math.min(rect.left, vw - width - edge))
+  const inLowerHalf = rect.top > vh / 2
+  const top = inLowerHalf
+    ? Math.max(edge, vh - height - edge)
+    : Math.max(edge, Math.min(rect.top, vh - height - edge))
+  position.value = {
+    left: `${Math.max(edge, left)}px`,
+    top: `${top}px`,
+    width: `${width}px`,
+    height: `${height}px`,
+  }
 }
+
 async function toggle() {
-  open.value = !open.value
-  if (open.value) { await nextTick(); place(); panel.value?.querySelector<HTMLButtonElement>('button')?.focus() }
+  if (open.value) {
+    close()
+    return
+  }
+  activeTab.value = 'notifications'
+  open.value = true
+  await nextTick()
+  place()
+  closeButton.value?.focus()
+  void notifications.load(Boolean(notifications.snapshot.value))
 }
-function close() { open.value = false; trigger.value?.focus() }
+
+function selectTab(tab: CenterTab) {
+  activeTab.value = tab
+  if (tab === 'updates' && updateAvailable.value && !versionNotice.value?.upcoming) {
+    void versionNotice.value?.load?.()
+  }
+}
+
+function openUnreadChat() {
+  close(false)
+  void router.push({ path: '/communication', query: chats.unreadTarget })
+}
+
+function openNotificationSettings() {
+  close(false)
+  void router.push('/settings?tab=notifications')
+}
+
 function outside(event: PointerEvent) {
-  if (event.target instanceof Node && !panel.value?.contains(event.target) && !trigger.value?.contains(event.target)) open.value = false
+  if (
+    event.target instanceof Node &&
+    !panel.value?.contains(event.target) &&
+    !trigger.value?.contains(event.target)
+  ) {
+    open.value = false
+  }
 }
-function preferences() { open.value = false; void router.push('/settings?tab=prefs') }
-useOverlayDismiss(() => open.value, close, outside)
-watch(() => route.fullPath, () => { open.value = false })
-onMounted(() => { window.addEventListener('resize', place); window.addEventListener('scroll', place, true) })
-onBeforeUnmount(() => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) })
+
+useOverlayDismiss(() => open.value, () => close(), outside)
+watch(() => route.fullPath, () => {
+  open.value = false
+})
+watch(() => session.currentUser.id, () => {
+  open.value = false
+})
+
+onMounted(() => {
+  window.addEventListener('resize', place)
+  window.addEventListener('scroll', place, true)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', place)
+  window.removeEventListener('scroll', place, true)
+})
 </script>
 
 <template>
   <div class="global-tools">
-    <button ref="trigger" class="tools-trigger" :class="{ 'has-update': updateAvailable, 'update-arriving': updateArriving }" type="button" :title="triggerLabel" :aria-label="triggerLabel" aria-haspopup="dialog" :aria-expanded="open" aria-controls="global-tools-panel" @click="toggle">
-      <i class="ri-notification-3-line" aria-hidden="true"></i><span v-if="unread || updateAvailable || chats.unread" class="tools-dot" aria-hidden="true"></span>
+    <button
+      ref="trigger"
+      class="tools-trigger"
+      :class="{ 'has-update': updateAvailable, 'update-arriving': updateArriving }"
+      data-desktop-action="notifications"
+      type="button"
+      :title="triggerLabel"
+      :aria-label="triggerLabel"
+      aria-haspopup="dialog"
+      :aria-expanded="open"
+      aria-controls="notification-center-panel"
+      @click="toggle"
+    >
+      <i class="ri-notification-3-line" aria-hidden="true"></i>
+      <span
+        v-if="notifications.hasUnread.value"
+        class="notification-badge"
+        aria-hidden="true"
+      >{{ notifications.unreadLabel.value }}</span>
+      <span v-else-if="hasAlertDot" class="tools-dot" aria-hidden="true"></span>
     </button>
+
+    <VersionUpdateNotice
+      ref="versionNotice"
+      headless
+      :anchor="trigger"
+      @available-change="updateAvailable = $event"
+      @updated-change="justUpdated = $event"
+      @arrival-change="updateArriving = $event"
+      @opened="open = false"
+    />
+
     <Teleport to="body">
-      <section v-show="open" id="global-tools-panel" ref="panel" class="tools-panel" :style="position" role="dialog" aria-label="动态">
-        <header><strong>动态</strong><button type="button" aria-label="收起动态" @click="close"><i class="ri-close-line" aria-hidden="true"></i></button></header>
-        <button v-if="chats.unread" class="tools-row" @click="openUnread"><i class="ri-chat-3-line" /><span>消息</span><small>{{ chats.unread }} 条未读</small><i class="ri-arrow-right-s-line" /></button>
-        <NotificationCenter row :return-focus="trigger" @unread-change="unread = $event" @opened="open = false" />
-        <VersionUpdateNotice row :anchor="trigger" @available-change="updateAvailable = $event" @updated-change="justUpdated = $event" @arrival-change="updateArriving = $event" @opened="open = false" />
-        <p class="activity-hint">消息有回应，更新有来处。</p>
-        <hr>
-        <button class="tools-row" type="button" @click="triggerScreenshot"><i class="ri-scissors-cut-line" aria-hidden="true"></i><span>屏幕截图</span><small>{{ isDesktop ? '⌘/Ctrl+⇧+X' : '选区 · 标注' }}</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
-        <button class="tools-row" type="button" @click="triggerPinClipboard"><i class="ri-pushpin-line" aria-hidden="true"></i><span>贴图剪贴板</span><small>{{ isDesktop ? '⌘/Ctrl+⇧+T' : '图片贴图' }}</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
-        <hr>
-        <button class="tools-row" type="button" @click="preferences"><i class="ri-settings-3-line" aria-hidden="true"></i><span>外观与偏好</span><small>快捷键 · 陪伴</small><i class="ri-arrow-right-s-line" aria-hidden="true"></i></button>
+      <section
+        v-if="open"
+        id="notification-center-panel"
+        ref="panel"
+        class="center-panel"
+        :style="position"
+        role="dialog"
+        aria-label="通知中心"
+      >
+        <header class="center-header">
+          <div class="center-tabs" role="tablist" aria-label="通知中心切换">
+            <button
+              type="button"
+              role="tab"
+              class="center-tab"
+              :class="{ active: activeTab === 'notifications' }"
+              :aria-selected="activeTab === 'notifications'"
+              @click="selectTab('notifications')"
+            >
+              <span>通知</span>
+              <span v-if="notifications.hasUnread.value" class="tab-count">
+                {{ notifications.unreadLabel.value }}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="center-tab"
+              :class="{ active: activeTab === 'updates' }"
+              :aria-selected="activeTab === 'updates'"
+              @click="selectTab('updates')"
+            >
+              <span>更新</span>
+              <span
+                v-if="updateAvailable || justUpdated"
+                class="tab-dot"
+                :aria-label="updateAvailable ? '有新版本' : '已更新'"
+              ></span>
+            </button>
+          </div>
+
+          <div class="center-actions">
+            <button
+              v-if="activeTab === 'notifications'"
+              type="button"
+              class="header-icon-btn"
+              :disabled="notifications.loading.value || notifications.refreshing.value"
+              aria-label="刷新通知"
+              title="刷新通知"
+              @click="notifications.refresh"
+            >
+              <i
+                :class="notifications.refreshing.value ? 'ri-loader-4-line spin' : 'ri-refresh-line'"
+                aria-hidden="true"
+              ></i>
+            </button>
+            <button
+              type="button"
+              class="header-icon-btn"
+              aria-label="打开通知设置"
+              title="通知设置"
+              @click="openNotificationSettings"
+            >
+              <i class="ri-settings-3-line" aria-hidden="true"></i>
+            </button>
+            <button
+              ref="closeButton"
+              type="button"
+              class="header-icon-btn"
+              aria-label="收起通知中心"
+              title="收起"
+              @click="close()"
+            >
+              <i class="ri-close-line" aria-hidden="true"></i>
+            </button>
+          </div>
+        </header>
+
+        <NotificationFeedPanel
+          v-if="activeTab === 'notifications'"
+          :snapshot="notifications.snapshot.value"
+          :loading="notifications.loading.value"
+          :refreshing="notifications.refreshing.value"
+          :marking-read="notifications.markingRead.value"
+          :load-error="notifications.loadError.value"
+          :read-error="notifications.readError.value"
+          :unread-count="notifications.unreadCount.value"
+          :unread-label="notifications.unreadLabel.value"
+          :has-unread="notifications.hasUnread.value"
+          :is-event-unread="notifications.isEventUnread"
+          :chat-unread-count="chats.unread"
+          @mark-all-read="notifications.markAllRead"
+          @open-event="notifications.openEvent"
+          @open-chat="openUnreadChat"
+          @navigate="notifications.navigate"
+          @retry="notifications.load()"
+          @refresh="notifications.refresh"
+        />
+
+        <ReleaseUpdatesTab
+          v-else
+          :available-version="versionNotice?.availableVersion || ''"
+          :upcoming="versionNotice?.upcoming ?? null"
+          :loading-upcoming="Boolean(versionNotice?.loading)"
+          :load-error="versionNotice?.loadError || ''"
+          :save-error="versionNotice?.saveError || ''"
+          :busy="Boolean(versionNotice?.busy)"
+          :busy-label="versionNotice?.busyLabel || ''"
+          :just-updated="justUpdated"
+          @retry-upcoming="versionNotice?.load?.()"
+          @update="versionNotice?.update?.()"
+          @experience="versionNotice?.experience?.($event)"
+          @navigate-history="close(false)"
+        />
       </section>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
-.tools-trigger { position:relative; display:inline-grid; place-items:center; width:32px; height:32px; padding:0; border:0; border-radius:var(--wao-radius-control); background:transparent; color:var(--wao-text-2); font-size:var(--wao-font-section); cursor:pointer; }
-.tools-trigger:hover, .tools-trigger[aria-expanded=true] { background:var(--wao-primary-soft); color:var(--wao-primary-text); }
-.tools-dot { position:absolute; top:4px; right:4px; width:6px; height:6px; border-radius:50%; background:var(--wao-primary); }
-.tools-trigger.has-update { color:var(--wao-primary-text); }
-.tools-trigger.update-arriving { animation:tools-update-signal 2s ease-out 5; }
-.tools-trigger.update-arriving > i { animation:tools-update-knock 2s ease-in-out 5; }
-@keyframes tools-update-signal { 0%,100% { box-shadow:0 0 0 0 transparent; } 25% { box-shadow:0 0 0 3px color-mix(in srgb,var(--wao-primary) 35%,transparent); } 90% { box-shadow:0 0 0 18px transparent; } }
-@keyframes tools-update-knock { 0%,100% { transform:translateY(0) rotate(0); } 18% { transform:translateY(-5px) rotate(-18deg); } 30% { transform:translateY(-5px) rotate(18deg); } 45% { transform:rotate(-8deg); } }
-@media(prefers-reduced-motion:reduce) { .tools-trigger.update-arriving, .tools-trigger.update-arriving > i { animation:none; } }
-.tools-panel { position:fixed; z-index:1000; width:min(290px, calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; box-sizing:border-box; padding:12px; border:1px solid var(--wao-line-control); border-radius:14px; background:var(--wao-bg-card); box-shadow:var(--wao-shadow-modal); }
-.tools-panel > header { display:flex; align-items:center; justify-content:space-between; padding:0 6px 8px; font-size:13px; }
-.tools-panel > header button { border:0; background:transparent; color:var(--wao-text-3); width:28px; height:28px; border-radius:7px; cursor:pointer; }
-.tools-row { display:flex; align-items:center; gap:10px; width:100%; min-height:42px; padding:8px 10px; background:transparent; color:var(--wao-text-2); border:0; border-radius:8px; font-size:13px; text-align:left; cursor:pointer; }
-.tools-row span { flex:1; } .tools-row small { color:var(--wao-text-faint); font-size:11px; }
-.tools-row:hover, .tools-panel > header button:hover { background:var(--wao-bg-hover); }
-.activity-hint { padding:0 10px; color:var(--wao-text-weak); font-size:11px; }
-hr { border:0; border-top:1px solid var(--wao-line); margin:8px 4px; }
-@media(pointer:coarse) { .tools-trigger, .tools-row, .tools-panel > header button { min-height:44px; } .tools-trigger, .tools-panel > header button { min-width:44px; } }
+.global-tools {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.tools-trigger {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+}
+.tools-trigger:hover,
+.tools-trigger[aria-expanded='true'] {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.tools-trigger:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.tools-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-primary);
+}
+.notification-badge {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  box-shadow: var(--wao-nav-badge-ring);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.tools-trigger.has-update {
+  color: var(--wao-primary-text);
+}
+.tools-trigger.update-arriving > i {
+  animation: tools-update-knock 2s ease-in-out 5;
+}
+@keyframes tools-update-knock {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  18% {
+    transform: translateY(-4px) rotate(-14deg);
+  }
+  30% {
+    transform: translateY(-4px) rotate(14deg);
+  }
+  45% {
+    transform: rotate(-6deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tools-trigger.update-arriving > i {
+    animation: none;
+  }
+}
+.center-panel {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-modal);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-modal);
+}
+.center-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  padding: 10px 12px 10px var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-line);
+  flex: none;
+}
+.center-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub-2);
+}
+.center-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  cursor: pointer;
+}
+.center-tab:hover {
+  color: var(--wao-text);
+}
+.center-tab.active {
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: var(--wao-weight-heading);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+.tab-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-primary);
+}
+.center-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.header-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+.header-icon-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.header-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.header-icon-btn:focus-visible,
+.center-tab:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.spin {
+  animation: center-spin 0.9s linear infinite;
+}
+@keyframes center-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 560px) {
+  .center-panel {
+    inset: 8px;
+    width: auto;
+    height: auto;
+    max-height: calc(100dvh - 16px);
+  }
+}
+@media (pointer: coarse) {
+  .tools-trigger,
+  .header-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .center-tab {
+    min-height: 36px;
+  }
+}
 </style>

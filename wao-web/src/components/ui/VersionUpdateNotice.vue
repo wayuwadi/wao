@@ -7,11 +7,8 @@ import {
   blockCompanions,
   companionEditing,
   companionQuiet,
-  companionMember,
 } from '@/composables/quietCompanions'
-import CompanionAvatar from '@/components/companions/CompanionAvatar.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import { selectCompanion } from '@/utils/companionIdentity'
 import { fetchWebRelease } from '@/api/version'
 import { MODULES } from '@/config/nav'
 import {
@@ -33,7 +30,7 @@ import {
   type WorkspaceReloadState,
 } from '@/utils/versionUpdate'
 
-const props = defineProps<{ row?: boolean; anchor?: HTMLElement }>()
+const props = defineProps<{ row?: boolean; headless?: boolean; anchor?: HTMLElement }>()
 const emit = defineEmits<{
   'available-change': [value: boolean]
   'updated-change': [value: boolean]
@@ -86,7 +83,7 @@ const loadError = ref('')
 const saveError = ref('')
 const busy = ref(false)
 const busyLabel = ref('正在保存…')
-const position = ref({ left: '12px', top: '60px', width: '360px', maxHeight: '500px' })
+const position = ref({ left: '12px', top: '12px', width: '440px', maxHeight: '560px' })
 const edition = computed(() => (availableVersion.value ? upcoming.value : CURRENT_RELEASE))
 watch(
   () => edition.value?.id,
@@ -144,27 +141,66 @@ function dismiss() {
     historyButton.value?.focus()
   } else close()
 }
-const companionIdentity = computed(() =>
-  selectCompanion(`release:${edition.value?.id ?? availableVersion.value}`, companionMember.value),
-)
 const featureArrival = computed(() => !!edition.value && edition.value.attention !== 'maintenance')
+const headerEyebrow = computed(() => {
+  if (availableVersion.value) return '新版本已就绪'
+  if (releaseJustUpdated.value) return '已更新'
+  return edition.value?.attention === 'maintenance' ? '维护更新' : '本次更新'
+})
+const headerTitle = computed(() => {
+  if (edition.value?.attention === 'maintenance') return '日常维护更新'
+  if (availableVersion.value) return edition.value?.title || '发现新版本'
+  return edition.value?.title || '本次更新'
+})
 const currentVersion = document.querySelector('script[data-v]')?.getAttribute('data-v')
 let request = 0
 let observer: ResizeObserver | undefined
 
 function positionPanel() {
   const rect = (props.anchor ?? trigger.value)?.getBoundingClientRect()
-  const width = Math.min(380, window.innerWidth - 24)
+  const edge = 12
+  const width = Math.min(440, window.innerWidth - edge * 2)
+  const comfortableMaxHeight = Math.max(240, Math.min(580, window.innerHeight - edge * 2))
   // 窄屏完整菜单可能尚未打开；隐藏入口不能成为浮层的定位锚点。
-  const visibleAnchor = rect && rect.width > 0 && rect.height > 0
-  const top = visibleAnchor
-    ? Math.max(12, Math.min(rect.bottom + 10, window.innerHeight - 260))
-    : 12
+  const visibleAnchor = Boolean(rect && rect.width > 0 && rect.height > 0)
+  if (!visibleAnchor || !rect) {
+    position.value = {
+      left: `${Math.max(edge, window.innerWidth - width - edge)}px`,
+      top: `${edge}px`,
+      width: `${width}px`,
+      maxHeight: `${comfortableMaxHeight}px`,
+    }
+    return
+  }
+
+  const canOpenRight = rect.right + edge + width <= window.innerWidth - edge
+  const left = canOpenRight
+    ? rect.right + edge
+    : Math.max(edge, Math.min(rect.right - width, window.innerWidth - width - edge))
+
+  const measuredHeight = panel.value?.offsetHeight
+  const estimatedHeight = measuredHeight && measuredHeight > 0
+    ? Math.min(measuredHeight, comfortableMaxHeight)
+    : Math.min(460, comfortableMaxHeight)
+
+  let top: number
+  if (canOpenRight) {
+    top = rect.top > window.innerHeight / 2
+      ? Math.max(edge, Math.min(rect.bottom - estimatedHeight, window.innerHeight - estimatedHeight - edge))
+      : Math.max(edge, Math.min(rect.top, window.innerHeight - estimatedHeight - edge))
+  } else {
+    const spaceBelow = window.innerHeight - rect.bottom - edge - 8
+    top = spaceBelow >= 340
+      ? rect.bottom + 8
+      : Math.max(edge, window.innerHeight - estimatedHeight - edge)
+  }
+
+  const maxHeight = Math.max(240, Math.min(comfortableMaxHeight, window.innerHeight - top - edge))
   position.value = {
-    left: `${Math.max(12, Math.min((visibleAnchor ? rect.right : window.innerWidth - 12) - width, window.innerWidth - width - 12))}px`,
+    left: `${Math.max(edge, left)}px`,
     top: `${top}px`,
     width: `${width}px`,
-    maxHeight: `${Math.max(120, window.innerHeight - top - 12)}px`,
+    maxHeight: `${maxHeight}px`,
   }
 }
 function stopArrival() {
@@ -251,6 +287,7 @@ async function show() {
   emit('opened')
   if (availableVersion.value && !loaded.value) void load()
   await nextTick()
+  positionPanel()
   closeButton.value?.focus()
 }
 function close(restoreFocus = true) {
@@ -374,11 +411,25 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', viewportChanged)
   window.removeEventListener('scroll', positionPanel, true)
 })
+
+defineExpose({
+  availableVersion,
+  upcoming,
+  loading,
+  loadError,
+  saveError,
+  busy,
+  busyLabel,
+  load,
+  update,
+  experience,
+})
 </script>
 
 <template>
-  <div class="version-update-notice">
+  <div class="version-update-notice" :class="{ headless }">
     <button
+      v-if="!headless"
       ref="trigger"
       class="update-entry"
       type="button"
@@ -402,9 +453,9 @@ onBeforeUnmount(() => {
     </button>
     <span class="sr-only" role="status" aria-live="polite">{{
       availableVersion
-        ? '发现新版本，可在顶栏查看更新内容'
+        ? '发现新版本，可在通知中心查看更新内容'
         : releaseJustUpdated
-          ? '更新已完成，可从顶栏查看使用说明'
+          ? '更新已完成，可从通知中心查看使用说明'
           : ''
     }}</span>
     <Teleport to="body">
@@ -419,47 +470,16 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-labelledby="version-update-title"
       >
-        <div v-if="featureArrival" class="arrival-callout" aria-hidden="true">
-          <span>✦</span>
-          {{
-            availableVersion
-              ? '叮！新变化送到了'
-              : releaseJustUpdated
-                ? '更新完成，新本领就位'
-                : '看看这次的新变化'
-          }}
-          <span>✦</span>
-        </div>
-        <div v-if="arriving" class="arrival-orbit" aria-hidden="true">
-          <span v-for="n in 6" :key="n"></span>
-        </div>
         <header class="panel-heading">
-          <div v-if="featureArrival" class="arrival-hero">
-            <CompanionAvatar
-              class="update-companion"
-              :identity="companionIdentity"
-              :size="60"
-              :animate="arriving"
-            />
-            <div>
-              <span class="eyebrow">{{
-                availableVersion
-                  ? '新版本已就绪'
-                  : releaseJustUpdated
-                    ? '已更新 · 可以体验了'
-                    : '本次更新'
+          <div class="heading-copy">
+            <div class="heading-meta">
+              <span class="eyebrow" :class="{ highlighted: availableVersion || releaseJustUpdated }">{{
+                headerEyebrow
               }}</span>
-              <h2 id="version-update-title">
-                {{ availableVersion ? '嘿，我又长本领了。' : '新本领，慢慢拆开看。' }}
-              </h2>
-              <p>这次的小变化，给你说清楚。</p>
+              <time v-if="edition?.publishedOn" class="heading-date">{{ edition.publishedOn }}</time>
             </div>
-          </div>
-          <div v-else>
-            <span class="eyebrow">本次更新</span>
-            <h2 id="version-update-title">
-              {{ edition?.attention === 'maintenance' ? '日常维护更新' : '看看这次的新变化' }}
-            </h2>
+            <h2 id="version-update-title">{{ headerTitle }}</h2>
+            <p v-if="edition?.intro" class="heading-summary">{{ edition.intro }}</p>
           </div>
           <div class="heading-actions">
             <button
@@ -555,6 +575,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex: none;
 }
+.version-update-notice.headless {
+  display: contents;
+}
 .update-entry {
   position: relative;
   display: inline-flex;
@@ -563,18 +586,18 @@ onBeforeUnmount(() => {
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--wao-line);
-  border-radius: 20px;
+  border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
   white-space: nowrap;
   cursor: pointer;
 }
 .update-entry.available {
   background: var(--wao-primary-soft);
   border-color: transparent;
-  color: var(--wao-primary);
+  color: var(--wao-primary-text);
 }
 .update-dot {
   width: 5px;
@@ -589,31 +612,76 @@ onBeforeUnmount(() => {
   flex-direction: column;
   box-sizing: border-box;
   border: 1px solid var(--wao-line);
-  border-radius: 16px;
+  border-radius: var(--wao-radius-modal);
   background: var(--wao-bg-card);
   color: var(--wao-text);
-  box-shadow: var(--wao-shadow-pop-2);
+  box-shadow: var(--wao-shadow-modal);
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--wao-font-help);
+}
+.update-panel.has-new-version {
+  border-color: var(--wao-primary-line);
+}
+.update-panel.arriving {
+  animation: waoPop 0.22s ease-out both;
 }
 .panel-heading {
   position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
-  padding: 20px 20px 12px;
+  gap: var(--wao-space-1);
+  padding: 12px var(--wao-space-2) 10px;
+  border-bottom: 1px solid var(--wao-divider);
+  background: var(--wao-bg-card);
   flex: none;
 }
+.heading-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.heading-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
 .eyebrow {
-  color: var(--wao-text-weak);
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+.eyebrow.highlighted {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.heading-date {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
 }
 h2 {
-  margin: 5px 0 0;
-  font-size: 17px;
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  line-height: var(--wao-line-heading);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.heading-summary {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
   line-height: 1.5;
-  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .icon-button {
   display: grid;
@@ -622,17 +690,52 @@ h2 {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   cursor: pointer;
 }
-.heading-actions { display: flex; flex: none; gap: 2px; }
-.history-menu { position: absolute; top: 52px; right: 20px; z-index: 1; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); padding: 5px; background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); }
-.history-menu a { display: flex; align-items: center; gap: 16px; padding: 8px 10px; color: var(--wao-text-2); text-decoration: none; font-size: 12px; border-radius: var(--wao-radius-control); }
-.history-menu a:hover { background: var(--wao-primary-soft); }
+.icon-button:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.icon-button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.heading-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.history-menu {
+  position: absolute;
+  top: 44px;
+  right: var(--wao-space-2);
+  z-index: 1;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  padding: 4px;
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop);
+}
+.history-menu a {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-2);
+  padding: 7px 10px;
+  color: var(--wao-text-2);
+  text-decoration: none;
+  font-size: var(--wao-font-caption);
+  border-radius: var(--wao-radius-control);
+}
+.history-menu a:hover {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
 .panel-content {
-  padding: 0 20px;
+  flex: 1;
+  padding: 0 var(--wao-space-2);
   overflow-y: auto;
   min-height: 0;
   overflow-wrap: anywhere;
@@ -644,42 +747,46 @@ h2 {
   padding: 7px 0;
   border: 0;
   background: transparent;
-  color: var(--wao-primary);
+  color: var(--wao-primary-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
   cursor: pointer;
 }
 .update-footer {
-  padding: 12px 20px 16px;
+  padding: 10px var(--wao-space-2) 12px;
   border-top: 1px solid var(--wao-line);
   flex: none;
 }
 .save-hint {
-  color: var(--wao-text-weak);
-  font-size: 11px;
-  line-height: 1.6;
-  margin: 0 0 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  margin: 0 0 8px;
 }
 .panel-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--wao-space-1);
   flex-wrap: wrap;
 }
-.update-button { overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.update-button {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: left;
+}
 .update-button:disabled {
   opacity: 0.65;
   cursor: wait;
 }
 .error {
   color: var(--wao-danger-strong);
-  line-height: 1.7;
-  font-size: 12px;
+  line-height: 1.6;
+  font-size: var(--wao-font-caption);
 }
 button:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--wao-primary);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .sr-only {
   position: absolute;
@@ -689,6 +796,33 @@ a:focus-visible {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+.tool-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  height: auto;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+}
+.tool-menu-row:hover {
+  background: var(--wao-bg-hover);
+}
+.tool-menu-row .trigger-label {
+  display: inline;
+  flex: 1;
+}
+.tool-menu-row small {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 @container app-main (max-width: 560px) {
   .trigger-label {
@@ -708,71 +842,30 @@ a:focus-visible {
 }
 @media (max-height: 420px) {
   .panel-heading {
-  position: relative;
-    padding: 10px 16px 6px;
+    padding: 8px var(--wao-space-2);
   }
-  h2 {
-    font-size: 14px;
-    margin-top: 0;
-  }
-  .update-footer {
-    padding: 8px 16px;
-  }
+  .heading-summary,
   .save-hint {
     display: none;
   }
+  .update-footer {
+    padding: 8px var(--wao-space-2);
+  }
 }
-</style>
-
-<style scoped>
-.update-panel.has-new-version {
-  border-color:color-mix(in srgb,var(--wao-primary) 32%,var(--wao-line));
-  transform-origin:90% 0;
-  box-shadow:var(--wao-shadow-pop-2),0 0 0 3px color-mix(in srgb,var(--wao-primary) 6%,transparent);
+@media (pointer: coarse) {
+  .icon-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .panel-actions button,
+  .panel-actions a,
+  .tool-menu-row {
+    min-height: 44px;
+  }
 }
-.arrival-callout {
-  display:flex; justify-content:center; align-items:center; gap:12px; flex:none;
-  padding:8px 16px; color:#fff; background:linear-gradient(110deg,var(--wao-primary),#8570d9,var(--wao-primary));
-  background-size:200% 100%; font-size:12px; font-weight:600;
+@media (prefers-reduced-motion: reduce) {
+  .update-panel.arriving {
+    animation: none;
+  }
 }
-.arrival-hero { display:flex; align-items:center; gap:14px; min-width:0; }
-.has-feature .panel-heading { padding:22px 18px 18px; background:linear-gradient(125deg,var(--wao-primary-soft),var(--wao-bg-card) 85%); }
-.arrival-hero h2 { font-size:20px; margin:4px 0 6px; letter-spacing:-.6px; }
-.arrival-hero .eyebrow { color:var(--wao-primary-text); }
-.arrival-hero p { color:var(--wao-text-weak); font-size:12px; margin:0; }
-.update-companion { filter:drop-shadow(0 4px 6px #5362d51a); }
-.release-title { margin:16px 0 8px; }
-.has-new-version .update-button { box-shadow:0 4px 12px color-mix(in srgb,var(--wao-primary) 20%,transparent); }
-.icon-button:disabled { opacity:.5; cursor:wait; }
-.arrival-orbit { position:absolute; top:50px; right:0; width:100%; height:240px; overflow:hidden; pointer-events:none; z-index:1; }
-.arrival-orbit > span { position:absolute; top:35px; right:35px; width:7px; height:7px; border-radius:2px; background:var(--wao-primary); opacity:0; --dx:-150px; --dy:50px; --delay:0s; }
-.arrival-orbit > span:nth-child(2) { --dx:-270px; --dy:100px; --delay:.15s; background:#edaf44; border-radius:50%; }
-.arrival-orbit > span:nth-child(3) { --dx:-85px; --dy:145px; --delay:.3s; background:#62c9b9; }
-.arrival-orbit > span:nth-child(4) { --dx:20px; --dy:180px; --delay:.25s; background:#a68beb; border-radius:50%; }
-.arrival-orbit > span:nth-child(5) { --dx:-220px; --dy:145px; --delay:.4s; background:#a68beb; }
-.arrival-orbit > span:nth-child(6) { --dx:-40px; --dy:60px; --delay:.1s; background:#edaf44; border-radius:50%; }
-.update-panel.arriving { animation:update-card-arrival 10s cubic-bezier(.2,.7,.25,1) both; }
-.arriving .arrival-callout { animation:update-callout-shimmer 3.33s ease-in-out 3; }
-.arriving .arrival-orbit > span { animation:update-confetti 5s var(--delay) ease-out 2; }
-@keyframes update-card-arrival {
-  0% { opacity:0; transform:translate(25px,-35px) scale(.62) rotate(6deg); }
-  8% { opacity:1; transform:translate(-2px,6px) scale(1.018) rotate(-1deg); }
-  14%,32%,55%,78%,100% { transform:translate(0,0) scale(1) rotate(0); }
-  23%,45% { transform:translateY(-10px) rotate(-.4deg); }
-  67% { transform:translateY(-6px) rotate(.3deg); }
-}
-@keyframes update-callout-shimmer { to { background-position:200% 0; } }
-@keyframes update-confetti { 0%,10% { opacity:0; transform:translate(0,0) rotate(0) scale(.5); } 14% { opacity:.95; } 48% { opacity:.8; } 70%,100% { opacity:0; transform:translate(var(--dx),var(--dy)) rotate(230deg) scale(.5); } }
-@media(max-width:380px) { .arrival-hero { gap:10px; } .arrival-hero h2 { font-size:17px; } .has-feature .panel-heading { padding:16px 12px; gap:4px; } .update-companion { max-width:48px; max-height:48px; } }
-@media(max-height:480px) { .arrival-callout { padding:4px 12px; } .has-feature .panel-heading { padding:8px 12px; } .update-companion { display:none; } .arrival-hero h2 { font-size:16px; margin:0; } .arrival-hero p { display:none; } }
-@media(pointer:coarse) { .icon-button { min-width:44px; min-height:44px; } .panel-actions button,.panel-actions a { min-height:44px; } }
-@media(prefers-reduced-motion:reduce) { .update-panel.arriving,.arriving .arrival-callout,.arriving .arrival-orbit > span { animation:none; } .arrival-orbit { display:none; } }
-</style>
-
-<style scoped>
-.tool-menu-row { display:flex; align-items:center; gap:10px; width:100%; min-height:42px; height:auto; padding:8px 10px; border:0; border-radius:8px; background:transparent; color:var(--wao-text-2); font-size:13px; text-align:left; cursor:pointer; }
-.tool-menu-row:hover { background:var(--wao-bg-hover); }
-.tool-menu-row .trigger-label { display:inline; flex:1; }
-.tool-menu-row small { color:var(--wao-text-faint); font-size:11px; }
-@media(pointer:coarse) { .tool-menu-row { min-height:44px; } }
 </style>

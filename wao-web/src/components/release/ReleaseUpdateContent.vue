@@ -13,8 +13,14 @@ const currentIndex = computed(() =>
 const visible = computed(() =>
   props.edition.highlights.slice(currentIndex.value, currentIndex.value + 1),
 )
+function categoryTone(eyebrow: string | undefined): 'fix' | 'improve' | 'feature' {
+  const text = eyebrow ?? ''
+  if (/修复|修正|问题|保障/.test(text)) return 'fix'
+  if (/优化|性能|效率|整理|升级/.test(text)) return 'improve'
+  return 'feature'
+}
 function moreCount(item: ReleaseHighlight) {
-  return Math.max(0, item.points.length - 2) + Math.max(0, (item.steps?.length ?? 0) - 2)
+  return Math.max(0, (item.points?.length ?? 0) - 2) + Math.max(0, (item.steps?.length ?? 0) - 2)
 }
 function toggleDetails(index: number) {
   details.value = details.value.includes(index)
@@ -54,7 +60,10 @@ function toggle(index: number) {
       </label>
     </fieldset>
     <div class="release-meta">
-      <span>{{
+      <span
+        class="release-badge"
+        :class="`tone-${categoryTone(visible[0]?.eyebrow ?? edition.highlights[0]?.eyebrow)}`"
+      >{{
         edition.highlights.length > 1
           ? `${edition.highlights.length} 项变化`
           : edition.highlights[0]?.eyebrow || '本次更新'
@@ -64,9 +73,9 @@ function toggle(index: number) {
     <article v-for="item in visible" :key="item.id || `${item.featureId}-${currentIndex}`">
       <h3>{{ item.title }}</h3>
       <p>{{ item.summary }}</p>
-      <ul v-if="item.points.length" class="points" aria-label="变化说明">
+      <ul v-if="item.points?.length" class="points" aria-label="变化说明">
         <li
-          v-for="point in item.points.slice(0, details.includes(currentIndex) ? undefined : 2)"
+          v-for="point in (item.points ?? []).slice(0, details.includes(currentIndex) ? undefined : 2)"
           :key="point"
         >
           {{ point }}
@@ -83,48 +92,50 @@ function toggle(index: number) {
           </li>
         </ol>
       </div>
-      <button
-        v-if="moreCount(item)"
-        type="button"
-        class="details-toggle"
-        :disabled="busy"
-        :aria-expanded="details.includes(currentIndex)"
-        @click="toggleDetails(currentIndex)"
-      >
-        {{
-          details.includes(currentIndex)
-            ? '收起完整说明'
-            : `展开完整说明 · 另有 ${moreCount(item)} 条`
-        }}
-      </button>
-      <button
-        v-if="item.demo"
-        type="button"
-        class="demo-toggle"
-        :disabled="busy"
-        :aria-expanded="
-          item.demo.presentation === 'inline' ? expanded.includes(currentIndex) : undefined
-        "
-        @click="item.demo.presentation === 'window' ? emit('demo', item) : toggle(currentIndex)"
-      >
-        {{
-          item.demo.presentation === 'window'
-            ? '打开大图演示'
-            : expanded.includes(currentIndex)
-              ? '收起功能演示'
-              : '看看功能演示'
-        }}
-        <i
-          :class="
-            item.demo.presentation === 'window'
-              ? 'ri-arrow-right-up-line'
-              : expanded.includes(currentIndex)
-                ? 'ri-arrow-up-s-line'
-                : 'ri-arrow-down-s-line'
+      <div v-if="moreCount(item) || item.demo" class="content-actions">
+        <button
+          v-if="moreCount(item)"
+          type="button"
+          class="details-toggle"
+          :disabled="busy"
+          :aria-expanded="details.includes(currentIndex)"
+          @click="toggleDetails(currentIndex)"
+        >
+          {{
+            details.includes(currentIndex)
+              ? '收起完整说明'
+              : `展开完整说明 · 另有 ${moreCount(item)} 条`
+          }}
+        </button>
+        <button
+          v-if="item.demo"
+          type="button"
+          class="demo-toggle"
+          :disabled="busy"
+          :aria-expanded="
+            item.demo.presentation === 'inline' ? expanded.includes(currentIndex) : undefined
           "
-          aria-hidden="true"
-        ></i>
-      </button>
+          @click="item.demo.presentation === 'window' ? emit('demo', item) : toggle(currentIndex)"
+        >
+          {{
+            item.demo.presentation === 'window'
+              ? '打开大图演示'
+              : expanded.includes(currentIndex)
+                ? '收起功能演示'
+                : '看看功能演示'
+          }}
+          <i
+            :class="
+              item.demo.presentation === 'window'
+                ? 'ri-arrow-right-up-line'
+                : expanded.includes(currentIndex)
+                  ? 'ri-arrow-up-s-line'
+                  : 'ri-arrow-down-s-line'
+            "
+            aria-hidden="true"
+          ></i>
+        </button>
+      </div>
       <ReleaseFeatureDemo
         v-if="item.demo?.presentation === 'inline' && expanded.includes(currentIndex)"
         :demo="item.demo"
@@ -145,7 +156,7 @@ function toggle(index: number) {
   gap: 6px;
   border: 0;
   padding: 0;
-  margin: 16px 0 0;
+  margin: 10px 0 0;
   min-width: 0;
 }
 .change-picker label {
@@ -153,10 +164,10 @@ function toggle(index: number) {
   align-items: center;
   gap: 5px;
   border-radius: var(--wao-radius-control);
-  padding: 6px 9px;
+  padding: 4px 9px;
   background: var(--wao-bg-soft);
   color: var(--wao-text-2);
-  font-size: 12px;
+  font-size: var(--wao-font-caption);
   cursor: pointer;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -164,6 +175,7 @@ function toggle(index: number) {
 .change-picker label.selected {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
 }
 .change-picker input {
   margin: 0;
@@ -187,65 +199,78 @@ function toggle(index: number) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--wao-text-weak);
-  margin: 16px 0 10px;
+  gap: 10px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  margin: 10px 0 6px;
 }
-.release-meta > span {
-  border-radius: 7px;
-  padding: 4px 8px;
+.release-badge {
+  border-radius: var(--wao-radius-checkbox);
+  padding: 2px 8px;
+  font-weight: var(--wao-weight-heading);
   color: var(--wao-primary-text);
   background: var(--wao-primary-soft);
 }
+.release-badge.tone-fix {
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+.release-badge.tone-improve {
+  background: var(--wao-success-bg);
+  color: var(--wao-success);
+}
 article {
-  padding: 0 0 20px;
+  padding: 0 0 12px;
   overflow-wrap: anywhere;
 }
 article + article {
   border-top: 1px solid var(--wao-line);
-  padding-top: 18px;
+  padding-top: 12px;
 }
 h3 {
-  font-size: 16px;
-  line-height: 1.5;
-  margin: 10px 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  margin: 4px 0 6px;
 }
 p {
-  color: var(--wao-text-weak);
-  font-size: 13px;
-  line-height: 1.8;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  line-height: 1.65;
   margin: 0;
 }
-.item-eyebrow {
-  font-size: 11px;
-  color: var(--wao-primary-text);
-}
 .usage {
-  background: var(--wao-primary-soft);
-  padding: 14px 15px;
-  border-radius: 12px;
-  margin: 16px 0 0;
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-divider);
+  padding: 10px 12px;
+  border-radius: var(--wao-radius-control);
+  margin: 10px 0 0;
 }
 .usage > span {
   color: var(--wao-primary-text);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
 }
 ol,
 .points {
-  padding-left: 19px;
-  margin: 10px 0 0;
+  padding-left: 18px;
+  margin: 8px 0 0;
 }
 li {
-  font-size: 12px;
-  line-height: 1.8;
+  font-size: var(--wao-font-help);
+  line-height: 1.6;
   color: var(--wao-text-2);
-  padding-left: 3px;
+  padding-left: 2px;
   margin-top: 4px;
 }
 li::marker {
   color: var(--wao-primary-text);
+}
+.content-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
 }
 button {
   display: inline-flex;
@@ -255,10 +280,9 @@ button {
   background: none;
   color: var(--wao-primary-text);
   font: inherit;
-  font-size: 12px;
-  padding: 9px 0;
+  font-size: var(--wao-font-caption);
+  padding: 6px 0;
   cursor: pointer;
-  margin-top: 8px;
 }
 button:focus-visible {
   outline: 2px solid var(--wao-primary);
