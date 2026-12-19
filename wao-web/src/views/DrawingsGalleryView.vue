@@ -28,6 +28,7 @@ import {
 import { vScrollIndicator } from '@/utils/scrollbar'
 import { absoluteTime, relativeTime } from '@/utils/time'
 import { useNow } from '@/composables/now'
+import { useContentTabClose } from '@/composables/contentTabClose'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useDrawingWindow } from '@/stores/drawingWindow'
@@ -595,6 +596,8 @@ function closeActiveDrawing(): boolean {
   void closeTab(activeId.value)
   return true
 }
+
+if (!props.detachedWindow) useContentTabClose(closeActiveDrawing)
 
 async function prepareWindowMove() {
   if (tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')

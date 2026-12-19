@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, provide } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import DrawingsGalleryView from '@/views/DrawingsGalleryView.vue'
+import { useShortcuts } from '@/composables/shortcuts'
+import { pageKey } from '@/composables/contentTabClose'
+import { useTabsStore } from '@/stores/tabs'
+import { moduleTab } from '@/config/nav'
 import * as drawingsApi from '@/api/drawings'
 import { clearDrawingPreviewMemory } from '@/utils/drawingPreviewCache'
 import * as drawingDrafts from '@/utils/drawingDrafts'
@@ -153,6 +159,101 @@ describe('DrawingsGalleryView', () => {
     expect(wrapper.find('.gallery-surface').isVisible()).toBe(true)
     // 已打开的编辑器实例保留在后台，再次切换毫秒级直出
     expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('主窗口按 ⌘W 优先关闭当前草图页签，保存失败保留编辑器，侧栏焦点仍可收起窗口', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    localStorage.clear()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/drawings', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/drawings')
+    await router.isReady()
+
+    let flushResult: 'ok' | 'throw' = 'ok'
+    const DrawingStub = defineComponent({
+      props: ['drawingId'],
+      setup() {
+        return {
+          flush: async () => {
+            if (flushResult === 'throw') throw new Error('save failed')
+            return 1
+          },
+        }
+      },
+      template: '<div class="embedded-drawing-stub">{{ drawingId }}</div>',
+    })
+
+    const Host = defineComponent({
+      components: { DrawingsGalleryView },
+      setup() {
+        useShortcuts()
+        provide(pageKey, 'drawings')
+      },
+      template: '<aside data-wao-frame /><main data-wao-page="drawings"><DrawingsGalleryView /></main>',
+    })
+
+    const tabs = useTabsStore()
+    tabs.open(moduleTab('drawings'))
+    const wrapper = mount(Host, {
+      attachTo: document.body,
+      global: { plugins: [pinia, router], stubs: { DrawingsView: DrawingStub } },
+    })
+    await flushPromises()
+
+    // 打开两个草图页签 d1 和 d2，再切回 d1
+    await wrapper.findAll('.drawing-card')[0]!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.gallery-home-tab').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.drawing-card')[1]!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.gallery-tab-strip [role="tab"]')[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(2)
+    expect(wrapper.find('.gallery-tab-strip [role="tab"][aria-selected="true"]').text()).toContain('20261215 SAP 入湖')
+
+    // 点击主侧栏框架后按 ⌘W：不关草图页签，不拦截事件（返回 true）
+    const dispatchClose = () => window.dispatchEvent(new Event('wao-close-active-tab', { cancelable: true }))
+    await wrapper.get('[data-wao-frame]').trigger('pointerdown')
+    expect(dispatchClose()).toBe(true)
+    expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(2)
+    expect(tabs.activeKey).toBe('drawings')
+
+    // 回到草图编辑区域按 ⌘W：保存失败时拦截关闭并保留当前页签
+    flushResult = 'throw'
+    await wrapper.get('.gallery-tab-strip [role="tab"][aria-selected="true"]').trigger('pointerdown')
+    expect(dispatchClose()).toBe(false)
+    await flushPromises()
+    expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(2)
+    expect(tabs.activeKey).toBe('drawings')
+
+    // 恢复保存成功：Mac 原生 wao-close-active-tab 仅关闭 d1 并切至 d2
+    flushResult = 'ok'
+    expect(dispatchClose()).toBe(false)
+    await flushPromises()
+    expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
+    expect(wrapper.find('.gallery-tab-strip [role="tab"][aria-selected="true"]').text()).toContain('20261201 ELC runtime')
+    expect(tabs.activeKey).toBe('drawings')
+
+    // 浏览器 keydown ⌘W 关闭最后一个草图页签 d2：回到画板墙，仍保留 drawings 模块页签
+    const keyEvent = new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true, cancelable: true })
+    window.dispatchEvent(keyEvent)
+    await flushPromises()
+    expect(keyEvent.defaultPrevented).toBe(true)
+    expect(wrapper.find('.gallery-tab-strip').exists()).toBe(false)
+    expect(tabs.activeKey).toBe('drawings')
+
+    // 已在画板墙（无激活草图页签）时按 ⌘W：按既有约定关闭外层 drawings 模块页签并回到首页
+    expect(dispatchClose()).toBe(false)
+    await flushPromises()
+    expect(tabs.activeKey).toBe('home')
     wrapper.unmount()
   })
 })
