@@ -58,6 +58,10 @@ mod chat_bridge;
 mod chat_emoji;
 
 #[cfg(target_os = "macos")]
+#[path = "chat_clipboard.rs"]
+mod chat_clipboard;
+
+#[cfg(target_os = "macos")]
 #[path = "cli_grant.rs"]
 mod cli_grant;
 #[cfg(target_os = "macos")]
@@ -1446,7 +1450,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -1480,6 +1484,10 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "chat_emoji_history" {
             return chat_emoji::history(&app, &label, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "chat_copy_media" {
+            return chat_clipboard::copy_chat_media(&app, &label, &args);
         }
         #[cfg(target_os = "macos")]
         if action == "lookup_toolbar" {

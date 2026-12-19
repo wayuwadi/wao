@@ -336,6 +336,15 @@ fn handle_bridge_action(
             Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
         };
     }
+    if path == "/_wao_bridge/chat_copy_media" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::chat_clipboard::copy_chat_media(app, label, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
     if path == "/_wao_bridge/open_external_link" || path == "/_wao_bridge/preview_link_head" {
         let Ok(args) = serde_json::from_slice::<Value>(body) else {
             return text_reply(400, "参数无效");

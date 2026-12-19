@@ -18,7 +18,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
 import { copyText } from '@/utils/clipboard'
-import { copyImageWithToast } from '@/utils/imageClipboard'
+import { copyChatMessageWithToast, extractChatMessageCopyPlan } from '@/utils/chatMessageClipboard'
 import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -936,17 +936,23 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (showMessageLinkMenu(event)) return
   event.preventDefault()
   const seq = pending?.seq || m.seq
-  // 直接取这一张实际显示的原图地址，兼容本机缓存和待发送文件的 blob URL。
-  const target = event.target instanceof Element ? event.target : null
-  const photos = target?.closest('article.im-message')?.querySelectorAll<HTMLImageElement>('.im-image-open img')
-  const image = target?.closest('.im-image-open')?.querySelector('img') ?? (photos?.length === 1 ? photos[0] : null)
-  const src = image?.getAttribute('src')
+  const segments = pending
+    ? outgoingSegments.value.get(pending.draft.nonce) ?? []
+    : messageSegments.value.get(m.seq) ?? []
+  const copyPlan = extractChatMessageCopyPlan({
+    message: m,
+    segments,
+    resolveSrc: (src) => store.resolveChatImage(src),
+  })
   const items: ContextAction[] = []
-  if (src) {
-    items.push({ id: 'copy-image', label: '复制图片', icon: m.body ? 'ri-image-line' : 'ri-file-copy-line', run: () => copyImageWithToast(src) })
-  }
-  if (m.body || !src) {
-    items.push({ id: 'copy', label: m.body ? (src ? '复制文字' : '复制') : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) })
+  if (copyPlan.mode === 'rich') {
+    items.push({ id: 'copy-rich', label: '复制图文', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+  } else if (copyPlan.mode === 'image') {
+    items.push({ id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+  } else if (copyPlan.mode === 'text') {
+    items.push({ id: 'copy', label: '复制文字', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+  } else if (copyPlan.mode === 'filename') {
+    items.push({ id: 'copy', label: '复制文件名', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
   }
   items.push({ id: 'reply', label: '引用回复', icon: 'ri-reply-line', disabled: !canQuote(m, pending), run: () => quote(m, pending) })
   const bridge = window.waoOrcaBridge
@@ -1999,7 +2005,29 @@ function dropCompose(event: DragEvent) {
   attachFiles(Array.from(event.dataTransfer?.files ?? []))
 }
 function pasteAttachment(event: ClipboardEvent) {
-  attachFiles(takeChatFiles(event))
+  const text = event.clipboardData?.getData?.('text/plain') ?? ''
+  const wasFormatted = formatted.value
+  const files = takeChatFiles(event)
+  if (!files.length) return
+  const trimmed = text.trim()
+  const fileNames = new Set(files.map((f) => f.name.trim()).filter(Boolean))
+  const hasRealText = Boolean(trimmed) && !fileNames.has(trimmed) &&
+    !trimmed.split('\n').every((line) => !line.trim() || fileNames.has(line.trim()))
+  if (hasRealText && !wasFormatted) {
+    const el = editor.value
+    const start = el?.selectionStart ?? draft.value.length
+    const end = el?.selectionEnd ?? start
+    draft.value = draft.value.slice(0, start) + text + draft.value.slice(end)
+    void nextTick(() => {
+      el?.setSelectionRange(start + text.length, start + text.length)
+      attachFiles(files)
+    })
+    return
+  }
+  attachFiles(files)
+  if (hasRealText && wasFormatted) {
+    rich.value?.insert(text)
+  }
 }
 async function toggleEmoji() {
   mention.value = undefined

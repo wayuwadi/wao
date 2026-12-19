@@ -17,6 +17,7 @@ import * as api from '@/api/conversations'
 import * as board from '@/api/board'
 import { http } from '@/api/http'
 import * as imageClipboard from '@/utils/imageClipboard'
+import * as chatMessageClipboard from '@/utils/chatMessageClipboard'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ currentRoute: ref({ name: 'communication' }) }),
@@ -1152,24 +1153,42 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
   })
-  it('多图消息只复制点中的原图，大图右键、快捷键和工具栏跟随当前图片', async () => {
+  it('多图消息点击气泡或图片均合并复制且保留大图单图复制，大图右键、快捷键和工具栏跟随当前图片', async () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true }
     HTMLDialogElement.prototype.close = function () { this.open = false }
     const history = page(1, 1)
     Object.assign(history.messages[0]!, { fileName: '甲.png', mediaType: 'image/png' })
     history.attachments = [{ seq: 1, idx: 1, fileName: '乙.jpg', mediaType: 'image/jpeg' }]
     vi.spyOn(api, 'messages').mockResolvedValue(history)
-    const inline = vi.spyOn(imageClipboard, 'copyImageWithToast').mockResolvedValue()
+    const copyRich = vi.spyOn(chatMessageClipboard, 'copyChatMessageWithToast').mockResolvedValue()
     const copy = vi.spyOn(imageClipboard, 'copyOriginalImage').mockResolvedValue()
     await start({ ...room, lastSeq: 1 }, document.body)
+    const richItem = () => document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图文"]')
     const item = () => document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图片"]')
     await w.get('.im-bubble').trigger('contextmenu')
+    await flushPromises()
+    expect(richItem()).toBeTruthy()
     expect(item()).toBeNull()
+    richItem()!.click()
+    await flushPromises()
+    expect(copyRich).toHaveBeenCalledTimes(1)
+    expect(copyRich.mock.calls[0]![0]).toMatchObject({
+      mode: 'rich',
+      label: '复制图文',
+      plainText: '消息1',
+    })
+    expect(copyRich.mock.calls[0]![0].images).toHaveLength(2)
+    expect(copyRich.mock.calls[0]![0].plainText).not.toContain('[图片]')
     const second = w.get('[aria-label="查看原图 乙.jpg"]')
     await second.get('img').trigger('contextmenu')
     await flushPromises()
-    item()!.click()
-    expect(inline).toHaveBeenCalledExactlyOnceWith('/api/conversations/r/files/1/1')
+    richItem()!.click()
+    await flushPromises()
+    expect(copyRich).toHaveBeenCalledTimes(2)
+    expect(copyRich.mock.calls[1]![0].images.map(i => i.source)).toEqual([
+      '/api/conversations/r/files/1',
+      '/api/conversations/r/files/1/1',
+    ])
     await second.trigger('click')
     const dialog = document.querySelector<HTMLDialogElement>('dialog.chat-photo')!
     dialog.querySelector('img')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
@@ -1424,7 +1443,7 @@ describe('聊天发送与阅读', () => {
     expect(menu.getAttribute('aria-label')).toBe('消息的操作')
     expect(menu.querySelector('.wao-context-label')).toBeNull()
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
-      '复制',
+      '复制文字',
       '引用回复',
       '转任务',
       '转小记',
@@ -1442,7 +1461,7 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
-      '复制',
+      '复制文字',
       '引用回复',
       '转任务',
       '转小记',
@@ -1482,7 +1501,7 @@ describe('聊天发送与阅读', () => {
     expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '编辑消息', '撤回消息'])
 
     menu = await openMenu('article[data-seq="3"]')
-    expect(labels(menu)).toEqual(['复制图片', '复制文字', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图文', '引用回复', '转任务', '转小记'])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
 
@@ -1490,13 +1509,13 @@ describe('聊天发送与阅读', () => {
     expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
 
     menu = await openMenu('article[data-seq="4"] .im-bubble')
-    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
 
     menu = await openMenu('article[data-seq="5"]')
     expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务'])
 
     menu = await openMenu('article[data-seq="6"]')
-    expect(labels(menu)).toEqual(['复制', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文字', '引用回复', '转任务', '转小记'])
   })
 
   it('右键引用回复关闭菜单、保留草稿并聚焦输入框，纯图引用展示缩略图', async () => {
@@ -1591,13 +1610,49 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制文字', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
       await flushPromises()
       expect(listBots).toHaveBeenCalledTimes(1)
       expect(document.body.querySelector('[role="dialog"][aria-label="转到 Orca 去实现"]')).toBeTruthy()
     } finally {
       delete window.waoOrcaBridge
+    }
+  })
+
+  it('图文消息接入 Orca 桥接时右键首项为复制图文并保留全部后续操作', async () => {
+    const bridgeCopy = vi.fn().mockResolvedValue({ imageCount: 1, hasText: true })
+    window.waoCopyChatMedia = bridgeCopy
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({ installed: true, running: true, bots: [] }),
+      send: vi.fn(),
+      openBot: vi.fn(),
+    })
+    const history = page(1, 1)
+    Object.assign(history.messages[0]!, {
+      senderId: 'a',
+      body: '图文需求描述',
+      fileName: 'design.png',
+      mediaType: 'image/png',
+    })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    try {
+      await start({ ...room, lastSeq: 1 })
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
+      expect(items).toEqual(['复制图文', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
+      menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图文"]')!.click()
+      await flushPromises()
+      expect(bridgeCopy).toHaveBeenCalledTimes(1)
+      const payload = bridgeCopy.mock.calls[0]![0]
+      expect(payload.mode).toBe('rich')
+      expect(payload.text).toBe('图文需求描述')
+      expect(payload.text).not.toContain('[图片]')
+    } finally {
+      delete window.waoOrcaBridge
+      delete window.waoCopyChatMedia
     }
   })
 

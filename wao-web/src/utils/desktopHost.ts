@@ -193,6 +193,29 @@ export interface OrcaPickerDisplayState {
   generation: number
 }
 
+export interface ChatCopyImageInput {
+  path?: string
+  dataBase64?: string
+  fileName: string
+  mediaType?: string
+}
+
+export type ChatCopySegment =
+  | { kind: 'text'; text: string; html?: string }
+  | { kind: 'image'; imageIndex: number }
+
+export interface ChatCopyMediaRequest {
+  mode: 'image' | 'rich'
+  text: string
+  segments: ChatCopySegment[]
+  images: ChatCopyImageInput[]
+}
+
+export interface ChatCopyMediaResult {
+  imageCount: number
+  hasText: boolean
+}
+
 export interface WaoOrcaBridge {
   listBots(): Promise<OrcaStatusAndBots>
   send(request: OrcaSendRequest): Promise<OrcaSendResult>
@@ -214,6 +237,7 @@ declare global {
     waoChatEmojiHistory?: (request: import('@/composables/chatEmojiHistory').EmojiHistoryRequest) => Promise<[string, number][]>
     waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
+    waoCopyChatMedia?: (request: ChatCopyMediaRequest) => Promise<ChatCopyMediaResult>
     waoOpenCaptureSettings?: () => Promise<void>
     waoCaptureChat?: (filename: string, mode?: 'gif' | 'scroll' | 'ocr', acceptDraft?: (file: File) => string) => Promise<File | null>
     waoPreviewLinkHead?: (url: string) => Promise<string | null>

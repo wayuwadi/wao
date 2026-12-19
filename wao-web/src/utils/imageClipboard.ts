@@ -1,5 +1,6 @@
 import { readClipboardImage } from '@/api/imageClipboard'
 import { toast } from '@/composables/toast'
+import { parseChatFileUrl } from '@/utils/chatImage'
 
 function canvasPng(image: CanvasImageSource, width: number, height: number): Promise<Blob> {
   const canvas = document.createElement('canvas')
@@ -11,16 +12,7 @@ function canvasPng(image: CanvasImageSource, width: number, height: number): Pro
     value => value ? resolve(value) : reject(new Error('图片转换失败，请重试')), 'image/png'))
 }
 
-async function originalPng(src: string): Promise<Blob> {
-  const url = new URL(src, window.location.href).href
-  // 只复用确实加载了原地址的图片；data-full-src 指向原图的预览不能代替原图。
-  const loaded = [...document.images].find(image => image.complete && image.naturalWidth > 0
-    && image.naturalHeight > 0 && (image.currentSrc || image.src) === url)
-  if (loaded) {
-    try { return await canvasPng(loaded, loaded.naturalWidth, loaded.naturalHeight) }
-    catch { /* 跨域画布或解码失败时继续尝试读取原始地址。 */ }
-  }
-  const source = await readClipboardImage(src)
+export async function blobToPng(source: Blob): Promise<Blob> {
   if (source.type === 'image/png') return source
   if (typeof createImageBitmap === 'function') {
     try {
@@ -39,8 +31,60 @@ async function originalPng(src: string): Promise<Blob> {
   } finally { URL.revokeObjectURL(objectUrl) }
 }
 
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer()
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+export async function blobToDataUrl(blob: Blob): Promise<string> {
+  const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png'
+  const base64 = await blobToBase64(blob)
+  return `data:${mime};base64,${base64}`
+}
+
+async function originalPng(src: string): Promise<Blob> {
+  const url = new URL(src, window.location.href).href
+  // 只复用确实加载了原地址的图片；data-full-src 指向原图的预览不能代替原图。
+  const loaded = [...document.images].find(image => image.complete && image.naturalWidth > 0
+    && image.naturalHeight > 0 && (image.currentSrc || image.src) === url)
+  if (loaded) {
+    try { return await canvasPng(loaded, loaded.naturalWidth, loaded.naturalHeight) }
+    catch { /* 跨域画布或解码失败时继续尝试尝试读取原始地址。 */ }
+  }
+  const source = await readClipboardImage(src)
+  return blobToPng(source)
+}
+
 /** 点击时立即请求剪贴板写入，图片读取和完整尺寸转换在该请求内完成。 */
 export async function copyOriginalImage(src: string): Promise<void> {
+  if (typeof window !== 'undefined' && typeof window.waoCopyChatMedia === 'function') {
+    if (parseChatFileUrl(src)) {
+      await window.waoCopyChatMedia({
+        mode: 'image',
+        text: '',
+        segments: [{ kind: 'image', imageIndex: 0 }],
+        images: [{ path: src, fileName: 'image.png', mediaType: '' }],
+      })
+      return
+    }
+    if (src.startsWith('blob:')) {
+      const source = await readClipboardImage(src)
+      const dataBase64 = await blobToBase64(source)
+      await window.waoCopyChatMedia({
+        mode: 'image',
+        text: '',
+        segments: [{ kind: 'image', imageIndex: 0 }],
+        images: [{ dataBase64, fileName: 'image.png', mediaType: source.type || 'image/png' }],
+      })
+      return
+    }
+  }
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('当前浏览器不支持复制图片，请在 HTTPS 或本机浏览器中重试')
   const png = originalPng(src)
   let imageError: unknown

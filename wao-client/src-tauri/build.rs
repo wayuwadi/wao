@@ -5,6 +5,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/lookup_mac.m");
         println!("cargo:rerun-if-changed=src/quick_note_mac.m");
         println!("cargo:rerun-if-changed=src/orca_picker_mac.m");
+        println!("cargo:rerun-if-changed=src/chat_clipboard_mac.m");
         println!("cargo:rustc-link-lib=framework=Carbon");
         println!("cargo:rerun-if-changed=src/presence_mac.m");
         println!("cargo:rerun-if-changed=src/unlock.m");
@@ -43,6 +44,7 @@ fn main() {
             .file("src/lookup_mac.m")
             .file("src/quick_note_mac.m")
             .file("src/orca_picker_mac.m")
+            .file("src/chat_clipboard_mac.m")
             .file("src/drawing_navigation.m")
             .file("src/fullscreen_layout.m")
             .file("src/close_tab_mac.m")

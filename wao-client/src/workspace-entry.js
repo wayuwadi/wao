@@ -64,6 +64,21 @@ async function chatLinkAction(action, url) {
   return invoke('workspace', { action, profile: '', args: { url } })
 }
 if (isBridgeChat || /Mac/.test(navigator.platform)) {
+  window.waoCopyChatMedia = async request => {
+    if (isBridgeChat) {
+      const response = await fetch('/_wao_bridge/chat_copy_media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok || payload?.code !== 0) {
+        throw new Error(payload?.message || '复制失败，请重试')
+      }
+      return payload.data
+    }
+    return invoke('workspace', { action: 'chat_copy_media', profile: '', args: request })
+  }
   window.waoChatEmojiHistory = async args => {
     if (!isBridgeChat) return invoke('workspace', { action: 'chat_emoji_history', profile: '', args })
     const response = await fetch('/_wao_bridge/emoji_history', {
