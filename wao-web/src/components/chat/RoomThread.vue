@@ -845,6 +845,8 @@ const time = (s: string) =>
     : s.slice(5, 16).replace('T', ' ')
 const messageMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const isFailedPending = (pending?: Outgoing) => pending?.status === 'failed'
+const canQuote = (m: im.Message, pending?: Outgoing) =>
+  !m.recalled && !isFailedPending(pending) && ((pending?.seq || m.seq) > 0 || Boolean(pending))
 const effectiveReactions = computed(() => outbox.applyReactions(id, reactions.value))
 const reactionGroups = computed(() => {
   const result = new Map<number, Map<string, string[]>>()
@@ -932,6 +934,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   if (m.body || !src) {
     items.push({ id: 'copy', label: m.body ? (src ? '复制文字' : '复制') : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) })
   }
+  items.push({ id: 'reply', label: '引用回复', icon: 'ri-reply-line', disabled: !canQuote(m, pending), run: () => quote(m, pending) })
   items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: true, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
   if (m.body) {
     items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !seq, run: () => prepare(seq) })
@@ -1896,6 +1899,7 @@ function choose(e: Event) {
   input.value = ''
 }
 function quote(m: im.Message, pending?: Outgoing) {
+  if (!canQuote(m, pending)) return
   const seq = pending?.seq || m.seq
   if (seq > 0) {
     reply.value = seq
@@ -2552,7 +2556,7 @@ onBeforeUnmount(() => {
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event, m, pending) : (closeReactions(), reactTo(m, '👍', pending))"><i class="ri-thumb-up-fill" /></button>
-                  <button type="button" class="im-quick-reply" title="引用回复" aria-label="引用回复" @click="quote(m, pending)">
+                  <button v-if="canQuote(m, pending)" type="button" class="im-quick-reply" title="引用回复" aria-label="引用回复" @click="quote(m, pending)">
                     <i class="ri-reply-line" aria-hidden="true" /> <span>引用回复</span>
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>

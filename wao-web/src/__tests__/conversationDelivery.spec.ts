@@ -1406,12 +1406,14 @@ describe('聊天发送与阅读', () => {
     expect(received.attributes('src')).toBe('/api/conversations/r/files/7')
   })
 
-  it('右键消息菜单仅保留核心操作（复制、转任务、转小记、编辑、撤回）并按归属与分组展示', async () => {
+  it('右键消息菜单保留核心操作（复制、引用回复、转任务、转小记、编辑、撤回）并按归属与分组展示', async () => {
     const history = page(1, 2)
     history.messages[0]!.senderId = 'a'
     history.messages[1]!.senderId = 'b'
     vi.spyOn(api, 'messages').mockResolvedValue(history)
     await start({ ...room, lastSeq: 2 })
+    const hasSeparatorBefore = (menu: HTMLElement, label: string) =>
+      Boolean(menu.querySelector(`[role="menuitem"][aria-label="${label}"]`)?.previousElementSibling?.matches('[role="separator"]'))
 
     await w.get('article[data-seq="2"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
     await flushPromises()
@@ -1421,12 +1423,16 @@ describe('聊天发送与阅读', () => {
     expect(menu.querySelector('.wao-context-label')).toBeNull()
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
       '复制',
+      '引用回复',
       '转任务',
       '转小记',
       '编辑消息',
       '撤回消息',
     ])
-    for (const removed of ['翻译消息', '表情回复', '引用回复', '转发文字', '查看讨论', '多选', 'Pin 消息', '加急通知']) {
+    expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
+    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+    expect(hasSeparatorBefore(menu, '编辑消息')).toBe(true)
+    for (const removed of ['翻译消息', '表情回复', '转发文字', '查看讨论', '多选', 'Pin 消息', '加急通知']) {
       expect(menu.textContent).not.toContain(removed)
     }
 
@@ -1435,9 +1441,132 @@ describe('聊天发送与阅读', () => {
     menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
       '复制',
+      '引用回复',
       '转任务',
       '转小记',
     ])
+    expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
+    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+  })
+
+  it('不同消息类型右键菜单均在复制之后、转任务之前展示引用回复并复用图标', async () => {
+    const history = page(1, 6)
+    Object.assign(history.messages[0]!, { senderId: 'a', body: '', fileName: 'photo.png', mediaType: 'image/png' })
+    Object.assign(history.messages[1]!, { senderId: 'b', body: '', fileName: 'own.png', mediaType: 'image/png' })
+    Object.assign(history.messages[2]!, { senderId: 'a', body: '图文说明', fileName: 'mix.png', mediaType: 'image/png' })
+    Object.assign(history.messages[3]!, { senderId: 'a', body: '', fileName: 'a.png', mediaType: 'image/png' })
+    history.attachments = [{ seq: 4, idx: 1, fileName: 'b.png', mediaType: 'image/png' }]
+    Object.assign(history.messages[4]!, { senderId: 'a', body: '', fileName: 'clip.mp4', mediaType: 'video/mp4' })
+    Object.assign(history.messages[5]!, { senderId: 'a', body: '追问', replySeq: 1, quote: 'photo.png' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    await start({ ...room, lastSeq: 6 })
+    const labels = (menu: HTMLElement) =>
+      Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
+    const hasSeparatorBefore = (menu: HTMLElement, label: string) =>
+      Boolean(menu.querySelector(`[role="menuitem"][aria-label="${label}"]`)?.previousElementSibling?.matches('[role="separator"]'))
+    const openMenu = async (target: string) => {
+      await w.get(target).trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      return document.body.querySelector<HTMLElement>('[role="menu"]')!
+    }
+
+    let menu = await openMenu('article[data-seq="1"]')
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
+    expect(menu.querySelector('[role="menuitem"][aria-label="引用回复"] i')?.className).toBe('ri-reply-line')
+    expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
+    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+
+    menu = await openMenu('article[data-seq="2"]')
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '编辑消息', '撤回消息'])
+
+    menu = await openMenu('article[data-seq="3"]')
+    expect(labels(menu)).toEqual(['复制图片', '复制文字', '引用回复', '转任务', '转小记'])
+    expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
+    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+
+    menu = await openMenu('article[data-seq="4"] [aria-label="查看原图 b.png"] img')
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
+
+    menu = await openMenu('article[data-seq="4"] .im-bubble')
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务'])
+
+    menu = await openMenu('article[data-seq="5"]')
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务'])
+
+    menu = await openMenu('article[data-seq="6"]')
+    expect(labels(menu)).toEqual(['复制', '引用回复', '转任务', '转小记'])
+  })
+
+  it('右键引用回复关闭菜单、保留草稿并聚焦输入框，纯图引用展示缩略图', async () => {
+    const history = page(1, 2)
+    Object.assign(history.messages[1]!, { body: '', fileName: 'photo.png', mediaType: 'image/png' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    const send = vi.spyOn(api, 'send').mockResolvedValue(3)
+    await start({ ...room, lastSeq: 2, readSeq: 2 }, document.body)
+
+    const draft = w.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    await draft.setValue('已有草稿')
+    const focus = vi.spyOn(draft.element, 'focus')
+
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="引用回复"]')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(w.get('.im-quote-compose strong').text()).toBe('另一人')
+    expect(w.get('.im-quote-compose .im-quote-excerpt').text()).toBe('消息1')
+    expect(draft.element.value).toBe('已有草稿')
+    expect(focus).toHaveBeenCalled()
+    expect(document.activeElement).toBe(draft.element)
+
+    await w.get('[aria-label="发送"]').trigger('click')
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ reply: 1, body: '已有草稿' })
+
+    focus.mockClear()
+    await w.get('article[data-seq="2"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="引用回复"]')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(w.find('.im-quote-compose .im-quote-thumb').exists()).toBe(true)
+    expect(focus).toHaveBeenCalled()
+    expect(document.activeElement).toBe(draft.element)
+  })
+
+  it('已撤回、发送失败及无有效 seq 的非待发消息不可通过右键或工具栏引用回复', async () => {
+    const history = page(1, 2)
+    Object.assign(history.messages[0]!, { recalled: true, body: '' })
+    Object.assign(history.messages[1]!, { seq: 0, body: '未落库消息' })
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    vi.spyOn(api, 'send').mockRejectedValueOnce(new Error('发送失败'))
+    await start({ ...room, lastSeq: 2 }, document.body)
+
+    const recalled = w.get('article[data-seq="1"]')
+    expect(recalled.find('.im-quick-reply').exists()).toBe(false)
+    await recalled.trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(w.find('.im-quote-compose').exists()).toBe(false)
+
+    const noSeq = w.get('article[data-seq="0"]')
+    expect(noSeq.find('.im-quick-reply').exists()).toBe(false)
+    await noSeq.trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    const replyItem = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="引用回复"]')!
+    expect(replyItem.disabled).toBe(true)
+    replyItem.click()
+    await flushPromises()
+    expect(w.find('.im-quote-compose').exists()).toBe(false)
+
+    await w.get('[aria-label="发送消息"]').setValue('失败消息')
+    await w.get('[aria-label="发送"]').trigger('click')
+    await flushPromises()
+    const failed = w.get('[data-outgoing="failed"]')
+    expect(failed.find('.im-quick-reply').exists()).toBe(false)
+    await failed.trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(w.find('.im-quote-compose').exists()).toBe(false)
   })
 
   it('草稿托盘中多张图片支持单独移除且非图片文件保持胶囊托盘', async () => {
@@ -2177,7 +2306,16 @@ describe('聊天发送与阅读', () => {
     await sending.trigger('contextmenu', { clientX: 80, clientY: 80 })
     await flushPromises()
     expect(document.body.textContent).toContain('复制')
+    expect(document.body.textContent).toContain('引用回复')
     expect(document.body.textContent).toContain('撤回消息')
+    const menuReply = document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="引用回复"]')!
+    expect(menuReply.disabled).toBe(false)
+    menuReply.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(w.find('.im-quote-compose').exists()).toBe(true)
+    expect(w.get('.im-quote-compose').text()).toContain('丝滑发送消息')
+    await w.get('.im-quote-dismiss').trigger('click')
 
     await sending.get('.im-hover-tools .im-quick-reply').trigger('click')
     await flushPromises()
