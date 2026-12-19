@@ -1869,5 +1869,71 @@ describe('日历成员隔离、清单与时间轴', () => {
     await extCardBack.trigger('click')
     await flushPromises()
     expect((w.get('.day-inspector .ext-note-input').element as HTMLTextAreaElement).value).toBe('提前准备架构图与报价表')
+
+    // 日视图双击外部日程也不弹模态框，始终在右侧查看和编辑
+    await extCardBack.trigger('dblclick')
+    await flushPromises()
+    expect(w.find('.meeting-preview').exists()).toBe(false)
+  })
+
+  it('日视图个人日程不弹模态框，直接在右侧详情栏原位快速编辑并保存', async () => {
+    const { fetchAgenda, fetchFeeds, changeAgenda } = await import('@/api/agenda')
+    vi.mocked(fetchFeeds).mockResolvedValue([])
+    const agendaItem: AgendaItem = {
+      id: 'ag-inline-1',
+      revision: 1,
+      occurrence: '2026-12-16T10:00',
+      part: 0,
+      entry: {
+        title: '产品需求对齐',
+        start: '2026-12-16T10:00',
+        end: '2026-12-16T11:00',
+        allDay: false,
+        location: '线上会议',
+        notes: '初始备注',
+        repeat: 'NONE',
+        until: null,
+        remind: null,
+      },
+    }
+    vi.mocked(fetchAgenda).mockResolvedValue([agendaItem])
+    vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => ({
+      id: change.id,
+      revision: change.revision + 1,
+    }))
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    const card = w.findAll('.timeline-event').find((c) => c.text().includes('产品需求对齐'))!
+    await card.trigger('click')
+    await card.trigger('dblclick')
+    await flushPromises()
+
+    // 不弹 AgendaEditor 模态框，直接在右侧展示原位编辑表单
+    expect(w.find('.agenda-editor').exists()).toBe(false)
+    const form = w.get('.day-inspector-form')
+    await form.get('input[aria-label="快速编辑日程标题"]').setValue('产品需求评审（已改）')
+    await form.get('textarea[aria-label="快速编辑日程备注"]').setValue('右侧快速补充结论')
+    await form.trigger('submit')
+    await flushPromises()
+
+    expect(changeAgenda).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'ag-inline-1',
+        action: 'SAVE',
+        entry: expect.objectContaining({
+          title: '产品需求评审（已改）',
+          notes: '右侧快速补充结论',
+        }),
+      }),
+    )
   })
 })

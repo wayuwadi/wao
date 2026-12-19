@@ -952,12 +952,6 @@ function formatDurationLabel(event: CalEvt): string {
   if (hoursCount) return `${hoursCount} 小时`
   return `${minsCount} 分钟`
 }
-const REPEAT_LABELS: Record<AgendaItem['entry']['repeat'], string> = {
-  NONE: '不重复',
-  DAILY: '每天重复',
-  WORKDAY: '工作日重复',
-  WEEKLY: '每周重复',
-}
 function selectDayEvent(event: CalEvt) {
   selectedDayEventKey.value = eventKey(event)
 }
@@ -1000,6 +994,129 @@ function setExternalNote(meeting: ExternalMeeting, value: string) {
   } catch { /* ignore storage quota errors */ }
 }
 watch(externalNotesStorageKey, loadExternalNotes, { immediate: true })
+
+// ---------- 日视图右侧原位快速编辑个人日程（不弹模态框） ----------
+interface DayAgendaDraft {
+  title: string
+  date: string
+  allDay: boolean
+  startTime: string
+  endTime: string
+  location: string
+  repeat: AgendaItem['entry']['repeat']
+  notes: string
+}
+const dayAgendaDraft = ref<DayAgendaDraft | null>(null)
+const dayAgendaError = ref('')
+const dayAgendaConfirmDelete = ref(false)
+const dayAgendaDirty = computed(() => {
+  const item = selectedDayEvent.value?.agenda
+  const draft = dayAgendaDraft.value
+  if (!item || !draft) return false
+  const orig = item.entry
+  return (
+    draft.title !== orig.title ||
+    draft.allDay !== orig.allDay ||
+    draft.date !== orig.start.slice(0, 10) ||
+    (!draft.allDay && (draft.startTime !== orig.start.slice(11, 16) || draft.endTime !== orig.end.slice(11, 16))) ||
+    draft.location !== orig.location ||
+    draft.repeat !== orig.repeat ||
+    draft.notes !== orig.notes
+  )
+})
+function syncDayAgendaDraft(item?: AgendaItem) {
+  dayAgendaError.value = ''
+  dayAgendaConfirmDelete.value = false
+  if (!item) {
+    dayAgendaDraft.value = null
+    return
+  }
+  dayAgendaDraft.value = {
+    title: item.entry.title,
+    date: item.entry.start.slice(0, 10),
+    allDay: item.entry.allDay,
+    startTime: item.entry.start.slice(11, 16) || '09:00',
+    endTime: item.entry.end.slice(11, 16) || '10:00',
+    location: item.entry.location ?? '',
+    repeat: item.entry.repeat,
+    notes: item.entry.notes ?? '',
+  }
+}
+watch(
+  () => selectedDayEvent.value?.agenda,
+  (item) => syncDayAgendaDraft(item),
+  { immediate: true },
+)
+async function saveDayAgendaInline() {
+  const item = selectedDayEvent.value?.agenda
+  const draft = dayAgendaDraft.value
+  if (!item || !draft || saving.value) return
+  const title = draft.title.trim()
+  if (!title) {
+    dayAgendaError.value = '请填写日程标题'
+    return
+  }
+  if (!draft.date) {
+    dayAgendaError.value = '请选择日期'
+    return
+  }
+  const start = draft.allDay ? `${draft.date}T00:00` : `${draft.date}T${draft.startTime || '09:00'}`
+  const end = draft.allDay
+    ? atMinute(draft.date, 1440)
+    : `${draft.date}T${draft.endTime || '10:00'}`
+  if (!draft.allDay && end <= start) {
+    dayAgendaError.value = '结束时间需晚于开始时间'
+    return
+  }
+  dayAgendaError.value = ''
+  try {
+    await saveAgenda({
+      ...item,
+      entry: {
+        ...item.entry,
+        title,
+        allDay: draft.allDay,
+        start,
+        end,
+        location: draft.location.trim(),
+        repeat: draft.repeat,
+        notes: draft.notes,
+      },
+      action: 'SAVE',
+      changeId: crypto.randomUUID(),
+      future: false,
+    })
+  } catch (e) {
+    dayAgendaError.value = e instanceof Error ? e.message : '保存失败，请重试'
+  }
+}
+async function deleteDayAgendaInline() {
+  const item = selectedDayEvent.value?.agenda
+  if (!item || saving.value) return
+  if (!dayAgendaConfirmDelete.value) {
+    dayAgendaConfirmDelete.value = true
+    return
+  }
+  dayAgendaError.value = ''
+  try {
+    await saveAgenda({
+      ...item,
+      action: 'DELETE',
+      changeId: crypto.randomUUID(),
+      future: false,
+    })
+    selectedDayEventKey.value = null
+  } catch (e) {
+    dayAgendaError.value = e instanceof Error ? e.message : '删除失败，请重试'
+  }
+}
+function onDayEventDblClick(event: CalEvt) {
+  if (viewMode.value === 'day') {
+    selectDayEvent(event)
+    return
+  }
+  event.go?.()
+}
 function eventKey(event: CalEvt): string {
   if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
   if (event.taskId) return `task:${event.taskId}:${event.deadline ? 'due' : 'exec'}:${event.date}:${event.time ?? ''}`
@@ -2131,7 +2248,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                       class="all-day-item-main"
                       :title="ev.tooltip || ev.title"
                       @click.stop="onAllDayItemClick(ev)"
-                      @dblclick.stop="ev.go?.()"
+                      @dblclick.stop="onDayEventDblClick(ev)"
                     >
                       {{ ev.title }}
                     </button>
@@ -2216,7 +2333,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 @mousedown.stop
                 @pointerdown.stop="beginEventPointerDrag(event, $event)"
                 @click="onTimelineEventClick(event)"
-                @dblclick.stop="event.go?.()"
+                @dblclick.stop="onDayEventDblClick(event)"
               >
                 <i
                   v-if="canResizeStart(event)"
@@ -2287,70 +2404,116 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             </button>
           </div>
 
-          <dl class="day-inspector-facts">
-            <div>
-              <dt>日期</dt>
-              <dd class="wao-tabular">{{ selectedDayEvent.date }}（{{ lunarFullLabel(selectedDayEvent.date) }}）</dd>
-            </div>
-            <div>
-              <dt>时间</dt>
-              <dd class="wao-tabular">
-                <template v-if="selectedDayEvent.time">
-                  {{ selectedDayEvent.time }}<template v-if="selectedDayEvent.endTime"> - {{ selectedDayEvent.endTime }}</template>
-                  <small>（{{ formatDurationLabel(selectedDayEvent) }}）</small>
-                </template>
-                <template v-else>全天</template>
-              </dd>
-            </div>
-            <div v-if="selectedDayEvent.agenda && selectedDayEvent.agenda.entry.repeat !== 'NONE'">
-              <dt>重复</dt>
-              <dd>{{ REPEAT_LABELS[selectedDayEvent.agenda.entry.repeat] }}</dd>
-            </div>
-            <div v-if="selectedDayEvent.agenda?.entry.location || selectedDayEvent.meeting?.location">
-              <dt>地点</dt>
-              <dd>{{ selectedDayEvent.agenda?.entry.location || selectedDayEvent.meeting?.location }}</dd>
-            </div>
-            <div v-if="selectedDayEvent.meeting">
-              <dt>状态</dt>
-              <dd>{{ selectedDayEvent.meeting.busy === 'BUSY' ? '忙碌' : selectedDayEvent.meeting.busy === 'FREE' ? '空闲' : '忙闲未知' }}<template v-if="selectedDayEvent.meeting.accountName"> · {{ selectedDayEvent.meeting.accountName }}</template></dd>
-            </div>
-            <div v-if="selectedDayEvent.agenda?.entry.notes">
-              <dt>备注</dt>
-              <dd class="day-inspector-notes">{{ selectedDayEvent.agenda.entry.notes }}</dd>
-            </div>
-            <div v-if="selectedDayEvent.meeting?.url">
-              <dt>链接</dt>
-              <dd><a :href="selectedDayEvent.meeting.url" target="_blank" rel="noopener noreferrer">打开来源链接 ↗</a></dd>
-            </div>
-          </dl>
-
-          <div v-if="selectedDayEvent.meeting" class="ext-note-box">
-            <label class="ext-note-label" :for="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`">
-              <span>我的备注</span>
-              <small>仅保存在本机 · 不反向同步</small>
+          <form v-if="selectedDayEvent.agenda && dayAgendaDraft" class="day-inspector-form" @submit.prevent="saveDayAgendaInline">
+            <label class="inspector-field">
+              <span>标题</span>
+              <input v-model="dayAgendaDraft.title" class="inspector-input" type="text" aria-label="快速编辑日程标题" placeholder="输入日程标题" />
             </label>
-            <textarea
-              :id="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`"
-              class="ext-note-input"
-              rows="4"
-              placeholder="记录你的个人备注、准备事项或会后要点…"
-              :value="getExternalNote(selectedDayEvent.meeting)"
-              @input="setExternalNote(selectedDayEvent.meeting, ($event.target as HTMLTextAreaElement).value)"
-            />
-          </div>
-
-          <div class="day-inspector-actions">
-            <WaoButton v-if="selectedDayEvent.agenda" variant="primary" @click="selectedDayEvent.go?.()">编辑日程</WaoButton>
-            <template v-else-if="selectedDayEvent.taskId">
-              <WaoButton variant="primary" @click="selectedDayEvent.go?.()">打开任务</WaoButton>
-              <WaoButton variant="ghost" @click="editCalendarTask(selectedDayEvent.taskId)">调整排期</WaoButton>
-              <WaoButton variant="ghost" @click="toggleCalendarTaskComplete(selectedDayEvent.taskId)">
-                {{ selectedDayEvent.completed ? '取消完成' : '标记完成' }}
+            <div class="inspector-row">
+              <label class="inspector-field">
+                <span>日期</span>
+                <input v-model="dayAgendaDraft.date" class="inspector-input wao-tabular" type="date" aria-label="快速编辑日程日期" />
+              </label>
+              <label class="inspector-check">
+                <input v-model="dayAgendaDraft.allDay" type="checkbox" />
+                <span>全天</span>
+              </label>
+            </div>
+            <div v-if="!dayAgendaDraft.allDay" class="inspector-row inspector-time-row">
+              <label class="inspector-field">
+                <span>开始</span>
+                <input v-model="dayAgendaDraft.startTime" class="inspector-input wao-tabular" type="time" aria-label="快速编辑开始时间" />
+              </label>
+              <label class="inspector-field">
+                <span>结束</span>
+                <input v-model="dayAgendaDraft.endTime" class="inspector-input wao-tabular" type="time" aria-label="快速编辑结束时间" />
+              </label>
+            </div>
+            <label class="inspector-field">
+              <span>地点</span>
+              <input v-model="dayAgendaDraft.location" class="inspector-input" type="text" aria-label="快速编辑日程地点" placeholder="添加地点（可选）" />
+            </label>
+            <label class="inspector-field">
+              <span>重复</span>
+              <select v-model="dayAgendaDraft.repeat" class="inspector-input" aria-label="快速编辑重复规则">
+                <option value="NONE">不重复</option>
+                <option value="DAILY">每天重复</option>
+                <option value="WORKDAY">工作日重复</option>
+                <option value="WEEKLY">每周重复</option>
+              </select>
+            </label>
+            <label class="inspector-field">
+              <span>备注</span>
+              <textarea v-model="dayAgendaDraft.notes" class="ext-note-input" rows="4" aria-label="快速编辑日程备注" placeholder="添加备注…" />
+            </label>
+            <p v-if="dayAgendaError" class="day-inspector-error" role="alert">{{ dayAgendaError }}</p>
+            <div class="day-inspector-actions">
+              <WaoButton type="submit" variant="primary" :disabled="saving || !dayAgendaDirty">
+                {{ saving ? '保存中…' : '保存修改' }}
               </WaoButton>
-            </template>
-            <WaoButton v-else-if="selectedDayEvent.holiday" variant="primary" @click="selectedDayEvent.go?.()">查看节日与提醒</WaoButton>
-            <WaoButton v-else-if="selectedDayEvent.go && !selectedDayEvent.meeting" variant="ghost" @click="selectedDayEvent.go?.()">查看详情</WaoButton>
-          </div>
+              <WaoButton type="button" variant="ghost" :disabled="saving" @click="deleteDayAgendaInline">
+                {{ dayAgendaConfirmDelete ? '确认删除' : '删除' }}
+              </WaoButton>
+            </div>
+          </form>
+
+          <template v-else>
+            <dl class="day-inspector-facts">
+              <div>
+                <dt>日期</dt>
+                <dd class="wao-tabular">{{ selectedDayEvent.date }}（{{ lunarFullLabel(selectedDayEvent.date) }}）</dd>
+              </div>
+              <div>
+                <dt>时间</dt>
+                <dd class="wao-tabular">
+                  <template v-if="selectedDayEvent.time">
+                    {{ selectedDayEvent.time }}<template v-if="selectedDayEvent.endTime"> - {{ selectedDayEvent.endTime }}</template>
+                    <small>（{{ formatDurationLabel(selectedDayEvent) }}）</small>
+                  </template>
+                  <template v-else>全天</template>
+                </dd>
+              </div>
+              <div v-if="selectedDayEvent.meeting?.location">
+                <dt>地点</dt>
+                <dd>{{ selectedDayEvent.meeting.location }}</dd>
+              </div>
+              <div v-if="selectedDayEvent.meeting">
+                <dt>状态</dt>
+                <dd>{{ selectedDayEvent.meeting.busy === 'BUSY' ? '忙碌' : selectedDayEvent.meeting.busy === 'FREE' ? '空闲' : '忙闲未知' }}<template v-if="selectedDayEvent.meeting.accountName"> · {{ selectedDayEvent.meeting.accountName }}</template></dd>
+              </div>
+              <div v-if="selectedDayEvent.meeting?.url">
+                <dt>链接</dt>
+                <dd><a :href="selectedDayEvent.meeting.url" target="_blank" rel="noopener noreferrer">打开来源链接 ↗</a></dd>
+              </div>
+            </dl>
+
+            <div v-if="selectedDayEvent.meeting" class="ext-note-box">
+              <label class="ext-note-label" :for="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`">
+                <span>我的备注</span>
+                <small>仅保存在本机 · 不反向同步</small>
+              </label>
+              <textarea
+                :id="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`"
+                class="ext-note-input"
+                rows="4"
+                placeholder="记录你的个人备注、准备事项或会后要点…"
+                :value="getExternalNote(selectedDayEvent.meeting)"
+                @input="setExternalNote(selectedDayEvent.meeting, ($event.target as HTMLTextAreaElement).value)"
+              />
+            </div>
+
+            <div v-if="!selectedDayEvent.meeting" class="day-inspector-actions">
+              <template v-if="selectedDayEvent.taskId">
+                <WaoButton variant="primary" @click="selectedDayEvent.go?.()">打开任务</WaoButton>
+                <WaoButton variant="ghost" @click="editCalendarTask(selectedDayEvent.taskId)">调整排期</WaoButton>
+                <WaoButton variant="ghost" @click="toggleCalendarTaskComplete(selectedDayEvent.taskId)">
+                  {{ selectedDayEvent.completed ? '取消完成' : '标记完成' }}
+                </WaoButton>
+              </template>
+              <WaoButton v-else-if="selectedDayEvent.holiday" variant="primary" @click="selectedDayEvent.go?.()">查看节日与提醒</WaoButton>
+              <WaoButton v-else-if="selectedDayEvent.go" variant="ghost" @click="selectedDayEvent.go?.()">查看详情</WaoButton>
+            </div>
+          </template>
         </div>
 
         <div v-else class="day-inspector-list-wrap">
@@ -2358,7 +2521,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             当日暂无日程安排
           </div>
           <template v-else>
-            <div class="day-inspector-hint">点击日程查看详情，双击直接编辑</div>
+            <div class="day-inspector-hint">点击日程在右侧查看或快速编辑</div>
             <div v-if="dayInspectorAllDayEvents.length" class="day-inspector-section">
               <div class="day-inspector-section-title">全天事项</div>
               <button
@@ -2367,7 +2530,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 type="button"
                 class="day-inspector-item"
                 @click="selectDayEvent(item)"
-                @dblclick="item.go?.()"
               >
                 <span class="day-inspector-dot" :style="{ background: item.color }" />
                 <span class="day-inspector-item-body">
@@ -2384,7 +2546,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 type="button"
                 class="day-inspector-item"
                 @click="selectDayEvent(item)"
-                @dblclick="item.go?.()"
               >
                 <span class="day-inspector-dot" :style="{ background: item.color }" />
                 <span class="day-inspector-item-body">
@@ -4525,18 +4686,86 @@ button.holiday-status { cursor: pointer; }
   width: 100%;
   min-height: 76px;
   padding: var(--wao-space-1);
-  border: 1px solid var(--wao-line-control);
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-input);
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
   font: inherit;
   font-size: var(--wao-font-help);
   line-height: 1.5;
   resize: vertical;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ext-note-input:hover {
+  background: var(--wao-bg-hover);
 }
 .ext-note-input:focus {
-  outline: 2px solid color-mix(in srgb, var(--wao-primary) 30%, transparent);
-  border-color: var(--wao-primary);
+  outline: none;
+  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-card);
+}
+.day-inspector-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+}
+.inspector-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.inspector-field > span {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+}
+.inspector-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.inspector-input:hover {
+  background: var(--wao-bg-hover);
+}
+.inspector-input:focus {
+  outline: none;
+  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-card);
+}
+.inspector-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--wao-space-1);
+}
+.inspector-time-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.inspector-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding-inline: 4px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  cursor: pointer;
+  flex: none;
+}
+.day-inspector-error {
+  margin: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-danger-strong);
 }
 .day-inspector-list-wrap {
   display: flex;
