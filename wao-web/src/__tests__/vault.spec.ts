@@ -69,6 +69,7 @@ describe('密码库读取失败', () => {
     const data = useDataStore()
 
     await data.hydrate()
+    await data.hydrate(['vault'])
 
     expect(data.apiLive).toBe(true)
     expect(data.vault).toEqual([])
@@ -79,7 +80,7 @@ describe('密码库读取失败', () => {
     fetchVault.mockResolvedValue([group()])
     const data = useDataStore()
 
-    await data.hydrate()
+    await data.hydrate(['vault'])
 
     expect(data.vaultError).toBe(false)
     expect(data.vault.map((g) => g.id)).toEqual(['vg-default-wg'])
@@ -88,7 +89,7 @@ describe('密码库读取失败', () => {
   it('重试成功后横幅消失', async () => {
     fetchVault.mockRejectedValueOnce(new Error('409')).mockResolvedValueOnce([group()])
     const data = useDataStore()
-    await data.hydrate()
+    await data.hydrate(['vault'])
 
     await expect(data.reloadVault()).resolves.toBe(true)
 

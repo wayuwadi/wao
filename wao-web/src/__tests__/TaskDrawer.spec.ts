@@ -168,6 +168,7 @@ describe('TaskDrawer', () => {
     expect(document.querySelector('.slash-menu')).not.toBeNull()
     await w.get('.tiptap').trigger('keydown', { key: 'Enter' })
     editor.commands.insertContent('验收标准')
+    ;(component.vm as unknown as { flush: () => void }).flush()
     await flushPromises()
     expect(data.taskById(taskId)!.desc).toContain('## 验收标准')
     w.unmount()

@@ -131,7 +131,7 @@ watch([tags, title, project, owner, workItemType, pr, due, desc, scheduleMode, s
 
 onBeforeUnmount(() => { createGeneration++; if (draftTimer) clearTimeout(draftTimer); ui.taskComposerLocked = false })
 
-const descriptionEditor = ref<{ insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
+const descriptionEditor = ref<{ flush?: () => void; insertImages(files: File[]): void; hasPendingUploads(): boolean }>()
 const pendingShot = ref<File>()
 function acceptScreenshot(event: Event) {
   const detail = (event as CustomEvent<File | { file: File; brief: string }>).detail
@@ -177,6 +177,7 @@ async function onUploadImage(file: File, done: (url: string | null, name: string
 }
 
 async function create() {
+  descriptionEditor.value?.flush?.()
   if (pendingShot.value || descriptionEditor.value?.hasPendingUploads?.()) {
     toast('请先处理待插入的截图，或等待图片上传完成。', 'ri-information-line')
     return

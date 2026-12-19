@@ -150,6 +150,7 @@ describe('确认删除与文档写入生命周期', () => {
   it('恢复后新输入取消旧草稿清理，即使旧写入完成前已切换成员', async () => {
     useSessionStore().account = { accountId: 'a', member: { id: 'a' } } as never
     const data = seed()
+    await data.flushLocalDocDraft('d1')
     const oldWrite = deferred<void>()
     vi.mocked(drafts.writeDocumentDraft).mockReturnValueOnce(oldWrite.promise)
     data.setDocEdit('d1', { text: '删除前尚未写完的输入' })

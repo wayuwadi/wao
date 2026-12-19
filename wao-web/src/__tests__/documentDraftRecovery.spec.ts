@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useDataStore } from '@/stores/data'
 import { DOCS } from '@/data/fixtures'
 import { apiPatchDoc } from '@/api/board'
+import { readDocumentDraft } from '@/utils/documentDrafts'
 
 vi.mock('@/api/board', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/board')>(),
@@ -57,7 +58,9 @@ describe('恢复未同步的文档草稿', () => {
       failed: true, saving: false, savedAt: null, errorMessage: '有序列表编号样式不受支持',
     })
     expect(data.docEdits['recovery-doc']).toEqual(pending)
-    expect(localStorage.getItem('wao-docs-v1:anonymous')).toContain('尚未同步的草稿')
+    // 旧 localStorage 草稿已在恢复时平滑迁移至 IndexedDB 并清理同步存储。
+    expect(localStorage.getItem('wao-docs-v1:anonymous')).toBeNull()
+    expect((await readDocumentDraft('anonymous', 'recovery-doc'))?.content.markdown).toBe('尚未同步的草稿')
     expect(data.docs['recovery-doc']?.content?.markdown).toBe('服务器已有正文')
 
     vi.mocked(apiPatchDoc).mockResolvedValueOnce({
@@ -70,7 +73,8 @@ describe('恢复未同步的文档草稿', () => {
     expect(data.saveState('doc:recovery-doc')).toMatchObject({ failed: false, errorMessage: '' })
     expect(data.saveState('doc:recovery-doc').savedAt).not.toBeNull()
     expect(data.docEdits['recovery-doc']).toBeUndefined()
-    expect(localStorage.getItem('wao-docs-v1:anonymous')).not.toContain('recovery-doc')
+    expect(localStorage.getItem('wao-docs-v1:anonymous')).toBeNull()
+    expect(await readDocumentDraft('anonymous', 'recovery-doc')).toBeNull()
     expect(data.docs['recovery-doc']?.content?.markdown).toBe('尚未同步的草稿')
   })
 })

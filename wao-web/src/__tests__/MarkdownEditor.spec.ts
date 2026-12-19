@@ -314,9 +314,10 @@ describe('异步挂载焦点保护', () => {
     expect(e.state.doc.textContent).toBe('之前')
     const images: number[] = []; e.state.doc.descendants((node, pos) => { if (node.type.name === 'image') images.push(pos) })
     e.commands.setNodeSelection(images[0]!); e.commands.deleteSelection()
+    w.vm.flush()
     await nextTick()
     expect(w.findAll('[data-image-reference]').map(x => x.text())).toEqual(['图 1 · 第二张'])
-    e.commands.undo(); await nextTick()
+    e.commands.undo(); w.vm.flush(); await nextTick()
     expect(w.findAll('[data-image-reference]')).toHaveLength(2)
     await w.get('[data-image-reference="1"]').trigger('contextmenu', { clientX: 50, clientY: 60 })
     expect(e.isActive('image')).toBe(true)
@@ -618,6 +619,7 @@ describe('正文选区安全缩进', () => {
     const e = (w.vm as unknown as { editor: Editor }).editor
     e.view.dispatch(e.state.tr.setSelection(new AllSelection(e.state.doc)))
     await tab(w)
+    w.vm.flush()
     const changes = w.emitted('content-change')!
     const rich = (changes[changes.length - 1] as [{ document: RichDocNode; markdown: string }])[0]
     expect(rich.markdown).toContain(indent)
@@ -1291,9 +1293,11 @@ describe('MarkdownEditor（所见即所得）', () => {
     expect(w.emitted('character-count')?.slice(-1)[0]).toEqual([5])
     const e = (w.vm as unknown as { editor: Editor }).editor
     e.chain().setTextSelection(2).insertContent('！').run()
+    w.vm.flush()
     await nextTick()
     expect(count()).toBe('6 字')
     e.commands.undo()
+    w.vm.flush()
     await nextTick()
     expect(count()).toBe('5 字')
     await w.setProps({ modelValue: '新正文\n\n123' })
@@ -1331,6 +1335,7 @@ describe('MarkdownEditor（所见即所得）', () => {
         const editor = (wrapper.vm as unknown as { editor: Editor }).editor
         expect(editor.view.dom).toBe(wrapper.get(body).element)
         editor.commands.insertContent(text)
+        wrapper.vm.flush()
         await nextTick()
         expect(wrapper.emitted('update:modelValue')?.slice(-1)[0]?.[0]).toContain(text)
       }
@@ -1517,6 +1522,7 @@ describe('MarkdownEditor（所见即所得）', () => {
       { type: 'tableRow', content: [{ type: 'tableHeader', content: [paragraph('细节')] }] },
       { type: 'tableRow', content: [{ type: 'tableCell', content: [paragraph('梳理清单'), paragraph('然后执行')] }] },
     ] }] })
+    w.vm.flush()
     await nextTick()
     const changes = w.emitted('content-change') as [{ document: RichDocNode; markdown: string }][]
     const saved = changes[changes.length - 1]![0]
@@ -1677,6 +1683,7 @@ describe('MarkdownEditor（所见即所得）', () => {
     const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
 
     editable.dispatchEvent(event)
+    w.vm.flush()
     await nextTick()
 
     expect(event.defaultPrevented).toBe(true)
@@ -2749,6 +2756,7 @@ describe('文内查找与安全替换', () => {
     expect(w.get('.find-status').text()).toBe('1 / 1')
     await w.findAll('button').find(button => button.text() === '替换')!.trigger('click')
     expect(e.getText()).toBe('abcABC')
+    w.vm.flush()
     const saved = e.getJSON()
     const emits = w.emitted('content-change')?.length
     await w.setProps({ readonly: true })
@@ -3029,6 +3037,7 @@ it.each([false, true])('compact=%s 的斜线菜单支持代码编辑及保存回
   expect(document.querySelector('.slash-menu')).toBeNull()
   expect(e.getText().trim()).toBe('/code')
   e.commands.insertContent('\nconst answer = 42;')
+  w.vm.flush()
   await nextTick()
   const markdown = w.emitted('update:modelValue')!.slice(-1)[0]![0] as string
   expect(markdown).toContain('```javascript')

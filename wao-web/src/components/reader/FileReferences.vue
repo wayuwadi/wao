@@ -8,7 +8,7 @@ import { chatFileKind } from '@/utils/chatFilePreview'
 
 const data = useDataStore()
 const asset = ref<AssetPreview>()
-function follow(event: MouseEvent) {
+async function follow(event: MouseEvent) {
   const href =
     event.target instanceof Element ? event.target.closest('a')?.getAttribute('href') : ''
   const match =
@@ -24,6 +24,7 @@ function follow(event: MouseEvent) {
     if (!window.waoLocalFile) return toast('请在保存引用的 Mac 上打开此文件')
     window.dispatchEvent(new CustomEvent('wao-file-open', { detail: { id, anchor } }))
   } else {
+    if (data.loadStates.files === 'idle') await data.ensureDomainsLoaded?.(['files'])
     const f = data.files.find((item) => item.id === id)
     if (!f) return toast('未找到该资源，请检查访问权限或刷新资料列表')
     asset.value = {

@@ -46,8 +46,74 @@ export default defineConfig({
   // 网页和 Mac 开发版可同时运行。共用预构建缓存会让懒加载的编辑器与主界面加载不同的 Vue 实例。
   cacheDir: desktop ? 'node_modules/.vite-desktop' : 'node_modules/.vite',
   base: buildCommitSha ? `/releases/${buildCommitSha}/` : '/',
-  build: { rollupOptions: { input: { index: 'index.html', offlineDrawings: 'src/offlineDrawingsEntry.ts' } } },
+  build: {
+    rolldownOptions: {
+      input: { index: 'index.html', offlineDrawings: 'src/offlineDrawingsEntry.ts' },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-vue',
+              test: /[\\/]node_modules[\\/](vue|@vue|vue-router|pinia)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-antd',
+              test: /[\\/]node_modules[\\/](ant-design-vue|@ant-design)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-tiptap',
+              test: /[\\/]node_modules[\\/](@tiptap|prosemirror-)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-highlight',
+              test: /[\\/]node_modules[\\/](lowlight|highlight\.js)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-katex',
+              test: /[\\/]node_modules[\\/]katex[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-markdown',
+              test: /[\\/]node_modules[\\/](marked|dompurify)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-echarts',
+              test: /[\\/]node_modules[\\/](echarts|zrender)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-codemirror',
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer|codemirror)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'release-history',
+              test: /virtual:wao-release-history/,
+              priority: 35,
+            },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
+    {
+      name: 'wao-release-history',
+      resolveId(id: string) {
+        if (id === 'virtual:wao-release-history') return '\0virtual:wao-release-history'
+      },
+      load(id: string) {
+        if (id === '\0virtual:wao-release-history') {
+          return `export default ${JSON.stringify(archive)}`
+        }
+      },
+    },
     desktop && {
       name: 'wao-desktop-entry',
       transformIndexHtml: {
@@ -97,7 +163,6 @@ export default defineConfig({
   define: {
     'process.env.IS_PREACT': false,
     __WAO_BUILD_RELEASE__: JSON.stringify(gitRelease.edition),
-    __WAO_RELEASE_HISTORY__: JSON.stringify(archive),
   },
   // Load ELK separately inside the tidy worker, only for full layouts.
   worker: { format: 'es' },

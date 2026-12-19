@@ -5,6 +5,11 @@ import { useDataStore } from '@/stores/data'
 const fetchDocs = vi.fn<() => Promise<never[]>>()
 const fetchImages = vi.fn<() => Promise<never[]>>()
 const fetchJobs = vi.fn<() => Promise<never[]>>()
+const fetchFiles = vi.fn<() => Promise<never[]>>()
+const fetchVault = vi.fn<() => Promise<never[]>>()
+const fetchSchedule = vi.fn<() => Promise<never[]>>()
+const fetchSuggestions = vi.fn<() => Promise<never[]>>()
+const fetchGoals = vi.fn<() => Promise<never[]>>()
 
 vi.mock('@/api/board', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/board')>()
@@ -18,27 +23,25 @@ vi.mock('@/api/board', async (importOriginal) => {
     fetchKbGroups: empty,
     fetchDocs: () => fetchDocs(),
     fetchJobs: () => fetchJobs(),
-    fetchFiles: empty,
+    fetchFiles: () => fetchFiles(),
     fetchImages: () => fetchImages(),
-    fetchVault: empty,
-    fetchSchedule: empty,
-    fetchSuggestions: empty,
-    fetchGoals: empty,
+    fetchVault: () => fetchVault(),
+    fetchSchedule: () => fetchSchedule(),
+    fetchSuggestions: () => fetchSuggestions(),
+    fetchGoals: () => fetchGoals(),
   }
 })
 
 describe('大体量领域按需加载', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    fetchDocs.mockReset()
-    fetchImages.mockReset()
-    fetchJobs.mockReset()
-    fetchDocs.mockResolvedValue([])
-    fetchImages.mockResolvedValue([])
-    fetchJobs.mockResolvedValue([])
+    for (const mock of [fetchDocs, fetchImages, fetchJobs, fetchFiles, fetchVault, fetchSchedule, fetchSuggestions, fetchGoals]) {
+      mock.mockReset()
+      mock.mockResolvedValue([])
+    }
   })
 
-  it('应用壳层启动不预取文档正文、图床列表和自动化历史', async () => {
+  it('应用壳层启动不预取文档正文、图床、自动化、文件、密码库及低频领域', async () => {
     const data = useDataStore()
 
     await data.hydrate()
@@ -46,9 +49,33 @@ describe('大体量领域按需加载', () => {
     expect(fetchDocs).not.toHaveBeenCalled()
     expect(fetchImages).not.toHaveBeenCalled()
     expect(fetchJobs).not.toHaveBeenCalled()
+    expect(fetchFiles).not.toHaveBeenCalled()
+    expect(fetchVault).not.toHaveBeenCalled()
+    expect(fetchSchedule).not.toHaveBeenCalled()
+    expect(fetchSuggestions).not.toHaveBeenCalled()
+    expect(fetchGoals).not.toHaveBeenCalled()
     expect(data.loadStates.docs).toBe('idle')
     expect(data.loadStates.images).toBe('idle')
     expect(data.loadStates.automation).toBe('idle')
+    expect(data.loadStates.files).toBe('idle')
+    expect(data.loadStates.vault).toBe('idle')
+    expect(data.loadStates.schedule).toBe('idle')
+    expect(data.loadStates.suggestions).toBe('idle')
+    expect(data.loadStates.goals).toBe('idle')
+  })
+
+  it('ensureDomainsLoaded 按需加载文件与密码库且忽略已加载域', async () => {
+    const data = useDataStore()
+
+    await data.ensureDomainsLoaded(['files', 'vault'])
+    expect(fetchFiles).toHaveBeenCalledOnce()
+    expect(fetchVault).toHaveBeenCalledOnce()
+    expect(data.loadStates.files).toBe('loaded')
+    expect(data.loadStates.vault).toBe('loaded')
+
+    await data.ensureDomainsLoaded(['files', 'vault'])
+    expect(fetchFiles).toHaveBeenCalledOnce()
+    expect(fetchVault).toHaveBeenCalledOnce()
   })
 
   it('多个文档入口同时打开时复用一个在途请求', async () => {

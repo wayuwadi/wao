@@ -6,15 +6,27 @@ import { useRoute } from 'vue-router'
 import GitCommitHistory from './GitCommitHistory.vue'
 import ExplorerPagination from './ExplorerPagination.vue'
 import ReleaseEditionContent from './ReleaseEditionContent.vue'
-import { CURRENT_RELEASE, RELEASE_HISTORY } from '@/data/featureCatalog'
+import { CURRENT_RELEASE, loadReleaseHistory } from '@/data/featureCatalog'
 import type { ReleaseEdition } from '@/types/featureExplorer'
 const { mode, page } = toRefs(useBrowsingState('release-history', { mode: 'curated' as 'curated' | 'commits', page: 1 }, { mode: oneOf('curated', 'commits'), page: validPage }))
 const loadedCommits = ref(mode.value === 'commits')
 watch(mode, value => { if (value === 'commits') loadedCommits.value = true })
 const selected = ref<ReleaseEdition | null>(null)
-const editions = RELEASE_HISTORY.filter((item) => item.id !== CURRENT_RELEASE.id)
-watch(page, () => { page.value = Math.min(page.value, Math.max(1, Math.ceil(editions.length / 3))) }, { immediate: true })
-const visible = computed(() => editions.slice((page.value - 1) * 3, page.value * 3))
+const editions = ref<ReleaseEdition[]>([])
+const loadingHistory = ref(true)
+void loadReleaseHistory()
+  .then((history) => {
+    editions.value = history.filter((item) => item.id !== CURRENT_RELEASE.id)
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(editions.value.length / 3)))
+  })
+  .finally(() => {
+    loadingHistory.value = false
+  })
+watch(page, () => {
+  if (loadingHistory.value) return
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(editions.value.length / 3)))
+})
+const visible = computed(() => editions.value.slice((page.value - 1) * 3, page.value * 3))
 function selectMode(value: 'curated' | 'commits') {
   mode.value = value
   if (value === 'commits') loadedCommits.value = true
@@ -56,7 +68,7 @@ watch(
           </button>
         </li>
       </ol>
-      <p v-if="!editions.length">尚无已收录的精选更新，可查看全部记录。</p>
+      <p v-if="!loadingHistory && !editions.length">尚无已收录的精选更新，可查看全部记录。</p>
       <ExplorerPagination v-model:page="page" :total="editions.length" :size="3" />
     </div>
     <GitCommitHistory v-if="loadedCommits" v-show="mode === 'commits'" />

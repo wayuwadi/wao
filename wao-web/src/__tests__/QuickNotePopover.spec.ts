@@ -33,10 +33,12 @@ describe('升级前保存小记', () => {
     try {
       await vi.dynamicImportSettled(); await flushPromises()
       const component = wrapper.getComponent((await import('@/components/ui/MarkdownEditor.vue')).default)
-      const editor = (component.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
+      const editor = (component.vm as unknown as { editor: import('@tiptap/core').Editor; flush: () => void }).editor
       editor.commands.setContent('<p>临时输入</p>')
+      ;(component.vm as unknown as { flush: () => void }).flush()
       expect(wrapper.vm.dirty).toBe(true)
       editor.commands.clearContent()
+      ;(component.vm as unknown as { flush: () => void }).flush()
       await flushPromises()
       expect(wrapper.vm.dirty).toBe(false)
       expect(wrapper.text()).not.toContain('草稿待保存')

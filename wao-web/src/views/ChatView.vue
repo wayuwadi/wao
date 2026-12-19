@@ -530,6 +530,7 @@ function pendingAttempts(): SendAttempt[] {
 }
 
 async function send() {
+  composer.value?.flush?.()
   const ticket = accountGeneration.value
   if (!isCurrent(ticket)) return
   if (!canSend.value) return

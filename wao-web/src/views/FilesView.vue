@@ -1177,7 +1177,7 @@ onBeforeUnmount(() => {
       <div v-else-if="fileSettingsError" class="note">上传限制读取失败，上传时将自动校验。</div>
       <div class="file-drop" @dragover.prevent @drop.prevent="onDrop">
         <div
-          v-if="!data.files.length && data.fileLoadState === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
+          v-if="!data.files.length && (data.fileLoadState === 'loading' || data.fileLoadState === 'idle')" class="wao-read-placeholder" aria-busy="true"></div>
         <WaoEmptyState
           v-else-if="data.fileLoadState === 'error'"
           title="文件读取失败"

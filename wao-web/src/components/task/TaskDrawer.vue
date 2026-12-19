@@ -83,7 +83,11 @@ async function loadServerTask() {
   if (!task.value || !window.confirm('放弃本机修改并载入服务器版？请先复制需要保留的本机内容。')) return
   if (!await data.useServerTask(task.value.id)) toast('读取失败或期间有新输入，本机内容已保留，请重试')
 }
-watch(() => ui.openTaskId, () => { viewingServerTask.value = false; serverTaskText.value = '' })
+watch(() => ui.openTaskId, (id) => {
+  viewingServerTask.value = false
+  serverTaskText.value = ''
+  if (id) void data.ensureDomainsLoaded?.(['files'])
+}, { immediate: true })
 async function copyLocalTask() {
   if (!task.value) return
   const ok = await copyToClipboard(JSON.stringify(task.value, null, 2))

@@ -51,6 +51,7 @@ const draftState = ref<'idle' | 'saving' | 'saved' | 'error'>(draft.text ? 'save
 const saveState = ref<'idle' | 'submitting' | 'error'>('idle')
 const saveError = ref('')
 const editorWrap = ref<HTMLElement | null>(null)
+const quickNoteEditor = ref<{ flush?: () => void } | null>(null)
 let draftTimer: ReturnType<typeof setTimeout> | null = null
 
 const archiveName = computed(() => session.currentUser.id && session.currentUser.name
@@ -109,6 +110,7 @@ async function onUploadImage(file: File, done: (url: string | null, name: string
 }
 
 async function save(open = false) {
+  quickNoteEditor.value?.flush?.()
   if (!text.value.trim() || saveState.value === 'submitting') return
   saveState.value = 'submitting'
   saveError.value = ''
@@ -150,6 +152,7 @@ function requestClose() {
 
     <div ref="editorWrap" class="body" @keydown.ctrl.enter.prevent="save()" @keydown.meta.enter.prevent="save()">
       <MarkdownEditor
+        ref="quickNoteEditor"
         v-model="text"
         :document="content?.document"
         advanced bare hide-toolbar

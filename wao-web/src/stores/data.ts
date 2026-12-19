@@ -96,6 +96,7 @@ import {
 } from '@/api/board'
 import { blocksToText, textToBlocks } from '@/utils/doc'
 import { legacyProjection, resolvedRichContent } from '@/utils/richDoc'
+import { flushActiveEditors } from '@/utils/editorFlushRegistry'
 import { readDocumentDraft, removeDocumentDraft, writeDocumentDraft, type DocumentDraft } from '@/utils/documentDrafts'
 import { nowIso, todayIso } from '@/utils/time'
 import { mergeSubtasks } from '@/utils/subtaskMerge'
@@ -155,12 +156,11 @@ const DATA_DOMAINS: DataDomain[] = [
   'files', 'images', 'vault', 'schedule', 'suggestions', 'goals',
 ]
 /**
- * 文档列表含全部正文与反向链接，图床与自动化历史也会随时间增长；三者只在对应功能真正出现时读取。
- * 其余小型领域继续随壳层启动，保持原有页面可用性。
+ * 仅在启动时预取核心工作区领域（领域、项目、任务、知识库目录）；
+ * 其余领域（文档正文、图床、自动化、文件、密码库、日程、建议、目标）按路由或交互按需读取，减少首屏请求阻塞。
  */
-const EAGER_DATA_DOMAINS = DATA_DOMAINS.filter(
-  (domain) => !['docs', 'images', 'automation'].includes(domain),
-)
+const EAGER_DATA_DOMAINS: DataDomain[] = ['areas', 'projects', 'tasks', 'knowledge']
+const DEFERRED_HYDRATE_DOMAINS: DataDomain[] = ['files', 'vault', 'schedule', 'suggestions', 'goals']
 
 /**
  * 多端数据同步在连续无变化时逐级退避，避免可见页面每 15 秒永久下载完整项目与任务。
@@ -251,7 +251,7 @@ export const useDataStore = defineStore('data', () => {
   const taskSnapshotReady = ref(false)
   const taskLoadError = ref('')
   /** 文件库也是播放器的真实曲目源；失败时必须显式报错，不能把空列表伪装成“没有音乐”。 */
-  const fileLoadState = ref<DataLoadState>('loading')
+  const fileLoadState = ref<DataLoadState>('idle')
   const fileLoadError = ref('')
   /** 各业务域独立暴露加载结果，页面不会再用空状态或原型数据掩盖慢请求与失败。 */
   const loadStates = reactive<Record<DataDomain, DataLoadState>>(
@@ -275,11 +275,19 @@ export const useDataStore = defineStore('data', () => {
   })
   window.addEventListener('online', loadRecovery.resume)
   document.addEventListener('visibilitychange', loadRecovery.resume)
+  function onDocDraftVisibilityChange() {
+    if (document.visibilityState === 'hidden') flushAllLocalDocDrafts()
+  }
+  document.addEventListener('visibilitychange', onDocDraftVisibilityChange)
+  window.addEventListener('pagehide', flushAllLocalDocDrafts)
   onScopeDispose(() => {
     dataLoadGeneration++
     loadRecovery.dispose()
+    Object.values(docDraftTimers).forEach(clearTimeout)
     window.removeEventListener('online', loadRecovery.resume)
     document.removeEventListener('visibilitychange', loadRecovery.resume)
+    document.removeEventListener('visibilitychange', onDocDraftVisibilityChange)
+    window.removeEventListener('pagehide', flushAllLocalDocDrafts)
   })
   watch(() => DATA_DOMAINS.map(domain => loadStates[domain]), () => {
     for (const domain of recoveringDomains) {
@@ -379,10 +387,15 @@ export const useDataStore = defineStore('data', () => {
       }
     }
     const requestedKnowledge = JSON.stringify(kbs.value)
-    // 已经进入过知识库 / 图床后，手动“重新加载”要继续刷新这些可见数据；首次启动仍保持按需。
+    // 已经进入过按需领域后，手动“重新加载”要继续刷新这些可见数据；首次启动仍保持按需。
     const reloadDocs = !domains && loadStates.docs === 'loaded'
     const reloadImages = !domains && loadStates.images === 'loaded'
     const reloadAutomation = !domains && loadStates.automation === 'loaded'
+    if (!domains) {
+      for (const domain of DEFERRED_HYDRATE_DOMAINS) {
+        if (loadStates[domain] === 'loaded') requested.add(domain)
+      }
+    }
     const settle = async <T>(domain: DataDomain, load: () => Promise<T>, apply: (value: T) => void): Promise<T | null> => {
       if (!requested.has(domain)) return null
       try {
@@ -505,6 +518,23 @@ export const useDataStore = defineStore('data', () => {
       if (t !== null) Object.keys(taskDrafts.value).forEach(persistTask)
     }
     await Promise.all([docsReloadRequest, imagesReloadRequest, automationReloadRequest])
+  }
+
+  /** 按需读取尚未加载的业务域，重复调用或已加载域自动跳过。 */
+  async function ensureDomainsLoaded(domains: DataDomain[]): Promise<void> {
+    const idle = [...new Set(domains)].filter(domain => loadStates[domain] === 'idle')
+    if (!idle.length) return
+    const jobs: Promise<unknown>[] = []
+    const batch: DataDomain[] = []
+    for (const domain of idle) {
+      if (domain === 'docs') jobs.push(ensureDocsLoaded())
+      else if (domain === 'images') jobs.push(refreshImages())
+      else if (domain === 'automation') jobs.push(ensureAutomationLoaded())
+      else if (domain === 'files') jobs.push(refreshFiles())
+      else batch.push(domain)
+    }
+    if (batch.length) jobs.push(hydrate(batch))
+    await Promise.all(jobs)
   }
 
   /** 只重试用户选择的模块，避免文件或密码库失败时刷新全部工作区。 */
@@ -709,6 +739,73 @@ export const useDataStore = defineStore('data', () => {
   const folderLifecycleVersions: Record<string, number> = {}
   const docDraftWrites = new Map<string, Promise<void>>()
   const docDraftCleanups = new Map<string, symbol>()
+  const DOC_DRAFT_DEBOUNCE_MS = 350
+  const docDraftTimers: Record<string, ReturnType<typeof setTimeout>> = {}
+  const pendingDocDrafts: Record<string, { next: DocEdit; base: Doc }> = {}
+
+  function removeLegacyLocalDocDraft(storageKey: string, id: string) {
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) return
+      const parsed = JSON.parse(raw) as Record<string, DocEdit>
+      if (!parsed || typeof parsed !== 'object' || !(id in parsed)) return
+      delete parsed[id]
+      if (Object.keys(parsed).length) localStorage.setItem(storageKey, JSON.stringify(parsed))
+      else localStorage.removeItem(storageKey)
+    } catch {
+      /* 忽略损坏或不可写的旧兼容缓存 */
+    }
+  }
+  function writeLegacyLocalDocDraftFallback(storageKey: string, id: string, edit: DocEdit) {
+    try {
+      const raw = localStorage.getItem(storageKey)
+      const parsed = raw ? (JSON.parse(raw) as Record<string, DocEdit>) : {}
+      const next = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+      next[id] = edit
+      localStorage.setItem(storageKey, JSON.stringify(next))
+    } catch {
+      /* 降级存储也不可用时保持 docDraftErrors 提示 */
+    }
+  }
+  function cancelLocalDocDraft(id: string) {
+    if (docDraftTimers[id]) {
+      clearTimeout(docDraftTimers[id])
+      delete docDraftTimers[id]
+    }
+    delete pendingDocDrafts[id]
+  }
+  function flushLocalDocDraft(id: string): Promise<void> {
+    const pending = pendingDocDrafts[id]
+    if (docDraftTimers[id]) {
+      clearTimeout(docDraftTimers[id])
+      delete docDraftTimers[id]
+    }
+    if (!pending) return Promise.resolve()
+    delete pendingDocDrafts[id]
+    return persistLocalDocDraft(id, pending.next, pending.base)
+  }
+  function flushAllLocalDocDrafts() {
+    for (const id of Object.keys(pendingDocDrafts)) void flushLocalDocDraft(id)
+  }
+  function scheduleLocalDocDraft(id: string, next: DocEdit, base: Doc) {
+    const snapshot = clone(next)
+    // 空闲时立即发起异步 IndexedDB 写入（不阻塞主线程），冷却窗口内的连续编辑合并为一次尾写。
+    if (!docDraftTimers[id]) {
+      void persistLocalDocDraft(id, snapshot, base)
+      docDraftTimers[id] = setTimeout(() => {
+        delete docDraftTimers[id]
+        if (pendingDocDrafts[id]) void flushLocalDocDraft(id)
+      }, DOC_DRAFT_DEBOUNCE_MS)
+      return
+    }
+    pendingDocDrafts[id] = { next: snapshot, base }
+    clearTimeout(docDraftTimers[id])
+    docDraftTimers[id] = setTimeout(() => {
+      delete docDraftTimers[id]
+      if (pendingDocDrafts[id]) void flushLocalDocDraft(id)
+    }, DOC_DRAFT_DEBOUNCE_MS)
+  }
+
   function trackDocDraftWrite(id: string, request: Promise<void>) {
     const pending = Promise.allSettled([docDraftWrites.get(id), request]).then(() => undefined)
     docDraftWrites.set(id, pending)
@@ -723,6 +820,9 @@ export const useDataStore = defineStore('data', () => {
     archivedDocRequests.clear()
     archivedDocIds.value = {}
     docDraftWrites.clear()
+    Object.values(docDraftTimers).forEach(clearTimeout)
+    Object.keys(docDraftTimers).forEach(id => { delete docDraftTimers[id] })
+    Object.keys(pendingDocDrafts).forEach(id => { delete pendingDocDrafts[id] })
     Object.keys(docLifecycleVersions).forEach(id => { delete docLifecycleVersions[id] })
     Object.keys(kbLifecycleVersions).forEach(id => { delete kbLifecycleVersions[id] })
     Object.keys(folderLifecycleVersions).forEach(id => { delete folderLifecycleVersions[id] })
@@ -739,34 +839,38 @@ export const useDataStore = defineStore('data', () => {
     Object.keys(saveStates).filter(key => key.startsWith('doc:')).forEach(key => { delete saveStates[key] })
     docEdits.value = loadDocEdits()
   }, { flush: 'sync' })
-  /** 保存最新本机草稿及基础版本；编辑和已确认版本推进使用同一持久化边界。 */
+  /** 保存最新本机草稿及基础版本；统一走异步 IndexedDB，仅在 IndexedDB 失败时回落 localStorage 兜底。 */
   async function persistLocalDocDraft(id: string, next: DocEdit, base: Doc): Promise<void> {
     const generation = docMemberGeneration
     const lifecycle = docLifecycleVersions[id] ?? 0
     const memberId = useSessionStore().userId || 'anonymous'
+    const storageKey = docDraftStorageKey()
     // Fresh input after restoration cancels an old deletion cleanup, even if the
     // active member changes before an earlier IndexedDB write has settled.
     docDraftCleanups.delete(`${memberId}\0${id}`)
-    try {
-      localStorage.setItem(docDraftStorageKey(), JSON.stringify(docEdits.value))
-    } catch {
-      docDraftErrors[id] = true
-    }
-    if (next.content) {
-      await trackDocDraftWrite(id, writeDocumentDraft({
-        id,
-        memberId,
-        sourceInputIds: next.sourceInputIds,
-        title: next.title ?? base.title,
-        content: next.content,
-        baseRev: next.baseRev ?? 1,
-        updatedAt: Date.now(),
-      })).then(() => { if (generation === docMemberGeneration && lifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = false })
-        .catch(() => { if (generation === docMemberGeneration && lifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = true })
-    }
+    const content = next.content ?? (next.text != null
+      ? { version: 1 as const, document: null, markdown: next.text }
+      : resolvedRichContent(base))
+    await trackDocDraftWrite(id, writeDocumentDraft({
+      id,
+      memberId,
+      sourceInputIds: next.sourceInputIds,
+      title: next.title ?? base.title,
+      content,
+      baseRev: next.baseRev ?? 1,
+      updatedAt: Date.now(),
+    })).then(() => {
+      removeLegacyLocalDocDraft(storageKey, id)
+      if (generation === docMemberGeneration && lifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = false
+    }).catch(() => {
+      if (generation === docMemberGeneration && lifecycle === (docLifecycleVersions[id] ?? 0)) {
+        docDraftErrors[id] = true
+        writeLegacyLocalDocDraftFallback(storageKey, id, next)
+      }
+    })
   }
   /**
-   * 合并一次文档编辑（title / text）并持久化；apiLive 时去抖写透后端。
+   * 合并一次文档编辑（title / text）并异步去抖持久化到 IndexedDB；apiLive 时去抖写透后端。
    *
    * <p>去抖 600ms 是「实时保存」与「别把每次按键都送上网」之间的折中：连续输入时
    * 只在停顿处发一次请求，停手不到一秒内容就已经在服务端了。
@@ -791,7 +895,7 @@ export const useDataStore = defineStore('data', () => {
       baseRev: previous?.baseRev ?? base.rev ?? 1,
     }
     docEdits.value = { ...docEdits.value, [id]: next }
-    void persistLocalDocDraft(id, next, base)
+    scheduleLocalDocDraft(id, next, base)
     docDirty[id] = true
     delete docConflicts[id]
     if (!apiLive.value) {
@@ -806,6 +910,7 @@ export const useDataStore = defineStore('data', () => {
   /** 立即写透一篇文档；飞行中再次修改会在本次响应后自动补交最新草稿。 */
   async function persistDocNow(id: string): Promise<boolean> {
     clearTimeout(docPersistTimers[id])
+    if (pendingDocDrafts[id]) void flushLocalDocDraft(id)
     if (!docs[id] && docLifecycleVersions[id]) return false
     if (docs[id]?.bodyLoaded === false) return false
     if (docConflicts[id]) return false
@@ -821,6 +926,7 @@ export const useDataStore = defineStore('data', () => {
     const requestLifecycle = docLifecycleVersions[id] ?? 0
     const isCurrentRequest = () => requestGeneration === docMemberGeneration && requestLifecycle === (docLifecycleVersions[id] ?? 0)
     const requestMember = useSessionStore().userId || 'anonymous'
+    const requestStorageKey = docDraftStorageKey()
     const request = apiPatchDoc(id, {
       sourceInputIds: captured.sourceInputIds,
       title: resolved.title,
@@ -837,13 +943,15 @@ export const useDataStore = defineStore('data', () => {
       markSaved(`doc:${id}`, true)
       const latest = docEdits.value[id]
       if (latest && JSON.stringify(latest) === JSON.stringify(captured)) {
+        cancelLocalDocDraft(id)
         const { [id]: _dropped, ...rest } = docEdits.value
         docEdits.value = rest
         docDirty[id] = false
         delete docDraftErrors[id]
-        try { localStorage.setItem(docDraftStorageKey(), JSON.stringify(docEdits.value)) } catch { /* IndexedDB remains */ }
+        removeLegacyLocalDocDraft(requestStorageKey, id)
         await removeDocumentDraft(requestMember, id).catch(() => undefined)
       } else if (latest) {
+        cancelLocalDocDraft(id)
         latest.sourceInputIds = latest.sourceInputIds?.filter(request => !captured.sourceInputIds?.includes(request))
         latest.baseRev = saved.rev ?? (captured.baseRev ?? 1) + 1
         // 第一版已落库，后续输入的草稿必须记住新基线；否则补交失败后刷新会误判为协同冲突。
@@ -875,7 +983,7 @@ export const useDataStore = defineStore('data', () => {
   /** 是否有还没写透后端的本地编辑。 */
   const docPending = (id: string) => docDirty[id] === true
 
-  /** 从 IndexedDB 找回浏览器草稿；版本落后时先进入冲突处理，不自动覆盖服务器。 */
+  /** 从 IndexedDB 找回浏览器草稿；旧 localStorage 草稿会平滑迁移至 IndexedDB 后清理。 */
   async function restoreDocumentDraft(id: string): Promise<boolean> {
     if (docs[id]?.bodyLoaded === false && !(await ensureDocLoaded(id))) return false
     const restoreGeneration = docMemberGeneration
@@ -883,6 +991,7 @@ export const useDataStore = defineStore('data', () => {
     const editSequence = docEditSequences[id] ?? 0
     const restoreSequence = docRestoreSequences[id] = (docRestoreSequences[id] ?? 0) + 1
     const memberId = useSessionStore().userId || 'anonymous'
+    const storageKey = docDraftStorageKey()
     const legacy = docEdits.value[id]
     const base = docs[id] ?? emptyDoc(id)
     let draft: DocumentDraft | null
@@ -893,7 +1002,10 @@ export const useDataStore = defineStore('data', () => {
         baseRev: legacy.baseRev ?? base.rev ?? 1, updatedAt: Date.now(),
       }
       await trackDocDraftWrite(id, writeDocumentDraft(draft))
-        .then(() => { if (restoreGeneration === docMemberGeneration && restoreLifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = false })
+        .then(() => {
+          removeLegacyLocalDocDraft(storageKey, id)
+          if (restoreGeneration === docMemberGeneration && restoreLifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = false
+        })
         .catch(() => { if (restoreGeneration === docMemberGeneration && restoreLifecycle === (docLifecycleVersions[id] ?? 0)) docDraftErrors[id] = true })
     } else {
       draft = await readDocumentDraft(memberId, id).catch(() => null)
@@ -905,11 +1017,12 @@ export const useDataStore = defineStore('data', () => {
     const sameAsServer = JSON.stringify(draft.content) === JSON.stringify(resolvedRichContent(base))
       && draft.title === base.title
     if (sameAsServer) {
+      cancelLocalDocDraft(id)
       const { [id]: _dropped, ...rest } = docEdits.value
       docEdits.value = rest
       docDirty[id] = false
       delete docDraftErrors[id]
-      try { localStorage.setItem(docDraftStorageKey(), JSON.stringify(rest)) } catch { /* 正文已经落库 */ }
+      removeLegacyLocalDocDraft(storageKey, id)
       await removeDocumentDraft(memberId, id).catch(() => undefined)
       return false
     }
@@ -918,7 +1031,6 @@ export const useDataStore = defineStore('data', () => {
       [id]: { sourceInputIds: draft.sourceInputIds, title: draft.title, text: draft.content.markdown, content: draft.content, baseRev: draft.baseRev },
     }
     docDirty[id] = true
-    try { localStorage.setItem(docDraftStorageKey(), JSON.stringify(docEdits.value)) } catch { docDraftErrors[id] = true }
     if ((base.rev ?? 1) !== draft.baseRev) {
       docConflicts[id] = base
       markSaved(`doc:${id}`, false)
@@ -947,9 +1059,11 @@ export const useDataStore = defineStore('data', () => {
     // 否则编辑器会因为文本换了个写法而重灌一次内容，光标白跳。
     const remoteMarkdown = resolvedRichContent(doc).markdown
     if (override && override.text != null && override.text !== remoteMarkdown) {
+      cancelLocalDocDraft(doc.id)
       const { [doc.id]: _dropped, ...rest } = docEdits.value
       docEdits.value = rest
-      localStorage.setItem(docDraftStorageKey(), JSON.stringify(docEdits.value))
+      removeLegacyLocalDocDraft(docDraftStorageKey(), doc.id)
+      void removeDocumentDraft(useSessionStore().userId || 'anonymous', doc.id).catch(() => undefined)
     }
     return true
   }
@@ -970,12 +1084,13 @@ export const useDataStore = defineStore('data', () => {
   async function useServerDoc(id: string): Promise<boolean> {
     const remote = docConflicts[id]
     if (!remote) return false
+    cancelLocalDocDraft(id)
     docs[id] = remote
     const { [id]: _dropped, ...rest } = docEdits.value
     docEdits.value = rest
     docDirty[id] = false
     delete docConflicts[id]
-    try { localStorage.setItem(docDraftStorageKey(), JSON.stringify(docEdits.value)) } catch { /* 已有云端版本 */ }
+    removeLegacyLocalDocDraft(docDraftStorageKey(), id)
     await removeDocumentDraft(useSessionStore().userId || 'anonymous', id).catch(() => undefined)
     markSaved(`doc:${id}`, true)
     return true
@@ -1341,11 +1456,13 @@ export const useDataStore = defineStore('data', () => {
   /** Only after server confirmation: cancel queued saves and invalidate in-flight replies. */
   function clearDeletedDocuments(ids: Iterable<string>) {
     const member = useSessionStore().userId || 'anonymous'
+    const storageKey = docDraftStorageKey()
     const edits = { ...docEdits.value }
     for (const id of ids) {
       const cleanupKey = `${member}\0${id}`, cleanup = Symbol()
       docDraftCleanups.set(cleanupKey, cleanup)
       docLifecycleVersions[id] = (docLifecycleVersions[id] ?? 0) + 1
+      cancelLocalDocDraft(id)
       clearTimeout(docPersistTimers[id])
       delete docPersistTimers[id]
       docSavePromises[id] = undefined
@@ -1357,6 +1474,7 @@ export const useDataStore = defineStore('data', () => {
       delete docDraftErrors[id]
       delete docLoadErrors[id]
       delete saveStates[`doc:${id}`]
+      removeLegacyLocalDocDraft(storageKey, id)
       // A local write already opening IndexedDB may finish after deletion. Remove its
       // durable draft only after all writes started before confirmation have settled.
       void (docDraftWrites.get(id) ?? Promise.resolve())
@@ -1369,7 +1487,6 @@ export const useDataStore = defineStore('data', () => {
         }).catch(() => undefined)
     }
     docEdits.value = edits
-    try { localStorage.setItem(docDraftStorageKey(), JSON.stringify(edits)) } catch { /* Server deletion is already confirmed. */ }
   }
 
   /** 重命名文件夹；apiLive 时写透后端。 */
@@ -2127,6 +2244,8 @@ export const useDataStore = defineStore('data', () => {
 
   /** 刷新工作区前等待所有任务、文档写入；失败保留页面与草稿。 */
   async function flushWorkspace(): Promise<boolean> {
+    flushActiveEditors()
+    await Promise.all(Object.keys(pendingDocDrafts).map(flushLocalDocDraft))
     const taskIds = Object.keys(taskDrafts.value)
     await Promise.all(taskIds.map(flushTask))
     if (taskIds.some(id => taskSaveState(id) === 'error')) return false
@@ -3173,10 +3292,10 @@ export const useDataStore = defineStore('data', () => {
   return {
     today, areas, projects, tasks, kbs, docs, archivedDocIds, autos, files, imgs, vault,
     schedule, suggestions, goals, myGroups, apiLive, taskLoadState, taskLoadError, taskSnapshotReady,
-    fileLoadState, fileLoadError, loadStates, loadErrors, recoveringDomains, hydrate, retryDomain,
+    fileLoadState, fileLoadError, loadStates, loadErrors, recoveringDomains, hydrate, ensureDomainsLoaded, retryDomain,
     areaById, projectById, taskById, tasksByProject, kbById, docById,
     isDocArchived, archivedDocsOf, areaColor,
-    docEdits, docConflicts, docDraftErrors, setDocEdit, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
+    docEdits, docConflicts, docDraftErrors, setDocEdit, flushLocalDocDraft, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
     useServerDoc, saveDocConflictCopy,
     applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,

@@ -40,7 +40,7 @@ const MarkdownEditor = defineAsyncComponent({
   loader: () => import('@/components/ui/MarkdownEditor.vue'),
   loadingComponent: defineComponent({ setup: () => () => h('div', { 'aria-busy': 'true', class: 'wao-read-placeholder' }) }),
 })
-const noteEditor = ref<{ toggleTaskList?: () => void; chooseImage?: () => void; chooseAttachment?: () => void; finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
+const noteEditor = ref<{ flush?: () => void; toggleTaskList?: () => void; chooseImage?: () => void; chooseAttachment?: () => void; finishNoteUploads?: () => Promise<boolean>; hasNoteUploads?: () => boolean; drawingPosition?: () => number | undefined; insertNoteDrawing?: (position: number, attrs: Record<string,string>) => boolean; focusNoteBody?: () => void; currentContent?: () => RichDocContent | null; focusImageReference?: (index: number) => boolean; renameImageAt?: (index: number, event: MouseEvent) => boolean; dismissTransientUi?: () => boolean; removeImageAt: (index: number) => boolean; insertTextAtSelection: (text: string, deleteBefore?: number) => boolean; appendPlainText: (text: string) => boolean; insertImages?: (files: File[]) => void } | null>(null)
 const data = useDataStore()
 const session = useSessionStore()
 const writingWidth = useNoteWritingWidth()
@@ -378,6 +378,7 @@ const exitSaveButton = ref<HTMLButtonElement>()
 const exitDiscardButton = ref<HTMLButtonElement>()
 let exitReturnFocus: HTMLElement | null = null
 async function requestExit() {
+  noteEditor.value?.flush?.()
   if (exitOpen.value) return
   exitReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   exitOpen.value = true
@@ -405,6 +406,7 @@ function exitKeys(event: KeyboardEvent) {
   }
 }
 async function saveAndExit() {
+  noteEditor.value?.flush?.()
   if (saving.value) return
   if (!canSave.value) { error.value = '正文为空或尚在加载，请完成内容后再保存'; return }
   await save(true)
@@ -520,6 +522,7 @@ async function performSave(explicit: boolean) {
       await nextTick()
     } finally { finishingUploads.value = false }
   }
+  noteEditor.value?.flush?.()
   const polishOnly = !!props.note && polishChanged.value && !contentDirty.value
   const current = polishOnly ? undefined : noteEditor.value?.currentContent?.()
   if (current) { content.value = current; text.value = current.markdown }

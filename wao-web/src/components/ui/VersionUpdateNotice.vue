@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFeatureExperience } from '@/composables/featureExperience'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
@@ -22,7 +22,7 @@ import {
 import { CURRENT_RELEASE } from '@/data/featureCatalog'
 import { releaseJustUpdated } from '@/composables/releaseUpdateState'
 import ReleaseUpdateContent from '@/components/release/ReleaseUpdateContent.vue'
-import ReleaseGuideDialog from '@/components/release/ReleaseGuideDialog.vue'
+const ReleaseGuideDialog = defineAsyncComponent(() => import('@/components/release/ReleaseGuideDialog.vue'))
 import type { ReleaseEdition, ReleaseHighlight } from '@/types/featureExplorer'
 import {
   reloadToLatestVersion,

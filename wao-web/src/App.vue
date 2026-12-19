@@ -15,15 +15,15 @@ import WebScreenshotHost from '@/components/screenshot/WebScreenshotHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
 import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
 import { restJourneyRequested } from '@/composables/restJourney'
-import RestEntryTransition from '@/components/relax/RestEntryTransition.vue'
 import { writingJourneyRequested } from '@/composables/writingJourney'
-import WritingEntryTransition from '@/components/home/WritingEntryTransition.vue'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
 const presence = usePresence()
 let stopPresence: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
 const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
 const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
+const RestEntryTransition = defineAsyncComponent(() => import('@/components/relax/RestEntryTransition.vue'))
+const WritingEntryTransition = defineAsyncComponent(() => import('@/components/home/WritingEntryTransition.vue'))
 const { effective } = useTheme()
 const componentTheme = computed(() => ({
   algorithm: effective.value === 'dark' ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,

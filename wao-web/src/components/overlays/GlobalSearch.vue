@@ -64,6 +64,7 @@ watch([q, scope], async () => {
 const inputEl = ref<HTMLInputElement | null>(null)
 onMounted(() => {
   void nav.loadMenus()
+  void data.ensureDomainsLoaded?.(['files'])
   void nextTick(() => nextTick(() => inputEl.value?.focus()))
 })
 

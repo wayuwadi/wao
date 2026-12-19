@@ -1,4 +1,5 @@
 import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { flushActiveEditors } from '@/utils/editorFlushRegistry'
 import { provideContentTabClose } from './contentTabClose'
 import { useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
@@ -117,6 +118,7 @@ export function useShortcuts() {
     // 这条必须早于输入框判断，确保光标在 Tiptap、textarea 或 input 内时同样生效。
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
+      flushActiveEditors()
       return
     }
     // ⌘/Ctrl+W：关闭当前页签，替代关闭浏览器标签页。

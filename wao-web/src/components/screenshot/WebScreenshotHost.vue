@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted } from 'vue'
-import ScreenshotOverlay from './ScreenshotOverlay.vue'
-import PinResizeHandles from './PinResizeHandles.vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted } from 'vue'
+const ScreenshotOverlay = defineAsyncComponent(() => import('./ScreenshotOverlay.vue'))
+const PinResizeHandles = defineAsyncComponent(() => import('./PinResizeHandles.vue'))
 import type { WebPinItem } from '@/composables/screenshotCapture'
 import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import { uploadReferenceImage } from '@/api/referenceImages'

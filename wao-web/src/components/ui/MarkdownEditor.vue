@@ -82,6 +82,7 @@ import WaoButton from './WaoButton.vue'
 import { createDrawing, fetchDrawing, fetchDrawings, type DrawingFileSummary } from '@/api/drawings'
 import type { FileItem, RichDocContent, RichDocNode } from '@/types'
 import { copyText } from '@/utils/clipboard'
+import { registerEditorFlush } from '@/utils/editorFlushRegistry'
 import { Callout, Column, createColumns, createDocumentTable, createResourceCards, MermaidBlock } from './richEditorExtensions'
 import { IndentableBulletList, IndentableOrderedList, IndentableTaskList, ListIndentAttributes } from './listIndentExtensions'
 import { LIST_TYPES, listIndent } from '@/utils/listIndent'
@@ -884,12 +885,91 @@ function restorePolish() {
   } catch { /* 无效缓存不覆盖正文。 */ }
 }
 const editorReady = ref(!props.advanced)
+const SERIALIZE_DEBOUNCE_MS = 350
+const METRICS_DEBOUNCE_MS = 200
+let serializeTimer: ReturnType<typeof setTimeout> | null = null
+let metricsTimer: ReturnType<typeof setTimeout> | null = null
+let hasPendingEmit = false
+let hasPendingMetrics = false
+let applyingExternal = false
+
 const characterCount = ref(0)
 function updateCharacterCount(e: Editor) {
   // 从正文读取，避免把 Markdown 标记、图片地址和附件元数据计入创作量。
   characterCount.value = countCharacters(e.state.doc.textContent)
   emit('character-count', characterCount.value)
 }
+
+function flushPendingMetrics(target: Editor | null | undefined = editor.value) {
+  if (metricsTimer != null) {
+    clearTimeout(metricsTimer)
+    metricsTimer = null
+  }
+  if (!hasPendingMetrics) return
+  hasPendingMetrics = false
+  if (!target || target.isDestroyed) return
+  refreshImageReferences(target)
+  updateCharacterCount(target)
+}
+
+function scheduleMetricsRefresh(target: Editor) {
+  hasPendingMetrics = true
+  if (metricsTimer != null) clearTimeout(metricsTimer)
+  metricsTimer = setTimeout(() => {
+    metricsTimer = null
+    flushPendingMetrics(target)
+  }, METRICS_DEBOUNCE_MS)
+}
+
+function flushPendingUpdate(allowWhenReadonly = false) {
+  if (serializeTimer != null) {
+    clearTimeout(serializeTimer)
+    serializeTimer = null
+  }
+  if (!hasPendingEmit) return
+  hasPendingEmit = false
+  const e = editor.value
+  if (!e || e.isDestroyed || !editorReady.value || (!allowWhenReadonly && props.readonly)) return
+  const markdown = e.getMarkdown()
+  const document = e.getJSON() as RichDocNode
+  emit('update:modelValue', markdown)
+  emit('update:document', document)
+  emit('content-change', { version: 1, document, markdown })
+}
+
+function scheduleSerialize() {
+  hasPendingEmit = true
+  if (serializeTimer != null) clearTimeout(serializeTimer)
+  serializeTimer = setTimeout(() => {
+    serializeTimer = null
+    flushPendingUpdate()
+  }, SERIALIZE_DEBOUNCE_MS)
+}
+
+/** 立即将待去抖的序列化与统计结果刷出，供失焦/切后台/切文档/手动保存/卸载调用。 */
+function flush() {
+  flushPendingUpdate()
+  flushPendingMetrics()
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') flush()
+}
+
+const unregisterEditorFlush = registerEditorFlush(flush)
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', flush)
+})
+// 必须在 useEditor() 之前注册卸载钩子，确保在 Tiptap 销毁实例前将去抖中的正文立即刷出。
+onBeforeUnmount(() => {
+  flush()
+  unregisterEditorFlush()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pagehide', flush)
+  if (serializeTimer != null) { clearTimeout(serializeTimer); serializeTimer = null }
+  if (metricsTimer != null) { clearTimeout(metricsTimer); metricsTimer = null }
+})
 const toolbarOpen = ref(false)
 const toolbarHost = ref<HTMLElement>()
 function closeFloatingToolbar() {
@@ -1299,7 +1379,17 @@ const editor = useEditor({
     if (transaction.docChanged && props.sketchPosition != null) {
       emit('sketch-position', transaction.mapping.map(props.sketchPosition, -1))
     }
-    if (transaction.docChanged) { refreshImageReferences(e); updateCharacterCount(e); scheduleFindRefresh() }
+    if (transaction.docChanged) {
+      if (applyingExternal) {
+        if (metricsTimer != null) { clearTimeout(metricsTimer); metricsTimer = null }
+        hasPendingMetrics = false
+        refreshImageReferences(e)
+        updateCharacterCount(e)
+      } else {
+        scheduleMetricsRefresh(e)
+      }
+      scheduleFindRefresh()
+    }
   },
   onUpdate: ({ editor: e }) => {
     tableMenu.value = null
@@ -1308,11 +1398,7 @@ const editor = useEditor({
     // 后续输入已经推进正文，不能在失焦时恢复输入前暂存的外部快照。
     pendingExternal = null
     pendingExternalDocument = null
-    const markdown = e.getMarkdown()
-    const document = e.getJSON() as RichDocNode
-    emit('update:modelValue', markdown)
-    emit('update:document', document)
-    emit('content-change', { version: 1, document, markdown })
+    scheduleSerialize()
     syncSelectionControls(e)
     scheduleMeasure()
     updateSlashMenu(e)
@@ -1323,7 +1409,10 @@ const editor = useEditor({
     emit('caret-line', caretLine(e))
     syncSelectionControls(e)
   },
-  onBlur: () => flushExternal(),
+  onBlur: () => {
+    flush()
+    flushExternal()
+  },
 })
 
 function refreshImageReferences(e: Editor) {
@@ -1403,6 +1492,7 @@ function runTableAction(command: TableCommand) {
   e.chain().focus()[command]().run()
   e.view.dispatch(closeHistory(e.state.tr))
   hideSelectionMenu()
+  flushPendingUpdate()
 }
 
 /** 右键以实际命中的单元格为目标；在已有多选范围内右键保留整组选区。 */
@@ -1717,6 +1807,7 @@ async function applyPolish() {
     .insertContentAt({ from: dialog.from, to: dialog.to }, replacement, options)
     .run()
   if(props.noteAiOrigin && dialog.requestId) emit('ai-applied', dialog.requestId)
+  flushPendingUpdate()
   persistPolish(null)
   polishDialog.value = null
 }
@@ -1910,6 +2001,7 @@ function saveLink() {
     dialog.error = '链接没有写入，请重试'
     return
   }
+  flushPendingUpdate()
   linkDialog.value = null
 }
 
@@ -2280,6 +2372,7 @@ function setImageScale(percent: 25 | 50 | 75 | 100) {
   imageWidthInput.value = ''
   imageHeightInput.value = ''
   imageSizeError.value = ''
+  flushPendingUpdate()
 }
 
 const imageRotating = ref(false)
@@ -2310,6 +2403,7 @@ async function rotateSelectedImage(clockwise: boolean) {
     }
     const attrs = { ...current.attrs, src: url, width: null, height: null }
     e.view.dispatch(e.state.tr.setNodeMarkup(mappedPosition, undefined, attrs))
+    flushPendingUpdate()
   } catch (error) { imageSizeError.value = error instanceof Error ? error.message : '旋转失败，请重试' }
   finally { e.off('transaction', track); imageRotating.value = false }
 }
@@ -2328,6 +2422,7 @@ function applyImageDimensions() {
   updateImageSizes(parsedWidth, typeof parsedWidth === 'string' ? null : parsedHeight)
   selectedImageScale.value = null
   imageSizeError.value = ''
+  flushPendingUpdate()
 }
 
 function clearImageSize() {
@@ -2338,6 +2433,7 @@ function clearImageSize() {
   imageWidthInput.value = ''
   imageHeightInput.value = ''
   imageSizeError.value = ''
+  flushPendingUpdate()
 }
 
 function applyImageDescription() {
@@ -2529,6 +2625,7 @@ function insertMermaid(type: 'flowchart' | 'sequence' | 'mindmap' = 'flowchart')
 
 function insertTable() {
   editor.value?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+  flushPendingUpdate()
 }
 
 function insertLinkCard() {
@@ -3545,7 +3642,9 @@ function insertArticleImageAtStart(url: string): boolean {
   const range = first?.type.name === 'image' && generatedCoverUrls.has(String(first.attrs.src))
     ? { from: 0, to: first.nodeSize } : 0
   generatedCoverUrls.add(url)
-  return e.commands.insertContentAt(range, { type: 'image', attrs: { src: url, alt: '文章总览图', width: '50%', height: null, align: 'left' } }, { updateSelection: false })
+  const inserted = e.commands.insertContentAt(range, { type: 'image', attrs: { src: url, alt: '文章总览图', width: '50%', height: null, align: 'left' } }, { updateSelection: false })
+  if (inserted) flushPendingUpdate()
+  return inserted
 }
 
 function currentArticleImage(): string | null {
@@ -3565,6 +3664,20 @@ function articleText(): string { return editor.value?.state.doc.textContent ?? '
  */
 let pendingExternal: string | null = null
 let pendingExternalDocument: RichDocNode | null = null
+function setExternalContent(e: Editor, content: string | RichDocNode, options?: { contentType?: 'markdown' }) {
+  if (serializeTimer != null) { clearTimeout(serializeTimer); serializeTimer = null }
+  hasPendingEmit = false
+  applyingExternal = true
+  try {
+    if (options?.contentType === 'markdown' && typeof content === 'string') {
+      e.commands.setContent(content, { contentType: 'markdown', emitUpdate: false })
+    } else {
+      e.commands.setContent(content, { emitUpdate: false })
+    }
+  } finally {
+    applyingExternal = false
+  }
+}
 function applyExternal(next: string) {
   const e = editor.value
   // 相等也是最新值的确认，必须作废此前暂存的旧值。
@@ -3575,7 +3688,7 @@ function applyExternal(next: string) {
     return
   }
   invalidateExternalUploads()
-  e.commands.setContent(next, { contentType: 'markdown', emitUpdate: false })
+  setExternalContent(e, next, { contentType: 'markdown' })
 }
 function applyExternalDocument(next: RichDocNode | null) {
   const e = editor.value
@@ -3586,7 +3699,7 @@ function applyExternalDocument(next: RichDocNode | null) {
     return
   }
   invalidateExternalUploads()
-  e.commands.setContent(repairFilePathLinks(editorBlockImages(next)), { emitUpdate: false })
+  setExternalContent(e, repairFilePathLinks(editorBlockImages(next)))
 }
 /** 失焦时把输入期间错过的外部更新补灌回来。 */
 function flushExternal() {
@@ -3595,7 +3708,7 @@ function flushExternal() {
   if (nextDocument && editor.value && JSON.stringify(nextDocument) === JSON.stringify(props.document)
     && JSON.stringify(nextDocument) !== JSON.stringify(editor.value.getJSON())) {
     invalidateExternalUploads()
-    editor.value.commands.setContent(repairFilePathLinks(editorBlockImages(nextDocument)), { emitUpdate: false })
+    setExternalContent(editor.value, repairFilePathLinks(editorBlockImages(nextDocument)))
     pendingExternal = null
     return
   }
@@ -3603,13 +3716,15 @@ function flushExternal() {
   pendingExternal = null
   if (next != null && next === props.modelValue && editor.value && next !== editor.value.getMarkdown()) {
     invalidateExternalUploads()
-    editor.value.commands.setContent(next, { contentType: 'markdown', emitUpdate: false })
+    setExternalContent(editor.value, next, { contentType: 'markdown' })
   }
 }
 /** Explicit send acknowledgement; never discard text typed while the request was pending. */
 function clearSentContent(expected: string): boolean {
   const e = editor.value
   if (!e || e.getMarkdown() !== expected) return false
+  if (serializeTimer != null) { clearTimeout(serializeTimer); serializeTimer = null }
+  hasPendingEmit = false
   pendingExternal = null
   pendingExternalDocument = null
   invalidateExternalUploads()
@@ -3675,13 +3790,15 @@ function currentContent(): RichDocContent | null {
 function toggleTaskList() {
   editor.value?.chain().focus().toggleTaskList().run()
 }
-defineExpose({ toggleTaskList, chooseImage, chooseAttachment: () => filePicker.value?.click(), finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
+defineExpose({ flush, toggleTaskList, chooseImage, chooseAttachment: () => filePicker.value?.click(), finishNoteUploads, hasNoteUploads: () => pendingUploads.value.length > 0, drawingPosition, insertNoteDrawing, focusNoteBody, currentContent, hasPendingUploads, dismissTransientUi, clearSentContent, appendMarkdown, copyFormatted, removeImageAt, insertTextAtSelection, appendPlainText, focusSearch, openSearch, positionAtPoint, focusImageReference, renameImageAt, insertImages })
 watch(() => props.modelValue, applyExternal)
 watch(() => props.document, applyExternalDocument, { deep: true })
 watch(
   () => props.readonly,
   // 只读切换不是正文修改；不能回发 content-change 把父组件的保存中状态重置为 idle。
-  (ro) => {
+  // 但若切换为只读前仍有未去抖刷出的编辑，需立即刷出避免草稿丢失。
+  (ro, wasReadonly) => {
+    if (ro && !wasReadonly) flushPendingUpdate(true)
     closeTableMenu()
     if (ro) { slashOpen.value = false; slashFromInput.value = false; blockInsertPosition.value = null }
     editor.value?.setEditable(!ro, false)

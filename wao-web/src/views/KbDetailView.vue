@@ -61,6 +61,7 @@ import {
   apiPatchDocTemplate,
   fetchDocTemplates,
 } from '@/api/board'
+import { flushActiveEditors } from '@/utils/editorFlushRegistry'
 import type { Doc, DocLink, DocTemplate, FileItem, RichDocContent } from '@/types'
 // 异步加载，理由同 TaskDrawer：ProseMirror 不进首屏包。
 const KnowledgeDrawing = defineAsyncComponent(() => import('@/views/DrawingsView.vue'))
@@ -73,6 +74,7 @@ const props = withDefaults(defineProps<{ navigationHidden?: boolean; narrow?: bo
 })
 // 同库跳转会先替换内嵌编辑器，须在切换 docId 前等待当前画板或表格保存。
 async function flushEmbeddedEditor() {
+  documentEditor.value?.flush?.()
   if (drawingEditor.value) await drawingEditor.value.flush()
   else await sheetEditor.value?.flush()
 }
@@ -542,6 +544,7 @@ watch([docId, () => data.loadStates.docs,
 }, { immediate: true })
 
 function flushCurrentDoc() {
+  documentEditor.value?.flush?.()
   if (docId.value && data.docPending(docId.value)) void data.persistDocNow(docId.value)
 }
 function onVisibilityChange() {
@@ -841,6 +844,7 @@ function closeTemplateManager() {
   templateManagerOpen.value = false
 }
 function finishTemplateEdit() {
+  flushActiveEditors()
   if (!mayLeaveTemplateEdit()) return
   editingTemplateId.value = null
 }
@@ -868,6 +872,7 @@ function onTemplateContentChange(value: RichDocContent) {
   editTemplateForm.content = value.markdown
 }
 async function saveTemplateMeta(template: DocTemplate) {
+  flushActiveEditors()
   if (!editTemplateForm.name.trim()
     || editingTemplateSaving.value
     || templateEditState.value === 'conflict') return
@@ -1249,6 +1254,7 @@ async function persistNodeMove() {
       for (const child of children.get(key) ?? []) pending.push(child)
     }
     for (const id of descendants) {
+      if (id === docId.value) documentEditor.value?.flush?.()
       if (data.docPending(id) && (!(await data.persistDocNow(id)) || data.docPending(id))) {
         throw new Error('请先完成文档保存，再重试移动目录')
       }
@@ -1457,6 +1463,7 @@ async function onUploadFile(file: File, done: (item: FileItem | null) => void) {
   done(item)
 }
 async function retryDocSave() {
+  documentEditor.value?.flush?.()
   if (docId.value && !(await data.persistDocNow(docId.value))) {
     const reason = data.saveState(`doc:${docId.value}`).errorMessage
     toast(reason ? `${reason}；本机草稿保持完整` : '仍未保存到服务器，本机草稿保持完整', 'ri-error-warning-line')

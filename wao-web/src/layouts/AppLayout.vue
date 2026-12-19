@@ -7,7 +7,7 @@ import { isMobileDevice, useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
 const { keyboardOpen } = useMobileVisualViewport()
-import { computed, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, provide, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { withoutTaskLocation } from '@/utils/taskLocation'
 import TabWorkspace from '@/components/tabs/TabWorkspace.vue'
@@ -20,23 +20,24 @@ import UploadQueueStatus from '@/components/files/UploadQueueStatus.vue'
 import DataLoadStatus from '@/components/ui/DataLoadStatus.vue'
 import { pageDataDomains } from '@/utils/pageDataDomains'
 import MobileShellMenu from '@/components/nav/MobileShellMenu.vue'
-import TaskAlarmDialog from '@/components/task/TaskAlarmDialog.vue'
 import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import { provideTaskAlarms } from '@/composables/taskAlarms'
-import TaskDrawer from '@/components/task/TaskDrawer.vue'
-import NewTaskModal from '@/components/overlays/NewTaskModal.vue'
-import QuickNotePopover from '@/components/overlays/QuickNotePopover.vue'
 import GlobalToolsMenu from '@/components/nav/GlobalToolsMenu.vue'
 import QuietCompanionHost from '@/components/companions/QuietCompanionHost.vue'
-import NewProjectModal from '@/components/overlays/NewProjectModal.vue'
-import GlobalSearch from '@/components/overlays/GlobalSearch.vue'
-import Celebration from '@/components/overlays/CelebrationOverlay.vue'
 import SiteFooter from '@/components/SiteFooter.vue'
-import ShortcutsHelp from '@/components/overlays/ShortcutsHelp.vue'
-import AiAssistantPanel from '@/components/assistant/AiAssistantPanel.vue'
-import FloatingChat from '@/components/chat/FloatingChat.vue'
 import PageSectionNav from '@/components/navigation/PageSectionNav.vue'
 import ReleaseHighlightsHost from '@/components/release/ReleaseHighlightsHost.vue'
+// 重型浮层、抽屉与弹窗按需异步加载，首次打开时再挂载，降低首屏主包体积与解析耗时。
+const TaskAlarmDialog = defineAsyncComponent(() => import('@/components/task/TaskAlarmDialog.vue'))
+const TaskDrawer = defineAsyncComponent(() => import('@/components/task/TaskDrawer.vue'))
+const NewTaskModal = defineAsyncComponent(() => import('@/components/overlays/NewTaskModal.vue'))
+const QuickNotePopover = defineAsyncComponent(() => import('@/components/overlays/QuickNotePopover.vue'))
+const NewProjectModal = defineAsyncComponent(() => import('@/components/overlays/NewProjectModal.vue'))
+const GlobalSearch = defineAsyncComponent(() => import('@/components/overlays/GlobalSearch.vue'))
+const Celebration = defineAsyncComponent(() => import('@/components/overlays/CelebrationOverlay.vue'))
+const ShortcutsHelp = defineAsyncComponent(() => import('@/components/overlays/ShortcutsHelp.vue'))
+const AiAssistantPanel = defineAsyncComponent(() => import('@/components/assistant/AiAssistantPanel.vue'))
+const FloatingChat = defineAsyncComponent(() => import('@/components/chat/FloatingChat.vue'))
 import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/config/nav'
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
@@ -371,7 +372,79 @@ watch(
   { immediate: true },
 )
 
-/** 大体量文档只在会展示文档的路由按需读取；任务抽屉与搜索各自在打开时触发。 */
+/** 首次打开后再挂载可保活的浮层，兼顾首屏轻量与收起后保留输入草稿。 */
+const chatEverOpened = ref(false)
+const assistantEverOpened = ref(false)
+const quickNoteEverOpened = ref(false)
+const assistantMounted = ref(false)
+const quickNoteMounted = ref(false)
+const newTaskMounted = ref(false)
+let pendingAssistantScreenshot: File | null = null
+let pendingTaskScreenshot: unknown = null
+const pendingQuickNoteImages: File[] = []
+
+watch(
+  () => [route.query.chat, route.query.review] as const,
+  ([chat, review]) => {
+    if (chat === '1' || typeof review === 'string') {
+      ui.openChat(typeof review === 'string' ? review : undefined)
+    }
+  },
+  { immediate: true },
+)
+watch(() => ui.chatOpen, (open) => { if (open) chatEverOpened.value = true }, { immediate: true })
+watch(() => ui.assistantOpen, (open) => { if (open) assistantEverOpened.value = true }, { immediate: true })
+watch(() => ui.modal === 'note', (open) => { if (open) quickNoteEverOpened.value = true }, { immediate: true })
+watch(() => session.currentUser.id, () => {
+  pendingAssistantScreenshot = null
+  pendingTaskScreenshot = null
+  pendingQuickNoteImages.length = 0
+  if (ui.modal !== 'note') {
+    quickNoteEverOpened.value = false
+    quickNoteMounted.value = false
+  }
+})
+
+function onAssistantMounted() {
+  assistantMounted.value = true
+  const file = pendingAssistantScreenshot
+  pendingAssistantScreenshot = null
+  if (file) window.dispatchEvent(new CustomEvent('wao-assistant-screenshot', { detail: file, cancelable: true }))
+}
+function onQuickNoteMounted() {
+  quickNoteMounted.value = true
+  const files = pendingQuickNoteImages.splice(0)
+  for (const file of files) window.dispatchEvent(new CustomEvent('wao-quick-note-image', { detail: file }))
+}
+function onNewTaskMounted() {
+  newTaskMounted.value = true
+  const detail = pendingTaskScreenshot
+  pendingTaskScreenshot = null
+  if (detail != null) window.dispatchEvent(new CustomEvent('wao-task-screenshot', { detail, cancelable: true }))
+}
+function onPreMountAssistantScreenshot(event: Event) {
+  if (assistantMounted.value || event.defaultPrevented || ui.assistantDraft) return
+  const file = (event as CustomEvent<unknown>).detail
+  if (!(file instanceof File) || file.type !== 'image/png') return
+  event.preventDefault()
+  pendingAssistantScreenshot = file
+  assistantEverOpened.value = true
+  ui.openAssistant()
+}
+function onPreMountTaskScreenshot(event: Event) {
+  if (newTaskMounted.value || event.defaultPrevented || ui.modal !== 'task') return
+  event.preventDefault()
+  pendingTaskScreenshot = (event as CustomEvent<unknown>).detail
+}
+function onPreMountQuickNoteImage(event: Event) {
+  if (quickNoteMounted.value) return
+  const file = (event as CustomEvent<unknown>).detail
+  if (!(file instanceof File)) return
+  pendingQuickNoteImages.push(file)
+  quickNoteEverOpened.value = true
+}
+
+/** 大体量或低频领域按路由与浮层按需读取，避免首屏全量拉取。 */
 function needsDocs() {
   return (
     route.name === 'project' ||
@@ -387,11 +460,17 @@ function needsDocs() {
   )
 }
 function ensureVisibleHeavyDomains() {
-  if (needsDocs()) void data.ensureDocsLoaded()
+  const needed: import('@/stores/data').DataDomain[] = []
+  if (needsDocs()) needed.push('docs')
+  if (route.meta.module === 'files' || !!ui.openTaskId || ui.searchOpen) needed.push('files')
+  if (route.meta.module === 'vault' || route.meta.module === 'calendar') needed.push('vault')
+  if (needed.length) void data.ensureDomainsLoaded(needed)
 }
-watch(() => [route.name, route.meta.module, ...floatingTabs.keys], ensureVisibleHeavyDomains, {
-  immediate: true,
-})
+watch(
+  () => [route.name, route.meta.module, ...floatingTabs.keys, !!ui.openTaskId, ui.searchOpen],
+  ensureVisibleHeavyDomains,
+  { immediate: true },
+)
 
 watch(
   () => nav.builtinMenus.map((menu) => `${menu.id}|${menu.label}|${menu.icon}`).join('\n'),
@@ -536,6 +615,9 @@ watch([() => session.account?.accountId, () => session.userId, () => session.rec
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('wao-assistant-screenshot', onPreMountAssistantScreenshot)
+  window.addEventListener('wao-task-screenshot', onPreMountTaskScreenshot)
+  window.addEventListener('wao-quick-note-image', onPreMountQuickNoteImage)
   void session.refreshDirectory()
   void preferences.load()
   // 接入真实 /api；任务域会独立暴露加载 / 失败状态，不用 fixtures 冒充用户数据。
@@ -545,7 +627,12 @@ onMounted(async () => {
   )
   openLocatedTask()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('wao-assistant-screenshot', onPreMountAssistantScreenshot)
+  window.removeEventListener('wao-task-screenshot', onPreMountTaskScreenshot)
+  window.removeEventListener('wao-quick-note-image', onPreMountQuickNoteImage)
+})
 </script>
 
 <template>
@@ -568,7 +655,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <div v-if="desktopToolbar || legacyDesktopToolbar" ref="toolbarRef" hidden>
       <NavigationContext :label="crumbA" />
     </div>
-    <FloatingChat :show-trigger="false" />
+    <FloatingChat v-if="chatEverOpened" :show-trigger="false" />
     <main class="main" :inert="isMobile && mobileMenuOpen">
       <div ref="contentRef" class="content" :class="{ 'focus-content': route.path === '/focus' }">
         <UploadQueueStatus />
@@ -578,7 +665,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <PageSectionNav v-if="route.path !== '/'" :root="pageBodyRef" :scroll-container="contentRef" />
           <div ref="pageBodyRef" class="page-body">
             <TabWorkspace />
-            <AiAssistantPanel v-model="ui.assistantOpen" />
+            <AiAssistantPanel
+              v-if="assistantEverOpened"
+              v-model="ui.assistantOpen"
+              @vue:mounted="onAssistantMounted"
+              @vue:unmounted="assistantMounted = false"
+            />
           </div>
         </div>
         <SiteFooter v-if="route.name !== 'communication'" reserve-mobile-actions show-brand :compact-mobile="compactWorkspaceFooter" />
@@ -600,10 +692,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         更多
       </button>
     </nav>
-    <TaskDrawer />
-    <TaskAlarmDialog />
-    <NewTaskModal v-if="ui.modal === 'task'" />
-    <QuickNotePopover :key="session.currentUser.id" :open="ui.modal === 'note'" @close="ui.closeModal()" />
+    <TaskDrawer v-if="ui.openTaskId" />
+    <TaskAlarmDialog v-if="alarmHost.editor.value" />
+    <NewTaskModal
+      v-if="ui.modal === 'task'"
+      @vue:mounted="onNewTaskMounted"
+      @vue:unmounted="newTaskMounted = false"
+    />
+    <QuickNotePopover
+      v-if="quickNoteEverOpened"
+      :key="session.currentUser.id"
+      :open="ui.modal === 'note'"
+      @close="ui.closeModal()"
+      @vue:mounted="onQuickNoteMounted"
+      @vue:unmounted="quickNoteMounted = false"
+    />
     <NewProjectModal v-if="ui.modal === 'project'" />
     <GlobalSearch v-if="ui.searchOpen" />
     <ShortcutsHelp v-if="ui.helpOpen" />
