@@ -173,6 +173,11 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("GET", "/api/tasks"): return (200, todos)
+        case ("GET", "/api/projects"):
+            return (200, [
+                ["id":"p-read","name":"阅读计划","area":"成长","status":"进行中","progress":40] as Object,
+                ["id":"hidden","name":"隐藏项目","area":"其他","status":"进行中","progress":0] as Object
+            ])
         case ("GET", "/api/preferences/smart-list/items"): return (200, ["hidden":"0"])
         case ("GET", "/api/calendar/agenda"): return (200, agenda)
         case ("GET", "/api/calendar/agenda/feeds"):
@@ -381,6 +386,30 @@ final class FixtureProtocol: URLProtocol {
             return (200, job)
         }
         if path.hasPrefix("/api/tasks/") {
+            if method == "DELETE" {
+                let id = String(path.split(separator: "/").last ?? "")
+                todos.removeAll { $0["id"] as? String == id }
+                return (200, NSNull())
+            }
+            if method == "POST", path.hasSuffix("/comments"), let text = json["text"] as? String {
+                let parts = path.split(separator: "/").map(String.init)
+                if parts.count >= 3 {
+                    let taskId = parts[2]
+                    let comment: Object = [
+                        "id": "c" + String.requestID,
+                        "who": "demo",
+                        "time": WorkDate.time(.now) + ":00",
+                        "text": text
+                    ]
+                    if let idx = todos.firstIndex(where: { $0["id"] as? String == taskId }) {
+                        var list = (todos[idx]["comments"] as? [Object]) ?? []
+                        list.append(comment)
+                        todos[idx]["comments"] = list
+                        todos[idx]["editVersion"] = String.requestID
+                    }
+                    return (200, comment)
+                }
+            }
             if method == "GET", path.contains("/operations/") {
                 if let task = operations[path] { return (200, ["status":"COMMITTED", "task":task]) }
                 return (200, ["status":"UNCONFIRMED"])

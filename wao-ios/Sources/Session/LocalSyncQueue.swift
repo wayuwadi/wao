@@ -162,15 +162,22 @@ extension PhoneTodo {
             title: draft.title.trimmed,
             status: draft.status,
             owner: existing?.owner ?? me,
-            project: existing?.project ?? "",
+            project: draft.project ?? existing?.project ?? "",
             due: draft.due,
-            start: existing?.start,
-            startAt: existing?.startAt,
-            endAt: existing?.endAt,
+            start: draft.scheduleModified ? draft.start : (draft.start ?? existing?.start),
+            startAt: draft.scheduleModified ? draft.startAt : (draft.startAt ?? existing?.startAt),
+            endAt: draft.scheduleModified ? draft.endAt : (draft.endAt ?? existing?.endAt),
             desc: draft.desc,
             completedAt: completed,
             workItemType: existing?.workItemType ?? "task",
-            editVersion: existing?.editVersion ?? draft.version
+            editVersion: existing?.editVersion ?? draft.version,
+            pr: draft.pr ?? existing?.pr,
+            subs: draft.subsModified ? draft.subs : (existing?.subs ?? draft.subs),
+            comments: existing?.comments,
+            schedulePeriod: draft.scheduleModified ? nil : existing?.schedulePeriod,
+            createdAt: existing?.createdAt,
+            updatedAt: existing?.updatedAt,
+            parentTaskId: existing?.parentTaskId
         )
     }
 }
