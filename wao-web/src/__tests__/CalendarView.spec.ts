@@ -1782,4 +1782,92 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(updatedMid.attributes('data-stack-depth')).toBe('0')
     expect(updatedTop.attributes('data-stack-depth')).toBe('1')
   })
+
+  it('周/日视图展示阴历日期，日视图右侧展示当日详情并支持为外部只读日程保存本机个人备注', async () => {
+    const { fetchFeeds, changeAgenda } = await import('@/api/agenda')
+    vi.mocked(changeAgenda).mockClear()
+    vi.mocked(fetchFeeds).mockResolvedValue([
+      {
+        id: 'ext-feishu-note',
+        provider: 'MAC_EVENTKIT',
+        sourceType: 'MAC_EVENTKIT',
+        name: '飞书日历',
+        color: '#3370FF',
+        externalKey: 'cal-feishu-note',
+        accountName: 'Feishu',
+        enabled: true,
+        sortOrder: 0,
+        hideTitle: false,
+        revision: 'r1',
+        file: false,
+        syncedAt: '2026-12-16T08:00:00Z',
+        error: null,
+        events: [
+          {
+            key: 'ext-meeting-1',
+            title: '客户方案同步会',
+            start: '2026-12-16T14:00',
+            end: '2026-12-16T15:30',
+            allDay: false,
+            location: '3楼会议室',
+            url: 'https://example.test/meeting/1',
+            busy: 'BUSY',
+          },
+        ],
+      },
+    ])
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    const other = { ...me, id: 'wd', name: '另一账号' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me, other]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await flushPromises()
+
+    // 周视图表头展示简短阴历（2026-12-16 为初八）且不展示日视图详情面板
+    expect(w.findAll('.week-lunar').some((el) => el.text() === '初八')).toBe(true)
+    expect(w.find('.day-inspector').exists()).toBe(false)
+
+    // 切到日视图：表头与右侧详情面板均展示完整干支阴历（丙午年冬月初八）
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+    expect(w.get('.week-lunar.is-full').text()).toBe('丙午年冬月初八')
+    const inspector = w.get('.day-inspector')
+    expect(inspector.text()).toContain('丙午年冬月初八')
+    expect(inspector.text()).toContain('客户方案同步会')
+
+    // 单击外部日程，右侧详情面板展示完整信息与仅本机保存的备注输入框
+    const extCard = w.findAll('.timeline-event').find((c) => c.text().includes('客户方案同步会'))!
+    await extCard.trigger('click')
+    await flushPromises()
+    expect(extCard.classes()).toContain('is-selected')
+    expect(inspector.text()).toContain('3楼会议室')
+    expect(inspector.text()).toContain('仅保存在本机 · 不反向同步')
+
+    const noteInput = inspector.get<HTMLTextAreaElement>('.ext-note-input')
+    await noteInput.setValue('提前准备架构图与报价表')
+    expect(changeAgenda).not.toHaveBeenCalled()
+
+    // 切换账号后备注隔离（新账号切到日视图查看）
+    session.accept({ accountId: 'a2', member: other, identities: [], createdAt: '2026-01-01T00:00:00' })
+    await flushPromises()
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+    const extCardOther = w.findAll('.timeline-event').find((c) => c.text().includes('客户方案同步会'))!
+    await extCardOther.trigger('click')
+    await flushPromises()
+    expect((w.get('.day-inspector .ext-note-input').element as HTMLTextAreaElement).value).toBe('')
+
+    // 切回原账号后本机备注自动恢复
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    await flushPromises()
+    const extCardBack = w.findAll('.timeline-event').find((c) => c.text().includes('客户方案同步会'))!
+    await extCardBack.trigger('click')
+    await flushPromises()
+    expect((w.get('.day-inspector .ext-note-input').element as HTMLTextAreaElement).value).toBe('提前准备架构图与报价表')
+  })
 })

@@ -146,21 +146,46 @@ export function overlaps(slots: BusySlot[], start: string, end: string, ignore?:
       s.end.slice(0, 16) > start.slice(0, 16),
   )
 }
+function lunarDayName(day: number): string {
+  if (day === 1) return '初一'
+  if (day === 10) return '初十'
+  if (day === 20) return '二十'
+  if (day === 30) return '三十'
+  if (day > 1 && day < 30) return ['初', '十', '廿'][Math.floor(day / 10)]! + '日一二三四五六七八九'[day % 10]!
+  return ''
+}
+
+function lunarMonthName(raw: string): string {
+  if (raw === '十一月') return '冬月'
+  if (raw === '十二月') return '腊月'
+  if (raw === '闰十一月') return '闰冬月'
+  if (raw === '闰十二月') return '闰腊月'
+  return raw
+}
+
 export function lunarLabel(date: string) {
   const parts = lunar.formatToParts(new Date(date + 'T00:00:00Z'))
   const n = Number(parts.find((p) => p.type === 'day')?.value)
-  if (n === 1) return parts.find((p) => p.type === 'month')?.value
-  return n === 30
-    ? '三十'
-    : n === 20
-      ? '二十'
-      : n === 10
-        ? '初十'
-        : n > 1 && n < 30
-          ? ['初', '十', '廿'][Math.floor(n / 10)]! + '日一二三四五六七八九'[n % 10]!
-          : ''
+  if (n === 1) return lunarMonthName(parts.find((p) => p.type === 'month')?.value ?? '')
+  return lunarDayName(n)
 }
+
+/** 完整干支阴历日期（例如「丙午年冬月初八」），用于日视图标题与详情面板。 */
+export function lunarFullLabel(date: string): string {
+  const parts = lunarFull.formatToParts(new Date(date + 'T00:00:00Z'))
+  const yearName = parts.find((p) => (p.type as string) === 'yearName')?.value ?? ''
+  const month = lunarMonthName(parts.find((p) => p.type === 'month')?.value ?? '')
+  const day = lunarDayName(Number(parts.find((p) => p.type === 'day')?.value))
+  return `${yearName ? `${yearName}年` : ''}${month}${day}`
+}
+
 const lunar = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
+  month: 'long',
+  day: 'numeric',
+  timeZone: 'UTC',
+})
+const lunarFull = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
+  year: 'numeric',
   month: 'long',
   day: 'numeric',
   timeZone: 'UTC',

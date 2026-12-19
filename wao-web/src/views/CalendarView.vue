@@ -3,7 +3,7 @@ import AgendaEditor from '@/components/calendar/AgendaEditor.vue'
 import AgendaSources from '@/components/calendar/AgendaSources.vue'
 import AgendaMiniMonth from '@/components/calendar/AgendaMiniMonth.vue'
 import { useAgenda } from '@/composables/useAgenda'
-import { agendaDays, atMinute, lunarLabel, moveAgenda, newAgenda, overlaps, type BusySlot } from '@/utils/agenda'
+import { agendaDays, atMinute, lunarFullLabel, lunarLabel, moveAgenda, newAgenda, overlaps, type BusySlot, type ExternalMeeting } from '@/utils/agenda'
 import { allProviders, type AgendaItem, type Mutation } from '@/api/agenda'
 import { fetchWorkdayRhythm } from '@/api/workdayRhythm'
 import type { WorkdayRhythmBlock } from '@/utils/workdayRhythm'
@@ -61,6 +61,7 @@ import {
 /** 日历格子里的一条事件（任务截止 / 里程碑 / 考勤）。 */
 interface CalEvt {
   agenda?: AgendaItem
+  meeting?: ExternalMeeting
   source?: string
   externalSourceIds?: string[]
   externalSourceColors?: Record<string, string>
@@ -557,6 +558,7 @@ const allEvents = computed<CalEvt[]>(() => {
         color: e.color || 'var(--wao-success)',
         kind: '外部日程',
         source: 'external',
+        meeting: e,
         externalSourceIds: e.sourceIds,
         externalSourceColors: e.sourceColors,
         sourceLabel: e.sourceNames.join(' · ') || e.providers.map((p) => allProviders[p]).join(' · '),
@@ -905,15 +907,99 @@ const DEFAULT_TIMELINE_LAYOUT: TimelineEventLayout = {
 const timelineLayoutMap = computed(
   () => new Map(timelineDays.value.flatMap((day) => [...layoutTimelineEvents(day.items.filter(isTimelineEventVisible))])),
 )
+const selectedDayEventKey = ref<string | null>(null)
 function eventLayout(event: CalEvt): TimelineEventLayout {
   return timelineLayoutMap.value.get(event) ?? DEFAULT_TIMELINE_LAYOUT
 }
 function isEventSelected(event: CalEvt): boolean {
+  if (viewMode.value === 'day' && selectedDayEventKey.value === eventKey(event)) return true
   if (event.agenda && editing.value && editing.value.id === event.agenda.id && editing.value.occurrence === event.agenda.occurrence) {
     return true
   }
   return false
 }
+const dayInspectorDay = computed(() => dayView.value[0])
+const dayInspectorWeekday = computed(() => {
+  const date = new Date(calY.value, calM.value, calD.value)
+  return `星期${['日', '一', '二', '三', '四', '五', '六'][date.getDay()]}`
+})
+const dayInspectorTimedEvents = computed(() => {
+  const day = dayInspectorDay.value
+  if (!day) return []
+  return day.items
+    .filter((item) => item.time && item.endTime && item.kind !== '考勤' && item.kind !== '天气')
+    .sort((a, b) => (a.time ?? '').localeCompare(b.time ?? '') || (a.endTime ?? '').localeCompare(b.endTime ?? ''))
+})
+const dayInspectorAllDayEvents = computed(() => {
+  const day = dayInspectorDay.value
+  return day ? dayAllDayItems(day) : []
+})
+const dayInspectorWeather = computed(() =>
+  dayInspectorDay.value?.items.find((item) => item.kind === '天气') ?? null,
+)
+const selectedDayEvent = computed<CalEvt | null>(() => {
+  if (viewMode.value !== 'day' || !selectedDayEventKey.value) return null
+  const day = dayInspectorDay.value
+  if (!day) return null
+  return day.items.find((item) => eventKey(item) === selectedDayEventKey.value) ?? null
+})
+function formatDurationLabel(event: CalEvt): string {
+  if (!event.time || !event.endTime) return '全天'
+  const diff = Math.max(0, minutes(event.endTime) - minutes(event.time))
+  const hoursCount = Math.floor(diff / 60)
+  const minsCount = diff % 60
+  if (hoursCount && minsCount) return `${hoursCount} 小时 ${minsCount} 分钟`
+  if (hoursCount) return `${hoursCount} 小时`
+  return `${minsCount} 分钟`
+}
+const REPEAT_LABELS: Record<AgendaItem['entry']['repeat'], string> = {
+  NONE: '不重复',
+  DAILY: '每天重复',
+  WORKDAY: '工作日重复',
+  WEEKLY: '每周重复',
+}
+function selectDayEvent(event: CalEvt) {
+  selectedDayEventKey.value = eventKey(event)
+}
+function onAllDayItemClick(event: CalEvt) {
+  if (viewMode.value === 'day') {
+    selectDayEvent(event)
+    return
+  }
+  event.go?.()
+}
+
+// ---------- 外部行程本地个人备注（按账号隔离，仅本机保存，不反向同步外部日历） ----------
+const externalNotes = ref<Record<string, string>>({})
+const externalNotesStorageKey = computed(() => `wao-calendar-ext-notes:${plannerIdentity.value || 'anonymous'}`)
+function externalMeetingNoteKey(meeting: ExternalMeeting): string {
+  return meeting.key || `${meeting.start}|${meeting.end}|${meeting.title}`
+}
+function loadExternalNotes() {
+  try {
+    const raw = localStorage.getItem(externalNotesStorageKey.value)
+    const parsed = raw ? JSON.parse(raw) : null
+    externalNotes.value = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+      : {}
+  } catch {
+    externalNotes.value = {}
+  }
+}
+function getExternalNote(meeting: ExternalMeeting): string {
+  return externalNotes.value[externalMeetingNoteKey(meeting)] ?? ''
+}
+function setExternalNote(meeting: ExternalMeeting, value: string) {
+  const key = externalMeetingNoteKey(meeting)
+  const next = { ...externalNotes.value }
+  if (value.trim()) next[key] = value
+  else delete next[key]
+  externalNotes.value = next
+  try {
+    localStorage.setItem(externalNotesStorageKey.value, JSON.stringify(next))
+  } catch { /* ignore storage quota errors */ }
+}
+watch(externalNotesStorageKey, loadExternalNotes, { immediate: true })
 function eventKey(event: CalEvt): string {
   if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
   if (event.taskId) return `task:${event.taskId}:${event.deadline ? 'due' : 'exec'}:${event.date}:${event.time ?? ''}`
@@ -1413,6 +1499,10 @@ function onTimelineEventClick(event: CalEvt) {
     suppressNextClick = false
     return
   }
+  if (viewMode.value === 'day') {
+    selectDayEvent(event)
+    return
+  }
   event.go?.()
 }
 function calendarScrollContainer(): HTMLElement | null {
@@ -1552,16 +1642,18 @@ onBeforeUnmount(() => {
   detachResizeListeners()
   if (suppressClickTimer) clearTimeout(suppressClickTimer)
 })
-watch(viewMode, () => {
+watch([viewMode, selectedDate], () => {
   cancelPointerDrag()
   cancelResize()
   selecting.value = null
+  selectedDayEventKey.value = null
 })
 watch(plannerIdentity,()=>{
   draggingAgenda.value=undefined
   cancelPointerDrag()
   cancelResize()
   selecting.value=null
+  selectedDayEventKey.value = null
   calendarSearch.value=''
   searchPreview.value=null
   showRhythm.value=false
@@ -1971,6 +2063,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               </div>
               <div class="week-head-bottom">
                 <span class="week-day-num wao-tabular" :class="{ today: day.isToday }">{{ day.dayNum }}</span>
+                <span class="week-lunar" :class="{ 'is-full': viewMode === 'day' }">{{ viewMode === 'day' ? lunarFullLabel(day.iso) : lunarLabel(day.iso) }}</span>
                 <span v-if="day.workWeek" class="timeline-work-week" :class="day.workWeek.type">{{ day.workWeek.label }}</span>
                 <button
                   v-if="dayAttendance(day.iso).caption"
@@ -2037,7 +2130,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                       type="button"
                       class="all-day-item-main"
                       :title="ev.tooltip || ev.title"
-                      @click.stop="ev.go?.()"
+                      @click.stop="onAllDayItemClick(ev)"
+                      @dblclick.stop="ev.go?.()"
                     >
                       {{ ev.title }}
                     </button>
@@ -2122,6 +2216,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 @mousedown.stop
                 @pointerdown.stop="beginEventPointerDrag(event, $event)"
                 @click="onTimelineEventClick(event)"
+                @dblclick.stop="event.go?.()"
               >
                 <i
                   v-if="canResizeStart(event)"
@@ -2165,6 +2260,142 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
         <template v-else><div class="year-view"><button v-for="item in yearMonths" :key="item.index" class="year-month" @click="calM = item.index; selectMonth()"><b>{{ item.title }}</b><span>{{ item.count ? `${item.count} 项日程` : '暂无日程' }}</span></button></div></template>
         </div>
       </div>
+
+      <aside v-if="viewMode === 'day' && dayInspectorDay" v-scroll-indicator class="day-inspector" aria-label="当日详情">
+        <div class="day-inspector-summary">
+          <div class="day-inspector-date-row">
+            <strong class="day-inspector-date">{{ dayInspectorDay.label }}</strong>
+            <span class="day-inspector-dow">{{ dayInspectorWeekday }}</span>
+          </div>
+          <div class="day-inspector-lunar">{{ lunarFullLabel(dayInspectorDay.iso) }}</div>
+          <div class="day-inspector-meta">
+            <span>{{ dayInspectorTimedEvents.length }} 项时间日程</span>
+            <span v-if="dayInspectorAllDayEvents.length">· {{ dayInspectorAllDayEvents.length }} 项全天事项</span>
+            <span v-if="dayInspectorWeather">· {{ dayInspectorWeather.title }}</span>
+          </div>
+        </div>
+
+        <div v-if="selectedDayEvent" class="day-inspector-detail">
+          <div class="day-inspector-detail-head">
+            <span class="day-inspector-accent" :style="{ background: selectedDayEvent.color }" aria-hidden="true" />
+            <div class="day-inspector-detail-title-wrap">
+              <h3 class="day-inspector-detail-title">{{ selectedDayEvent.title }}</h3>
+              <span class="day-inspector-kind">{{ selectedDayEvent.kind || '日程' }}<template v-if="selectedDayEvent.sourceLabel"> · {{ selectedDayEvent.sourceLabel }}</template></span>
+            </div>
+            <button type="button" class="day-inspector-clear" aria-label="返回当日列表" title="返回当日列表" @click="selectedDayEventKey = null">
+              <i class="ri-close-line" aria-hidden="true" />
+            </button>
+          </div>
+
+          <dl class="day-inspector-facts">
+            <div>
+              <dt>日期</dt>
+              <dd class="wao-tabular">{{ selectedDayEvent.date }}（{{ lunarFullLabel(selectedDayEvent.date) }}）</dd>
+            </div>
+            <div>
+              <dt>时间</dt>
+              <dd class="wao-tabular">
+                <template v-if="selectedDayEvent.time">
+                  {{ selectedDayEvent.time }}<template v-if="selectedDayEvent.endTime"> - {{ selectedDayEvent.endTime }}</template>
+                  <small>（{{ formatDurationLabel(selectedDayEvent) }}）</small>
+                </template>
+                <template v-else>全天</template>
+              </dd>
+            </div>
+            <div v-if="selectedDayEvent.agenda && selectedDayEvent.agenda.entry.repeat !== 'NONE'">
+              <dt>重复</dt>
+              <dd>{{ REPEAT_LABELS[selectedDayEvent.agenda.entry.repeat] }}</dd>
+            </div>
+            <div v-if="selectedDayEvent.agenda?.entry.location || selectedDayEvent.meeting?.location">
+              <dt>地点</dt>
+              <dd>{{ selectedDayEvent.agenda?.entry.location || selectedDayEvent.meeting?.location }}</dd>
+            </div>
+            <div v-if="selectedDayEvent.meeting">
+              <dt>状态</dt>
+              <dd>{{ selectedDayEvent.meeting.busy === 'BUSY' ? '忙碌' : selectedDayEvent.meeting.busy === 'FREE' ? '空闲' : '忙闲未知' }}<template v-if="selectedDayEvent.meeting.accountName"> · {{ selectedDayEvent.meeting.accountName }}</template></dd>
+            </div>
+            <div v-if="selectedDayEvent.agenda?.entry.notes">
+              <dt>备注</dt>
+              <dd class="day-inspector-notes">{{ selectedDayEvent.agenda.entry.notes }}</dd>
+            </div>
+            <div v-if="selectedDayEvent.meeting?.url">
+              <dt>链接</dt>
+              <dd><a :href="selectedDayEvent.meeting.url" target="_blank" rel="noopener noreferrer">打开来源链接 ↗</a></dd>
+            </div>
+          </dl>
+
+          <div v-if="selectedDayEvent.meeting" class="ext-note-box">
+            <label class="ext-note-label" :for="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`">
+              <span>我的备注</span>
+              <small>仅保存在本机 · 不反向同步</small>
+            </label>
+            <textarea
+              :id="`inspector-ext-note-${externalMeetingNoteKey(selectedDayEvent.meeting)}`"
+              class="ext-note-input"
+              rows="4"
+              placeholder="记录你的个人备注、准备事项或会后要点…"
+              :value="getExternalNote(selectedDayEvent.meeting)"
+              @input="setExternalNote(selectedDayEvent.meeting, ($event.target as HTMLTextAreaElement).value)"
+            />
+          </div>
+
+          <div class="day-inspector-actions">
+            <WaoButton v-if="selectedDayEvent.agenda" variant="primary" @click="selectedDayEvent.go?.()">编辑日程</WaoButton>
+            <template v-else-if="selectedDayEvent.taskId">
+              <WaoButton variant="primary" @click="selectedDayEvent.go?.()">打开任务</WaoButton>
+              <WaoButton variant="ghost" @click="editCalendarTask(selectedDayEvent.taskId)">调整排期</WaoButton>
+              <WaoButton variant="ghost" @click="toggleCalendarTaskComplete(selectedDayEvent.taskId)">
+                {{ selectedDayEvent.completed ? '取消完成' : '标记完成' }}
+              </WaoButton>
+            </template>
+            <WaoButton v-else-if="selectedDayEvent.holiday" variant="primary" @click="selectedDayEvent.go?.()">查看节日与提醒</WaoButton>
+            <WaoButton v-else-if="selectedDayEvent.go && !selectedDayEvent.meeting" variant="ghost" @click="selectedDayEvent.go?.()">查看详情</WaoButton>
+          </div>
+        </div>
+
+        <div v-else class="day-inspector-list-wrap">
+          <div v-if="!dayInspectorTimedEvents.length && !dayInspectorAllDayEvents.length" class="day-inspector-empty">
+            当日暂无日程安排
+          </div>
+          <template v-else>
+            <div class="day-inspector-hint">点击日程查看详情，双击直接编辑</div>
+            <div v-if="dayInspectorAllDayEvents.length" class="day-inspector-section">
+              <div class="day-inspector-section-title">全天事项</div>
+              <button
+                v-for="(item, idx) in dayInspectorAllDayEvents"
+                :key="`ins-ad-${eventKey(item)}-${idx}`"
+                type="button"
+                class="day-inspector-item"
+                @click="selectDayEvent(item)"
+                @dblclick="item.go?.()"
+              >
+                <span class="day-inspector-dot" :style="{ background: item.color }" />
+                <span class="day-inspector-item-body">
+                  <b>{{ item.title }}</b>
+                  <small>全天<template v-if="item.sourceLabel"> · {{ item.sourceLabel }}</template></small>
+                </span>
+              </button>
+            </div>
+            <div v-if="dayInspectorTimedEvents.length" class="day-inspector-section">
+              <div class="day-inspector-section-title">今日日程</div>
+              <button
+                v-for="(item, idx) in dayInspectorTimedEvents"
+                :key="`ins-tm-${eventKey(item)}-${idx}`"
+                type="button"
+                class="day-inspector-item"
+                @click="selectDayEvent(item)"
+                @dblclick="item.go?.()"
+              >
+                <span class="day-inspector-dot" :style="{ background: item.color }" />
+                <span class="day-inspector-item-body">
+                  <b>{{ item.title }}</b>
+                  <small class="wao-tabular">{{ item.time }} - {{ item.endTime }}<template v-if="item.sourceLabel"> · {{ item.sourceLabel }}</template></small>
+                </span>
+              </button>
+            </div>
+          </template>
+        </div>
+      </aside>
 
       <aside v-show="attendanceMode" class="attendance-sidebar" :class="{ folded: !showAttendance }">
         <button class="attendance-sidebar-toggle" type="button" :aria-expanded="showAttendance" :aria-label="showAttendance ? '收起我的考勤' : '展开我的考勤'" :title="showAttendance ? '收起我的考勤' : '展开我的考勤'" @click="showAttendance = !showAttendance; selectedAttendanceDate = null">
@@ -2225,6 +2456,20 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
         <p><template v-if="preview.location">{{ preview.location }} · </template>{{ preview.busy==='BUSY'?'忙碌':preview.busy==='FREE'?'空闲':'忙闲未知' }}</p>
         <p v-if="preview.duplicate">可能与其他来源重复，已保留两条记录。</p>
         <a v-if="preview.url" :href="preview.url" target="_blank" rel="noopener noreferrer">打开来源链接 ↗</a>
+        <div class="ext-note-box">
+          <label class="ext-note-label" :for="`preview-ext-note-${externalMeetingNoteKey(preview)}`">
+            <span>我的备注</span>
+            <small>仅保存在本机 · 不反向同步</small>
+          </label>
+          <textarea
+            :id="`preview-ext-note-${externalMeetingNoteKey(preview)}`"
+            class="ext-note-input"
+            rows="4"
+            placeholder="记录你的个人备注、准备事项或会后要点…"
+            :value="getExternalNote(preview)"
+            @input="setExternalNote(preview, ($event.target as HTMLTextAreaElement).value)"
+          />
+        </div>
       </div>
     </SettingsDialogShell>
     <SettingsDialogShell v-if="searchPreview" :title="searchPreview.title" width="520px" height="auto" appearance="compact" @close="searchPreview = null">
@@ -3013,6 +3258,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 }
 .timeline-event.is-selected {
   box-shadow: var(--wao-cal-event-hover-shadow);
+  outline: 1.5px solid color-mix(in srgb, var(--ev-color, var(--wao-primary)) 65%, transparent);
+  outline-offset: -1.5px;
 }
 .timeline-event .ev-card-title {
   display: flex;
@@ -4098,11 +4345,276 @@ button.holiday-status { cursor: pointer; }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
 .meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
+.week-lunar {
+  font-size: var(--wao-cal-time-size);
+  color: var(--wao-cal-time-text);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.week-lunar.is-full {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  margin-left: 4px;
+}
+.day-inspector {
+  width: clamp(300px, 30%, 380px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2);
+  border-left: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  overflow-y: auto;
+  min-height: 0;
+}
+.day-inspector-summary {
+  padding-bottom: var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.day-inspector-date-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--wao-space-1);
+}
+.day-inspector-date {
+  font-size: var(--wao-font-card-title);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.day-inspector-dow {
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-3);
+}
+.day-inspector-lunar {
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+}
+.day-inspector-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+  margin-top: 2px;
+}
+.day-inspector-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+}
+.day-inspector-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wao-space-1);
+}
+.day-inspector-accent {
+  width: 4px;
+  min-height: 36px;
+  align-self: stretch;
+  border-radius: var(--wao-radius-pill);
+  flex: none;
+}
+.day-inspector-detail-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.day-inspector-detail-title {
+  margin: 0;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.day-inspector-kind {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.day-inspector-clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.day-inspector-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.day-inspector-facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+  font-size: var(--wao-font-help);
+}
+.day-inspector-facts > div {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: var(--wao-space-1);
+  align-items: baseline;
+}
+.day-inspector-facts dt {
+  color: var(--wao-text-weak);
+  font-size: var(--wao-font-caption);
+}
+.day-inspector-facts dd {
+  margin: 0;
+  color: var(--wao-text-2);
+  overflow-wrap: anywhere;
+}
+.day-inspector-facts dd small {
+  color: var(--wao-text-weak);
+  font-size: var(--wao-font-caption);
+}
+.day-inspector-facts a {
+  color: var(--wao-link);
+  text-decoration: none;
+}
+.day-inspector-facts a:hover {
+  text-decoration: underline;
+}
+.day-inspector-notes {
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.day-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+  padding-top: var(--wao-space-1);
+  border-top: 1px solid var(--wao-divider);
+}
+.ext-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--wao-space-1);
+  border-top: 1px solid var(--wao-divider);
+}
+.ext-note-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
+.ext-note-label small {
+  font-weight: var(--wao-weight-body);
+  color: var(--wao-text-weak);
+}
+.ext-note-input {
+  width: 100%;
+  min-height: 76px;
+  padding: var(--wao-space-1);
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-input);
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  resize: vertical;
+}
+.ext-note-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--wao-primary) 30%, transparent);
+  border-color: var(--wao-primary);
+}
+.day-inspector-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-2);
+}
+.day-inspector-empty {
+  padding: var(--wao-space-3) var(--wao-space-1);
+  text-align: center;
+  color: var(--wao-text-weak);
+  font-size: var(--wao-font-help);
+}
+.day-inspector-hint {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-weak);
+}
+.day-inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.day-inspector-section-title {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-3);
+}
+.day-inspector-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-1);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  text-align: left;
+  cursor: pointer;
+  color: var(--wao-text);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.day-inspector-item:hover {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-bg-hover);
+}
+.day-inspector-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  flex: none;
+}
+.day-inspector-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.day-inspector-item-body b {
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.day-inspector-item-body small {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .cal .cal-body { position:relative; gap:0; margin-top:0; }
 .cal .cal-card { border-radius:0; border:0; }
 .cal .cal-head { padding:var(--wao-space-1) var(--wao-space-2); }
 .cal .cal-head .legend { display:none; }
 @container app-main (max-width: 960px) {
+  .cal .day-inspector { display:none; }
   .cal .agenda-sidebar-pane { position:absolute; inset:0 auto 0 0; width:min(290px,90%) !important; z-index:16; box-shadow:var(--wao-shadow-modal); }
   .cal .agenda-sidebar-pane :deep(.pane-resize-handle) { display:none; }
   .cal .cal-body.has-planner { flex:1 0 420px; flex-direction:row; overflow:hidden; }
