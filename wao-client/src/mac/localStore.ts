@@ -564,12 +564,27 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
         events: (calendar.events || []).filter((e) => e.date >= from && e.date <= to),
       };
     }
+    if (path === "/api/calendar/agenda/feeds") {
+      const from = params.get("from") || "";
+      const to = params.get("to") || "";
+      const key = `calendar:feeds:${from}:${to}`;
+      return has(key) ? get(key) : undefined;
+    }
     const feedMatch = /^\/api\/calendar\/agenda\/feeds\/([^/]+)$/.exec(path);
     if (feedMatch) {
-      const key = `calendar:feed:${feedMatch[1]}`;
+      const from = params.get("from") || "";
+      const to = params.get("to") || "";
+      const key = `calendar:feed:${feedMatch[1]}:${from}:${to}`;
       return has(key) ? get(key) : undefined;
     }
     return undefined;
+  }
+
+  async function invalidateCalendarFeedCaches() {
+    const staleKeys = [...cache.keys()].filter(
+      (k) => k.startsWith("calendar:feeds:") || k.startsWith("calendar:feed:"),
+    );
+    if (staleKeys.length) await remove(staleKeys);
   }
 
   async function syncCacheFromResponse(
@@ -629,10 +644,23 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
         await set(IMPORTANT_DATES_KEY, responseData);
         return;
       }
+      if (path === "/api/calendar/agenda/feeds") {
+        const from = params.get("from") || "";
+        const to = params.get("to") || "";
+        await set(`calendar:feeds:${from}:${to}`, responseData);
+        return;
+      }
       const feedMatch = /^\/api\/calendar\/agenda\/feeds\/([^/]+)$/.exec(path);
       if (feedMatch) {
-        await set(`calendar:feed:${feedMatch[1]}`, responseData);
+        const from = params.get("from") || "";
+        const to = params.get("to") || "";
+        await set(`calendar:feed:${feedMatch[1]}:${from}:${to}`, responseData);
       }
+      return;
+    }
+
+    if (/^\/api\/calendar\/agenda\/feeds(?:\/[^/]+(?:\/snapshot)?)?$/.test(path)) {
+      await invalidateCalendarFeedCaches();
       return;
     }
 

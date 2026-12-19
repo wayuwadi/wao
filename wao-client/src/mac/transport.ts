@@ -913,9 +913,10 @@ export function installTransport(
         return ok(null);
       }
 
-      // 2. 始终直连远端的实时接口（消息、AI、划词、分享、外部日历连接/断开等）
+      // 2. 始终直连远端的实时接口（消息、AI、划词、分享、外部日历连接/更新/快照/断开等）
       const feedWrite =
-        /^\/api\/calendar\/agenda\/feeds\/[^/]+$/.test(path) && method !== "get";
+        /^\/api\/calendar\/agenda\/feeds(?:\/[^/]+(?:\/snapshot)?)?$/.test(path) &&
+        method !== "get";
       if (ALWAYS_ONLINE_RE.test(path) || feedWrite) {
         const result = await sendOnline();
         if (feedWrite && result.status === 200) {
@@ -923,7 +924,7 @@ export function installTransport(
             typeof result.data === "string" ? JSON.parse(result.data) : result.data;
           if (envelope?.code === 0) {
             await host.domainStore?.syncCacheFromResponse(
-              "get",
+              method,
               path,
               queryString,
               undefined,
@@ -991,6 +992,9 @@ export function installTransport(
       // 5. GET：本地优先命中，未命中且可连网时回源一次并写入本地缓存
       if (method === "get") {
         const saved = readLocal(host, path, queryString);
+        const isExternalFeedRead =
+          path === "/api/calendar/agenda/feeds" ||
+          /^\/api\/calendar\/agenda\/feeds\/[^/]+$/.test(path);
         const allowEmptyCollection =
           Array.isArray(saved) &&
           saved.length === 0 &&
@@ -1000,7 +1004,7 @@ export function installTransport(
           (host.online || host.canConnect) &&
           /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
 
-        if (saved !== undefined && !allowEmptyCollection) {
+        if (saved !== undefined && !allowEmptyCollection && !isExternalFeedRead) {
           return ok(saved);
         }
 
@@ -1024,6 +1028,13 @@ export function installTransport(
             }
             return result;
           } catch (e) {
+            const httpStatus =
+              (e as { response?: { status?: number }; status?: number })?.response?.status ??
+              (e as { status?: number })?.status;
+            // 真正的 404 表示服务端未部署该接口或资源不存在，不可伪装成离线空列表
+            if (httpStatus === 404) {
+              throw e;
+            }
             if (saved !== undefined) return ok(saved);
             const fallback = offlineFallback(host, path, queryString);
             if (fallback !== undefined) return ok(fallback);
@@ -1034,7 +1045,9 @@ export function installTransport(
         if (saved !== undefined) return ok(saved);
         const fallback = offlineFallback(host, path, queryString);
         if (fallback !== undefined) return ok(fallback);
-        throw Error("当前离线，此内容尚未缓存到本地");
+        throw Object.assign(Error("当前离线，此内容尚未缓存到本地"), {
+          code: "OFFLINE_UNCACHED",
+        });
       }
 
       // 6. 写操作：优先写本地 SQLCipher + outbox，不再立即触发 sync()

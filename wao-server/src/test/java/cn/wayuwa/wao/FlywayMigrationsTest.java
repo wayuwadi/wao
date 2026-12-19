@@ -612,4 +612,25 @@ class FlywayMigrationsTest {
                 .contains("idx_task_project_owner ON task (project_id, owner_id)")
                 .contains("idx_task_updated_at ON task (updated_at)");
     }
+
+    @Test
+    void multiSourceAgendaFeedMigrationPreservesEncryptedRowsAndAddsUniqueExternalKey() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V246__multi_source_agenda_feeds.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE agenda_feed")
+                .contains("ADD COLUMN id VARCHAR(64)")
+                .contains("ADD COLUMN source_type VARCHAR(24)")
+                .contains("ADD COLUMN external_key VARCHAR(255)")
+                .contains("ADD COLUMN hide_title BOOLEAN")
+                .contains("DROP PRIMARY KEY")
+                .contains("ADD PRIMARY KEY (id)")
+                .contains("CREATE INDEX idx_agenda_feed_member")
+                .contains("CREATE UNIQUE INDEX uk_agenda_feed_member_ext")
+                .doesNotContain("DROP TABLE", "DELETE FROM agenda_feed");
+    }
 }

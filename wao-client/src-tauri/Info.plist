@@ -2,4 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>NSMicrophoneUsageDescription</key><string>在你录制语音消息时使用麦克风。</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>用于只读汇总你勾选的 macOS 系统日历日程（如飞书、Teams/公司邮箱），不会修改或删除任何系统日程。</string>
+  <key>NSCalendarsUsageDescription</key><string>用于只读汇总你勾选的 macOS 系统日历日程（如飞书、Teams/公司邮箱），不会修改或删除任何系统日程。</string>
 </dict></plist>

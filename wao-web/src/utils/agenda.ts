@@ -1,4 +1,12 @@
-import type { AgendaEntry, AgendaFeed, AgendaItem, Meeting, Provider } from '@/api/agenda'
+import {
+  allProviders,
+  defaultFeedColor,
+  type AgendaEntry,
+  type AgendaFeed,
+  type AgendaItem,
+  type FeedProvider,
+  type Meeting,
+} from '@/api/agenda'
 import type { CalendarRange } from './calendarRange'
 
 export const atMinute = (day: string, minute: number) =>
@@ -63,24 +71,51 @@ export function agendaDays(e: Period, range: CalendarRange) {
   }
   return rows
 }
+
 export interface ExternalMeeting extends Meeting {
-  providers: Provider[]
+  feedId: string
+  feedName: string
+  color: string
+  accountName: string
+  providers: FeedProvider[]
+  sourceIds: string[]
+  sourceNames: string[]
+  sourceColors: Record<string, string>
   duplicate?: boolean
 }
+
 export function mergeFeeds(feeds: AgendaFeed[]) {
   const map = new Map<string, ExternalMeeting>()
   const byId = new Map<string, ExternalMeeting>()
   const similar = new Map<string, ExternalMeeting>()
   for (const feed of feeds) {
-    for (const e of feed.events) {
+    if (!feed || feed.enabled === false) continue
+    const feedId = feed.id || feed.provider
+    const feedName = feed.name?.trim() || allProviders[feed.provider] || feed.provider
+    const color = feed.color?.trim() || defaultFeedColor(feed.provider)
+    const accountName = feed.accountName?.trim() || ''
+    for (const e of feed.events || []) {
       const signature = [e.key, e.start, e.end, e.allDay].join('|')
       const exact = map.get(signature)
       if (exact) {
         if (!exact.providers.includes(feed.provider)) exact.providers.push(feed.provider)
+        if (!exact.sourceIds.includes(feedId)) exact.sourceIds.push(feedId)
+        if (!exact.sourceNames.includes(feedName)) exact.sourceNames.push(feedName)
+        exact.sourceColors[feedId] = color
         if (exact.busy !== e.busy) exact.busy = 'UNKNOWN'
         continue
       }
-      const meeting: ExternalMeeting = { ...e, providers: [feed.provider] }
+      const meeting: ExternalMeeting = {
+        ...e,
+        feedId,
+        feedName,
+        color,
+        accountName,
+        providers: [feed.provider],
+        sourceIds: [feedId],
+        sourceNames: [feedName],
+        sourceColors: { [feedId]: color },
+      }
       const label = [e.title, e.start, e.end].join('|')
       const prior = byId.get(e.key)
       const other = similar.get(label)

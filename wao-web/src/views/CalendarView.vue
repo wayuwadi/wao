@@ -4,7 +4,7 @@ import AgendaSources from '@/components/calendar/AgendaSources.vue'
 import AgendaMiniMonth from '@/components/calendar/AgendaMiniMonth.vue'
 import { useAgenda } from '@/composables/useAgenda'
 import { agendaDays, atMinute, lunarLabel, moveAgenda, newAgenda, overlaps, type BusySlot } from '@/utils/agenda'
-import { providers, type AgendaItem, type Mutation } from '@/api/agenda'
+import { allProviders, type AgendaItem, type Mutation } from '@/api/agenda'
 import { fetchWorkdayRhythm } from '@/api/workdayRhythm'
 import type { WorkdayRhythmBlock } from '@/utils/workdayRhythm'
 import { nowIso } from '@/utils/time'
@@ -56,6 +56,8 @@ import {
 interface CalEvt {
   agenda?: AgendaItem
   source?: string
+  externalSourceIds?: string[]
+  externalSourceColors?: Record<string, string>
   date: string
   title: string
   tooltip?: string
@@ -338,8 +340,45 @@ const planningTasks = computed(() => data.tasks.filter(task => task.owner === ca
 async function editCalendarTask(id: string) { sidebarOpen.value=true; plannerOpen.value = true; await nextTick(); await planner.value?.editTask(id) }
 
 const agendaOwner = computed(() => calendarMemberId.value === session.userId ? session.readOwner || '' : '')
-const { items: personal, editing, preview, manageFeeds, meetings, error: agendaError, loading: agendaLoading, feedsLoading,
-  feedback, saving, incomplete, unavailable, feeds, feedErrors, refresh, refreshFeeds, updateFeed, mutate, undo, rollback } = useAgenda(agendaOwner, visibleDates)
+const {
+  items: personal,
+  editing,
+  preview,
+  manageFeeds,
+  meetings,
+  error: agendaError,
+  loading: agendaLoading,
+  feedsLoading,
+  feedback,
+  saving,
+  incomplete,
+  unavailable,
+  feeds,
+  feedErrors,
+  feedsNotice,
+  hasFeedError,
+  serverFeedsUnsupported,
+  hasMacCalendar,
+  macAuthStatus,
+  macCalendars,
+  macSelections,
+  macSyncing,
+  macSyncStatus,
+  macError,
+  refresh,
+  refreshFeeds,
+  refreshMacAuthAndCalendars,
+  requestMacCalendarPermission,
+  openMacCalendarSystemSettings,
+  refreshMacCalendarEvents,
+  saveMacSelections,
+  addExternalFeed,
+  editExternalFeed,
+  removeExternalFeed,
+  mutate,
+  undo,
+  rollback,
+} = useAgenda(agendaOwner, visibleDates)
 const nowClock = ref(nowIso())
 const sidebarOpen = ref(window.innerWidth > 960)
 function closeNarrowSidebar() {
@@ -353,12 +392,15 @@ function openAttendance() {
 }
 const displaySources = computed(() => ({
   ...(agendaOwner.value ? { personal: '我的日程' } : {}),
-  ...(agendaOwner.value && !unavailable.value && Object.keys(feeds.value).length ? { external: '外部日程' } : {}),
   tasks: '待办执行',
   deadline: '任务截止',
   dates: '节日与日期',
   other: '其他信息',
 }))
+const enabledExternalFeeds = computed(() => feeds.value.filter((f) => f.enabled !== false))
+const canManageExternalFeeds = computed(() =>
+  Boolean(agendaOwner.value && (!unavailable.value || hasMacCalendar.value)),
+)
 const sourceDotClass: Record<string, string> = {
   personal: 'dot-personal',
   external: 'dot-external',
@@ -368,11 +410,12 @@ const sourceDotClass: Record<string, string> = {
   other: 'dot-other',
 }
 const myCalendarOpen = ref(true)
-const hasExternalFeedIssue = computed(
-  () =>
-    !unavailable.value &&
-    (Object.keys(feedErrors.value).length > 0 || Object.values(feeds.value).some((f) => !!f?.error)),
-)
+const externalCalendarOpen = ref(true)
+const hasExternalFeedIssue = computed(() => hasFeedError.value)
+async function refreshMacAll() {
+  await refreshMacAuthAndCalendars()
+  await refreshMacCalendarEvents(true)
+}
 const hiddenSources = useTaskViewMemory('agenda-sources', () => ({ hidden:[] as string[] }))
 function toggleSource(key:string) {
   const shown = hiddenSources.value.hidden
@@ -502,17 +545,41 @@ const allEvents = computed<CalEvt[]>(() => {
   }
   for (const e of meetings.value) {
     for (const part of agendaDays(e,visibleDates.value)) {
-      evs.push({...part, title:e.title, color:'var(--wao-success)', kind:'外部日程', source:'external',
-        sourceLabel:e.providers.map(p=>providers[p]).join(' · '), go:()=>{preview.value=e}})
+      evs.push({
+        ...part,
+        title: e.title,
+        color: e.color || 'var(--wao-success)',
+        kind: '外部日程',
+        source: 'external',
+        externalSourceIds: e.sourceIds,
+        externalSourceColors: e.sourceColors,
+        sourceLabel: e.sourceNames.join(' · ') || e.providers.map((p) => allProviders[p]).join(' · '),
+        go: () => { preview.value = e },
+      })
     }
   }
   return evs
 })
-const events = computed(()=>allEvents.value.filter(e=>{
-  if (e.kind === '考勤') return true
-  const source=e.source || (e.taskId ? e.deadline?'deadline':'tasks' : e.holiday || e.kind==='重要日期' ? 'dates':'other')
-  return !hiddenSources.value.hidden.includes(source)
-}))
+const events = computed(() => {
+  const hidden = hiddenSources.value.hidden
+  const out: CalEvt[] = []
+  for (const e of allEvents.value) {
+    if (e.kind === '考勤') {
+      out.push(e)
+      continue
+    }
+    if (e.externalSourceIds?.length) {
+      const visibleIds = e.externalSourceIds.filter((id) => !hidden.includes(`ext:${id}`))
+      if (!visibleIds.length) continue
+      const activeColor = visibleIds[0] ? e.externalSourceColors?.[visibleIds[0]] : undefined
+      out.push(activeColor && activeColor !== e.color ? { ...e, color: activeColor } : e)
+      continue
+    }
+    const source = e.source || (e.taskId ? (e.deadline ? 'deadline' : 'tasks') : e.holiday || e.kind === '重要日期' ? 'dates' : 'other')
+    if (!hidden.includes(source)) out.push(e)
+  }
+  return out
+})
 const markedDays = computed(()=>new Set(events.value.filter(e=>e.taskId || e.source).map(e=>e.date)))
 const occupied = computed<BusySlot[]>(()=>{
   const slots:BusySlot[]=[]
@@ -1647,6 +1714,62 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             </button>
           </div>
         </div>
+        <div v-if="canManageExternalFeeds" class="source-list sidebar-group external-calendar-group">
+          <div class="sidebar-group-row">
+            <button
+              type="button"
+              class="sidebar-group-head"
+              :class="{ collapsed: !externalCalendarOpen }"
+              :aria-expanded="externalCalendarOpen"
+              @click="externalCalendarOpen = !externalCalendarOpen"
+            >
+              <i class="ri-arrow-down-s-fill sidebar-group-caret" aria-hidden="true" />
+              <span>外部日历</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-group-action"
+              title="管理外部日程"
+              aria-label="管理外部日程"
+              @click="manageFeeds = true"
+            >
+              <i class="ri-add-line" aria-hidden="true" />
+            </button>
+          </div>
+          <div v-show="externalCalendarOpen" class="sidebar-group-list">
+            <label
+              v-for="feed in enabledExternalFeeds"
+              :key="feed.id"
+              class="source-check"
+              :style="{ '--cal-check-color': feed.color }"
+              :title="feed.accountName ? `${feed.name} · ${feed.accountName}` : feed.name"
+            >
+              <input
+                class="feishu-check-input"
+                type="checkbox"
+                :checked="!hiddenSources.hidden.includes(`ext:${feed.id}`)"
+                @change="toggleSource(`ext:${feed.id}`)"
+              />
+              <span
+                class="feishu-check-box"
+                :class="{ checked: !hiddenSources.hidden.includes(`ext:${feed.id}`) }"
+                aria-hidden="true"
+              >
+                <i class="ri-check-line" />
+              </span>
+              <span class="source-label">{{ feed.name }}</span>
+            </label>
+            <button
+              v-if="!enabledExternalFeeds.length"
+              type="button"
+              class="external-empty-entry"
+              @click="manageFeeds = true"
+            >
+              <i class="ri-links-line" aria-hidden="true" />
+              <span>{{ hasMacCalendar ? '接入 Mac 系统日历或订阅' : '添加外部日历订阅' }}</span>
+            </button>
+          </div>
+        </div>
         <details class="calendar-auxiliary sidebar-group">
           <summary class="sidebar-group-head">
             <i class="ri-arrow-down-s-fill sidebar-group-caret" aria-hidden="true" />
@@ -1668,7 +1791,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <small v-if="rhythmError">{{ rhythmError }}</small>
             <div class="aux-links">
               <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
-              <WaoButton v-if="agendaOwner && !unavailable" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
+              <WaoButton v-if="canManageExternalFeeds" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
             </div>
             <WeatherPanel ref="weatherPanel" surface="calendar" :date="data.today" toolbar />
           </div>
@@ -1863,6 +1986,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                     :key="`ad-${eventKey(ev)}-${ei}`"
                     class="all-day-item"
                     :class="allDayItemClass(ev)"
+                    :style="ev.source === 'external' ? { '--ext-color': ev.color } : undefined"
                     :draggable="!resizing && (!!ev.agenda || (!!ev.taskId && !ev.completed))"
                     @contextmenu="ev.taskId && ($event.preventDefault(), editCalendarTask(ev.taskId))"
                     @dragstart="startEventDrag(ev, $event)"
@@ -2036,11 +2160,33 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
     <AgendaEditor v-if="editing && agendaOwner" :key="agendaOwner" :identity="plannerIdentity" :item="editing" :slots="occupied"
       :saving="saving" :save="saveAgenda" :incomplete="sourceWarning"
       @close="editing=undefined" @reload="reloadAgenda" @task="convertAgendaToTask" />
-    <AgendaSources v-if="manageFeeds && agendaOwner" :key="agendaOwner" :feeds="feeds" :errors="feedErrors" :range="visibleDates"
-      @close="manageFeeds=false" @reload="refreshFeeds" @update="updateFeed" />
+    <AgendaSources
+      v-if="manageFeeds && agendaOwner"
+      :key="agendaOwner"
+      :feeds="feeds"
+      :errors="feedErrors"
+      :notice="feedsNotice"
+      :server-unsupported="serverFeedsUnsupported"
+      :has-mac-calendar="hasMacCalendar"
+      :mac-auth-status="macAuthStatus"
+      :mac-calendars="macCalendars"
+      :mac-selections="macSelections"
+      :mac-syncing="macSyncing"
+      :mac-sync-status="macSyncStatus"
+      :mac-error="macError"
+      :add-feed="addExternalFeed"
+      :edit-feed="editExternalFeed"
+      :remove-feed="removeExternalFeed"
+      :save-mac-selections="saveMacSelections"
+      :request-mac-permission="requestMacCalendarPermission"
+      :refresh-mac="refreshMacAll"
+      :open-mac-settings="openMacCalendarSystemSettings"
+      @close="manageFeeds = false"
+      @reload="refreshFeeds"
+    />
     <SettingsDialogShell v-if="preview" :title="preview.title" width="480px" height="auto" appearance="compact" @close="preview=undefined">
       <div class="meeting-preview">
-        <p>{{ preview.providers.map(p=>providers[p]).join('、') }} · 只读</p>
+        <p>{{ (preview.sourceNames.length ? preview.sourceNames : preview.providers.map(p=>allProviders[p])).join('、') }}<template v-if="preview.accountName">（{{ preview.accountName }}）</template> · 只读</p>
         <p v-if="preview.allDay">{{ preview.start.slice(0,10) }} 至 {{ atMinute(preview.end.slice(0,10),-1).slice(0,10) }} · 全天</p>
         <p v-else>{{ preview.start.replace('T',' ').slice(0,16) }} – {{ preview.end.replace('T',' ').slice(0,16) }} · 北京时间</p>
         <p><template v-if="preview.location">{{ preview.location }} · </template>{{ preview.busy==='BUSY'?'忙碌':preview.busy==='FREE'?'空闲':'忙闲未知' }}</p>
@@ -2548,11 +2694,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   background: color-mix(in srgb, var(--wao-primary) 18%, var(--wao-bg-card));
 }
 .all-day-item.is-external {
-  border-left-color: var(--wao-success);
-  background: color-mix(in srgb, var(--wao-success) 13%, var(--wao-bg-card));
+  border-left-color: var(--ext-color, var(--wao-success));
+  background: color-mix(in srgb, var(--ext-color, var(--wao-success)) 13%, var(--wao-bg-card));
 }
 .all-day-item.is-external:hover {
-  background: color-mix(in srgb, var(--wao-success) 19%, var(--wao-bg-card));
+  background: color-mix(in srgb, var(--ext-color, var(--wao-success)) 19%, var(--wao-bg-card));
 }
 .all-day-item.is-date {
   border-left-color: var(--wao-danger);
@@ -3719,6 +3865,53 @@ button.holiday-status { cursor: pointer; }
   cursor: pointer;
 }
 .sidebar-group-head:hover { background: var(--wao-cal-sidebar-hover); }
+.sidebar-group-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.sidebar-group-row .sidebar-group-head {
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-group-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-cal-text-muted);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sidebar-group-action:hover {
+  background: var(--wao-cal-sidebar-hover);
+  color: var(--wao-cal-text);
+}
+.external-empty-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 18px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.external-empty-entry:hover {
+  background: var(--wao-cal-sidebar-hover);
+  color: var(--wao-text);
+}
 .sidebar-group-caret {
   font-size: var(--wao-font-body);
   color: var(--wao-cal-text-muted);

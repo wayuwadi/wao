@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import CalendarView from '@/views/CalendarView.vue'
 vi.mock('@/api/agenda', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/agenda')>(),
-  fetchAgenda: vi.fn(async () => []), fetchFeed: vi.fn(async () => null), changeAgenda: vi.fn(),
+  fetchAgenda: vi.fn(async () => []), fetchFeeds: vi.fn(async () => []), fetchFeed: vi.fn(async () => null), changeAgenda: vi.fn(),
 }))
 vi.mock('@/api/workdayRhythm', () => ({ fetchWorkdayRhythm: vi.fn(async () => ({ blocks: [] })) }))
 import type { AgendaItem } from '@/api/agenda'
@@ -966,7 +966,7 @@ describe('日历成员隔离、清单与时间轴', () => {
   })
 
   it('拖拽上边缘与下边缘实时联动卡片面积与时间，遵守最小15分钟步长并支持Esc取消，外部只读日程不可拖拽缩放', async () => {
-    const { fetchAgenda, fetchFeed, changeAgenda } = await import('@/api/agenda')
+    const { fetchAgenda, fetchFeeds, changeAgenda } = await import('@/api/agenda')
     let serverItems: AgendaItem[] = [{
       id: 'ag-resize-1',
       revision: 1,
@@ -985,8 +985,17 @@ describe('日历成员隔离、清单与时间轴', () => {
       },
     }]
     vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
-    vi.mocked(fetchFeed).mockImplementation(async (provider) => provider === 'FEISHU' ? {
+    vi.mocked(fetchFeeds).mockImplementation(async () => [{
+      id: 'feed-feishu-1',
       provider: 'FEISHU',
+      sourceType: 'ICS_URL',
+      name: '飞书日历',
+      color: '#3370FF',
+      externalKey: null,
+      accountName: '',
+      enabled: true,
+      sortOrder: 0,
+      hideTitle: false,
       revision: 'r1',
       file: false,
       syncedAt: '2026-12-16T08:00:00',
@@ -1001,7 +1010,7 @@ describe('日历成员隔离、清单与时间轴', () => {
         location: '',
         url: null,
       }],
-    } : null)
+    }])
     vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => {
       if (change.action === 'SAVE') {
         serverItems = [{ ...serverItems[0]!, revision: serverItems[0]!.revision + 1, entry: { ...change.entry } }]
@@ -1081,7 +1090,7 @@ describe('日历成员隔离、清单与时间轴', () => {
   it('拖拽时不给目标列加高亮，保存后浮层居中展示绿色「保存成功」且自动淡出，外部日程异常收敛在工具栏不顶动页面', async () => {
     vi.useFakeTimers()
     try {
-      const { fetchAgenda, fetchFeed, changeAgenda } = await import('@/api/agenda')
+      const { fetchAgenda, fetchFeeds, changeAgenda } = await import('@/api/agenda')
       let serverItems: AgendaItem[] = [{
         id: 'ag-toast-1',
         revision: 1,
@@ -1100,14 +1109,23 @@ describe('日历成员隔离、清单与时间轴', () => {
         },
       }]
       vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
-      vi.mocked(fetchFeed).mockImplementation(async (provider) => provider === 'FEISHU' ? {
+      vi.mocked(fetchFeeds).mockImplementation(async () => [{
+        id: 'feed-feishu-err',
         provider: 'FEISHU',
+        sourceType: 'ICS_URL',
+        name: '飞书日历',
+        color: '#3370FF',
+        externalKey: null,
+        accountName: '',
+        enabled: true,
+        sortOrder: 0,
+        hideTitle: false,
         revision: 'r1',
         file: false,
         syncedAt: null,
         error: '同步失败',
         events: [],
-      } : null)
+      }])
       vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => {
         if (change.action === 'SAVE') {
           serverItems = [{ ...serverItems[0]!, revision: 2, occurrence: change.entry.start.slice(0, 10), entry: { ...change.entry } }]
@@ -1573,5 +1591,100 @@ describe('日历成员隔离、清单与时间轴', () => {
       if (OrigResizeObserver) vi.stubGlobal('ResizeObserver', OrigResizeObserver)
       else vi.unstubAllGlobals()
     }
+  })
+
+  it('侧栏外部日历分组按来源独立配色与显隐，网格外部日程渲染对应自定义颜色并保持只读', async () => {
+    const { fetchAgenda, fetchFeeds } = await import('@/api/agenda')
+    vi.mocked(fetchAgenda).mockResolvedValue([])
+    vi.mocked(fetchFeeds).mockResolvedValue([
+      {
+        id: 'ext-feishu',
+        provider: 'MAC_EVENTKIT',
+        sourceType: 'MAC_EVENTKIT',
+        name: '飞书日历',
+        color: '#3370FF',
+        externalKey: 'cal-feishu',
+        accountName: 'Feishu',
+        enabled: true,
+        sortOrder: 0,
+        hideTitle: false,
+        revision: 'r1',
+        file: false,
+        syncedAt: '2026-12-16T08:00:00Z',
+        error: null,
+        events: [
+          {
+            key: 'k-fs',
+            title: '飞书站会',
+            start: '2026-12-16T09:00',
+            end: '2026-12-16T10:00',
+            allDay: false,
+            location: '',
+            url: null,
+            busy: 'BUSY',
+          },
+        ],
+      },
+      {
+        id: 'ext-teams-a',
+        provider: 'MAC_EVENTKIT',
+        sourceType: 'MAC_EVENTKIT',
+        name: 'Teams - 邮箱 A',
+        color: '#D9634C',
+        externalKey: 'cal-teams-a',
+        accountName: 'Exchange A',
+        enabled: true,
+        sortOrder: 1,
+        hideTitle: false,
+        revision: 'r2',
+        file: false,
+        syncedAt: '2026-12-16T08:00:00Z',
+        error: null,
+        events: [
+          {
+            key: 'k-ta',
+            title: 'Teams 架构评审',
+            start: '2026-12-16T11:00',
+            end: '2026-12-16T12:00',
+            allDay: false,
+            location: '',
+            url: null,
+            busy: 'BUSY',
+          },
+        ],
+      },
+    ])
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    const extGroup = w.get('.external-calendar-group')
+    const extLabels = extGroup.findAll('.source-check')
+    expect(extLabels).toHaveLength(2)
+    expect(extLabels[0]!.text()).toContain('飞书日历')
+    expect(extLabels[0]!.attributes('style')).toContain('#3370FF')
+    expect(extLabels[1]!.text()).toContain('Teams - 邮箱 A')
+    expect(extLabels[1]!.attributes('style')).toContain('#D9634C')
+
+    const cardsBefore = w.findAll('.timeline-event')
+    const fsCard = cardsBefore.find((c) => c.text().includes('飞书站会'))!
+    const taCard = cardsBefore.find((c) => c.text().includes('Teams 架构评审'))!
+    expect(fsCard.attributes('style')).toContain('#3370FF')
+    expect(taCard.attributes('style')).toContain('#D9634C')
+    expect(fsCard.classes()).not.toContain('is-editable')
+
+    // 取消勾选「飞书日历」，仅隐藏飞书事件，保留 Teams 事件
+    await extLabels[0]!.get('input[type="checkbox"]').trigger('change')
+    await flushPromises()
+    const cardsAfter = w.findAll('.timeline-event')
+    expect(cardsAfter.some((c) => c.text().includes('飞书站会'))).toBe(false)
+    expect(cardsAfter.some((c) => c.text().includes('Teams 架构评审'))).toBe(true)
   })
 })

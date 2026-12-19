@@ -26,10 +26,14 @@ class AgendaServiceTest {
 
     @BeforeEach void init() {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:agenda-"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V239__personal_agenda.sql")).execute(ds);
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V239__personal_agenda.sql"),
+                new ClassPathResource("db/migration/V246__multi_source_agenda_feeds.sql")
+        ).execute(ds);
         db = new JdbcTemplate(ds);
-        service = new AgendaService(db, new ObjectMapper().findAndRegisterModules(), new HolidayService(), notifications);
-        feeds = new AgendaFeedService(db, new VaultCryptoService(Base64.getEncoder().encodeToString(new byte[32])), reader);
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        service = new AgendaService(db, mapper, new HolidayService(), notifications);
+        feeds = new AgendaFeedService(db, new VaultCryptoService(Base64.getEncoder().encodeToString(new byte[32])), reader, mapper);
     }
 
     Change save(long revision, int offset, int hour, boolean future) {
@@ -99,7 +103,7 @@ class AgendaServiceTest {
     }
 
     @Test void providerBoundariesAndDisconnect() {
-        for (Provider provider : Provider.values()) {
+        for (Provider provider : List.of(Provider.WECOM, Provider.FEISHU, Provider.MICROSOFT)) {
             assertThatThrownBy(() -> provider.checkedUri("https://outlook.office.com.other.example/feed")).isInstanceOf(BadRequestException.class);
             var snapshot = feeds.save("a",provider,new AgendaFeedService.Input(null,ICS),day,day);
             assertThat(snapshot.events()).hasSize(1);
@@ -109,6 +113,108 @@ class AgendaServiceTest {
             feeds.remove("a",provider,snapshot.revision());
             assertThat(feeds.read("a",provider,day,day)).isNull();
         }
+        assertThatThrownBy(() -> Provider.MAC_EVENTKIT.checkedUri("https://example.com/a.ics"))
+                .isInstanceOf(BadRequestException.class);
+    }
+
+    @Test void migrationBackfillsLegacyFeedRowsSmoothly() {
+        var ds = new DriverManagerDataSource("jdbc:h2:mem:agenda-mig-"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V239__personal_agenda.sql")).execute(ds);
+        var migDb = new JdbcTemplate(ds);
+        var crypto = new VaultCryptoService(Base64.getEncoder().encodeToString(new byte[32]));
+        var enc = crypto.encrypt(ICS);
+        migDb.update("INSERT INTO agenda_feed(member_id,provider,revision,ciphertext,nonce) VALUES(?,?,?,?,?)",
+                "m1", "FEISHU", "rev-legacy", enc.ciphertext(), enc.nonce());
+
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V246__multi_source_agenda_feeds.sql")).execute(ds);
+        var migFeeds = new AgendaFeedService(migDb, crypto, reader, new ObjectMapper().findAndRegisterModules());
+        var list = migFeeds.listFeeds("m1", day, day);
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).id()).isEqualTo("legacy-feishu-m1");
+        assertThat(list.get(0).name()).isEqualTo("飞书");
+        assertThat(list.get(0).events()).hasSize(1);
+        assertThat(migFeeds.read("m1", Provider.FEISHU, day, day).revision()).isEqualTo("rev-legacy");
+    }
+
+    @Test void multiSourceCrudAndEventKitEncryptedMinimalSnapshot() throws Exception {
+        // 允许同一平台添加多个来源（如 3 个 Teams 邮箱 + 1 个飞书）
+        var ms1 = feeds.createFeed("a", new AgendaFeedService.CreateFeedRequest(
+                Provider.MICROSOFT, null, "Teams - 邮箱 A", "#6957E6", ICS, null, "", true, 1, false), day, day);
+        var ms2 = feeds.createFeed("a", new AgendaFeedService.CreateFeedRequest(
+                Provider.MICROSOFT, null, "Teams - 邮箱 B", "#D9634C", ICS, null, "", true, 2, false), day, day);
+        assertThat(ms1.id()).isNotEqualTo(ms2.id());
+
+        // EventKit 来源创建 + 幂等去重
+        var ek1 = feeds.createFeed("a", new AgendaFeedService.CreateFeedRequest(
+                Provider.MAC_EVENTKIT, AgendaFeedService.SourceType.MAC_EVENTKIT,
+                "公司邮箱 C", "#0E8A78", null, "ek-cal-c", "Exchange", true, 3, false), day, day);
+        var ek1Again = feeds.createFeed("a", new AgendaFeedService.CreateFeedRequest(
+                Provider.MAC_EVENTKIT, AgendaFeedService.SourceType.MAC_EVENTKIT,
+                "公司邮箱 C（更新）", "#2C8A5B", null, "ek-cal-c", "Exchange", true, 3, false), day, day);
+        assertThat(ek1Again.id()).isEqualTo(ek1.id());
+        assertThat(ek1Again.name()).isEqualTo("公司邮箱 C（更新）");
+
+        // 模拟客户端携带多余隐私字段（notes/attendees），验证 Jackson 反序列化自动剥离
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        String rawPayload = """
+                {
+                  "events": [
+                    {
+                      "uid": "ek-evt-1",
+                      "title": "高管机密评审",
+                      "start": "2026-12-16T10:00",
+                      "end": "2026-12-16T11:00",
+                      "allDay": false,
+                      "location": "A栋301",
+                      "url": "https://teams.microsoft.com/l/meetup-join/demo",
+                      "busy": "BUSY",
+                      "notes": "绝密议程不应存库",
+                      "attendees": ["boss@corp.example"]
+                    },
+                    {
+                      "uid": "ek-evt-out",
+                      "title": "下月会议",
+                      "start": "2027-01-20T10:00",
+                      "end": "2027-01-20T11:00",
+                      "allDay": false,
+                      "location": "",
+                      "url": "javascript:alert(1)",
+                      "busy": "BUSY"
+                    }
+                  ]
+                }
+                """;
+        var uploadReq = mapper.readValue(rawPayload, AgendaFeedService.SnapshotUploadRequest.class);
+        var uploaded = feeds.saveSnapshot("a", ek1.id(), uploadReq, day, day.plusDays(1));
+        assertThat(uploaded.events()).hasSize(1);
+        assertThat(uploaded.events().get(0).title()).isEqualTo("高管机密评审");
+        assertThat(uploaded.events().get(0).url()).isEqualTo("https://teams.microsoft.com/l/meetup-join/demo");
+
+        // 验证数据库 ciphertext 中无明文标题或敏感字段
+        byte[] rawCipher = db.queryForObject("SELECT ciphertext FROM agenda_feed WHERE id=?", byte[].class, ek1.id());
+        String rawCipherStr = new String(rawCipher, java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(rawCipherStr).doesNotContain("高管机密评审", "绝密议程", "boss@corp.example", "A栋301");
+
+        // 开启 hideTitle 隐私模式后仅显示忙闲、隐藏标题/地点/链接
+        var hidden = feeds.updateFeed("a", ek1.id(), new AgendaFeedService.UpdateFeedRequest(
+                uploaded.revision(), null, null, null, null, null, null, null, null, true), day, day.plusDays(1));
+        assertThat(hidden.hideTitle()).isTrue();
+        assertThat(hidden.events()).hasSize(1);
+        assertThat(hidden.events().get(0).title()).isEqualTo("忙碌");
+        assertThat(hidden.events().get(0).location()).isEmpty();
+        assertThat(hidden.events().get(0).url()).isNull();
+
+        // 禁用来源时返回空日程但保留元数据
+        var disabled = feeds.updateFeed("a", ek1.id(), new AgendaFeedService.UpdateFeedRequest(
+                null, null, null, null, null, null, null, false, null, null), day, day.plusDays(1));
+        assertThat(disabled.enabled()).isFalse();
+        assertThat(disabled.events()).isEmpty();
+
+        // 成员隔离与物理删除
+        assertThat(feeds.listFeeds("b", day, day)).isEmpty();
+        assertThat(feeds.listFeeds("a", day, day)).hasSize(3);
+        feeds.deleteFeed("a", ek1.id(), null);
+        assertThat(feeds.listFeeds("a", day, day)).hasSize(2);
     }
 
     @Test void workdayBoundaries() {

@@ -39,6 +39,9 @@ mod web_protocol;
 #[path = "screenshot.rs"]
 mod screenshot;
 
+#[path = "eventkit.rs"]
+mod eventkit;
+
 #[cfg(windows)]
 #[path = "windows_screenshot.rs"]
 mod windows_screenshot;
@@ -2155,12 +2158,18 @@ pub fn run() {
             screenshot::screenshot_pin_action,
             screenshot::screenshot_permission_status,
             screenshot::screenshot_open_permission_settings,
+            eventkit::mac_calendar_auth_status,
+            eventkit::mac_calendar_request_access,
+            eventkit::mac_calendar_list_calendars,
+            eventkit::mac_calendar_list_events,
+            eventkit::mac_calendar_open_settings,
         ])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};
             #[cfg(target_os = "macos")]
             {
                 let _ = CHAT_APP.set(app.handle().clone());
+                eventkit::attach_app(app.handle().clone());
                 if let Ok(home) = app.path().home_dir() {
                     if cli_grant::start(&home, app.state::<State>().inner().clone()).is_err() {
                         eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");

@@ -24,6 +24,9 @@ cat > "$contents/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>在你录制语音消息时使用麦克风。</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>用于只读汇总你勾选的 macOS 系统日历日程（如飞书、Teams/公司邮箱），不会修改或删除任何系统日程。</string>
+  <key>NSCalendarsUsageDescription</key><string>用于只读汇总你勾选的 macOS 系统日历日程（如飞书、Teams/公司邮箱），不会修改或删除任何系统日程。</string>
 </dict>
 </plist>
 EOF

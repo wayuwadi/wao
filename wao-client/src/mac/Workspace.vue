@@ -19,6 +19,7 @@ import {
   startDesktopScreenshot,
   type ScreenshotPermissionStatus,
 } from "./screenshotBridge";
+import { desktopMacCalendar } from "./eventkitBridge";
 import {
   clearTransientFailures,
   parsePersistedFailures,
@@ -1943,6 +1944,7 @@ defineExpose({
   syncAgyQuota: windows ? undefined : () => call("sync_agy_quota"),
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
+  macCalendar: windows ? undefined : desktopMacCalendar,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
         notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),

@@ -9,6 +9,51 @@ export interface DesktopTaskStorage {
   remove(key: string, revision: string): Promise<void>
 }
 
+export type MacCalendarAuthStatus =
+  | 'not_determined'
+  | 'authorized'
+  | 'denied'
+  | 'restricted'
+  | 'unsupported'
+
+export interface MacCalendarAuthState {
+  supported: boolean
+  status: MacCalendarAuthStatus
+}
+
+export interface MacSystemCalendar {
+  id: string
+  title: string
+  sourceTitle: string
+  colorHex: string
+  type: string
+}
+
+export interface MacSystemCalendarEvent {
+  uid: string
+  calendarId: string
+  title: string
+  start: string
+  end: string
+  allDay: boolean
+  location: string
+  url: string | null
+  busy: 'BUSY' | 'FREE' | 'UNKNOWN'
+}
+
+export interface DesktopMacCalendar {
+  authStatus(): Promise<MacCalendarAuthState>
+  requestAccess(): Promise<MacCalendarAuthState>
+  listCalendars(): Promise<MacSystemCalendar[]>
+  listEvents(
+    calendarIds: string[],
+    fromIso: string,
+    toIso: string,
+  ): Promise<MacSystemCalendarEvent[]>
+  openSettings(): Promise<void>
+  onChanged(handler: () => void): Promise<() => void>
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
@@ -44,6 +89,7 @@ declare global {
       }
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
       openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
+      macCalendar?: DesktopMacCalendar
       drawingWindow?(operation: 'open' | 'show' | 'close', token: string): Promise<void>
       openQuickNote?(): Promise<boolean>
       openCommunication?(room?: string, message?: number): Promise<void>

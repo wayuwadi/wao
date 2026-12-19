@@ -228,4 +228,79 @@ describe("transport localFirst", () => {
     expect(network).toHaveBeenCalledTimes(2);
     expect(syncSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("服务端返回 404 时不把 /api/calendar/agenda 误吞成空数组，且多来源外部日程接口按区间缓存与透传", async () => {
+    const { host } = makeHost(true);
+    // 清空 agenda 缓存模拟首次访问未部署该接口的线上服务端
+    host.domainStore!.reset();
+    const network = vi.fn(async (cfg) => {
+      if (cfg.url === "/api/calendar/agenda") {
+        throw Object.assign(new Error("Not Found"), { status: 404, response: { status: 404 } });
+      }
+      if (cfg.url === "/api/calendar/agenda/feeds" && cfg.method === "get") {
+        const from = (cfg.params as { from?: string })?.from;
+        return {
+          data: {
+            code: 0,
+            message: "success",
+            data: [{ id: "f1", name: `来源-${from}`, events: [] }],
+          },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+        };
+      }
+      if (
+        (cfg.url === "/api/calendar/agenda/feeds" && cfg.method === "post") ||
+        (cfg.url === "/api/calendar/agenda/feeds/f1/snapshot" && cfg.method === "put")
+      ) {
+        return {
+          data: { code: 0, message: "success", data: { id: "f1", revision: "r2", events: [] } },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+        };
+      }
+      throw new Error("unexpected " + cfg.url);
+    });
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    // 1. 真正的 404 必须透出，不可被 offlineFallback 掩盖为 200 []
+    await expect(
+      http.get("/api/calendar/agenda", { params: { from: "2026-12-01", to: "2026-12-31" } }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // 2. 多来源列表按 from/to 独立缓存
+    const dec = await http.get("/api/calendar/agenda/feeds", {
+      params: { from: "2026-12-01", to: "2026-12-31" },
+    });
+    const jan = await http.get("/api/calendar/agenda/feeds", {
+      params: { from: "2027-01-01", to: "2027-01-31" },
+    });
+    expect(dec.data.data[0].name).toBe("来源-2026-12-01");
+    expect(jan.data.data[0].name).toBe("来源-2027-01-01");
+
+    // 离线时命中对应区间缓存，未缓存区间抛出 OFFLINE_UNCACHED
+    host.offline = true;
+    const decCached = await http.get("/api/calendar/agenda/feeds", {
+      params: { from: "2026-12-01", to: "2026-12-31" },
+    });
+    expect(decCached.data.data[0].name).toBe("来源-2026-12-01");
+    await expect(
+      http.get("/api/calendar/agenda/feeds", { params: { from: "2027-02-01", to: "2027-02-28" } }),
+    ).rejects.toMatchObject({ code: "OFFLINE_UNCACHED" });
+
+    // 3. POST /feeds 与 PUT /feeds/{id}/snapshot 在线透传并失效旧缓存
+    host.offline = false;
+    const created = await http.post("/api/calendar/agenda/feeds", { name: "飞书" });
+    expect(created.data.data.id).toBe("f1");
+    const snap = await http.put("/api/calendar/agenda/feeds/f1/snapshot", { events: [] });
+    expect(snap.data.data.revision).toBe("r2");
+    expect(
+      host.domainStore!.readRoute("/api/calendar/agenda/feeds", "from=2026-12-01&to=2026-12-31"),
+    ).toBeUndefined();
+  });
 });
