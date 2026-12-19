@@ -16,7 +16,7 @@ fn error(status: u16, message: &str) -> Reply {
         .unwrap()
 }
 
-fn chat_file_path(path: &str) -> bool {
+pub(super) fn chat_file_path(path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     let ["", "api", "conversations", room, "files", sequence, attachment @ ..] = parts.as_slice() else {
         return false;
@@ -518,6 +518,41 @@ fn collect_chat_attachment(method: &str, path: &str) -> bool {
     method == "PUT" && room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())
         && seq.bytes().all(|b| b.is_ascii_digit()) && seq.parse::<u64>().is_ok_and(|n| n > 0)
         && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u32>().is_ok_and(|n| n <= 10000)
+}
+
+pub(super) fn fetch_chat_file_bytes(
+    app: &tauri::AppHandle,
+    label: &str,
+    path: &str,
+) -> Result<Vec<u8>> {
+    if !chat_file_path(path) {
+        return Err("附件地址无效".into());
+    }
+    let state = app.state::<State>();
+    let cookies = {
+        let session = state.http_session().ok_or("请先解锁当前工作区")?;
+        if label != "main" && label != communication_label(&session.profile) {
+            return Err("工作区已切换".into());
+        }
+        session.cookies
+    };
+    let reply = forward(app, label, Request::get(path).body(Vec::new())?)?;
+    if matches!(reply.status().as_u16(), 403 | 404) {
+        return Err("附件已撤回或访问权限已变化".into());
+    }
+    if reply.status().as_u16() != 200
+        || reply.body().is_empty()
+        || !reply.headers().contains_key("content-disposition")
+    {
+        return Err("未取得附件原件，请检查登录和网络后重试".into());
+    }
+    if !state
+        .http_session()
+        .is_some_and(|session| Arc::ptr_eq(&cookies, &session.cookies))
+    {
+        return Err("账号已切换".into());
+    }
+    Ok(reply.into_body())
 }
 
 pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {

@@ -54,9 +54,84 @@ export interface DesktopMacCalendar {
   onChanged(handler: () => void): Promise<() => void>
 }
 
+export interface OrcaBotInfo {
+  id: string
+  name: string
+  agent: string
+  paused: boolean
+  specialty: string
+  hasHomeChat: boolean
+  chatCount: number
+}
+
+export interface OrcaStatusAndBots {
+  installed: boolean
+  running: boolean
+  executable?: string
+  bots: OrcaBotInfo[]
+  error?: string
+}
+
+export type OrcaSendMode = 'home' | 'new_chat'
+
+export interface OrcaStageAttachment {
+  marker: string
+  fileName: string
+  path: string
+}
+
+export interface OrcaStagedFile {
+  marker: string
+  fileName: string
+  localPath: string
+}
+
+export interface OrcaSendRequest {
+  botId: string
+  botName: string
+  mode: OrcaSendMode
+  subject: string
+  body: string
+  attachments: OrcaStageAttachment[]
+  retryRequestId?: string
+  retryHandoffId?: string
+  retryStagedFiles?: OrcaStagedFile[]
+}
+
+export interface OrcaSendResult {
+  ok: boolean
+  channel?: 'agent_send' | 'orchestration_send'
+  mode?: OrcaSendMode
+  botId?: string
+  botName?: string
+  chatId?: string | null
+  requestId?: string | null
+  messageId?: string | null
+  delivery?: string | null
+  handoffId?: string
+  stagedFiles?: OrcaStagedFile[]
+  retryable?: boolean
+  retryRequestId?: string | null
+  error?: string
+}
+
+export interface OrcaOpenBotRequest {
+  launchOnly?: boolean
+  botId?: string
+  botName?: string
+  chatId?: string
+}
+
+export interface WaoOrcaBridge {
+  listBots(): Promise<OrcaStatusAndBots>
+  send(request: OrcaSendRequest): Promise<OrcaSendResult>
+  openBot(request: OrcaOpenBotRequest): Promise<boolean>
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
+    waoOrcaBridge?: WaoOrcaBridge
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number

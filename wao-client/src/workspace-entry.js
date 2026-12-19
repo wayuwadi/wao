@@ -72,6 +72,26 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     if (!response.ok) throw Error('暂时无法读取表情记录')
     return response.json()
   }
+  async function orcaBridgeCall(action, args = {}) {
+    if (isBridgeChat) {
+      const response = await fetch('/_wao_bridge/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok || payload?.code !== 0) {
+        throw new Error(payload?.message || 'Orca 本机桥接调用失败')
+      }
+      return payload.data
+    }
+    return invoke('workspace', { action, profile: '', args })
+  }
+  window.waoOrcaBridge = {
+    listBots: () => orcaBridgeCall('orca_bots', {}),
+    send: request => orcaBridgeCall('orca_send', request),
+    openBot: request => orcaBridgeCall('orca_open_bot', request),
+  }
 }
 window.waoOpenExternalLink = url => chatLinkAction('open_external_link', url)
 window.waoPreviewLinkHead = url => chatLinkAction('preview_link_head', url)

@@ -1,0 +1,381 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import type { Message, MessageAttachment } from '@/api/conversations'
+import { http } from '@/api/http'
+import OrcaHandoffDialog from '@/components/chat/OrcaHandoffDialog.vue'
+import {
+  buildOrcaHandoffMarkdown,
+  extractChatOrcaPayload,
+  ORCA_CONVERSION_LABEL_MAX_CHARS,
+  ORCA_CONVERSION_TARGET_ID_PATTERN,
+  recordOrcaConversion,
+  sanitizeOrcaDisplayLabel,
+  sanitizeOrcaTargetId,
+} from '@/utils/chatOrcaHandoff'
+import type { WaoOrcaBridge } from '@/utils/desktopHost'
+
+function msg(overrides: Partial<Message>): Message {
+  return {
+    seq: 1,
+    senderId: 'alice',
+    author: 'Alice',
+    body: '',
+    richBody: null,
+    replySeq: null,
+    quote: null,
+    fileName: null,
+    mediaType: null,
+    createdAt: '2026-12-19T21:55:00',
+    revision: 0,
+    recalled: false,
+    ...overrides,
+  }
+}
+
+describe('chatOrcaHandoff 纯函数提取与脱敏', () => {
+  const room = { id: '0123456789abcdef0123456789abcdef', direct: true }
+
+  it('按图文混排 richBody 顺序提取多图并保留正文与附件标记', () => {
+    const m = msg({
+      seq: 10,
+      body: '先看图一再看图二',
+      richBody:
+        '<p>开头说明</p><p><span data-chat-attachment="1"></span></p><p>中间说明</p><p><span data-chat-attachment="0"></span></p>',
+      fileName: 'second.png',
+      mediaType: 'image/png',
+    })
+    const extras: MessageAttachment[] = [
+      { seq: 10, idx: 1, fileName: 'first.png', mediaType: 'image/png' },
+    ]
+    const payload = extractChatOrcaPayload({
+      room,
+      roomTitle: 'Bob',
+      messages: [m],
+      pageAttachments: extras,
+      allRows: [m],
+    })
+    expect(payload.seqs).toEqual([10])
+    expect(payload.attachments.map((a) => `${a.marker}:${a.fileName}`)).toEqual([
+      '[图1]:first.png',
+      '[图2]:second.png',
+    ])
+    expect(payload.messages[0]!.textWithMarkers).toContain('开头说明\n[图1]\n中间说明\n[图2]')
+  })
+
+  it('正确处理纯图片、纯文字、引用带图、非图文件大小上限与音视频禁用', () => {
+    const quoted = msg({
+      seq: 4,
+      author: 'Bob',
+      body: '原来的讨论',
+      fileName: 'ref.png',
+      mediaType: 'image/png',
+    })
+    const imageOnly = msg({
+      seq: 5,
+      fileName: 'shot.png',
+      mediaType: 'image/png',
+      replySeq: 4,
+      quote: '旧摘录',
+      quoteAuthor: 'Bob',
+      quoteFileName: 'ref.png',
+      quoteMediaType: 'image/png',
+    })
+    const textOnly = msg({ seq: 6, body: '纯文字需求' })
+    const filesMsg = msg({
+      seq: 7,
+      body: '附带文件',
+      fileName: 'spec.pdf',
+      mediaType: 'application/pdf',
+    })
+    const extras: MessageAttachment[] = [
+      { seq: 7, idx: 1, fileName: 'huge.zip', mediaType: 'application/zip' },
+      { seq: 7, idx: 2, fileName: 'clip.mp4', mediaType: 'video/mp4' },
+    ]
+    const recalled = msg({ seq: 8, body: '已撤回', recalled: true })
+    const unconfirmed = msg({ seq: 0, body: '发送中' })
+
+    const payload = extractChatOrcaPayload({
+      room,
+      roomTitle: 'Bob',
+      messages: [filesMsg, recalled, unconfirmed, imageOnly, textOnly],
+      pageAttachments: extras,
+      allRows: [quoted, imageOnly, textOnly, filesMsg],
+      attachmentSizes: {
+        '7:0': 1024,
+        '7:1': 21 * 1024 * 1024,
+      },
+    })
+
+    expect(payload.seqs).toEqual([5, 6, 7])
+    expect(payload.quotes).toEqual([
+      {
+        seq: 5,
+        replySeq: 4,
+        author: 'Bob',
+        text: '原来的讨论',
+        hasImage: true,
+      },
+    ])
+    const pdf = payload.attachments.find((a) => a.fileName === 'spec.pdf')!
+    const huge = payload.attachments.find((a) => a.fileName === 'huge.zip')!
+    const video = payload.attachments.find((a) => a.fileName === 'clip.mp4')!
+    const quoteImg = payload.attachments.find((a) => a.isQuote)!
+    expect(pdf.selectable).toBe(true)
+    expect(huge.selectable).toBe(false)
+    expect(huge.disabledReason).toContain('20 MB')
+    expect(video.selectable).toBe(false)
+    expect(video.disabledReason).toContain('音视频')
+    expect(quoteImg.marker).toBe('[引用图]')
+
+    const homeDoc = buildOrcaHandoffMarkdown(payload, {
+      instruction: '先出方案',
+      includeQuotes: true,
+      selectedAttachmentIds: payload.attachments.filter((a) => a.selectable).map((a) => a.id),
+      mode: 'home',
+    })
+    expect(homeDoc.body).toContain('补充指令：先出方案')
+    expect(homeDoc.body).toContain('### 引用上下文')
+    expect(homeDoc.body).not.toContain('无需调用 orca orchestration reply')
+    expect(homeDoc.selectedAttachments.some((a) => a.fileName === 'huge.zip')).toBe(false)
+
+    const newChatDoc = buildOrcaHandoffMarkdown(payload, {
+      includeQuotes: false,
+      selectedAttachmentIds: [quoteImg.id],
+      mode: 'new_chat',
+    })
+    expect(newChatDoc.body).toContain('无需调用 orca orchestration reply')
+    expect(newChatDoc.body).not.toContain('### 引用上下文')
+    expect(newChatDoc.selectedAttachments).toEqual([])
+  })
+
+  it('纯图片消息自动生成截图主题', () => {
+    const m = msg({ seq: 2, fileName: 'only.png', mediaType: 'image/png' })
+    const payload = extractChatOrcaPayload({
+      room,
+      roomTitle: '研发群',
+      messages: [m],
+      pageAttachments: [],
+      allRows: [m],
+    })
+    const doc = buildOrcaHandoffMarkdown(payload, {
+      includeQuotes: false,
+      selectedAttachmentIds: ['2:0'],
+      mode: 'home',
+    })
+    expect(doc.subject).toBe('WAO 聊天截图需求（研发群）')
+  })
+
+  it('recordOrcaConversion 严格对齐 POST 契约并拦截敏感字段泄漏', async () => {
+    const post = vi.spyOn(http, 'post').mockResolvedValue({ data: { code: 0 } })
+    const longBotName =
+      '超长机器人名称测试超过二十四个字符截断保护机制ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    const result = await recordOrcaConversion({
+      roomId: room.id,
+      seqs: [12, 12],
+      targetId: 'orca_session_id:secret-session-uuid',
+      botName: `https://example.test/hook orcawh_secretkey /Users/alice/shot.png orca_session_id:abc msg_999 ${longBotName}`,
+    })
+    expect(result).toEqual({ synced: true, degraded: false })
+    expect(post).toHaveBeenCalledTimes(1)
+    const [url, body] = post.mock.calls[0]!
+    expect(url).toBe(`/api/conversations/${room.id}/messages/12/conversions`)
+    expect(Object.keys(body as Record<string, unknown>).sort()).toEqual([
+      'kind',
+      'meta',
+      'status',
+      'targetId',
+    ])
+    const typed = body as {
+      kind: string
+      targetId: string
+      status: string
+      meta: { label: string }
+    }
+    expect(typed.kind).toBe('orca')
+    expect(typed.status).toBe('queued')
+    expect(typed.targetId).toMatch(ORCA_CONVERSION_TARGET_ID_PATTERN)
+    expect(typed.targetId.startsWith('orca_session_id')).toBe(false)
+    expect(Object.keys(typed.meta)).toEqual(['label'])
+    expect(Array.from(typed.meta.label).length).toBeLessThanOrEqual(ORCA_CONVERSION_LABEL_MAX_CHARS)
+    expect(typed.meta.label).not.toContain('http')
+    expect(typed.meta.label).not.toContain('orcawh_')
+    expect(typed.meta.label).not.toContain('/Users/')
+    expect(typed.meta.label).not.toContain('orca_session_id')
+    expect(typed.meta.label).not.toContain('msg_999')
+
+    expect(sanitizeOrcaTargetId('wao_abc123')).toBe('wao_abc123')
+    expect(sanitizeOrcaDisplayLabel('https://only-url.test orcawh_123')).toBe('Orca')
+  })
+
+  it('recordOrcaConversion 在 404 或未启用时优雅降级不抛错', async () => {
+    vi.spyOn(http, 'post').mockRejectedValueOnce({ response: { status: 404 } })
+    const res404 = await recordOrcaConversion({
+      roomId: room.id,
+      seqs: [1],
+      targetId: 'wao_test123',
+      botName: 'Demo Bot',
+    })
+    expect(res404).toEqual({ synced: false, degraded: true })
+
+    vi.spyOn(http, 'post').mockRejectedValueOnce({
+      response: { status: 400, data: { message: '共享转存功能未启用' } },
+    })
+    const resDisabled = await recordOrcaConversion({
+      roomId: room.id,
+      seqs: [1],
+      targetId: 'wao_test456',
+      botName: 'Demo Bot',
+    })
+    expect(resDisabled).toEqual({ synced: false, degraded: true })
+  })
+})
+
+describe('OrcaHandoffDialog 交互与容错', () => {
+  let wrapper: VueWrapper | undefined
+  const basePayload = extractChatOrcaPayload({
+    room: { id: '0123456789abcdef0123456789abcdef', direct: true },
+    roomTitle: 'Bob',
+    messages: [msg({ seq: 9, body: '优化知识库默认打开页', fileName: 'kb.png', mediaType: 'image/png' })],
+    pageAttachments: [],
+    allRows: [],
+  })
+
+  beforeEach(() => {
+    localStorage.clear()
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    document.body.replaceChildren()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('支持 Bot 预选、禁用已暂停 Bot、切换落点、⌘Enter 首次不传 retryRequestId 及超时安全重试', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        retryable: true,
+        retryRequestId: '640f5d34-70da-42ad-9ddb-f0c4e1d61911',
+        handoffId: 'wao_retry123',
+        stagedFiles: [{ marker: '[图1]', fileName: 'kb.png', localPath: '/tmp/wao_retry123/01-kb.png' }],
+        error: '等待响应超时',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        channel: 'agent_send',
+        mode: 'new_chat',
+        botId: 'bot-a',
+        botName: 'Demo Dev',
+        handoffId: 'wao_retry123',
+      })
+
+    const bridge: WaoOrcaBridge = {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [
+          { id: 'bot-paused', name: 'Paused Bot', agent: 'antigravity', paused: true, specialty: 'paused', hasHomeChat: true, chatCount: 1 },
+          { id: 'bot-a', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '负责演示项目', hasHomeChat: true, chatCount: 1 },
+        ],
+      }),
+      send,
+      openBot: vi.fn().mockResolvedValue(true),
+    }
+    vi.stubGlobal('waoOrcaBridge', bridge)
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: basePayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    const select = document.body.querySelector<HTMLSelectElement>('#orca-bot-select')!
+    expect(select.value).toBe('bot-a')
+    expect(select.querySelector<HTMLOptionElement>('option[value="bot-paused"]')?.disabled).toBe(true)
+
+    const newChatBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((b) =>
+      b.textContent?.includes('新建独立对话'),
+    )!
+    newChatBtn.click()
+    await flushPromises()
+
+    const textarea = document.body.querySelector<HTMLTextAreaElement>('#orca-instruction')!
+    textarea.value = '先出方案'
+    textarea.dispatchEvent(new Event('input'))
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }))
+    await flushPromises()
+
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0].retryRequestId).toBeUndefined()
+    expect(send.mock.calls[0]![0].mode).toBe('new_chat')
+    expect(document.body.textContent).toContain('等待响应超时')
+    expect(document.body.textContent).toContain('安全重试（不重复发送）')
+
+    const retryBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('安全重试'),
+    )!
+    retryBtn.click()
+    await flushPromises()
+
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]![0].retryRequestId).toBe('640f5d34-70da-42ad-9ddb-f0c4e1d61911')
+    expect(send.mock.calls[1]![0].retryHandoffId).toBe('wao_retry123')
+    expect(send.mock.calls[1]![0].retryStagedFiles).toEqual([
+      { marker: '[图1]', fileName: 'kb.png', localPath: '/tmp/wao_retry123/01-kb.png' },
+    ])
+    expect(wrapper.emitted('sent')).toHaveLength(1)
+  })
+
+  it('未安装与未运行 Orca 时显示明确提示和兜底操作，附件失败禁止静默发送', async () => {
+    const openBot = vi.fn().mockResolvedValue(true)
+    const listBots = vi
+      .fn()
+      .mockResolvedValueOnce({ installed: false, running: false, bots: [], error: '未检测到本机 Orca' })
+      .mockResolvedValueOnce({ installed: true, running: false, bots: [], error: 'Orca 当前未运行' })
+      .mockResolvedValueOnce({
+        installed: true,
+        running: true,
+        bots: [{ id: 'bot-1', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 }],
+      })
+    const send = vi.fn().mockResolvedValue({ ok: false, retryable: false, error: '未能读取附件「kb.png」：附件已撤回' })
+    vi.stubGlobal('waoOrcaBridge', { listBots, send, openBot })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: basePayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+    expect(document.body.textContent).toContain('未检测到本机 Orca')
+    expect(document.body.textContent).toContain('复制提示词')
+
+    const retryDetect = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('重新检测'),
+    )!
+    retryDetect.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('Orca 当前未运行')
+
+    vi.useFakeTimers()
+    const launchBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('打开 Orca 并重试'),
+    )!
+    launchBtn.click()
+    await flushPromises()
+    expect(openBot).toHaveBeenCalledWith({ launchOnly: true })
+    await vi.advanceTimersByTimeAsync(1300)
+    vi.useRealTimers()
+    await flushPromises()
+
+    const sendBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('发送到 Orca'),
+    )!
+    sendBtn.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('未能读取附件「kb.png」：附件已撤回')
+    expect(wrapper.emitted('sent')).toBeUndefined()
+  })
+})

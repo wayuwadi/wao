@@ -402,6 +402,30 @@ fn handle_bridge_action(
             Err(_) => text_reply(400, "无法读取表情记录"),
         };
     }
+    if path == "/_wao_bridge/orca_bots" {
+        return match super::orca_bridge::list_bots(app) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_send" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::orca_bridge::send_to_orca(app, label, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_open_bot" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::orca_bridge::open_bot(app, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
     if path == "/_wao_bridge/receipt_confirmed" {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.emit("quick", "chat-receipt-confirmed");

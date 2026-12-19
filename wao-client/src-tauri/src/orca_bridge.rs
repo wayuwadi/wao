@@ -1,0 +1,1270 @@
+use serde_json::{json, Value};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+use tauri::Manager;
+use tauri_plugin_opener::OpenerExt;
+
+use super::{random, web_protocol, Result};
+
+const MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 256 * 1024;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const STAGING_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
+const MAX_ORCA_ATTACHMENTS: usize = 20;
+const MAX_ORCA_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+
+const ONE_WAY_NOTE: &str = "> 说明：此消息由 WAO 客户端单向转交，无需调用 orca orchestration reply 回复发件人，直接在当前对话响应并按正常流程推进即可。";
+
+// Explicitly exclude all ORCA_* variables so child CLI never inherits a parent Orca terminal identity.
+const ALLOWED_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "LANG",
+    "LC_ALL",
+];
+
+#[derive(Debug, Clone)]
+pub(super) struct StageAttachmentMeta {
+    pub(super) marker: String,
+    pub(super) file_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StageAttachmentInput {
+    pub(super) marker: String,
+    pub(super) file_name: String,
+    pub(super) path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StagedAttachment {
+    pub(super) marker: String,
+    pub(super) file_name: String,
+    pub(super) local_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeliverRequest {
+    pub(super) bot_id: String,
+    pub(super) bot_name: String,
+    pub(super) mode: String,
+    pub(super) subject: String,
+    pub(super) prompt: String,
+    pub(super) retry_request_id: Option<String>,
+}
+
+struct CommandOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+enum RunError {
+    Timeout,
+    Spawn(String),
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn resolve_in_path(name: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    if name.components().count() > 1 {
+        return is_executable_file(name).then(|| name.to_path_buf());
+    }
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_orca_executable_with(
+    home: &Path,
+    override_env: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+    extra_candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(configured) = override_env {
+        let text = configured.to_string_lossy();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return resolve_in_path(Path::new(trimmed), path_var);
+        }
+    }
+    for candidate in extra_candidates {
+        if is_executable_file(candidate) {
+            return Some(candidate.clone());
+        }
+    }
+    let user_local = home.join(".local/bin/orca");
+    if is_executable_file(&user_local) {
+        return Some(user_local);
+    }
+    resolve_in_path(Path::new("orca"), path_var)
+}
+
+pub(super) fn resolve_orca_executable(home: &Path) -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca"),
+        PathBuf::from("/usr/local/bin/orca"),
+        PathBuf::from("/opt/homebrew/bin/orca"),
+    ];
+    resolve_orca_executable_with(
+        home,
+        std::env::var_os("WAO_ORCA_CLI").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        &candidates,
+    )
+}
+
+fn build_child_path(home: &Path) -> OsString {
+    let paths = [
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        home.join(".local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+        PathBuf::from("/usr/sbin"),
+        PathBuf::from("/sbin"),
+    ];
+    std::env::join_paths(paths).unwrap_or_else(|_| OsString::from("/usr/bin:/bin"))
+}
+
+fn build_clean_env<I>(home: &Path, inherited: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let mut env = Vec::new();
+    let mut has_home = false;
+    for (key, val) in inherited {
+        let Some(name) = key.to_str() else {
+            continue;
+        };
+        if name.starts_with("ORCA_") || !ALLOWED_ENV.contains(&name) {
+            continue;
+        }
+        if name == "HOME" {
+            has_home = true;
+        }
+        env.push((key, val));
+    }
+    if !has_home {
+        env.push((OsString::from("HOME"), home.as_os_str().to_owned()));
+    }
+    env.push((OsString::from("PATH"), build_child_path(home)));
+    env
+}
+
+fn spawn_bounded_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> thread::JoinHandle<std::result::Result<Vec<u8>, String>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let mut truncated = false;
+        loop {
+            let count = reader
+                .read(&mut chunk)
+                .map_err(|e| format!("读取 Orca 输出失败：{e}"))?;
+            if count == 0 {
+                return Ok(buf);
+            }
+            if truncated {
+                continue;
+            }
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if count > remaining {
+                buf.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+            } else {
+                buf.extend_from_slice(&chunk[..count]);
+            }
+        }
+    })
+}
+
+fn run_orca_command(
+    exe: &Path,
+    home: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> std::result::Result<CommandOutput, RunError> {
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.env_clear();
+    for (k, v) in build_clean_env(home, std::env::vars_os()) {
+        command.env(k, v);
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|e| RunError::Spawn(format!("无法启动本机 Orca CLI：{e}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| RunError::Spawn("无法读取 Orca CLI 标准输出".to_owned()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| RunError::Spawn("无法读取 Orca CLI 错误输出".to_owned()))?;
+    let stdout_handle = spawn_bounded_reader(stdout, MAX_STDOUT_BYTES);
+    let stderr_handle = spawn_bounded_reader(stderr, MAX_STDERR_BYTES);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(RunError::Timeout);
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(RunError::Spawn(format!("等待 Orca CLI 退出失败：{e}")));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle
+        .join()
+        .map_err(|_| RunError::Spawn("读取 Orca 输出线程中断".to_owned()))?
+        .map_err(RunError::Spawn)?;
+    let stderr_bytes = stderr_handle
+        .join()
+        .map_err(|_| RunError::Spawn("读取 Orca 错误输出线程中断".to_owned()))?
+        .map_err(RunError::Spawn)?;
+    Ok(CommandOutput {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    })
+}
+
+pub(super) fn is_valid_bot_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(super) fn normalize_chat_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_chat = trimmed.strip_prefix("chat:").unwrap_or(trimmed);
+    let bare = without_chat
+        .strip_prefix("orca_session_id:")
+        .unwrap_or(without_chat);
+    is_valid_bot_id(bare).then(|| bare.to_owned())
+}
+
+pub(super) fn is_valid_uuid(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_handoff_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn generate_handoff_id() -> Result<String> {
+    let token = random()?;
+    let short = &token[..token.len().min(32)];
+    Ok(format!("wao_{short}"))
+}
+
+pub(super) fn sanitize_filename(raw: &str, index: usize) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "/\\:*?\"<>|".contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect::<String>();
+    let trimmed = base.trim_matches(|c: char| c == ' ' || c == '.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return format!("attachment-{index}");
+    }
+    let char_count = trimmed.chars().count();
+    if char_count <= 120 {
+        return trimmed.to_owned();
+    }
+    if let Some((stem, ext)) = trimmed.rsplit_once('.') {
+        let ext_len = ext.chars().count();
+        if ext_len > 0 && ext_len <= 16 && !ext.contains(' ') {
+            let keep_stem = 120usize.saturating_sub(ext_len + 1).max(1);
+            let short_stem: String = stem.chars().take(keep_stem).collect();
+            return format!("{short_stem}.{ext}");
+        }
+    }
+    trimmed.chars().take(120).collect()
+}
+
+pub(super) fn handoffs_root(home: &Path) -> PathBuf {
+    home.join("Library/Caches/WAO/orca-handoffs")
+}
+
+pub(super) fn cleanup_old_handoff_dirs(root: &Path, now: SystemTime, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if let Ok(elapsed) = now.duration_since(modified) {
+            if elapsed > max_age {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+pub(super) fn stage_bytes_into_handoff(
+    root: &Path,
+    handoff_id: &str,
+    items: Vec<(StageAttachmentMeta, Vec<u8>)>,
+) -> Result<Vec<StagedAttachment>> {
+    if !is_valid_handoff_id(handoff_id) {
+        return Err("暂存目录标识无效".into());
+    }
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    ensure_private_dir(root)?;
+    cleanup_old_handoff_dirs(root, SystemTime::now(), STAGING_RETENTION);
+
+    let handoff_dir = root.join(handoff_id);
+    ensure_private_dir(&handoff_dir)?;
+
+    let mut staged = Vec::with_capacity(items.len());
+    for (idx, (meta, bytes)) in items.into_iter().enumerate() {
+        if bytes.is_empty() || bytes.len() > MAX_ORCA_ATTACHMENT_BYTES {
+            let _ = fs::remove_dir_all(&handoff_dir);
+            return Err(format!("附件「{}」为空或超过 20 MB 上限", meta.file_name).into());
+        }
+        let safe_name = sanitize_filename(&meta.file_name, idx + 1);
+        let target_name = format!("{:02}-{safe_name}", idx + 1);
+        let target_path = handoff_dir.join(&target_name);
+        if let Err(err) = fs::File::create(&target_path).and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.flush()
+        }) {
+            let _ = fs::remove_dir_all(&handoff_dir);
+            return Err(format!("暂存附件「{}」失败：{err}", meta.file_name).into());
+        }
+        let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
+        staged.push(StagedAttachment {
+            marker: meta.marker,
+            file_name: safe_name,
+            local_path: target_path.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(staged)
+}
+
+fn stage_chat_files_for_orca(
+    app: &tauri::AppHandle,
+    label: &str,
+    home: &Path,
+    handoff_id: &str,
+    attachments: &[StageAttachmentInput],
+) -> Result<Vec<StagedAttachment>> {
+    if attachments.len() > MAX_ORCA_ATTACHMENTS {
+        return Err("单次最多附带 20 个图片或文件".into());
+    }
+    if attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    for att in attachments {
+        if !web_protocol::chat_file_path(&att.path) {
+            return Err(format!("附件「{}」地址无效，已中止发送", att.file_name).into());
+        }
+    }
+    let mut downloaded = Vec::with_capacity(attachments.len());
+    for att in attachments {
+        let bytes = web_protocol::fetch_chat_file_bytes(app, label, &att.path)
+            .map_err(|err| format!("未能读取附件「{}」：{err}", att.file_name))?;
+        if bytes.len() > MAX_ORCA_ATTACHMENT_BYTES {
+            return Err(format!("附件「{}」超过 20 MB 上限，已中止发送", att.file_name).into());
+        }
+        downloaded.push((
+            StageAttachmentMeta {
+                marker: att.marker.clone(),
+                file_name: att.file_name.clone(),
+            },
+            bytes,
+        ));
+    }
+    stage_bytes_into_handoff(&handoffs_root(home), handoff_id, downloaded)
+}
+
+pub(super) fn build_final_prompt(
+    body: &str,
+    staged: &[StagedAttachment],
+    include_one_way_note: bool,
+) -> String {
+    let mut out = body.trim_end().to_owned();
+    if !staged.is_empty() {
+        out.push_str("\n\n### 附带图片与文件（请优先使用 read_file 读取以下本机原图查看细节）");
+        for item in staged {
+            out.push_str(&format!(
+                "\n- {} {}：`{}`",
+                item.marker, item.file_name, item.local_path
+            ));
+        }
+    }
+    if include_one_way_note && !out.contains(ONE_WAY_NOTE) {
+        out.push_str("\n\n");
+        out.push_str(ONE_WAY_NOTE);
+    }
+    out
+}
+
+pub(super) fn orca_status_and_bots(home: &Path) -> Value {
+    let Some(exe) = resolve_orca_executable(home) else {
+        return json!({
+            "installed": false,
+            "running": false,
+            "bots": [],
+            "error": "未检测到本机 Orca，请先安装官方 Orca 桌面端。"
+        });
+    };
+    let status_args = vec!["status".to_owned(), "--json".to_owned()];
+    let status_out = match run_orca_command(&exe, home, &status_args, DISCOVERY_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => {
+            return json!({
+                "installed": true,
+                "running": false,
+                "executable": exe.to_string_lossy(),
+                "bots": [],
+                "error": "连接本机 Orca 超时，请确认 Orca 正在运行。"
+            });
+        }
+        Err(RunError::Spawn(msg)) => {
+            return json!({
+                "installed": true,
+                "running": false,
+                "executable": exe.to_string_lossy(),
+                "bots": [],
+                "error": msg
+            });
+        }
+    };
+    let status_json: Option<Value> = serde_json::from_str(&status_out.stdout).ok();
+    let app_running = status_json
+        .as_ref()
+        .and_then(|v| v["result"]["app"]["running"].as_bool())
+        .unwrap_or(false);
+    let runtime_reachable = status_json
+        .as_ref()
+        .and_then(|v| v["result"]["runtime"]["reachable"].as_bool())
+        .unwrap_or(false);
+    if !status_out.success || !app_running || !runtime_reachable {
+        return json!({
+            "installed": true,
+            "running": false,
+            "executable": exe.to_string_lossy(),
+            "bots": [],
+            "error": "Orca 当前未运行，请先打开 Orca 后重试。"
+        });
+    }
+
+    let list_args = vec![
+        "bot".to_owned(),
+        "list".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--json".to_owned(),
+    ];
+    let list_out = match run_orca_command(&exe, home, &list_args, DISCOVERY_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => {
+            return json!({
+                "installed": true,
+                "running": true,
+                "executable": exe.to_string_lossy(),
+                "bots": [],
+                "error": "读取 Orca Bot 列表超时，请重试。"
+            });
+        }
+        Err(RunError::Spawn(msg)) => {
+            return json!({
+                "installed": true,
+                "running": true,
+                "executable": exe.to_string_lossy(),
+                "bots": [],
+                "error": msg
+            });
+        }
+    };
+    let Ok(list_json) = serde_json::from_str::<Value>(&list_out.stdout) else {
+        return json!({
+            "installed": true,
+            "running": true,
+            "executable": exe.to_string_lossy(),
+            "bots": [],
+            "error": "无法解析 Orca Bot 列表，请确认 Orca 版本正常。"
+        });
+    };
+    if list_json["ok"].as_bool() != Some(true) {
+        let message = list_json["error"]["message"]
+            .as_str()
+            .unwrap_or("读取 Orca Bot 列表失败");
+        return json!({
+            "installed": true,
+            "running": true,
+            "executable": exe.to_string_lossy(),
+            "bots": [],
+            "error": message
+        });
+    }
+    let bots: Vec<Value> = list_json["result"]["bots"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|bot| {
+                    let id = bot["id"].as_str()?;
+                    let name = bot["name"].as_str()?;
+                    if !is_valid_bot_id(id) || name.trim().is_empty() {
+                        return None;
+                    }
+                    Some(json!({
+                        "id": id,
+                        "name": name,
+                        "agent": bot["agent"].as_str().unwrap_or(""),
+                        "paused": bot["paused"].as_bool().unwrap_or(false),
+                        "specialty": bot["specialty"].as_str().unwrap_or(""),
+                        "hasHomeChat": bot["chats"]["home"].as_bool().unwrap_or(false),
+                        "chatCount": bot["chats"]["count"].as_u64().unwrap_or(0),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "installed": true,
+        "running": true,
+        "executable": exe.to_string_lossy(),
+        "bots": bots
+    })
+}
+
+pub(super) fn list_bots(app: &tauri::AppHandle) -> Result<Value> {
+    let home = app.path().home_dir()?;
+    Ok(orca_status_and_bots(&home))
+}
+
+fn find_home_chat_id(exe: &Path, home: &Path, bot_name: &str) -> Result<Option<String>> {
+    let args = vec![
+        "bot".to_owned(),
+        "chats".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--bot".to_owned(),
+        bot_name.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = match run_orca_command(exe, home, &args, DISCOVERY_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => return Err("查询目标 Bot 主对话超时，请重试".into()),
+        Err(RunError::Spawn(msg)) => return Err(msg.into()),
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) else {
+        return Ok(None);
+    };
+    if parsed["ok"].as_bool() != Some(true) {
+        return Ok(None);
+    }
+    let home_id = parsed["result"]["chats"].as_array().and_then(|chats| {
+        chats.iter().find_map(|chat| {
+            let is_home = chat["home"].as_bool().unwrap_or(false);
+            let is_closed = chat["closed"].as_bool().unwrap_or(false);
+            if !is_home || is_closed {
+                return None;
+            }
+            chat["id"].as_str().and_then(normalize_chat_id)
+        })
+    });
+    Ok(home_id)
+}
+
+fn extract_error_response(out: &CommandOutput) -> Value {
+    if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+        let code = parsed["error"]["code"].as_str().unwrap_or("");
+        let message = parsed["error"]["message"]
+            .as_str()
+            .or_else(|| parsed["result"]["message"].as_str())
+            .unwrap_or("发送到 Orca 失败，请重试。");
+        let retry_request_id = parsed["error"]["data"]["orchestrationRequestId"]
+            .as_str()
+            .filter(|id| is_valid_uuid(id));
+        let retryable = retry_request_id.is_some()
+            && matches!(
+                code,
+                "runtime_timeout" | "runtime_unavailable" | "operation_unknown" | ""
+            );
+        return json!({
+            "ok": false,
+            "retryable": retryable,
+            "retryRequestId": retry_request_id,
+            "error": message
+        });
+    }
+    let fallback = if !out.stderr.trim().is_empty() {
+        out.stderr.trim().chars().take(240).collect::<String>()
+    } else if !out.stdout.trim().is_empty() {
+        out.stdout.trim().chars().take(240).collect::<String>()
+    } else {
+        "发送到 Orca 失败，请确认 Orca 正在运行。".to_owned()
+    };
+    json!({
+        "ok": false,
+        "retryable": false,
+        "error": fallback
+    })
+}
+
+fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+    let body_with_note = if req.prompt.contains(ONE_WAY_NOTE) {
+        req.prompt.clone()
+    } else {
+        format!("{}\n\n{ONE_WAY_NOTE}", req.prompt.trim_end())
+    };
+    let mut body_file = tempfile::NamedTempFile::new()?;
+    body_file.write_all(body_with_note.as_bytes())?;
+    body_file.flush()?;
+    let body_path = body_file.path().to_string_lossy().into_owned();
+
+    let mut args = vec![
+        "orchestration".to_owned(),
+        "send".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--to".to_owned(),
+        format!("bot:{}", req.bot_id),
+        "--type".to_owned(),
+        "handoff".to_owned(),
+        "--from".to_owned(),
+        "wao".to_owned(),
+        "--subject".to_owned(),
+        req.subject.clone(),
+        "--body-file".to_owned(),
+        body_path,
+        "--json".to_owned(),
+    ];
+    if req.mode == "new_chat" {
+        args.push("--chat".to_owned());
+        args.push("new".to_owned());
+    }
+    if let Some(rid) = req.retry_request_id.as_deref() {
+        args.push("--retry-request".to_owned());
+        args.push(rid.to_owned());
+    }
+
+    let out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
+        Ok(out) => out,
+        Err(RunError::Timeout) => {
+            return Ok(json!({
+                "ok": false,
+                "retryable": req.retry_request_id.is_some(),
+                "retryRequestId": req.retry_request_id,
+                "error": "等待 Orca 响应超时，请先在 Orca 中核对是否已收到，避免重复发送。"
+            }));
+        }
+        Err(RunError::Spawn(msg)) => return Err(msg.into()),
+    };
+    if out.success {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+            if parsed["ok"].as_bool() == Some(true) {
+                return Ok(json!({
+                    "ok": true,
+                    "channel": "orchestration_send",
+                    "mode": req.mode,
+                    "botId": req.bot_id,
+                    "botName": req.bot_name,
+                    "messageId": parsed["result"]["messageId"].as_str(),
+                }));
+            }
+        }
+    }
+    Ok(extract_error_response(&out))
+}
+
+pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+    if !is_valid_bot_id(&req.bot_id) {
+        return Err("Orca Bot 标识无效".into());
+    }
+    if req.bot_name.trim().is_empty() {
+        return Err("请选择目标 Orca Bot".into());
+    }
+    if req.mode != "home" && req.mode != "new_chat" {
+        return Err("不支持的投递模式".into());
+    }
+    if let Some(rid) = req.retry_request_id.as_deref() {
+        if !is_valid_uuid(rid) {
+            return Err("重试请求标识无效".into());
+        }
+    }
+
+    if req.mode == "home" {
+        if let Some(chat_id) = find_home_chat_id(exe, home, &req.bot_name)? {
+            let mut args = vec![
+                "agent".to_owned(),
+                "send".to_owned(),
+                "--environment".to_owned(),
+                "local".to_owned(),
+                "--id".to_owned(),
+                format!("orca_session_id:{chat_id}"),
+                format!("--text={}", req.prompt),
+                "--json".to_owned(),
+            ];
+            if let Some(rid) = req.retry_request_id.as_deref() {
+                args.push("--retry-request".to_owned());
+                args.push(rid.to_owned());
+            }
+            let out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
+                Ok(out) => out,
+                Err(RunError::Timeout) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "retryable": req.retry_request_id.is_some(),
+                        "retryRequestId": req.retry_request_id,
+                        "error": "等待 Orca 响应超时，请先在 Orca 中核对是否已收到，避免重复发送。"
+                    }));
+                }
+                Err(RunError::Spawn(msg)) => return Err(msg.into()),
+            };
+            if out.success {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+                    if parsed["ok"].as_bool() == Some(true)
+                        && parsed["result"]["status"].as_str() == Some("accepted")
+                    {
+                        return Ok(json!({
+                            "ok": true,
+                            "channel": "agent_send",
+                            "mode": "home",
+                            "botId": req.bot_id,
+                            "botName": req.bot_name,
+                            "chatId": chat_id,
+                            "requestId": parsed["result"]["receipt"]["requestId"].as_str(),
+                            "delivery": parsed["result"]["receipt"]["delivery"].as_str(),
+                        }));
+                    }
+                }
+            }
+            return Ok(extract_error_response(&out));
+        }
+    }
+
+    send_via_orchestration(exe, home, req)
+}
+
+fn parse_stage_attachments(raw: &Value) -> Result<Vec<StageAttachmentInput>> {
+    let Some(items) = raw.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut parsed = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let path = item["path"].as_str().unwrap_or("").trim();
+        let file_name = item["fileName"].as_str().unwrap_or("").trim();
+        let marker = item["marker"].as_str().unwrap_or("").trim();
+        if path.is_empty() {
+            return Err("附件地址不能为空".into());
+        }
+        parsed.push(StageAttachmentInput {
+            marker: if marker.is_empty() {
+                format!("[附件{}]", idx + 1)
+            } else {
+                marker.chars().take(24).collect()
+            },
+            file_name: if file_name.is_empty() {
+                format!("attachment-{}", idx + 1)
+            } else {
+                file_name.chars().take(255).collect()
+            },
+            path: path.to_owned(),
+        });
+    }
+    Ok(parsed)
+}
+
+fn parse_retry_staged_files(root: &Path, raw: &Value) -> Option<Vec<StagedAttachment>> {
+    let items = raw.as_array()?;
+    let canonical_root = root.canonicalize().ok()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let local_path = item["localPath"].as_str()?;
+        let path = Path::new(local_path);
+        let meta = fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        if !canonical.starts_with(&canonical_root) {
+            return None;
+        }
+        out.push(StagedAttachment {
+            marker: item["marker"].as_str()?.to_owned(),
+            file_name: item["fileName"].as_str()?.to_owned(),
+            local_path: canonical.to_string_lossy().into_owned(),
+        });
+    }
+    Some(out)
+}
+
+pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<Value> {
+    let bot_id = args["botId"].as_str().unwrap_or("").trim();
+    let bot_name = args["botName"].as_str().unwrap_or("").trim();
+    let mode = args["mode"].as_str().unwrap_or("home").trim();
+    let subject = args["subject"].as_str().unwrap_or("").trim();
+    let body = args["body"].as_str().unwrap_or("");
+    let retry_request_id = args["retryRequestId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if !is_valid_bot_id(bot_id) {
+        return Err("Orca Bot 标识无效".into());
+    }
+    if bot_name.is_empty() {
+        return Err("请选择目标 Orca Bot".into());
+    }
+    if mode != "home" && mode != "new_chat" {
+        return Err("不支持的投递模式".into());
+    }
+    if subject.is_empty() || body.trim().is_empty() {
+        return Err("需求主题或正文不能为空".into());
+    }
+
+    let home = app.path().home_dir()?;
+    let exe = resolve_orca_executable(&home)
+        .ok_or("未检测到本机 Orca，请先安装官方 Orca 桌面端。")?;
+    let root = handoffs_root(&home);
+
+    let (handoff_id, staged) = if retry_request_id.is_some() {
+        let reused_id = args["retryHandoffId"]
+            .as_str()
+            .filter(|id| is_valid_handoff_id(id))
+            .map(str::to_owned);
+        let reused_files = parse_retry_staged_files(&root, &args["retryStagedFiles"]);
+        match (reused_id, reused_files) {
+            (Some(id), Some(files)) => (id, files),
+            _ => {
+                let id = generate_handoff_id()?;
+                let inputs = parse_stage_attachments(&args["attachments"])?;
+                let files = stage_chat_files_for_orca(app, label, &home, &id, &inputs)?;
+                (id, files)
+            }
+        }
+    } else {
+        let id = generate_handoff_id()?;
+        let inputs = parse_stage_attachments(&args["attachments"])?;
+        let files = stage_chat_files_for_orca(app, label, &home, &id, &inputs)?;
+        (id, files)
+    };
+
+    let prompt = build_final_prompt(body, &staged, mode == "new_chat");
+    let mut response = deliver_to_orca(
+        &exe,
+        &home,
+        &DeliverRequest {
+            bot_id: bot_id.to_owned(),
+            bot_name: bot_name.to_owned(),
+            mode: mode.to_owned(),
+            subject: subject.to_owned(),
+            prompt,
+            retry_request_id,
+        },
+    )?;
+
+    if let Some(obj) = response.as_object_mut() {
+        obj.insert("handoffId".to_owned(), json!(handoff_id));
+        obj.insert(
+            "stagedFiles".to_owned(),
+            json!(staged
+                .iter()
+                .map(|s| json!({
+                    "marker": s.marker,
+                    "fileName": s.file_name,
+                    "localPath": s.local_path
+                }))
+                .collect::<Vec<_>>()),
+        );
+    }
+    Ok(response)
+}
+
+pub(super) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
+    if args["launchOnly"] == true {
+        let status = Command::new("/usr/bin/open")
+            .args(["-a", "Orca"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| "无法启动 Orca 应用")?;
+        if !status.success() {
+            return Err("启动 Orca 失败，请确认已安装 Orca。".into());
+        }
+        return Ok(json!(true));
+    }
+
+    let bot_id = args["botId"].as_str().unwrap_or("").trim();
+    if !is_valid_bot_id(bot_id) {
+        return Err("Orca Bot 标识无效".into());
+    }
+    let home = app.path().home_dir()?;
+    let chat_id = args["chatId"].as_str().and_then(normalize_chat_id);
+    let bot_name = args["botName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let (Some(cid), Some(name), Some(exe)) =
+        (chat_id, bot_name, resolve_orca_executable(&home))
+    {
+        let cli_args = vec![
+            "bot".to_owned(),
+            "chats".to_owned(),
+            "open".to_owned(),
+            cid,
+            "--environment".to_owned(),
+            "local".to_owned(),
+            "--bot".to_owned(),
+            name.to_owned(),
+            "--focus".to_owned(),
+            "--json".to_owned(),
+        ];
+        if let Ok(out) = run_orca_command(&exe, &home, &cli_args, OPEN_TIMEOUT) {
+            if out.success {
+                return Ok(json!(true));
+            }
+        }
+    }
+
+    let url = format!("orca://bot/{bot_id}");
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|_| "无法打开 Orca，请确认已安装 Orca。")?;
+    Ok(json!(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_executable(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn resolve_orca_executable_prefers_override_and_fallback_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let override_bin = dir.path().join("override/orca");
+        let app_bin = dir.path().join("app/orca");
+        let local_bin = home.join(".local/bin/orca");
+        let path_dir = dir.path().join("pathbin");
+        let path_bin = path_dir.join("orca");
+
+        make_executable(&app_bin);
+        make_executable(&local_bin);
+        make_executable(&path_bin);
+        make_executable(&override_bin);
+
+        // 1. Explicit env override wins.
+        let got = resolve_orca_executable_with(
+            &home,
+            Some(override_bin.as_os_str()),
+            Some(path_dir.as_os_str()),
+            std::slice::from_ref(&app_bin),
+        );
+        assert_eq!(got.as_deref(), Some(override_bin.as_path()));
+
+        // 2. App/system candidates win over ~/.local/bin and PATH.
+        let got = resolve_orca_executable_with(
+            &home,
+            None,
+            Some(path_dir.as_os_str()),
+            std::slice::from_ref(&app_bin),
+        );
+        assert_eq!(got.as_deref(), Some(app_bin.as_path()));
+
+        // 3. ~/.local/bin wins over PATH.
+        let got = resolve_orca_executable_with(&home, None, Some(path_dir.as_os_str()), &[]);
+        assert_eq!(got.as_deref(), Some(local_bin.as_path()));
+
+        // 4. PATH fallback works when nothing else exists.
+        let empty_home = dir.path().join("empty-home");
+        let got =
+            resolve_orca_executable_with(&empty_home, None, Some(path_dir.as_os_str()), &[]);
+        assert_eq!(got.as_deref(), Some(path_bin.as_path()));
+    }
+
+    #[test]
+    fn clean_env_strips_all_orca_vars_and_keeps_allowlist() {
+        let home = Path::new("/tmp/fictional-home");
+        let inherited = vec![
+            (OsString::from("ORCA_CLI_COMMAND"), OsString::from("/fake/orca")),
+            (OsString::from("ORCA_SESSION_ID"), OsString::from("sess-123")),
+            (OsString::from("ORCA_TERMINAL_HANDLE"), OsString::from("term_123")),
+            (OsString::from("ORCA_ENVIRONMENT"), OsString::from("remote")),
+            (OsString::from("ORCA_PAIRING_CODE"), OsString::from("secret")),
+            (OsString::from("AWS_SECRET_ACCESS_KEY"), OsString::from("should-drop")),
+            (OsString::from("HTTPS_PROXY"), OsString::from("http://127.0.0.1:7890")),
+            (OsString::from("USER"), OsString::from("tester")),
+        ];
+        let cleaned = build_clean_env(home, inherited);
+        let keys: Vec<&str> = cleaned.iter().filter_map(|(k, _)| k.to_str()).collect();
+        for forbidden in [
+            "ORCA_CLI_COMMAND",
+            "ORCA_SESSION_ID",
+            "ORCA_TERMINAL_HANDLE",
+            "ORCA_ENVIRONMENT",
+            "ORCA_PAIRING_CODE",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(!keys.contains(&forbidden), "expected {forbidden} to be stripped");
+        }
+        assert!(keys.contains(&"HOME"));
+        assert!(keys.contains(&"PATH"));
+        assert!(keys.contains(&"HTTPS_PROXY"));
+        assert!(keys.contains(&"USER"));
+        let path_val = cleaned
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .unwrap()
+            .1
+            .to_string_lossy();
+        assert!(path_val.contains("/usr/local/bin"));
+        assert!(path_val.contains("/opt/homebrew/bin"));
+    }
+
+    #[test]
+    fn sanitize_filename_removes_unsafe_chars_and_preserves_extension() {
+        assert_eq!(sanitize_filename("../../a:b?.png", 1), "a_b_.png");
+        assert_eq!(sanitize_filename("  ...  ", 3), "attachment-3");
+        assert_eq!(sanitize_filename("shot\u{0000}1.jpg", 2), "shot_1.jpg");
+        let long = format!("{}.webp", "a".repeat(180));
+        let sanitized = sanitize_filename(&long, 1);
+        assert!(sanitized.ends_with(".webp"));
+        assert!(sanitized.chars().count() <= 120);
+    }
+
+    #[test]
+    fn cleanup_old_handoff_dirs_removes_expired_and_keeps_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_dir = dir.path().join("wao_old");
+        let fresh_dir = dir.path().join("wao_fresh");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&fresh_dir).unwrap();
+        fs::write(old_dir.join("01-demo.png"), b"old").unwrap();
+        fs::write(fresh_dir.join("01-demo.png"), b"fresh").unwrap();
+
+        // Set old_dir mtime to 10 days ago using macOS touch.
+        let status = Command::new("/usr/bin/touch")
+            .args(["-t", "202001010000"])
+            .arg(&old_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        cleanup_old_handoff_dirs(dir.path(), SystemTime::now(), STAGING_RETENTION);
+        assert!(!old_dir.exists());
+        assert!(fresh_dir.exists());
+    }
+
+    #[test]
+    fn validates_bot_id_and_chat_id_strictly() {
+        assert!(is_valid_bot_id("6e606fbf-8f4d-4d3b-8aa2-d937c012bc07"));
+        assert!(is_valid_bot_id("bot_alpha-1"));
+        assert!(!is_valid_bot_id(""));
+        assert!(!is_valid_bot_id("../evil"));
+        assert!(!is_valid_bot_id("bot?x=1"));
+        assert!(!is_valid_bot_id("bot with space"));
+        assert!(!is_valid_bot_id(&"a".repeat(129)));
+
+        assert_eq!(
+            normalize_chat_id("chat:orca_session_id:640f5d34-70da-42ad-9ddb-f0c4e1d61911"),
+            Some("640f5d34-70da-42ad-9ddb-f0c4e1d61911".to_owned())
+        );
+        assert_eq!(
+            normalize_chat_id("640f5d34-70da-42ad-9ddb-f0c4e1d61911"),
+            Some("640f5d34-70da-42ad-9ddb-f0c4e1d61911".to_owned())
+        );
+        assert_eq!(normalize_chat_id("bad/chat"), None);
+
+        assert!(is_valid_uuid("640f5d34-70da-42ad-9ddb-f0c4e1d61911"));
+        assert!(!is_valid_uuid("not-a-uuid"));
+        assert!(is_valid_handoff_id("wao_0123456789abcdef0123456789abcdef"));
+        assert!(!is_valid_handoff_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn build_final_prompt_formats_attachments_and_one_way_note() {
+        let staged = vec![StagedAttachment {
+            marker: "[图1]".to_owned(),
+            file_name: "demo.png".to_owned(),
+            local_path: "/tmp/demo/01-demo.png".to_owned(),
+        }];
+        let home_prompt = build_final_prompt("需求正文", &staged, false);
+        assert!(home_prompt.contains("[图1] demo.png：`/tmp/demo/01-demo.png`"));
+        assert!(!home_prompt.contains(ONE_WAY_NOTE));
+
+        let new_chat_prompt = build_final_prompt("需求正文", &staged, true);
+        assert!(new_chat_prompt.contains(ONE_WAY_NOTE));
+    }
+
+    #[test]
+    #[ignore = "live end-to-end verification against local Orca runtime"]
+    fn e2e_live_orca_handoff() {
+        let bot_name = std::env::var("WAO_ORCA_E2E_BOT").expect("WAO_ORCA_E2E_BOT required");
+        let image_path = std::env::var("WAO_ORCA_E2E_IMAGE").expect("WAO_ORCA_E2E_IMAGE required");
+        let file_name = std::env::var("WAO_ORCA_E2E_FILENAME")
+            .unwrap_or_else(|_| "screenshot.jpg".to_owned());
+        let text = std::env::var("WAO_ORCA_E2E_TEXT").expect("WAO_ORCA_E2E_TEXT required");
+        let instruction = std::env::var("WAO_ORCA_E2E_INSTRUCTION").unwrap_or_default();
+        let mode = std::env::var("WAO_ORCA_E2E_MODE").unwrap_or_else(|_| "home".to_owned());
+
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME required"));
+        let status = orca_status_and_bots(&home);
+        assert_eq!(status["installed"], true, "Orca not installed: {status}");
+        assert_eq!(status["running"], true, "Orca not running: {status}");
+        let bot = status["bots"]
+            .as_array()
+            .expect("bots array")
+            .iter()
+            .find(|b| b["name"].as_str() == Some(bot_name.as_str()))
+            .unwrap_or_else(|| panic!("Bot {bot_name} not found in {status}"))
+            .clone();
+        let bot_id = bot["id"].as_str().expect("bot id").to_owned();
+        let exe = resolve_orca_executable(&home).expect("orca executable");
+
+        let bytes = fs::read(&image_path).expect("read e2e image");
+        let handoff_id = generate_handoff_id().expect("handoff id");
+        let staged = stage_bytes_into_handoff(
+            &handoffs_root(&home),
+            &handoff_id,
+            vec![(
+                StageAttachmentMeta {
+                    marker: "[图1]".to_owned(),
+                    file_name,
+                },
+                bytes,
+            )],
+        )
+        .expect("stage image");
+
+        let mut body = String::from("【来自 WAO 聊天需求转交】\n");
+        body.push_str("- 模式：本地 CLI 端到端链路验收\n");
+        if !instruction.trim().is_empty() {
+            body.push_str(&format!("- 补充指令：{}\n", instruction.trim()));
+        }
+        body.push_str("\n### 聊天原文\n");
+        body.push_str(text.trim());
+        body.push_str(" [图1]");
+
+        let prompt = build_final_prompt(&body, &staged, mode == "new_chat");
+        let receipt = deliver_to_orca(
+            &exe,
+            &home,
+            &DeliverRequest {
+                bot_id,
+                bot_name: bot_name.clone(),
+                mode,
+                subject: "WAO 聊天需求端到端验收".to_owned(),
+                prompt,
+                retry_request_id: None,
+            },
+        )
+        .expect("deliver_to_orca");
+
+        println!("E2E_HANDOFF_ID={handoff_id}");
+        println!("E2E_STAGED_PATH={}", staged[0].local_path);
+        println!("E2E_RECEIPT={}", serde_json::to_string_pretty(&receipt).unwrap());
+        assert_eq!(receipt["ok"], true, "delivery failed: {receipt}");
+    }
+}

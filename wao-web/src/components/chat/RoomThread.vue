@@ -64,6 +64,16 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
 import { toast } from '@/composables/toast'
+import OrcaHandoffDialog from './OrcaHandoffDialog.vue'
+import {
+  extractChatOrcaPayload,
+  loadOrcaLocalRecords,
+  recordOrcaConversion,
+  saveOrcaLocalRecord,
+  type ChatOrcaHandoffPayload,
+  type OrcaLocalRecord,
+} from '@/utils/chatOrcaHandoff'
+import type { OrcaSendResult } from '@/utils/desktopHost'
 const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const props = defineProps<{
@@ -935,7 +945,18 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'copy', label: m.body ? (src ? '复制文字' : '复制') : '复制文件名', icon: 'ri-file-copy-line', run: () => copyText(body(m)) })
   }
   items.push({ id: 'reply', label: '引用回复', icon: 'ri-reply-line', disabled: !canQuote(m, pending), run: () => quote(m, pending) })
-  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: true, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
+  const bridge = window.waoOrcaBridge
+  if (bridge) {
+    items.push({
+      id: 'orca',
+      label: '转到 Orca 去实现',
+      icon: 'ri-terminal-box-line',
+      separatorBefore: true,
+      disabled: !(seq > 0) || m.recalled || busy.value,
+      run: () => openOrcaHandoff([{ ...m, seq }]),
+    })
+  }
+  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: !bridge, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
   if (m.body) {
     items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !seq, run: () => prepare(seq) })
   }
@@ -952,6 +973,75 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
 const chosen = computed(() =>
   rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
 )
+const chosenForAction = computed(() =>
+  rows.value.filter(
+    (m) =>
+      selected.value.includes(m.seq) &&
+      !m.recalled &&
+      (m.body || messageAttachmentsFor(m).length > 0),
+  ),
+)
+const orcaBridgeReady = computed(() => Boolean(window.waoOrcaBridge))
+const orcaPayload = ref<ChatOrcaHandoffPayload>()
+const orcaExistingRecord = ref<OrcaLocalRecord | null>(null)
+function openOrcaHandoff(messages: im.Message[]) {
+  if (!window.waoOrcaBridge) return
+  const payload = extractChatOrcaPayload({
+    room: props.room,
+    roomTitle: props.title,
+    messages,
+    pageAttachments: pageAttachments.value,
+    allRows: rows.value,
+  })
+  if (!payload.seqs.length) return
+  const records = loadOrcaLocalRecords(me, id)
+  const latest = payload.seqs
+    .map((seq) => records[String(seq)])
+    .filter((entry): entry is OrcaLocalRecord => Boolean(entry))
+    .sort((a, b) => b.sentAt - a.sentAt)[0]
+  orcaExistingRecord.value = latest ?? null
+  orcaPayload.value = payload
+}
+function onOrcaSent(result: OrcaSendResult) {
+  const payload = orcaPayload.value
+  orcaPayload.value = undefined
+  orcaExistingRecord.value = null
+  if (!payload) return
+  choosing.value = false
+  selected.value = []
+  const botId = result.botId || ''
+  const botName = result.botName || 'Orca'
+  saveOrcaLocalRecord(me, id, payload.seqs, {
+    botId,
+    botName,
+    chatId: result.chatId ?? undefined,
+    handoffId: result.handoffId ?? undefined,
+    mode: result.mode ?? 'home',
+    sentAt: Date.now(),
+  })
+  void recordOrcaConversion({
+    roomId: id,
+    seqs: payload.seqs,
+    targetId: result.handoffId,
+    botName,
+    status: 'queued',
+  })
+  toast(`已转交 ${botName}`, 'ri-checkbox-circle-line', {
+    duration: 6000,
+    action: botId
+      ? {
+          label: '在 Orca 中打开',
+          run: () => {
+            void window.waoOrcaBridge?.openBot({
+              botId,
+              botName,
+              chatId: result.chatId ?? undefined,
+            })
+          },
+        }
+      : undefined,
+  })
+}
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
 async function beginMessageEdit(message: im.Message) {
   if (editing.value) return
@@ -2609,6 +2699,7 @@ onBeforeUnmount(() => {
           }
         "
         >取消</WaoButton
+      ><WaoButton v-if="orcaBridgeReady" :disabled="!chosenForAction.length || busy" @click="openOrcaHandoff(chosenForAction)">转到 Orca</WaoButton
       ><WaoButton :disabled="!chosen.length || busy" @click="toInbox(chosen)">转任务</WaoButton
       ><WaoButton :disabled="!chosen.length" @click="prepare()"
         >整理 {{ chosen.length }} 条文字</WaoButton
@@ -2903,4 +2994,13 @@ onBeforeUnmount(() => {
     @enter="keepReactions" @leave="leaveReactions" @close="closeReactions" @choose="chooseReaction" />
   <ContextActionMenu ref="messageMenu" /><ContextActionMenu ref="toolsMenu" />
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+  <OrcaHandoffDialog
+    v-if="orcaPayload"
+    :payload="orcaPayload"
+    :member-id="me"
+    :existing-record="orcaExistingRecord"
+    :resolve-image-src="rawUrl => store.resolveChatImage(rawUrl) || rawUrl"
+    @close="orcaPayload = undefined; orcaExistingRecord = null"
+    @sent="onOrcaSent"
+  />
 </template>

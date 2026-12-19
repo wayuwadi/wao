@@ -68,6 +68,10 @@ mod local_files;
 #[path = "agy_quota.rs"]
 mod agy_quota;
 
+#[cfg(target_os = "macos")]
+#[path = "orca_bridge.rs"]
+mod orca_bridge;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -1420,7 +1424,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link" | "preview_link_head"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -1477,6 +1481,18 @@ async fn workspace(
         if action == "sync_agy_quota" {
             let home = app.path().home_dir()?;
             return agy_quota::sync_now(&app, &state, &profile, &home);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_bots" {
+            return orca_bridge::list_bots(&app);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_send" {
+            return orca_bridge::send_to_orca(&app, &label, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_open_bot" {
+            return orca_bridge::open_bot(&app, &args);
         }
         if action == "chat_file_save" {
             return web_protocol::save_chat_file(&app, &label, &args).map(|saved| json!(saved));

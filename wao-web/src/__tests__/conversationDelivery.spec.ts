@@ -1569,6 +1569,36 @@ describe('聊天发送与阅读', () => {
     expect(w.find('.im-quote-compose').exists()).toBe(false)
   })
 
+  it('桌面端提供 Orca 桥接时右键菜单在转任务前展示转到 Orca 去实现并打开确认弹窗', async () => {
+    const listBots = vi.fn().mockResolvedValue({
+      installed: true,
+      running: true,
+      bots: [{ id: 'bot-demo', name: 'Demo Bot', agent: 'antigravity', paused: false, specialty: 'demo', hasHomeChat: true, chatCount: 1 }],
+    })
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots,
+      send: vi.fn(),
+      openBot: vi.fn(),
+    })
+    const history = page(1, 1)
+    history.messages[0]!.senderId = 'a'
+    vi.spyOn(api, 'messages').mockResolvedValue(history)
+    try {
+      await start({ ...room, lastSeq: 1 })
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
+      expect(items).toEqual(['复制', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
+      menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
+      await flushPromises()
+      expect(listBots).toHaveBeenCalledTimes(1)
+      expect(document.body.querySelector('[role="dialog"][aria-label="转到 Orca 去实现"]')).toBeTruthy()
+    } finally {
+      delete window.waoOrcaBridge
+    }
+  })
+
   it('草稿托盘中多张图片支持单独移除且非图片文件保持胶囊托盘', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     URL.createObjectURL = vi.fn(() => 'blob:preview')
