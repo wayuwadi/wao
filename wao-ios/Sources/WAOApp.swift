@@ -16,9 +16,11 @@ struct WAOApp: App {
                     LoginView(session: session)
                 case .signedIn(let profile):
                     RootView(session: session, profile: profile)
+                        .id("\(profile.accountId)-\(profile.member.id)")
                 }
             }
             .environmentObject(notifications)
+            .environmentObject(session.network)
             .onChange(of: session.state) {
                 if session.state == .signedOut { notifications.disconnect() }
             }

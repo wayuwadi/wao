@@ -24,7 +24,7 @@ enum WorkDate {
     }
 }
 
-struct PhoneTodo: Decodable, Identifiable {
+struct PhoneTodo: Codable, Equatable, Identifiable {
     let id, title, status: String
     let owner, project, due, start, startAt, endAt, desc, completedAt, workItemType, editVersion: String?
     var done: Bool { status == "已完成" }
@@ -78,6 +78,13 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     var status = "待办"
 
     init(due: String) { self.due = due }
+    static func fromMessage(_ message: Message) -> TodoDraft {
+        var draft = TodoDraft(due: "")
+        draft.title = String((message.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "附件").prefix(80))
+        draft.desc = [message.author + " · " + message.createdAt, message.body, message.fileName ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        return draft
+    }
     init(_ row: PhoneTodo) {
         id = row.id
         version = row.editVersion

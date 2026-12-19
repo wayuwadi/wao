@@ -48,7 +48,9 @@ struct InboxView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if let error = space.inboxError { LoadProblem(message: error, retry: space.refreshInbox) }
+                if let error = space.inboxError, (space.network.isOnline || space.inbox.rooms.isEmpty) {
+                    LoadProblem(message: error, retry: space.refreshInbox)
+                }
                 if !search.trimmed.isEmpty, space.loadedInbox {
                     Button {
                         history = HistoryRequest(id: search.trimmed, rooms: space.inbox.rooms.filter(filter.includes))
@@ -106,7 +108,12 @@ struct InboxView: View {
             .listStyle(.plain)
             .overlay {
                 if rooms.isEmpty && space.inboxError == nil {
-                    if !space.loadedInbox { ProgressView() }
+                    if !space.loadedInbox && space.network.isOnline { ProgressView() }
+                    else if !space.network.isOnline && search.trimmed.isEmpty {
+                        ContentUnavailableView("当前离线",
+                                               systemImage: "wifi.slash",
+                                               description: Text("联网后将自动加载会话列表。"))
+                    }
                     else if search.trimmed.isEmpty {
                         ContentUnavailableView(filter == .unread ? "已读完所有消息" : "还没有对话",
                                                systemImage: "bubble.left.and.bubble.right",
@@ -114,7 +121,12 @@ struct InboxView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { filters }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    SyncStatusBar()
+                    filters
+                }
+            }
             .navigationTitle("消息")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或聊天记录")
@@ -197,11 +209,23 @@ private struct ContactsView: View {
     }
 
     private func load() async {
+        if contacts == nil && !space.contacts.isEmpty {
+            contacts = space.contacts
+        }
+        guard space.network.isOnline else {
+            if contacts == nil { error = "当前离线，无法获取联系人" }
+            return
+        }
         do {
             let result: [Member] = try await space.api.get("/api/conversations/contacts")
-            contacts = result.filter { $0.id != space.me }
+            let filtered = result.filter { $0.id != space.me }
+            contacts = filtered
+            try? space.drafts.storeCachedContacts(filtered)
+            space.contacts = filtered
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if contacts == nil { self.error = error.localizedDescription }
+        }
     }
     private func start() async {
         guard !submitting else { return }

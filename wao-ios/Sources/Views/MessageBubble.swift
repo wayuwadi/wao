@@ -15,7 +15,7 @@ struct MessageBubble: View {
     let action: (Action) -> Void
     enum Action { case edit, recall, collect, note, restore }
     let canRestore: Bool
-    let collected: Bool
+    let conversion: MessageConversion
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -103,10 +103,13 @@ struct MessageBubble: View {
                         Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
                         Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
                         Button { action(.collect) } label: {
-                            Label(collected ? "已加入收集箱" : "转任务", systemImage: "checkmark.square")
-                        }.disabled(collected)
+                            Label(conversion.hasTodo ? "已转待办" : "转任务",
+                                  systemImage: conversion.hasTodo ? "checkmark.circle.fill" : "checkmark.square")
+                        }.disabled(conversion.hasTodo)
                         if !message.body.trimmed.isEmpty {
-                            Button { action(.note) } label: { Label("转小记", systemImage: "note.text") }
+                            Button { action(.note) } label: {
+                                Label(conversion.hasNote ? "再次转小记" : "转小记", systemImage: "note.text")
+                            }
                         }
                         if mine && message.canEdit {
                             Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
@@ -123,6 +126,7 @@ struct MessageBubble: View {
                             }
                         }
                     }
+                    MessageConversionBadges(conversion: conversion, seq: message.seq)
                     if !groups.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -266,14 +270,25 @@ struct FileView: View {
                 image = result
                 return
             }
-            let data = try await space.api.file(room, attachment: file)
-            try Task.checkCancellation()
-            guard requestingPreview else { return }
             if isVoice {
+                let voiceKey = "voice/\(room)/\(file.seq)/\(file.idx)"
+                let data: Data
+                if let cached = await space.mediaCache.read(voiceKey) {
+                    data = cached
+                } else {
+                    let fetched = try await space.api.file(room, attachment: file)
+                    data = fetched
+                    await space.mediaCache.write(fetched, for: voiceKey)
+                }
+                try Task.checkCancellation()
+                guard requestingPreview else { return }
                 guard !audio.recording else { return }
                 do { try audio.play(data, id: audioID); return }
                 catch { problem = "此格式请用系统预览或在 Mac 上播放" }
             }
+            let data = try await space.api.file(room, attachment: file)
+            try Task.checkCancellation()
+            guard requestingPreview else { return }
             if file.isVideo { audio.stop() }
             let directory = URL.temporaryDirectory.appending(path: String.requestID)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

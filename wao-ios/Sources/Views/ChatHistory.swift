@@ -242,6 +242,7 @@ struct HistoryContext: View {
                                     gallery = ChatGallery(timeline: timeline, opening: $0)
                                 }
                             }
+                            MessageConversionBadges(conversion: space.conversion(in: room, seq: message.seq), seq: message.seq)
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                          .background(message.seq == seq ? Color.wao.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
                          .id(message.seq)

@@ -13,6 +13,8 @@ struct DraftStore {
             .appending(path: Self.hash(profile.accountId + "\0" + profile.member.id))
     }
 
+    var mediaCacheDirectory: URL { directory.appending(path: "media-cache") }
+
     private init(directory: URL) { self.directory = directory }
 
     func outbox(_ room: String) -> DraftStore {
@@ -57,10 +59,17 @@ struct DraftStore {
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
     }
+    private static var writeOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtection]
+        #else
+        return [.atomic]
+        #endif
+    }
     private func write<T: Encodable>(_ value: T, key: String) throws {
         try prepareDirectory()
         let data = try JSONEncoder().encode(value)
-        try data.write(to: file(key), options: [.atomic, .completeFileProtection])
+        try data.write(to: file(key), options: Self.writeOptions)
     }
     private func remove(_ key: String) throws {
         let path = file(key)
@@ -108,22 +117,127 @@ struct DraftStore {
 
     func pruneCachedTimelines(keeping allowed: Set<String>) {
         let existing = cachedRoomIDs()
-        guard !existing.isEmpty else { return }
-        var kept: [String] = []
-        var changed = false
-        for room in existing {
-            if allowed.contains(room) { kept.append(room) }
-            else {
-                try? remove("cache-room-" + room)
-                changed = true
+        if !existing.isEmpty {
+            var kept: [String] = []
+            var changed = false
+            for room in existing {
+                if allowed.contains(room) { kept.append(room) }
+                else {
+                    try? remove("cache-room-" + room)
+                    changed = true
+                }
             }
+            if changed { try? write(kept, key: "cache-rooms") }
         }
-        if changed { try? write(kept, key: "cache-rooms") }
+        let bots = cachedBots()
+        let keptBots = bots.filter { allowed.contains($0.key) }
+        if keptBots.count != bots.count {
+            try? storeCachedBots(keptBots)
+        }
+        let conversions = cachedMessageConversions()
+        let keptConversions = conversions.filter { allowed.contains($0.key) }
+        if keptConversions.count != conversions.count {
+            try? storeCachedMessageConversions(keptConversions)
+        }
     }
 
     private func cachedRoomIDs() -> [String] {
         guard let data = try? Data(contentsOf: file("cache-rooms")) else { return [] }
         return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    func cachedTodos() -> [PhoneTodo]? {
+        guard let data = try? Data(contentsOf: file("cache-todos")) else { return nil }
+        return try? JSONDecoder().decode([PhoneTodo].self, from: data)
+    }
+
+    func storeCachedTodos(_ todos: [PhoneTodo]) throws {
+        try write(todos, key: "cache-todos")
+    }
+
+    func cachedNotes() -> [Note]? {
+        guard let data = try? Data(contentsOf: file("cache-notes")) else { return nil }
+        return try? JSONDecoder().decode([Note].self, from: data)
+    }
+
+    func storeCachedNotes(_ notes: [Note]) throws {
+        try write(notes, key: "cache-notes")
+    }
+
+    func cachedAgenda() -> [String: [AgendaItem]] {
+        guard let data = try? Data(contentsOf: file("cache-agenda")) else { return [:] }
+        return (try? JSONDecoder().decode([String: [AgendaItem]].self, from: data)) ?? [:]
+    }
+
+    func storeCachedAgenda(_ map: [String: [AgendaItem]]) throws {
+        var trimmed = map
+        if trimmed.count > 60 {
+            let keepKeys = trimmed.keys.sorted().suffix(60)
+            let allowed = Set(keepKeys)
+            trimmed = trimmed.filter { allowed.contains($0.key) }
+        }
+        try write(trimmed, key: "cache-agenda")
+    }
+
+    func cachedAgendaFeeds() -> [String: CalendarFeed] {
+        guard let data = try? Data(contentsOf: file("cache-agenda-feeds")) else { return [:] }
+        return (try? JSONDecoder().decode([String: CalendarFeed].self, from: data)) ?? [:]
+    }
+
+    func storeCachedAgendaFeeds(_ map: [String: CalendarFeed]) throws {
+        var trimmed = map
+        if trimmed.count > 30 {
+            let keepKeys = trimmed.keys.sorted().suffix(30)
+            let allowed = Set(keepKeys)
+            trimmed = trimmed.filter { allowed.contains($0.key) }
+        }
+        try write(trimmed, key: "cache-agenda-feeds")
+    }
+
+    func cachedContacts() -> [Member]? {
+        guard let data = try? Data(contentsOf: file("cache-contacts")) else { return nil }
+        return try? JSONDecoder().decode([Member].self, from: data)
+    }
+
+    func storeCachedContacts(_ contacts: [Member]) throws {
+        try write(contacts, key: "cache-contacts")
+    }
+
+    func cachedBots() -> [String: [ChatBotProfile]] {
+        guard let data = try? Data(contentsOf: file("cache-bots")) else { return [:] }
+        return (try? JSONDecoder().decode([String: [ChatBotProfile]].self, from: data)) ?? [:]
+    }
+
+    func storeCachedBots(_ bots: [String: [ChatBotProfile]]) throws {
+        try write(bots, key: "cache-bots")
+    }
+
+    func cachedVault() -> [VaultGroup]? {
+        guard let data = try? Data(contentsOf: file("cache-vault")) else { return nil }
+        return try? JSONDecoder().decode([VaultGroup].self, from: data)
+    }
+
+    func storeCachedVault(_ groups: [VaultGroup]) throws {
+        try write(groups, key: "cache-vault")
+    }
+
+    func cachedMessageConversions() -> [String: [String: MessageConversion]] {
+        guard let data = try? Data(contentsOf: file("cache-message-conversions")) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String: MessageConversion]].self, from: data)) ?? [:]
+    }
+
+    func storeCachedMessageConversions(_ map: [String: [String: MessageConversion]]) throws {
+        try write(map, key: "cache-message-conversions")
+    }
+
+    func pendingSyncOps() -> [PendingSyncOp] {
+        guard let data = try? Data(contentsOf: file("cache-sync-ops")) else { return [] }
+        return (try? JSONDecoder().decode([PendingSyncOp].self, from: data)) ?? []
+    }
+
+    func storePendingSyncOps(_ ops: [PendingSyncOp]) throws {
+        if ops.isEmpty { try remove("cache-sync-ops") }
+        else { try write(ops, key: "cache-sync-ops") }
     }
 
     func edit(_ room: String, seq: Int) throws -> ChatEdit? {
@@ -163,7 +277,7 @@ struct DraftStore {
                     if let old = source?.appending(path: item.id.uuidString), fm.fileExists(atPath: old.path) {
                         try fm.linkItem(at: old, to: url)
                     } else {
-                        try item.bytes.write(to: url, options: [.atomic, .completeFileProtection])
+                        try item.bytes.write(to: url, options: Self.writeOptions)
                     }
                 }
                 manifest.media[index].bytes = Data()
@@ -222,5 +336,50 @@ extension DraftStore {
         if !discard { drafts.insert(value, at: 0) }
         let key = "planning-" + String(describing: T.self)
         if drafts.isEmpty { try remove(key) } else { try write(drafts, key: key) }
+    }
+}
+
+/// Persists only non-sensitive account/member identity so cold launch can open cached workspace immediately.
+struct SessionCache {
+    private let directory: URL
+    private let fileURL: URL
+
+    init(root: URL = .applicationSupportDirectory) {
+        directory = root.appending(path: "WAOSession")
+        var filename = "profile.json"
+        #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+        if ProcessInfo.processInfo.arguments.contains("-fixture") {
+            let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "fixture"
+            let hash = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+            filename = "fixture-\(hash).json"
+        }
+        #endif
+        fileURL = directory.appending(path: filename)
+    }
+
+    func load() -> AuthSession? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode(AuthSession.self, from: data)
+    }
+
+    func store(_ session: AuthSession) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        let data = try JSONEncoder().encode(session)
+        #if os(iOS)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: fileURL, options: [.atomic])
+        #endif
+    }
+
+    func clear() {
+        try? FileManager.default.removeItem(at: fileURL)
     }
 }

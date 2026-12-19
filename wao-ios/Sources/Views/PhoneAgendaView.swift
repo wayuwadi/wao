@@ -20,6 +20,7 @@ struct PhoneAgendaView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            SyncStatusBar()
             HStack {
                 Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                     .accessibilityLabel("前一天")
@@ -30,8 +31,8 @@ struct PhoneAgendaView: View {
                     .accessibilityLabel("后一天")
             }.padding(.horizontal, 8)
             List {
-                if let problem { LoadProblem(message: problem, retry: load) }
-                if let taskProblem { LoadProblem(message: taskProblem, retry: load) }
+                if let problem, (space.network.isOnline || items.isEmpty) { LoadProblem(message: problem, retry: load) }
+                if let taskProblem, (space.network.isOnline || tasks.isEmpty) { LoadProblem(message: taskProblem, retry: load) }
                 if !drafts.isEmpty {
                     Section("本机草稿") {
                         ForEach(drafts) { draft in
@@ -74,12 +75,20 @@ struct PhoneAgendaView: View {
                 }
             } label: { Label("订阅日程", systemImage: "calendar.badge.clock") }
         }
-        .task(id: phase == .active ? day : "") { if phase == .active { await load() } }
+        .task(id: phase == .active ? "\(day)-\(space.network.isOnline)" : "") { if phase == .active { await load() } }
+        .onChange(of: space.agendaRevision) {
+            items = space.cachedAgenda(day) ?? []
+        }
+        .onChange(of: space.todos) {
+            if space.loadedTodos {
+                tasks = space.todos.filter { $0.schedule == day || $0.deadline == day }
+            }
+        }
         .sheet(item: $editing, onDismiss: { Task { await load() } }) { draft in
             PlannerEditor(title: draft.revision == 0 ? "新建日程" : "编辑本次日程", draft: draft) { value in
                 AgendaFields(draft: value)
             } save: { value in
-                try await space.api.saveAgenda(value)
+                _ = try await space.saveAgendaLocalFirst(value)
                 date = value.start
             }
         }
@@ -95,12 +104,26 @@ struct PhoneAgendaView: View {
     }
 
     private func event(_ item: AgendaItem) -> some View {
-        Button {
-            do { editing = try drafts.first { $0.id == item.key } ?? AgendaDraft(item) }
-            catch { problem = error.localizedDescription }
+        let pending = space.hasPendingSync(id: item.key)
+        return Button {
+            do {
+                editing = try drafts.first { $0.id == item.key }
+                    ?? space.pendingAgendaDraft(id: item.key)
+                    ?? AgendaDraft(item)
+            } catch { problem = error.localizedDescription }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.entry.timeLabel).font(.subheadline.weight(.medium)).foregroundStyle(Color.wao)
+                HStack(spacing: 6) {
+                    Text(item.entry.timeLabel).font(.subheadline.weight(.medium)).foregroundStyle(Color.wao)
+                    if pending {
+                        Text("待同步")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                    }
+                }
                 Text(item.entry.title).font(.headline)
                 if let place = item.entry.location, !place.isEmpty {
                     Label(place, systemImage: "mappin").font(.footnote).foregroundStyle(.secondary)
@@ -110,21 +133,23 @@ struct PhoneAgendaView: View {
         .swipeActions(allowsFullSwipe: false) {
             if !drafts.contains(where: { $0.id == item.key }) {
                 Button("取消日程", role: .destructive) {
-                    do { deleting = try AgendaDraft(item) } catch { problem = error.localizedDescription }
+                    do { deleting = try space.pendingAgendaDraft(id: item.key) ?? AgendaDraft(item) }
+                    catch { problem = error.localizedDescription }
                 }
             }
         }
     }
 
     private func remove(_ draft: AgendaDraft) async {
-        do { try await space.api.saveAgenda(draft, delete: true); await load() }
-        catch { problem = error.localizedDescription }
+        do {
+            _ = try await space.saveAgendaLocalFirst(draft, delete: true)
+            await load()
+        } catch { problem = error.localizedDescription }
     }
 
     private func load() async {
         let key = UUID(), selected = day
         request = key
-        loading = true
         problem = nil; taskProblem = nil
         if let cached = space.cachedAgenda(selected) {
             items = cached
@@ -136,36 +161,29 @@ struct PhoneAgendaView: View {
         } else {
             tasks = []
         }
-        defer { if key == request { loading = false } }
         drafts = (try? space.drafts.planning(AgendaDraft.self)) ?? []
-        let api = space.api
-        let me = space.me
-        async let agendaFetch: Result<[AgendaItem], Error> = {
-            do { return .success(try await api.agenda(selected)) }
-            catch { return .failure(error) }
-        }()
-        async let todosFetch: Result<[PhoneTodo], Error> = {
-            do { return .success(try await api.myTodos(me)) }
-            catch { return .failure(error) }
-        }()
-        let agendaResult = await agendaFetch
+        guard space.network.isOnline else {
+            loading = false
+            return
+        }
+        loading = true
+        defer { if key == request { loading = false } }
+        async let agendaFetch: Error? = space.refreshAgenda(day: selected)
+        async let todosFetch: Error? = space.refreshTodos()
+        let agendaError = await agendaFetch
         guard key == request, selected == day, !Task.isCancelled else { return }
-        switch agendaResult {
-        case .success(let result):
-            items = result
-            space.storeAgenda(result, for: selected)
-        case .failure(let error):
-            problem = error.localizedDescription
+        if let cached = space.cachedAgenda(selected) {
+            items = cached
+        }
+        if let agendaError {
+            problem = agendaError.localizedDescription
         }
         loading = false
-        let todosResult = await todosFetch
+        let todosError = await todosFetch
         guard key == request, selected == day, !Task.isCancelled else { return }
-        switch todosResult {
-        case .success(let rows):
-            space.todos = rows
-            space.loadedTodos = true
-            tasks = rows.filter { $0.schedule == selected || $0.deadline == selected }
-        case .failure:
+        if todosError == nil {
+            tasks = space.todos.filter { $0.schedule == selected || $0.deadline == selected }
+        } else {
             taskProblem = "待办读取失败"
         }
     }
@@ -252,14 +270,25 @@ private struct SubscribedDay: View {
         }
         .task(id: loading) {
             guard loading else { return }
+            if feed == nil, let cached = space.cachedAgendaFeed(source: source, day: day) {
+                feed = cached
+            }
+            guard space.network.isOnline else {
+                if feed == nil { problem = "当前离线，未缓存此订阅日程" }
+                loading = false
+                return
+            }
             do {
                 let value = try await space.api.agendaFeed(source, day: day)
                 try Task.checkCancellation()
                 feed = value
+                if let value {
+                    space.storeAgendaFeed(value, source: source, day: day)
+                }
                 problem = value?.error
             } catch {
                 guard !Task.isCancelled else { return }
-                problem = "读取订阅日程失败"
+                if feed == nil { problem = "读取订阅日程失败" }
             }
             loading = false
         }

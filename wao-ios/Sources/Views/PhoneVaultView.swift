@@ -93,19 +93,36 @@ struct PhoneVaultView: View {
         do {
             guard try await auth.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "查看你的 WAO 密码本"),
                   generation == key else { return }
-            await refresh()
+            if let cached = space.drafts.cachedVault() {
+                groups = cached
+                problem = nil
+            }
+            if space.network.isOnline {
+                await refresh()
+            } else if groups == nil {
+                problem = "当前离线，尚未缓存密码本目录"
+            }
         } catch { if generation == key { problem = "未通过设备验证，请重试" } }
     }
 
     private func refresh() async {
         guard groups != nil || context != nil else { return }
+        guard space.network.isOnline else {
+            if groups == nil { problem = "当前离线，无法刷新密码本" }
+            return
+        }
         let key = generation
         do {
             let result: [VaultGroup] = try await space.api.get("/api/vault")
             guard generation == key, !Task.isCancelled else { return }
             groups = result
+            try? space.drafts.storeCachedVault(result)
             problem = nil
-        } catch { if generation == key { problem = "密码本读取失败，请重试" } }
+        } catch {
+            if generation == key {
+                if groups == nil { problem = "密码本读取失败，请重试" }
+            }
+        }
     }
 }
 
@@ -162,6 +179,10 @@ private struct VaultDetail: View {
 
     private func access(copyOnly: Bool) async {
         guard !loading, phase == .active else { return }
+        guard space.network.isOnline else {
+            status = "当前离线，查看或复制密码需要联网验证"
+            return
+        }
         loading = true
         defer { loading = false }
         let key = request

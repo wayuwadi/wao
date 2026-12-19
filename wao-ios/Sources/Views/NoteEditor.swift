@@ -13,11 +13,16 @@ struct NoteEditor: View {
     @State private var conflict = false
     @State private var discard = false
     @FocusState private var focused: Bool
-    let onSave: () -> Void
+    let onSave: (Bool) -> Void
+
+    init(draft: NoteDraft, onSave: @escaping (Bool) -> Void) {
+        _draft = State(initialValue: draft)
+        self.onSave = onSave
+    }
 
     init(draft: NoteDraft, onSave: @escaping () -> Void) {
         _draft = State(initialValue: draft)
-        self.onSave = onSave
+        self.onSave = { _ in onSave() }
     }
 
     var body: some View {
@@ -157,11 +162,8 @@ struct NoteEditor: View {
         _ = persist()
         defer { saving = false }
         do {
-            let saved = try await space.api.save(draft)
-            guard saved.author == space.me else { throw APIError.invalidResponse }
-            try space.drafts.discard(draft)
-            space.accept(saved)
-            onSave()
+            let (_, synced) = try await space.saveNoteLocalFirst(draft)
+            onSave(synced)
             dismiss()
         } catch {
             conflict = error as? APIError == .conflict

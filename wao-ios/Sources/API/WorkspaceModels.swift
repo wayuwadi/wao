@@ -321,7 +321,15 @@ extension ChatDraft {
     }
 }
 
-struct Note: Decodable, Identifiable {
+struct MessageConversion: Codable, Equatable {
+    var todoId: String?
+    var noteId: String?
+    var hasTodo: Bool { todoId != nil }
+    var hasNote: Bool { noteId != nil }
+    var isEmpty: Bool { !hasTodo && !hasNote }
+}
+
+struct Note: Codable, Equatable, Identifiable {
     let id: String
     let title, author, updated, created, kbId: String?
     let rev: Int?
@@ -329,29 +337,38 @@ struct Note: Decodable, Identifiable {
     let content: Content?
     let blocks: [Block]?
     let bodyLoaded: Bool?
-    struct Block: Codable {
+    struct Block: Codable, Equatable {
         var p, h, call: String?
         var ul, q: [String]?
         var body: String { [h, p, call, ul?.joined(separator: "\n"), q?.joined(separator: "\n")].compactMap { $0 }.joined(separator: "\n") }
     }
-    struct Content: Decodable {
+    struct Content: Codable, Equatable {
         let markdown: String?
         let document: Node?
-        struct Node: Decodable {
+        struct Node: Codable, Equatable {
             let type: String?
             let content: [Node]?
             let marks: [Mark]?
             let attrs: Attributes?
-            struct Attributes: Decodable {
+            struct Attributes: Codable, Equatable {
                 let src, alt: String?
                 private enum CodingKeys: CodingKey { case src, alt }
+                init(src: String? = nil, alt: String? = nil) {
+                    self.src = src
+                    self.alt = alt
+                }
                 init(from decoder: Decoder) throws {
                     let values = try? decoder.container(keyedBy: CodingKeys.self)
                     src = try? values?.decode(String.self, forKey: .src)
                     alt = try? values?.decode(String.self, forKey: .alt)
                 }
+                func encode(to encoder: Encoder) throws {
+                    var container = encoder.container(keyedBy: CodingKeys.self)
+                    try container.encodeIfPresent(src, forKey: .src)
+                    try container.encodeIfPresent(alt, forKey: .alt)
+                }
             }
-            struct Mark: Decodable {}
+            struct Mark: Codable, Equatable {}
             var simple: Bool {
                 ["doc","paragraph","text","hardBreak"].contains(type ?? "") &&
                 (marks ?? []).isEmpty && (content ?? []).allSatisfy(\.simple)
@@ -386,6 +403,8 @@ struct NoteDraft: Codable, Equatable, Identifiable {
     var labels = ""
     var revision: Int?
     var reviewDay: String?
+    var sourceRoom: String? = nil
+    var sourceSeq: Int? = nil
     var tags: [String] {
         var seen = Set<String>()
         return labels.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
@@ -397,7 +416,7 @@ struct NoteDraft: Codable, Equatable, Identifiable {
         if !text.trimmed.isEmpty { return String(text.trimmed.prefix(60)) }
         return tags.first.map { "#" + $0 } ?? "未命名草稿"
     }
-    var copy: NoteDraft { NoteDraft(title: title, text: text, labels: labels) }
+    var copy: NoteDraft { NoteDraft(title: title, text: text, labels: labels, sourceRoom: sourceRoom, sourceSeq: sourceSeq) }
     static func editing(_ note: Note) -> NoteDraft {
         NoteDraft(id: note.id, title: note.title ?? "", text: note.text,
                   labels: (note.tags ?? []).joined(separator: "，"), revision: note.rev)

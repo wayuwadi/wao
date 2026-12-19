@@ -44,7 +44,7 @@ struct RootView: View {
     init(session: SessionStore, profile: AuthSession) {
         self.session = session
         self.profile = profile
-        _workspace = StateObject(wrappedValue: Workspace(profile: profile, api: session.api))
+        _workspace = StateObject(wrappedValue: Workspace(profile: profile, api: session.api, network: session.network))
     }
 
     var body: some View {
@@ -80,15 +80,29 @@ struct RootView: View {
         .onChange(of: workspace.notificationRoom) { openRequestedChat() }
         .onChange(of: workspace.editingNote) { openRequestedChat() }
         .onChange(of: workspace.inboxRevision) { receivedInbox() }
-        .task(id: phase) {
-            if phase == .active { await notifications.connect(workspace.api, profile: profile) }
-            else {
+        .task(id: "\(phase == .active)-\(session.network.isOnline)") {
+            if phase == .active {
+                if session.network.isOnline {
+                    await notifications.connect(workspace.api, profile: profile)
+                    await session.revalidateIfNeeded()
+                    await workspace.syncPendingOps()
+                    await workspace.warmLocalCachesIfNeeded()
+                }
+            } else {
                 workspace.banner = nil
                 if notifications.registered { alerts = MessageAlerts() }
             }
         }
+        .onChange(of: session.network.reconnectCount) {
+            guard phase == .active, session.network.isOnline else { return }
+            Task {
+                await session.revalidateIfNeeded()
+                await workspace.handleNetworkReconnect()
+                await workspace.warmLocalCachesIfNeeded()
+            }
+        }
         .onChange(of: notifications.refresh) {
-            if phase == .active {
+            if phase == .active && session.network.isOnline {
                 Task {
                     await workspace.refreshInbox()
                     receivedInbox()
@@ -98,16 +112,16 @@ struct RootView: View {
         .environmentObject(workspace)
         .environmentObject(session)
         .environmentObject(updates)
-        .task(id: automatic && phase == .active) {
-            guard automatic && phase == .active else { updates.stop(); return }
+        .task(id: automatic && phase == .active && session.network.isOnline) {
+            guard automatic && phase == .active && session.network.isOnline else { updates.stop(); return }
             while !Task.isCancelled {
                 updates.check()
                 try? await Task.sleep(for: .seconds(90))
             }
         }
         .onDisappear { updates.stop() }
-        .task(id: phase == .active) {
-            guard phase == .active else { workspace.pauseInbox(); return }
+        .task(id: phase == .active && session.network.isOnline) {
+            guard phase == .active && session.network.isOnline else { workspace.pauseInbox(); return }
             while !Task.isCancelled {
                 await workspace.refreshInbox()
                 try? await Task.sleep(for: .seconds(4))

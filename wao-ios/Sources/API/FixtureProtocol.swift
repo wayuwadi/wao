@@ -54,6 +54,10 @@ final class FixtureProtocol: URLProtocol {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         Self.lastRequest = request
+        if ProcessInfo.processInfo.arguments.contains("-offlineAll") {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         if request.httpMethod == "GET", request.url?.path == "/api/conversations/chat/messages",
            ProcessInfo.processInfo.arguments.contains("-offlineMessages") {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
@@ -74,7 +78,7 @@ final class FixtureProtocol: URLProtocol {
             return
         }
         if let url = request.url, url.lastPathComponent == "latest.json" {
-            let item: Object = ["version":"0.9.1", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
+            let item: Object = ["version":"0.9.2", "build":"90", "bundle":Bundle.main.bundleIdentifier ?? "test",
                                 "notes":"优化聊天图片加载", "size":1654321, "expires":4102444800]
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                            headerFields: ["Content-Type":"application/json"])!

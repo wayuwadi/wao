@@ -12,7 +12,6 @@ struct ConversationView: View {
     @State private var noteDraft: NoteDraft?
     @State private var recalling: Message?
     @State private var recovered: [Int: String] = [:]
-    @State private var collected = Set<Int>()
     @State private var processing = Set<Int>()
     @State private var notice: String?
     @State private var bots: [ChatBotProfile]
@@ -69,7 +68,21 @@ struct ConversationView: View {
 
     private var conversation: some View {
         VStack(spacing: 0) {
-            if let error { LoadProblem(message: error) { await refresh() }.padding(.horizontal) }
+            if !space.network.isOnline {
+                HStack(spacing: 6) {
+                    Image(systemName: "wifi.slash").foregroundStyle(.orange)
+                    Text("当前离线，已展示缓存消息 · 新消息将在联网后发送")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chatOfflineBanner")
+                    Spacer()
+                }
+                .font(.caption)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground))
+            } else if let error {
+                LoadProblem(message: error) { await refresh() }.padding(.horizontal)
+            }
             history
             if let sendError { ErrorBanner(message: sendError) }
             if let storageError { ErrorBanner(message: storageError) }
@@ -165,16 +178,29 @@ struct ConversationView: View {
 
     var body: some View {
         titledConversation
-        .task(id: phase) {
+        .task(id: "\(phase == .active)-\(space.network.isOnline)") {
             guard phase == .active else { return }
             if restoring {
                 do { draft = try space.restoreChat(chat.id); restoring = false }
                 catch { storageError = "无法读取本机草稿，请稍后重新打开对话" }
             }
+            guard space.network.isOnline else { return }
             while !Task.isCancelled {
                 await refresh()
                 try? await Task.sleep(for: .seconds(4))
             }
+        }
+        .onChange(of: space.inboxRevision) {
+            guard visible, phase == .active, space.network.isOnline,
+                  let room = space.inbox.rooms.first(where: { $0.id == chat.id }),
+                  room.lastSeq > (timeline.messages.last?.seq ?? 0) else { return }
+            if loading { refreshRequested = true }
+            else { Task { await refresh() } }
+        }
+        .onChange(of: space.network.reconnectCount) {
+            guard visible, phase == .active, space.network.isOnline else { return }
+            if loading { refreshRequested = true }
+            else { Task { await refresh() } }
         }
         .onAppear { visible = true; space.activeChat = chat.id }
         .onChange(of: accepted) {
@@ -263,7 +289,7 @@ struct ConversationView: View {
                                       botVersion: botVersions[message.senderId],
                                       action: { handle($0, message: message) },
                                       canRestore: recovered[message.seq] != nil,
-                                      collected: collected.contains(message.seq)) {
+                                      conversion: space.conversion(in: chat.id, seq: message.seq)) {
                             guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
@@ -327,7 +353,7 @@ struct ConversationView: View {
         case .note:
             guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
                   !current.recalled, !current.body.trimmed.isEmpty else { return }
-            noteDraft = NoteDraft(text: current.body)
+            noteDraft = NoteDraft(text: current.body, sourceRoom: chat.id, sourceSeq: message.seq)
         case .restore:
             guard let text = recovered[message.seq] else { return }
             guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
@@ -345,10 +371,8 @@ struct ConversationView: View {
         defer { processing.remove(message.seq) }
         do {
             if action == .collect {
-                guard !collected.contains(message.seq) else { return }
-                try await space.api.collect(message)
-                collected.insert(message.seq)
-                notice = "任务已添加到我的收集箱"
+                guard !space.conversion(in: chat.id, seq: message.seq).hasTodo else { return }
+                notice = try await space.collectMessageToTodo(message, in: chat.id)
             } else if action == .recall {
                 try await space.api.change(chat.id, message: message, edit: nil)
                 if !message.body.isEmpty { recovered[message.seq] = message.draftText }
@@ -373,6 +397,9 @@ struct ConversationView: View {
     private func confirm(_ change: MessageChange, message: Message) {
         reactionRevision += 1
         timeline.confirm(change, seq: message.seq)
+        if change.recall {
+            space.clearConversions(room: chat.id, seq: message.seq)
+        }
         space.storeTimeline(timeline, in: chat.id)
         if draft.reply == message.seq {
             draft.quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))

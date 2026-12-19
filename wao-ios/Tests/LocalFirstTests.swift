@@ -1,0 +1,278 @@
+#if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+import Foundation
+import Testing
+@testable import WAO
+
+private final class StubURLProtocol: URLProtocol {
+    static var handler: ((URLRequest) throws -> (Int, Data))?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (status, data) = try handler(request)
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+}
+
+@Suite(.serialized) struct LocalFirstTests {
+    private func makeClient(handler: ((URLRequest) throws -> (Int, Data))? = nil) -> APIClient {
+        let config = URLSessionConfiguration.ephemeral
+        if let handler {
+            StubURLProtocol.handler = handler
+            config.protocolClasses = [StubURLProtocol.self]
+        } else {
+            config.protocolClasses = [FixtureProtocol.self]
+        }
+        return APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+    }
+
+    private func tempRoot() -> URL {
+        URL.temporaryDirectory.appending(path: "wao-local-first-" + String.requestID)
+    }
+
+    private func envelope(_ data: String, code: Int = 0, message: String = "ok") -> Data {
+        Data(#"{"code":\#(code),"message":"\#(message)","data":\#(data)}"#.utf8)
+    }
+
+    private var demoProfile: AuthSession {
+        AuthSession(
+            accountId: "fixture",
+            member: Member(id: "demo", name: "阿林", initial: "林", color: "#4358d6", role: "成员")
+        )
+    }
+
+    @MainActor @Test func sessionCacheEnablesOfflineColdLaunchAndOnly401SignsOut() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = demoProfile
+        try SessionCache(root: root).store(profile)
+
+        // Offline cold launch enters signed-in state without hitting the network.
+        let offlineNet = NetworkMonitor(initialOnline: false)
+        let offlineAPI = makeClient { _ in throw URLError(.notConnectedToInternet) }
+        let offlineSession = SessionStore(api: offlineAPI, root: root, network: offlineNet)
+        await offlineSession.restore()
+        #expect(offlineSession.state == .signedIn(profile))
+        #expect(!offlineSession.sessionVerifiedOnline)
+
+        // Online transient error still preserves signed-in state.
+        let flakyNet = NetworkMonitor(initialOnline: true)
+        let flakyAPI = makeClient { _ in throw URLError(.timedOut) }
+        let flakySession = SessionStore(api: flakyAPI, root: root, network: flakyNet)
+        await flakySession.restore()
+        #expect(flakySession.state == .signedIn(profile))
+        #expect(SessionCache(root: root).load() == profile)
+
+        // Explicit 401 signs out and clears cached session.
+        let expiredAPI = makeClient { _ in (401, self.envelope("null", code: 401, message: "登录已过期")) }
+        let expiredSession = SessionStore(api: expiredAPI, root: root, network: NetworkMonitor(initialOnline: true))
+        await expiredSession.restore()
+        #expect(expiredSession.state == .signedOut)
+        #expect(SessionCache(root: root).load() == nil)
+    }
+
+    @Test func draftStoreCachesAllModulesAndIsolatesAccounts() throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profileA = demoProfile
+        let profileB = AuthSession(accountId: "other", member: profileA.member)
+        let storeA = DraftStore(profile: profileA, root: root)
+        let storeB = DraftStore(profile: profileB, root: root)
+
+        let todo = PhoneTodo(id: "t1", title: "本地待办", status: "待办", owner: "demo", project: "",
+                             due: "2026-12-20", start: nil, startAt: nil, endAt: nil, desc: "详情",
+                             completedAt: nil, workItemType: "task", editVersion: "v1")
+        let note = Note(id: "n1", title: "本地小记", author: "demo", updated: "2026-12-19T08:00:00",
+                        created: "2026-12-19T08:00:00", kbId: "kb-notes", rev: 1, tags: ["随记"],
+                        content: Note.Content(markdown: "正文", document: nil),
+                        blocks: [Note.Block(p: "正文")], bodyLoaded: true)
+        let agenda = AgendaItem(id: "a1", revision: 1, part: 0, occurrence: "2026-12-19",
+                                entry: AgendaEntry(title: "晨会", start: "2026-12-19T09:00", end: "2026-12-19T09:30",
+                                                   allDay: false, frequency: "NONE"))
+        let feed = CalendarFeed(events: [CalendarFeed.Event(key: "f1", title: "外部会议", start: "2026-12-19T14:00",
+                                                            end: "2026-12-19T15:00", location: nil, allDay: false)], error: nil)
+        let contacts = [Member(id: "peer", name: "小雨", initial: "雨", color: "#4358d6", role: "成员")]
+        let bots = ["g1": [ChatBotProfile(id: "b1", avatarVersion: 3)]]
+        let vault = [VaultGroup(id: "vg", group: "常用", items: [VaultItem(id: "vi", name: "测试账号", user: "u", site: nil, note: nil, hasSecret: true)])]
+        let conversions = ["chat": ["1": MessageConversion(todoId: "t1", noteId: "n1")]]
+        let ops = [PendingSyncOp(kind: .saveTodo(TodoDraft(todo)))]
+
+        try storeA.storeCachedTodos([todo])
+        try storeA.storeCachedNotes([note])
+        try storeA.storeCachedAgenda(["2026-12-19": [agenda]])
+        try storeA.storeCachedAgendaFeeds(["FEISHU:2026-12-19": feed])
+        try storeA.storeCachedContacts(contacts)
+        try storeA.storeCachedBots(bots)
+        try storeA.storeCachedVault(vault)
+        try storeA.storeCachedMessageConversions(conversions)
+        try storeA.storePendingSyncOps(ops)
+
+        #expect(storeA.cachedTodos() == [todo])
+        #expect(storeA.cachedNotes() == [note])
+        #expect(storeA.cachedAgenda()["2026-12-19"] == [agenda])
+        #expect(storeA.cachedAgendaFeeds()["FEISHU:2026-12-19"] == feed)
+        #expect(storeA.cachedContacts() == contacts)
+        #expect(storeA.cachedBots() == bots)
+        #expect(storeA.cachedVault() == vault)
+        #expect(storeA.cachedMessageConversions() == conversions)
+        #expect(storeA.pendingSyncOps().count == 1)
+
+        // Ensure cached files never leak into note() or outbox().pending() scans.
+        #expect(try storeA.notes().isEmpty)
+        #expect(try storeA.pending().isEmpty)
+
+        // Account isolation.
+        #expect(storeB.cachedTodos() == nil)
+        #expect(storeB.cachedNotes() == nil)
+        #expect(storeB.cachedAgenda().isEmpty)
+        #expect(storeB.cachedVault() == nil)
+        #expect(storeB.cachedMessageConversions().isEmpty)
+        #expect(storeB.pendingSyncOps().isEmpty)
+
+        // Pruning rooms drops stale bots and conversion records.
+        storeA.pruneCachedTimelines(keeping: ["other-room"])
+        #expect(storeA.cachedBots().isEmpty)
+        #expect(storeA.cachedMessageConversions().isEmpty)
+    }
+
+    @Test func mediaDiskCacheReadWriteLRUAndClear() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = MediaDiskCache(directory: root, maxBytes: 1200)
+        let first = Data(repeating: 1, count: 600)
+        let second = Data(repeating: 2, count: 600)
+        let third = Data(repeating: 3, count: 600)
+        await cache.write(first, for: "a")
+        try await Task.sleep(for: .milliseconds(20))
+        await cache.write(second, for: "b")
+        #expect(await cache.read("a") == first)
+        #expect(await cache.totalBytes() == 1200)
+        // Verify real LRU eviction with >512KB files exceeding maxBytes (1 MB).
+        let lru = MediaDiskCache(directory: root.appending(path: "lru"), maxBytes: 1_000_000)
+        let oldBig = Data(repeating: 9, count: 600_000)
+        let newBig = Data(repeating: 8, count: 600_000)
+        await lru.write(oldBig, for: "old")
+        try await Task.sleep(for: .milliseconds(30))
+        await lru.write(newBig, for: "new")
+        #expect(await lru.read("old") == nil)
+        #expect(await lru.read("new") == newBig)
+        await cache.write(third, for: "c")
+        try await cache.removeAll()
+        #expect(await cache.totalBytes() == 0)
+        #expect(await cache.read("a") == nil)
+    }
+
+    @MainActor @Test func offlineMutationsCoalesceSurviveRefreshAndCancelLocally() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: false)
+        let space = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
+
+        // Create and toggle a todo offline; both edits coalesce into a single op.
+        var draft = TodoDraft(due: WorkDate.day())
+        draft.title = "离线待办"
+        let synced = try await space.saveTodoLocalFirst(draft)
+        #expect(!synced)
+        #expect(space.todos.contains { $0.id == draft.id && !$0.done })
+        #expect(space.pendingSyncOps.count == 1)
+        let error = await space.toggleTodo(try #require(space.todos.first { $0.id == draft.id }))
+        #expect(error == nil)
+        #expect(space.todos.first { $0.id == draft.id }?.done == true)
+        #expect(space.pendingSyncOps.count == 1)
+
+        // Refreshing from server overlays pending local edits instead of erasing them.
+        _ = await space.refreshTodos()
+        #expect(space.todos.contains { $0.id == draft.id && $0.done })
+
+        // Agenda created offline and deleted before sync cancels with zero network requests.
+        let agendaDraft = AgendaDraft(day: .now)
+        var namedAgenda = agendaDraft
+        namedAgenda.title = "临时会议"
+        let agendaSynced = try await space.saveAgendaLocalFirst(namedAgenda)
+        #expect(!agendaSynced)
+        #expect(space.cachedAgenda(WorkDate.day())?.contains { $0.id == namedAgenda.series } == true)
+        let deleted = try await space.saveAgendaLocalFirst(namedAgenda, delete: true)
+        #expect(deleted)
+        #expect((space.cachedAgenda(WorkDate.day()) ?? []).allSatisfy { $0.id != namedAgenda.series })
+        #expect(space.pendingSyncOps.allSatisfy { $0.id != "agenda:" + namedAgenda.id })
+
+        // Flush queued todo after coming back online.
+        net.setOnline(true)
+        await space.syncPendingOps()
+        #expect(space.pendingSyncOps.isEmpty)
+        #expect(space.todos.contains { $0.id == draft.id && $0.done })
+    }
+
+    @MainActor @Test func syncConflictMovesToLocalDraftInsteadOfOverwriting() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: false)
+        let conflictAPI = makeClient { req in
+            if req.httpMethod == "PATCH", req.url?.path.hasPrefix("/api/docs/") == true {
+                return (409, self.envelope("null", code: 409, message: "conflict"))
+            }
+            return (200, self.envelope("null"))
+        }
+        let space = Workspace(profile: demoProfile, api: conflictAPI, root: root, network: net)
+        let draft = NoteDraft(id: "doc1", title: "旧标题", text: "本地修改", labels: "", revision: 1)
+        let (_, synced) = try await space.saveNoteLocalFirst(draft)
+        #expect(!synced)
+        #expect(space.pendingSyncOps.count == 1)
+
+        net.setOnline(true)
+        await space.syncPendingOps()
+        let op = try #require(space.pendingSyncOps.first)
+        #expect(op.status.isConflict)
+        #expect(space.localNotes.contains { $0.id == "doc1" })
+    }
+
+    @MainActor @Test func messageConversionBadgesPersistIsolateAndClearOnRecall() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+        let space = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
+        let message = Message(seq: 7, senderId: "peer", author: "小雨", body: "周六去书店买书",
+                              createdAt: "2026-12-19T08:00:00", recalled: false, revision: 1)
+
+        // Convert to todo (online).
+        let msg = try await space.collectMessageToTodo(message, in: "chat")
+        #expect(msg.contains("收集箱"))
+        #expect(space.conversion(in: "chat", seq: 7).hasTodo)
+        #expect(!space.conversion(in: "chat", seq: 7).hasNote)
+
+        // Convert same message to note via NoteDraft source tracking (offline queue path).
+        net.setOnline(false)
+        let noteDraft = NoteDraft(text: message.body, sourceRoom: "chat", sourceSeq: 7)
+        let (_, noteSynced) = try await space.saveNoteLocalFirst(noteDraft)
+        #expect(!noteSynced)
+        let both = space.conversion(in: "chat", seq: 7)
+        #expect(both.hasTodo && both.hasNote)
+
+        // Relaunch restores both badges from disk cache.
+        let reopened = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
+        let restored = reopened.conversion(in: "chat", seq: 7)
+        #expect(restored.hasTodo && restored.hasNote)
+
+        // Different account cannot see these badges.
+        let other = Workspace(profile: AuthSession(accountId: "other", member: demoProfile.member), api: makeClient(), root: root, network: net)
+        #expect(other.conversion(in: "chat", seq: 7).isEmpty)
+
+        // Recalling clears conversion badges and persists removal.
+        reopened.clearConversions(room: "chat", seq: 7)
+        let afterRecall = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
+        #expect(afterRecall.conversion(in: "chat", seq: 7).isEmpty)
+    }
+}
+#endif

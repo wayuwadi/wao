@@ -5,14 +5,24 @@ import ImageIO
 @MainActor
 final class ChatPictures: ObservableObject {
     private let cache = NSCache<NSString, UIImage>()
+    private let disk: MediaDiskCache?
+    private let namespace: String
     private var pending: [String: Task<UIImage, Error>] = [:]
 
-    init(megabytes: Int = 24) {
+    init(megabytes: Int = 24, disk: MediaDiskCache? = nil, namespace: String = "") {
+        self.disk = disk
+        self.namespace = namespace
         cache.totalCostLimit = megabytes * 1024 * 1024
         cache.countLimit = 160
     }
 
     func cached(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    func clearMemory() { cache.removeAllObjects() }
+
+    private func diskKey(_ key: String) -> String {
+        namespace.isEmpty ? key : "\(namespace)/\(key)"
+    }
 
     private func store(_ image: UIImage, key: String) {
         guard let pixels = image.cgImage else { return }
@@ -22,10 +32,20 @@ final class ChatPictures: ObservableObject {
     func load(_ key: String, edge: Int, fetch: @escaping () async throws -> Data) async throws -> UIImage {
         if let image = cached(key) { return image }
         if let task = pending[key] { return try await task.value }
+        let disk = self.disk
+        let fullDiskKey = diskKey(key)
         let task = Task {
+            if let disk, let cachedBytes = await disk.read(fullDiskKey),
+               let decoded = try? await Self.decode(cachedBytes, edge: edge) {
+                return decoded
+            }
             let data = try await fetch()
             try Task.checkCancellation()
-            return try await Self.decode(data, edge: edge)
+            let decoded = try await Self.decode(data, edge: edge)
+            if let disk {
+                await disk.write(data, for: fullDiskKey)
+            }
+            return decoded
         }
         pending[key] = task
         defer { pending[key] = nil }
@@ -179,8 +199,17 @@ struct ChatPhotoPage: View {
             do {
                 let bytes: Data
                 switch photo {
-                case .local(let item): bytes = item.bytes
-                case .remote(let file, _): bytes = try await space.api.file(room, attachment: file)
+                case .local(let item):
+                    bytes = item.bytes
+                case .remote(let file, _):
+                    let cacheKey = "chat-orig/\(room)/\(file.seq)/\(file.idx)"
+                    if let cached = await space.mediaCache.read(cacheKey) {
+                        bytes = cached
+                    } else {
+                        let fetched = try await space.api.file(room, attachment: file)
+                        bytes = fetched
+                        await space.mediaCache.write(fetched, for: cacheKey)
+                    }
                 }
                 try Task.checkCancellation()
                 let image = try await ChatPictures.decode(bytes, edge: 4096)

@@ -34,6 +34,19 @@ struct PhoneSettings: View {
             }
             Section {
                 NavigationLink {
+                    LocalSyncSettings()
+                } label: {
+                    LabeledContent("存储与同步") {
+                        if !space.pendingSyncOps.isEmpty {
+                            Text("\(space.pendingSyncOps.count) 项待同步").foregroundStyle(Color.orange)
+                        } else if !space.network.isOnline {
+                            Text("离线").foregroundStyle(.secondary)
+                        } else {
+                            Text("已同步").foregroundStyle(.secondary)
+                        }
+                    }
+                }.accessibilityIdentifier("storageAndSync")
+                NavigationLink {
                     PhoneUpdateSettings()
                 } label: {
                     LabeledContent("版本与更新") {
@@ -170,5 +183,128 @@ private struct ChoiceRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct LocalSyncSettings: View {
+    @EnvironmentObject private var space: Workspace
+    @State private var cacheBytes: Int64 = 0
+    @State private var clearing = false
+    @State private var syncing = false
+    @State private var notice: String?
+
+    private var formattedCacheSize: String {
+        ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
+    }
+
+    var body: some View {
+        Form {
+            Section("连接与同步") {
+                LabeledContent("网络状态", value: space.network.isOnline ? "在线" : "离线")
+                LabeledContent("待同步修改", value: "\(space.pendingSyncOps.count) 项")
+                if let last = space.lastSyncedAt {
+                    LabeledContent("最近同步") {
+                        Text(last, style: .relative)
+                    }
+                }
+                Button {
+                    Task { await syncNow() }
+                } label: {
+                    HStack {
+                        Text("立即同步全部")
+                        Spacer()
+                        if syncing || space.syncingLocal { ProgressView() }
+                    }
+                }
+                .disabled(syncing || space.syncingLocal || !space.network.isOnline)
+                .accessibilityIdentifier("syncAllNow")
+            }
+
+            if !space.pendingSyncOps.isEmpty {
+                Section("待同步队列") {
+                    ForEach(space.pendingSyncOps) { op in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(op.displayKind)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.wao)
+                                Text(op.displayTitle).lineLimit(1)
+                                Spacer()
+                                statusLabel(op.status)
+                            }
+                            if let msg = op.status.message, !msg.isEmpty {
+                                Text(msg).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            Button("放弃", role: .destructive) {
+                                space.discardPendingSyncOp(id: op.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                LabeledContent("本机媒体缓存", value: formattedCacheSize)
+                Button(role: .destructive) {
+                    Task { await clearCache() }
+                } label: {
+                    HStack {
+                        Text("清理媒体缓存")
+                        Spacer()
+                        if clearing { ProgressView() }
+                    }
+                }
+                .disabled(clearing)
+                .accessibilityIdentifier("clearMediaCache")
+            } footer: {
+                Text("缓存包含头像、聊天图片、小记配图与已播放语音（上限 120 MB）。清理不会删除草稿、待同步修改或消息转存标识。")
+            }
+
+            if let notice {
+                Section {
+                    Text(notice).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("存储与同步")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            cacheBytes = await space.mediaCache.totalBytes()
+        }
+    }
+
+    @ViewBuilder private func statusLabel(_ status: PendingSyncOp.Status) -> some View {
+        switch status {
+        case .pending:
+            Text("待上传").font(.caption2).foregroundStyle(.secondary)
+        case .syncing:
+            Text("同步中").font(.caption2).foregroundStyle(Color.wao)
+        case .failed:
+            Text("失败").font(.caption2).foregroundStyle(.red)
+        case .conflict:
+            Text("冲突").font(.caption2).foregroundStyle(.orange)
+        }
+    }
+
+    private func syncNow() async {
+        syncing = true
+        defer { syncing = false }
+        await space.syncAllNow()
+        cacheBytes = await space.mediaCache.totalBytes()
+        notice = space.pendingSyncOps.isEmpty ? "已全部同步" : "仍有 \(space.pendingSyncOps.count) 项待处理"
+    }
+
+    private func clearCache() async {
+        clearing = true
+        defer { clearing = false }
+        do {
+            try await space.clearMediaCache()
+            cacheBytes = await space.mediaCache.totalBytes()
+            notice = "媒体缓存已清理"
+        } catch {
+            notice = "清理失败，请稍后重试"
+        }
     }
 }

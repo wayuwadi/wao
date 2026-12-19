@@ -736,5 +736,82 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["emojiPicker"])
         XCTAssertTrue(app.buttons["emoji-OK"].waitForExistence(timeout: 6))
     }
+
+    func testMessageConversionBadgesPersistAcrossRelaunch() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let own = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+        own.press(forDuration: 1)
+        tap(app.buttons["转任务"])
+        tap(app.alerts.buttons["好"])
+        XCTAssertTrue(app.staticTexts["converted-todo-2"].waitForExistence(timeout: 6))
+        own.press(forDuration: 1)
+        tap(app.buttons["转小记"])
+        let body = app.textViews["noteBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 6))
+        tap(app.buttons["saveNote"])
+        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["converted-note-2"].waitForExistence(timeout: 6))
+        app.terminate()
+        let reopened = launch()
+        tap(reopened.buttons["room-chat"])
+        XCTAssertTrue(reopened.staticTexts["converted-todo-2"].waitForExistence(timeout: 6))
+        XCTAssertTrue(reopened.staticTexts["converted-note-2"].waitForExistence(timeout: 6))
+    }
+
+    func testOfflineColdLaunchAndLocalFirstOperations() {
+        let online = launch()
+        tap(online.buttons["room-chat"])
+        XCTAssertTrue(online.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 6))
+        online.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(online.tabBars.buttons["待办"])
+        XCTAssertTrue(online.staticTexts["整理阅读笔记"].waitForExistence(timeout: 6))
+        tap(online.tabBars.buttons["小记"])
+        XCTAssertTrue(online.buttons["note-sample"].waitForExistence(timeout: 6))
+        tap(online.tabBars.buttons["日程"])
+        XCTAssertTrue(online.buttons["addAgenda"].waitForExistence(timeout: 6))
+        online.terminate()
+
+        let offline = launch("-offlineAll")
+        XCTAssertTrue(offline.buttons["room-chat"].waitForExistence(timeout: 6))
+        XCTAssertFalse(offline.buttons["login"].exists)
+        tap(offline.buttons["room-chat"])
+        XCTAssertTrue(offline.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 4))
+        XCTAssertTrue(offline.staticTexts["chatOfflineBanner"].exists)
+        offline.navigationBars.buttons.element(boundBy: 0).tap()
+
+        tap(offline.tabBars.buttons["待办"])
+        XCTAssertTrue(offline.staticTexts["整理阅读笔记"].waitForExistence(timeout: 5))
+        tap(offline.buttons["addTodo"])
+        let todoTitle = offline.textFields["todoTitle"]
+        tap(todoTitle)
+        todoTitle.typeText("OfflineTodo")
+        tap(offline.buttons["savePlan"])
+        XCTAssertTrue(offline.staticTexts["OfflineTodo"].waitForExistence(timeout: 5))
+
+        tap(offline.tabBars.buttons["小记"])
+        tap(offline.buttons["newNote"])
+        let noteBody = offline.textViews["noteBody"]
+        tap(noteBody)
+        noteBody.typeText("OfflineNote")
+        tap(offline.buttons["saveNote"])
+        XCTAssertTrue(offline.staticTexts["OfflineNote"].waitForExistence(timeout: 5))
+
+        tap(offline.tabBars.buttons["日程"])
+        tap(offline.buttons["addAgenda"])
+        let agendaTitle = offline.textFields["agendaTitle"]
+        tap(agendaTitle)
+        agendaTitle.typeText("OfflineEvent")
+        tap(offline.buttons["savePlan"])
+        XCTAssertTrue(offline.staticTexts["OfflineEvent"].waitForExistence(timeout: 5))
+
+        tap(offline.tabBars.buttons["设置"])
+        tap(offline.buttons["storageAndSync"])
+        XCTAssertTrue(offline.staticTexts["待同步修改, 3 项"].waitForExistence(timeout: 5))
+        XCTAssertTrue(offline.staticTexts["OfflineTodo"].exists)
+        XCTAssertTrue(offline.staticTexts["OfflineNote"].exists)
+        XCTAssertTrue(offline.staticTexts["OfflineEvent"].exists)
+    }
 }
 #endif

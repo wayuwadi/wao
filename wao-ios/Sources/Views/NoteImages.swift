@@ -106,7 +106,15 @@ private struct NotePicture<Content: View>: View {
                 let api = space.api
                 let result: UIImage
                 if original {
-                    let data = try await api.noteImage(item, original: true)
+                    let rawKey = "note/\(item.key)/raw"
+                    let data: Data
+                    if let cached = await space.mediaCache.read(rawKey) {
+                        data = cached
+                    } else {
+                        let fetched = try await api.noteImage(item, original: true)
+                        data = fetched
+                        await space.mediaCache.write(fetched, for: rawKey)
+                    }
                     try Task.checkCancellation()
                     result = try await ChatPictures.decode(data, edge: 4096)
                 } else {

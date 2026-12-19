@@ -111,4 +111,4 @@ extension APIClient {
     }
 }
 
-struct ChatBotProfile: Decodable { let id: String; let avatarVersion: Int }
+struct ChatBotProfile: Codable, Equatable { let id: String; let avatarVersion: Int }

@@ -3,7 +3,6 @@ import SwiftUI
 struct PhoneTodosView: View {
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
-    @State private var tasks: [PhoneTodo] = []
     @State private var drafts: [TodoDraft] = []
     @State private var editing: TodoDraft?
     @State private var review: NoteDraft?
@@ -12,9 +11,10 @@ struct PhoneTodosView: View {
     @State private var now = Date.now
     @State private var problem: String?
     @State private var loading = false
-    @State private var loaded = false
     @State private var request = UUID()
-    @State private var saving: String?
+
+    private var tasks: [PhoneTodo] { space.todos }
+    private var loaded: Bool { space.loadedTodos }
 
     private var unfinishedReview: NoteDraft? {
         let today = WorkDate.day(now)
@@ -30,11 +30,14 @@ struct PhoneTodosView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            SyncStatusBar()
             Picker("待办范围", selection: $scope) {
                 ForEach(PhoneTodo.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
             List {
-                if let problem { LoadProblem(message: problem, retry: load) }
+                if let problem, (space.network.isOnline || tasks.isEmpty) {
+                    LoadProblem(message: problem, retry: load)
+                }
                 Button {
                     editing = TodoDraft(due: scope.due(.now))
                 } label: {
@@ -53,7 +56,7 @@ struct PhoneTodosView: View {
                         review = unfinishedReview ?? PhoneTodo.review(tasks, now: now)
                     } label: {
                         Label(unfinishedReview == nil ? "写今日总结" : "继续写今日总结", systemImage: "square.and.pencil")
-                    }.disabled(saving != nil).accessibilityIdentifier("todayReview")
+                    }.accessibilityIdentifier("todayReview")
                 }
                 if rows.isEmpty && !loading && problem == nil {
                     ContentUnavailableView(query.trimmed.isEmpty ? "暂无待办" : "没有匹配的待办", systemImage: "checklist")
@@ -68,16 +71,13 @@ struct PhoneTodosView: View {
             PlannerEditor(title: draft.version == nil ? "新建待办" : "编辑待办", draft: draft) { value in
                 TodoFields(draft: value, latest: tasks.first { $0.id == draft.id })
             } save: { value in
-                _ = try await space.api.saveTodo(value, account: space.account, me: space.me)
+                _ = try await space.saveTodoLocalFirst(value)
             }
         }
         .sheet(item: $review, onDismiss: space.refreshDrafts) { value in NoteEditor(draft: value) {} }
-        .task(id: phase) {
-            if tasks.isEmpty && space.loadedTodos {
-                tasks = space.todos
-                loaded = true
-            }
-            if phase == .active { await load() }
+        .task(id: "\(phase == .active)-\(space.network.isOnline)") {
+            drafts = (try? space.drafts.planning(TodoDraft.self)) ?? []
+            if phase == .active && space.network.isOnline { await load() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = .now }
     }
@@ -86,21 +86,30 @@ struct PhoneTodosView: View {
         if !values.isEmpty {
             Section("\(title) · \(values.count)") {
                 ForEach(values) { row in
+                    let pending = space.hasPendingSync(id: row.id)
+                    let canEdit = row.editVersion != nil || pending
                     HStack(spacing: 8) {
                         Button { Task { await toggle(row) } } label: {
-                            if saving == row.id { ProgressView() }
-                            else {
-                                Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2).foregroundStyle(row.done ? Color.green : Color.secondary)
-                                    .frame(width: 40, height: 44)
-                            }
+                            Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
+                                .font(.title2).foregroundStyle(row.done ? Color.green : Color.secondary)
+                                .frame(width: 40, height: 44)
                         }.accessibilityLabel(row.done ? "重新打开" : "标为完成")
-                         .disabled(saving != nil || drafts.contains { $0.id == row.id } || row.editVersion == nil)
+                         .disabled(drafts.contains { $0.id == row.id } || !canEdit)
                         Button {
-                            editing = drafts.first { $0.id == row.id } ?? TodoDraft(row)
+                            editing = drafts.first { $0.id == row.id } ?? space.pendingTodoDraft(id: row.id) ?? TodoDraft(row)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(row.title).strikethrough(row.done).foregroundStyle(.primary)
+                                HStack(spacing: 6) {
+                                    Text(row.title).strikethrough(row.done).foregroundStyle(.primary)
+                                    if pending {
+                                        Text("待同步")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(Color.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.12), in: Capsule())
+                                    }
+                                }
                                 if !row.deadline.isEmpty {
                                     Text("截止 " + row.deadline).font(.caption)
                                         .foregroundStyle(!row.done && row.deadline < WorkDate.day(now) ? Color.red : Color.secondary)
@@ -108,7 +117,7 @@ struct PhoneTodosView: View {
                                     Text("执行 " + row.schedule).font(.caption).foregroundStyle(.secondary)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.disabled(saving == row.id || row.editVersion == nil)
+                        }.disabled(!canEdit)
                     }.buttonStyle(.borderless)
                 }
             }
@@ -119,33 +128,25 @@ struct PhoneTodosView: View {
         let key = UUID()
         request = key
         now = .now
+        drafts = (try? space.drafts.planning(TodoDraft.self)) ?? []
+        guard space.network.isOnline else {
+            problem = nil
+            return
+        }
         loading = true
         defer { if key == request { loading = false } }
-        do {
-            drafts = try space.drafts.planning(TodoDraft.self)
-            let result = try await space.api.myTodos(space.me)
-            guard key == request, !Task.isCancelled else { return }
-            tasks = result
-            space.todos = result
-            space.loadedTodos = true
-            problem = nil
-            loaded = true
-        } catch { if key == request && !Task.isCancelled { problem = error.localizedDescription } }
+        let error = await space.refreshTodos()
+        guard key == request, !Task.isCancelled else { return }
+        problem = error?.localizedDescription
     }
 
     private func toggle(_ row: PhoneTodo) async {
-        guard saving == nil, row.editVersion != nil else { return }
-        saving = row.id
-        defer { saving = nil }
-        var draft = TodoDraft(row)
-        draft.status = row.done ? "待办" : "已完成"
-        do {
-            let saved = try await space.api.saveTodo(draft, account: space.account, me: space.me)
-            if let i = tasks.firstIndex(where: { $0.id == saved.id }) { tasks[i] = saved }
-            space.todos = tasks
+        guard row.editVersion != nil || space.hasPendingSync(id: row.id) else { return }
+        if let message = await space.toggleTodo(row) {
+            problem = message
+        } else {
             problem = nil
-            if loading { await load() }
-        } catch { problem = error.localizedDescription }
+        }
     }
 }
 

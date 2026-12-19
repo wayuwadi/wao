@@ -7,6 +7,7 @@ struct OutgoingMessage: Identifiable {
     let draft: ChatDraft
     var state: State
     var beforeSequence: Int?
+    var retryableOnReconnect = false
     var id: String { draft.nonce }
     var failure: String? {
         if case .failed(let reason) = state { return reason }
@@ -39,9 +40,27 @@ extension Workspace {
 
     func retry(_ nonce: String, in room: String) {
         guard let i = outgoing[room]?.firstIndex(where: { $0.id == nonce && $0.failure != nil }) else { return }
-        guard let item = outgoing[room]?.remove(at: i) else { return }
-        outgoing[room]?.append(OutgoingMessage(draft: item.draft, state: .waiting))
+        guard var item = outgoing[room]?.remove(at: i) else { return }
+        item.state = .waiting
+        item.retryableOnReconnect = false
+        outgoing[room]?.append(item)
         startSending(room)
+    }
+
+    func retryNetworkFailedOnReconnect() {
+        for (room, entries) in outgoing {
+            var changed = false
+            var updated = entries
+            for index in updated.indices where updated[index].failure != nil && updated[index].retryableOnReconnect {
+                updated[index].state = .waiting
+                updated[index].retryableOnReconnect = false
+                changed = true
+            }
+            if changed {
+                outgoing[room] = updated
+                startSending(room)
+            }
+        }
     }
 
     func discardFailed(_ nonce: String, in room: String) throws {
@@ -65,7 +84,8 @@ extension Workspace {
                     if self.activeChat != room { self.outgoing[room]?.removeAll { $0.id == next.id } }
                     self.clearPending(next.id, in: room)
                 } catch {
-                    self.update(next.id, in: room, state: .failed(error.localizedDescription))
+                    self.update(next.id, in: room, state: .failed(error.localizedDescription),
+                                retryableOnReconnect: error.isNetworkError)
                 }
             }
         }
@@ -77,9 +97,13 @@ extension Workspace {
         update(id, in: room, state: .uploading(percent))
     }
 
-    private func update(_ id: String, in room: String, state: OutgoingMessage.State) {
+    private func update(_ id: String, in room: String, state: OutgoingMessage.State,
+                        retryableOnReconnect: Bool? = nil) {
         guard let i = outgoing[room]?.firstIndex(where: { $0.id == id }) else { return }
         outgoing[room]?[i].state = state
+        if let retryableOnReconnect {
+            outgoing[room]?[i].retryableOnReconnect = retryableOnReconnect
+        }
     }
 
     private func clearPending(_ id: String, in room: String) {

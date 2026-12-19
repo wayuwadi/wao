@@ -6,27 +6,92 @@ final class SessionStore: ObservableObject {
     @Published private(set) var state: State = .restoring
     @Published var errorMessage: String?
     @Published private(set) var isSubmitting = false
-    private(set) var api = APIClient()
+    @Published private(set) var sessionVerifiedOnline = false
+    let network: NetworkMonitor
+    private let sessionCache: SessionCache
+    private(set) var api: APIClient
     private var didRestore = false
+    private var verifying = false
 
-    private func enter(_ profile: AuthSession) async {
+    init(api: APIClient = APIClient(), root: URL = .applicationSupportDirectory, network: NetworkMonitor? = nil) {
+        self.api = api
+        self.sessionCache = SessionCache(root: root)
+        self.network = network ?? NetworkMonitor()
+    }
+
+    private func enter(_ profile: AuthSession, verifiedOnline: Bool) async {
+        sessionVerifiedOnline = verifiedOnline
         await api.whenExpired { [weak self, weak api] in
             guard let self, let api, self.api === api else { return }
+            self.sessionCache.clear()
             self.api = APIClient()
+            self.sessionVerifiedOnline = false
             self.state = .signedOut
             self.errorMessage = APIError.unauthorized.localizedDescription
         }
         state = .signedIn(profile)
     }
 
+    private var skipsSessionCache: Bool {
+        #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+        return ProcessInfo.processInfo.arguments.contains("-login")
+        #else
+        return false
+        #endif
+    }
+
     func restore() async {
         guard !didRestore else { return }
         didRestore = true
+        if !skipsSessionCache, let cached = sessionCache.load() {
+            await enter(cached, verifiedOnline: false)
+            if network.isOnline {
+                await verifySessionInBackground()
+            }
+            return
+        }
         do {
-            try await enter(api.get("/api/auth/session"))
+            let profile: AuthSession = try await api.get("/api/auth/session")
+            try? sessionCache.store(profile)
+            await enter(profile, verifiedOnline: true)
         } catch {
-            if error as? APIError != .unauthorized { errorMessage = error.localizedDescription }
+            if error as? APIError == .unauthorized {
+                sessionCache.clear()
+            } else {
+                errorMessage = error.localizedDescription
+            }
             state = .signedOut
+        }
+    }
+
+    func revalidateIfNeeded() async {
+        guard case .signedIn = state, !sessionVerifiedOnline, network.isOnline else { return }
+        await verifySessionInBackground()
+    }
+
+    private func verifySessionInBackground() async {
+        guard !verifying else { return }
+        verifying = true
+        let currentAPI = api
+        defer { verifying = false }
+        do {
+            let profile: AuthSession = try await currentAPI.get("/api/auth/session")
+            guard api === currentAPI else { return }
+            try? sessionCache.store(profile)
+            sessionVerifiedOnline = true
+            if case .signedIn(let existing) = state, existing != profile {
+                state = .signedIn(profile)
+            }
+        } catch APIError.unauthorized {
+            guard api === currentAPI else { return }
+            sessionCache.clear()
+            await currentAPI.invalidate()
+            api = APIClient()
+            sessionVerifiedOnline = false
+            state = .signedOut
+            errorMessage = APIError.unauthorized.localizedDescription
+        } catch {
+            // Keep cached signed-in state during offline / transient errors.
         }
     }
 
@@ -38,7 +103,8 @@ final class SessionStore: ObservableObject {
         do {
             let profile: AuthSession = try await api.send("/api/auth/email/login", method: .post,
                 body: EmailLoginRequest(email: email.trimmed, password: password))
-            await enter(profile)
+            try? sessionCache.store(profile)
+            await enter(profile, verifiedOnline: true)
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -46,6 +112,8 @@ final class SessionStore: ObservableObject {
         guard !isSubmitting else { return }
         isSubmitting = true
         let previous = api
+        sessionCache.clear()
+        sessionVerifiedOnline = false
         state = .signedOut
         errorMessage = nil
         _ = try? await previous.send("/api/auth/logout", method: .post, as: EmptyResponse.self)
@@ -61,13 +129,15 @@ final class Workspace: ObservableObject {
     let me: String
     let account: String
     let drafts: DraftStore
+    let network: NetworkMonitor
+    let mediaCache: MediaDiskCache
     @Published var outgoing: [String: [OutgoingMessage]] = [:]
     @Published var outboxError: [String: String] = [:]
     var activeChat: String?
     var sendingRooms: Set<String> = []
     #if os(iOS)
-    let avatars = ChatPictures(megabytes: 6)
-    let thumbnails = ChatPictures(megabytes: 32)
+    let avatars: ChatPictures
+    let thumbnails: ChatPictures
     #endif
     @Published private(set) var recentEmoji: [ChatEmoji]
 
@@ -89,32 +159,97 @@ final class Workspace: ObservableObject {
     @Published var localNotes: [NoteDraft] = []
     @Published var draftError: String?
     @Published private(set) var inboxRevision = 0
-    var todos: [PhoneTodo] = []
-    var loadedTodos = false
+    @Published var todos: [PhoneTodo] = []
+    @Published var loadedTodos = false
+    @Published var contacts: [Member] = []
+    @Published private(set) var agendaRevision = 0
+    @Published private(set) var pendingSyncOps: [PendingSyncOp] = []
+    @Published private(set) var syncingLocal = false
+    @Published private(set) var lastSyncedAt: Date?
+    @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
+
     private var inboxRequest = 0
     private var notesRequest = 0
+    private var todosRequest = 0
+    private var lastWarmAt: Date?
     private var peopleByRoom: [String: [String: Inbox.Person]] = [:]
     private var peerByRoom: [String: Inbox.Person] = [:]
     private var timelines: [String: Timeline] = [:]
     private var timelineOrder: [String] = []
     private var persistedSnapshots: [String: Timeline] = [:]
     private var botsByRoom: [String: [ChatBotProfile]] = [:]
+    private var serverTodos: [PhoneTodo] = []
+    private var serverNotes: [Note] = []
+    private var serverAgendaByDay: [String: [AgendaItem]] = [:]
     private var agendaByDay: [String: [AgendaItem]] = [:]
+    private var agendaFeeds: [String: CalendarFeed] = [:]
     private var persistedInboxRooms: [Room] = []
     private var persistedInboxPeople: [Inbox.Person] = []
 
-    init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory) {
+    init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory, network: NetworkMonitor? = nil) {
         self.api = api
         me = profile.member.id
         account = profile.accountId
         drafts = DraftStore(profile: profile, root: root)
+        self.network = network ?? NetworkMonitor()
+        let disk = MediaDiskCache(directory: drafts.mediaCacheDirectory)
+        self.mediaCache = disk
+        #if os(iOS)
+        avatars = ChatPictures(megabytes: 6, disk: disk, namespace: "avatar")
+        thumbnails = ChatPictures(megabytes: 32, disk: disk, namespace: "thumb")
+        #endif
         recentEmoji = ChatEmoji.recent(drafts.recentEmojiKeys())
+
+        // Restore persisted local sync queue and reset any interrupted .syncing markers.
+        var ops = drafts.pendingSyncOps()
+        var resetSyncing = false
+        for index in ops.indices where ops[index].status == .syncing {
+            ops[index].status = .pending
+            resetSyncing = true
+        }
+        pendingSyncOps = ops
+        if resetSyncing { try? drafts.storePendingSyncOps(ops) }
+
         if let cached = drafts.cachedInbox() {
             inbox = cached
             persistedInboxRooms = cached.rooms
             persistedInboxPeople = cached.people
             indexPeople(cached.people)
         }
+        if let cachedTodos = drafts.cachedTodos() {
+            serverTodos = cachedTodos
+            todos = PendingSyncOp.applyTodos(ops: ops, to: cachedTodos, me: me)
+            loadedTodos = true
+        } else if ops.contains(where: { if case .saveTodo = $0.kind { return true }; return false }) {
+            todos = PendingSyncOp.applyTodos(ops: ops, to: [], me: me)
+            loadedTodos = true
+        }
+        if let cachedNotes = drafts.cachedNotes() {
+            serverNotes = cachedNotes
+            notes = PendingSyncOp.applyNotes(ops: ops, to: cachedNotes, me: me)
+            loadedNotes = true
+        } else if ops.contains(where: { if case .saveNote = $0.kind { return true }; return false }) {
+            notes = PendingSyncOp.applyNotes(ops: ops, to: [], me: me)
+            loadedNotes = true
+        }
+        serverAgendaByDay = drafts.cachedAgenda()
+        for (day, items) in serverAgendaByDay {
+            agendaByDay[day] = PendingSyncOp.applyAgenda(ops: ops, to: items, day: day)
+        }
+        agendaFeeds = drafts.cachedAgendaFeeds()
+        contacts = drafts.cachedContacts() ?? []
+        botsByRoom = drafts.cachedBots()
+
+        let storedConversions = drafts.cachedMessageConversions()
+        var decodedConversions: [String: [Int: MessageConversion]] = [:]
+        for (room, entries) in storedConversions {
+            var map: [Int: MessageConversion] = [:]
+            for (seqKey, value) in entries where !value.isEmpty {
+                if let seq = Int(seqKey) { map[seq] = value }
+            }
+            if !map.isEmpty { decodedConversions[room] = map }
+        }
+        messageConversions = decodedConversions
         refreshDrafts()
     }
 
@@ -182,15 +317,414 @@ final class Workspace: ObservableObject {
     }
 
     func cachedBots(_ room: String) -> [ChatBotProfile] { botsByRoom[room] ?? [] }
-    func storeBots(_ bots: [ChatBotProfile], in room: String) { botsByRoom[room] = bots }
+    func storeBots(_ bots: [ChatBotProfile], in room: String) {
+        guard botsByRoom[room] != bots else { return }
+        botsByRoom[room] = bots
+        try? drafts.storeCachedBots(botsByRoom)
+    }
 
-    func cachedAgenda(_ day: String) -> [AgendaItem]? { agendaByDay[day] }
+    func cachedAgenda(_ day: String) -> [AgendaItem]? {
+        let base = serverAgendaByDay[day]
+        let hasPendingForDay = pendingSyncOps.contains { op in
+            guard op.isOverlayActive, case .saveAgenda(let draft, _) = op.kind else { return false }
+            let item = AgendaItem.optimistic(from: draft)
+            return PendingSyncOp.agendaMatches(entry: item.entry, occurrence: item.occurrence, day: day)
+        }
+        if base == nil && !hasPendingForDay { return nil }
+        return PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: base ?? [], day: day)
+    }
+
     func storeAgenda(_ items: [AgendaItem], for day: String) {
-        agendaByDay[day] = items
-        if agendaByDay.count > 14, let drop = agendaByDay.keys.first(where: { $0 != day }) {
-            agendaByDay.removeValue(forKey: drop)
+        serverAgendaByDay[day] = items
+        agendaByDay[day] = PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: items, day: day)
+        trimAgendaCache(keeping: day)
+        try? drafts.storeCachedAgenda(serverAgendaByDay)
+        agendaRevision += 1
+    }
+
+    private func trimAgendaCache(keeping day: String) {
+        if serverAgendaByDay.count > 60 {
+            let sorted = serverAgendaByDay.keys.sorted()
+            for key in sorted where serverAgendaByDay.count > 60 && key != day {
+                serverAgendaByDay.removeValue(forKey: key)
+                agendaByDay.removeValue(forKey: key)
+            }
         }
     }
+
+    func cachedAgendaFeed(source: CalendarSource, day: String) -> CalendarFeed? {
+        agendaFeeds["\(source.rawValue):\(day)"]
+    }
+
+    func storeAgendaFeed(_ feed: CalendarFeed, source: CalendarSource, day: String) {
+        agendaFeeds["\(source.rawValue):\(day)"] = feed
+        if agendaFeeds.count > 30, let drop = agendaFeeds.keys.sorted().first(where: { $0 != "\(source.rawValue):\(day)" }) {
+            agendaFeeds.removeValue(forKey: drop)
+        }
+        try? drafts.storeCachedAgendaFeeds(agendaFeeds)
+    }
+
+    // MARK: - Message Conversion Badges
+
+    func conversion(in room: String, seq: Int) -> MessageConversion {
+        messageConversions[room]?[seq] ?? MessageConversion()
+    }
+
+    func markConvertedToTodo(room: String, seq: Int, todoId: String) {
+        guard !room.isEmpty, seq > 0, !todoId.isEmpty else { return }
+        var entry = messageConversions[room]?[seq] ?? MessageConversion()
+        entry.todoId = todoId
+        messageConversions[room, default: [:]][seq] = entry
+        persistMessageConversions()
+    }
+
+    func markConvertedToNote(room: String, seq: Int, noteId: String) {
+        guard !room.isEmpty, seq > 0, !noteId.isEmpty else { return }
+        var entry = messageConversions[room]?[seq] ?? MessageConversion()
+        entry.noteId = noteId
+        messageConversions[room, default: [:]][seq] = entry
+        persistMessageConversions()
+    }
+
+    func clearConversions(room: String, seq: Int) {
+        guard messageConversions[room]?.removeValue(forKey: seq) != nil else { return }
+        if messageConversions[room]?.isEmpty == true {
+            messageConversions.removeValue(forKey: room)
+        }
+        persistMessageConversions()
+    }
+
+    private func persistMessageConversions() {
+        var encoded: [String: [String: MessageConversion]] = [:]
+        for (room, entries) in messageConversions {
+            var map: [String: MessageConversion] = [:]
+            for (seq, value) in entries where !value.isEmpty {
+                map[String(seq)] = value
+            }
+            if !map.isEmpty { encoded[room] = map }
+        }
+        try? drafts.storeCachedMessageConversions(encoded)
+    }
+
+    func collectMessageToTodo(_ message: Message, in room: String) async throws -> String {
+        let existing = conversion(in: room, seq: message.seq)
+        if existing.hasTodo { return "已转待办" }
+        let draft = TodoDraft.fromMessage(message)
+        let synced = try await saveTodoLocalFirst(draft)
+        markConvertedToTodo(room: room, seq: message.seq, todoId: draft.id)
+        return synced ? "任务已添加到我的收集箱" : "已转待办并保存本机，联网后自动同步"
+    }
+
+    // MARK: - Pending Sync Queue Queries
+
+    func hasPendingSync(id: String) -> Bool {
+        pendingSyncOps.contains { $0.entityID == id && $0.isOverlayActive }
+    }
+
+    func pendingTodoDraft(id: String) -> TodoDraft? {
+        for op in pendingSyncOps where op.isOverlayActive {
+            if case .saveTodo(let draft) = op.kind, draft.id == id { return draft }
+        }
+        return nil
+    }
+
+    func pendingAgendaDraft(id: String) -> AgendaDraft? {
+        for op in pendingSyncOps where op.isOverlayActive {
+            if case .saveAgenda(let draft, let delete) = op.kind, !delete, draft.id == id { return draft }
+        }
+        return nil
+    }
+
+    func pendingNoteDraft(id: String) -> NoteDraft? {
+        for op in pendingSyncOps where op.isOverlayActive {
+            if case .saveNote(let draft) = op.kind, draft.id == id { return draft }
+        }
+        return nil
+    }
+
+    private func upsertSyncOp(_ kind: PendingSyncOp.Kind, status: PendingSyncOp.Status = .pending) {
+        let key = PendingSyncOp.key(for: kind)
+        let now = Date.now
+        if let index = pendingSyncOps.firstIndex(where: { $0.id == key }) {
+            pendingSyncOps[index].kind = kind
+            pendingSyncOps[index].status = status
+            pendingSyncOps[index].updatedAt = now
+        } else {
+            pendingSyncOps.append(PendingSyncOp(kind: kind, status: status, createdAt: now, updatedAt: now))
+        }
+        try? drafts.storePendingSyncOps(pendingSyncOps)
+    }
+
+    private func removeSyncOp(id key: String) {
+        let before = pendingSyncOps.count
+        pendingSyncOps.removeAll { $0.id == key }
+        if pendingSyncOps.count != before {
+            try? drafts.storePendingSyncOps(pendingSyncOps)
+        }
+    }
+
+    func discardPendingSyncOp(id key: String) {
+        removeSyncOp(id: key)
+        recomputeAllOverlays()
+    }
+
+    private func recomputeAllOverlays() {
+        todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+        notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+        var days = Set(serverAgendaByDay.keys)
+        for op in pendingSyncOps where op.isOverlayActive {
+            if case .saveAgenda(let draft, _) = op.kind {
+                days.insert(draft.occurrence)
+                days.insert(WorkDate.day(draft.start))
+            }
+        }
+        for day in days {
+            agendaByDay[day] = PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: serverAgendaByDay[day] ?? [], day: day)
+        }
+        agendaRevision += 1
+    }
+
+    // MARK: - Local-First Mutations
+
+    func toggleTodo(_ row: PhoneTodo) async -> String? {
+        var draft = pendingTodoDraft(id: row.id) ?? TodoDraft(row)
+        let wasDone = draft.status == "已完成"
+        draft.status = wasDone ? "待办" : "已完成"
+        draft.operation = UUID().uuidString.lowercased()
+        // Allow toggling locally created offline tasks too.
+        upsertSyncOp(.saveTodo(draft))
+        todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+        loadedTodos = true
+        if network.isOnline {
+            await syncPendingOps()
+            if let op = pendingSyncOps.first(where: { $0.id == "todo:" + draft.id }),
+               let message = op.status.message {
+                return message
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func saveTodoLocalFirst(_ draft: TodoDraft) async throws -> Bool {
+        if !network.isOnline {
+            upsertSyncOp(.saveTodo(draft))
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+            loadedTodos = true
+            return false
+        }
+        do {
+            let saved = try await api.saveTodo(draft, account: account, me: me)
+            removeSyncOp(id: "todo:" + draft.id)
+            if let idx = serverTodos.firstIndex(where: { $0.id == saved.id }) {
+                serverTodos[idx] = saved
+            } else {
+                serverTodos.insert(saved, at: 0)
+            }
+            try? drafts.storeCachedTodos(serverTodos)
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+            loadedTodos = true
+            lastSyncedAt = .now
+            return true
+        } catch {
+            if error.isNetworkError {
+                upsertSyncOp(.saveTodo(draft))
+                todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+                loadedTodos = true
+                return false
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
+    func saveAgendaLocalFirst(_ draft: AgendaDraft, delete: Bool = false) async throws -> Bool {
+        // Deleting a brand-new agenda item that has never reached the server cancels it locally with zero network call.
+        if delete && draft.revision == 0 && pendingSyncOps.contains(where: { $0.id == "agenda:" + draft.id }) {
+            removeSyncOp(id: "agenda:" + draft.id)
+            recomputeAllOverlays()
+            return true
+        }
+        let targetDays = Set([draft.occurrence, WorkDate.day(draft.start)])
+        if !network.isOnline {
+            upsertSyncOp(.saveAgenda(draft, delete: delete))
+            for day in targetDays {
+                agendaByDay[day] = PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: serverAgendaByDay[day] ?? [], day: day)
+            }
+            agendaRevision += 1
+            return false
+        }
+        do {
+            try await api.saveAgenda(draft, delete: delete)
+            removeSyncOp(id: "agenda:" + draft.id)
+            lastSyncedAt = .now
+            for day in targetDays {
+                await refreshAgenda(day: day)
+            }
+            return true
+        } catch {
+            if error.isNetworkError {
+                upsertSyncOp(.saveAgenda(draft, delete: delete))
+                for day in targetDays {
+                    agendaByDay[day] = PendingSyncOp.applyAgenda(ops: pendingSyncOps, to: serverAgendaByDay[day] ?? [], day: day)
+                }
+                agendaRevision += 1
+                return false
+            }
+            throw error
+        }
+    }
+
+    func saveNoteLocalFirst(_ draft: NoteDraft) async throws -> (note: Note, synced: Bool) {
+        if !network.isOnline {
+            let existing = serverNotes.first { $0.id == draft.id } ?? notes.first { $0.id == draft.id }
+            let optimistic = Note.optimistic(from: draft, existing: existing, me: me)
+            upsertSyncOp(.saveNote(draft))
+            try? drafts.discard(draft)
+            notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+            loadedNotes = true
+            refreshDrafts()
+            if let room = draft.sourceRoom, let seq = draft.sourceSeq {
+                markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+            }
+            return (optimistic, false)
+        }
+        do {
+            let saved = try await api.save(draft)
+            guard saved.author == me else { throw APIError.invalidResponse }
+            removeSyncOp(id: "note:" + draft.id)
+            try? drafts.discard(draft)
+            accept(saved)
+            lastSyncedAt = .now
+            if let room = draft.sourceRoom, let seq = draft.sourceSeq {
+                markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+            }
+            return (saved, true)
+        } catch {
+            if error.isNetworkError {
+                let existing = serverNotes.first { $0.id == draft.id } ?? notes.first { $0.id == draft.id }
+                let optimistic = Note.optimistic(from: draft, existing: existing, me: me)
+                upsertSyncOp(.saveNote(draft))
+                try? drafts.discard(draft)
+                notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+                loadedNotes = true
+                refreshDrafts()
+                if let room = draft.sourceRoom, let seq = draft.sourceSeq {
+                    markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+                }
+                return (optimistic, false)
+            }
+            throw error
+        }
+    }
+
+    // MARK: - Background Sync Engine
+
+    func syncPendingOps(forceRetryFailed: Bool = false) async {
+        guard !syncingLocal, !pendingSyncOps.isEmpty, network.isOnline else { return }
+        syncingLocal = true
+        defer { syncingLocal = false }
+
+        let orderedIDs = pendingSyncOps.sorted { $0.createdAt < $1.createdAt }.map(\.id)
+        var agendaDaysToRefresh = Set<String>()
+
+        for opID in orderedIDs {
+            guard !Task.isCancelled, network.isOnline else { break }
+            guard let index = pendingSyncOps.firstIndex(where: { $0.id == opID }) else { continue }
+            let op = pendingSyncOps[index]
+            if op.status.isConflict { continue }
+            if case .failed = op.status, !forceRetryFailed { continue }
+
+            pendingSyncOps[index].status = .syncing
+            pendingSyncOps[index].attempts += 1
+            pendingSyncOps[index].updatedAt = .now
+            try? drafts.storePendingSyncOps(pendingSyncOps)
+
+            do {
+                switch op.kind {
+                case .saveTodo(let draft):
+                    let saved = try await api.saveTodo(draft, account: account, me: me)
+                    removeSyncOp(id: opID)
+                    if let idx = serverTodos.firstIndex(where: { $0.id == saved.id }) {
+                        serverTodos[idx] = saved
+                    } else {
+                        serverTodos.insert(saved, at: 0)
+                    }
+                    try? drafts.storeCachedTodos(serverTodos)
+                    todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+                    loadedTodos = true
+                    lastSyncedAt = .now
+
+                case .saveAgenda(let draft, let delete):
+                    try await api.saveAgenda(draft, delete: delete)
+                    removeSyncOp(id: opID)
+                    agendaDaysToRefresh.insert(draft.occurrence)
+                    agendaDaysToRefresh.insert(WorkDate.day(draft.start))
+                    lastSyncedAt = .now
+
+                case .saveNote(let draft):
+                    let saved = try await api.save(draft)
+                    guard saved.author == me else { throw APIError.invalidResponse }
+                    removeSyncOp(id: opID)
+                    accept(saved)
+                    if let room = draft.sourceRoom, let seq = draft.sourceSeq {
+                        markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+                    }
+                    lastSyncedAt = .now
+                }
+            } catch APIError.unauthorized {
+                setSyncOpStatus(opID, .pending)
+                break
+            } catch {
+                if error.isNetworkError {
+                    setSyncOpStatus(opID, .pending)
+                    break
+                }
+                if isConflictError(error, for: op.kind) {
+                    moveToLocalDraft(op.kind)
+                    setSyncOpStatus(opID, .conflict(error.localizedDescription))
+                    recomputeAllOverlays()
+                } else {
+                    setSyncOpStatus(opID, .failed(error.localizedDescription))
+                }
+            }
+        }
+
+        for day in agendaDaysToRefresh where network.isOnline {
+            await refreshAgenda(day: day)
+        }
+    }
+
+    private func setSyncOpStatus(_ id: String, _ status: PendingSyncOp.Status) {
+        guard let index = pendingSyncOps.firstIndex(where: { $0.id == id }) else { return }
+        pendingSyncOps[index].status = status
+        pendingSyncOps[index].updatedAt = .now
+        try? drafts.storePendingSyncOps(pendingSyncOps)
+    }
+
+    private func isConflictError(_ error: Error, for kind: PendingSyncOp.Kind) -> Bool {
+        if let apiError = error as? APIError {
+            if apiError == .conflict { return true }
+            if case .server(let message) = apiError {
+                return message.contains("已更新") || message.contains("冲突") || message.contains("已在其他设备")
+            }
+        }
+        return false
+    }
+
+    private func moveToLocalDraft(_ kind: PendingSyncOp.Kind) {
+        switch kind {
+        case .saveTodo(let draft):
+            try? drafts.keep(draft)
+        case .saveAgenda(let draft, let delete):
+            if !delete { try? drafts.keep(draft) }
+        case .saveNote(let draft):
+            try? drafts.store(draft)
+            refreshDrafts()
+        }
+    }
+
+    // MARK: - Refresh, Warmup & Cache Maintenance
 
     func refreshDrafts() {
         do { localNotes = try drafts.notes(); draftError = nil }
@@ -224,6 +758,12 @@ final class Workspace: ObservableObject {
                     persistedSnapshots.removeValue(forKey: key)
                     timelineOrder.removeAll { $0 == key }
                 }
+                botsByRoom = botsByRoom.filter { allowed.contains($0.key) }
+                let oldConversionsCount = messageConversions.count
+                messageConversions = messageConversions.filter { allowed.contains($0.key) }
+                if messageConversions.count != oldConversionsCount {
+                    persistMessageConversions()
+                }
                 drafts.pruneCachedTimelines(keeping: allowed)
             }
             if changed || !loadedInbox { inboxRevision += 1 }
@@ -234,17 +774,61 @@ final class Workspace: ObservableObject {
         if !loadedInbox { loadedInbox = true }
     }
 
+    @discardableResult
+    func refreshTodos() async -> Error? {
+        todosRequest += 1
+        let request = todosRequest
+        do {
+            let result = try await api.myTodos(me)
+            guard !Task.isCancelled, request == todosRequest else { return nil }
+            serverTodos = result
+            try? drafts.storeCachedTodos(result)
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: result, me: me)
+            loadedTodos = true
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    @discardableResult
+    func refreshAgenda(day: String) async -> Error? {
+        do {
+            let result = try await api.agenda(day)
+            guard !Task.isCancelled else { return nil }
+            storeAgenda(result, for: day)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    func refreshContacts() async {
+        do {
+            let result: [Member] = try await api.get("/api/conversations/contacts")
+            guard !Task.isCancelled else { return }
+            let filtered = result.filter { $0.id != me }
+            contacts = filtered
+            try? drafts.storeCachedContacts(filtered)
+        } catch {
+            // Keep cached contacts on failure.
+        }
+    }
+
     func refreshNotes() async {
         notesRequest += 1
         let request = notesRequest
         do {
             let result = try await api.notes(member: me)
             guard request == notesRequest else { return }
-            let known = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            notes = result.map { item in
+            let known = Dictionary(serverNotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let merged = result.map { item in
                 if let old = known[item.id], (old.rev ?? 0) > (item.rev ?? 0) { return old }
                 return item
             }
+            serverNotes = merged
+            try? drafts.storeCachedNotes(merged)
+            notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: merged, me: me)
             notesError = nil
         } catch {
             guard !Task.isCancelled, request == notesRequest else { return }
@@ -253,11 +837,63 @@ final class Workspace: ObservableObject {
         loadedNotes = true
     }
 
+    func storeNoteDetail(_ note: Note) {
+        if let index = serverNotes.firstIndex(where: { $0.id == note.id }) {
+            let existing = serverNotes[index]
+            if (existing.rev ?? 0) > (note.rev ?? 0) { return }
+            serverNotes[index] = note
+        } else {
+            serverNotes.insert(note, at: 0)
+        }
+        try? drafts.storeCachedNotes(serverNotes)
+        notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+    }
+
     func accept(_ note: Note) {
         notesRequest += 1
-        notes.removeAll { $0.id == note.id }
-        notes.insert(note, at: 0)
+        serverNotes.removeAll { $0.id == note.id }
+        serverNotes.insert(note, at: 0)
+        try? drafts.storeCachedNotes(serverNotes)
+        notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
         loadedNotes = true
         refreshDrafts()
+    }
+
+    func warmLocalCachesIfNeeded() async {
+        guard network.isOnline else { return }
+        if let lastWarmAt, Date.now.timeIntervalSince(lastWarmAt) < 300 { return }
+        lastWarmAt = .now
+        let today = WorkDate.day()
+        async let t: Error? = refreshTodos()
+        async let n: Void = refreshNotes()
+        async let a: Error? = refreshAgenda(day: today)
+        async let c: Void = refreshContacts()
+        _ = await (t, n, a, c)
+    }
+
+    func handleNetworkReconnect() async {
+        await syncPendingOps()
+        retryNetworkFailedOnReconnect()
+        await refreshInbox()
+    }
+
+    func syncAllNow() async {
+        await syncPendingOps(forceRetryFailed: true)
+        retryNetworkFailedOnReconnect()
+        let today = WorkDate.day()
+        async let i: Void = refreshInbox()
+        async let t: Error? = refreshTodos()
+        async let n: Void = refreshNotes()
+        async let a: Error? = refreshAgenda(day: today)
+        _ = await (i, t, n, a)
+        lastSyncedAt = .now
+    }
+
+    func clearMediaCache() async throws {
+        try await mediaCache.removeAll()
+        #if os(iOS)
+        avatars.clearMemory()
+        thumbnails.clearMemory()
+        #endif
     }
 }

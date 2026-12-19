@@ -23,7 +23,10 @@ struct NotesView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if let error = space.notesError { LoadProblem(message: error, retry: space.refreshNotes) }
+                SyncStatusBar()
+                if let error = space.notesError, (space.network.isOnline || space.notes.isEmpty) {
+                    LoadProblem(message: error, retry: space.refreshNotes)
+                }
                 if let error = space.draftError { ErrorBanner(message: error) }
                 if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
@@ -57,14 +60,14 @@ struct NotesView: View {
                     }
                 }
                 if notes.isEmpty && space.notesError == nil {
-                    if space.loadedNotes {
+                    if space.loadedNotes || !space.network.isOnline {
                         ContentUnavailableView(search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
                             systemImage: "note.text", description: Text(search.isEmpty && tag == nil ? "点上方输入框，开始记录。" : "试试其他关键词或标签。"))
 
                     } else { ProgressView().frame(maxWidth: .infinity) }
                 }
                 ForEach(notes) { note in
-                    NoteCard(note: note).contextMenu {
+                    NoteCard(note: note, pending: space.hasPendingSync(id: note.id)).contextMenu {
                         Button { UIPasteboard.general.string = note.text } label: {
                             Label("复制正文", systemImage: "doc.on.doc")
                         }
@@ -94,12 +97,14 @@ struct NotesView: View {
         }
         .searchable(text: $search, prompt: "搜索标题、正文或标签")
         .refreshable { await space.refreshNotes() }
-        .task(id: phase) { if phase == .active { await space.refreshNotes() } }
+        .task(id: "\(phase == .active)-\(space.network.isOnline)") {
+            if phase == .active && space.network.isOnline { await space.refreshNotes() }
+        }
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
-            NoteEditor(draft: value) {
+            NoteEditor(draft: value) { synced in
                 search = ""
                 tag = nil
-                notice = "小记已保存"
+                notice = synced ? "小记已保存" : "小记已存本机，联网后自动同步"
             }
         }
         .task(id: notice) {
@@ -122,6 +127,7 @@ struct NotesView: View {
 
 private struct NoteCard: View {
     let note: Note
+    var pending = false
 
     private var timestamp: String {
         let date = note.updated ?? note.created ?? ""
@@ -133,8 +139,16 @@ private struct NoteCard: View {
         VStack(alignment: .leading, spacing: 12) {
             NavigationLink { NoteReader(id: note.id) } label: {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(timestamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if pending {
+                            Text("待同步")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
+                        }
                         Spacer()
                         if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
                     }
@@ -167,10 +181,22 @@ private struct NoteReader: View {
     @State private var verified = false
     private var note: Note? { latest ?? space.notes.first { $0.id == id } }
 
+    private func canEditInPlace(_ note: Note) -> Bool {
+        note.editable(by: space.me) || space.pendingNoteDraft(id: id) != nil
+    }
+
+    private var canOpenEditor: Bool {
+        if verified { return true }
+        guard let note else { return false }
+        return note.author == space.me && note.kbId == "kb-notes" && note.bodyLoaded != false
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if let problem { LoadProblem(message: problem, retry: reload) }
+                if let problem, (space.network.isOnline || note == nil) {
+                    LoadProblem(message: problem, retry: reload)
+                }
                 if let note {
                     Text(note.heading).font(.title2.bold())
                     Text([note.updated.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }, note.tags?.map { "#" + $0 }.joined(separator: "  ")]
@@ -195,11 +221,13 @@ private struct NoteReader: View {
         }
         .navigationTitle("小记").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let note, verified {
+            if let note, canOpenEditor {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(note.editable(by: space.me) ? "编辑" : "另存文字") {
-                        if note.editable(by: space.me) {
-                            draft = space.localNotes.first { $0.id == id } ?? .editing(note)
+                    Button(canEditInPlace(note) ? "编辑" : "另存文字") {
+                        if canEditInPlace(note) {
+                            draft = space.localNotes.first { $0.id == id }
+                                ?? space.pendingNoteDraft(id: id)
+                                ?? .editing(note)
                         } else { draft = NoteDraft.editing(note).copy }
                     }.accessibilityIdentifier("editNote")
                 }
@@ -207,17 +235,35 @@ private struct NoteReader: View {
         }
         .task { await reload() }
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
-            NoteEditor(draft: value) { latest = space.notes.first { $0.id == id } }
+            NoteEditor(draft: value) { _ in latest = space.notes.first { $0.id == id } }
         }
     }
     private func reload() async {
+        guard space.network.isOnline else {
+            if note == nil { problem = "当前离线，无法读取该小记" }
+            else { problem = nil }
+            return
+        }
+        if space.hasPendingSync(id: id) {
+            latest = space.notes.first { $0.id == id }
+            verified = latest != nil
+            problem = nil
+            return
+        }
         do {
             let item: Note = try await space.api.get("/api/docs/" + id)
             guard item.id == id, item.author == space.me, item.kbId == "kb-notes",
                   item.bodyLoaded != false else { throw APIError.invalidResponse }
             latest = item
+            space.storeNoteDetail(item)
             verified = true
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch {
+            if note == nil || !error.isNetworkError {
+                problem = error.localizedDescription
+            } else {
+                problem = nil
+            }
+        }
     }
 }

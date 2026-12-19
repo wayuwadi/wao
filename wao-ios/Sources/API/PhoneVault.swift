@@ -1,6 +1,6 @@
 import Foundation
 
-struct VaultGroup: Decodable, Identifiable {
+struct VaultGroup: Codable, Equatable, Identifiable {
     let id, group: String
     let items: [VaultItem]
     func matching(_ term: String) -> [VaultItem] {
@@ -11,7 +11,7 @@ struct VaultGroup: Decodable, Identifiable {
     }
 }
 
-struct VaultItem: Decodable, Identifiable {
+struct VaultItem: Codable, Equatable, Identifiable {
     let id, name: String
     let user, site, note: String?
     let hasSecret: Bool

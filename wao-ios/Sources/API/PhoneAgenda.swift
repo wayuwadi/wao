@@ -19,7 +19,7 @@ struct AgendaEntry: Codable, Equatable {
     }
 }
 
-struct AgendaItem: Decodable {
+struct AgendaItem: Codable, Equatable {
     let id: String
     let revision, part: Int
     let occurrence: String
@@ -113,8 +113,8 @@ enum CalendarSource: String, CaseIterable {
     }
 }
 
-struct CalendarFeed: Decodable {
-    struct Event: Decodable {
+struct CalendarFeed: Codable, Equatable {
+    struct Event: Codable, Equatable {
         let key, title, start, end: String
         let location: String?
         let allDay: Bool
