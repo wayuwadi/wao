@@ -219,7 +219,7 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(own.waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["语音通话"].exists)
         XCTAssertFalse(app.buttons["视频通话"].exists)
-        XCTAssertTrue(app.buttons["voiceMode"].isEnabled)
+        XCTAssertFalse(app.buttons["voiceMode"].exists)
         XCTAssertTrue(app.buttons["camera"].isEnabled)
         let composer = app.textViews["message"]
         tap(composer)
@@ -524,7 +524,8 @@ final class WAOFlowTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         XCTAssertGreaterThan(editor.frame.width, app.frame.width * 0.85)
-        let tools = ["emojiPicker", "voiceMode", "camera", "photos", "send"].map { app.buttons[$0].frame }
+        XCTAssertFalse(app.buttons["voiceMode"].exists)
+        let tools = ["emojiPicker", "camera", "photos", "send"].map { app.buttons[$0].frame }
         for frame in tools {
             XCTAssertGreaterThanOrEqual(frame.minY, editor.frame.maxY - 1)
             XCTAssertEqual(frame.midY, tools[0].midY, accuracy: 2)

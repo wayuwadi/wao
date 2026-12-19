@@ -456,11 +456,15 @@ import UIKit
     }
 
     @MainActor @Test func voicePreviewWithSyntheticSilence() async throws {
-        // Exercise the actual iOS AAC codec and player without accessing the microphone.
+        // Exercise the actual iOS AAC codec and player for historical voice playback.
         let url = URL.temporaryDirectory.appending(path: String.requestID + ".m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-            let file = try AVAudioFile(forWriting: url, settings: ChatAudio.settings)
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48000
+            ]
+            let file = try AVAudioFile(forWriting: url, settings: settings)
             let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24000))
             buffer.frameLength = 24000
             buffer.floatChannelData?[0].update(repeating: 0, count: 24000)
@@ -469,8 +473,14 @@ import UIKit
         let clip = try Data(contentsOf: url)
         let audio = ChatAudio()
         defer { audio.stop() }
-        try audio.play(clip, id: "draft")
-        #expect(audio.playing == "draft")
+        try audio.play(clip, id: "history-1-0")
+        #expect(audio.playing == "history-1-0")
+        audio.changeSpeed()
+        #expect(audio.speed == 1.5)
+        audio.changeSpeed()
+        #expect(audio.speed == 2)
+        audio.changeSpeed()
+        #expect(audio.speed == 1)
         try await Task.sleep(for: .milliseconds(350))
         #expect(audio.progress > 0)
         audio.stop()

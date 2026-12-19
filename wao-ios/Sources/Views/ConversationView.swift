@@ -51,10 +51,7 @@ struct ConversationView: View {
     @State private var capture: CameraCapture?
     @StateObject private var audio = ChatAudio()
     @State private var emojis = false
-    @State private var voiceMode = false
     @State private var requesting = false
-    @State private var cancelling = false
-    @State private var pressed = false
     @State private var reactionTarget: Message?
     @State private var reacting = false
     @State private var reactionRevision = 0
@@ -234,7 +231,7 @@ struct ConversationView: View {
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
-                        .accessibilityLabel("查找聊天记录").disabled(pressed || requesting || audio.recording)
+                        .accessibilityLabel("查找聊天记录").disabled(requesting)
                 }
                 if chat.direct {
                     ToolbarItem(placement: .principal) {
@@ -323,13 +320,12 @@ struct ConversationView: View {
             if phase != .active {
                 focused = false
                 audio.stop()
-                pressed = false
                 persist()
             }
         }
         .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
         .task(id: picker) { if !picker.isEmpty { await prepareMedia(picker) } }
-        .onChange(of: focused) { if focused { emojis = false; voiceMode = false } }
+        .onChange(of: focused) { if focused { emojis = false } }
     }
 
     private func pendingRows(_ entries: [OutgoingMessage]) -> some View {
@@ -389,7 +385,6 @@ struct ConversationView: View {
                                       selecting: selecting,
                                       isSelected: selectedSeqs.contains(message.seq),
                                       onToggleSelect: { toggleSelection(message.seq) }) {
-                            guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
                             draft.revise()
@@ -442,7 +437,7 @@ struct ConversationView: View {
     }
 
     private func handle(_ action: MessageBubble.Action, message: Message) {
-        guard !processing.contains(message.seq), !audio.recording, !restoring else { return }
+        guard !processing.contains(message.seq), !restoring else { return }
         focused = false
         emojis = false
         switch action {
@@ -460,7 +455,6 @@ struct ConversationView: View {
             draft.revise()
             persist()
             recovered[message.seq] = nil
-            voiceMode = false
             focused = true
         case .orca:
             guard !message.recalled, message.seq > 0 else { return }
@@ -685,30 +679,25 @@ struct ConversationView: View {
 
     private var inputBar: some View {
         VStack(spacing: 3) {
-            if voiceMode {
-                recordPad
-            } else {
-                ChatTextInput(text: Binding(get: { draft.text }, set: {
-                    if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
-                }), focused: $focused, composing: $composing, locked: restoring)
-                .padding(.vertical, 10)
-                .overlay(alignment: .topLeading) {
-                    if draft.text.isEmpty && !composing {
-                        Text("发送给 " + chat.name).foregroundStyle(.tertiary).lineLimit(1)
-                            .padding(.horizontal, 12).padding(.vertical, 11)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
+            ChatTextInput(text: Binding(get: { draft.text }, set: {
+                if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
+            }), focused: $focused, composing: $composing, locked: restoring)
+            .padding(.vertical, 10)
+            .overlay(alignment: .topLeading) {
+                if draft.text.isEmpty && !composing {
+                    Text("发送给 " + chat.name).foregroundStyle(.tertiary).lineLimit(1)
+                        .padding(.horizontal, 12).padding(.vertical, 11)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                .background {
-                    RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground))
-                        .onTapGesture { focused = true }
-                }
+            }
+            .background {
+                RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground))
+                    .onTapGesture { focused = true }
             }
 
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
                 Button {
-                    voiceMode = false
                     let opening = !emojis
                     if opening && focused {
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
@@ -720,22 +709,6 @@ struct ConversationView: View {
                 } label: {
                     Image(systemName: emojis ? "keyboard" : "face.smiling").frame(width: 44, height: 44)
                 }.accessibilityLabel("表情").accessibilityIdentifier("emojiPicker")
-                Button {
-                    if voiceMode { voiceMode = false; focused = true }
-                    else {
-                        requesting = true
-                        focused = false
-                        emojis = false
-                        Task {
-                            let allowed = await audio.permission()
-                            requesting = false
-                            if visible && allowed { voiceMode = true }
-                        }
-                    }
-                } label: {
-                    Image(systemName: voiceMode ? "keyboard" : "mic").frame(width: 44, height: 44)
-                }.disabled(draft.voice != nil || !draft.media.isEmpty)
-                 .accessibilityLabel(voiceMode ? "切换键盘" : "语音消息").accessibilityIdentifier("voiceMode")
                 Button { Task { await openCamera() } } label: {
                     Image(systemName: "camera").frame(width: 44, height: 44)
                 }.accessibilityLabel("拍照或录像").accessibilityIdentifier("camera").disabled(mediaDisabled)
@@ -753,42 +726,7 @@ struct ConversationView: View {
                 .disabled(!draft.canSend || composing || !picker.isEmpty)
             }
             .font(.title2).tint(.secondary)
-            .disabled(preparing || requesting || pressed)
-        }
-    }
-
-    private var recordPad: some View {
-        Text(audio.recording ? (cancelling ? "松开取消" : "正在录音 \(audio.elapsed)″ · 上滑取消") : "按住说话")
-            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 46)
-            .foregroundStyle(cancelling ? Color.red : Color.wao)
-            .background((cancelling ? Color.red : Color.wao).opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                if !pressed {
-                    pressed = true
-                    audio.begin { finishRecording() }
-                }
-                cancelling = value.translation.height < -48
-            }.onEnded { value in
-                cancelling = value.translation.height < -48
-                finishRecording()
-            })
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                if audio.recording { finishRecording() }
-                else { audio.begin { finishRecording() } }
-            }
-    }
-
-    private func finishRecording() {
-        defer { pressed = false; cancelling = false }
-        if cancelling { audio.stop(); return }
-        if let (data, seconds) = audio.finish() {
-            draft.voice = data
-            draft.voiceSeconds = seconds
-            draft.revise()
-            voiceMode = false
-            persist()
+            .disabled(preparing || requesting)
         }
     }
 
@@ -826,7 +764,6 @@ struct ConversationView: View {
         focused = false
         emojis = false
         audio.stop()
-        voiceMode = false
         guard AVCaptureDevice.default(for: .video) != nil else {
             cameraProblem = .unavailable
             return
@@ -845,7 +782,6 @@ struct ConversationView: View {
 
     private func prepareMedia(_ items: [PhotosPickerItem], capture: CameraCapture? = nil) async {
         preparing = true
-        voiceMode = false
         emojis = false
         defer { preparing = false; picker = [] }
         do {
@@ -892,7 +828,6 @@ struct ConversationView: View {
             lastStoredNonce = draft.nonce
             sendError = nil
             storageError = nil
-            voiceMode = false
             jump += 1
             Task { await space.thumbnails.prepareSent(outbound.media, nonce: outbound.nonce) }
         } catch {

@@ -250,7 +250,7 @@ struct FileView: View {
             } else if loading { ProgressView() }
             else { FileLabel(name: file.fileName) }
         }
-        .disabled((loading && !isImage) || audio.recording)
+        .disabled(loading && !isImage)
         .task(id: requestingPreview && phase == .active) {
             guard requestingPreview, phase == .active else { return }
             defer { requestingPreview = false }
@@ -318,7 +318,6 @@ struct FileView: View {
                 }
                 try Task.checkCancellation()
                 guard requestingPreview else { return }
-                guard !audio.recording else { return }
                 do { try audio.play(data, id: audioID); return }
                 catch { problem = "此格式请用系统预览或在 Mac 上播放" }
             }

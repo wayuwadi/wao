@@ -3,12 +3,6 @@ import SwiftUI
 
 @MainActor
 final class ChatAudio: ObservableObject {
-    static let settings: [String: Any] = [
-        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
-        AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48000
-    ]
-    @Published private(set) var recording = false
-    @Published private(set) var elapsed = 0
     @Published private(set) var playing: String?
     @Published private(set) var progress = 0.0
     @Published private(set) var speed: Float = 1
@@ -19,57 +13,10 @@ final class ChatAudio: ObservableObject {
         player?.rate = speed
     }
     private var timer: Task<Void, Never>?
-    private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
     private let session = AVAudioSession.sharedInstance()
 
-    func permission() async -> Bool {
-        let granted = await AVAudioApplication.requestRecordPermission()
-        problem = granted ? nil : "请在 iPhone 的设置中允许 WAO 使用麦克风"
-        return granted
-    }
-
-    func begin(limit: @escaping () -> Void) {
-        guard !recording else { return }
-        stop()
-        problem = nil
-        let url = URL.temporaryDirectory.appending(path: String.requestID + ".m4a")
-        do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-            try session.setActive(true)
-            let input = try AVAudioRecorder(url: url, settings: Self.settings)
-            guard input.record(forDuration: 120) else { throw APIError.invalidResponse }
-            recorder = input
-            recording = true
-            elapsed = 0
-            timer = Task { [weak self] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                    guard let self, let recorder = self.recorder else { return }
-                    if !recorder.isRecording { limit(); return }
-                    self.elapsed = Int(recorder.currentTime)
-                }
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            deactivate()
-            problem = "录音不可用，请检查麦克风后重试"
-        }
-    }
-
-    func finish() -> (Data, Int)? {
-        guard let recorder else { return nil }
-        recorder.stop()
-        defer { stop() }
-        do {
-            let duration = try AVAudioPlayer(contentsOf: recorder.url).duration
-            guard duration >= 0.5 else { problem = "说话时间太短，请重新录制"; return nil }
-            return (try Data(contentsOf: recorder.url), Int(ceil(duration)))
-        } catch { problem = "录音未能保存，请重新录制"; return nil }
-    }
-
     func play(_ data: Data, id: String) throws {
-        guard !recording else { return }
         stop()
         problem = nil
         do {
@@ -99,15 +46,9 @@ final class ChatAudio: ObservableObject {
     func stop() {
         timer?.cancel()
         timer = nil
-        if let recorder {
-            recorder.stop()
-            try? FileManager.default.removeItem(at: recorder.url)
-        }
         player?.stop()
-        if recorder != nil || player != nil { deactivate() }
-        recorder = nil
+        if player != nil { deactivate() }
         player = nil
-        recording = false
         playing = nil
         progress = 0
     }
