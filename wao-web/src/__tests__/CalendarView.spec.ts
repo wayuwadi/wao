@@ -8,6 +8,7 @@ vi.mock('@/api/agenda', async importOriginal => ({
   fetchAgenda: vi.fn(async () => []), fetchFeed: vi.fn(async () => null), changeAgenda: vi.fn(),
 }))
 vi.mock('@/api/workdayRhythm', () => ({ fetchWorkdayRhythm: vi.fn(async () => ({ blocks: [] })) }))
+import type { AgendaItem } from '@/api/agenda'
 import { fetchAlternateWorkWeek, saveAlternateWorkWeek } from '@/api/workSchedule'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
@@ -856,5 +857,222 @@ describe('日历成员隔离、清单与时间轴', () => {
     const email = wrapper.find('.attendance-modal input[type="email"]')
     expect(email.attributes('readonly')).toBeDefined()
     expect((email.element as HTMLInputElement).value).toBe('s008500@nl-ds.cn')
+  })
+
+  it('周视图拖拽日程实时展示占位残影与时间预览，支持跨日移动、松手乐观保存及失败回滚', async () => {
+    const { fetchAgenda, changeAgenda } = await import('@/api/agenda')
+    const agendaItem: AgendaItem = {
+      id: 'ag-drag-1',
+      revision: 1,
+      occurrence: '2026-12-16',
+      part: 0,
+      entry: {
+        title: '吃饭休息时间',
+        location: '',
+        notes: '',
+        start: '2026-12-16T10:45',
+        end: '2026-12-16T12:45',
+        allDay: false,
+        repeat: 'NONE',
+        until: null,
+        remind: null,
+      },
+    }
+    let serverItems: AgendaItem[] = [agendaItem]
+    vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
+    vi.mocked(changeAgenda).mockReset()
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const makePointer = (type: string, clientX: number, clientY: number) => {
+      const Ctor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+      const ev = new Ctor(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY })
+      if (!('pointerId' in ev)) Object.defineProperty(ev, 'pointerId', { value: 1 })
+      return ev
+    }
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const day = this.dataset?.timeDay
+      if (day) {
+        const index = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'].indexOf(day)
+        if (index >= 0) return new DOMRect(100 + index * 120, 0, 120, 1104)
+      }
+      return new DOMRect(0, 0, 120, 46)
+    })
+
+    try {
+      const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+      await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+      await w.findAll('.view-switch button')[2]!.trigger('click')
+      await flushPromises()
+
+      const card = w.get('[data-time-day="2026-12-16"] .timeline-event')
+      expect(card.text()).toContain('10:45 - 12:45')
+
+      // 移动小于阈值（3px）不进入拖拽预览
+      card.element.dispatchEvent(makePointer('pointerdown', 360, 200))
+      window.dispatchEvent(makePointer('pointermove', 360, 203))
+      await flushPromises()
+      expect(w.find('[data-drag-preview="true"]').exists()).toBe(false)
+      expect(card.classes()).not.toContain('is-drag-origin')
+      window.dispatchEvent(makePointer('pointerup', 360, 203))
+      await flushPromises()
+      expect(changeAgenda).not.toHaveBeenCalled()
+
+      // 向下拖动 165 分钟（46px/h -> 126.5px）并跨日拖到周四（2026-12-17，x=480）
+      let resolveSave!: (value: { id: string; revision: number }) => void
+      vi.mocked(changeAgenda).mockImplementationOnce((change) => new Promise((resolve) => {
+        if (change.action === 'SAVE') {
+          serverItems = [{ ...agendaItem, revision: 2, occurrence: change.entry.start.slice(0, 10), entry: { ...change.entry } }]
+        }
+        resolveSave = resolve
+      }))
+
+      card.element.dispatchEvent(makePointer('pointerdown', 360, 200))
+      window.dispatchEvent(makePointer('pointermove', 480, 200 + (165 / 60) * 46))
+      await flushPromises()
+
+      expect(card.classes()).toContain('is-drag-origin')
+      const preview = w.get('[data-time-day="2026-12-17"] [data-drag-preview="true"]')
+      expect(preview.text()).toContain('吃饭休息时间')
+      expect(preview.text()).toContain('13:30 - 15:30')
+
+      // 松手立即乐观更新，无需等待服务端返回
+      window.dispatchEvent(makePointer('pointerup', 480, 200 + (165 / 60) * 46))
+      await flushPromises()
+      expect(w.find('[data-drag-preview="true"]').exists()).toBe(false)
+      expect(w.get('[data-time-day="2026-12-17"] .timeline-event').text()).toContain('13:30 - 15:30')
+      expect(changeAgenda).toHaveBeenCalledTimes(1)
+      resolveSave({ id: 'ag-drag-1', revision: 2 })
+      await flushPromises()
+
+      // 再次拖动但服务端保存失败时回滚到原时间
+      vi.mocked(changeAgenda).mockRejectedValueOnce(new Error('网络异常'))
+      const movedCard = w.get('[data-time-day="2026-12-17"] .timeline-event')
+      movedCard.element.dispatchEvent(makePointer('pointerdown', 480, 300))
+      window.dispatchEvent(makePointer('pointermove', 480, 300 + 46))
+      await flushPromises()
+      window.dispatchEvent(makePointer('pointerup', 480, 300 + 46))
+      await flushPromises()
+      expect(w.get('[data-time-day="2026-12-17"] .timeline-event').text()).toContain('13:30 - 15:30')
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
+
+  it('拖拽上边缘与下边缘实时联动卡片面积与时间，遵守最小15分钟步长并支持Esc取消，外部只读日程不可拖拽缩放', async () => {
+    const { fetchAgenda, fetchFeed, changeAgenda } = await import('@/api/agenda')
+    let serverItems: AgendaItem[] = [{
+      id: 'ag-resize-1',
+      revision: 1,
+      occurrence: '2026-12-16',
+      part: 0,
+      entry: {
+        title: '吃午饭',
+        location: '',
+        notes: '',
+        start: '2026-12-16T13:15',
+        end: '2026-12-16T13:45',
+        allDay: false,
+        repeat: 'NONE',
+        until: null,
+        remind: null,
+      },
+    }]
+    vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
+    vi.mocked(fetchFeed).mockImplementation(async (provider) => provider === 'FEISHU' ? {
+      provider: 'FEISHU',
+      revision: 'r1',
+      file: false,
+      syncedAt: '2026-12-16T08:00:00',
+      error: null,
+      events: [{
+        key: 'ext-1',
+        title: '外部只读会议',
+        start: '2026-12-16T16:00',
+        end: '2026-12-16T17:00',
+        allDay: false,
+        busy: 'BUSY',
+        location: '',
+        url: null,
+      }],
+    } : null)
+    vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => {
+      if (change.action === 'SAVE') {
+        serverItems = [{ ...serverItems[0]!, revision: serverItems[0]!.revision + 1, entry: { ...change.entry } }]
+      }
+      return { id: change.id, revision: serverItems[0]!.revision }
+    })
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const makePointer = (type: string, clientY: number) => {
+      const Ctor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+      const ev = new Ctor(type, { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY })
+      if (!('pointerId' in ev)) Object.defineProperty(ev, 'pointerId', { value: 2 })
+      return ev
+    }
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    // 外部只读日程没有缩放手柄且不可拖拽
+    const allCards = w.findAll('.timeline-event')
+    const readonlyCard = allCards.find((c) => c.text().includes('外部只读会议'))!
+    expect(readonlyCard.classes()).not.toContain('is-editable')
+    expect(readonlyCard.find('[data-resize-edge="start"]').exists()).toBe(false)
+    expect(readonlyCard.find('[data-resize-edge="end"]').exists()).toBe(false)
+
+    // 下边缘向下拖动 60 分钟（46px） -> 13:15 - 14:45，卡片高度实时增大且无孤立细线
+    const card = allCards.find((c) => c.text().includes('吃午饭'))!
+    const initialHeight = parseInt((card.element as HTMLElement).style.height, 10)
+    const bottomGrip = card.get('[data-resize-edge="end"]')
+    bottomGrip.element.dispatchEvent(makePointer('pointerdown', 400))
+    window.dispatchEvent(makePointer('pointermove', 446))
+    await flushPromises()
+
+    expect(w.find('.resize-mark').exists()).toBe(false)
+    expect(card.classes()).toContain('is-resizing')
+    expect(card.text()).toContain('13:15 - 14:45')
+    expect(parseInt((card.element as HTMLElement).style.height, 10)).toBeGreaterThan(initialHeight)
+
+    // Esc 取消本次下边缘缩放，恢复原状且不保存
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(card.classes()).not.toContain('is-resizing')
+    expect(card.text()).toContain('13:15 - 13:45')
+    expect(changeAgenda).not.toHaveBeenCalled()
+
+    // 再次下边缘拖动 60 分钟并松手保存
+    bottomGrip.element.dispatchEvent(makePointer('pointerdown', 400))
+    window.dispatchEvent(makePointer('pointermove', 446))
+    await flushPromises()
+    window.dispatchEvent(makePointer('pointerup', 446))
+    await flushPromises()
+    expect(changeAgenda).toHaveBeenCalledTimes(1)
+    expect(serverItems[0]!.entry).toMatchObject({ start: '2026-12-16T13:15', end: '2026-12-16T14:45' })
+
+    // 上边缘向下过度拖动（超过结束时间）应被限制在最小 15 分钟（14:30 - 14:45）
+    const refreshedCard = w.findAll('.timeline-event').find((c) => c.text().includes('吃午饭'))!
+    const topGrip = refreshedCard.get('[data-resize-edge="start"]')
+    const beforeTop = parseInt((refreshedCard.element as HTMLElement).style.top, 10)
+    topGrip.element.dispatchEvent(makePointer('pointerdown', 300))
+    window.dispatchEvent(makePointer('pointermove', 600))
+    await flushPromises()
+    expect(refreshedCard.text()).toContain('14:30 - 14:45')
+    expect(parseInt((refreshedCard.element as HTMLElement).style.top, 10)).toBeGreaterThan(beforeTop)
+
+    window.dispatchEvent(makePointer('pointerup', 600))
+    await flushPromises()
+    expect(changeAgenda).toHaveBeenCalledTimes(2)
+    expect(serverItems[0]!.entry).toMatchObject({ start: '2026-12-16T14:30', end: '2026-12-16T14:45' })
   })
 })

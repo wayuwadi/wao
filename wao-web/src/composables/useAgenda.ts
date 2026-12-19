@@ -296,6 +296,22 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     const context = epoch
     if (!owner.value || saving.value) throw new Error('请等待当前日程保存完成')
     saving.value = true
+    const previousItems = items.value.slice()
+    const appliedOptimistic = !unavailable.value && change.action === 'SAVE'
+    if (appliedOptimistic) {
+      const idx = items.value.findIndex(
+        (i) => i.id === change.id && i.occurrence === change.occurrence && i.part === change.part,
+      )
+      if (idx >= 0) {
+        const next = items.value.slice()
+        next[idx] = {
+          ...next[idx]!,
+          occurrence: change.entry.start.slice(0, 10),
+          entry: { ...change.entry },
+        }
+        items.value = next
+      }
+    }
     try {
       const receipt = unavailable.value ? applyLocalMutation(change) : await changeAgenda(change)
       if (context !== epoch) return
@@ -311,6 +327,11 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
             ? '已删除日程'
             : '日程已保存'
       if (!unavailable.value) await refresh()
+    } catch (err) {
+      if (context === epoch && appliedOptimistic) {
+        items.value = previousItems
+      }
+      throw err
     } finally {
       if (context === epoch) saving.value = false
     }

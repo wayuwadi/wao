@@ -719,9 +719,63 @@ function minutes(value?: string) {
   const [hour, minute] = value.split(':').map(Number)
   return (hour || 0) * 60 + (minute || 0)
 }
-function eventStyle(event: CalEvt) {
+function eventKey(event: CalEvt): string {
+  if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
+  if (event.taskId) return `task:${event.taskId}:${event.deadline ? 'due' : 'exec'}:${event.date}:${event.time ?? ''}`
+  return `other:${event.date}:${event.time ?? ''}:${event.title}`
+}
+function isEventEditable(event: CalEvt): boolean {
+  return Boolean(event.agenda || (event.taskId && !event.completed))
+}
+function eventRawStart(event: CalEvt): string | undefined {
+  return event.agenda?.entry.start || (event.taskId ? data.taskById(event.taskId)?.startAt ?? undefined : undefined)
+}
+function eventRawEnd(event: CalEvt): string | undefined {
+  return event.agenda?.entry.end || (event.taskId ? data.taskById(event.taskId)?.endAt ?? undefined : undefined)
+}
+function canResizeStart(event: CalEvt): boolean {
+  if (!isEventEditable(event) || !event.time || !event.endTime) return false
+  const rawStart = eventRawStart(event)
+  return !rawStart || rawStart.slice(0, 10) === event.date
+}
+function canResizeEnd(event: CalEvt): boolean {
+  if (!isEventEditable(event) || !event.time || !event.endTime) return false
+  const rawEnd = eventRawEnd(event)
+  if (!rawEnd) return event.endTime !== '24:00'
+  const endDay = rawEnd.slice(0, 10)
+  if (endDay === event.date) return true
+  return rawEnd.slice(11, 16) === '00:00' && endDay === atMinute(event.date, 1440).slice(0, 10)
+}
+function liveEventRange(event: CalEvt): { start: number; end: number } {
+  const activeResize = resizing.value
+  if (activeResize && activeResize.eventKey === eventKey(event)) {
+    return { start: activeResize.startMin, end: activeResize.endMin }
+  }
   const start = minutes(event.time)
   const end = event.endTime ? minutes(event.endTime) : start + 45
+  return { start, end }
+}
+function displayEventStart(event: CalEvt): string {
+  const activeResize = resizing.value
+  if (activeResize && activeResize.eventKey === eventKey(event)) {
+    return formatMinuteClock(activeResize.startMin)
+  }
+  return event.time ?? ''
+}
+function displayEventEnd(event: CalEvt): string {
+  const activeResize = resizing.value
+  if (activeResize && activeResize.eventKey === eventKey(event)) {
+    return formatMinuteClock(activeResize.endMin)
+  }
+  return event.endTime ?? ''
+}
+function isShortTimelineEvent(event: CalEvt): boolean {
+  const range = liveEventRange(event)
+  return range.end - range.start < 50
+}
+function eventStyle(event: CalEvt) {
+  const { start, end } = liveEventRange(event)
+  const isActiveResize = resizing.value?.eventKey === eventKey(event)
   const lane = timelineLaneMap.value.get(event) ?? { lane: 0, count: 1 }
   return {
     left: `calc((100% - 16px) * ${lane.lane / lane.count} + 2px)`,
@@ -731,6 +785,17 @@ function eventStyle(event: CalEvt) {
     height: `${Math.max(20, minuteToPx(end - start))}px`,
     borderColor: event.color,
     background: `color-mix(in srgb, ${event.color} 8%, var(--wao-bg-card))`,
+    ...(isActiveResize ? { zIndex: 12 } : {}),
+  }
+}
+function dragPreviewStyle() {
+  const drag = pointerDrag.value
+  if (!drag?.active) return {}
+  return {
+    top: `${minuteToPx(drag.targetStartMin)}px`,
+    height: `${Math.max(20, minuteToPx(drag.targetEndMin - drag.targetStartMin))}px`,
+    borderColor: drag.event.color,
+    background: `color-mix(in srgb, ${drag.event.color} 14%, var(--wao-bg-card))`,
   }
 }
 const selecting = ref<{ day:string; from:number; to:number } | null>(null)
@@ -740,7 +805,7 @@ function slotMinute(event:MouseEvent,hour:number) {
   return hour*60+Math.floor(offset/15)*15
 }
 function startTimeSelection(day:string,hour:number,event:MouseEvent) {
-  if (dragTaskId.value || event.button!==0) return
+  if (dragTaskId.value || pointerDrag.value || resizing.value || event.button!==0) return
   const minute=slotMinute(event,hour)
   selecting.value={day,from:minute,to:minute}
 }
@@ -1067,7 +1132,13 @@ async function undoSchedule() {
 }
 
 watch(plannerIdentity, () => { scheduleChange.value = null; dragTaskId.value = null; dragScheduleDay.value = undefined; dragOverDay.value = null })
-async function applyTaskSchedule(id: string, after: TaskSchedule, expectedVersion: string | undefined, before: TaskSchedule): Promise<boolean> {
+async function applyTaskSchedule(
+  id: string,
+  after: TaskSchedule,
+  expectedVersion: string | undefined,
+  before: TaskSchedule,
+  options?: { skipOverlapConfirm?: boolean },
+): Promise<boolean> {
   const task = planningTasks.value.find(item => item.id === id)
   if (!task) throw new Error('任务已完成或不在当前成员范围内，请重新读取。')
   if (scheduleState.value === 'saving' || scheduleState.value === 'error') throw new Error('请先处理上一条安排的保存状态。')
@@ -1076,7 +1147,7 @@ async function applyTaskSchedule(id: string, after: TaskSchedule, expectedVersio
   const validation = validateSchedule(after)
   if (validation) throw new Error(validation)
   if (sameSchedule(task, after)) return true
-  if (after.startAt && after.endAt) {
+  if (!options?.skipOverlapConfirm && after.startAt && after.endAt) {
     const overlap=overlaps(occupied.value,after.startAt,after.endAt,id)
     if (overlap.length && !window.confirm('与 '+overlap.map(e=>e.title).join('、')+' 重叠，仍要安排吗？')) return false
   }
@@ -1086,11 +1157,203 @@ async function applyTaskSchedule(id: string, after: TaskSchedule, expectedVersio
   await saveSchedule()
   return identity === plannerIdentity.value && data.taskSaveState(id) === 'saved'
 }
+interface PointerDragState {
+  event: CalEvt
+  eventKey: string
+  pointerId: number
+  originX: number
+  originY: number
+  originScrollTop: number
+  origStartMin: number
+  origEndMin: number
+  durationMin: number
+  active: boolean
+  targetDay: string
+  targetStartMin: number
+  targetEndMin: number
+  identity: string
+}
+interface ResizeState {
+  event: CalEvt
+  eventKey: string
+  edge: 'start' | 'end'
+  pointerId: number
+  originY: number
+  originScrollTop: number
+  origStartMin: number
+  origEndMin: number
+  startMin: number
+  endMin: number
+  identity: string
+}
+const DRAG_THRESHOLD_PX = 5
 const draggingAgenda = ref<CalEvt>()
-const resizing = ref<{ event:CalEvt; y:number; end:string; identity:string }>()
+const pointerDrag = ref<PointerDragState | null>(null)
+const resizing = ref<ResizeState>()
+let suppressNextClick = false
+let suppressClickTimer: ReturnType<typeof setTimeout> | undefined
+
+function markSuppressClick() {
+  suppressNextClick = true
+  if (suppressClickTimer) clearTimeout(suppressClickTimer)
+  suppressClickTimer = setTimeout(() => {
+    suppressNextClick = false
+    suppressClickTimer = undefined
+  }, 150)
+}
+function onTimelineEventClick(event: CalEvt) {
+  if (suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
+  event.go?.()
+}
+function calendarScrollContainer(): HTMLElement | null {
+  return calendarRoot.value?.querySelector<HTMLElement>('[data-task-scroll="calendar-content"]') ?? null
+}
+function resolveTargetDay(clientX: number, clientY: number, fallbackDay: string): string {
+  const columns = Array.from(calendarRoot.value?.querySelectorAll<HTMLElement>('.time-day[data-time-day]') ?? [])
+  if (columns.length > 1) {
+    const rects = columns.map((el) => ({ iso: el.dataset.timeDay || '', rect: el.getBoundingClientRect() })).filter((c) => c.iso && c.rect.width > 0)
+    if (rects.length) {
+      for (const col of rects) {
+        if (clientX >= col.rect.left && clientX <= col.rect.right) return col.iso
+      }
+      if (clientX < rects[0]!.rect.left) return rects[0]!.iso
+      if (clientX > rects[rects.length - 1]!.rect.right) return rects[rects.length - 1]!.iso
+    }
+  }
+  if (typeof document.elementFromPoint === 'function') {
+    const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-time-day]')
+    if (hit?.dataset.timeDay) return hit.dataset.timeDay
+  }
+  return fallbackDay
+}
+
+function detachPointerDragListeners() {
+  window.removeEventListener('pointermove', onPointerDragMove)
+  window.removeEventListener('pointerup', onPointerDragUp)
+  window.removeEventListener('pointercancel', cancelPointerDrag)
+}
+function cancelPointerDrag() {
+  detachPointerDragListeners()
+  pointerDrag.value = null
+}
+function beginEventPointerDrag(calEvt: CalEvt, ev: PointerEvent) {
+  if (ev.button !== 0 || resizing.value || !isEventEditable(calEvt) || !calEvt.time || !calEvt.endTime) return
+  if (calEvt.agenda && saving.value) return
+  if (calEvt.taskId) {
+    if (scheduleState.value === 'saving' || scheduleState.value === 'error' || data.taskSaveState(calEvt.taskId) === 'saving' || data.taskSaveState(calEvt.taskId) === 'error') return
+    if (!planningTasks.value.some((task) => task.id === calEvt.taskId)) return
+  }
+  const origStartMin = minutes(calEvt.time)
+  const origEndMin = minutes(calEvt.endTime)
+  const durationMin = Math.max(15, origEndMin - origStartMin)
+  pointerDrag.value = {
+    event: calEvt,
+    eventKey: eventKey(calEvt),
+    pointerId: ev.pointerId,
+    originX: ev.clientX,
+    originY: ev.clientY,
+    originScrollTop: calendarScrollContainer()?.scrollTop ?? 0,
+    origStartMin,
+    origEndMin,
+    durationMin,
+    active: false,
+    targetDay: calEvt.date,
+    targetStartMin: origStartMin,
+    targetEndMin: Math.min(1440, origStartMin + durationMin),
+    identity: plannerIdentity.value,
+  }
+  window.addEventListener('pointermove', onPointerDragMove)
+  window.addEventListener('pointerup', onPointerDragUp)
+  window.addEventListener('pointercancel', cancelPointerDrag)
+}
+function onPointerDragMove(ev: PointerEvent) {
+  const drag = pointerDrag.value
+  if (!drag || ev.pointerId !== drag.pointerId) return
+  if (!drag.active) {
+    if (Math.hypot(ev.clientX - drag.originX, ev.clientY - drag.originY) < DRAG_THRESHOLD_PX) return
+    drag.active = true
+    selecting.value = null
+  }
+  const scrollDelta = (calendarScrollContainer()?.scrollTop ?? 0) - drag.originScrollTop
+  const effectiveDeltaY = ev.clientY - drag.originY + scrollDelta
+  const deltaMin = Math.round(((effectiveDeltaY * 60) / hourPx.value) / 15) * 15
+  const maxStart = Math.max(0, 1440 - Math.min(drag.durationMin, 1440))
+  const nextStart = Math.max(0, Math.min(maxStart, Math.round((drag.origStartMin + deltaMin) / 15) * 15))
+  drag.targetStartMin = nextStart
+  drag.targetEndMin = Math.min(1440, nextStart + drag.durationMin)
+  drag.targetDay = resolveTargetDay(ev.clientX, ev.clientY, drag.targetDay)
+}
+async function onPointerDragUp(ev: PointerEvent) {
+  const drag = pointerDrag.value
+  if (!drag || ev.pointerId !== drag.pointerId) return
+  detachPointerDragListeners()
+  pointerDrag.value = null
+  if (!drag.active) return
+  markSuppressClick()
+  if (drag.identity !== plannerIdentity.value) return
+  if (drag.targetDay === drag.event.date && drag.targetStartMin === drag.origStartMin) return
+  if (drag.event.agenda) {
+    await adjust(moveAgenda(drag.event.agenda, drag.event.date, drag.targetDay, drag.targetStartMin))
+  } else if (drag.event.taskId) {
+    const task = data.taskById(drag.event.taskId)
+    if (!task) return
+    try {
+      await applyTaskSchedule(
+        task.id,
+        scheduleAtTime(task, drag.targetDay, drag.targetStartMin, drag.event.date),
+        task.editVersion,
+        scheduleSnapshot(task),
+        { skipOverlapConfirm: true },
+      )
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '安排未保存，请重试', 'ri-error-warning-line')
+    }
+  }
+}
+
+function detachResizeListeners() {
+  window.removeEventListener('pointermove', updateResize)
+  window.removeEventListener('pointerup', finishResize)
+  window.removeEventListener('pointercancel', cancelResize)
+}
+function cancelResize() {
+  detachResizeListeners()
+  resizing.value = undefined
+}
+function onTimelineKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (pointerDrag.value) {
+    event.preventDefault()
+    cancelPointerDrag()
+  }
+  if (resizing.value) {
+    event.preventDefault()
+    cancelResize()
+  }
+  if (selecting.value) {
+    event.preventDefault()
+    selecting.value = null
+  }
+}
+onMounted(() => window.addEventListener('keydown', onTimelineKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onTimelineKeydown)
+  detachPointerDragListeners()
+  detachResizeListeners()
+  if (suppressClickTimer) clearTimeout(suppressClickTimer)
+})
+watch(viewMode, () => {
+  cancelPointerDrag()
+  cancelResize()
+  selecting.value = null
+})
 watch(plannerIdentity,()=>{
   draggingAgenda.value=undefined
-  resizing.value=undefined
+  cancelPointerDrag()
+  cancelResize()
   selecting.value=null
   calendarSearch.value=''
   searchPreview.value=null
@@ -1104,43 +1367,81 @@ function startEventDrag(e:CalEvt,event:DragEvent){
 }
 async function adjust(item:AgendaItem){
   if(!agendaOwner.value || saving.value)return
-  if(item.entry.repeat!=='NONE'||sourceWarning(item.entry.start,item.entry.end)||overlaps(occupied.value,item.entry.start,item.entry.end,item.id+':'+item.part+':'+item.occurrence).length){
-    editing.value=item
-    return
-  }
   const owner=agendaOwner.value
   try { await saveAgenda({...item, action:'SAVE',changeId:crypto.randomUUID(),future:false}) }
   catch(e) {
     if(owner!==agendaOwner.value)return
-    editing.value=item
     toast(e instanceof Error?e.message:'调整失败，请重试','ri-error-warning-line')
   }
 }
-function beginResize(e:CalEvt,event:PointerEvent){
-  const end=e.agenda?.entry.end || (e.taskId && data.taskById(e.taskId)?.endAt)
-  if (!end || !e.endTime)return
-  resizing.value={event:e,y:event.clientY,end:end.slice(0,16),identity:plannerIdentity.value}
-  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+function beginResize(e:CalEvt,edge:'start'|'end',event:PointerEvent){
+  if (event.button !== 0 || pointerDrag.value) return
+  if (edge === 'start' ? !canResizeStart(e) : !canResizeEnd(e)) return
+  if (!e.time || !e.endTime) return
+  if (e.agenda && saving.value) return
+  if (e.taskId) {
+    if (scheduleState.value === 'saving' || scheduleState.value === 'error' || data.taskSaveState(e.taskId) === 'saving' || data.taskSaveState(e.taskId) === 'error') return
+    if (!planningTasks.value.some((task) => task.id === e.taskId)) return
+  }
+  const origStartMin = minutes(e.time)
+  const origEndMin = minutes(e.endTime)
+  resizing.value = {
+    event: e,
+    eventKey: eventKey(e),
+    edge,
+    pointerId: event.pointerId,
+    originY: event.clientY,
+    originScrollTop: calendarScrollContainer()?.scrollTop ?? 0,
+    origStartMin,
+    origEndMin,
+    startMin: origStartMin,
+    endMin: origEndMin,
+    identity: plannerIdentity.value,
+  }
+  try {
+    ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  } catch { /* pointer capture unsupported in synthetic environments */ }
+  window.addEventListener('pointermove', updateResize)
+  window.addEventListener('pointerup', finishResize)
+  window.addEventListener('pointercancel', cancelResize)
 }
 function updateResize(event:PointerEvent){
   const r=resizing.value
-  if(!r)return
-  const deltaMin=Math.round(((event.clientY-r.y)*60/hourPx.value)/15)*15
-  const end=minutes(r.event.endTime)+deltaMin
-  r.end=atMinute(r.event.date,Math.max(15,end))
+  if(!r || event.pointerId !== r.pointerId)return
+  const scrollDelta = (calendarScrollContainer()?.scrollTop ?? 0) - r.originScrollTop
+  const effectiveDeltaY = event.clientY - r.originY + scrollDelta
+  const deltaMin=Math.round(((effectiveDeltaY*60)/hourPx.value)/15)*15
+  if (r.edge === 'start') {
+    r.startMin = Math.max(0, Math.min(r.origEndMin - 15, r.origStartMin + deltaMin))
+    r.endMin = r.origEndMin
+  } else {
+    r.startMin = r.origStartMin
+    r.endMin = Math.max(r.origStartMin + 15, Math.min(1440, r.origEndMin + deltaMin))
+  }
 }
-async function finishResize(){
+async function finishResize(event?: PointerEvent){
   const r=resizing.value
+  if(!r || (event && event.pointerId !== r.pointerId))return
+  detachResizeListeners()
   resizing.value=undefined
-  if(!r || r.identity!==plannerIdentity.value)return
+  markSuppressClick()
+  if(r.identity!==plannerIdentity.value)return
+  if(r.startMin===r.origStartMin && r.endMin===r.origEndMin)return
   const e=r.event
+  const nextStart = atMinute(e.date, r.startMin)
+  const nextEnd = atMinute(e.date, r.endMin)
   if(e.agenda){
-    if(r.end>e.agenda.entry.start.slice(0,16) && r.end!==e.agenda.entry.end.slice(0,16))
-      await adjust({...e.agenda,entry:{...e.agenda.entry,end:r.end}})
+    const entry = r.edge === 'start'
+      ? { ...e.agenda.entry, start: nextStart }
+      : { ...e.agenda.entry, end: nextEnd }
+    if (entry.end > entry.start) await adjust({ ...e.agenda, entry })
   } else if(e.taskId) {
     const task=data.taskById(e.taskId)
     if (!task)return
-    try { await applyTaskSchedule(task.id,{...scheduleSnapshot(task),endAt:r.end},task.editVersion,scheduleSnapshot(task)) }
+    const after: TaskSchedule = r.edge === 'start'
+      ? { ...scheduleSnapshot(task), start: nextStart.slice(0, 10), startAt: nextStart }
+      : { ...scheduleSnapshot(task), endAt: nextEnd }
+    try { await applyTaskSchedule(task.id, after, task.editVersion, scheduleSnapshot(task), { skipOverlapConfirm: true }) }
     catch (ex) { toast(ex instanceof Error ? ex.message : '调整失败','ri-error-warning-line') }
   }
 }
@@ -1303,7 +1604,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             :key="dy.iso"
             :data-date="dy.iso"
             class="day"
-            :class="{ 'drop-target': dragTaskId, 'drop-over': dragOverDay === dy.iso, 'attendance-missing': dayAttendance(dy.iso).status === 'missing', 'attendance-anomaly': dayAttendance(dy.iso).status === 'anomaly', 'attendance-leave': dayAttendance(dy.iso).status === 'leave' }"
+            :class="{ 'drop-target': dragTaskId || draggingAgenda, 'drop-over': dragOverDay === dy.iso, 'attendance-missing': dayAttendance(dy.iso).status === 'missing', 'attendance-anomaly': dayAttendance(dy.iso).status === 'anomaly', 'attendance-leave': dayAttendance(dy.iso).status === 'leave' }"
             :style="{ background: dy.bg }"
             title="双击空白处新建日程"
             @dblclick.self="createAt(dy.iso)"
@@ -1342,7 +1643,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           </div>
         </div></template>
         <template v-else-if="viewMode === 'week' || viewMode === 'day'">
-          <div class="timeline" :class="{ single: viewMode === 'day' }" @mouseup="finishTimeSelection">
+          <div class="timeline" :class="{ single: viewMode === 'day', 'is-dragging-event': !!pointerDrag?.active, 'is-resizing-event': !!resizing }" @mouseup="finishTimeSelection">
             <div class="time-axis-head">GMT+8</div>
             <div
               v-for="(day, index) in timelineDays"
@@ -1350,7 +1651,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               class="week-date"
               role="button"
               tabindex="0"
-              :class="{ today: day.isToday, 'all-day-drop': dragTaskId }"
+              :class="{ today: day.isToday, 'all-day-drop': dragTaskId || draggingAgenda }"
               @keydown.enter="openDay(day.iso)"
               @keydown.space.prevent="openDay(day.iso)"
               @click="openDay(day.iso)"
@@ -1403,6 +1704,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               :key="day.iso"
               :data-time-day="day.iso"
               class="time-day"
+              :class="{ 'is-drag-target-day': pointerDrag?.active && pointerDrag.targetDay === day.iso }"
               :style="{ height: `${24 * hourPx}px` }"
               @dragover.prevent @drop.stop.prevent="onDropTime(day.iso,null,$event)"
             >
@@ -1412,7 +1714,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 class="time-slot"
                 :data-hour="hour"
                 :class="{ 'slot-drop-over':dragOverDay===day.iso+':'+hour }"
-                @dragover.prevent="dragTaskId && (dragOverDay=day.iso+':'+hour)"
+                @dragover.prevent="(dragTaskId || draggingAgenda) && (dragOverDay=day.iso+':'+hour)"
                 @dragleave="dragOverDay=null"
                 @drop.stop.prevent="onDropTime(day.iso,hour,$event)"
                 :style="{ top: `${hour * hourPx}px`, height: `${hourPx}px` }"
@@ -1425,7 +1727,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 <button type="button" :title="block.start+'–'+block.end+' · 创建日程'" @click="useBlock(day.iso,block)">＋ {{ block.title }}</button>
               </div>
               <div v-if="day.iso===nowClock.slice(0,10)" class="now-line" :style="{top:minuteToPx(minutes(nowClock.slice(11,16)))+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
-              <div v-if="resizing?.event.date===day.iso" class="resize-mark" :style="{top:minuteToPx(minutes(resizing.end.slice(11,16)))+'px'}">{{ resizing.end.slice(11,16) }}</div>
               <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!">
                 <span class="sel-title">添加日程</span>
                 <span class="sel-time wao-tabular">{{ formatMinuteClock(selectedSlot(day.iso)!.from) }} - {{ formatMinuteClock(selectedSlot(day.iso)!.to) }}</span>
@@ -1433,23 +1734,61 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <button
                 v-for="(event, eventIndex) in day.items.filter((item) => item.time && item.endTime)"
                 :key="eventIndex"
-                class="timeline-event" :aria-label="`${event.time}–${event.endTime} ${event.title}`" :data-short="minutes(event.endTime)-minutes(event.time)<50"
-                :class="{ past: pastEvent(event), completed: event.completed, 'is-agenda': !!event.agenda, 'task-execution': event.taskId && !event.deadline, 'task-deadline': event.taskId && event.deadline }"
+                class="timeline-event"
+                :aria-label="`${displayEventStart(event)}–${displayEventEnd(event)} ${event.title}`"
+                :data-short="isShortTimelineEvent(event)"
+                :class="{
+                  past: pastEvent(event),
+                  completed: event.completed,
+                  'is-agenda': !!event.agenda,
+                  'is-editable': isEventEditable(event),
+                  'is-drag-origin': pointerDrag?.active && pointerDrag.eventKey === eventKey(event),
+                  'is-resizing': resizing?.eventKey === eventKey(event),
+                  'task-execution': event.taskId && !event.deadline,
+                  'task-deadline': event.taskId && event.deadline,
+                }"
                 :style="eventStyle(event)"
-                :draggable="!resizing && (!!event.agenda || !!event.taskId && !event.completed)"
-                :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${event.time} - ${event.endTime}）`"
-                @dragstart="startEventDrag(event,$event)"
-                @dragend="onDragEnd"
+                :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${displayEventStart(event)} - ${displayEventEnd(event)}）`"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
                 @mousedown.stop
-                @click="event.go?.()"
+                @pointerdown.stop="beginEventPointerDrag(event, $event)"
+                @click="onTimelineEventClick(event)"
               >
+                <i
+                  v-if="canResizeStart(event)"
+                  class="duration-grip duration-grip-top"
+                  data-resize-edge="start"
+                  title="拖动调整开始时间"
+                  @click.stop
+                  @pointerdown.stop.prevent="beginResize(event, 'start', $event)"
+                />
                 <span class="ev-card-title">{{ event.title }}<i v-if="event.agenda && event.agenda.entry.repeat !== 'NONE'" class="ri-repeat-line ev-repeat-ico" aria-hidden="true" /></span>
-                <b class="wao-tabular">{{ event.time }}<time v-if="event.endTime"> - {{ event.endTime }}</time></b>
-                <i v-if="(event.agenda || event.taskId && !event.completed) && event.endTime!=='24:00'" class="duration-grip"
-                  title="拖动调整结束时间" @click.stop @pointerdown.stop.prevent="beginResize(event,$event)"
-                  @pointermove.stop="updateResize" @pointerup.stop.prevent="finishResize" @pointercancel="resizing=undefined" />
+                <b class="wao-tabular">{{ displayEventStart(event) }}<time v-if="displayEventEnd(event)"> - {{ displayEventEnd(event) }}</time></b>
+                <i
+                  v-if="canResizeEnd(event)"
+                  class="duration-grip duration-grip-bottom"
+                  data-resize-edge="end"
+                  title="拖动调整结束时间"
+                  @click.stop
+                  @pointerdown.stop.prevent="beginResize(event, 'end', $event)"
+                />
               </button>
+              <div
+                v-if="pointerDrag?.active && pointerDrag.targetDay === day.iso"
+                class="timeline-event timeline-event-preview"
+                :class="{
+                  'is-agenda': !!pointerDrag.event.agenda,
+                  'task-execution': pointerDrag.event.taskId && !pointerDrag.event.deadline,
+                  'task-deadline': pointerDrag.event.taskId && pointerDrag.event.deadline,
+                }"
+                data-drag-preview="true"
+                :data-short="pointerDrag.targetEndMin - pointerDrag.targetStartMin < 50"
+                :style="dragPreviewStyle()"
+                aria-hidden="true"
+              >
+                <span class="ev-card-title">{{ pointerDrag.event.title }}</span>
+                <b class="wao-tabular">{{ formatMinuteClock(pointerDrag.targetStartMin) }}<time> - {{ formatMinuteClock(pointerDrag.targetEndMin) }}</time></b>
+              </div>
 
             </div>
           </div>
@@ -1897,12 +2236,14 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .time-selection {
   position: absolute;
   left: 2px;
-  right: 2px;
-  z-index: 6;
+  right: 14px;
+  z-index: 8;
   padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--wao-primary) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wao-primary) 55%, transparent);
+  border-left: 2px solid var(--wao-primary);
   border-radius: var(--wao-radius-control);
-  background: color-mix(in srgb, var(--wao-primary) 10%, var(--wao-bg-card));
+  background: color-mix(in srgb, var(--wao-primary) 12%, var(--wao-bg-card));
+  box-shadow: var(--wao-shadow-pop);
   color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
@@ -1919,6 +2260,17 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   font-weight: 400;
   opacity: 0.85;
 }
+.timeline.is-dragging-event {
+  cursor: grabbing;
+  user-select: none;
+}
+.timeline.is-resizing-event {
+  cursor: ns-resize;
+  user-select: none;
+}
+.time-day.is-drag-target-day {
+  background: color-mix(in srgb, var(--wao-primary) 2.5%, var(--wao-bg-card));
+}
 .timeline-event {
   position: absolute;
   left: 4px;
@@ -1933,7 +2285,29 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   text-align: left;
   color: var(--wao-text-2);
   cursor: pointer;
-  transition: box-shadow 0.14s ease;
+  transition: box-shadow 0.14s ease, opacity 0.14s ease;
+}
+.timeline-event.is-editable {
+  cursor: grab;
+  touch-action: none;
+}
+.timeline-event.is-drag-origin {
+  opacity: 0.35;
+  pointer-events: none;
+  box-shadow: none;
+}
+.timeline-event.is-resizing {
+  box-shadow: var(--wao-shadow-pop);
+  outline: 1px solid color-mix(in srgb, var(--wao-primary) 55%, transparent);
+  z-index: 12;
+}
+.timeline-event-preview {
+  left: 2px;
+  right: 14px;
+  z-index: 12;
+  pointer-events: none;
+  box-shadow: var(--wao-shadow-pop);
+  outline: 1px solid color-mix(in srgb, var(--wao-primary) 50%, transparent);
 }
 .timeline-event.is-agenda .ev-card-title {
   color: var(--wao-primary-text);
@@ -2790,13 +3164,18 @@ button.holiday-status { cursor: pointer; }
 .timeline-event { container: agenda-event / inline-size; }
 .timeline-event[data-short=true] b { flex-shrink:0; }
 @container agenda-event (max-width: 125px) {
-  .timeline-event[data-short=true] b, .timeline-event b time { display:none; }
+  .timeline-event:not(.is-resizing):not(.timeline-event-preview)[data-short=true] b,
+  .timeline-event:not(.is-resizing):not(.timeline-event-preview) b time { display:none; }
 }
-.duration-grip { position:absolute; height:7px; bottom:0; left:0; right:0; cursor:ns-resize; touch-action:none; }
-.duration-grip:hover { background:var(--wao-primary-line); }
-.now-line,.resize-mark { position:absolute; inset-inline:0; z-index:4; border-top:2px solid var(--wao-danger); color:var(--wao-danger-strong); pointer-events:none; font-size:var(--wao-font-caption); }
+.duration-grip { position:absolute; height:6px; left:0; right:0; cursor:ns-resize; touch-action:none; z-index:2; transition:background 0.12s ease; }
+.duration-grip-top { top:0; }
+.duration-grip-bottom { bottom:0; }
+.timeline-event[data-short=true] .duration-grip { height:4px; }
+.duration-grip::after { content:''; position:absolute; left:50%; top:50%; width:24px; height:2px; border-radius:var(--wao-radius-pill); background:var(--wao-primary); opacity:0; transform:translate(-50%, -50%); transition:opacity 0.12s ease; }
+.duration-grip:hover::after, .timeline-event.is-resizing .duration-grip::after { opacity:0.85; }
+.duration-grip:hover { background:color-mix(in srgb, var(--wao-primary) 16%, transparent); }
+.now-line { position:absolute; inset-inline:0; z-index:4; border-top:2px solid var(--wao-danger); color:var(--wao-danger-strong); pointer-events:none; font-size:var(--wao-font-caption); }
 .now-line time { position:absolute; right:0; bottom:0; background:var(--wao-bg-card); }
-.resize-mark { border-color:var(--wao-primary); color:var(--wao-primary-text); }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
 .meeting-preview { padding:var(--wao-space-3); overflow-wrap:anywhere; }
