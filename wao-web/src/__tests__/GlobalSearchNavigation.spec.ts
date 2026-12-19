@@ -27,7 +27,8 @@ it('搜索完整正文并区分小记，不泄漏目录外内容；组合输入�
   const w = mount(GlobalSearch, { global: { plugins: [router], stubs: { teleport: true } } }); await flushPromises()
   await w.get('input').setValue('桂花')
   expect(w.findAll('.result')).toHaveLength(1)
-  expect(w.get('.result').text()).toContain('小记 · 小记 · 正文命中')
+  expect(w.get('.result').text()).toContain('旅行记录')
+  expect(w.get('.result').text()).toContain('小记 · 正文命中')
   expect(w.get('mark').text()).toBe('桂花')
   expect(w.text()).not.toContain('不可见')
   await w.get('input').trigger('compositionstart')
@@ -132,7 +133,8 @@ it('切换成员丢弃迟到正文，完整结果可分页且标题命中进入�
   // Large document indexes deliberately yield between batches; wait for the visible result.
   await vi.waitFor(() => expect(w.findAll('.result')).toHaveLength(50))
   expect(w.text()).not.toContain('旧成员')
-  await w.findAll('button').find(b => b.text().startsWith('显示更多内容'))!.trigger('click')
+  expect(w.get('.group-more').text()).toContain('还有 1 项')
+  await w.get('.group-more-btn').trigger('click')
   expect(w.findAll('.result')).toHaveLength(51)
   await w.findAll('.result')[50]!.trigger('click'); await flushPromises()
   expect(router.currentRoute.value.path).toBe('/kb/k')
@@ -148,7 +150,11 @@ it('文件名称检索直达文件位置，范围筛选不混入任务', async (
   const w = mount(GlobalSearch, { global: { plugins: [router], stubs: { teleport: true } } }); await flushPromises()
   await w.get('input').setValue('季度计划')
   expect(w.findAll('.result')).toHaveLength(2)
-  await w.get('select').setValue('files')
+  expect(w.find('#global-search-filters').exists()).toBe(false)
+  await w.get('.filter-toggle').trigger('click')
+  expect(w.find('#global-search-filters').exists()).toBe(true)
+  await w.get('[data-scope="files"]').trigger('click')
+  expect(w.get('.filter-toggle').text()).toContain('文件')
   expect(w.findAll('.result')).toHaveLength(1)
   await w.get('input').trigger('keydown', { key: 'Enter' }); await flushPromises()
   expect(router.currentRoute.value.query.file).toBe('f1')
@@ -168,7 +174,7 @@ it('重复打开复用正文缓存；键盘选中自动滚动并在关闭后恢�
   expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
   const buttons = second.findAll('button'); const last = buttons[buttons.length - 1]!
   last.element.focus(); await last.trigger('keydown', { key: 'Tab' })
-  expect(document.activeElement).toBe(second.get('[aria-label="关闭搜索功能与内容"]').element)
+  expect(document.activeElement).toBe(second.get('input').element)
   second.unmount(); trigger.remove()
 })
 
@@ -199,7 +205,8 @@ it('大量结果通过输入框方向键访问，Tab 不逐条穿越，改词和
   await router.push('/notes')
   const wrapper = mount(GlobalSearch, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
   await flushPromises()
-  await wrapper.get('select').setValue('tasks')
+  await wrapper.get('.filter-toggle').trigger('click')
+  await wrapper.get('[data-scope="tasks"]').trigger('click')
   await wrapper.get('input').setValue('季度')
   expect(wrapper.findAll('.result')).toHaveLength(50)
   expect(wrapper.findAll('.result').every(result => result.attributes('tabindex') === '-1')).toBe(true)
@@ -212,7 +219,7 @@ it('大量结果通过输入框方向键访问，Tab 不逐条穿越，改词和
   await wrapper.get('[aria-label="清除搜索关键词"]').trigger('click'); await flushPromises()
   expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
   expect(document.activeElement).toBe(wrapper.get('input').element)
-  expect(wrapper.get('select').element.value).toBe('tasks')
+  expect(wrapper.get('[data-scope="tasks"]').attributes('aria-pressed')).toBe('true')
   expect(wrapper.get('.empty').text()).toContain('输入关键词开始搜索')
   wrapper.unmount()
 })
@@ -223,7 +230,8 @@ it('范围内没有结果时可以扩大搜索，保留原关键词', async () =
   await router.push('/notes')
   const wrapper = mount(GlobalSearch, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
   await flushPromises()
-  await wrapper.get('select').setValue('tasks')
+  await wrapper.get('.filter-toggle').trigger('click')
+  await wrapper.get('[data-scope="tasks"]').trigger('click')
   await wrapper.get('input').setValue('会议纪要')
   await wrapper.findAll('button').find(button => button.text() === '搜索全部内容')!.trigger('click')
   expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('会议纪要')
@@ -246,5 +254,52 @@ it('输入法候选期间 Esc 不关闭搜索，组合输入结束后仍能正�
   await wrapper.get('input').trigger('compositionend')
   await wrapper.get('input').trigger('keydown', { key: 'Escape' })
   expect(close).toHaveBeenCalledOnce()
+  wrapper.unmount()
+})
+
+it('无冗余顶栏标题行，Tab 展开范围胶囊与刷新正文并区分小记和文档正文', async () => {
+  const noteDoc = { id: 'n1', title: '周报小记', blocks: [{ p: '包含青松关键词' }], kbId: 'notes', links: [], backlinks: [] } as unknown as Doc
+  const kbDoc = { id: 'd1', title: '架构文档', blocks: [{ p: '同样包含青松关键词' }], kbId: 'k1', links: [], backlinks: [] } as unknown as Doc
+  vi.mocked(fetchSearchDocuments).mockResolvedValue([noteDoc, kbDoc])
+  vi.mocked(fetchKbs).mockResolvedValue([
+    { id: 'notes', name: '小记', notes: true, folders: [{ id: 'fn', docs: ['n1'] }] } as KnowledgeBase,
+    { id: 'k1', name: '技术库', notes: false, folders: [{ id: 'fk', docs: ['d1'] }] } as KnowledgeBase,
+  ])
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+  await router.push('/todo')
+  const wrapper = mount(GlobalSearch, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
+  await flushPromises()
+
+  expect(wrapper.find('.dialog-heading').exists()).toBe(false)
+  expect(wrapper.find('#global-search-filters').exists()).toBe(false)
+  expect(wrapper.get('.footer-hints').text()).toContain('↵')
+  expect(wrapper.get('.footer-hints').text()).toContain('Esc')
+  expect(wrapper.get('.footer-hints').text()).toContain('↑↓')
+  expect(wrapper.get('.footer-hints').text()).toContain('Tab')
+
+  await wrapper.get('input').trigger('keydown', { key: 'Tab' })
+  await flushPromises()
+  expect(wrapper.find('#global-search-filters').exists()).toBe(true)
+  expect(wrapper.findAll('.filter-chip').map(chip => chip.text())).toEqual(['全部', '功能', '项目', '任务', '小记', '文档正文', '文件'])
+  expect(document.activeElement).toBe(wrapper.get('[data-scope="all"]').element)
+
+  await wrapper.get('input').setValue('青松')
+  expect(wrapper.findAll('.result')).toHaveLength(2)
+
+  await wrapper.get('[data-scope="notes"]').trigger('click')
+  expect(wrapper.findAll('.result')).toHaveLength(1)
+  expect(wrapper.get('.result').text()).toContain('周报小记')
+  expect(wrapper.get('.filter-toggle').text()).toContain('小记')
+
+  await wrapper.get('[data-scope="docs"]').trigger('click')
+  expect(wrapper.findAll('.result')).toHaveLength(1)
+  expect(wrapper.get('.result').text()).toContain('架构文档')
+  expect(wrapper.get('.result').text()).toContain('技术库 · 正文命中')
+  expect(wrapper.get('.filter-toggle').text()).toContain('文档正文')
+
+  expect(fetchSearchDocuments).toHaveBeenCalledTimes(1)
+  await wrapper.get('.refresh-btn').trigger('click')
+  await flushPromises()
+  expect(fetchSearchDocuments).toHaveBeenCalledTimes(2)
   wrapper.unmount()
 })

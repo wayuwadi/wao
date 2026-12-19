@@ -15,7 +15,7 @@ const props = withDefaults(
     icon?: string
     closeDisabled?: boolean
     maskClosable?: boolean
-    appearance?: 'default' | 'compact'
+    appearance?: 'default' | 'compact' | 'palette'
   }>(),
   { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', closeDisabled: false, maskClosable: true, appearance: 'default' },
 )
@@ -87,7 +87,7 @@ onBeforeUnmount(() => {
   <Teleport to="body" :disabled="embedded"
     ><div
       class="settings-dialog-mask"
-      :class="{ embedded }"
+      :class="{ embedded, 'mask-palette': appearance === 'palette' }"
       :data-wao-theme="theme"
       :style="{ ...(!embedded ? fullscreenStyle : {}), colorScheme: theme }"
       @pointerdown="onMaskPointerDown"
@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
       <section
         ref="dialog"
         class="settings-dialog-shell"
-        :class="{ compact: appearance === 'compact' }"
+        :class="{ compact: appearance === 'compact', palette: appearance === 'palette' }"
         :style="{ '--settings-dialog-width': width, '--settings-dialog-height': height }"
         :role="embedded ? 'region' : 'dialog'"
         :aria-modal="embedded ? undefined : true"
@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
         tabindex="-1"
         @keydown="trap"
       >
-        <header class="dialog-heading">
+        <header v-if="appearance !== 'palette'" class="dialog-heading">
           <div v-if="appearance !== 'compact'" class="title-icon"><i :class="icon" aria-hidden="true"></i></div>
           <div class="dialog-title">
             <h2
@@ -223,6 +223,16 @@ p {
 .compact .dialog-heading h2 { font-size: var(--wao-font-section); }
 .compact .dialog-close { background: transparent; }
 .compact .dialog-footer { padding: var(--wao-space-2) var(--wao-space-3); }
+.settings-dialog-mask.mask-palette {
+  align-items: flex-start;
+  padding-top: clamp(48px, 11vh, 112px);
+}
+.settings-dialog-shell.palette {
+  max-height: min(620px, calc(100dvh - 96px));
+}
+.settings-dialog-shell.palette .dialog-content {
+  overflow: hidden;
+}
 @media (pointer: coarse) {
   .dialog-close { min-width: 44px; min-height: 44px; }
 }
@@ -244,8 +254,11 @@ button:focus-visible {
   outline-offset: 2px;
 }
 @media (max-width: 650px) {
-  .settings-dialog-mask {
+  .settings-dialog-mask,
+  .settings-dialog-mask.mask-palette {
+    align-items: stretch;
     padding: 0;
+    padding-top: 0;
     top: var(--settings-visible-top, 0px);
     bottom: auto;
     height: var(--settings-visible-height, 100dvh);

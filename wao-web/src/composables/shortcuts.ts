@@ -28,7 +28,7 @@ export const SHORTCUT_GROUPS: { title: string; items: [keys: string, desc: strin
   {
     title: '固定快捷键',
     items: [
-      ['⌘/Ctrl K', '打开搜索'],
+      ['⌘/Ctrl K', '打开 / 关闭搜索'],
       ['⌘/Ctrl J', '打开 AI 助手'],
       ['⌘/Ctrl S', '拦截浏览器另存为'],
       ['/', '打开搜索'],

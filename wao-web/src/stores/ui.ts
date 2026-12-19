@@ -161,6 +161,10 @@ export const useUiStore = defineStore('ui', () => {
   function closeSearch() {
     searchOpen.value = false
   }
+  function toggleSearch() {
+    if (searchOpen.value) closeSearch()
+    else openSearch()
+  }
 
   /** 触发全屏庆祝（mode 由偏好决定，'关闭' 时不触发）。 */
   function celebrate(mode?: string) {
@@ -270,7 +274,7 @@ export const useUiStore = defineStore('ui', () => {
     subtaskDoneVisibility, openTaskId, openTaskSubId, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
     searchOpen, celebrating, helpOpen, assistantOpen, assistantDraft,
     chatOpen, chatDraft, chatDraftRequestVersion, chatUnreadCount, chatLatestUnread, chatRefreshVersion, shareToChat, consumeChatDraft, chatReviewId, chatReviewRequestVersion, taskViews,
-    openTask, closeTask, openNewTask, openModal, closeModal, openSearch, closeSearch, celebrate, stopCelebrate,
+    openTask, closeTask, openNewTask, openModal, closeModal, openSearch, closeSearch, toggleSearch, celebrate, stopCelebrate,
     taskViewOf, setTaskView, creatorFilters, creatorFilterOf, setCreatorFilter, ownerFilters, ownerFilterOf, setOwnerFilter, toggleHelp, closeHelp,
     openAssistant, closeAssistant, toggleAssistant, consumeAssistantDraft,
     openChat, closeChat, toggleChat,

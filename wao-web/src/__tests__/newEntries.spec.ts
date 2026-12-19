@@ -115,11 +115,36 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
-  it('主内容直接从顶部开始，动态铃铛移到侧栏', async () => {
+  it('主内容直接从顶部开始，动态铃铛移到侧栏，侧栏隐藏搜索按钮', async () => {
     const wrapper = await mountLayout()
     expect(wrapper.find('.side .tools-trigger').exists()).toBe(true)
+    expect(wrapper.find('.side .search').exists()).toBe(false)
+    expect(wrapper.find('.side [aria-label="搜索功能与内容"]').exists()).toBe(false)
     expect(wrapper.find('.main > .content:first-child').exists()).toBe(true)
     expect(wrapper.find('.main > header, .tabbar-shell').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('隐藏侧栏搜索按钮后，首页和其他页面仍可通过 Cmd/Ctrl+K 唤出与关闭全局搜索', async () => {
+    const wrapper = await mountLayout()
+    const ui = useUiStore()
+    expect(ui.searchOpen).toBe(false)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, repeat: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(false)
+
+    await wrapper.vm.$router.push('/knowledge')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, isComposing: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(false)
     wrapper.unmount()
   })
 

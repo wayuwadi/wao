@@ -527,15 +527,12 @@ function newTask() {
 function newNote() {
   ui.openModal('note')
 }
-function openSearch() {
-  ui.openSearch()
-}
 
 function onKeydown(e: KeyboardEvent) {
   if (e.defaultPrevented) return
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === 'k') {
     e.preventDefault()
-    ui.openSearch()
+    if (!e.repeat) ui.toggleSearch()
   } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
     e.preventDefault()
     ui.toggleAssistant()
@@ -649,7 +646,7 @@ onBeforeUnmount(() => {
   >
     <MobileShellMenu :open="isMobile && mobileMenuOpen" @close="closeMobileMenu" />
     <Teleport defer to="#mobile-navigation-slot" :disabled="!isMobile">
-      <SideNav data-wao-frame @open-search="openSearch" @navigate="mobileMenuOpen = false">
+      <SideNav data-wao-frame @navigate="mobileMenuOpen = false">
         <template #tools>
           <GlobalToolsMenu />
         </template>

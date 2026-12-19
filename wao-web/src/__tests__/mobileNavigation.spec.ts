@@ -118,12 +118,13 @@ describe('手机按需完整导航', () => {
     wrapper.unmount()
   })
 
-  it('手机完整菜单不受桌面侧栏折叠影响，打开当前菜单也发出导航事件', async () => {
+  it('手机完整菜单不受桌面侧栏折叠影响，不渲染侧栏搜索按钮，打开当前菜单也发出导航事件', async () => {
     const nav = useNavStore()
     nav.collapsed = true
     const { wrapper } = await mountNavigation('/todo')
     expect(wrapper.classes()).not.toContain('collapsed')
-    expect(wrapper.get('.search').isVisible()).toBe(true)
+    expect(wrapper.find('.search').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="搜索功能与内容"]').exists()).toBe(false)
     await wrapper.get('[title="待办"]').trigger('click')
     expect(wrapper.emitted('navigate')).toHaveLength(1)
     expect(nav.collapsed).toBe(true)
@@ -153,19 +154,17 @@ describe('手机按需完整导航', () => {
     wrapper.unmount()
   })
 
-  it('折叠桌面侧栏仍直接提供搜索入口，提示当前平台快捷键', async () => {
+  it('桌面侧栏折叠与展开均隐藏搜索入口，主菜单直接从消息开始', async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
     useNavStore().collapsed = true
     const { wrapper } = await mountNavigation('/')
-    const search = wrapper.get('[aria-label="搜索功能与内容"]')
-    expect(search.isVisible()).toBe(true)
-    expect(search.text()).toBe('搜索')
-    expect(search.attributes('title')).toContain(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K')
-    await search.trigger('click')
-    expect(wrapper.emitted('open-search')).toHaveLength(1)
+    expect(wrapper.find('.search').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="搜索功能与内容"]').exists()).toBe(false)
+    expect(wrapper.find('.item').text()).toBe('消息')
     await wrapper.get('[role=separator]').trigger('keydown', { key: 'End' })
-    expect(wrapper.get('.search-text').text()).toBe('搜索功能与内容')
-    expect(wrapper.get('.kbd').text()).toContain('K')
+    expect(wrapper.find('.search').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="搜索功能与内容"]').exists()).toBe(false)
+    expect(wrapper.find('.item').text()).toBe('消息')
     wrapper.unmount()
   })
 })

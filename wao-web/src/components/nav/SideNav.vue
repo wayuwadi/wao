@@ -29,7 +29,7 @@ import { toast } from '@/composables/toast'
 const linkTabs = useChatLinkTabs()
 const tabs = useTabsStore()
 const contextMenu = ref<InstanceType<typeof ContextActionMenu>>()
-const emit = defineEmits<{ (e: 'open-search'): void; (e: 'navigate'): void }>()
+const emit = defineEmits<{ (e: 'navigate'): void }>()
 const nav = useNavStore()
 const session = useSessionStore()
 const conversations = useConversations()
@@ -42,7 +42,6 @@ const avatar = computed(() => {
   const version = conversations.state.people.find(person => person.memberId === session.userId)?.avatarVersion
   return version ? conversations.resolveAvatar(avatarUrl(session.userId, version)) : undefined
 })
-const searchShortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl+K'
 const isCollapsed = computed(() => !isMobile.value && nav.collapsed)
 const widthKey = computed(() => `wao:navigation-width:${session.currentUser.id}`)
 const navigationWidth = ref(236)
@@ -301,16 +300,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       <slot name="tools" />
     </div>
 
-    <div class="search-row" :class="{ 'compact-search-row': isCollapsed }">
-      <button class="search" :class="{ 'compact-search': isCollapsed }" aria-label="搜索功能与内容" :title="`搜索功能与内容（${searchShortcut}）`" aria-keyshortcuts="Meta+K Control+K" @click="emit('open-search')">
-        <span :class="isCollapsed ? 'compact-search-icon' : 'search-icon'">
-          <NavIcon name="search" :artwork="personalNavigationIcon('search')" />
-        </span>
-        <span class="search-text">{{ isCollapsed ? '搜索' : '搜索功能与内容' }}</span>
-        <span v-if="!isCollapsed" class="kbd" aria-hidden="true">{{ searchShortcut }}</span>
-      </button>
-    </div>
-
     <nav ref="menuRef" class="menu" aria-label="主菜单">
       <div class="items">
         <template v-for="id in menuItems" :key="id">
@@ -488,113 +477,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   width: var(--wao-side-w-collapsed);
 }
 
-.search-row {
-  padding: 2px 10px 6px;
-  container-type: inline-size;
-}
-.search {
-  width: 100%;
-  height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-card);
-  border-radius: var(--wao-radius-nav);
-  padding: 0 10px;
-  cursor: pointer;
-  color: var(--wao-text-weak);
-  font-size: var(--wao-font-help);
-  transition:
-    background-color 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    color 0.16s ease;
-}
-.search-icon {
-  width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.search:hover {
-  border-color: var(--wao-nav-active-border);
-  box-shadow: var(--wao-nav-hover-shadow);
-  color: var(--wao-text-2);
-}
-.search:hover :deep(.nav-icon),
-.search:focus-visible :deep(.nav-icon) {
-  transform: scale(1.06);
-}
-.search-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-align: left;
-}
-.compact-search-row { padding: 4px var(--wao-space-1) 6px; }
-.compact-search {
-  height: auto;
-  min-height: 52px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 5px 2px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--wao-text-3);
-}
-.compact-search-icon {
-  width: 32px;
-  height: 32px;
-  padding: 7px;
-  border-radius: var(--wao-radius-pill);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--wao-nav-search-pill-bg);
-  border: 1px solid var(--wao-nav-search-pill-border);
-  box-shadow: var(--wao-shadow-card-hover);
-  transition:
-    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
-}
-.compact-search .search-text {
-  flex: none;
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  text-align: center;
-}
-.compact-search:hover {
-  background: var(--wao-nav-hover-bg);
-  border-color: var(--wao-nav-hover-border);
-  box-shadow: var(--wao-nav-hover-shadow);
-  color: var(--wao-text);
-}
-.compact-search:hover .compact-search-icon,
-.compact-search:focus-visible .compact-search-icon {
-  background: var(--wao-nav-active-bg);
-  border-color: var(--wao-nav-active-border);
-  transform: scale(1.05);
-}
-.search:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
-@container (max-width: 192px) { .kbd { display: none; } }
-.kbd {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 11px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: 5px;
-  padding: 0 5px;
-  background: var(--wao-bg-page);
-}
-
 .menu {
   flex: 1;
   overflow-y: auto;
@@ -695,19 +577,13 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 
 @media (prefers-reduced-motion: reduce) {
   .side,
-  .search,
-  .compact-search-icon,
   .item,
   .side.collapsed .item .compact-label {
     transition: none;
   }
   .item:active:not(.active),
   .item:hover :deep(.nav-icon),
-  .item:focus-visible :deep(.nav-icon),
-  .search:hover :deep(.nav-icon),
-  .search:focus-visible :deep(.nav-icon),
-  .compact-search:hover .compact-search-icon,
-  .compact-search:focus-visible .compact-search-icon {
+  .item:focus-visible :deep(.nav-icon) {
     transform: none;
   }
 }
@@ -715,9 +591,6 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 @media (max-width: 760px) {
   .side { width: 100%; height: 100%; min-height: 0; border: 0; background: var(--wao-bg-card); box-shadow: none; }
   .side-heading { display: flex; padding: 8px 12px 0; }
-  .search { height: 40px; font-size: 13px; }
-  .search-row { padding: 8px 12px; }
-  .kbd { display: none; }
   .menu { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .item { min-height: 44px; }
   .item:hover { background: var(--wao-bg-hover); border-color: transparent; box-shadow: none; }
