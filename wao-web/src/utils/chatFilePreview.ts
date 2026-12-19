@@ -1,10 +1,11 @@
 import { unzipSync } from 'fflate'
 
 const textExtensions = /^(?:txt|log|mjs|cjs|jsonc|scss|bash|zsh|csv|tsv|jsonl?|xml|ya?ml|toml|ini|sql|css|js|jsx|ts|tsx|vue|py|java|kt|c|h|cpp|cs|go|rs|rb|sh|ps1|conf|properties|diff|patch)$/
+const videoExtensions = /^(?:mp4|webm|mov|m4v|ogv)$/
 const maxPreviewBytes = 2 * 1024 * 1024
 const maxPackageBytes = 8 * 1024 * 1024
 
-type FileKind = 'html' | 'markdown' | 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'other'
+export type ChatFileKind = 'html' | 'markdown' | 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'video' | 'other'
 export type ChatDocumentPreview = {
   kind: 'markdown' | 'text' | 'docx' | 'xlsx' | 'pptx'
   text: string
@@ -15,16 +16,35 @@ export function chatFileExtension(name: string) {
   return /\.([a-z0-9]{1,12})$/i.exec(name)?.[1]?.toLowerCase() ?? ''
 }
 
+export function isPlayableVideo(name: string, mediaType = ''): boolean {
+  const mime = mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  // iOS 语音消息可能使用 .mp4 后缀并携带 audio/mp4 MIME，不能误判为视频。
+  if (mime.startsWith('audio/')) return false
+  if (mime.startsWith('video/')) return true
+  return videoExtensions.test(chatFileExtension(name))
+}
+
+export function videoMimeType(name: string, mediaType = ''): string {
+  const mime = mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (mime.startsWith('video/')) return mime
+  const ext = chatFileExtension(name)
+  if (ext === 'mov') return 'video/quicktime'
+  if (ext === 'webm') return 'video/webm'
+  if (ext === 'ogv') return 'video/ogg'
+  return 'video/mp4'
+}
+
 export function isReadableText(name: string) {
   return ['markdown','text','html'].includes(chatFileKind(name,''))
 }
 
-export function chatFileKind(name: string, mediaType: string): FileKind {
+export function chatFileKind(name: string, mediaType: string): ChatFileKind {
   const ext = chatFileExtension(name)
   if (ext === 'html' || ext === 'htm' || /^text\/html(?:;|$)/i.test(mediaType)) return 'html'
   if (ext === 'md' || ext === 'markdown' || mediaType === 'text/markdown') return 'markdown'
   if (ext === 'pdf' || mediaType === 'application/pdf') return 'pdf'
   if (ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext
+  if (isPlayableVideo(name, mediaType)) return 'video'
   if (textExtensions.test(ext) || mediaType.startsWith('text/')) return 'text'
   return 'other'
 }
@@ -111,7 +131,7 @@ async function previewOffice(file: Blob, kind: 'docx' | 'xlsx' | 'pptx'): Promis
   return { kind, text: text.slice(0, maxPreviewBytes), truncated: truncated || text.length > maxPreviewBytes }
 }
 
-export async function loadChatDocumentPreview(file: Blob, kind: Exclude<FileKind, 'other'>): Promise<ChatDocumentPreview> {
+export async function loadChatDocumentPreview(file: Blob, kind: Exclude<ChatFileKind, 'other' | 'video'>): Promise<ChatDocumentPreview> {
   if (kind === 'html') {
     if (file.size > 20 * 1024 * 1024) throw new Error('网页超过 20 MB，请下载原文件查看。')
     const text = decodeText(new Uint8Array(await file.arrayBuffer()))

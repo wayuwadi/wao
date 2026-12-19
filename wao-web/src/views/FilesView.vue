@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import MaterialDesk from '@/components/files/MaterialDesk.vue'
 import type { Material } from '@/utils/materials'
-import { isReadableText } from '@/utils/chatFilePreview'
+import { isPlayableVideo, isReadableText } from '@/utils/chatFilePreview'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation: dismissAction } = useConfirmAction()
@@ -1238,10 +1238,22 @@ onBeforeUnmount(() => {
             <span class="file-size">{{ f.size }}</span>
             <div class="file-actions">
               <button
-                v-if="f.id && isReadableText(f.name)"
+                v-if="f.id && (isReadableText(f.name) || isPlayableVideo(f.name, f.contentType || ''))"
                 class="copy-btn"
                 title="站内预览文件"
-                @click="preview = { kind: isMarkdown(f.name) ? 'markdown' : 'text', originalName: f.name, id: f.id, name: fileDisplayName(f) }"
+                @click="
+                  preview = isPlayableVideo(f.name, f.contentType || '')
+                    ? {
+                        kind: 'video',
+                        originalName: f.name,
+                        id: f.id,
+                        name: fileDisplayName(f),
+                        url: `/api/files/${encodeURIComponent(f.id)}/stream`,
+                        downloadUrl: absoluteUrl(f.link),
+                        mediaType: f.contentType || undefined,
+                      }
+                    : { kind: isMarkdown(f.name) ? 'markdown' : 'text', originalName: f.name, id: f.id, name: fileDisplayName(f) }
+                "
               >
                 <i aria-hidden="true" class="ri-eye-line"></i>预览
               </button>

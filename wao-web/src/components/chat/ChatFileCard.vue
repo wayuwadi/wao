@@ -12,7 +12,7 @@ const url = computed(() => typeof props.source === 'string' ? props.source : und
 const kind = computed(() => chatFileKind(props.name, props.mediaType))
 const icon = computed(() => ({
   html: 'ri-html5-line', markdown: 'ri-markdown-line', pdf: 'ri-file-pdf-2-line', docx: 'ri-file-word-line',
-  xlsx: 'ri-file-excel-line', pptx: 'ri-file-ppt-line', text: 'ri-file-text-line', other: 'ri-file-line',
+  xlsx: 'ri-file-excel-line', pptx: 'ri-file-ppt-line', video: 'ri-film-line', text: 'ri-file-text-line', other: 'ri-file-line',
 })[kind.value])
 const meta = computed(() => {
   const type = chatFileExtension(props.name).toUpperCase() || '文件'
@@ -27,7 +27,7 @@ watch(() => props.source, () => { open.value = false })
       <i :class="icon" aria-hidden="true" />
       <span class="chat-file-info">
         <span class="chat-file-name" :title="name">{{ name }}</span>
-        <small>{{ meta }}{{ kind === 'html' ? ' · 查看网页' : '' }}</small>
+        <small>{{ meta }}{{ kind === 'html' ? ' · 查看网页' : kind === 'video' ? ' · 播放视频' : '' }}</small>
       </span>
     </button>
     <ChatMaterialButton v-if="url" class="chat-file-download" :url="url" />
@@ -35,7 +35,7 @@ watch(() => props.source, () => { open.value = false })
       <i :class="saving ? 'ri-loader-4-line' : 'ri-download-2-line'" aria-hidden="true" />
     </ChatFileDownload>
   </div>
-  <ChatFilePreview v-if="open" :name="name" :source="source" :kind="kind" @close="open = false" />
+  <ChatFilePreview v-if="open" :name="name" :source="source" :kind="kind" :media-type="mediaType" @close="open = false" />
 </template>
 
 <style scoped>

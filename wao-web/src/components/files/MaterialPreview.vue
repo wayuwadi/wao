@@ -9,6 +9,7 @@ import {
 import type { Material } from '@/utils/materials'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import FileReader from '@/components/reader/FileReader.vue'
+import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
 const Pdf = defineAsyncComponent(() => import('@/components/chat/ChatPdfPreview.vue'))
 type Received = {
   kind: 'received'
@@ -39,9 +40,23 @@ const kind = computed(() => {
   if (item.kind === 'chat') return chatFileKind(item.name, item.chat.contentType || '')
   return 'other'
 })
+const videoMediaType = computed(() => {
+  const item = props.item
+  if (item.kind === 'file') return item.file.contentType || ''
+  if (item.kind === 'chat') return item.chat.contentType || ''
+  return ''
+})
+const videoSource = computed<string | Blob | null>(() => {
+  const item = props.item
+  if (item.kind === 'received') return item.blob
+  if (item.kind === 'chat') return item.url || null
+  if (item.kind === 'file') return item.file.id ? `/api/files/${encodeURIComponent(item.file.id)}/stream` : null
+  if (item.kind === 'private') return item.url ? `${item.url}/stream` : null
+  return null
+})
 let request: AbortController | undefined
 const imageFailed = ref(false)
-const blocked = computed(() => (props.item.bytes ?? 0) > 32 * 1024 * 1024)
+const blocked = computed(() => kind.value !== 'video' && (props.item.bytes ?? 0) > 32 * 1024 * 1024)
 async function load() {
   request?.abort()
   release()
@@ -50,7 +65,7 @@ async function load() {
   loading.value = imageFailed.value = false
   const item = props.item,
     format = kind.value
-  if (format === 'image' || format === 'other' || blocked.value) return
+  if (format === 'image' || format === 'other' || format === 'video' || blocked.value) return
   const controller = new AbortController()
   request = controller
   loading.value = true
@@ -89,6 +104,13 @@ onBeforeUnmount(() => {
     <p v-else-if="error || imageFailed" role="alert">
       {{ error || '图片读取失败' }} <WaoButton @click="load">重试</WaoButton>
     </p>
+    <VideoPreviewPlayer
+      v-else-if="kind === 'video' && videoSource"
+      :source="videoSource"
+      :name="item.name"
+      :media-type="videoMediaType"
+      :compact="!expanded"
+    />
     <img
       v-else-if="objectUrl || kind === 'image'"
       :src="objectUrl || (expanded ? item.url : item.thumb)"

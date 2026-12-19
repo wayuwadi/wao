@@ -5,16 +5,19 @@ import FileReader from '@/components/reader/FileReader.vue'
 import type { Anchor } from '@/components/reader/fileText'
 import { copyOriginalImage } from '@/utils/imageClipboard'
 import { loadChatDocumentPreview } from '@/utils/chatFilePreview'
+import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 export type AssetPreview = {
-  kind: 'markdown' | 'image' | 'html' | 'text'
+  kind: 'markdown' | 'image' | 'html' | 'text' | 'video'
   originalName?: string
   anchor?: Anchor
   name: string
   id?: string
   url?: string
+  downloadUrl?: string
+  mediaType?: string
   sourceType?: string
 }
 
@@ -29,12 +32,18 @@ const htmlSandbox = computed(() => props.asset.sourceType === 'MANUAL_UPLOAD'
   ? 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups'
   : 'allow-scripts allow-modals allow-popups')
 const mediaUrl = computed(() => {
-  if (!props.asset.url) return ''
+  const raw = props.asset.url || (props.asset.kind === 'video' && props.asset.id ? `/api/files/${encodeURIComponent(props.asset.id)}/stream` : '')
+  if (!raw) return ''
   try {
-    const url = new URL(props.asset.url, window.location.origin)
+    const url = new URL(raw, window.location.origin)
     if (url.protocol === 'http:' || url.protocol === 'https:') return url.href
-    if (props.asset.kind === 'image' && /^data:image\//i.test(props.asset.url)) return props.asset.url
+    if (props.asset.kind === 'image' && /^data:image\//i.test(raw)) return raw
   } catch { /* Invalid addresses are shown as a recoverable preview error. */ }
+  return ''
+})
+const downloadHref = computed(() => {
+  if (props.asset.downloadUrl) return props.asset.downloadUrl
+  if (props.asset.id) return `/api/files/${encodeURIComponent(props.asset.id)}/download`
   return ''
 })
 const copying = ref(false)
@@ -77,7 +86,7 @@ async function load() {
   truncated.value = false
   if (props.asset.kind !== 'markdown' && props.asset.kind !== 'text') {
     if (!mediaUrl.value) error.value = '没有可预览的地址，请刷新资源列表后重试。'
-    else loading.value = true
+    else if (props.asset.kind !== 'video') loading.value = true
     return
   }
   if (!props.asset.id) {
@@ -159,6 +168,18 @@ onBeforeUnmount(() => {
           :anchor="asset.anchor" :source="{asset:asset.id}" />
         <div v-else class="preview-state" role="status">这个文件还没有内容。</div>
       </template>
+      <VideoPreviewPlayer
+        v-else-if="asset.kind === 'video' && mediaUrl"
+        :source="mediaUrl"
+        :name="asset.originalName || asset.name"
+        :media-type="asset.mediaType"
+      >
+        <template #fallback-actions>
+          <a v-if="downloadHref" class="video-download-link" :href="downloadHref" :download="asset.originalName || asset.name">
+            <i class="ri-download-2-line" aria-hidden="true" />下载原文件
+          </a>
+        </template>
+      </VideoPreviewPlayer>
       <div v-else-if="asset.kind === 'image' && mediaUrl" v-show="!loading && !error" class="image-preview">
         <img :key="mediaVersion" :data-preview-version="mediaVersion" :src="mediaUrl" :alt="asset.name" decoding="async" @load="mediaLoaded" @error="mediaFailed" />
       </div>
@@ -181,6 +202,11 @@ onBeforeUnmount(() => {
         <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
         <WaoButton :loading="copying" @click="copyImage"><i v-if="!copying" class="ri-file-copy-line" aria-hidden="true" />复制图片</WaoButton>
       </div>
+    </template>
+    <template v-else-if="asset.kind === 'video' && downloadHref" #footer>
+      <a class="video-download-link" :href="downloadHref" :download="asset.originalName || asset.name">
+        <i class="ri-download-2-line" aria-hidden="true" />下载原文件
+      </a>
     </template>
   </SettingsDialogShell>
 </template>
@@ -222,6 +248,14 @@ onBeforeUnmount(() => {
 }
 .image-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .html-preview { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--wao-bg-card); }
+.video-download-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  color: var(--wao-primary-text);
+  text-decoration: none;
+  font-size: var(--wao-font-body);
+}
 .spin { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

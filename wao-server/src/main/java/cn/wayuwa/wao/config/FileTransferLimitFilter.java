@@ -35,7 +35,7 @@ public class FileTransferLimitFilter extends OncePerRequestFilter {
                 || "PUT".equals(method) && path.matches("/api/files/[^/]+/content")
                 || ("GET".equals(method) || "HEAD".equals(method))
                         && (path.matches("/api/files/[^/]+/(download|stream|preview|public-preview)")
-                            || path.matches("/api/materials/files/[^/]+/versions/[^/]+")
+                            || path.matches("/api/materials/files/[^/]+/versions/[^/]+(?:/stream)?")
                             || path.matches("/api/share/materials/[^/]+/[^/]+/[^/]+")));
     }
 

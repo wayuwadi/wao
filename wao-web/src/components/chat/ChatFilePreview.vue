@@ -4,13 +4,14 @@ import { readConversationFile } from '@/api/conversations'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import FileReader from '@/components/reader/FileReader.vue'
+import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
 import { chatFileKind, loadChatDocumentPreview, type ChatDocumentPreview } from '@/utils/chatFilePreview'
 import { formatResourceBytes } from '@/utils/resourceLibrary'
 import ChatHtmlPreview from './ChatHtmlPreview.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 
 const ChatPdfPreview = defineAsyncComponent(() => import('./ChatPdfPreview.vue'))
-const props = defineProps<{ name: string; kind: ReturnType<typeof chatFileKind>; source: File | string }>()
+const props = defineProps<{ name: string; kind: ReturnType<typeof chatFileKind>; source: File | string; mediaType?: string }>()
 defineEmits<{ close: [] }>()
 const content = ref<ChatDocumentPreview>()
 const loading = ref(false)
@@ -27,7 +28,7 @@ async function load() {
   size.value = typeof props.source === 'string' ? undefined : props.source.size
   error.value = ''
   loading.value = false
-  if (props.kind === 'other') return
+  if (props.kind === 'other' || props.kind === 'video') return
   const controller = new AbortController()
   request = controller
   loading.value = true
@@ -63,6 +64,13 @@ onBeforeUnmount(() => request?.abort())
         <i class="ri-file-line" aria-hidden="true" />
         <span>{{ url ? '此格式可下载后打开。' : '此格式将在发送后提供原文件下载。' }}</span>
       </div>
+      <VideoPreviewPlayer v-else-if="kind === 'video'" :source="source" :name="name" :media-type="mediaType">
+        <template #fallback-actions>
+          <ChatFileDownload v-if="url" :url="url" :name="name" class="preview-download" v-slot="{ saving }">
+            <i class="ri-download-2-line" aria-hidden="true" /> {{ saving ? '正在下载…' : '下载原文件' }}
+          </ChatFileDownload>
+        </template>
+      </VideoPreviewPlayer>
       <ChatHtmlPreview v-else-if="content?.kind === 'html'" :source="content.text" :name="name" v-model:expanded="expanded" />
       <ChatPdfPreview v-else-if="content?.kind === 'pdf'" :bytes="content.bytes" />
       <template v-else-if="content">

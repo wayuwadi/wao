@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { messages, type Room, type Participant, type Message, type Page } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { chatImageType } from '@/utils/chatImage'
+import { isPlayableVideo } from '@/utils/chatFilePreview'
 
 const props = defineProps<{ room: Room; people: Participant[]; rows: Message[]; member: string }>()
 const emit = defineEmits<{ close: []; locate: [seq: number] }>()
@@ -30,7 +31,7 @@ function parts(page: Page, message: Message) {
     files.unshift({ seq: message.seq, idx: 0, fileName: message.fileName, mediaType: message.mediaType || '' })
   return files.map(f => ({
     name: f.fileName,
-    media: !!chatImageType(f.fileName, f.mediaType) || f.mediaType.startsWith('video/') || /\.(mov|mp4|webm|m4v)$/i.test(f.fileName),
+    media: !!chatImageType(f.fileName, f.mediaType) || isPlayableVideo(f.fileName, f.mediaType),
   }))
 }
 function matches({ message: m, files }: Hit) {

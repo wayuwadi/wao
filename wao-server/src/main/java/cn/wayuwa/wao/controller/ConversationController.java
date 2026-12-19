@@ -416,7 +416,8 @@ public class ConversationController {
             String name = Objects.toString(file.getOriginalFilename(), "").replaceAll("[\\p{Cntrl}/\\\\]", "_").strip();
             if (name.isEmpty() || name.length() > 255) throw new BadRequestException("请检查附件名称");
             String type = Objects.toString(file.getContentType(), "").split(";", 2)[0].strip();
-            if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "audio/webm", "audio/mp4",
+            if (!Set.of("image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/quicktime",
+                    "video/webm", "video/x-m4v", "video/ogg", "audio/webm", "audio/mp4",
                     "audio/ogg", "audio/mpeg").contains(type)) type = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             uploads.add(new Upload(name, type, file.getBytes()));
         }
@@ -450,12 +451,21 @@ public class ConversationController {
         boolean previewEligible = preview && info.byteSize() > 96 * 1024
                 && ("image/jpeg".equals(info.mediaType()) || "image/png".equals(info.mediaType()));
         boolean playableMedia = !previewEligible && HttpMediaHeaders.isPlayableMedia(info.mediaType(), info.fileName());
+        MediaType resolvedMedia = playableMedia
+                ? HttpMediaHeaders.resolvePlayableMediaType(info.mediaType(), info.fileName())
+                : null;
+        MediaType responseMediaType = resolvedMedia != null ? resolvedMedia : MediaType.parseMediaType(info.mediaType());
         String etag = quotedHashEtag("chat:" + roomId + ":" + seq + ":" + idx + ":" + info.mediaType()
                 + ":" + info.byteSize() + (previewEligible ? ":preview:v1" : ":raw"));
         CacheControl cacheControl = CacheControl.noCache().cachePrivate();
 
+        String rangeHeader = request.getHeader(HttpHeaders.RANGE);
+        String ifRange = request.getHeader(HttpHeaders.IF_RANGE);
+        boolean useRange = playableMedia && rangeHeader != null && !rangeHeader.isBlank()
+                && (ifRange == null || ifRange.isBlank() || HttpMediaHeaders.matchesIfNoneMatch(ifRange, etag));
+
         String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
-        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+        if (!useRange && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
             ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED)
                     .eTag(etag)
                     .header("X-Content-Type-Options", "nosniff")
@@ -471,8 +481,7 @@ public class ConversationController {
             return previewAttachmentResponse(request, me, roomId, seq, idx, info, fallbackBinary, etag, cacheControl);
         }
 
-        String rangeHeader = request.getHeader(HttpHeaders.RANGE);
-        if (playableMedia && rangeHeader != null && !rangeHeader.isBlank()) {
+        if (useRange) {
             long total = info.byteSize();
             HttpMediaHeaders.ByteRange range;
             try {
@@ -496,9 +505,9 @@ public class ConversationController {
                     .header(HttpHeaders.CONTENT_RANGE, range.contentRangeHeader())
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Content-Security-Policy", "default-src 'none'; sandbox")
-                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline()
                             .filename(info.fileName(), StandardCharsets.UTF_8).build().toString())
-                    .contentType(MediaType.parseMediaType(info.mediaType()))
+                    .contentType(responseMediaType)
                     .contentLength(range.length());
             applyCacheControl(request, partial, cacheControl);
             return partial.body(body);
@@ -517,13 +526,15 @@ public class ConversationController {
             body = new ByteArrayResource(service.file(me, roomId, seq, idx).payload());
         }
 
+        boolean inlineMedia = playableMedia && "true".equalsIgnoreCase(request.getParameter("inline"));
+        ContentDisposition disposition = (inlineMedia ? ContentDisposition.inline() : ContentDisposition.attachment())
+                .filename(info.fileName(), StandardCharsets.UTF_8).build();
         ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
                 .eTag(etag)
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "default-src 'none'; sandbox")
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename(info.fileName(), StandardCharsets.UTF_8).build().toString())
-                .contentType(MediaType.parseMediaType(info.mediaType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .contentType(responseMediaType)
                 .contentLength(info.byteSize());
         if (playableMedia) {
             ok.header(HttpHeaders.ACCEPT_RANGES, "bytes");

@@ -3,10 +3,11 @@ package cn.wayuwa.wao.controller;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.http.MediaType;
 
 /** HTTP 条件请求（ETag / If-None-Match）与字节范围（Range）解析公共工具。 */
 final class HttpMediaHeaders {
-    private static final Pattern BYTE_RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
+    private static final Pattern BYTE_RANGE = Pattern.compile("bytes\\s*=\\s*(\\d*)-(\\d*)", Pattern.CASE_INSENSITIVE);
 
     private HttpMediaHeaders() { }
 
@@ -56,17 +57,35 @@ final class HttpMediaHeaders {
         return new ByteRange(start, end, total);
     }
 
-    /** 判断内容是否为可流式播放的音频或视频。 */
-    static boolean isPlayableMedia(String contentType, String fileName) {
+    /** 解析可流式播放的音频或视频 MediaType；非可播放媒体返回 null。 */
+    static MediaType resolvePlayableMediaType(String contentType, String fileName) {
         String type = contentType == null ? "" : contentType.trim().toLowerCase(Locale.ROOT);
         if (type.startsWith("audio/") || type.startsWith("video/")) {
-            return true;
+            try {
+                return MediaType.parseMediaType(type);
+            } catch (IllegalArgumentException ignored) {
+                // 上传端给出损坏 MIME 时继续按扩展名推断。
+            }
         }
         String name = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
-        return name.endsWith(".mp3") || name.endsWith(".m4a") || name.endsWith(".aac")
-                || name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".oga")
-                || name.endsWith(".opus") || name.endsWith(".flac") || name.endsWith(".mp4")
-                || name.endsWith(".m4v") || name.endsWith(".mov") || name.endsWith(".webm");
+        if (name.endsWith(".mp3")) return MediaType.parseMediaType("audio/mpeg");
+        if (name.endsWith(".m4a")) return MediaType.parseMediaType("audio/mp4");
+        if (name.endsWith(".aac")) return MediaType.parseMediaType("audio/aac");
+        if (name.endsWith(".wav")) return MediaType.parseMediaType("audio/wav");
+        if (name.endsWith(".ogg") || name.endsWith(".oga") || name.endsWith(".opus")) {
+            return MediaType.parseMediaType("audio/ogg");
+        }
+        if (name.endsWith(".flac")) return MediaType.parseMediaType("audio/flac");
+        if (name.endsWith(".mp4") || name.endsWith(".m4v")) return MediaType.parseMediaType("video/mp4");
+        if (name.endsWith(".mov")) return MediaType.parseMediaType("video/quicktime");
+        if (name.endsWith(".webm")) return MediaType.parseMediaType("video/webm");
+        if (name.endsWith(".ogv")) return MediaType.parseMediaType("video/ogg");
+        return null;
+    }
+
+    /** 判断内容是否为可流式播放的音频或视频。 */
+    static boolean isPlayableMedia(String contentType, String fileName) {
+        return resolvePlayableMediaType(contentType, fileName) != null;
     }
 
     record ByteRange(long start, long end, long total) {

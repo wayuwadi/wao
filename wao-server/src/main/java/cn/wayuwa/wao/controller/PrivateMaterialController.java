@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -80,6 +81,32 @@ public class PrivateMaterialController {
         return attachment(files.read(me(request),id,revision));
     }
 
+    @GetMapping("/materials/files/{id}/versions/{revision}/stream")
+    public ResponseEntity<byte[]> stream(@PathVariable String id, @PathVariable long revision,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
+            HttpServletRequest request) {
+        String owner = me(request);
+        PrivateMaterialService.MediaMeta meta = files.readMeta(owner, id, revision);
+        MediaType mediaType = HttpMediaHeaders.resolvePlayableMediaType(null, meta.name());
+        if (mediaType == null) throw new BadRequestException("该文件不是可播放的音频或视频");
+        if (rangeHeader == null || rangeHeader.isBlank()) {
+            PrivateMaterialService.Bytes bytes = files.read(owner, id, revision);
+            return streamResponse(meta.name(), mediaType, bytes.content(), null);
+        }
+        HttpMediaHeaders.ByteRange range;
+        try {
+            range = HttpMediaHeaders.parseByteRange(rangeHeader, meta.byteSize());
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes */" + meta.byteSize())
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                    .build();
+        }
+        byte[] part = files.readRange(owner, id, revision, range.start(), range.end());
+        return streamResponse(meta.name(), mediaType, part, range);
+    }
+
     @GetMapping("/materials/shares")
     public ApiResponse<List<MaterialShareService.Share>> listShares(@RequestParam(required=false) String fileId,HttpServletRequest request) {
         return ApiResponse.ok(shares.list(me(request),fileId));
@@ -124,6 +151,24 @@ public class PrivateMaterialController {
         if(!tickets.consume(shares.ticketKey(token,position,revision),ticket))
             throw new BadRequestException("票据已过期，请重新验证");
         return attachment(shares.download(token,position,revision));
+    }
+
+    private ResponseEntity<byte[]> streamResponse(String name, MediaType mediaType, byte[] body,
+            HttpMediaHeaders.ByteRange range) {
+        ResponseEntity.BodyBuilder response = range == null
+                ? ResponseEntity.ok()
+                : ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                        .header(HttpHeaders.CONTENT_RANGE, range.contentRangeHeader());
+        return response
+                .contentType(mediaType)
+                .contentLength(body.length)
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline()
+                        .filename(name, StandardCharsets.UTF_8).build().toString())
+                .body(body);
     }
 
     private ResponseEntity<byte[]> attachment(PrivateMaterialService.Bytes bytes) {

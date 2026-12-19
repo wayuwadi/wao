@@ -218,13 +218,20 @@ fn parse_http_request<R: BufRead>(reader: &mut R) -> Result<(String, String, Vec
     Ok((method, target, headers, body))
 }
 
-fn write_reply(stream: &mut TcpStream, reply: tauri::http::Response<Vec<u8>>) -> Result<()> {
+fn write_reply(stream: &mut TcpStream, is_head: bool, reply: tauri::http::Response<Vec<u8>>) -> Result<()> {
     let status = reply.status();
     let reason = status.canonical_reason().unwrap_or("OK");
     let mut head = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), reason);
+    let mut upstream_length: Option<String> = None;
     for (name, value) in reply.headers() {
         let lower = name.as_str().to_ascii_lowercase();
-        if matches!(lower.as_str(), "content-length" | "connection" | "transfer-encoding") {
+        if lower == "content-length" {
+            if let Ok(text) = value.to_str() {
+                upstream_length = Some(text.to_owned());
+            }
+            continue;
+        }
+        if matches!(lower.as_str(), "connection" | "transfer-encoding") {
             continue;
         }
         if let Ok(text) = value.to_str() {
@@ -232,9 +239,16 @@ fn write_reply(stream: &mut TcpStream, reply: tauri::http::Response<Vec<u8>>) ->
         }
     }
     let body = reply.body();
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
+    let content_length = if is_head {
+        upstream_length.unwrap_or_else(|| "0".to_owned())
+    } else {
+        body.len().to_string()
+    };
+    head.push_str(&format!("Content-Length: {content_length}\r\nConnection: close\r\n\r\n"));
     stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
+    if !is_head {
+        stream.write_all(body)?;
+    }
     stream.flush()?;
     Ok(())
 }
@@ -413,7 +427,7 @@ fn handle_connection(
     let (method, target, headers, body) = match parse_http_request(&mut reader) {
         Ok(parsed) => parsed,
         Err(error) => {
-            let _ = write_reply(&mut stream, text_reply(400, &error.to_string()));
+            let _ = write_reply(&mut stream, false, text_reply(400, &error.to_string()));
             return;
         }
     };
@@ -423,27 +437,28 @@ fn handle_connection(
         .map(|(_, v)| v.as_bytes())
         .unwrap_or_default();
     if !constant_time_eq(token, expected_token.as_bytes()) {
-        let _ = write_reply(&mut stream, text_reply(403, "Forbidden"));
+        let _ = write_reply(&mut stream, false, text_reply(403, "Forbidden"));
         return;
     }
 
     let label = active_label.lock().ok().and_then(|g| g.clone());
     let Some(label) = label else {
-        let _ = write_reply(&mut stream, text_reply(403, "消息会话未激活"));
+        let _ = write_reply(&mut stream, false, text_reply(403, "消息会话未激活"));
         return;
     };
     if !active_communication_session(app).is_some_and(|(active, _)| active == label) {
-        let _ = write_reply(&mut stream, text_reply(403, "工作区已切换"));
+        let _ = write_reply(&mut stream, false, text_reply(403, "工作区已切换"));
         return;
     }
 
     let path_only = target.split('?').next().unwrap_or("/");
     if path_only.starts_with("/_wao_bridge/") {
         let reply = handle_bridge_action(app, &label, &method, path_only, &body);
-        let _ = write_reply(&mut stream, reply);
+        let _ = write_reply(&mut stream, false, reply);
         return;
     }
 
+    let is_head = method == "HEAD";
     let mut req_builder = tauri::http::Request::builder().method(method.as_str()).uri(&target);
     for (name, value) in &headers {
         if name == BRIDGE_HEADER {
@@ -452,7 +467,7 @@ fn handle_connection(
         req_builder = req_builder.header(name.as_str(), value.as_str());
     }
     let Ok(req) = req_builder.body(body) else {
-        let _ = write_reply(&mut stream, text_reply(400, "请求构建失败"));
+        let _ = write_reply(&mut stream, false, text_reply(400, "请求构建失败"));
         return;
     };
 
@@ -466,7 +481,7 @@ fn handle_connection(
         };
         web_protocol::resource(app, &label, &req, asset_path)
     };
-    let _ = write_reply(&mut stream, reply);
+    let _ = write_reply(&mut stream, is_head, reply);
 }
 
 fn ensure_server(app: &tauri::AppHandle, mgr: &mut BridgeManager) -> Result<(u16, String, Arc<Mutex<Option<String>>>)> {
@@ -696,5 +711,48 @@ mod tests {
         assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
         assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
         assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn write_reply_preserves_range_and_head_content_length() {
+        use std::io::Read;
+        let run = |is_head: bool, reply: tauri::http::Response<Vec<u8>>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let writer = std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                write_reply(&mut stream, is_head, reply).unwrap();
+            });
+            let (mut server, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            server.read_to_end(&mut raw).unwrap();
+            writer.join().unwrap();
+            raw
+        };
+
+        let partial = tauri::http::Response::builder()
+            .status(206)
+            .header("Content-Type", "video/mp4")
+            .header("Content-Range", "bytes 0-1/10")
+            .header("Accept-Ranges", "bytes")
+            .body(b"ab".to_vec())
+            .unwrap();
+        let raw_partial = String::from_utf8(run(false, partial)).unwrap();
+        assert!(raw_partial.starts_with("HTTP/1.1 206 Partial Content\r\n"));
+        assert!(raw_partial.contains("content-range: bytes 0-1/10\r\n"));
+        assert!(raw_partial.contains("Content-Length: 2\r\n"));
+        assert!(raw_partial.ends_with("\r\n\r\nab"));
+
+        let head = tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", "video/mp4")
+            .header("Content-Length", "100")
+            .header("Accept-Ranges", "bytes")
+            .body(Vec::new())
+            .unwrap();
+        let raw_head = String::from_utf8(run(true, head)).unwrap();
+        assert!(raw_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(raw_head.contains("Content-Length: 100\r\n"));
+        assert!(raw_head.ends_with("\r\n\r\n"));
     }
 }

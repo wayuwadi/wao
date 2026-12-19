@@ -2762,7 +2762,7 @@ onBeforeUnmount(() => {
     <ChatImageViewer v-if="previewSource" :initial="previewSource" :images="photos" :older="hasOlder" :newer="hasNewer"
       :load-page="loadPhotoPage" @close="previewSource = undefined" @locate="locatePhoto" />
     <ChatFilePreview v-if="draftFilePreview" :name="draftFilePreview.name" :source="draftFilePreview"
-      :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" @close="draftFilePreview = undefined" />
+      :kind="chatFileKind(draftFilePreview.name, draftFilePreview.type)" :media-type="draftFilePreview.type" @close="draftFilePreview = undefined" />
     <SettingsDialogShell v-if="urgentOpen" title="发送加急通知" icon="ri-alarm-warning-line"
       width="440px" height="auto" description="所选成员会收到加急提醒，直到确认。"
       :close-disabled="urgentBusy" @close="urgentOpen = false">

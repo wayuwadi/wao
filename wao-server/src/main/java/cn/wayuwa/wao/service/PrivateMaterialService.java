@@ -5,6 +5,7 @@ import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.NotFoundException;
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -30,6 +31,7 @@ public class PrivateMaterialService {
     public record FileInfo(String id, String name, long revision, long byteSize, boolean trashed,
                            LocalDateTime updatedAt) {}
     public record Bytes(String name, byte[] content) {}
+    public record MediaMeta(String name, long byteSize, String sha256, String objectKey) {}
     public record Version(String id, long revision) {}
     private record Stored(String name, String hash, String key, long size) {}
     private static final String INFO = """
@@ -100,6 +102,32 @@ public class PrivateMaterialService {
 
     private ResponseStatusException unavailable() {
         return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"资料存储暂不可用");
+    }
+
+    public MediaMeta readMeta(String owner, String id, long revision) {
+        return db.query("""
+            SELECT v.name,v.byte_size,v.sha256,v.object_key FROM material_version v
+            JOIN material_file f ON f.id=v.file_id AND NOT f.trashed
+            WHERE f.member_id=? AND f.id=? AND v.revision=?
+            """,(rs,i)->new MediaMeta(rs.getString(1),rs.getLong(2),rs.getString(3),rs.getString(4)),
+            owner,id,revision).stream().findFirst().orElseThrow(PrivateMaterialService::missing);
+    }
+
+    public byte[] readRange(String owner, String id, long revision, long start, long end) {
+        MediaMeta meta = readMeta(owner, id, revision);
+        long size = meta.byteSize();
+        if (start < 0 || end < start || end >= size) {
+            throw new IllegalArgumentException("Material range is out of bounds");
+        }
+        if (meta.objectKey() != null) {
+            try {
+                byte[] part = store.getRange(meta.objectKey(), start, end);
+                if (part.length == end - start + 1) return part;
+            } catch (RuntimeException ignored) { /* A retained database copy is checked below. */ }
+        }
+        byte[] full = read(owner, id, revision).content();
+        if (full.length != size) throw unavailable();
+        return Arrays.copyOfRange(full, Math.toIntExact(start), Math.toIntExact(end + 1));
     }
 
     public Bytes read(String owner, String id, long revision) {

@@ -172,4 +172,23 @@ describe('资源预览生命周期', () => {
     expect(document.activeElement).toBe(wrapper.get('[role="dialog"] button').element)
     expect(fetchFilePreview).toHaveBeenCalledTimes(2)
   })
+
+  it('视频预览使用 /stream 地址并保留下载原文件与播放失败降级', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const wrapper = preview({ kind: 'video', id: 'vid/1', name: '演示.mp4', originalName: '演示.mp4', mediaType: 'video/mp4' })
+    await flushPromises()
+    const video = wrapper.get('video')
+    expect(video.attributes('src')).toBe(new URL('/api/files/vid%2F1/stream', location.origin).href)
+    expect(video.attributes('controls')).toBeDefined()
+    expect(video.attributes('playsinline')).toBeDefined()
+    expect(wrapper.get('.dialog-footer a').attributes('href')).toBe('/api/files/vid%2F1/download')
+
+    Object.defineProperty(video.element, 'error', { value: { code: 3 }, configurable: true })
+    await video.trigger('error')
+    await flushPromises()
+    expect(wrapper.find('video').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('暂不支持播放此视频编码或格式')
+    expect(wrapper.get('[role="alert"] a').attributes('href')).toBe('/api/files/vid%2F1/download')
+  })
 })

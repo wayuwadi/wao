@@ -269,6 +269,95 @@ class ConversationControllerTest {
         assertThat(outOfBounds.getBody()).isNull();
     }
 
+    @Test void videoUploadPreservesSupportedMimeTypes() throws Exception {
+        when(current.id(request)).thenReturn("me");
+        var mov = new org.springframework.mock.web.MockMultipartFile("file", "clip.mov", "video/quicktime", new byte[]{1});
+        var webm = new org.springframework.mock.web.MockMultipartFile("file", "clip.webm", "video/webm", new byte[]{2});
+        var m4v = new org.springframework.mock.web.MockMultipartFile("file", "clip.m4v", "video/x-m4v", new byte[]{3});
+        var ogv = new org.springframework.mock.web.MockMultipartFile("file", "clip.ogv", "video/ogg", new byte[]{4});
+        controller.upload(request, "r", List.of(mov, webm, m4v, ogv), "nonce-vid", "视频", null, null, null);
+        verify(rooms).send(eq("me"), eq("r"), any(), argThat((List<ConversationService.Upload> files) ->
+                files.size() == 4
+                        && "video/quicktime".equals(files.get(0).type())
+                        && "video/webm".equals(files.get(1).type())
+                        && "video/x-m4v".equals(files.get(2).type())
+                        && "video/ogg".equals(files.get(3).type())));
+    }
+
+    @Test void legacyOctetStreamVideosResolveMimeSupportRangeProbeAndInlineDisposition() throws Exception {
+        byte[] data = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8);
+        when(current.id(any())).thenReturn("me");
+        for (var entry : List.of(
+                List.of("legacy.mp4", "video/mp4"),
+                List.of("legacy.mov", "video/quicktime"),
+                List.of("legacy.webm", "video/webm"),
+                List.of("legacy.m4v", "video/mp4"),
+                List.of("legacy.ogv", "video/ogg"))) {
+            String name = entry.get(0);
+            String expectedMime = entry.get(1);
+            var req = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/conversations/r/files/30");
+            when(rooms.fileInfo("me", "r", 30L, 0)).thenReturn(new AttachmentInfo(name, "application/octet-stream", data.length));
+            when(rooms.fileChunk("me", "r", 30L, 0, 0L, data.length)).thenReturn(data);
+            var ok = controller.download(req, "r", 30L, false);
+            assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(ok.getHeaders().getContentType().toString()).isEqualTo(expectedMime);
+            assertThat(ok.getHeaders().getFirst(HttpHeaders.ACCEPT_RANGES)).isEqualTo("bytes");
+            assertThat(ok.getHeaders().getContentDisposition().isAttachment()).isTrue();
+            assertThat(bodyBytes(ok)).isEqualTo(data);
+
+            req.setParameter("inline", "true");
+            var inline = controller.download(req, "r", 30L, false);
+            assertThat(inline.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(inline.getHeaders().getContentDisposition().isInline()).isTrue();
+        }
+
+        // Range 206: 单字节 0-0、2 字节探测 0-1、开放段 10-、超长截断 0-999、且 If-None-Match 不覆盖 Range。
+        var info = new AttachmentInfo("clip.mp4", "application/octet-stream", data.length);
+        when(rooms.fileInfo("me", "r", 31L, 0)).thenReturn(info);
+        when(rooms.fileChunk("me", "r", 31L, 0, 0L, 1)).thenReturn("0".getBytes(StandardCharsets.UTF_8));
+        when(rooms.fileChunk("me", "r", 31L, 0, 0L, 2)).thenReturn("01".getBytes(StandardCharsets.UTF_8));
+        when(rooms.fileChunk("me", "r", 31L, 0, 10L, 10)).thenReturn("abcdefghij".getBytes(StandardCharsets.UTF_8));
+        when(rooms.fileChunk("me", "r", 31L, 0, 0L, 20)).thenReturn(data);
+
+        var probe = new org.springframework.mock.web.MockHttpServletRequest();
+        probe.addHeader(HttpHeaders.RANGE, "bytes=0-0");
+        var singleByte = controller.download(probe, "r", 31L, false);
+        assertThat(singleByte.getStatusCode()).isEqualTo(HttpStatus.PARTIAL_CONTENT);
+        assertThat(singleByte.getHeaders().getFirst(HttpHeaders.CONTENT_RANGE)).isEqualTo("bytes 0-0/20");
+        assertThat(singleByte.getHeaders().getContentType().toString()).isEqualTo("video/mp4");
+        assertThat(singleByte.getHeaders().getContentDisposition().isInline()).isTrue();
+        assertThat(new String(bodyBytes(singleByte), StandardCharsets.UTF_8)).isEqualTo("0");
+        String etag = singleByte.getHeaders().getETag();
+
+        var safariProbe = new org.springframework.mock.web.MockHttpServletRequest();
+        safariProbe.addHeader(HttpHeaders.RANGE, "bytes=0-1");
+        safariProbe.addHeader(HttpHeaders.IF_NONE_MATCH, etag);
+        var twoBytes = controller.download(safariProbe, "r", 31L, false);
+        assertThat(twoBytes.getStatusCode()).isEqualTo(HttpStatus.PARTIAL_CONTENT);
+        assertThat(twoBytes.getHeaders().getFirst(HttpHeaders.CONTENT_RANGE)).isEqualTo("bytes 0-1/20");
+        assertThat(new String(bodyBytes(twoBytes), StandardCharsets.UTF_8)).isEqualTo("01");
+
+        var openEnd = new org.springframework.mock.web.MockHttpServletRequest();
+        openEnd.addHeader(HttpHeaders.RANGE, "bytes=10-");
+        var openRes = controller.download(openEnd, "r", 31L, false);
+        assertThat(openRes.getHeaders().getFirst(HttpHeaders.CONTENT_RANGE)).isEqualTo("bytes 10-19/20");
+        assertThat(new String(bodyBytes(openRes), StandardCharsets.UTF_8)).isEqualTo("abcdefghij");
+
+        var clamped = new org.springframework.mock.web.MockHttpServletRequest();
+        clamped.addHeader(HttpHeaders.RANGE, "bytes=0-999");
+        var clampedRes = controller.download(clamped, "r", 31L, false);
+        assertThat(clampedRes.getHeaders().getFirst(HttpHeaders.CONTENT_RANGE)).isEqualTo("bytes 0-19/20");
+        assertThat(clampedRes.getHeaders().getContentLength()).isEqualTo(20L);
+        assertThat(bodyBytes(clampedRes)).isEqualTo(data);
+
+        // 未登录与非成员/已撤回拒绝访问。
+        when(current.id(probe)).thenReturn(null);
+        assertThatThrownBy(() -> controller.download(probe, "r", 31L, false)).isInstanceOf(UnauthorizedException.class);
+        when(current.id(probe)).thenReturn("me");
+        when(rooms.fileInfo("me", "r", 31L, 0)).thenThrow(new NotFoundException("附件不可用"));
+        assertThatThrownBy(() -> controller.download(probe, "r", 31L, false)).isInstanceOf(NotFoundException.class);
+    }
+
     @Test void versionedAvatarsEmitPrivateMaxAgeAndEtag304WithoutLoadingBlob() {
         when(current.id(request)).thenReturn("me");
         when(rooms.memberAvatarVersion("me", "peer")).thenReturn(3L);

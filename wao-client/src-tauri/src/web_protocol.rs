@@ -97,14 +97,172 @@ fn media_cache_dir(root: &Path, profile: &str) -> PathBuf {
     root.join("media-cache").join(profile)
 }
 
+fn parse_byte_range(header: &str, total: usize) -> std::result::Result<(usize, usize), ()> {
+    if total == 0 {
+        return Err(());
+    }
+    let trimmed = header.trim();
+    if trimmed.len() < 6 || !trimmed[..5].eq_ignore_ascii_case("bytes") {
+        return Err(());
+    }
+    let rest = trimmed[5..].trim_start();
+    let Some(spec) = rest.strip_prefix('=') else {
+        return Err(());
+    };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return Err(());
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return Err(());
+    };
+    if start_raw.is_empty() && end_raw.is_empty() {
+        return Err(());
+    }
+    if start_raw.is_empty() {
+        let suffix: usize = end_raw.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        return Ok((start, total - 1));
+    }
+    let start: usize = start_raw.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if end_raw.is_empty() {
+        total - 1
+    } else {
+        end_raw.parse::<usize>().map_err(|_| ())?.min(total - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok((start, end))
+}
+
+fn infer_media_content_type_from_disposition(disposition: &str) -> Option<&'static str> {
+    let mut name = "";
+    for part in disposition.split(';').skip(1) {
+        let p = part.trim();
+        let lower = p.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("filename*=") {
+            let value = &p[p.len() - rest.len()..];
+            let trimmed = value.trim().trim_matches('"');
+            name = trimmed.split_once("''").map(|(_, n)| n).unwrap_or(trimmed);
+            break;
+        }
+        if let Some(rest) = lower.strip_prefix("filename=") {
+            let value = &p[p.len() - rest.len()..];
+            name = value.trim().trim_matches('"');
+        }
+    }
+    let clean = name.trim_matches(|c: char| c.is_control() || c == '"');
+    let (_, ext) = clean.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "ogv" => Some("video/ogg"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "wav" => Some("audio/wav"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "flac" => Some("audio/flac"),
+        _ => None,
+    }
+}
+
+fn resolve_cached_media_content_type(
+    path: &str,
+    stored_ct: &str,
+    disposition: &str,
+    is_range: bool,
+) -> String {
+    let trimmed = stored_ct.trim();
+    if private_version_path(path) && !is_range {
+        return if trimmed.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("application/octet-stream") {
+        if let Some(inferred) = infer_media_content_type_from_disposition(disposition) {
+            return inferred.to_owned();
+        }
+    }
+    if trimmed.is_empty() {
+        "application/octet-stream".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn inline_disposition(disposition: &str) -> String {
+    let trimmed = disposition.trim();
+    if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("attachment") {
+        let rest = &trimmed[10..];
+        if rest.is_empty() || rest.starts_with(';') || rest.starts_with(' ') {
+            return format!("inline{rest}");
+        }
+    }
+    trimmed.to_owned()
+}
+
 fn build_media_response(
+    path: &str,
     bytes: Vec<u8>,
     content_type: &str,
     content_disposition: &str,
+    range_header: Option<&str>,
+    head_only: bool,
 ) -> Result<Reply> {
+    let total = bytes.len();
+    if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+        return match parse_byte_range(raw_range, total) {
+            Ok((start, end)) => {
+                let slice_len = end - start + 1;
+                let ct = resolve_cached_media_content_type(path, content_type, content_disposition, true);
+                let disp = inline_disposition(content_disposition);
+                let mut builder = Response::builder()
+                    .status(206)
+                    .header("Content-Type", ct)
+                    .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Length", slice_len.to_string())
+                    .header("Cache-Control", "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                    .header("X-WAO-Local-Cache", "hit");
+                if !disp.is_empty() {
+                    builder = builder.header("Content-Disposition", disp);
+                }
+                let body = if head_only {
+                    Vec::new()
+                } else {
+                    bytes[start..=end].to_vec()
+                };
+                Ok(builder.body(body)?)
+            }
+            Err(()) => Ok(Response::builder()
+                .status(416)
+                .header("Content-Range", format!("bytes */{total}"))
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Length", "0")
+                .header("Cache-Control", "no-store")
+                .header("X-WAO-Local-Cache", "hit")
+                .body(Vec::new())?),
+        };
+    }
+    let ct = resolve_cached_media_content_type(path, content_type, content_disposition, false);
     let mut builder = Response::builder()
         .status(200)
-        .header("Content-Type", if content_type.is_empty() { "application/octet-stream" } else { content_type })
+        .header("Content-Type", ct)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", total.to_string())
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; sandbox")
@@ -112,7 +270,8 @@ fn build_media_response(
     if !content_disposition.is_empty() {
         builder = builder.header("Content-Disposition", content_disposition);
     }
-    Ok(builder.body(bytes)?)
+    let body = if head_only { Vec::new() } else { bytes };
+    Ok(builder.body(body)?)
 }
 
 fn media_cache_lookup(db: &Connection, path: &str) -> Result<Option<(String, String, String)>> {
@@ -526,7 +685,14 @@ fn forward_request(
     let lookup_request = (chat || dictionary) && lookup::allowed(req.method().as_str(), dest.path());
     let state = app.state::<State>();
     let note = label.starts_with("quick-note-");
-    let media_cache_key = if req.method() == "GET" {
+    let method_is_get = req.method() == "GET";
+    let method_is_head = req.method() == "HEAD";
+    let range_header = req
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let media_cache_key = if method_is_get || method_is_head {
         cacheable_media_key(&dest)
     } else {
         None
@@ -541,14 +707,14 @@ fn forward_request(
         && !lookup_request
         && !(chat
             && !dest.path().contains('%')
-            && ((req.method() == "GET" && dest.path() == "/api/auth/session")
+            && ((method_is_get && dest.path() == "/api/auth/session")
                 || collect_chat_attachment(req.method().as_str(), dest.path())
                 || dest.path() == "/api/conversations"
                 || dest.path().starts_with("/api/conversations/")))
     {
         return Ok((error(403, "此窗口无权访问该资源"), None));
     }
-    let is_legacy_asset_get = req.method() == "GET"
+    let is_legacy_asset_get = method_is_get
         && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"));
     let media_hit = if media_cache_key.is_some() || is_legacy_asset_get {
         let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
@@ -585,7 +751,17 @@ fn forward_request(
         let file_path = media_cache_dir(&cache_root, &cache_profile).join(&sha);
         if let Ok(bytes) = fs::read(&file_path) {
             if !bytes.is_empty() && hash(&bytes) == sha {
-                return Ok((build_media_response(bytes, &ct, &disp)?, None));
+                return Ok((
+                    build_media_response(
+                        dest.path(),
+                        bytes,
+                        &ct,
+                        &disp,
+                        range_header.as_deref(),
+                        method_is_head,
+                    )?,
+                    None,
+                ));
             }
         }
         if let Some(ref key) = media_cache_key {
@@ -647,6 +823,7 @@ fn forward_request(
             "content-type"
                 | "accept"
                 | "range"
+                | "if-range"
                 | "if-match"
                 | "if-none-match"
                 | "if-modified-since"
@@ -661,11 +838,11 @@ fn forward_request(
     remote = remote
         .header("X-WAO-Client-Version", app.package_info().version.to_string())
         .header("X-WAO-Client-Platform", client_platform());
-    let asset = req.method() == "GET"
-        && (path.starts_with("/api/images/") || path.starts_with("/api/files/"));
-    if path.starts_with("/api/materials/files") {
+    let asset = method_is_get
+        && (asset_path.starts_with("/api/images/") || asset_path.starts_with("/api/files/"));
+    if asset_path.starts_with("/api/materials/files") || asset_path.starts_with("/api/files/") {
         remote = remote.timeout(Duration::from_secs(300));
-    } else if req.method() == "GET" && chat_file_path(&path) {
+    } else if (method_is_get || method_is_head) && chat_file_path(&asset_path) {
         remote = remote.timeout(Duration::from_secs(120));
     }
     let response = match remote.body(req.into_body()).send() {
@@ -696,7 +873,8 @@ fn forward_request(
                 | "accept-ranges"
                 | "etag"
                 | "last-modified"
-        ) {
+        ) || (method_is_head && name.as_str() == "content-length")
+        {
             out = out.header(name, value);
         }
     }
@@ -721,10 +899,14 @@ fn forward_request(
         .unwrap_or("")
         .to_string();
     let bytes = response.bytes()?.to_vec();
+    if !method_is_head && !matches!(resp_status.as_u16(), 204 | 304) {
+        out = out.header("Content-Length", bytes.len().to_string());
+    }
     let is_image_path = asset_path.starts_with("/api/images/")
         || asset_path.starts_with("/api/reference-images/");
     let lower_ct = resp_content_type.trim().to_ascii_lowercase();
-    let should_cache_media = media_cache_key.is_some()
+    let should_cache_media = method_is_get
+        && media_cache_key.is_some()
         && resp_status == reqwest::StatusCode::OK
         && !bytes.is_empty()
         && bytes.len() <= MAX_CACHEABLE_MEDIA_BYTES
@@ -1086,12 +1268,20 @@ mod chat_file_tests {
         assert_eq!(hit.0, sha);
         assert_eq!(hit.1, "image/png");
         let reply = super::build_media_response(
+            path,
             std::fs::read(super::media_cache_dir(root, &profile).join(&hit.0))?,
             &hit.1,
             &hit.2,
+            None,
+            false,
         )?;
         assert_eq!(reply.status().as_u16(), 200);
         assert_eq!(reply.headers().get("x-wao-local-cache").unwrap(), "hit");
+        assert_eq!(reply.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(
+            reply.headers().get("content-length").unwrap(),
+            bytes.len().to_string().as_str()
+        );
         assert_eq!(reply.body(), bytes);
 
         let stats = super::media_cache_stats(root, &profile, &db)?;
@@ -1259,6 +1449,130 @@ mod chat_file_tests {
             _claim: claim,
         };
         assert!(super::persist_media_cache_entry(&foreign_pending)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_media_supports_byte_ranges_head_and_video_mime_resolution() -> super::super::Result<()> {
+        assert_eq!(super::parse_byte_range("bytes=0-0", 16), Ok((0, 0)));
+        assert_eq!(super::parse_byte_range("bytes=0-1", 16), Ok((0, 1)));
+        assert_eq!(super::parse_byte_range("BYTES = 5-10", 16), Ok((5, 10)));
+        assert_eq!(super::parse_byte_range("bytes=10-", 16), Ok((10, 15)));
+        assert_eq!(super::parse_byte_range("bytes=0-999", 16), Ok((0, 15)));
+        assert_eq!(super::parse_byte_range("bytes=-4", 16), Ok((12, 15)));
+        assert_eq!(super::parse_byte_range("bytes=-99", 16), Ok((0, 15)));
+        for invalid in [
+            "bytes=16-",
+            "bytes=10-5",
+            "bytes=-0",
+            "bytes=-",
+            "bytes=0-1,2-3",
+            "items=0-1",
+            "bytes=abc-1",
+        ] {
+            assert!(super::parse_byte_range(invalid, 16).is_err(), "expected invalid: {invalid}");
+        }
+        assert!(super::parse_byte_range("bytes=0-0", 0).is_err());
+
+        let bytes = b"0123456789abcdef".to_vec();
+        let chat_path = "/api/conversations/b38ea07402954070bbbe50dcbdf0d985/files/1";
+        let disp = "attachment; filename=\"clip.mov\"";
+
+        let probe = super::build_media_response(
+            chat_path,
+            bytes.clone(),
+            "application/octet-stream",
+            disp,
+            Some("bytes=0-1"),
+            false,
+        )?;
+        assert_eq!(probe.status().as_u16(), 206);
+        assert_eq!(probe.headers().get("content-type").unwrap(), "video/quicktime");
+        assert_eq!(probe.headers().get("content-range").unwrap(), "bytes 0-1/16");
+        assert_eq!(probe.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(probe.headers().get("content-length").unwrap(), "2");
+        assert!(probe
+            .headers()
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline;"));
+        assert_eq!(probe.body(), b"01");
+
+        let partial = super::build_media_response(
+            chat_path,
+            bytes.clone(),
+            "application/octet-stream",
+            "attachment; filename*=UTF-8''%E6%BC%94%E7%A4%BA.mp4",
+            Some("bytes=5-10"),
+            false,
+        )?;
+        assert_eq!(partial.status().as_u16(), 206);
+        assert_eq!(partial.headers().get("content-type").unwrap(), "video/mp4");
+        assert_eq!(partial.headers().get("content-range").unwrap(), "bytes 5-10/16");
+        assert_eq!(partial.headers().get("content-length").unwrap(), "6");
+        assert_eq!(partial.body(), b"56789a");
+
+        let head = super::build_media_response(
+            chat_path,
+            bytes.clone(),
+            "video/mp4",
+            disp,
+            Some("bytes=0-0"),
+            true,
+        )?;
+        assert_eq!(head.status().as_u16(), 206);
+        assert_eq!(head.headers().get("content-length").unwrap(), "1");
+        assert!(head.body().is_empty());
+
+        let invalid = super::build_media_response(
+            chat_path,
+            bytes.clone(),
+            "video/mp4",
+            disp,
+            Some("bytes=16-"),
+            false,
+        )?;
+        assert_eq!(invalid.status().as_u16(), 416);
+        assert_eq!(invalid.headers().get("content-range").unwrap(), "bytes */16");
+        assert_eq!(invalid.headers().get("accept-ranges").unwrap(), "bytes");
+        assert!(invalid.body().is_empty());
+
+        let full = super::build_media_response(
+            chat_path,
+            bytes.clone(),
+            "application/octet-stream",
+            disp,
+            None,
+            false,
+        )?;
+        assert_eq!(full.status().as_u16(), 200);
+        assert_eq!(full.headers().get("content-type").unwrap(), "video/quicktime");
+        assert_eq!(full.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(full.headers().get("content-length").unwrap(), "16");
+        assert!(full
+            .headers()
+            .get("content-disposition")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;"));
+        assert_eq!(full.body(), &bytes);
+
+        let private_path = "/api/materials/files/b38ea07402954070bbbe50dcbdf0d985/versions/1";
+        let private_full = super::build_media_response(
+            private_path,
+            bytes,
+            "application/octet-stream",
+            disp,
+            None,
+            false,
+        )?;
+        assert_eq!(
+            private_full.headers().get("content-type").unwrap(),
+            "application/octet-stream"
+        );
         Ok(())
     }
 }

@@ -6,6 +6,8 @@ import SettingsDialogShell from './SettingsDialogShell.vue'
 import WaoButton from './WaoButton.vue'
 import { apiUploadImage } from '@/api/board'
 import { http } from '@/api/http'
+import { isPlayableVideo } from '@/utils/chatFilePreview'
+import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
 
 const DrawingsView = defineAsyncComponent(() => import('@/views/DrawingsView.vue').then(module => module.default))
 const editing = ref(false), closing = ref(false), closeError = ref('')
@@ -48,6 +50,7 @@ const previewKind = computed(() => {
   const mime = String(attrs.value.mime || '').toLowerCase()
   if (name.endsWith('.docx') || mime.includes('wordprocessingml')) return 'docx'
   if (name.endsWith('.pdf') || mime === 'application/pdf') return 'pdf'
+  if (isPlayableVideo(name, mime)) return 'video'
   if (mime.startsWith('image/')) return 'image'
   if (mime.startsWith('text/') || /\.(txt|md|csv|json|log)$/i.test(name)) return 'text'
   return 'unsupported'
@@ -58,9 +61,10 @@ function closePreview() {
   previewUrl.value = ''; previewText.value = ''
 }
 async function openPreview() {
-  previewOpen.value = true; previewError.value = ''; previewText.value = ''; previewLoading.value = true
+  previewOpen.value = true; previewError.value = ''; previewText.value = ''; previewLoading.value = false
   try {
-    if (previewKind.value === 'unsupported') return
+    if (previewKind.value === 'unsupported' || previewKind.value === 'video') return
+    previewLoading.value = true
     const response = await http.get<Blob>(`/api/files/${encodeURIComponent(attrs.value.id)}/download`, { responseType: 'blob', timeout: 120_000 })
     if (!previewOpen.value) return
     if (previewKind.value === 'docx') {
@@ -168,11 +172,21 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
       <a v-else :href="href" target="_blank" rel="noopener noreferrer">{{ props.editor.isEditable ? '打开' : '确认下载' }}</a>
     </div>
     <audio v-if="props.editor.isEditable && kind === 'mediaCard' && attrs.mime?.startsWith('audio/')" :src="href" controls preload="metadata"></audio>
-    <video v-else-if="props.editor.isEditable && kind === 'mediaCard' && attrs.mime?.startsWith('video/')" :src="href" controls preload="metadata"></video>
+    <video v-else-if="props.editor.isEditable && kind === 'mediaCard' && attrs.mime?.startsWith('video/')" :src="href" controls playsinline preload="metadata"></video>
     <SettingsDialogShell v-if="previewOpen" :title="String(label)" description="附件预览" width="1000px" height="min(760px, calc(100dvh - 32px))" @close="closePreview">
       <div v-if="previewLoading" class="file-preview-state" aria-busy="true"></div>
       <div v-else-if="previewError" class="file-preview-state" role="alert">{{ previewError }} <button type="button" @click="openPreview">重试</button></div>
       <div v-else-if="previewKind === 'unsupported'" class="file-preview-state">此格式暂不支持在线预览，请下载后打开。</div>
+      <VideoPreviewPlayer
+        v-else-if="previewKind === 'video' && attrs.id"
+        :source="`/api/files/${encodeURIComponent(attrs.id)}/stream`"
+        :name="String(label)"
+        :media-type="String(attrs.mime || '')"
+      >
+        <template #fallback-actions>
+          <a :href="`/api/files/${encodeURIComponent(attrs.id)}/download`" download>下载原文件</a>
+        </template>
+      </VideoPreviewPlayer>
       <pre v-else-if="previewKind === 'text' || previewKind === 'docx'" class="file-preview-text">{{ previewText || '文件没有可显示的文字' }}</pre>
       <img v-else-if="previewKind === 'image' && previewUrl" class="file-preview-image" :src="previewUrl" :alt="String(label)" />
       <iframe v-else-if="previewUrl" class="file-preview-frame" :src="previewUrl" :title="String(label)" sandbox="allow-scripts allow-same-origin"></iframe>

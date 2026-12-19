@@ -2,7 +2,6 @@ package cn.wayuwa.wao.controller;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import cn.wayuwa.wao.auth.AuthSessionManager;
 import cn.wayuwa.wao.auth.CurrentMember;
@@ -242,40 +241,16 @@ public class FileController {
                 .contentLength(body.length)
                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline()
                         .filename(entity.getName(), StandardCharsets.UTF_8).build().toString())
                 .body(body);
     }
 
     private static MediaType playableMediaType(FileBlobEntity entity) {
-        String contentType = entity.getContentType() == null ? "" : entity.getContentType().trim().toLowerCase(Locale.ROOT);
-        if (contentType.startsWith("audio/")) {
-            try {
-                return MediaType.parseMediaType(contentType);
-            } catch (IllegalArgumentException ignored) {
-                // 上传端给出损坏 MIME 时继续按扩展名识别，不能把播放器变成 500。
-            }
-        }
-        if (contentType.startsWith("video/")) {
-            try {
-                return MediaType.parseMediaType(contentType);
-            } catch (IllegalArgumentException ignored) {
-                // 与音频一致，损坏 MIME 继续按扩展名识别。
-            }
-        }
-        String name = entity.getName() == null ? "" : entity.getName().toLowerCase(Locale.ROOT);
-        if (name.endsWith(".mp3")) return MediaType.parseMediaType("audio/mpeg");
-        if (name.endsWith(".m4a")) return MediaType.parseMediaType("audio/mp4");
-        if (name.endsWith(".aac")) return MediaType.parseMediaType("audio/aac");
-        if (name.endsWith(".wav")) return MediaType.parseMediaType("audio/wav");
-        if (name.endsWith(".ogg") || name.endsWith(".oga") || name.endsWith(".opus")) {
-            return MediaType.parseMediaType("audio/ogg");
-        }
-        if (name.endsWith(".flac")) return MediaType.parseMediaType("audio/flac");
-        if (name.endsWith(".mp4") || name.endsWith(".m4v")) return MediaType.parseMediaType("video/mp4");
-        if (name.endsWith(".mov")) return MediaType.parseMediaType("video/quicktime");
-        if (name.endsWith(".webm")) return contentType.startsWith("video/")
-                ? MediaType.parseMediaType("video/webm") : MediaType.parseMediaType("audio/webm");
+        MediaType resolved = HttpMediaHeaders.resolvePlayableMediaType(entity.getContentType(), entity.getName());
+        if (resolved != null) return resolved;
         throw new BadRequestException("该文件不是可播放的音频或视频");
     }
 

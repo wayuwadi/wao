@@ -54,7 +54,7 @@ export async function searchDocument(
   signal: AbortSignal,
 ): Promise<MaterialMatches> {
   const kind = documentKind(item)
-  if (kind === 'other') throw new Error('格式不支持正文查找')
+  if (kind === 'other' || kind === 'video') throw new Error('格式不支持正文查找')
   if ((item.bytes || 0) > maxSize) throw new Error('文件超过 32 MB')
   const file = await materialBlob(item, signal)
   signal.throwIfAborted()

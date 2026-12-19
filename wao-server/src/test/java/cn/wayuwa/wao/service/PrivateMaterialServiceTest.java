@@ -138,4 +138,69 @@ class PrivateMaterialServiceTest {
         assertEquals("first.txt",files.read("owner",id,1).name());
         assertThrows(NotFoundException.class,()->shares.open(token));
     }
+
+    @Test void streamSupportsAuthRangeAndVideoMimeWithoutChangingDownloadEndpoint() throws Exception {
+        byte[] content = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        var video = files.upload("owner", null, 0,
+                new MockMultipartFile("file", "demo.mov", "application/octet-stream", content));
+        var sessions = new AuthSessionManager(null) {
+            @Override public String currentAccountId(jakarta.servlet.http.HttpServletRequest request) {
+                return request.getHeader("X-Test-User");
+            }
+        };
+        var current = new CurrentMember(sessions, null) {
+            @Override public String id(jakarta.servlet.http.HttpServletRequest request) {
+                String user = request.getHeader("X-Test-User");
+                if (user == null) throw new cn.wayuwa.wao.common.UnauthorizedException("请先登录");
+                return user;
+            }
+        };
+        var tickets = new DownloadTicketService(new FileSettingsService(null) {
+            @Override public boolean captchaEnabled() { return false; }
+        });
+        var api = MockMvcBuilders.standaloneSetup(new PrivateMaterialController(current, files, shares, tickets))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String streamPath = "/api/materials/files/" + video.id() + "/versions/1/stream";
+        String txtStreamPath = "/api/materials/files/" + id + "/versions/1/stream";
+
+        api.perform(get(streamPath)).andExpect(status().isUnauthorized());
+        api.perform(get(streamPath).header("X-Test-User", "other")).andExpect(status().isNotFound());
+        api.perform(get(txtStreamPath).header("X-Test-User", "owner")).andExpect(status().isBadRequest());
+
+        api.perform(get(streamPath).header("X-Test-User", "owner"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "video/quicktime"))
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("inline")))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().bytes(content));
+
+        api.perform(get(streamPath).header("X-Test-User", "owner").header("Range", "bytes=0-0"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 0-0/16"))
+                .andExpect(content().bytes("0".getBytes(StandardCharsets.UTF_8)));
+
+        api.perform(get(streamPath).header("X-Test-User", "owner").header("Range", "bytes=4-7"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 4-7/16"))
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("inline")))
+                .andExpect(content().bytes("4567".getBytes(StandardCharsets.UTF_8)));
+
+        api.perform(get(streamPath).header("X-Test-User", "owner").header("Range", "bytes=-3"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 13-15/16"))
+                .andExpect(content().bytes("def".getBytes(StandardCharsets.UTF_8)));
+
+        api.perform(get(streamPath).header("X-Test-User", "owner").header("Range", "bytes=16-"))
+                .andExpect(status().isRequestedRangeNotSatisfiable())
+                .andExpect(header().string("Content-Range", "bytes */16"))
+                .andExpect(header().string("Accept-Ranges", "bytes"));
+
+        // 原有下载接口保持 application/octet-stream 与 attachment 不变。
+        api.perform(get("/api/materials/files/" + video.id() + "/versions/1").header("X-Test-User", "owner"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "application/octet-stream"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment")));
+    }
 }

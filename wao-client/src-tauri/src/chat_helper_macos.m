@@ -93,6 +93,7 @@ static NSString *JsonStringLiteral(NSString *value) {
         if ([lower isEqualToString:@"content-type"] ||
             [lower isEqualToString:@"accept"] ||
             [lower isEqualToString:@"range"] ||
+            [lower isEqualToString:@"if-range"] ||
             [lower isEqualToString:@"if-match"] ||
             [lower isEqualToString:@"if-none-match"] ||
             [lower isEqualToString:@"if-modified-since"] ||
@@ -134,17 +135,22 @@ static NSString *JsonStringLiteral(NSString *value) {
         }
         NSHTTPURLResponse *httpResp = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
         NSInteger statusCode = httpResp ? httpResp.statusCode : 500;
+        BOOL isHead = [[forward.HTTPMethod uppercaseString] isEqualToString:@"HEAD"];
         NSMutableDictionary *headers = [NSMutableDictionary dictionary];
         if (httpResp) {
             [httpResp.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
                 (void)stop;
                 if ([key isKindOfClass:[NSString class]] && [obj isKindOfClass:[NSString class]]) {
                     NSString *lower = ((NSString *)key).lowercaseString;
-                    if (![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"connection"] && ![lower isEqualToString:@"transfer-encoding"]) {
+                    if (![lower isEqualToString:@"connection"] && ![lower isEqualToString:@"transfer-encoding"] &&
+                        (isHead || ![lower isEqualToString:@"content-length"])) {
                         headers[(NSString *)key] = (NSString *)obj;
                     }
                 }
             }];
+        }
+        if (!isHead && statusCode != 204 && statusCode != 304) {
+            headers[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)data.length];
         }
         if (!headers[@"Content-Type"] && !headers[@"content-type"]) {
             headers[@"Content-Type"] = @"application/octet-stream";
