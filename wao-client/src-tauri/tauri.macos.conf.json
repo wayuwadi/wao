@@ -26,6 +26,9 @@
     }],
     "createUpdaterArtifacts": false,
     "targets": ["app", "dmg"],
-    "icon": ["icons/icon-macos.png", "icons/icon-macos.icns"]
+    "icon": ["icons/icon-macos.png", "icons/icon-macos.icns"],
+    "resources": {
+      "resources/sounds/bloop.aiff": "bloop.aiff"
+    }
   }
 }

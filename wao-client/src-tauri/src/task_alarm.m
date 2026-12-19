@@ -4,6 +4,7 @@
 
 // macOS normally suppresses banners for the foreground application.
 extern void wao_open_chat_alert(const char *scope, const char *room);
+extern UNNotificationSound *wao_notification_sound_for_center(void);
 @interface WAOAlarmDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 @implementation WAOAlarmDelegate
@@ -96,7 +97,7 @@ int wao_chat_alert(const char *scope, const char *room, const char *title) {
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = [NSString stringWithUTF8String:title];
         content.body = @"收到新消息";
-        content.sound = UNNotificationSound.defaultSound;
+        content.sound = wao_notification_sound_for_center();
         content.userInfo = @{@"scope": @(scope), @"room": @(room)};
         NSString *key = [NSString stringWithFormat:@"chat.%s.%s", scope, room];
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
@@ -164,7 +165,7 @@ static NSDictionary *alarms(UNUserNotificationCenter *center, NSString *scope, N
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = [input[@"child"] isEqual:@YES] ? @"子任务闹钟" : @"任务闹钟";
     content.body = title;
-    content.sound = UNNotificationSound.defaultSound;
+    content.sound = wao_notification_sound_for_center();
     content.userInfo = @{@"at": at};
     UNTimeIntervalNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:delay repeats:NO];
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:trigger];

@@ -42,6 +42,9 @@ mod screenshot;
 #[path = "eventkit.rs"]
 mod eventkit;
 
+#[path = "notification_sound.rs"]
+mod notification_sound;
+
 #[cfg(windows)]
 #[path = "windows_screenshot.rs"]
 mod windows_screenshot;
@@ -2163,6 +2166,8 @@ pub fn run() {
             eventkit::mac_calendar_list_calendars,
             eventkit::mac_calendar_list_events,
             eventkit::mac_calendar_open_settings,
+            notification_sound::play_notification_sound,
+            notification_sound::set_notification_sound_preference,
         ])
         .setup(|app| {
             use tauri::{menu::MenuBuilder, tray::TrayIconBuilder};

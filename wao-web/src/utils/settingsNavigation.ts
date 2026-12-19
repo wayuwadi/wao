@@ -77,6 +77,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['surface', 'common', '工作区底色', '背景色 雾蓝灰 中性灰 外观'],
   ['layout', 'common', '页面布局', '外观 统一外框 铺满 居中 页面宽度 宽屏'],
   ['controls', 'common', '界面控件风格', '极简 详细 标签 样式'],
+  ['notification-sound', 'common', '通知声音', '提示音 布洛普 bloop 音量 静音 桌面通知 警报 玻璃 啵 叮咚 叮当'],
   ['quiet', 'appearance', '安静陪伴', '暂停 互动 关闭伙伴'],
   ['celebration', 'appearance', '庆祝动画', '纸屑 完成任务 创建项目'],
   ['week-start', 'calendar', '每周起始日', '一周开始 星期一 星期日 周一 周日 本周 周起始日 日历'],

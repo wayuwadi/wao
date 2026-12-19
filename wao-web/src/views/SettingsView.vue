@@ -7,6 +7,7 @@ import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
 import NoteDiscoveryPreference from '@/components/notes/NoteDiscoveryPreference.vue'
 import PageLayoutPreference from '@/components/settings/PageLayoutPreference.vue'
+import NotificationSoundPreference from '@/components/settings/NotificationSoundPreference.vue'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import { usePresence } from '@/stores/presence'
 import type { PresenceMode } from '@/api/presence'
@@ -672,6 +673,7 @@ async function bindFeishu() {
                 </template>
               </div>
 
+              <NotificationSoundPreference data-field="notification-sound" />
               <p class="pref-desc language-boundary">界面当前仅提供完整的简体中文版本。</p>
             </template>
             <template v-else-if="section.id === 'appearance'">

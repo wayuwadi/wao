@@ -5,6 +5,7 @@ import type { UrgentNotice } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { desktopHost } from '@/utils/desktopHost'
+import { playNotificationSound } from '@/utils/notificationSound'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
@@ -19,6 +20,7 @@ const inFront = ref(false)
 const busy = ref(false)
 const issue = ref('')
 const deliveredHere = new Set<string>()
+const chimedHere = new Set<string>()
 
 function focusChanged() {
   inFront.value = !document.hidden && document.hasFocus()
@@ -60,12 +62,20 @@ async function confirm(open: boolean) {
 watch(scope, () => {
   issue.value = ''
   deliveredHere.clear()
+  chimedHere.clear()
 })
 watch([notice, inFront], ([item, foreground]) => {
-  if (!item || foreground || !scope.value) return
+  if (!item || !scope.value) return
+  const id = item.roomId + ':' + item.seq
+  if (foreground) {
+    if (!chimedHere.has(id)) {
+      chimedHere.add(id)
+      void playNotificationSound()
+    }
+    return
+  }
   const account = scope.value
   const key = 'wao.im.urgent.' + account
-  const id = item.roomId + ':' + item.seq
   const deliver = async () => {
     if (scope.value !== account || inFront.value || notice.value?.roomId !== item.roomId
       || notice.value.seq !== item.seq || deliveredHere.has(id)) return
@@ -80,8 +90,9 @@ watch([notice, inFront], ([item, foreground]) => {
     try {
       if (host?.notifyCommunication) await host.notifyCommunication(item.roomId, title)
       else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const banner = new Notification(title, { body: '打开 WAO 查看并确认', tag: key })
+        const banner = new Notification(title, { body: '打开 WAO 查看并确认', tag: key, silent: true })
         banner.onclick = () => { window.focus(); void router.push(target(item)); banner.close() }
+        void playNotificationSound()
       } else return
     } catch { return }
     if (scope.value !== account) return

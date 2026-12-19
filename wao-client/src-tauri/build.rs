@@ -13,6 +13,8 @@ fn main() {
         println!("cargo:rerun-if-changed=src/close_tab_mac.m");
         println!("cargo:rerun-if-changed=src/drawing-frame.html");
         println!("cargo:rerun-if-changed=src/task_alarm.m");
+        println!("cargo:rerun-if-changed=src/notification_sound_mac.m");
+        println!("cargo:rerun-if-changed=resources/sounds/bloop.aiff");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rerun-if-changed=src/eventkit_mac.m");
         println!("cargo:rustc-link-lib=framework=EventKit");
@@ -33,6 +35,7 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
         cc::Build::new()
             .file("src/task_alarm.m")
+            .file("src/notification_sound_mac.m")
             .file("src/eventkit_mac.m")
             .file("src/unlock.m")
             .file("src/presence_mac.m")

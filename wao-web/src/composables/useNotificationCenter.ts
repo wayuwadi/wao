@@ -13,6 +13,7 @@ import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { publishNotificationSnapshot, notificationSnapshot } from '@/composables/notificationSnapshot'
+import { playNotificationSound } from '@/utils/notificationSound'
 
 export const NOTIFICATION_EVENT_META: Record<
   NotificationEvent['type'],
@@ -147,7 +148,7 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
         if (session.currentUser.id !== member) return false
         if (value === null) return true
         const previous = snapshot.value
-        if (previous && window.waoDesktop?.notifyCommentMention) {
+        if (previous) {
           const seen = new Set(previous.events.map((event) => event.id))
           const newest = previous.events[0]?.occurredAt
           if (
@@ -161,7 +162,11 @@ export function useNotificationCenter(options: { onNavigate?: () => void } = {})
                 (!value.readAt || event.occurredAt > value.readAt),
             )
           ) {
-            void window.waoDesktop.notifyCommentMention().catch(() => {})
+            if (window.waoDesktop?.notifyCommentMention) {
+              void window.waoDesktop.notifyCommentMention().catch(() => {})
+            } else {
+              void playNotificationSound()
+            }
           }
         }
         if (previous && value.readAt !== previous.readAt) {

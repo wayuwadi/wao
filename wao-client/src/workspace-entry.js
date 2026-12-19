@@ -100,6 +100,8 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     pinClipboard: pinDesktopClipboard,
     screenshotPermissions: getDesktopScreenshotPermissions,
     openScreenshotPermissions: openDesktopScreenshotPermissions,
+    playNotificationSound: (sound, volume) => invoke('play_notification_sound', { sound, volume }),
+    syncNotificationSoundPreference: (sound, volume) => invoke('set_notification_sound_preference', { sound, volume }),
   }
   const target = new URLSearchParams()
   const room = params.get('room')

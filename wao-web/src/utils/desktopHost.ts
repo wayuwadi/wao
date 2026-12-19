@@ -96,6 +96,8 @@ declare global {
       setCommunicationUnread?(count: number, room?: string, message?: number): void
       notifyCommentMention?(): Promise<void>
       notifyCommunication?(room: string, title: string): Promise<void>
+      playNotificationSound?(sound: string, volume: number): Promise<void>
+      syncNotificationSoundPreference?(sound: string, volume: number): Promise<void>
       open(args: { profile: string } | {
         email: string
         password?: string

@@ -1908,6 +1908,10 @@ defineExpose({
   },
   notifyCommentMention: () => call("notify_communication", { room: "mentions", title: "WAO · 有人在任务评论中提到了你" }),
   notifyCommunication: (room: string, title: string) => call("notify_communication", { room, title }),
+  playNotificationSound: (sound: string, volume: number) =>
+    invoke<void>("play_notification_sound", { sound, volume }),
+  syncNotificationSoundPreference: (sound: string, volume: number) =>
+    invoke<void>("set_notification_sound_preference", { sound, volume }),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
     return localPreview(rows.value, member, domain, localFirst.value);

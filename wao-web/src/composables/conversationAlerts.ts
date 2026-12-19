@@ -4,6 +4,7 @@ import type { Room } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { desktopHost } from '@/utils/desktopHost'
+import { playNotificationSound } from '@/utils/notificationSound'
 
 export function newUnreadRooms(rooms: Room[], previous: Room[]) {
   const known = new Map(previous.map(room => [room.id, room]))
@@ -49,8 +50,9 @@ export function useConversationAlerts() {
             try { await host.notifyCommunication(room.id, title); return } catch { /* 系统通知失败时不弹出应用内条幅。 */ }
           } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
             try {
-              const banner = new Notification(title, { body: '收到新消息', tag: key })
+              const banner = new Notification(title, { body: '收到新消息', tag: key, silent: true })
               banner.onclick = () => { window.focus(); void open(); banner.close() }
+              void playNotificationSound()
               return
             } catch { /* Some browsers only support service-worker notifications. */ }
           }

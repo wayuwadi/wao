@@ -3,6 +3,7 @@ import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { desktopHost } from '@/utils/desktopHost'
+import { playNotificationSound } from '@/utils/notificationSound'
 import { toast, dismissToast } from './toast'
 
 type Items = Record<string, number>
@@ -198,6 +199,7 @@ function createAlarms() {
       removing.add(token)
       void update({ key, at: 0, expected: at, title: '', child: !!subId }).then(done => {
         if (done && !closed && !systemAlarm && !target(key).closed) {
+          void playNotificationSound()
           notices.add(toast('闹钟 · ' + title, 'ri-alarm-line', {
             duration: 0, action: { label: '打开任务', run: () => ui.openTask(taskId, subId ?? undefined) },
           }))
