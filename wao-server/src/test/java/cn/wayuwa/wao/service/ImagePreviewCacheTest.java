@@ -43,6 +43,24 @@ class ImagePreviewCacheTest {
         assertThat(cache.get(key("b"))).isNull();
     }
 
+    @Test
+    void invalidatesChatAttachmentKeysByPrefixAndReclaimsBytes() {
+        var cache = new ImagePreviewCache(12, 10);
+        var k0 = ImagePreviewCache.Key.chatAttachment("room-1", 7L, 0, "image/jpeg", 200_000L);
+        var k1 = ImagePreviewCache.Key.chatAttachment("room-1", 7L, 1, "image/png", 200_000L);
+        var other = ImagePreviewCache.Key.chatAttachment("room-1", 8L, 0, "image/jpeg", 200_000L);
+        cache.put(k0, preview(4));
+        cache.put(k1, preview(4));
+        cache.put(other, preview(4));
+        cache.invalidateByPrefix("chat:room-1:7:");
+        assertThat(cache.get(k0)).isNull();
+        assertThat(cache.get(k1)).isNull();
+        assertThat(cache.get(other)).isNotNull();
+        cache.put(key("after"), preview(8));
+        assertThat(cache.get(other)).isNotNull();
+        assertThat(cache.get(key("after"))).isNotNull();
+    }
+
     private static ImageService.Preview preview(int size) { return new ImageService.Preview("image/png", new byte[size]); }
     private static ImagePreviewCache.Key key(String id) {
         var entity = new ImageBlobEntity(); entity.setId(id);

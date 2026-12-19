@@ -140,18 +140,7 @@ public class ImageController {
 
     /** RFC 7232 弱比较匹配 If-None-Match（支持多 ETag 列表、W/ 弱标签及通配符 *）。 */
     static boolean matchesIfNoneMatch(String header, String currentEtag) {
-        if (header == null || header.isBlank() || currentEtag == null || currentEtag.isBlank()) return false;
-        String normalizedCurrent = stripWeakPrefix(currentEtag.trim());
-        for (String token : header.split(",")) {
-            String candidate = token.trim();
-            if ("*".equals(candidate)) return true;
-            if (normalizedCurrent.equals(stripWeakPrefix(candidate))) return true;
-        }
-        return false;
-    }
-
-    private static String stripWeakPrefix(String etag) {
-        return etag.startsWith("W/") || etag.startsWith("w/") ? etag.substring(2).trim() : etag;
+        return HttpMediaHeaders.matchesIfNoneMatch(header, currentEtag);
     }
 
     @DeleteMapping("/{id}")

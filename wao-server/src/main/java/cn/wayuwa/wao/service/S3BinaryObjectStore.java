@@ -1,6 +1,9 @@
 package cn.wayuwa.wao.service;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.file.Path;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -58,8 +61,22 @@ public class S3BinaryObjectStore implements BinaryObjectStore, AutoCloseable {
                 RequestBody.fromBytes(bytes));
     }
 
+    @Override public void put(String key, Path file, long contentLength, String sha256, String contentType) {
+        if (sha256 == null || !key.endsWith("/" + sha256)) {
+            throw new IllegalArgumentException("Object key does not match sha256");
+        }
+        client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType)
+                        .contentLength(contentLength)
+                        .metadata(java.util.Map.of("sha256", sha256)).build(),
+                RequestBody.fromFile(file));
+    }
+
     @Override public byte[] get(String key) {
         return client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
+    }
+
+    @Override public InputStream openStream(String key) {
+        return client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
     }
 
     @Override public byte[] getRange(String key, long start, long end) {
@@ -74,6 +91,20 @@ public class S3BinaryObjectStore implements BinaryObjectStore, AutoCloseable {
             throw new IllegalStateException("S3 object range response is incomplete");
         }
         return bytes;
+    }
+
+    @Override public InputStream openRangeStream(String key, long start, long end) {
+        if (start < 0 || end < start) throw new IllegalArgumentException("Invalid object range");
+        var response = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key)
+                .range("bytes=" + start + "-" + end).build());
+        String expectedHash = key.substring(key.lastIndexOf('/') + 1);
+        if (response.response().contentRange() == null
+                || !response.response().contentRange().startsWith("bytes " + start + "-" + end + "/")
+                || !expectedHash.equals(response.response().metadata().get("sha256"))) {
+            try { response.close(); } catch (IOException ignored) { }
+            throw new IllegalStateException("S3 object range response is incomplete");
+        }
+        return response;
     }
 
     @Override public void close() { client.close(); }

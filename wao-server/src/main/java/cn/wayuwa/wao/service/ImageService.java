@@ -63,21 +63,27 @@ public class ImageService {
     private final ContentService content;
     private final FileSettingsService settings;
     private final BinaryObjectStore objects;
-    private final ImagePreviewCache previewCache = new ImagePreviewCache();
+    private final ImagePreviewCache previewCache;
     private final Object[] previewLocks = java.util.stream.IntStream.range(0, 16)
             .mapToObj(ignored -> new Object()).toArray();
 
     public ImageService(ImageBlobMapper mapper, ContentService content, FileSettingsService settings) {
-        this(mapper, content, settings, new DisabledBinaryObjectStore());
+        this(mapper, content, settings, new DisabledBinaryObjectStore(), new ImagePreviewCache());
+    }
+
+    public ImageService(ImageBlobMapper mapper, ContentService content, FileSettingsService settings,
+            BinaryObjectStore objects) {
+        this(mapper, content, settings, objects, new ImagePreviewCache());
     }
 
     @Autowired
     public ImageService(ImageBlobMapper mapper, ContentService content, FileSettingsService settings,
-            BinaryObjectStore objects) {
+            BinaryObjectStore objects, ImagePreviewCache previewCache) {
         this.mapper = mapper;
         this.content = content;
         this.settings = settings;
         this.objects = objects;
+        this.previewCache = previewCache;
     }
 
     /**

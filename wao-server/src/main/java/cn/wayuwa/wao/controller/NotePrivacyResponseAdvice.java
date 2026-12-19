@@ -17,8 +17,8 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 public class NotePrivacyResponseAdvice implements ResponseBodyAdvice<Object> {
     private static final Pattern PUBLIC_SHARES_PATH =
             Pattern.compile("/api/(?:docs|drawings)/[^/]+/public-shares(?:/[^/]+)?");
-    private static final Pattern READONLY_IMAGE_PATH =
-            Pattern.compile("/api/images/[^/]+/(?:raw|preview)");
+    private static final Pattern READONLY_REVALIDATED_ASSET_PATH =
+            Pattern.compile("/api/(?:images/[^/]+/(?:raw|preview)|files/[^/]+/download)");
 
     @Override
     public boolean supports(MethodParameter parameter, Class<? extends HttpMessageConverter<?>> converter) {
@@ -32,11 +32,11 @@ public class NotePrivacyResponseAdvice implements ResponseBodyAdvice<Object> {
         boolean privateNoteAsset = request instanceof ServletServerHttpRequest servlet
                 && Boolean.TRUE.equals(servlet.getServletRequest().getAttribute("wao.private-note-asset"));
         if (path.startsWith("/api/share/") || PUBLIC_SHARES_PATH.matcher(path).matches() || privateNoteAsset) {
-            boolean revalidatedPrivateImage = privateNoteAsset
+            boolean revalidatedPrivateAsset = privateNoteAsset
                     && "GET".equalsIgnoreCase(request.getMethod().name())
-                    && READONLY_IMAGE_PATH.matcher(path).matches()
+                    && READONLY_REVALIDATED_ASSET_PATH.matcher(path).matches()
                     && response.getHeaders().getETag() != null;
-            String cacheControl = revalidatedPrivateImage ? "private, no-cache" : "private, no-store";
+            String cacheControl = revalidatedPrivateAsset ? "private, no-cache" : "private, no-store";
             // MVC 写头时可能追加到拦截器已设置的 Servlet 响应，须同步覆盖底层旧值且避免重复写出同名头。
             if (response instanceof ServletServerHttpResponse servletResponse) {
                 var raw = servletResponse.getServletResponse();

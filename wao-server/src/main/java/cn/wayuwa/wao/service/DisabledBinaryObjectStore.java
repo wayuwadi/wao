@@ -1,5 +1,7 @@
 package cn.wayuwa.wao.service;
 
+import java.io.InputStream;
+import java.nio.file.Path;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -12,7 +14,13 @@ public class DisabledBinaryObjectStore implements BinaryObjectStore {
     @Override public void put(String key, byte[] bytes, String contentType) {
         throw new IllegalStateException("Object storage writes are disabled");
     }
+    @Override public void put(String key, Path file, long contentLength, String sha256, String contentType) {
+        throw new IllegalStateException("Object storage writes are disabled");
+    }
     @Override public byte[] get(String key) {
+        throw new IllegalStateException("Object storage reads are disabled");
+    }
+    @Override public InputStream openStream(String key) {
         throw new IllegalStateException("Object storage reads are disabled");
     }
 }

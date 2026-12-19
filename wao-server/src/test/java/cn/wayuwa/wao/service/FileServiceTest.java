@@ -51,25 +51,144 @@ class FileServiceTest {
     }
 
     @Test
-    void s3UploadAndReadKeepPrivateDownloadContractWithoutMysqlBody() {
+    void s3UploadAndReadKeepPrivateDownloadContractWithoutMysqlBody() throws Exception {
         defaultLimit();
         BinaryObjectStore objects = mock(BinaryObjectStore.class);
         when(objects.writesEnabled()).thenReturn(true);
         FileService s3 = new FileService(mapper, settings, objects);
         byte[] bytes = "file-body".getBytes();
+        String expectedHash = ImageService.sha256(bytes);
 
         var item = s3.upload(new MockMultipartFile("file", "a.pdf", "application/pdf", bytes), "wg");
 
         ArgumentCaptor<FileBlobEntity> saved = ArgumentCaptor.forClass(FileBlobEntity.class);
         verify(mapper).insert(saved.capture());
         assertThat(saved.getValue().getContent()).isNull();
-        assertThat(saved.getValue().getObjectKey()).startsWith("files/" + item.id() + "/");
-        verify(objects).put(saved.getValue().getObjectKey(), bytes, "application/pdf");
+        assertThat(saved.getValue().getContentHash()).isEqualTo(expectedHash);
+        assertThat(saved.getValue().getObjectKey()).isEqualTo("files/" + item.id() + "/" + expectedHash);
+        verify(objects).put(org.mockito.ArgumentMatchers.eq(saved.getValue().getObjectKey()),
+                any(java.nio.file.Path.class), org.mockito.ArgumentMatchers.eq((long) bytes.length),
+                org.mockito.ArgumentMatchers.eq(expectedHash), org.mockito.ArgumentMatchers.eq("application/pdf"));
         when(mapper.findMeta(item.id())).thenReturn(saved.getValue());
-        when(objects.get(saved.getValue().getObjectKey())).thenReturn(bytes);
-        assertThat(s3.raw(item.id()).getContent()).isEqualTo(bytes);
+        when(objects.openStream(saved.getValue().getObjectKey())).thenReturn(new java.io.ByteArrayInputStream(bytes));
+        var resource = s3.openResource(saved.getValue());
+        try (var in = resource.getInputStream()) {
+            assertThat(in.readAllBytes()).isEqualTo(bytes);
+        }
+        assertThat(resource.contentLength()).isEqualTo(bytes.length);
+        verify(objects, never()).get(saved.getValue().getObjectKey());
         verify(mapper, never()).selectById(item.id());
         assertThat(item.link()).isEqualTo("/api/files/" + item.id() + "/download");
+    }
+
+    @Test
+    void uploadStreamsWithoutCallingGetBytesAndCleansStagedTempFile() throws Exception {
+        defaultLimit();
+        BinaryObjectStore objects = mock(BinaryObjectStore.class);
+        when(objects.writesEnabled()).thenReturn(true);
+        java.util.concurrent.atomic.AtomicReference<java.nio.file.Path> stagedPath = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<byte[]> uploadedBytes = new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            java.nio.file.Path path = invocation.getArgument(1);
+            stagedPath.set(path);
+            uploadedBytes.set(java.nio.file.Files.readAllBytes(path));
+            return null;
+        }).when(objects).put(org.mockito.ArgumentMatchers.anyString(), any(java.nio.file.Path.class),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString());
+
+        byte[] payload = "streaming-upload-body".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var streamOnlyFile = mock(org.springframework.web.multipart.MultipartFile.class);
+        when(streamOnlyFile.isEmpty()).thenReturn(false);
+        when(streamOnlyFile.getSize()).thenReturn((long) payload.length);
+        when(streamOnlyFile.getOriginalFilename()).thenReturn("big.bin");
+        when(streamOnlyFile.getContentType()).thenReturn("application/octet-stream");
+        when(streamOnlyFile.getInputStream()).thenReturn(new java.io.ByteArrayInputStream(payload));
+        when(streamOnlyFile.getBytes()).thenThrow(new AssertionError("must not call getBytes()"));
+
+        FileService s3 = new FileService(mapper, settings, objects);
+        s3.upload(streamOnlyFile, "wg");
+
+        assertThat(uploadedBytes.get()).isEqualTo(payload);
+        assertThat(stagedPath.get()).isNotNull();
+        assertThat(java.nio.file.Files.exists(stagedPath.get())).isFalse();
+        verify(streamOnlyFile, never()).getBytes();
+    }
+
+    @Test
+    void openResourceFallsBackToMysqlCopyWhenS3StreamFails() throws Exception {
+        BinaryObjectStore objects = mock(BinaryObjectStore.class);
+        FileService s3 = new FileService(mapper, settings, objects);
+        FileBlobEntity metadata = new FileBlobEntity();
+        metadata.setId("f-stream");
+        metadata.setName("a.bin");
+        metadata.setByteSize(8L);
+        metadata.setObjectKey("files/f-stream/hash");
+        FileBlobEntity retained = new FileBlobEntity();
+        retained.setId("f-stream");
+        retained.setContent("retained".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(mapper.selectById("f-stream")).thenReturn(retained);
+        when(objects.openStream(metadata.getObjectKey())).thenThrow(new IllegalStateException("offline"));
+
+        var resource = s3.openResource(metadata);
+        try (var in = resource.getInputStream()) {
+            assertThat(in.readAllBytes()).isEqualTo("retained".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        retained.setContent(null);
+        assertThatThrownBy(() -> s3.openResource(metadata))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("503");
+    }
+
+    @Test
+    void jdbcStreamingUploadReplaceAndDownloadWorkOnH2WithoutWholeByteArray() throws Exception {
+        var ds = new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+        jdbc.execute("""
+                CREATE TABLE file_blob (
+                  id VARCHAR(64) PRIMARY KEY,
+                  name VARCHAR(255) NOT NULL,
+                  display_name VARCHAR(255),
+                  content_type VARCHAR(160) NOT NULL,
+                  byte_size BIGINT NOT NULL,
+                  created_by VARCHAR(64),
+                  project_id VARCHAR(64),
+                  created_at TIMESTAMP NOT NULL,
+                  content LONGBLOB,
+                  object_key VARCHAR(255),
+                  content_hash VARCHAR(64)
+                )
+                """);
+        defaultLimit();
+        var jdbcService = new FileService(mapper, settings, new DisabledBinaryObjectStore());
+        org.springframework.test.util.ReflectionTestUtils.setField(jdbcService, "dataSource", ds);
+        org.springframework.test.util.ReflectionTestUtils.setField(jdbcService, "jdbcTemplate", jdbc);
+
+        byte[] first = "first-stream-content".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var uploaded = jdbcService.upload(new MockMultipartFile("file", "demo.bin", "application/octet-stream", first), "wg");
+        var meta = new FileBlobEntity();
+        meta.setId(uploaded.id());
+        meta.setName("demo.bin");
+        meta.setContentType("application/octet-stream");
+        meta.setByteSize((long) first.length);
+        meta.setContentHash(ImageService.sha256(first));
+        try (var in = jdbcService.openResource(meta).getInputStream()) {
+            assertThat(in.readAllBytes()).isEqualTo(first);
+        }
+        assertThat(jdbc.queryForObject("SELECT content_hash FROM file_blob WHERE id = ?", String.class, uploaded.id()))
+                .isEqualTo(ImageService.sha256(first));
+
+        byte[] second = "replaced-stream-content-v2".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        when(mapper.findMeta(uploaded.id())).thenReturn(meta);
+        jdbcService.replace(uploaded.id(), new MockMultipartFile("file", "demo2.bin", "application/octet-stream", second));
+        meta.setByteSize((long) second.length);
+        try (var in = jdbcService.openResource(meta).getInputStream()) {
+            assertThat(in.readAllBytes()).isEqualTo(second);
+        }
+        assertThat(jdbc.queryForObject("SELECT content_hash FROM file_blob WHERE id = ?", String.class, uploaded.id()))
+                .isEqualTo(ImageService.sha256(second));
     }
 
     @Test
@@ -138,7 +257,8 @@ class FileServiceTest {
         when(objects.writesEnabled()).thenReturn(true);
         when(objects.retainMysqlCopy()).thenReturn(true);
         org.mockito.Mockito.doThrow(new IllegalStateException("offline"))
-                .when(objects).put(org.mockito.ArgumentMatchers.anyString(), any(byte[].class),
+                .when(objects).put(org.mockito.ArgumentMatchers.anyString(), any(java.nio.file.Path.class),
+                        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString(),
                         org.mockito.ArgumentMatchers.anyString());
         FileService dual = new FileService(mapper, settings, objects);
 
@@ -259,7 +379,7 @@ class FileServiceTest {
         var broken = mock(org.springframework.web.multipart.MultipartFile.class);
         when(broken.isEmpty()).thenReturn(false);
         when(broken.getSize()).thenReturn(10L);
-        when(broken.getBytes()).thenThrow(new java.io.IOException("读取失败"));
+        when(broken.getInputStream()).thenThrow(new java.io.IOException("读取失败"));
         assertThatThrownBy(() -> service.replace("f1", broken)).hasMessageContaining("读取上传文件失败");
         assertThatThrownBy(() -> service.replace("f1", new MockMultipartFile("file", new byte[0])))
                 .isInstanceOf(BadRequestException.class);

@@ -88,6 +88,8 @@ public interface ConversationMapper {
     void acknowledgeUrgent(String room, long seq, String me);
 
     record AttachmentMeta(long seq, int idx, String fileName, String mediaType) {}
+    record AttachmentInfo(String fileName, String mediaType, long byteSize) {}
+    record Slice(byte[] bytes) {}
     record Reaction(long seq, String memberId, String emoji) {}
     record Binary(String fileName, String mediaType, byte[] payload) {}
 
@@ -337,6 +339,38 @@ public interface ConversationMapper {
     void attachExtra(String room, long seq, int idx, String fileName, String mediaType, byte[] bytes);
 
     @Select("""
+        SELECT m.file_name,m.media_type,OCTET_LENGTH(f.payload) AS byte_size FROM im_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
+        """)
+    AttachmentInfo attachmentInfo(String room, String me, long seq);
+
+    @Select("""
+        SELECT f.file_name,f.media_type,OCTET_LENGTH(f.payload) AS byte_size FROM im_message_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        """)
+    AttachmentInfo attachmentExtraInfo(String room, String me, long seq, int idx);
+
+    @Select("""
+        SELECT SUBSTRING(f.payload, #{pos}, #{len}) AS bytes FROM im_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
+        """)
+    Slice attachmentSlice(String room, String me, long seq, long pos, int len);
+
+    @Select("""
+        SELECT SUBSTRING(f.payload, #{pos}, #{len}) AS bytes FROM im_message_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        """)
+    Slice attachmentExtraSlice(String room, String me, long seq, int idx, long pos, int len);
+
+    @Select("""
         SELECT m.file_name,m.media_type,f.payload FROM im_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
@@ -424,8 +458,12 @@ public interface ConversationMapper {
     int botProfile(String room,String bot,String name,String description,String color,boolean changed,byte[] png);
     @Select("SELECT avatar_png AS png FROM im_room WHERE id=#{room}")
     Avatar roomAvatar(String room);
+    @Select("SELECT avatar_version FROM im_room WHERE id=#{room} AND avatar_png IS NOT NULL")
+    Long roomAvatarVersion(String room);
     @Select("SELECT avatar_png AS png FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
     Avatar botAvatar(String room,String bot);
+    @Select("SELECT avatar_version FROM im_bot WHERE room_id=#{room} AND id=#{bot} AND avatar_png IS NOT NULL")
+    Long botAvatarVersion(String room,String bot);
     record Hook(String id, String roomId, String name) {}
 
     @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
@@ -465,6 +503,13 @@ public interface ConversationMapper {
 
     @Select("SELECT version FROM im_avatar WHERE member_id=#{me}")
     Long avatarVersion(String me);
+
+    @Select("""
+        SELECT version FROM im_avatar WHERE member_id=#{member} AND (member_id=#{me} OR EXISTS (
+          SELECT 1 FROM im_participant a JOIN im_participant b ON a.room_id=b.room_id
+          WHERE a.member_id=#{me} AND b.member_id=#{member}))
+        """)
+    Long memberAvatarVersion(String me, String member);
 
     @Select("""
         SELECT png FROM im_avatar WHERE member_id=#{member} AND (member_id=#{me} OR EXISTS (

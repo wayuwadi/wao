@@ -2,9 +2,13 @@ package cn.wayuwa.wao.controller;
 
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.*;
+import cn.wayuwa.wao.mapper.ConversationMapper.AttachmentInfo;
 import cn.wayuwa.wao.mapper.ConversationMapper.Bot;
 import cn.wayuwa.wao.mapper.ConversationMapper.Binary;
+import cn.wayuwa.wao.service.ImagePreviewCache;
+import cn.wayuwa.wao.service.ImageService;
 import cn.wayuwa.wao.service.ResourceImagePreview;
+import cn.wayuwa.wao.service.SizedInputStreamResource;
 import cn.wayuwa.wao.mapper.ConversationMapper.Message;
 import cn.wayuwa.wao.service.AiAssistantService;
 import cn.wayuwa.wao.mapper.CallMapper;
@@ -14,9 +18,17 @@ import cn.wayuwa.wao.service.ConversationService;
 import cn.wayuwa.wao.service.ConversationService.*;
 import cn.wayuwa.wao.service.TaskService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.*;
+import java.util.stream.IntStream;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -24,11 +36,19 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/conversations")
 public class ConversationController {
+    private static final String SERVLET_RESPONSE_ATTR = "wao.conversation.servlet-response";
+    private static final int STREAM_CHUNK_BYTES = 256 * 1024;
+    private static final Duration VERSIONED_AVATAR_MAX_AGE = Duration.ofDays(1);
+
     private final ConversationService service;
     private final ConversationPresence presence;
     private final CurrentMember current;
     private final AiAssistantService ai;
     private final ConversationCallService calls;
+    private final ImagePreviewCache fallbackPreviewCache = new ImagePreviewCache();
+    private final Object[] previewLocks = IntStream.range(0, 16).mapToObj(ignored -> new Object()).toArray();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ImagePreviewCache sharedPreviewCache;
     @org.springframework.beans.factory.annotation.Autowired
     private TaskService tasks;
 
@@ -41,9 +61,25 @@ public class ConversationController {
         this.ai = ai;
     }
 
+    private ImagePreviewCache previewCache() {
+        if (sharedPreviewCache != null) return sharedPreviewCache;
+        ImagePreviewCache fromService = service.previewCache();
+        return fromService != null ? fromService : fallbackPreviewCache;
+    }
+
     @ModelAttribute
-    void preventCaching(jakarta.servlet.http.HttpServletResponse response) {
+    void preventCaching(HttpServletRequest request, HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        request.setAttribute(SERVLET_RESPONSE_ATTR, response);
+    }
+
+    private static void applyCacheControl(HttpServletRequest request, ResponseEntity.BodyBuilder builder,
+            CacheControl cacheControl) {
+        builder.cacheControl(cacheControl);
+        Object raw = request.getAttribute(SERVLET_RESPONSE_ATTR);
+        if (raw instanceof HttpServletResponse servletResponse) {
+            servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, cacheControl.getHeaderValue());
+        }
     }
 
     private String actor(HttpServletRequest request) {
@@ -93,8 +129,9 @@ public class ConversationController {
     }
     @GetMapping("/avatars/{member}")
     public ResponseEntity<byte[]> avatar(HttpServletRequest request, @PathVariable String member) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
-            .header("X-Content-Type-Options","nosniff").body(service.avatar(actor(request),member));
+        String me = actor(request);
+        Long currentVersion = service.memberAvatarVersion(me, member);
+        return avatarResponse(request, "member-avatar:" + member, currentVersion, () -> service.avatar(me, member));
     }
 
     @GetMapping("/contacts")
@@ -181,8 +218,62 @@ public class ConversationController {
     }
     @GetMapping({"/{id}/profile/avatar","/{id}/bots/{bot}/avatar"})
     public ResponseEntity<byte[]> profileImage(HttpServletRequest r,@PathVariable String id,@PathVariable(required=false) String bot) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_PNG)
-            .header("X-Content-Type-Options","nosniff").body(service.profileAvatar(actor(r),id,bot));
+        String me = actor(r);
+        Long currentVersion = service.profileAvatarVersion(me, id, bot);
+        String scope = bot == null ? "room-avatar:" + id : "bot-avatar:" + id + ":" + bot;
+        return avatarResponse(r, scope, currentVersion, () -> service.profileAvatar(me, id, bot));
+    }
+
+    private ResponseEntity<byte[]> avatarResponse(HttpServletRequest request, String scope, Long currentVersion,
+            java.util.function.Supplier<byte[]> payloadSupplier) {
+        Long requestedVersion = parseOptionalPositiveLong(request.getParameter("v"));
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (currentVersion != null && currentVersion > 0) {
+            String etag = quotedHashEtag(scope + ":v" + currentVersion);
+            CacheControl cacheControl = requestedVersion != null && requestedVersion.equals(currentVersion)
+                    ? CacheControl.maxAge(VERSIONED_AVATAR_MAX_AGE).cachePrivate()
+                    : CacheControl.noCache().cachePrivate();
+            if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+                ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                        .eTag(etag)
+                        .header("X-Content-Type-Options", "nosniff");
+                applyCacheControl(request, notModified, cacheControl);
+                return notModified.build();
+            }
+            byte[] png = payloadSupplier.get();
+            ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                    .contentType(MediaType.IMAGE_PNG)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff");
+            applyCacheControl(request, ok, cacheControl);
+            return ok.body(png);
+        }
+        byte[] png = payloadSupplier.get();
+        String etag = quotedHashEtag(scope + ":sha:" + sha256Hex(png));
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff");
+            applyCacheControl(request, notModified, cacheControl);
+            return notModified.build();
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_PNG)
+                .eTag(etag)
+                .header("X-Content-Type-Options", "nosniff");
+        applyCacheControl(request, ok, cacheControl);
+        return ok.body(png);
+    }
+
+    private static Long parseOptionalPositiveLong(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            long value = Long.parseLong(raw.trim());
+            return value > 0 ? value : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
     @PutMapping("/{id}/bots/{bot}")
     public ApiResponse<Bot> botProfile(HttpServletRequest r,@PathVariable String id,@PathVariable String bot,@RequestBody Profile input) {
@@ -278,33 +369,220 @@ public class ConversationController {
     }
 
     @GetMapping("/{id}/files/{seq}")
-    public ResponseEntity<byte[]> download(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+    public ResponseEntity<Resource> download(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
             @RequestParam(defaultValue = "false") boolean preview) {
-        return downloadResponse(service.file(actor(request), id, seq, 0), preview);
+        return downloadResponse(request, actor(request), id, seq, 0, preview);
     }
 
     @GetMapping("/{id}/files/{seq}/{idx}")
-    public ResponseEntity<byte[]> downloadExtra(
+    public ResponseEntity<Resource> downloadExtra(
             HttpServletRequest request, @PathVariable String id, @PathVariable long seq, @PathVariable int idx,
             @RequestParam(defaultValue = "false") boolean preview) {
-        return downloadResponse(service.file(actor(request), id, seq, idx), preview);
+        return downloadResponse(request, actor(request), id, seq, idx, preview);
     }
 
-    private ResponseEntity<byte[]> downloadResponse(Binary file, boolean preview) {
-        // Generate only after the membership/recall check, outside the database transaction.
-        if (preview && file.payload().length > 96 * 1024
-                && ("image/jpeg".equals(file.mediaType()) || "image/png".equals(file.mediaType()))) {
-            var result = ResourceImagePreview.create(file.mediaType(), file.payload());
-            if (result.content().length < file.payload().length) {
-                String name = "image/png".equals(result.contentType()) ? "preview.png" : "preview.jpg";
-                file = new Binary(name, result.contentType(), result.content());
-            }
+    private ResponseEntity<Resource> downloadResponse(HttpServletRequest request, String me, String roomId,
+            long seq, int idx, boolean preview) {
+        // 先完成会话成员/可见边界/撤回校验，仅查轻量元数据而不加载正文 BLOB。
+        AttachmentInfo info = service.fileInfo(me, roomId, seq, idx);
+        Binary fallbackBinary = null;
+        if (info == null) {
+            // 兼容仅 stub service.file(...) 的单元测试 mock。
+            fallbackBinary = service.file(me, roomId, seq, idx);
+            info = new AttachmentInfo(fallbackBinary.fileName(), fallbackBinary.mediaType(),
+                    fallbackBinary.payload().length);
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+        boolean previewEligible = preview && info.byteSize() > 96 * 1024
+                && ("image/jpeg".equals(info.mediaType()) || "image/png".equals(info.mediaType()));
+        boolean playableMedia = !previewEligible && HttpMediaHeaders.isPlayableMedia(info.mediaType(), info.fileName());
+        String etag = quotedHashEtag("chat:" + roomId + ":" + seq + ":" + idx + ":" + info.mediaType()
+                + ":" + info.byteSize() + (previewEligible ? ":preview:v1" : ":raw"));
+        CacheControl cacheControl = CacheControl.noCache().cachePrivate();
+
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .eTag(etag)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox");
+            if (playableMedia) {
+                notModified.header(HttpHeaders.ACCEPT_RANGES, "bytes");
+            }
+            applyCacheControl(request, notModified, cacheControl);
+            return notModified.build();
+        }
+
+        if (previewEligible) {
+            return previewAttachmentResponse(request, me, roomId, seq, idx, info, fallbackBinary, etag, cacheControl);
+        }
+
+        String rangeHeader = request.getHeader(HttpHeaders.RANGE);
+        if (playableMedia && rangeHeader != null && !rangeHeader.isBlank()) {
+            long total = info.byteSize();
+            HttpMediaHeaders.ByteRange range;
+            try {
+                range = HttpMediaHeaders.parseByteRange(rangeHeader, total);
+            } catch (IllegalArgumentException ex) {
+                ResponseEntity.BodyBuilder unsatisfiable = ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */" + total)
+                        .header(HttpHeaders.ACCEPT_RANGES, "bytes");
+                applyCacheControl(request, unsatisfiable, CacheControl.noStore());
+                return unsatisfiable.build();
+            }
+            Resource body = fallbackBinary != null
+                    ? new ByteArrayResource(Arrays.copyOfRange(
+                            fallbackBinary.payload(), Math.toIntExact(range.start()), Math.toIntExact(range.end() + 1)))
+                    : new SizedInputStreamResource(
+                            new ChunkedAttachmentInputStream(service, me, roomId, seq, idx, range.start(), range.end()),
+                            range.length(), info.fileName());
+            ResponseEntity.BodyBuilder partial = ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                    .eTag(etag)
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header(HttpHeaders.CONTENT_RANGE, range.contentRangeHeader())
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename(info.fileName(), StandardCharsets.UTF_8).build().toString())
+                    .contentType(MediaType.parseMediaType(info.mediaType()))
+                    .contentLength(range.length());
+            applyCacheControl(request, partial, cacheControl);
+            return partial.body(body);
+        }
+
+        Resource body;
+        if (fallbackBinary != null) {
+            body = new ByteArrayResource(fallbackBinary.payload());
+        } else if (playableMedia || info.byteSize() > STREAM_CHUNK_BYTES) {
+            body = info.byteSize() == 0
+                    ? new ByteArrayResource(new byte[0])
+                    : new SizedInputStreamResource(
+                            new ChunkedAttachmentInputStream(service, me, roomId, seq, idx, 0, info.byteSize() - 1),
+                            info.byteSize(), info.fileName());
+        } else {
+            body = new ByteArrayResource(service.file(me, roomId, seq, idx).payload());
+        }
+
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                .eTag(etag)
+                .header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
-                .contentType(MediaType.parseMediaType(file.mediaType())).body(file.payload());
+                        .filename(info.fileName(), StandardCharsets.UTF_8).build().toString())
+                .contentType(MediaType.parseMediaType(info.mediaType()))
+                .contentLength(info.byteSize());
+        if (playableMedia) {
+            ok.header(HttpHeaders.ACCEPT_RANGES, "bytes");
+        }
+        applyCacheControl(request, ok, cacheControl);
+        return ok.body(body);
+    }
+
+    private ResponseEntity<Resource> previewAttachmentResponse(HttpServletRequest request, String me, String roomId,
+            long seq, int idx, AttachmentInfo info, Binary fallbackBinary, String etag, CacheControl cacheControl) {
+        // Generate only after the membership/recall check, outside the database transaction.
+        ImagePreviewCache cache = previewCache();
+        ImagePreviewCache.Key key = ImagePreviewCache.Key.chatAttachment(roomId, seq, idx, info.mediaType(), info.byteSize());
+        ImageService.Preview preview = cache.get(key);
+        if (preview == null) {
+            synchronized (previewLocks[Math.floorMod(key.hashCode(), previewLocks.length)]) {
+                preview = cache.get(key);
+                if (preview == null) {
+                    Binary file = fallbackBinary != null ? fallbackBinary : service.file(me, roomId, seq, idx);
+                    ImageService.Preview generated = ResourceImagePreview.create(file.mediaType(), file.payload());
+                    preview = generated.content().length < file.payload().length
+                            ? generated
+                            : new ImageService.Preview(file.mediaType(), file.payload());
+                    cache.put(key, preview);
+                }
+            }
+        }
+        boolean resized = preview.content().length < info.byteSize();
+        String fileName = resized
+                ? ("image/png".equals(preview.contentType()) ? "preview.png" : "preview.jpg")
+                : info.fileName();
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                .eTag(etag)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(fileName, StandardCharsets.UTF_8).build().toString())
+                .contentType(MediaType.parseMediaType(preview.contentType()))
+                .contentLength(preview.content().length);
+        applyCacheControl(request, ok, cacheControl);
+        return ok.body(new ByteArrayResource(preview.content()));
+    }
+
+    private static String quotedHashEtag(String input) {
+        return "\"" + sha256Hex(input.getBytes(StandardCharsets.UTF_8)).substring(0, 32) + "\"";
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
+    /** 按 256KB 分片从数据库按需拉取聊天附件字节区间，避免音视频播放与拖动时整文件入堆。 */
+    private static final class ChunkedAttachmentInputStream extends InputStream {
+        private final ConversationService service;
+        private final String member;
+        private final String roomId;
+        private final long seq;
+        private final int idx;
+        private final long endInclusive;
+        private long nextOffset;
+        private byte[] buffer;
+        private int bufferPos;
+
+        ChunkedAttachmentInputStream(ConversationService service, String member, String roomId,
+                long seq, int idx, long startInclusive, long endInclusive) {
+            this.service = service;
+            this.member = member;
+            this.roomId = roomId;
+            this.seq = seq;
+            this.idx = idx;
+            this.nextOffset = startInclusive;
+            this.endInclusive = endInclusive;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n == -1 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] dest, int off, int len) throws IOException {
+            Objects.checkFromIndexSize(off, len, dest.length);
+            if (len == 0) return 0;
+            if (!ensureBuffer()) return -1;
+            int copy = Math.min(len, buffer.length - bufferPos);
+            System.arraycopy(buffer, bufferPos, dest, off, copy);
+            bufferPos += copy;
+            return copy;
+        }
+
+        private boolean ensureBuffer() throws IOException {
+            if (buffer != null && bufferPos < buffer.length) return true;
+            if (nextOffset > endInclusive) return false;
+            int chunkSize = (int) Math.min(STREAM_CHUNK_BYTES, endInclusive - nextOffset + 1);
+            byte[] fetched;
+            try {
+                fetched = service.fileChunk(member, roomId, seq, idx, nextOffset, chunkSize);
+            } catch (RuntimeException ex) {
+                throw new IOException("读取聊天附件分片失败", ex);
+            }
+            if (fetched == null || fetched.length == 0) {
+                return false;
+            }
+            buffer = fetched;
+            bufferPos = 0;
+            nextOffset += fetched.length;
+            return true;
+        }
     }
 
     @PostMapping("/{id}/urgent/{seq}")

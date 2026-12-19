@@ -18,10 +18,25 @@ spring:
   profiles:
     default: dev
   datasource:
-    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${DB_NAME:wao}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${DB_NAME:wao}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true
     username: ${DB_USER:wao_app}
     password: ${DB_PASS:dev-password}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: wao-hikari
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
+      connection-timeout: ${DB_POOL_CONNECTION_TIMEOUT_MS:10000}
+      idle-timeout: ${DB_POOL_IDLE_TIMEOUT_MS:300000}
+      max-lifetime: ${DB_POOL_MAX_LIFETIME_MS:1500000}
+  task:
+    scheduling:
+      pool:
+        size: ${WAO_SCHEDULING_POOL_SIZE:8}
+      thread-name-prefix: wao-scheduling-
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
   servlet:
     multipart:
       # 部署请求体基线为 1GiB；普通文件业务上限 200MiB，图床仍为 10MiB

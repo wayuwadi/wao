@@ -71,8 +71,27 @@ class ConversationImageEditIntegrationTest {
         assertThat(service.page("b", "r", 1, "two.gif").messages()).isEmpty();
         mvc.perform(get("/api/conversations/r/files/1")).andExpect(content().bytes(first.getBytes()));
         mvc.perform(get("/api/conversations/r/files/1/1")).andExpect(content().bytes(second.getBytes()));
-        mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true"))
-                .andExpect(header().string("Cache-Control", "no-store")).andExpect(content().bytes(second.getBytes()));
+        var previewResult = mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true"))
+                .andExpect(header().string("Cache-Control", "no-cache, private"))
+                .andExpect(header().exists("ETag"))
+                .andExpect(content().bytes(second.getBytes()))
+                .andReturn();
+        String previewEtag = previewResult.getResponse().getHeader("ETag");
+        mvc.perform(get("/api/conversations/r/files/1/1").param("preview", "true").header("If-None-Match", previewEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string("Cache-Control", "no-cache, private"))
+                .andExpect(header().string("ETag", previewEtag));
+        byte[] media = "0123456789abcdefghij".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        sql.update("UPDATE im_message_attachment SET file_name=?, media_type='audio/mpeg', payload=? WHERE room_id='r' AND seq=1 AND idx=1",
+                "voice.mp3", media);
+        mvc.perform(get("/api/conversations/r/files/1/1").header("Range", "bytes=4-9"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(header().string("Content-Range", "bytes 4-9/20"))
+                .andExpect(content().bytes("456789".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        mvc.perform(get("/api/conversations/r/files/1/1").header("Range", "bytes=99-"))
+                .andExpect(status().isRequestedRangeNotSatisfiable())
+                .andExpect(header().string("Content-Range", "bytes */20"));
 
         // 验证收藏定位、删 idx=0 换新图回退与事务回滚
         when(current.id(any())).thenReturn("a");
@@ -132,7 +151,9 @@ class ConversationImageEditIntegrationTest {
         when(current.id(any())).thenReturn("b");
         mvc.perform(get("/api/conversations/r/files/1/3")).andExpect(status().isOk()).andExpect(content().bytes(fourth.getBytes()));
         assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1"))).hasRootCauseInstanceOf(NotFoundException.class);
-
+        String fourthPreviewEtag = mvc.perform(get("/api/conversations/r/files/1/3").param("preview", "true"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader("ETag");
         byte[] html = ("<!doctype html><title>会议资料</title>" + "x".repeat(3 * 1024 * 1024))
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         sql.update("UPDATE im_message SET file_name=?, media_type='application/octet-stream' WHERE seq=1",
@@ -148,7 +169,7 @@ class ConversationImageEditIntegrationTest {
         when(current.id(any())).thenReturn("b");
         sql.update("UPDATE im_message SET recalled=true WHERE room_id='r' AND seq=1");
         assertThat(service.page("b", "r", 2, "four.png").messages()).isEmpty();
-        assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1/3").param("preview", "true")))
+        assertThatThrownBy(() -> mvc.perform(get("/api/conversations/r/files/1/3").param("preview", "true").header("If-None-Match", fourthPreviewEtag)))
                 .hasRootCauseInstanceOf(NotFoundException.class);
     }
 }

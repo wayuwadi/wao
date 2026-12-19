@@ -1,23 +1,39 @@
 package cn.wayuwa.wao.service;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import javax.sql.DataSource;
 import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.FileBlobEntity;
 import cn.wayuwa.wao.dto.FileItemDto;
 import cn.wayuwa.wao.dto.FilePreviewDto;
 import cn.wayuwa.wao.mapper.FileBlobMapper;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -37,6 +53,11 @@ public class FileService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     @org.springframework.context.annotation.Lazy
     private NoteOriginalService noteOriginals;
+    @Autowired(required = false)
+    private DataSource dataSource;
+    @Autowired(required = false)
+    private JdbcTemplate jdbcTemplate;
+    private static final int STREAM_BUFFER_BYTES = 64 * 1024;
     public static final long MAX_BYTES = 200L * 1024 * 1024;
     public static final long MAX_PREVIEW_BYTES = 2L * 1024 * 1024;
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("M月d日 HH:mm");
@@ -74,79 +95,293 @@ public class FileService {
         return upload(file, memberId, null);
     }
 
-    /** 上传一个文件并记录可空的项目归属。 */
+    /** 上传一个文件并记录可空的项目归属（流式边读边算 SHA-256 并落盘/写对象存储，避免大文件整块占堆）。 */
     public FileItemDto upload(MultipartFile file, String memberId, String projectId) {
-        validateUpload(file);
+        int limitMb = validateUpload(file);
         FileBlobEntity entity = new FileBlobEntity();
         entity.setId("file-" + UUID.randomUUID());
         entity.setName(safeName(file.getOriginalFilename()));
         entity.setContentType(file.getContentType() == null ? "application/octet-stream" : file.getContentType());
-        entity.setByteSize(file.getSize());
         entity.setCreatedBy(memberId == null ? "未知成员" : memberId);
         entity.setProjectId(projectId);
         entity.setCreatedAt(LocalDateTime.now());
-        byte[] bytes;
-        try { bytes = file.getBytes(); }
-        catch (IOException ex) { throw new BadRequestException("读取上传文件失败，请重试"); }
-        entity.setByteSize((long) bytes.length);
-        entity.setContentHash(ImageService.sha256(bytes));
-        if (objects.writesEnabled()) {
-            String key = "files/" + entity.getId() + "/" + entity.getContentHash();
-            try {
-                objects.put(key, bytes, entity.getContentType());
-                entity.setObjectKey(key);
-            } catch (RuntimeException exception) {
-                if (!objects.retainMysqlCopy()) {
-                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
+        try (StagedUpload staged = stageUpload(file, limitMb)) {
+            entity.setByteSize(staged.byteSize());
+            entity.setContentHash(staged.sha256());
+            if (objects.writesEnabled()) {
+                String key = "files/" + entity.getId() + "/" + entity.getContentHash();
+                try {
+                    objects.put(key, staged.tempFile(), staged.byteSize(), staged.sha256(), entity.getContentType());
+                    entity.setObjectKey(key);
+                } catch (RuntimeException exception) {
+                    if (!objects.retainMysqlCopy()) {
+                        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
+                    }
                 }
             }
+            boolean writeMysqlBody = !objects.writesEnabled() || objects.retainMysqlCopy();
+            if (writeMysqlBody && jdbcTemplate != null) {
+                insertWithStreamedBody(entity, staged);
+            } else {
+                if (writeMysqlBody) {
+                    entity.setContent(readStagedBytes(staged.tempFile()));
+                }
+                mapper.insert(entity);
+            }
+            return toDto(entity);
         }
-        if (!objects.writesEnabled() || objects.retainMysqlCopy()) {
-            entity.setContent(bytes);
-        }
-        mapper.insert(entity);
-        return toDto(entity);
     }
 
     /** 替换文件正文和上传文件名，保留 id、展示名、项目归属及创建信息。 */
     public FileItemDto replace(String id, MultipartFile file) {
         metadata(id);
-        validateUpload(file);
-        byte[] content;
-        try { content = file.getBytes(); }
-        catch (IOException ex) { throw new BadRequestException("读取上传文件失败，请重试"); }
-        int byteSize = content.length;
-        String contentHash = ImageService.sha256(content);
+        int limitMb = validateUpload(file);
         String type = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
-        String key = null;
-        if (objects.writesEnabled()) {
-            String candidate = "files/" + id + "/" + contentHash;
-            try {
-                objects.put(candidate, content, type);
-                key = candidate;
-            } catch (RuntimeException exception) {
-                if (!objects.retainMysqlCopy()) {
-                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
+        String safeFileName = safeName(file.getOriginalFilename());
+        try (StagedUpload staged = stageUpload(file, limitMb)) {
+            long byteSize = staged.byteSize();
+            String contentHash = staged.sha256();
+            String key = null;
+            if (objects.writesEnabled()) {
+                String candidate = "files/" + id + "/" + contentHash;
+                try {
+                    objects.put(candidate, staged.tempFile(), byteSize, contentHash, type);
+                    key = candidate;
+                } catch (RuntimeException exception) {
+                    if (!objects.retainMysqlCopy()) {
+                        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
+                    }
                 }
             }
-            if (!objects.retainMysqlCopy()) content = null;
+            boolean writeMysqlBody = !objects.writesEnabled() || objects.retainMysqlCopy();
+            int updated;
+            if (writeMysqlBody && jdbcTemplate != null) {
+                updated = replaceWithStreamedBody(id, safeFileName, type, staged, key);
+            } else {
+                byte[] content = writeMysqlBody ? readStagedBytes(staged.tempFile()) : null;
+                updated = mapper.replaceContent(id, safeFileName, type, byteSize, content, key, contentHash);
+            }
+            if (updated == 0) {
+                throw new NotFoundException("文件不存在：" + id);
+            }
+            return meta(id);
         }
-        if (mapper.replaceContent(id, safeName(file.getOriginalFilename()),
-                type, byteSize, content, key, contentHash) == 0) {
-            throw new NotFoundException("文件不存在：" + id);
-        }
-        return meta(id);
     }
 
-    private void validateUpload(MultipartFile file) {
+    private int validateUpload(MultipartFile file) {
         if (file == null || file.isEmpty()) throw new BadRequestException("请选择要上传的文件");
         int limitMb = settings.get().fileMaxMb();
         if (file.getSize() > limitMb * 1024L * 1024L) {
             throw new BadRequestException("文件超过 " + limitMb + "MB，请压缩后再上传");
         }
+        return limitMb;
     }
 
-    /** 读取文件正文用于下载。 */
+    private StagedUpload stageUpload(MultipartFile file, int limitMb) {
+        long maxBytes = limitMb * 1024L * 1024L;
+        Path tempFile;
+        try {
+            tempFile = Files.createTempFile("wao-file-upload-", ".tmp");
+        } catch (IOException ex) {
+            throw new BadRequestException("读取上传文件失败，请重试");
+        }
+        try {
+            InputStream input = file.getInputStream();
+            if (input == null) {
+                throw new IOException("Empty upload input stream");
+            }
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            long total = 0;
+            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+            try (InputStream in = input; OutputStream out = Files.newOutputStream(tempFile)) {
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    total += read;
+                    if (total > maxBytes) {
+                        throw new BadRequestException("文件超过 " + limitMb + "MB，请压缩后再上传");
+                    }
+                    digest.update(buffer, 0, read);
+                    out.write(buffer, 0, read);
+                }
+            }
+            if (total == 0) {
+                throw new BadRequestException("请选择要上传的文件");
+            }
+            return new StagedUpload(tempFile, total, HexFormat.of().formatHex(digest.digest()));
+        } catch (BadRequestException ex) {
+            deleteQuietly(tempFile);
+            throw ex;
+        } catch (IOException ex) {
+            deleteQuietly(tempFile);
+            throw new BadRequestException("读取上传文件失败，请重试");
+        } catch (NoSuchAlgorithmException ex) {
+            deleteQuietly(tempFile);
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
+    }
+
+    private void insertWithStreamedBody(FileBlobEntity entity, StagedUpload staged) {
+        try (InputStream in = Files.newInputStream(staged.tempFile())) {
+            jdbcTemplate.update(
+                    "INSERT INTO file_blob (id, name, display_name, content_type, byte_size, created_by, project_id, "
+                            + "created_at, content, object_key, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ps -> {
+                        ps.setString(1, entity.getId());
+                        ps.setString(2, entity.getName());
+                        ps.setString(3, entity.getDisplayName());
+                        ps.setString(4, entity.getContentType());
+                        ps.setLong(5, entity.getByteSize());
+                        ps.setString(6, entity.getCreatedBy());
+                        ps.setString(7, entity.getProjectId());
+                        ps.setObject(8, entity.getCreatedAt());
+                        ps.setBinaryStream(9, in, staged.byteSize());
+                        ps.setString(10, entity.getObjectKey());
+                        ps.setString(11, entity.getContentHash());
+                    });
+        } catch (IOException ex) {
+            throw new BadRequestException("读取上传文件失败，请重试");
+        }
+    }
+
+    private int replaceWithStreamedBody(String id, String name, String contentType, StagedUpload staged, String key) {
+        try (InputStream in = Files.newInputStream(staged.tempFile())) {
+            return jdbcTemplate.update(
+                    "UPDATE file_blob SET name = ?, content_type = ?, byte_size = ?, content = ?, "
+                            + "object_key = ?, content_hash = ? WHERE id = ?",
+                    ps -> {
+                        ps.setString(1, name);
+                        ps.setString(2, contentType);
+                        ps.setLong(3, staged.byteSize());
+                        ps.setBinaryStream(4, in, staged.byteSize());
+                        ps.setString(5, key);
+                        ps.setString(6, staged.sha256());
+                        ps.setString(7, id);
+                    });
+        } catch (IOException ex) {
+            throw new BadRequestException("读取上传文件失败，请重试");
+        }
+    }
+
+    private static byte[] readStagedBytes(Path tempFile) {
+        try {
+            return Files.readAllBytes(tempFile);
+        } catch (IOException ex) {
+            throw new BadRequestException("读取上传文件失败，请重试");
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+    }
+
+    private record StagedUpload(Path tempFile, long byteSize, String sha256) implements AutoCloseable {
+        @Override public void close() { deleteQuietly(tempFile); }
+    }
+
+    /** 复用元数据中已存的内容哈希生成强 ETag，下载阶段不再全量重算 SHA-256。 */
+    public static String etag(FileBlobEntity metadata) {
+        if (metadata == null || metadata.getContentHash() == null || metadata.getContentHash().isBlank()) {
+            return null;
+        }
+        return "\"" + metadata.getContentHash().trim() + "\"";
+    }
+
+    /** 以流式 Resource 打开文件正文供下载，不把大文件整块读入 JVM 堆内存，也不在下载期重算 SHA-256。 */
+    public Resource openResource(FileBlobEntity metadata) {
+        if (metadata == null || metadata.getId() == null) throw new NotFoundException("文件不存在");
+        requireKnowledgeAsset(metadata.getId());
+        long length = metadata.getByteSize() == null ? -1L : metadata.getByteSize();
+        if (metadata.getObjectKey() != null && !metadata.getObjectKey().isBlank()) {
+            try {
+                InputStream stream = objects.openStream(metadata.getObjectKey());
+                if (stream == null) {
+                    throw new IllegalStateException("Object storage returned null stream");
+                }
+                return new SizedInputStreamResource(stream, length, metadata.getName());
+            } catch (RuntimeException exception) {
+                Resource retained = openMysqlResource(metadata);
+                if (retained == null) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "文件存储暂不可用", exception);
+                }
+                return retained;
+            }
+        }
+        Resource mysqlResource = openMysqlResource(metadata);
+        if (mysqlResource == null) {
+            throw new NotFoundException("文件不存在：" + metadata.getId());
+        }
+        return mysqlResource;
+    }
+
+    private Resource openMysqlResource(FileBlobEntity metadata) {
+        String id = metadata.getId();
+        if (dataSource != null) {
+            Connection conn = null;
+            PreparedStatement ps = null;
+            ResultSet rs = null;
+            try {
+                conn = dataSource.getConnection();
+                ps = conn.prepareStatement("SELECT content FROM file_blob WHERE id = ?");
+                ps.setString(1, id);
+                rs = ps.executeQuery();
+                if (!rs.next()) {
+                    closeQuietly(rs, ps, conn);
+                    return null;
+                }
+                InputStream stream = rs.getBinaryStream(1);
+                if (stream == null) {
+                    closeQuietly(rs, ps, conn);
+                    return null;
+                }
+                long length = metadata.getByteSize() == null ? -1L : metadata.getByteSize();
+                return new SizedInputStreamResource(
+                        new JdbcClosingInputStream(stream, rs, ps, conn), length, metadata.getName());
+            } catch (SQLException ex) {
+                closeQuietly(rs, ps, conn);
+                throw new IllegalStateException("读取文件内容失败", ex);
+            }
+        }
+        FileBlobEntity retained = mapper.selectById(id);
+        if (retained == null || retained.getContent() == null) {
+            return null;
+        }
+        return new ByteArrayResource(retained.getContent());
+    }
+
+    private static void closeQuietly(AutoCloseable... resources) {
+        for (AutoCloseable resource : resources) {
+            if (resource != null) {
+                try { resource.close(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private static final class JdbcClosingInputStream extends FilterInputStream {
+        private final ResultSet rs;
+        private final PreparedStatement ps;
+        private final Connection conn;
+        private boolean closed;
+
+        JdbcClosingInputStream(InputStream in, ResultSet rs, PreparedStatement ps, Connection conn) {
+            super(in);
+            this.rs = rs;
+            this.ps = ps;
+            this.conn = conn;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (closed) return;
+            closed = true;
+            try {
+                super.close();
+            } finally {
+                closeQuietly(rs, ps, conn);
+            }
+        }
+    }
+
+    /** 读取文件正文用于需要完整字节数组的内部场景（如 2MB 内 Markdown 预览）；不再在读取期重算 SHA-256。 */
     public FileBlobEntity raw(String id) {
         requireKnowledgeAsset(id);
         FileBlobEntity entity = mapper.findMeta(id);
@@ -154,9 +389,7 @@ public class FileService {
         if (entity.getObjectKey() != null && !entity.getObjectKey().isBlank()) {
             try {
                 byte[] fetched = objects.get(entity.getObjectKey());
-                if ((entity.getByteSize() != null && fetched.length != entity.getByteSize())
-                        || (entity.getContentHash() != null
-                            && !entity.getContentHash().equals(ImageService.sha256(fetched)))) {
+                if (entity.getByteSize() != null && fetched.length != entity.getByteSize()) {
                     throw new IllegalStateException("Object bytes differ from file metadata");
                 }
                 entity.setContent(fetched);

@@ -108,6 +108,57 @@ class FileControllerTest {
         return entity;
     }
     @Test
+    void downloadStreamsResourceReusingMetadataHashEtagAndSupports304() throws Exception {
+        var sessions = mock(AuthSessionManager.class);
+        var tickets = mock(DownloadTicketService.class);
+        var dlController = new FileController(files, currentMember, tickets, sessions, projects);
+        var request = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/files/f1/download");
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+
+        // 未登录且无有效票据直接 401，不读取元数据或正文。
+        assertThatThrownBy(() -> dlController.download("f1", null, request, response))
+                .isInstanceOf(cn.wayuwa.wao.common.UnauthorizedException.class);
+        org.mockito.Mockito.verifyNoInteractions(files);
+
+        when(sessions.currentAccountId(request)).thenReturn("acc-1");
+        FileBlobEntity meta = new FileBlobEntity();
+        meta.setId("f1");
+        meta.setName("报告.pdf");
+        meta.setContentType("application/pdf");
+        meta.setByteSize(7L);
+        meta.setContentHash("deadbeef01");
+        when(files.metadata("f1")).thenReturn(meta);
+        when(files.openResource(meta)).thenReturn(new org.springframework.core.io.ByteArrayResource("pdfbody".getBytes(StandardCharsets.UTF_8)));
+
+        var ok = dlController.download("f1", null, request, response);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(ok.getHeaders().getETag()).isEqualTo("\"deadbeef01\"");
+        assertThat(ok.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).isEqualTo("private, no-cache");
+        assertThat(ok.getHeaders().getContentLength()).isEqualTo(7L);
+        try (var in = ok.getBody().getInputStream()) {
+            assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("pdfbody");
+        }
+        org.mockito.Mockito.verify(files, org.mockito.Mockito.never()).raw("f1");
+
+        // 命中 If-None-Match 返回 304，不打开流、不读正文；私有素材保留隐私响应头。
+        var recheckReq = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/files/f1/download");
+        recheckReq.addHeader(HttpHeaders.IF_NONE_MATCH, "\"deadbeef01\"");
+        recheckReq.setAttribute("wao.private-note-asset", true);
+        var recheckRes = new org.springframework.mock.web.MockHttpServletResponse();
+        when(sessions.currentAccountId(recheckReq)).thenReturn("acc-1");
+
+        var notModified = dlController.download("f1", null, recheckReq, recheckRes);
+        assertThat(notModified.getStatusCode()).isEqualTo(HttpStatus.NOT_MODIFIED);
+        assertThat(notModified.getBody()).isNull();
+        assertThat(notModified.getHeaders().getETag()).isEqualTo("\"deadbeef01\"");
+        assertThat(notModified.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).isEqualTo("private, no-cache");
+        assertThat(notModified.getHeaders().getFirst("X-Robots-Tag")).isEqualTo("noindex, nofollow, noarchive");
+        assertThat(notModified.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        assertThat(recheckRes.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("private, no-cache");
+        verify(files, org.mockito.Mockito.times(1)).openResource(meta);
+    }
+
+    @Test
     void replacementChecksProjectAccessBeforeWritingContent() {
         var request = new org.springframework.mock.web.MockHttpServletRequest();
         var file = new org.springframework.mock.web.MockMultipartFile("file", "new.pdf", "application/pdf", "new".getBytes());

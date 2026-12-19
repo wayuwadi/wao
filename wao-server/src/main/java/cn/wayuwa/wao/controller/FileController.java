@@ -4,8 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import cn.wayuwa.wao.auth.AuthSessionManager;
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.ApiResponse;
@@ -19,7 +17,9 @@ import cn.wayuwa.wao.service.DownloadTicketService;
 import cn.wayuwa.wao.service.FileService;
 import cn.wayuwa.wao.service.ProjectService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -50,7 +50,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class FileController {
     @org.springframework.beans.factory.annotation.Autowired
     private cn.wayuwa.wao.service.NoteAssetPrivacyService noteAssets;
-    private static final Pattern BYTE_RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
     private final FileService files;
     private final CurrentMember currentMember;
     private final DownloadTicketService tickets;
@@ -140,24 +139,57 @@ public class FileController {
     }
 
     /**
-     * 下载文件正文。
+     * 流式下载文件正文。
      *
      * <p>凭一次性票据或本人登录会话放行；两者都没有就不给字节 —— 这就是挡住「拿到链接无限刷」的那道门。
+     * 复用元数据已存内容哈希作为 ETag，支持 If-None-Match 304 快速路径；未命中时流式直出，不整块读入堆内存。
      */
     @GetMapping("/{id}/download")
-    public ResponseEntity<byte[]> download(@PathVariable String id,
-            @RequestParam(required = false) String ticket, HttpServletRequest request) {
+    public ResponseEntity<Resource> download(@PathVariable String id,
+            @RequestParam(required = false) String ticket,
+            HttpServletRequest request, HttpServletResponse response) {
         boolean loggedIn = sessions.currentAccountId(request) != null;
         if (!loggedIn && !tickets.consume(id, ticket)) {
             throw new UnauthorizedException("下载链接需要先完成验证，请回到下载页重试");
         }
-        FileBlobEntity entity = files.raw(id);
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(entity.getContentType()))
-                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
-                .header("Content-Disposition", ContentDisposition.attachment()
-                        .filename(entity.getName(), StandardCharsets.UTF_8).build().toString())
-                .body(entity.getContent());
+        FileBlobEntity meta = files.metadata(id);
+        String etag = FileService.etag(meta);
+        String cacheControl = etag != null ? "private, no-cache" : "private, no-store";
+        boolean privateAsset = Boolean.TRUE.equals(request.getAttribute("wao.private-note-asset"));
+        String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
+        if (etag != null && HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+            if (response != null) {
+                response.setHeader(HttpHeaders.CACHE_CONTROL, cacheControl);
+            }
+            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .header(HttpHeaders.CACHE_CONTROL, cacheControl)
+                    .eTag(etag);
+            if (privateAsset) {
+                notModified.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+                        .header("Referrer-Policy", "no-referrer");
+            }
+            return notModified.build();
+        }
+        Resource body = files.openResource(meta);
+        if (response != null) {
+            response.setHeader(HttpHeaders.CACHE_CONTROL, cacheControl);
+        }
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(meta.getContentType()))
+                .header(HttpHeaders.CACHE_CONTROL, cacheControl)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(meta.getName(), StandardCharsets.UTF_8).build().toString());
+        if (meta.getByteSize() != null && meta.getByteSize() >= 0) {
+            ok.contentLength(meta.getByteSize());
+        }
+        if (etag != null) {
+            ok.eTag(etag);
+        }
+        if (privateAsset) {
+            ok.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+                    .header("Referrer-Policy", "no-referrer");
+        }
+        return ok.body(body);
     }
 
     /**
@@ -176,9 +208,9 @@ public class FileController {
         FileBlobEntity entity = files.metadata(id);
         MediaType mediaType = playableMediaType(entity);
         long total = entity.getByteSize() == null ? 0 : entity.getByteSize();
-        ByteRange range;
+        HttpMediaHeaders.ByteRange range;
         try {
-            range = parseRange(rangeHeader, total);
+            range = HttpMediaHeaders.parseByteRange(rangeHeader, total);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                     .header(HttpHeaders.CONTENT_RANGE, "bytes */" + total)
@@ -200,12 +232,11 @@ public class FileController {
     }
 
     private static ResponseEntity<byte[]> streamResponse(FileBlobEntity entity, MediaType mediaType, byte[] body,
-            ByteRange range) {
+            HttpMediaHeaders.ByteRange range) {
         ResponseEntity.BodyBuilder response = range == null
                 ? ResponseEntity.ok()
                 : ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                        .header(HttpHeaders.CONTENT_RANGE,
-                                "bytes " + range.start() + "-" + range.end() + "/" + range.total());
+                        .header(HttpHeaders.CONTENT_RANGE, range.contentRangeHeader());
         return response
                 .contentType(mediaType)
                 .contentLength(body.length)
@@ -247,28 +278,6 @@ public class FileController {
                 ? MediaType.parseMediaType("video/webm") : MediaType.parseMediaType("audio/webm");
         throw new BadRequestException("该文件不是可播放的音频或视频");
     }
-
-    private static ByteRange parseRange(String header, long total) {
-        Matcher matcher = BYTE_RANGE.matcher(header.trim());
-        if (!matcher.matches() || total <= 0 || (matcher.group(1).isEmpty() && matcher.group(2).isEmpty())) {
-            throw new IllegalArgumentException("invalid range");
-        }
-        long start;
-        long end;
-        if (matcher.group(1).isEmpty()) {
-            long suffix = Long.parseLong(matcher.group(2));
-            if (suffix <= 0) throw new IllegalArgumentException("invalid suffix range");
-            start = Math.max(0, total - suffix);
-            end = total - 1;
-        } else {
-            start = Long.parseLong(matcher.group(1));
-            end = matcher.group(2).isEmpty() ? total - 1 : Math.min(Long.parseLong(matcher.group(2)), total - 1);
-        }
-        if (start < 0 || start >= total || end < start) throw new IllegalArgumentException("range out of bounds");
-        return new ByteRange(start, end, total);
-    }
-
-    private record ByteRange(long start, long end, long total) { }
 
     /** 兑换票据的请求体。 */
     public record TicketRequest(String challengeId, String answer) { }

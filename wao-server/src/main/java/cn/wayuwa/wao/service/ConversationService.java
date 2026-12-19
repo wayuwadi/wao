@@ -33,6 +33,12 @@ public class ConversationService {
     private final VaultCryptoService crypto;
     private final DesktopReleaseVersionService releaseVersions;
     private final Map<String, String> seenClients = new ConcurrentHashMap<>();
+    @Autowired(required = false)
+    private ImagePreviewCache previewCache;
+
+    public ImagePreviewCache previewCache() {
+        return previewCache;
+    }
 
     public ConversationService(ConversationMapper db, CallMapper calls, VaultCryptoService crypto) {
         this(db, calls, crypto, null);
@@ -81,6 +87,13 @@ public class ConversationService {
             return output.toByteArray();
         } catch (java.io.IOException error) { throw new BadRequestException("图片无法读取"); }
     }
+    @Transactional(readOnly = true)
+    public Long memberAvatarVersion(String me, String member) {
+        Long version = db.memberAvatarVersion(me, member);
+        if (version == null) throw new NotFoundException("头像不可用");
+        return version;
+    }
+
     public byte[] avatar(String me, String member) {
         Avatar image = db.avatar(me,member);
         if (image == null) throw new NotFoundException("头像不可用");
@@ -356,6 +369,14 @@ public class ConversationService {
         Bot saved = db.bot(room, bot);
         if (saved == null) throw new NotFoundException("机器人不存在");
         return saved;
+    }
+
+    @Transactional(readOnly = true)
+    public Long profileAvatarVersion(String me, String room, String bot) {
+        groupAccess(me, room, false);
+        Long version = bot == null ? db.roomAvatarVersion(room) : db.botAvatarVersion(room, bot);
+        if (version == null) throw new NotFoundException("头像不可用");
+        return version;
     }
 
     public byte[] profileAvatar(String me,String room,String bot) {
@@ -669,6 +690,11 @@ public class ConversationService {
                 List<Integer> removedExtras = removeSet.stream().filter(idx -> idx > 0).toList();
                 if (!removedExtras.isEmpty()) db.dropExtraAttachmentsByIndices(room, seq, removedExtras);
                 db.dropMaterialChatReferences(room, seq, new ArrayList<>(removeSet));
+                if (previewCache != null) {
+                    for (Integer removedIdx : removeSet) {
+                        previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":" + removedIdx + ":");
+                    }
+                }
             }
             for (int i = 0; i < newImages.size(); i++) {
                 Upload image = newImages.get(i);
@@ -687,6 +713,9 @@ public class ConversationService {
         if (input.recall()) {
             db.dropMessageAttachments(room, seq);
             db.clearReactions(room, seq, null);
+            if (previewCache != null) {
+                previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":");
+            }
         }
     }
 
@@ -716,6 +745,25 @@ public class ConversationService {
             throw new BadRequestException("单条消息最多添加 20 个不同表情");
         if (db.react(room, seq, me, emoji) != 1 && !db.hasReaction(room, seq, me, emoji))
             throw new ConflictException("消息已撤回");
+    }
+
+    @Transactional(readOnly = true)
+    public AttachmentInfo fileInfo(String me, String room, long seq, int idx) {
+        if (idx < 0) throw new NotFoundException("附件不可用");
+        AttachmentInfo info = idx == 0 ? db.attachmentInfo(room, me, seq) : db.attachmentExtraInfo(room, me, seq, idx);
+        if (info == null) throw new NotFoundException("附件不可用");
+        return info;
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] fileChunk(String me, String room, long seq, int idx, long start, int length) {
+        if (idx < 0 || start < 0 || length < 0) throw new NotFoundException("附件不可用");
+        if (length == 0) return new byte[0];
+        Slice chunk = idx == 0
+                ? db.attachmentSlice(room, me, seq, start + 1, length)
+                : db.attachmentExtraSlice(room, me, seq, idx, start + 1, length);
+        if (chunk == null || chunk.bytes() == null) throw new NotFoundException("附件不可用");
+        return chunk.bytes();
     }
 
     @Transactional(readOnly = true)
