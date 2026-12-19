@@ -1240,8 +1240,9 @@ describe('聊天发送与阅读', () => {
     expect(dialog.querySelector('a[download]')?.getAttribute('href')).toBe('/api/conversations/r/files/5/1')
     image().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     await flushPromises()
+    const copyItem = dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图片"]')!
     const locate = dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="定位到原消息"]')!
-    expect(document.activeElement).toBe(locate)
+    expect(document.activeElement).toBe(copyItem)
     locate.click()
     await flushPromises()
     expect(dialog.isConnected).toBe(false)

@@ -97,10 +97,8 @@ async function copyPhoto() {
 function actions(event: MouseEvent) {
   if (!current.value) return
   void menu.value?.openAt(event, '图片', [
-    ...(current.value.seq ? [{ id: 'locate', label: '定位到原消息', icon: 'ri-focus-3-line', run: locate }] : []),
     { id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', disabled: !canCopy.value, run: copyPhoto },
-    { id: 'rotate-left', label: '向左旋转 90°', icon: 'ri-anticlockwise-2-line', disabled: !canRotate.value, run: () => rotate(-90) },
-    { id: 'rotate-right', label: '向右旋转 90°', icon: 'ri-clockwise-2-line', disabled: !canRotate.value, run: () => rotate(90) },
+    ...(current.value.seq ? [{ id: 'locate', label: '定位到原消息', icon: 'ri-focus-3-line', run: locate }] : []),
     { id: 'fit', label: '适应窗口', icon: 'ri-fullscreen-line', run: reset },
     { id: 'save', label: '保存图片', icon: 'ri-download-2-line', disabled: !src.value, run: () => dialog.value?.querySelector<HTMLElement>('.save')?.click() },
   ])

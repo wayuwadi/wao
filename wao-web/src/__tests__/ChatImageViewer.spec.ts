@@ -368,18 +368,22 @@ describe('ChatImageViewer 旋转交互', () => {
     await flushPromises()
     expect(copy).toHaveBeenCalledWith(sampleImages[0]!.source)
 
-    // 右键菜单包含旋转项并保持定位为首项。
+    // 右键菜单首项为复制图片，且不再包含旋转项；底部工具栏仍可正常旋转。
     img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     await flushPromises()
     const labels = [...dialog.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((el) => el.getAttribute('aria-label'))
-    expect(labels[0]).toBe('定位到原消息')
-    expect(labels).toContain('向左旋转 90°')
-    expect(labels).toContain('向右旋转 90°')
+    expect(labels).toEqual(['复制图片', '定位到原消息', '适应窗口', '保存图片'])
+    expect(labels).not.toContain('向左旋转 90°')
+    expect(labels).not.toContain('向右旋转 90°')
+    const firstMenuItem = dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图片"]')!
+    expect(document.activeElement).toBe(firstMenuItem)
     // 菜单打开时焦点在菜单内，按 r 不应误旋转。
     document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))
     await flushPromises()
     expect(img.dataset.rotation).toBe('90')
-    dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="向右旋转 90°"]')!.click()
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('button.rotate-right')!.click()
     await flushPromises()
     expect(img.dataset.rotation).toBe('180')
 
