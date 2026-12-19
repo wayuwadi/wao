@@ -1,5 +1,5 @@
 // The webview gets only a login hint. A stored password goes directly to the fixed WAO endpoint.
-use super::{json, open, open_local_db, request, text, Client, Keychain, Result, Value, Vault};
+use super::{json, open, open_local_db, request, text, Client, Keychain, OpenedVault, Result, Value};
 use reqwest::cookie::Jar;
 use std::{fs, io::ErrorKind, path::Path, sync::Arc, time::Duration};
 
@@ -250,7 +250,7 @@ pub fn login(
     args: &Value,
     active: &str,
     unlock: impl FnOnce() -> Result<()>,
-) -> Result<Vault> {
+) -> Result<OpenedVault> {
     authenticate(root, service, args, active, unlock, &mut login_access(args))
 }
 
@@ -271,11 +271,11 @@ fn authenticate(
     active: &str,
     unlock: impl FnOnce() -> Result<()>,
     keychain: &mut Keychain,
-) -> Result<Vault> {
+) -> Result<OpenedVault> {
     if !args["email"].is_string() {
-        let (vault, _) = open(root.to_owned(), args, keychain, None)?;
+        let (opened, _) = open(root.to_owned(), args, keychain, None)?;
         pause(root)?;
-        return Ok(vault);
+        return Ok(opened);
     }
     let email = text(args, "email")?.trim();
     let saved = args["saved"] == true;
@@ -332,13 +332,13 @@ fn authenticate(
                 if !active.is_empty() && target_profile != active {
                     return Err("请使用原账号重新登录，当前草稿已保留".into());
                 }
-                let (vault, _) =
+                let (opened, _) =
                     open_local_db(root.to_owned(), target_profile, keychain, remembered)?;
-                return Ok(vault);
+                return Ok(opened);
             }
         }
     }
-    let (vault, _secret) =
+    let (opened, _secret) =
         open(root.to_owned(), &credentials, keychain, remembered).map_err(|e| {
             if !saved && e.to_string().starts_with("钥匙串需要授权") {
                 "尚未获得工作区授权，请再次点击登录并允许访问钥匙串。".into()
@@ -346,10 +346,10 @@ fn authenticate(
                 e
             }
         })?;
-    if !active.is_empty() && vault.profile != active {
+    if !active.is_empty() && opened.vault.profile != active {
         return Err("请使用原账号重新登录，当前草稿已保留".into());
     }
-    if saved && record["profile"] != vault.profile {
+    if saved && record["profile"] != opened.vault.profile {
         pause(root)?;
         return Err("账号身份已变化，请重新输入密码".into());
     }
@@ -359,12 +359,12 @@ fn authenticate(
         let auto = automatic || args["auto"] == true;
         if automatic || args["remember"] == true {
             if saved && !migrate && record["auto"] == auto && enabled(root, &record) == auto {
-                return Ok(vault);
+                return Ok(opened);
             }
             let updated = login_item(
                 email,
                 text(&record, "password")?,
-                &vault.profile,
+                &opened.vault.profile,
                 auto,
                 _secret,
             );
@@ -377,7 +377,7 @@ fn authenticate(
             forget_current(root, service, &mut Keychain::Silent)?;
         }
     }
-    Ok(vault)
+    Ok(opened)
 }
 
 #[cfg(test)]

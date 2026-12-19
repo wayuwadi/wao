@@ -80,11 +80,7 @@ pub(super) fn open_with(
     input: impl FnOnce() -> Value,
 ) -> Result<()> {
     let valid = || {
-        app.state::<State>().lock().ok().is_some_and(|guard| {
-            guard
-                .as_ref()
-                .is_some_and(|v| v.profile == profile && v.client.is_some())
-        })
+        app.state::<State>().has_client(profile)
     };
     if !valid() {
         return Err("请先解锁并联网登录".into());
@@ -139,7 +135,7 @@ pub(super) fn lookup_save_draft(
     state: tauri::State<'_, State>,
     draft: String,
 ) -> std::result::Result<(), String> {
-    let guard = state.lock().map_err(|_| "工作区已锁定")?;
+    let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
     let vault = guard
         .as_ref()
         .filter(|v| owns(window.label(), &v.profile))
@@ -158,12 +154,12 @@ pub(super) fn lookup_input(
         let mut input = pending.take().unwrap().1;
         drop(pending);
         let state = app.state::<State>();
-        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
         let vault = guard
             .as_ref()
             .filter(|v| owns(window.label(), &v.profile))
             .ok_or("查词窗口已过期")?;
-        let identity = info(vault).map_err(|_| "无法读取查词偏好")?;
+        let identity = info(vault, state.has_client(&vault.profile)).map_err(|_| "无法读取查词偏好")?;
         input["owner"] = json!(json!([identity["account"], identity["member"]]).to_string());
         if input["screenshot"] != true && input["action"].is_null() {
             if let Ok(Some(draft)) = read(&vault.db, UPGRADE_DRAFT) {

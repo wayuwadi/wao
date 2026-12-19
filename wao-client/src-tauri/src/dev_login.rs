@@ -1,6 +1,6 @@
 // Only compiled into the Mac debug app. Never import previous keychain items
 // or persist an account password. The server remains authoritative on resume.
-use super::{connect as connect_db, hash, json, open, open_local_db, random, text, valid, Client, Result, Value, Vault, HOST};
+use super::{connect as connect_db, hash, json, open, open_local_db, random, text, valid, Client, OpenedVault, Result, Value, HOST};
 use reqwest::cookie::{CookieStore, Jar};
 use std::{
     fs,
@@ -187,11 +187,11 @@ pub fn login(
     args: &Value,
     active: &str,
     _: impl FnOnce() -> Result<()>,
-) -> Result<Vault> {
+) -> Result<OpenedVault> {
     if !args["email"].is_string() {
-        let (vault, _) = open(root.to_owned(), args, &mut Keychain::Once, None)?;
+        let (opened, _) = open(root.to_owned(), args, &mut Keychain::Once, None)?;
         pause(root)?;
-        return Ok(vault);
+        return Ok(opened);
     }
     let email = text(args, "email")?.trim();
     let saved = args["saved"] == true;
@@ -208,9 +208,9 @@ pub fn login(
                     if !active.is_empty() && active != target_profile {
                         return Err("请使用原账号重新登录，当前草稿已保留".into());
                     }
-                    let (vault, _) =
+                    let (opened, _) =
                         open_local_db(root.to_owned(), target_profile, &mut Keychain::Once, None)?;
-                    return Ok(vault);
+                    return Ok(opened);
                 }
             }
         }
@@ -221,17 +221,17 @@ pub fn login(
         }
         json!({"email":email, "password":text(args, "password")?})
     };
-    let (vault, _) = open(root.to_owned(), &credentials, &mut Keychain::Once, None)?;
-    if !active.is_empty() && active != vault.profile {
+    let (opened, _) = open(root.to_owned(), &credentials, &mut Keychain::Once, None)?;
+    if !active.is_empty() && active != opened.vault.profile {
         return Err("请使用原账号重新登录，当前草稿已保留".into());
     }
     if !automatic {
         pause(root)?;
         if args["auto"] == true {
-            store(root, email, &vault.profile, &vault.cookies)?;
+            store(root, email, &opened.vault.profile, &opened.vault.cookies)?;
         }
     }
-    Ok(vault)
+    Ok(opened)
 }
 
 #[cfg(test)]

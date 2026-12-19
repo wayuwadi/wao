@@ -314,18 +314,24 @@ fn is_admin_role(role: Option<&str>) -> bool {
 }
 
 fn read_session_snapshot(state: &State, expected_profile: Option<&str>) -> Result<Option<SessionSnapshot>> {
-    let guard = state.lock().map_err(|_| "工作区已锁定")?;
-    let Some(vault) = guard.as_ref() else {
+    let Some(session) = state.http_session() else {
         return Ok(None);
     };
     if let Some(profile) = expected_profile {
-        if vault.profile != profile {
+        if session.profile != profile {
             return Err("账号已切换".into());
         }
     }
-    let Some(client) = vault.client.clone() else {
+    let Some(client) = session.client else {
         return Ok(None);
     };
+    let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
+    let Some(vault) = guard.as_ref() else {
+        return Ok(None);
+    };
+    if !Arc::ptr_eq(&vault.cookies, &session.cookies) {
+        return Ok(None);
+    }
     let is_admin = read(&vault.db, "identity")
         .ok()
         .flatten()
@@ -339,7 +345,7 @@ fn read_session_snapshot(state: &State, expected_profile: Option<&str>) -> Resul
         });
     Ok(Some(SessionSnapshot {
         client,
-        cookies: vault.cookies.clone(),
+        cookies: session.cookies,
         is_admin,
     }))
 }

@@ -9,7 +9,7 @@ type Entries = Vec<(String, u32)>;
 
 pub(super) fn history(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<Value> {
     let state = app.state::<State>();
-    let guard = state.lock().map_err(|_| "工作区已锁定")?;
+    let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
     let vault = guard.as_ref().ok_or("工作区已锁定")?;
     if label != "main" && label != communication_label(&vault.profile) {
         return Err("消息窗口已过期".into());

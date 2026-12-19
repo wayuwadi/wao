@@ -25,9 +25,8 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
     let _opening = OPENING.lock().map_err(|_| "请重试打开草图窗口")?;
     let unlocked = || {
         app.state::<State>()
-            .lock()
-            .ok()
-            .is_some_and(|state| state.as_ref().is_some_and(|vault| vault.profile == profile))
+            .http_session()
+            .is_some_and(|session| session.profile == profile)
     };
     let label = label_for(profile, text(args, "token")?)?;
     if !unlocked() {

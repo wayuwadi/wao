@@ -135,16 +135,15 @@ fn revoke(client: &Client, token: &Value) -> bool {
 }
 
 fn issue(state: &State, stream: &UnixStream, grant: Grant) -> &'static str {
-    let Some((client, session, name)) = state.lock().ok().and_then(|lock| {
-        let v = lock.as_ref()?;
+    let Some((client, session, name)) = state.http_session().and_then(|http| {
+        let client = http.client?;
+        let cookies = http.cookies;
+        let lock = state.lock_vault().ok()?;
+        let v = lock.as_ref().filter(|v| Arc::ptr_eq(&v.cookies, &cookies))?;
         let info: Value = serde_json::from_str(&super::read(&v.db, "identity").ok()??).ok()?;
         let name = info["name"].as_str().or_else(|| info["member"].as_str())?;
         let label: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
-        Some((
-            v.client.clone()?,
-            v.cookies.clone(),
-            std::ffi::CString::new(label).ok()?,
-        ))
+        Some((client, cookies, std::ffi::CString::new(label).ok()?))
     }) else {
         return "locked";
     };
@@ -152,10 +151,9 @@ fn issue(state: &State, stream: &UnixStream, grant: Grant) -> &'static str {
         return "exists";
     }
     let active = || {
-        state.lock().ok().is_some_and(|g| {
-            g.as_ref()
-                .is_some_and(|v| Arc::ptr_eq(&session, &v.cookies) && v.client.is_some())
-        })
+        state
+            .http_session()
+            .is_some_and(|s| Arc::ptr_eq(&session, &s.cookies) && s.client.is_some())
     };
     enroll(
         grant,

@@ -1861,13 +1861,11 @@ pub async fn screenshot_hit_element(
 }
 
 fn workspace_profile(app: &tauri::AppHandle) -> Result<String, String> {
-    Ok(app.state::<super::State>()
-        .lock()
-        .map_err(|_| "工作区已锁定")?
-        .as_ref()
+    Ok(app
+        .state::<super::State>()
+        .http_session()
         .ok_or("请先解锁工作区")?
-        .profile
-        .clone())
+        .profile)
 }
 
 #[tauri::command]

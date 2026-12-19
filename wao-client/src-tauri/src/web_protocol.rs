@@ -125,6 +125,56 @@ fn media_cache_lookup(db: &Connection, path: &str) -> Result<Option<(String, Str
         .optional()?)
 }
 
+#[derive(Default)]
+struct MediaWriteTracker {
+    in_flight: Mutex<std::collections::HashSet<(String, String)>>,
+}
+
+struct MediaWriteClaim {
+    tracker: Arc<MediaWriteTracker>,
+    key: (String, String),
+}
+
+impl MediaWriteTracker {
+    fn try_claim(self: &Arc<Self>, profile: &str, cache_key: &str) -> Option<MediaWriteClaim> {
+        let key = (profile.to_owned(), cache_key.to_owned());
+        let mut set = self.in_flight.lock().ok()?;
+        if !set.insert(key.clone()) {
+            return None;
+        }
+        Some(MediaWriteClaim {
+            tracker: Arc::clone(self),
+            key,
+        })
+    }
+}
+
+impl Drop for MediaWriteClaim {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.tracker.in_flight.lock() {
+            set.remove(&self.key);
+        }
+    }
+}
+
+static INFLIGHT_MEDIA_WRITES: std::sync::LazyLock<Arc<MediaWriteTracker>> =
+    std::sync::LazyLock::new(|| Arc::new(MediaWriteTracker::default()));
+
+static MEDIA_CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct PendingMediaWrite {
+    state: State,
+    root: PathBuf,
+    profile: String,
+    cookies: Arc<reqwest::cookie::Jar>,
+    cache_key: String,
+    content_disposition: String,
+    content_type: String,
+    bytes: Vec<u8>,
+    epoch: u64,
+    _claim: MediaWriteClaim,
+}
+
 fn write_media_blob(root: &Path, profile: &str, bytes: &[u8]) -> Result<String> {
     use std::io::Write;
     let dir = media_cache_dir(root, profile);
@@ -136,13 +186,59 @@ fn write_media_blob(root: &Path, profile: &str, bytes: &[u8]) -> Result<String> 
     }
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
     temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
+    temp.flush()?;
     if let Err(err) = temp.persist_noclobber(&target) {
         if err.error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(err.error.into());
         }
     }
     Ok(sha)
+}
+
+fn persist_media_cache_entry(write: &PendingMediaWrite) -> Result<Option<String>> {
+    use std::sync::atomic::Ordering;
+    if MEDIA_CACHE_EPOCH.load(Ordering::Acquire) != write.epoch
+        || !write.state.is_session_matching(&write.profile, &write.cookies)
+    {
+        return Ok(None);
+    }
+    let sha = write_media_blob(&write.root, &write.profile, &write.bytes)?;
+    let guard = write.state.lock_vault().map_err(|_| "工作区锁定")?;
+    let Some(v) = guard
+        .as_ref()
+        .filter(|v| v.profile == write.profile && Arc::ptr_eq(&v.cookies, &write.cookies))
+    else {
+        return Ok(None);
+    };
+    if MEDIA_CACHE_EPOCH.load(Ordering::Acquire) != write.epoch {
+        let remaining: i64 = v
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM media_cache WHERE sha256=?",
+                [&sha],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if remaining == 0 {
+            let _ = fs::remove_file(media_cache_dir(&write.root, &write.profile).join(&sha));
+        }
+        return Ok(None);
+    }
+    media_cache_upsert(
+        &v.db,
+        &write.cache_key,
+        &write.content_disposition,
+        &write.content_type,
+        write.bytes.len(),
+        &sha,
+    )?;
+    Ok(Some(sha))
+}
+
+fn spawn_media_cache_write(write: PendingMediaWrite) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = persist_media_cache_entry(&write);
+    });
 }
 
 fn media_cache_upsert(
@@ -174,6 +270,7 @@ pub(super) fn evict_media_paths(
     if paths.is_empty() {
         return Ok(());
     }
+    MEDIA_CACHE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let dir = media_cache_dir(root, profile);
     for path in paths {
         let sha: Option<String> = db
@@ -206,9 +303,29 @@ pub(super) fn media_cache_stats(root: &Path, profile: &str, db: &Connection) -> 
     let mut disk_bytes: u64 = 0;
     if dir.try_exists()? {
         for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                disk_bytes = disk_bytes.saturating_add(entry.metadata()?.len());
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with('.'))
+            {
+                continue;
+            }
+            let is_file = match entry.file_type() {
+                Ok(ft) => ft.is_file(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if is_file {
+                match entry.metadata() {
+                    Ok(meta) => disk_bytes = disk_bytes.saturating_add(meta.len()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(err.into()),
+                }
             }
         }
     }
@@ -221,6 +338,7 @@ pub(super) fn media_cache_stats(root: &Path, profile: &str, db: &Connection) -> 
 }
 
 pub(super) fn clear_media_cache(root: &Path, profile: &str, db: &Connection) -> Result<Value> {
+    MEDIA_CACHE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let stats = media_cache_stats(root, profile, db)?;
     db.execute("DELETE FROM media_cache", [])?;
     let dir = media_cache_dir(root, profile);
@@ -256,12 +374,11 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     let name = name.trim_matches(&[' ', '.'][..]);
     let state = app.state::<State>();
     let (cookies, root) = {
-        let guard = state.lock().map_err(|_| "工作区已锁定")?;
-        let vault = guard.as_ref().ok_or("请先解锁当前工作区")?;
-        if label != "main" && label != communication_label(&vault.profile) {
+        let session = state.http_session().ok_or("请先解锁当前工作区")?;
+        if label != "main" && label != communication_label(&session.profile) {
             return Err("工作区已切换".into());
         }
-        (vault.cookies.clone(), vault.root.clone())
+        (session.cookies, session.root)
     };
     // Ask for a destination immediately. The user may keep the panel open for
     // a while, so check membership and recall after they choose a file.
@@ -278,8 +395,10 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     {
         return Err("不能覆盖工作区".into());
     }
-    if !state.lock().map_err(|_| "工作区已锁定")?.as_ref()
-        .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+    if !state
+        .http_session()
+        .is_some_and(|session| Arc::ptr_eq(&cookies, &session.cookies))
+    {
         return Err("账号已切换".into());
     }
     // Reuse the normal session proxy and the server's membership and recall checks.
@@ -292,8 +411,10 @@ pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) 
     {
         return Err("未取得附件原件，请检查登录和网络后重试".into());
     }
-    let guard = state.lock().map_err(|_| "工作区已锁定")?;
-    if !guard.as_ref().is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
+    if !state
+        .http_session()
+        .is_some_and(|session| Arc::ptr_eq(&cookies, &session.cookies))
+    {
         return Err("账号已切换".into());
     }
     // Replace the selected file atomically without following a destination symlink.
@@ -383,10 +504,22 @@ fn is_versioned_avatar_request(method: &str, raw_path: &str, dest: &tauri::Url) 
 }
 
 pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>) -> Result<Reply> {
+    let (reply, pending_write) = forward_request(app, label, req)?;
+    if let Some(write) = pending_write {
+        spawn_media_cache_write(write);
+    }
+    Ok(reply)
+}
+
+fn forward_request(
+    app: &tauri::AppHandle,
+    label: &str,
+    req: Request<Vec<u8>>,
+) -> Result<(Reply, Option<PendingMediaWrite>)> {
     let path = req.uri().path_and_query().ok_or("缺少路径")?.as_str().to_owned();
     let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))?;
     if dest.host_str() != Some("wao.wayuwa.cn") || !dest.path().starts_with("/api/") {
-        return Ok(error(400, "路径无效"));
+        return Ok((error(400, "路径无效"), None));
     }
     let chat = label.starts_with("chat-");
     let dictionary = label.starts_with("lookup-");
@@ -398,95 +531,112 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     } else {
         None
     };
-    let (session, media_hit) = {
-        let guard = state.lock().map_err(|_| "工作区锁定")?;
-        // Check the owner and read any offline bytes under the same vault lock.
-        let note_image = note && guard.as_ref().is_some_and(|v|
-            quick_note::permits_image(label, &v.profile, req.method().as_str(), dest.path()));
-        if label != "main" && !note_image && !lookup_request && !(chat && !dest.path().contains('%') && (
-            (req.method() == "GET" && dest.path() == "/api/auth/session")
-            || collect_chat_attachment(req.method().as_str(), dest.path())
-            || dest.path() == "/api/conversations" || dest.path().starts_with("/api/conversations/")
-        )) {
-            return Ok(error(403, "此窗口无权访问该资源"));
+    let http_session = state.http_session();
+    let note_image = note
+        && http_session.as_ref().is_some_and(|session| {
+            quick_note::permits_image(label, &session.profile, req.method().as_str(), dest.path())
+        });
+    if label != "main"
+        && !note_image
+        && !lookup_request
+        && !(chat
+            && !dest.path().contains('%')
+            && ((req.method() == "GET" && dest.path() == "/api/auth/session")
+                || collect_chat_attachment(req.method().as_str(), dest.path())
+                || dest.path() == "/api/conversations"
+                || dest.path().starts_with("/api/conversations/")))
+    {
+        return Ok((error(403, "此窗口无权访问该资源"), None));
+    }
+    let is_legacy_asset_get = req.method() == "GET"
+        && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"));
+    let media_hit = if media_cache_key.is_some() || is_legacy_asset_get {
+        let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
+        // Re-verify quick-note window ownership under the vault lock before reading offline bytes.
+        if note
+            && !guard.as_ref().is_some_and(|v| {
+                quick_note::permits_image(label, &v.profile, req.method().as_str(), dest.path())
+            })
+        {
+            return Ok((error(403, "此窗口无权访问该资源"), None));
         }
         let media_hit = if let Some(ref key) = media_cache_key {
             if let Some(v) = guard.as_ref() {
-                if let Some((sha, ct, disp)) = media_cache_lookup(&v.db, key)? {
-                    Some((v.root.clone(), v.profile.clone(), sha, ct, disp))
-                } else {
-                    None
-                }
+                media_cache_lookup(&v.db, key)?
+                    .map(|(sha, ct, disp)| (v.root.clone(), v.profile.clone(), sha, ct, disp))
             } else {
                 None
             }
         } else {
             None
         };
-        if media_hit.is_none()
-            && req.method() == "GET"
-            && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"))
-        {
+        if media_hit.is_none() && is_legacy_asset_get {
             if let Some(v) = guard.as_ref() {
                 if let Some(asset) = cached_asset(&v.db, dest.path())? {
-                    return Ok(asset);
+                    return Ok((asset, None));
                 }
             }
         }
-        (
-            guard.as_ref().and_then(|v| v.client.clone().map(|c| (v.profile.clone(), c))),
-            media_hit,
-        )
+        media_hit
+    } else {
+        None
     };
     if let Some((cache_root, cache_profile, sha, ct, disp)) = media_hit {
         let file_path = media_cache_dir(&cache_root, &cache_profile).join(&sha);
         if let Ok(bytes) = fs::read(&file_path) {
             if !bytes.is_empty() && hash(&bytes) == sha {
-                return build_media_response(bytes, &ct, &disp);
+                return Ok((build_media_response(bytes, &ct, &disp)?, None));
             }
         }
         if let Some(ref key) = media_cache_key {
-            if let Ok(guard) = state.lock() {
+            if let Ok(guard) = state.lock_vault() {
                 if let Some(v) = guard.as_ref().filter(|v| v.profile == cache_profile) {
                     let _ = v.db.execute("DELETE FROM media_cache WHERE path=?", [key]);
                 }
             }
         }
     }
-    let Some((profile, client)) = session else {
-        return Ok(if dest.path() == "/api/auth/session" {
-            error(401, "请登录")
-        } else {
-            error(503, "离线工作中，此功能需要联网登录")
-        });
+    let Some(HttpSession {
+        profile,
+        root,
+        cookies,
+        client: Some(client),
+    }) = http_session
+    else {
+        return Ok((
+            if dest.path() == "/api/auth/session" {
+                error(401, "请登录")
+            } else {
+                error(503, "离线工作中，此功能需要联网登录")
+            },
+            None,
+        ));
     };
     if (dictionary && !lookup::owns(label, &profile)) || (chat && label != communication_label(&profile)) {
-        return Ok(error(403, "工作区已切换"));
+        return Ok((error(403, "工作区已切换"), None));
     }
     // A session-changing request must go through open(), which switches the encrypted vault, too.
     if dest.path().starts_with("/api/auth/")
         && !matches!(dest.path(), "/api/auth/session" | "/api/auth/logout")
     {
-        return Ok(error(403, "桌面端请使用现有邮箱登录"));
+        return Ok((error(403, "桌面端请使用现有邮箱登录"), None));
     }
     let versioned_avatar = is_versioned_avatar_request(req.method().as_str(), req.uri().path(), &dest);
     if versioned_avatar {
-        let guard = state.lock().map_err(|_| "工作区锁定")?;
-        if let Some(bytes) = guard
-            .as_ref()
-            .filter(|v| v.profile == profile)
-            .and_then(|v| v.avatar_cache.get(&path))
-            .cloned()
-        {
-            return Ok(Response::builder()
-                .status(200)
-                .header("Content-Type", "image/png")
-                .header("Cache-Control", "no-store")
-                .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "default-src 'none'; sandbox")
-                .body(bytes)?);
+        if let Some(bytes) = state.get_avatar(&profile, &path) {
+            return Ok((
+                Response::builder()
+                    .status(200)
+                    .header("Content-Type", "image/png")
+                    .header("Cache-Control", "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                    .body(bytes)?,
+                None,
+            ));
         }
     }
+    let media_epoch = MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     let asset_path = dest.path().to_owned();
     let is_delete = req.method() == "DELETE";
     let mut remote = client.request(req.method().clone(), dest);
@@ -522,10 +672,10 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         Ok(response) => response,
         Err(e) => {
             if asset {
-                let guard = state.lock().map_err(|_| "工作区锁定")?;
+                let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
                 if let Some(v) = guard.as_ref().filter(|v| v.profile == profile) {
                     if let Some(reply) = cached_asset(&v.db, &asset_path)? {
-                        return Ok(reply);
+                        return Ok((reply, None));
                     }
                 }
             }
@@ -585,45 +735,49 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     } else {
         vec![]
     };
-    let cached_root = if should_cache_media {
-        let guard = state.lock().map_err(|_| "工作区锁定")?;
-        guard
+    if !state.is_session_matching(&profile, &cookies) {
+        return Ok((error(409, "工作区已切换"), None));
+    }
+    if !delete_evictions.is_empty() {
+        let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
+        let Some(v) = guard
             .as_ref()
-            .filter(|v| v.profile == profile)
-            .map(|v| v.root.clone())
+            .filter(|v| v.profile == profile && Arc::ptr_eq(&v.cookies, &cookies))
+        else {
+            return Ok((error(409, "工作区已切换"), None));
+        };
+        let _ = evict_media_paths(&v.root, &profile, &v.db, &delete_evictions);
+    }
+    if cacheable_avatar && !bytes.is_empty() && bytes.len() <= 512 * 1024 {
+        state.put_avatar(&profile, &cookies, path, bytes.clone());
+    }
+    let pending_write = if should_cache_media {
+        if let Some(key) = media_cache_key {
+            if MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire) == media_epoch {
+                INFLIGHT_MEDIA_WRITES
+                    .try_claim(&profile, &key)
+                    .map(|claim| PendingMediaWrite {
+                        state: state.inner().clone(),
+                        root,
+                        profile,
+                        cookies,
+                        cache_key: key,
+                        content_disposition: resp_content_disposition,
+                        content_type: resp_content_type,
+                        bytes: bytes.clone(),
+                        epoch: media_epoch,
+                        _claim: claim,
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     } else {
         None
     };
-    let written_sha = match cached_root {
-        Some(ref root) => write_media_blob(root, &profile, &bytes).ok(),
-        None => None,
-    };
-    {
-        let mut guard = state.lock().map_err(|_| "工作区锁定")?;
-        let Some(v) = guard.as_mut().filter(|v| v.profile == profile) else {
-            return Ok(error(409, "工作区已切换"));
-        };
-        if let (Some(key), Some(sha)) = (&media_cache_key, written_sha) {
-            let _ = media_cache_upsert(
-                &v.db,
-                key,
-                &resp_content_disposition,
-                &resp_content_type,
-                bytes.len(),
-                &sha,
-            );
-        }
-        if !delete_evictions.is_empty() {
-            let _ = evict_media_paths(&v.root, &profile, &v.db, &delete_evictions);
-        }
-        if cacheable_avatar && !bytes.is_empty() && bytes.len() <= 512 * 1024 {
-            if v.avatar_cache.len() >= 256 && !v.avatar_cache.contains_key(&path) {
-                v.avatar_cache.clear();
-            }
-            v.avatar_cache.insert(path, bytes.clone());
-        }
-    }
-    Ok(out.body(bytes)?)
+    Ok((out.body(bytes)?, pending_write))
 }
 fn client_platform() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -798,16 +952,20 @@ pub(super) fn serve(
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let response = if path.starts_with("/api/") {
+        let (response, pending_write) = if path.starts_with("/api/") {
             if main || label.starts_with("quick-note-") || label.starts_with("lookup-") || label.starts_with("chat-") {
-                forward(&app, &label, req).unwrap_or_else(|_| error(503, "网络不可用，请稍后重试"))
+                forward_request(&app, &label, req)
+                    .unwrap_or_else(|_| (error(503, "网络不可用，请稍后重试"), None))
             } else {
-                error(403, "无权访问此资源")
+                (error(403, "无权访问此资源"), None)
             }
         } else {
-            resource(&app, &label, &req, path)
+            (resource(&app, &label, &req, path), None)
         };
         reply.respond(response);
+        if let Some(write) = pending_write {
+            spawn_media_cache_write(write);
+        }
     });
 }
 
@@ -948,6 +1106,159 @@ mod chat_file_tests {
         let cleared = super::clear_media_cache(root, &profile, &db)?;
         assert_eq!(cleared["clearedCount"], 1);
         assert!(!super::media_cache_dir(root, &profile).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_write_media_blob_is_atomic_and_leaves_no_temp_files() -> super::super::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile = "c".repeat(64);
+        let payload = vec![0x5Au8; 256 * 1024];
+        let expected_sha = super::super::hash(&payload);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let root = root.clone();
+            let profile = profile.clone();
+            let payload = payload.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                super::write_media_blob(&root, &profile, &payload)
+            }));
+        }
+        for handle in handles {
+            let sha = handle.join().expect("blob writer panicked")?;
+            assert_eq!(sha, expected_sha);
+        }
+
+        let cache_dir = super::media_cache_dir(&root, &profile);
+        let entries: Vec<_> = std::fs::read_dir(&cache_dir)?
+            .collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(entries.len(), 1, "expected only target blob, no leaked temp files");
+        assert_eq!(entries[0].file_name().to_string_lossy(), expected_sha);
+        assert_eq!(std::fs::read(cache_dir.join(&expected_sha))?, payload);
+        Ok(())
+    }
+
+    #[test]
+    fn media_write_tracker_deduplicates_inflight_and_releases_on_drop() {
+        let tracker = std::sync::Arc::new(super::MediaWriteTracker::default());
+        let claim1 = tracker.try_claim("p1", "/api/images/a/raw");
+        assert!(claim1.is_some());
+        // Duplicate claim for the same (profile, key) is rejected while in flight.
+        assert!(tracker.try_claim("p1", "/api/images/a/raw").is_none());
+        // Independent keys and profiles are not blocked.
+        let claim2 = tracker.try_claim("p1", "/api/images/b/raw");
+        let claim3 = tracker.try_claim("p2", "/api/images/a/raw");
+        assert!(claim2.is_some());
+        assert!(claim3.is_some());
+
+        drop(claim1);
+        assert!(tracker.try_claim("p1", "/api/images/a/raw").is_some());
+    }
+
+    #[test]
+    fn async_media_persist_writes_blob_and_respects_eviction_and_session_switch() -> super::super::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile = "e".repeat(64);
+        let cookies = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let db = super::super::connect(&root.join("e.db"), &super::super::random()?, false)?;
+        let state = super::super::State::default();
+        state.replace_vault(super::super::OpenedVault {
+            vault: super::super::Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies.clone(),
+                prepared: None,
+                profile: profile.clone(),
+                db,
+                screenshot_key: super::super::hash(b"media-test"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: None,
+        })?;
+
+        let tracker = std::sync::Arc::new(super::MediaWriteTracker::default());
+        let path = "/api/images/async_1/raw";
+        let bytes = b"async-image-bytes".to_vec();
+        let epoch = super::MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        let claim = tracker.try_claim(&profile, path).expect("initial claim");
+        let pending = super::PendingMediaWrite {
+            state: state.clone(),
+            root: root.clone(),
+            profile: profile.clone(),
+            cookies: cookies.clone(),
+            cache_key: path.to_owned(),
+            content_disposition: "inline; filename=\"async.png\"".to_owned(),
+            content_type: "image/png".to_owned(),
+            bytes: bytes.clone(),
+            epoch,
+            _claim: claim,
+        };
+        let written = std::thread::spawn(move || super::persist_media_cache_entry(&pending))
+            .join()
+            .expect("persist thread panicked")?;
+        let sha = written.expect("expected blob sha");
+        assert_eq!(sha, super::super::hash(&bytes));
+        assert!(tracker.try_claim(&profile, path).is_some(), "claim released after task completes");
+        {
+            let guard = state.lock_vault().unwrap();
+            let v = guard.as_ref().unwrap();
+            let hit = super::media_cache_lookup(&v.db, path)?.expect("metadata upserted");
+            assert_eq!(hit.0, sha);
+            assert_eq!(hit.1, "image/png");
+        }
+
+        // Stale epoch (simulating concurrent clear_media_cache / evict) skips re-inserting cache row.
+        let stale_epoch = super::MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        {
+            let guard = state.lock_vault().unwrap();
+            let v = guard.as_ref().unwrap();
+            super::clear_media_cache(&v.root, &v.profile, &v.db)?;
+        }
+        let claim = tracker.try_claim(&profile, path).expect("claim after clear");
+        let stale_pending = super::PendingMediaWrite {
+            state: state.clone(),
+            root: root.clone(),
+            profile: profile.clone(),
+            cookies: cookies.clone(),
+            cache_key: path.to_owned(),
+            content_disposition: String::new(),
+            content_type: "image/png".to_owned(),
+            bytes: bytes.clone(),
+            epoch: stale_epoch,
+            _claim: claim,
+        };
+        assert!(super::persist_media_cache_entry(&stale_pending)?.is_none());
+        drop(stale_pending);
+        {
+            let guard = state.lock_vault().unwrap();
+            let v = guard.as_ref().unwrap();
+            assert!(super::media_cache_lookup(&v.db, path)?.is_none());
+        }
+
+        // Stale session cookies (simulating account switch / lock) skips writing.
+        let current_epoch = super::MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        let foreign_cookies = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let claim = tracker.try_claim(&profile, path).expect("claim for foreign session");
+        let foreign_pending = super::PendingMediaWrite {
+            state: state.clone(),
+            root: root.clone(),
+            profile: profile.clone(),
+            cookies: foreign_cookies,
+            cache_key: path.to_owned(),
+            content_disposition: String::new(),
+            content_type: "image/png".to_owned(),
+            bytes,
+            epoch: current_epoch,
+            _claim: claim,
+        };
+        assert!(super::persist_media_cache_entry(&foreign_pending)?.is_none());
         Ok(())
     }
 }

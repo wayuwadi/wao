@@ -431,15 +431,11 @@ pub(super) fn command(
             Ok(Value::Null)
         }
         "ui_check" => {
-            let cookies = {
-                let guard = vault.lock().map_err(|_| "工作区已锁定")?;
-                guard
-                    .as_ref()
-                    .filter(|v| v.profile == profile && v.client.is_some())
-                    .ok_or("请联网登录")?
-                    .cookies
-                    .clone()
-            };
+            let cookies = vault
+                .http_session()
+                .filter(|session| session.profile == profile && session.client.is_some())
+                .ok_or("请联网登录")?
+                .cookies;
             let client = Client::builder()
                 .cookie_provider(cookies.clone())
                 .redirect(reqwest::redirect::Policy::none())
@@ -462,11 +458,7 @@ pub(super) fn command(
             let name = format!("{}.zip", r.sha256);
             let bytes = download(&client, &name, LIMIT)?.ok_or("缺少界面包")?;
             let bundle = checked_zip(bytes, r)?;
-            let guard = vault.lock().map_err(|_| "工作区已锁定")?;
-            if !guard
-                .as_ref()
-                .is_some_and(|v| Arc::ptr_eq(&cookies, &v.cookies))
-            {
+            if !vault.is_session_matching(profile, &cookies) {
                 return Err("账号已切换".into());
             }
             let mut state = lock()?;

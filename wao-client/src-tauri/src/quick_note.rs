@@ -28,10 +28,8 @@ pub(super) fn clear(app: &tauri::AppHandle) {
 pub(super) fn toggle(app: &tauri::AppHandle, profile: &str, token: &str) -> Result<()> {
     let unlocked = || {
         app.state::<State>()
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|v| v.profile == profile))
-            == Some(true)
+            .http_session()
+            .is_some_and(|session| session.profile == profile)
     };
     if !unlocked()
         || token.len() != 36

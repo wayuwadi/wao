@@ -7,7 +7,7 @@ use std::time::Duration;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager};
@@ -120,10 +120,8 @@ fn communication_label(profile: &str) -> String {
 
 fn active_communication_session(app: &tauri::AppHandle) -> Option<(String, bool)> {
     app.state::<State>()
-        .lock()
-        .ok()?
-        .as_ref()
-        .map(|vault| (communication_label(&vault.profile), vault.client.is_some()))
+        .http_session()
+        .map(|session| (communication_label(&session.profile), session.client.is_some()))
 }
 
 fn is_communication_window_open(app: &tauri::AppHandle, label: &str) -> bool {
@@ -332,11 +330,14 @@ fn connect(path: &Path, key: &str, readonly: bool) -> Result<Connection> {
         return Err("本机加密组件不可用".into());
     }
     db.execute_batch(
-        "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;",
+        "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;",
     )?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > 1 || (readonly && version != 1) {
         return Err("不支持的资料版本".into());
+    }
+    if !readonly {
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     }
     if !readonly && version == 0 {
         db.execute_batch(
@@ -667,12 +668,169 @@ struct Vault {
     profile: String,
     db: Connection,
     screenshot_key: String,
-    client: Option<Client>,
     root: PathBuf,
     preview: Option<Connection>,
-    avatar_cache: std::collections::HashMap<String, Vec<u8>>,
 }
-type State = Arc<Mutex<Option<Vault>>>;
+
+struct OpenedVault {
+    vault: Vault,
+    client: Option<Client>,
+}
+
+#[derive(Clone)]
+struct HttpSession {
+    profile: String,
+    root: PathBuf,
+    cookies: Arc<reqwest::cookie::Jar>,
+    client: Option<Client>,
+}
+
+#[derive(Default)]
+struct AvatarCache {
+    profile: String,
+    entries: std::collections::HashMap<String, Vec<u8>>,
+}
+
+// Strict lock hierarchy to prevent deadlocks:
+// 1. `vault` (SQLCipher DB & workspace state)
+// 2. `http` (session identity & thread-safe reqwest::Client)
+// 3. `avatars` (versioned avatar memory cache)
+#[derive(Clone, Default)]
+struct State {
+    vault: Arc<Mutex<Option<Vault>>>,
+    http: Arc<RwLock<Option<HttpSession>>>,
+    avatars: Arc<RwLock<AvatarCache>>,
+}
+
+impl State {
+    fn lock_vault(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<Vault>>> {
+        self.vault.lock()
+    }
+
+    fn http_session(&self) -> Option<HttpSession> {
+        self.http.read().ok().and_then(|guard| guard.clone())
+    }
+
+    fn client_for(&self, profile: &str) -> Option<Client> {
+        self.http.read().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|session| session.profile == profile)
+                .and_then(|session| session.client.clone())
+        })
+    }
+
+    fn has_client(&self, profile: &str) -> bool {
+        self.http.read().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|session| session.profile == profile && session.client.is_some())
+        })
+    }
+
+    fn is_session_matching(
+        &self,
+        profile: &str,
+        cookies: &Arc<reqwest::cookie::Jar>,
+    ) -> bool {
+        self.http.read().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|session| session.profile == profile && Arc::ptr_eq(&session.cookies, cookies))
+        })
+    }
+
+    fn get_avatar(&self, profile: &str, path: &str) -> Option<Vec<u8>> {
+        self.avatars
+            .read()
+            .ok()
+            .filter(|cache| cache.profile == profile)
+            .and_then(|cache| cache.entries.get(path).cloned())
+    }
+
+    fn put_avatar(
+        &self,
+        profile: &str,
+        cookies: &Arc<reqwest::cookie::Jar>,
+        path: String,
+        bytes: Vec<u8>,
+    ) -> bool {
+        // Follows lock order: http.read (2) -> avatars.write (3); never acquires vault (1).
+        let Ok(http) = self.http.read() else {
+            return false;
+        };
+        if !http
+            .as_ref()
+            .is_some_and(|session| session.profile == profile && Arc::ptr_eq(&session.cookies, cookies))
+        {
+            return false;
+        }
+        let Ok(mut cache) = self.avatars.write() else {
+            return false;
+        };
+        if cache.profile != profile {
+            cache.entries.clear();
+            cache.profile = profile.to_owned();
+        }
+        if cache.entries.len() >= 256 && !cache.entries.contains_key(&path) {
+            cache.entries.clear();
+        }
+        cache.entries.insert(path, bytes);
+        true
+    }
+
+    fn replace_vault(&self, opened: OpenedVault) -> Result<()> {
+        let session = HttpSession {
+            profile: opened.vault.profile.clone(),
+            root: opened.vault.root.clone(),
+            cookies: opened.vault.cookies.clone(),
+            client: opened.client,
+        };
+        let mut vault_guard = self.vault.lock().map_err(|_| "工作区已锁定")?;
+        let mut http_guard = self.http.write().map_err(|_| "工作区已锁定")?;
+        let mut avatar_guard = self.avatars.write().map_err(|_| "工作区已锁定")?;
+        if avatar_guard.profile != session.profile {
+            avatar_guard.entries.clear();
+            avatar_guard.profile = session.profile.clone();
+        }
+        *http_guard = Some(session);
+        *vault_guard = Some(opened.vault);
+        Ok(())
+    }
+
+    fn attach_client(
+        &self,
+        profile: &str,
+        client: Client,
+        cookies: Arc<reqwest::cookie::Jar>,
+        identity: &Value,
+    ) -> Result<Value> {
+        let mut vault_guard = self.vault.lock().map_err(|_| "工作区已锁定")?;
+        let vault = vault_guard
+            .as_mut()
+            .filter(|v| v.profile == profile)
+            .ok_or("工作区已切换")?;
+        set(&vault.db, "identity", &identity.to_string())?;
+        vault.cookies = cookies.clone();
+        let mut http_guard = self.http.write().map_err(|_| "工作区已锁定")?;
+        *http_guard = Some(HttpSession {
+            profile: vault.profile.clone(),
+            root: vault.root.clone(),
+            cookies,
+            client: Some(client),
+        });
+        info(vault, true)
+    }
+
+    fn clear_http_and_avatars(&self) -> Result<()> {
+        let mut http_guard = self.http.write().map_err(|_| "工作区已锁定")?;
+        let mut avatar_guard = self.avatars.write().map_err(|_| "工作区已锁定")?;
+        *http_guard = None;
+        avatar_guard.entries.clear();
+        avatar_guard.profile.clear();
+        Ok(())
+    }
+}
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
     let mut request = client.post(format!("{HOST}/{endpoint}")).json(data);
     if endpoint == "auth/email/login" {
@@ -707,7 +865,7 @@ fn open_local_db(
     profile: &str,
     keychain: &mut Keychain,
     remembered: Option<(&str, &str)>,
-) -> Result<(Vault, String)> {
+) -> Result<(OpenedVault, String)> {
     if profile != "local" && !valid(profile) {
         return Err("无效工作区".into());
     }
@@ -739,19 +897,17 @@ fn open_local_db(
         profile: profile.to_string(),
         screenshot_key,
         db,
-        client: None,
         root,
         preview: None,
-        avatar_cache: std::collections::HashMap::new(),
     };
-    Ok((vault, secret))
+    Ok((OpenedVault { vault, client: None }, secret))
 }
 fn open(
     root: PathBuf,
     args: &Value,
     keychain: &mut Keychain,
     remembered: Option<(&str, &str)>,
-) -> Result<(Vault, String)> {
+) -> Result<(OpenedVault, String)> {
     if !args["email"].is_string() {
         let id = text(args, "profile")?;
         if id != "local" && !valid(id) {
@@ -785,19 +941,19 @@ fn open(
     if args.get("resume").is_some_and(|record| record["profile"] != profile) {
         return Err("账号身份已变化，请重新输入 WAO 账号密码".into());
     }
-    let (mut vault, secret) = open_local_db(root, &profile, keychain, remembered)?;
-    set(&vault.db, "identity", &identity.to_string())?;
-    vault.client = Some(c);
-    vault.cookies = cookies;
-    Ok((vault, secret))
+    let (mut opened, secret) = open_local_db(root, &profile, keychain, remembered)?;
+    set(&opened.vault.db, "identity", &identity.to_string())?;
+    opened.client = Some(c);
+    opened.vault.cookies = cookies;
+    Ok((opened, secret))
 }
-fn info(v: &Vault) -> Result<Value> {
+fn info(v: &Vault, online: bool) -> Result<Value> {
     let mut identity: Value =
         serde_json::from_str(&read(&v.db, "identity")?.unwrap_or_else(|| "{}".into()))?;
     identity["profile"] = json!(v.profile);
     identity["device"] = json!(read(&v.db, "device")?);
-    identity["online"] = json!(v.client.is_some());
-    identity["canConnect"] = json!(v.client.is_some() || saved_login::can_connect(&v.root, &v.profile));
+    identity["online"] = json!(online);
+    identity["canConnect"] = json!(online || saved_login::can_connect(&v.root, &v.profile));
     identity["folder"] = json!(read(&v.db, "folder")?);
     identity["lastBackup"] = json!(read(&v.db, "lastBackup")?);
     for k in ["lastServer", "serverEnabled"] {
@@ -828,7 +984,7 @@ fn validate_asset_response(
     Ok(())
 }
 
-fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
+fn handle(v: &mut Vault, online: bool, action: &str, a: &Value) -> Result<Value> {
     let db = &mut v.db;
     match action {
         "task_drafts" => {
@@ -1047,9 +1203,9 @@ fn handle(v: &mut Vault, action: &str, a: &Value) -> Result<Value> {
                 return Err("请选择独立的云盘目录".into());
             }
             set(db, "folder", dir.to_str().ok_or("路径无效")?)?;
-            return info(v);
+            return info(v, online);
         }
-        "info" => return info(v),
+        "info" => return info(v, online),
         "cloud_status" => {
             return Ok(json!(match read(db, "lastPath")? {
                 Some(path) => cloud_status(Path::new(&path))?,
@@ -1136,10 +1292,10 @@ fn newer_release(candidate: &semver::Version, floor: &semver::Version) -> bool {
 async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) -> Result<Value> {
     use tauri_plugin_updater::UpdaterExt;
     let (cookies, minimum) = {
-        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
         let v = guard
             .as_ref()
-            .filter(|v| v.profile == profile && v.client.is_some())
+            .filter(|v| v.profile == profile && state.has_client(profile))
             .ok_or("请联网登录")?;
         let minimum = match &v.prepared {
             Some(update) => semver::Version::parse(update.version())?,
@@ -1175,7 +1331,7 @@ async fn prepare_update(app: &tauri::AppHandle, state: &State, profile: &str) ->
     update.timeout = Some(Duration::from_secs(600));
     let bytes = update.download(|_, _| {}, || {}).await?;
     let meta = json!({"version":update.version,"notes":update.body});
-    let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+    let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
     let v = guard
         .as_mut()
         .filter(|v| Arc::ptr_eq(&cookies, &v.cookies))
@@ -1233,7 +1389,7 @@ async fn workspace_snapshot(
     }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>> {
-        let guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
         let vault = guard
             .as_ref()
             .filter(|v| v.profile == profile)
@@ -1295,10 +1451,12 @@ async fn workspace(
         }
         #[cfg(target_os = "macos")]
         if action == "lookup_toolbar" {
-            let guard = state.lock().map_err(|_| "工作区已锁定")?;
-            let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("账号已切换")?;
+            let session = state
+                .http_session()
+                .filter(|s| s.profile == profile)
+                .ok_or("账号已切换")?;
             let enabled = args["enabled"] == true;
-            if enabled && v.client.is_none() {
+            if enabled && session.client.is_none() {
                 return Err("请先联网登录再启用跨应用划词".into());
             }
             lookup::toolbar::configure(enabled.then(|| (app.clone(), profile.clone())));
@@ -1331,7 +1489,7 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "prepare_local_update" || action == "build_main_update" {
             let (cookies, minimum) = {
-                let guard = state.lock().map_err(|_| "工作区已锁定")?;
+                let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                 let v = guard.as_ref().filter(|v| v.profile == profile).ok_or("请先解锁")?;
                 let minimum = match &v.prepared {
                     Some(update) => semver::Version::parse(update.version())?,
@@ -1352,7 +1510,7 @@ async fn workspace(
                 Err(_) if built.is_none() && main_update::available(&home, current, None).is_some() => None,
                 Err(_) => return Err("本机更新包未通过验证，请重新构建".into()),
             };
-            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
             let v = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)).ok_or("账号已切换")?;
             let mut metadata = Value::Null;
             if let Some((release, bytes)) = package {
@@ -1390,7 +1548,7 @@ async fn workspace(
         }
         if action == "read" {
             let key = label.strip_prefix("reader-").ok_or("阅读窗口无效")?;
-            let guard = state.lock().map_err(|_| "本机已锁定")?;
+            let guard = state.lock_vault().map_err(|_| "本机已锁定")?;
             let v = guard.as_ref().ok_or("本机已锁定")?;
             let row: String = v.db.query_row(
                 "SELECT payload FROM records WHERE id=? AND (deadline=0 OR deadline>?)",
@@ -1431,18 +1589,25 @@ async fn workspace(
                 }
             });
             #[cfg(not(feature = "live-dev"))]
-            let v = authenticate()?;
+            let opened = authenticate()?;
             #[cfg(feature = "live-dev")]
-            let v = if local_only {
+            let opened = if local_only {
                 open(root, &args, &mut Keychain::Once, None)?.0
             } else {
                 authenticate()?
             };
-            let response = info(&v)?;
-            let label = communication_label(&v.profile);
+            let response = info(&opened.vault, opened.client.is_some())?;
+            let label = communication_label(&opened.vault.profile);
             screenshot::lock_cleanup(&app);
-            let archive = (v.root.join("screenshots").join(format!("{}.db", v.profile)), v.screenshot_key.clone());
-            *state.lock().map_err(|_| "工作区已锁定")? = Some(v);
+            let archive = (
+                opened
+                    .vault
+                    .root
+                    .join("screenshots")
+                    .join(format!("{}.db", opened.vault.profile)),
+                opened.vault.screenshot_key.clone(),
+            );
+            state.replace_vault(opened)?;
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
@@ -1501,14 +1666,14 @@ async fn workspace(
             }
             return Ok(Value::Null);
         }
-        let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+        let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
         let v = guard
             .as_mut()
             .filter(|v| v.profile == profile)
             .ok_or("请先解锁当前工作区")?;
         if action == "connect_session" {
-            if v.client.is_some() {
-                return info(v);
+            if state.has_client(&profile) {
+                return info(v, true);
             }
             if v.profile == "local" {
                 return Err("独立本地空间无需联网".into());
@@ -1522,15 +1687,7 @@ async fn workspace(
             drop(guard);
             let (client, cookies, identity) =
                 saved_login::connect(&vault_root, &login_service, &current_profile)?;
-            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
-            let vault = guard
-                .as_mut()
-                .filter(|v| v.profile == current_profile)
-                .ok_or("工作区已切换")?;
-            set(&vault.db, "identity", &identity.to_string())?;
-            vault.client = Some(client);
-            vault.cookies = cookies;
-            return info(vault);
+            return state.attach_client(&current_profile, client, cookies, &identity);
         }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
@@ -1540,7 +1697,7 @@ async fn workspace(
             drop(guard);
             let op = text(&args, "op")?;
             let picked = local_files::picker(op);
-            let active = || state.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|v| Arc::ptr_eq(&files, &v.files)));
+            let active = || state.lock_vault().ok().is_some_and(|g| g.as_ref().is_some_and(|v| Arc::ptr_eq(&files, &v.files)));
             let mut session = files.lock().map_err(|_| "文件服务不可用")?;
             if !active() { return Err("工作区已切换".into()); }
             let result = session.run(&path, &key, op, &args, picked)?;
@@ -1599,7 +1756,7 @@ async fn workspace(
             if let Err(error) = result {
                 #[cfg(target_os = "macos")]
                 screenshot::cancel_restart(temporary_pins);
-                let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                 if let Some(v) = guard.as_mut().filter(|v| Arc::ptr_eq(&cookies, &v.cookies)) {
                     v.prepared.get_or_insert(prepared);
                 }
@@ -1667,6 +1824,7 @@ async fn workspace(
         if action == "lock" {
             saved_login::pause(&root)?;
             *guard = None;
+            state.clear_http_and_avatars()?;
             drop(guard);
             quick_note::clear(&app);
             drawing_window::clear(&app);
@@ -1682,10 +1840,10 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "backup" {
-            let id = info(v)?;
+            let client = state.client_for(&profile).filter(|_| args["server"] == true);
+            let id = info(v, state.has_client(&profile))?;
             let device = text(&id, "device")?;
             let dir = read(&v.db, "folder")?.map(PathBuf::from);
-            let client = v.client.clone().filter(|_| args["server"] == true);
             let cloud = args["cloud"] == true && dir.is_some();
             if !cloud && client.is_none() {
                 return Err("请先选择云盘目录或联网登录".into());
@@ -1707,7 +1865,7 @@ async fn workspace(
             if let Some(dir) = dir.filter(|_| cloud) {
                 match cloud_copy(&temp.0, &dir, device, &digest) {
                     Ok(target) => {
-                        let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                        let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                         let vault = guard
                             .as_mut()
                             .filter(|v| v.profile == profile)
@@ -1726,7 +1884,7 @@ async fn workspace(
             if let Some(c) = client {
                 match upload(&c, &id, &temp.0, &digest) {
                     Ok(()) => {
-                        let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                        let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                         let vault = guard
                             .as_mut()
                             .filter(|v| v.profile == profile)
@@ -1741,17 +1899,19 @@ async fn workspace(
         }
         if action == "preview" && args["digest"].is_string() {
             let temp = Scratch(v.root.join(format!("{}.restore", random()?)));
-            let client = v.client.clone().ok_or("请联网登录")?;
-            let id = info(v)?;
+            let client = state.client_for(&profile).ok_or("请联网登录")?;
+            let id = info(v, true)?;
             drop(guard);
             download(&client, &id, &temp.0, &args)?;
-            let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+            let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
             let vault = guard
                 .as_mut()
                 .filter(|v| v.profile == profile)
                 .ok_or("账号已切换")?;
+            let online = state.has_client(&profile);
             return handle(
                 vault,
+                online,
                 "preview",
                 &json!({"password":args["password"],"verified":temp.0}),
             );
@@ -1760,7 +1920,7 @@ async fn workspace(
             return Err("请使用系统文件选择器".into());
         }
         if action == "fetch_asset" || action == "send_asset" {
-            let client = v.client.clone().ok_or("请重新登录")?;
+            let client = state.client_for(&profile).ok_or("请重新登录")?;
             let key = text(&args, "key")?;
             let payload: String = v.db.query_row(
                 "SELECT payload FROM records WHERE id=? AND (deadline=0 OR deadline>?)",
@@ -1807,7 +1967,7 @@ async fn workspace(
                 validate_asset_response(response.status(), content_type.as_deref(), is_image)?;
                 let bytes = response.bytes()?;
                 let id = hash(&bytes);
-                let mut guard = state.lock().map_err(|_| "工作区已锁定")?;
+                let mut guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                 let vault = guard
                     .as_mut()
                     .filter(|v| v.profile == profile)
@@ -1855,8 +2015,8 @@ async fn workspace(
             action.as_str(),
             "sync/bootstrap" | "sync/push" | "sync/pull" | "sync/status" | "backups"
         ) {
-            let c = v.client.clone().ok_or("请联网登录")?;
-            let identity = info(v)?;
+            let c = state.client_for(&profile).ok_or("请联网登录")?;
+            let identity = info(v, true)?;
             let mut payload = args;
             for k in ["account", "member", "device"] {
                 payload[k] = identity[k].clone()
@@ -1864,7 +2024,7 @@ async fn workspace(
             drop(guard);
             let mut response = request(&c, &action, &payload)?;
             if matches!(action.as_str(), "sync/bootstrap" | "sync/pull") {
-                let guard = state.lock().map_err(|_| "工作区已锁定")?;
+                let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
                 let vault = guard
                     .as_ref()
                     .filter(|v| v.profile == profile)
@@ -1876,7 +2036,8 @@ async fn workspace(
             }
             return Ok(response);
         }
-        handle(v, &action, &args)
+        let online = state.has_client(&profile);
+        handle(v, online, &action, &args)
     })
     .await
     .map_err(|_| "本地操作中断".to_string())?
@@ -2298,42 +2459,42 @@ mod tests {
                 profile: "test".into(),
                 screenshot_key: hash(b"synthetic"),
                 db: connect(&file, &key, false)?,
-                client: None,
                 root: root.clone(),
                 preview: None,
-                avatar_cache: std::collections::HashMap::new(),
             })
         };
         let mut vault = reopen()?;
         let journal = "wao-task-write-operation-v1:user:task";
         let entry = json!({"operation":"new","snapshot":{"desc":"A".repeat(6_000_000)}}).to_string();
         let write = json!({"key":journal,"value":entry});
-        assert!(handle(&mut vault, "task_record_write", &write)?.is_null());
+        assert!(handle(&mut vault, false, "task_record_write", &write)?.is_null());
         let clear = |op: &str| json!({"key":journal,"operation":op});
-        handle(&mut vault, "task_record_clear", &clear("old"))?;
+        handle(&mut vault, false, "task_record_clear", &clear("old"))?;
         let stored_key = format!("pref:{journal}");
         assert_eq!(read(&vault.db, &stored_key)?, Some(entry));
-        handle(&mut vault, "task_record_clear", &clear("new"))?;
+        handle(&mut vault, false, "task_record_clear", &clear("new"))?;
         assert!(read(&vault.db, &stored_key)?.is_none());
         let id = "wao-task-draft-v2:user:task:window";
         let raw =
             json!({"revision":"new","task":{"subs":[{"desc":"A".repeat(6_000_000)}]}}).to_string();
-        handle(&mut vault, "task_draft", &json!({"key":id,"value":raw}))?;
+        handle(&mut vault, false, "task_draft", &json!({"key":id,"value":raw}))?;
         drop(vault);
         let mut vault = reopen()?;
         handle(
             &mut vault,
+            false,
             "task_draft",
             &json!({"key":id,"revision":"old"}),
         )?;
-        let restored = handle(&mut vault, "task_drafts", &Value::Null)?;
+        let restored = handle(&mut vault, false, "task_drafts", &Value::Null)?;
         assert!(restored[0][1] == raw);
         handle(
             &mut vault,
+            false,
             "task_draft",
             &json!({"key":id,"revision":"new"}),
         )?;
-        assert_eq!(handle(&mut vault, "task_drafts", &Value::Null)?, json!([]));
+        assert_eq!(handle(&mut vault, false, "task_drafts", &Value::Null)?, json!([]));
         drop(vault);
         fs::remove_dir_all(root)?;
         Ok(())
@@ -2439,15 +2600,14 @@ mod tests {
                 profile: profile.clone(),
                 screenshot_key: hash(b"synthetic"),
                 db: connect(&file, &key, false)?,
-                client: None,
                 root: root.clone(),
                 preview: None,
-                avatar_cache: std::collections::HashMap::new(),
             })
         };
         let mut vault = reopen()?;
         handle(
             &mut vault,
+            false,
             "domain_cache_put",
             &json!({
                 "entries": [
@@ -2458,6 +2618,7 @@ mod tests {
         )?;
         handle(
             &mut vault,
+            false,
             "outbox_enqueue",
             &json!({
                 "id": "op-1",
@@ -2471,25 +2632,202 @@ mod tests {
         )?;
         handle(
             &mut vault,
+            false,
             "outbox_fail",
             &json!({"id": "op-1", "error": "网络超时"}),
         )?;
         drop(vault);
 
         let mut vault = reopen()?;
-        let all = handle(&mut vault, "domain_cache_all", &Value::Null)?;
+        let all = handle(&mut vault, false, "domain_cache_all", &Value::Null)?;
         assert_eq!(all["vault:groups"]["payload"][0]["name"], "常用");
         assert_eq!(all["calendar:agenda"]["updatedAt"], 200);
-        let outbox = handle(&mut vault, "outbox_list", &Value::Null)?;
+        let outbox = handle(&mut vault, false, "outbox_list", &Value::Null)?;
         assert_eq!(outbox.as_array().unwrap().len(), 1);
         assert_eq!(outbox[0]["attempts"], 1);
         assert_eq!(outbox[0]["lastError"], "网络超时");
 
-        handle(&mut vault, "domain_cache_delete", &json!({"keys": ["vault:groups"]}))?;
-        handle(&mut vault, "outbox_remove", &json!({"ids": ["op-1"]}))?;
-        let all_after = handle(&mut vault, "domain_cache_all", &Value::Null)?;
+        handle(&mut vault, false, "domain_cache_delete", &json!({"keys": ["vault:groups"]}))?;
+        handle(&mut vault, false, "outbox_remove", &json!({"ids": ["op-1"]}))?;
+        let all_after = handle(&mut vault, false, "domain_cache_all", &Value::Null)?;
         assert!(all_after.get("vault:groups").is_none());
-        assert_eq!(handle(&mut vault, "outbox_list", &Value::Null)?, json!([]));
+        assert_eq!(handle(&mut vault, false, "outbox_list", &Value::Null)?, json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn sqlcipher_pragmas_configure_wal_normal_busy_timeout_and_readonly() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("wal-workspace.db");
+        let key = random()?;
+        let recovery = random()?;
+
+        // 1. New read-write SQLCipher DB sets WAL + NORMAL + busy_timeout=5000 after PRAGMA key.
+        let mut db = connect(&file, &key, false)?;
+        let journal: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        let sync_mode: i64 = db.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+        let busy_timeout: i64 = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+        assert_eq!(sync_mode, 1); // NORMAL
+        assert_eq!(busy_timeout, 5000);
+
+        // Write secret data in WAL mode and confirm neither main DB nor -wal contains plaintext.
+        let secret_marker = "WAO_WAL_SECRET_MARKER_987654";
+        let row = json!({
+            "key": "wal-note",
+            "value": {"kind": "note", "title": secret_marker, "body": "encrypted wal body"}
+        });
+        commit(&mut db, &json!([row]))?;
+        let wal_path = dir.path().join("wal-workspace.db-wal");
+        for path in [&file, &wal_path] {
+            if path.exists() {
+                assert!(
+                    !fs::read(path)?
+                        .windows(secret_marker.len())
+                        .any(|w| w == secret_marker.as_bytes()),
+                    "plaintext leaked in {}",
+                    path.display()
+                );
+            }
+        }
+
+        // 2. Snapshot export from WAL-mode DB produces a clean encrypted backup readable read-only.
+        let backup = dir.path().join("backup.waobak");
+        snapshot(&db, &backup, &recovery)?;
+        let ro = connect(&backup, &recovery, true)?;
+        let ro_journal: String = ro.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        let ro_busy: i64 = ro.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        assert_eq!(ro_journal.to_ascii_lowercase(), "delete");
+        assert_eq!(ro_busy, 5000);
+        assert_eq!(list(&ro, secret_marker)?, vec![row.clone()]);
+        drop(ro);
+
+        // 3. Migrating an existing DELETE-mode encrypted DB switches cleanly to WAL + NORMAL.
+        let migrated = connect(&backup, &recovery, false)?;
+        let migrated_journal: String =
+            migrated.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        let migrated_sync: i64 = migrated.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+        assert_eq!(migrated_journal.to_ascii_lowercase(), "wal");
+        assert_eq!(migrated_sync, 1);
+        assert_eq!(list(&migrated, secret_marker)?, vec![row.clone()]);
+        drop(migrated);
+
+        // 4. Restart reopen preserves WAL, NORMAL, busy_timeout, and encrypted records.
+        drop(db);
+        let reopened = connect(&file, &key, false)?;
+        assert_eq!(
+            reopened
+                .query_row::<String, _, _>("PRAGMA journal_mode", [], |r| r.get(0))?
+                .to_ascii_lowercase(),
+            "wal"
+        );
+        assert_eq!(
+            reopened.query_row::<i64, _, _>("PRAGMA synchronous", [], |r| r.get(0))?,
+            1
+        );
+        assert_eq!(
+            reopened.query_row::<i64, _, _>("PRAGMA busy_timeout", [], |r| r.get(0))?,
+            5000
+        );
+        assert_eq!(list(&reopened, secret_marker)?, vec![row]);
+        Ok(())
+    }
+
+    #[test]
+    fn split_state_allows_http_client_and_avatar_cache_while_vault_lock_is_held() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile_a = "a".repeat(64);
+        let profile_b = "b".repeat(64);
+        let cookies_a = Arc::new(reqwest::cookie::Jar::default());
+        let client_a = Client::builder().cookie_provider(cookies_a.clone()).build()?;
+        let db_a = connect(&root.join("a.db"), &random()?, false)?;
+
+        let state = State::default();
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_a.clone(),
+                prepared: None,
+                profile: profile_a.clone(),
+                db: db_a,
+                screenshot_key: hash(b"key-a"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: Some(client_a),
+        })?;
+
+        // Hold the DB mutex continuously while another thread reads HTTP client and reads/writes avatars.
+        let _db_guard = state.lock_vault().unwrap();
+        let state_bg = state.clone();
+        let profile_a_bg = profile_a.clone();
+        let profile_b_bg = profile_b.clone();
+        let cookies_a_bg = cookies_a.clone();
+        let handle = std::thread::spawn(move || {
+            assert!(state_bg.has_client(&profile_a_bg));
+            assert!(state_bg.client_for(&profile_a_bg).is_some());
+            assert!(state_bg.client_for(&profile_b_bg).is_none());
+            assert!(state_bg.is_session_matching(&profile_a_bg, &cookies_a_bg));
+
+            let avatar_path = "/api/conversations/avatars/m1?v=1".to_owned();
+            let png = b"\x89PNG-avatar-a".to_vec();
+            assert!(state_bg.put_avatar(&profile_a_bg, &cookies_a_bg, avatar_path.clone(), png.clone()));
+            assert_eq!(state_bg.get_avatar(&profile_a_bg, &avatar_path), Some(png.clone()));
+            assert_eq!(state_bg.get_avatar(&profile_b_bg, &avatar_path), None);
+
+            // Stale/foreign cookie jar must not be allowed to populate the cache.
+            let foreign_cookies = Arc::new(reqwest::cookie::Jar::default());
+            assert!(!state_bg.put_avatar(
+                &profile_a_bg,
+                &foreign_cookies,
+                "/api/conversations/avatars/m2?v=1".to_owned(),
+                b"bad".to_vec(),
+            ));
+        });
+        handle.join().expect("worker must not block on DB vault lock");
+        drop(_db_guard);
+
+        // Switching to profile B clears profile A's cached avatars and rejects A's stale writes.
+        let cookies_b = Arc::new(reqwest::cookie::Jar::default());
+        let db_b = connect(&root.join("b.db"), &random()?, false)?;
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_b.clone(),
+                prepared: None,
+                profile: profile_b.clone(),
+                db: db_b,
+                screenshot_key: hash(b"key-b"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: None,
+        })?;
+        assert!(!state.has_client(&profile_a));
+        assert!(!state.has_client(&profile_b));
+        assert!(state
+            .get_avatar(&profile_a, "/api/conversations/avatars/m1?v=1")
+            .is_none());
+        assert!(!state.put_avatar(
+            &profile_a,
+            &cookies_a,
+            "/api/conversations/avatars/m1?v=2".to_owned(),
+            b"stale".to_vec(),
+        ));
+
+        // Locking clears both HTTP session and avatar cache.
+        {
+            let mut guard = state.lock_vault().unwrap();
+            *guard = None;
+            state.clear_http_and_avatars()?;
+        }
+        assert!(state.http_session().is_none());
+        assert!(state
+            .get_avatar(&profile_b, "/api/conversations/avatars/m1?v=1")
+            .is_none());
         Ok(())
     }
 }
