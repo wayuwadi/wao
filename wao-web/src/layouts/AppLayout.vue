@@ -2,6 +2,7 @@
 import { useConversationAlerts } from '@/composables/conversationAlerts'
 import { toast } from '@/composables/toast'
 import { desktopHost } from '@/utils/desktopHost'
+import { ensureThumbOwner, preloadThumbUrls } from '@/utils/resourceThumbCache'
 import { isMobileDevice, useIsMobile } from '@/composables/viewport'
 import { useMobileVisualViewport } from '@/composables/mobileVisualViewport'
 const isMobile = useIsMobile()
@@ -105,6 +106,41 @@ async function refreshDesktop(event: Event) {
   if (domains.length) await data.hydrate(domains)
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
+let thumbWarmupTimer: number | null = null
+watch(
+  () => session.readOwner,
+  (owner) => {
+    ensureThumbOwner(owner)
+    if (thumbWarmupTimer != null) {
+      window.clearTimeout(thumbWarmupTimer)
+      thumbWarmupTimer = null
+    }
+  },
+  { immediate: true },
+)
+watch(
+  [() => session.readOwner, () => data.loadStates.images, () => data.imgs.length],
+  ([owner, state, count]) => {
+    if (!owner || state !== 'loaded' || count === 0) return
+    if (thumbWarmupTimer != null) window.clearTimeout(thumbWarmupTimer)
+    thumbWarmupTimer = window.setTimeout(() => {
+      thumbWarmupTimer = null
+      if (session.readOwner !== owner) return
+      const urls = data.imgs
+        .slice(0, 60)
+        .map((img) => img.previewUrl || img.url)
+        .filter((u): u is string => !!u)
+      preloadThumbUrls(owner, urls)
+    }, 1500)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (thumbWarmupTimer != null) {
+    window.clearTimeout(thumbWarmupTimer)
+    thumbWarmupTimer = null
+  }
+})
 let chatLinkChannel: BroadcastChannel | undefined
 async function acceptChatLink({ data: message, origin }: MessageEvent) {
   if (origin !== window.location.origin || message?.type !== CHAT_LINK_CHANNEL || !session.account

@@ -25,6 +25,11 @@ import {
 import { copyText } from '@/utils/clipboard'
 import { copyImageWithToast } from '@/utils/imageClipboard'
 import { absoluteUrl, fileShareUrl } from '@/utils/share'
+import {
+  cancelLowPriorityPreloads,
+  ensureThumbOwner,
+  preloadThumbUrls,
+} from '@/utils/resourceThumbCache'
 import WaoPagination from '@/components/ui/WaoPagination.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
@@ -255,9 +260,64 @@ const results = computed(() => {
     (r) => r.bytes,
   )
 })
-const { visible, page, pageCount } = useClientPagination(results, [], 30, {
+const PAGE_SIZE = 30
+const PREWARM_THUMB_LIMIT = 240
+const { visible, page, pageCount } = useClientPagination(results, [], PAGE_SIZE, {
   page: toRef(browse, 'page'),
   ready: () => ready.value,
+})
+let preloadTimer: number | null = null
+function collectPreloadThumbs(): string[] {
+  const list = results.value
+  if (!list.length) return []
+  const urls: string[] = []
+  const seen = new Set<string>()
+  const pushSlice = (startPage: number) => {
+    if (startPage < 1 || startPage > pageCount.value) return
+    const offset = (startPage - 1) * PAGE_SIZE
+    for (let i = offset; i < Math.min(list.length, offset + PAGE_SIZE); i += 1) {
+      const thumb = list[i]?.thumb
+      if (!thumb || seen.has(thumb)) continue
+      seen.add(thumb)
+      urls.push(thumb)
+      if (urls.length >= PREWARM_THUMB_LIMIT) return
+    }
+  }
+  // 优先预加载下一页、下下页与上一页，翻页直接命中内存与本机缓存
+  pushSlice(page.value + 1)
+  pushSlice(page.value + 2)
+  pushSlice(page.value - 1)
+  // 空闲继续预热当前视图后续若干页缩略图（如全部 AI 配图 / 最近 240 张）
+  for (let p = page.value + 3; p <= pageCount.value && urls.length < PREWARM_THUMB_LIMIT; p += 1) {
+    pushSlice(p)
+  }
+  for (let p = 1; p < page.value - 1 && urls.length < PREWARM_THUMB_LIMIT; p += 1) {
+    pushSlice(p)
+  }
+  return urls
+}
+watch(
+  [() => session.readOwner, page, results, ready],
+  ([owner, , , isReady]) => {
+    ensureThumbOwner(owner)
+    if (preloadTimer != null) {
+      window.clearTimeout(preloadTimer)
+      preloadTimer = null
+    }
+    if (!owner || !isReady) return
+    preloadTimer = window.setTimeout(() => {
+      preloadTimer = null
+      preloadThumbUrls(owner, collectPreloadThumbs(), { replaceLowQueue: true })
+    }, 120)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (preloadTimer != null) {
+    window.clearTimeout(preloadTimer)
+    preloadTimer = null
+  }
+  cancelLowPriorityPreloads()
 })
 const input = ref<HTMLInputElement>(),
   body = ref<HTMLElement>()

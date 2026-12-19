@@ -5,7 +5,7 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { copyText } from '@/utils/clipboard'
@@ -19,18 +19,19 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
 import type { VaultItem } from '@/types'
 
+const VAULT_PAGE_SIZE = 9
+
 const data = useDataStore()
 const session = useSessionStore()
 const workspace = ref<HTMLElement | null>(null)
 const isMobile = useNarrowWorkspace(workspace)
 const groupWidth = ref(200)
-const detailWidth = ref(340)
 const cardMode = ref(true)
 const copiedBadge = ref('')
 let copiedTimer: number | null = null
-let inlineSavedTimer: number | null = null
+const savedTimers = new Map<string, number>()
+const revealGenerations = new Map<string, number>()
 const groupId = ref('all')
-const selId = ref<string | null>(null)
 const newGroupOpen = ref(false)
 const newGroupName = ref('')
 const managingGroups = ref(false)
@@ -46,6 +47,23 @@ interface FlatItem extends VaultItem {
   groupName: string
 }
 
+interface CardDraft {
+  name: string
+  groupId: string
+  user: string
+  site: string
+  note: string
+  secret: string
+  secretModified: boolean
+  revealed: string | null
+  revealing: boolean
+  saving: boolean
+  saved: boolean
+  error: string
+}
+
+const cardDrafts = reactive<Record<string, CardDraft>>({})
+
 const items = computed<FlatItem[]>(() =>
   data.vault.flatMap((g) => g.items.map((it) => ({ ...it, groupId: g.id, groupName: g.group }))),
 )
@@ -55,6 +73,7 @@ const filtered = computed(() => items.value.filter((item) =>
   `${item.name} ${item.user} ${item.site} ${item.note ?? ''}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()),
 ))
 const activeGroupLabel = computed(() => groups.value.find((g) => g.id === groupId.value)?.label ?? '全部')
+const groupOptions = computed(() => data.vault.map((g) => ({ value: g.id, label: g.group })))
 
 function itemVisual(item: Pick<VaultItem, 'name' | 'user' | 'site' | 'icon'>): { icon: string; tone: string } {
   const text = `${item.name} ${item.user} ${item.site}`.toLowerCase()
@@ -66,16 +85,6 @@ function itemVisual(item: Pick<VaultItem, 'name' | 'user' | 'site' | 'icon'>): {
   if (/银行|卡|支付|财务|报销/.test(text)) return { icon: 'ri-bank-card-line', tone: 'tone-rose' }
   if (/https?:\/\//i.test(item.site || '')) return { icon: 'ri-global-line', tone: 'tone-indigo' }
   return { icon: item.icon || 'ri-key-2-line', tone: 'tone-default' }
-}
-
-function siteHost(raw?: string): string {
-  if (!raw?.trim()) return ''
-  try {
-    const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
-    return new URL(normalized).host || raw.trim()
-  } catch {
-    return raw.trim()
-  }
 }
 
 function openSite(raw?: string) {
@@ -101,49 +110,138 @@ function flashCopied(key: string) {
   }, 1500)
 }
 
+function flashCardSaved(id: string) {
+  const draft = cardDrafts[id]
+  if (!draft) return
+  draft.saved = true
+  const prev = savedTimers.get(id)
+  if (prev != null) window.clearTimeout(prev)
+  savedTimers.set(id, window.setTimeout(() => {
+    const current = cardDrafts[id]
+    if (current) current.saved = false
+    savedTimers.delete(id)
+  }, 1600))
+}
+
+function ensureDraft(entry: FlatItem): CardDraft {
+  let draft = cardDrafts[entry.id]
+  if (!draft) {
+    draft = {
+      name: entry.name,
+      groupId: entry.groupId,
+      user: entry.user,
+      site: entry.site,
+      note: entry.note,
+      secret: '',
+      secretModified: false,
+      revealed: null,
+      revealing: false,
+      saving: false,
+      saved: false,
+      error: '',
+    }
+    cardDrafts[entry.id] = draft
+  }
+  return draft
+}
+
+function isCardDirty(entry: FlatItem): boolean {
+  const draft = cardDrafts[entry.id]
+  if (!draft) return false
+  return (
+    draft.name.trim() !== entry.name ||
+    draft.groupId !== entry.groupId ||
+    draft.user.trim() !== entry.user ||
+    draft.site.trim() !== entry.site ||
+    draft.note.trim() !== entry.note ||
+    (draft.secretModified && draft.secret.length > 0)
+  )
+}
+
+function syncDraftFromItem(entry: FlatItem) {
+  const draft = cardDrafts[entry.id]
+  if (!draft) {
+    ensureDraft(entry)
+    return
+  }
+  if (draft.saving || isCardDirty(entry)) return
+  draft.name = entry.name
+  draft.groupId = entry.groupId
+  draft.user = entry.user
+  draft.site = entry.site
+  draft.note = entry.note
+  if (!draft.secretModified && draft.revealed == null) {
+    draft.secret = ''
+  }
+}
+
+function resetHiddenReveals(visibleIds: Set<string>) {
+  for (const [id, draft] of Object.entries(cardDrafts)) {
+    if (visibleIds.has(id)) continue
+    revealGenerations.set(id, (revealGenerations.get(id) ?? 0) + 1)
+    draft.revealing = false
+    if (draft.revealed != null) {
+      draft.revealed = null
+      if (!draft.secretModified) draft.secret = ''
+    }
+  }
+}
+
+function commitAllDirtyDrafts() {
+  for (const entry of items.value) {
+    if (isCardDirty(entry)) {
+      void commitCardEdit(entry.id)
+    }
+  }
+}
+
 onBeforeUnmount(() => {
   if (copiedTimer != null) window.clearTimeout(copiedTimer)
-  if (inlineSavedTimer != null) window.clearTimeout(inlineSavedTimer)
-  void commitInlineEdit()
+  for (const timer of savedTimers.values()) window.clearTimeout(timer)
+  savedTimers.clear()
+  commitAllDirtyDrafts()
 })
 
-function quickCopyUser(item: FlatItem) {
-  if (!item.user) {
-    toast('该条目未填写用户名', 'ri-information-line')
-    return
-  }
-  void copyText(item.user, '已复制用户名')
-  flashCopied(`u:${item.id}`)
-}
+const { page: vaultPage, pageCount: vaultPageCount, visible: visibleItems } = useClientPagination(filtered, [groupId, query], VAULT_PAGE_SIZE)
 
-async function quickCopyPassword(item: FlatItem) {
-  if (!item.hasSecret) {
-    toast('该条目未设置密码', 'ri-lock-line')
-    return
-  }
-  const secret = sel.value?.id === item.id && revealed.value != null
-    ? revealed.value
-    : await data.revealVaultItem(item.id)
-  if (secret == null) {
-    toast('未能获取密码', 'ri-error-warning-line')
-    return
-  }
-  void copyText(secret, '已复制密码')
-  flashCopied(`p:${item.id}`)
-}
-const { page: vaultPage, pageCount: vaultPageCount, visible: visibleItems } = useClientPagination(filtered, [groupId, query])
-watch(vaultPage, () => { selId.value = null })
-watch(query, () => { selId.value = null })
-const sel = computed(() => visibleItems.value.find((i) => i.id === selId.value) ?? visibleItems.value[0] ?? null)
+watch(
+  items,
+  (list) => {
+    const alive = new Set(list.map((entry) => entry.id))
+    for (const id of Object.keys(cardDrafts)) {
+      if (!alive.has(id)) {
+        delete cardDrafts[id]
+        revealGenerations.delete(id)
+        const timer = savedTimers.get(id)
+        if (timer != null) {
+          window.clearTimeout(timer)
+          savedTimers.delete(id)
+        }
+      }
+    }
+    for (const entry of list) {
+      syncDraftFromItem(entry)
+    }
+  },
+  { immediate: true, deep: true },
+)
 
-/**
- * 手机上详情是一页盖屏的抽屉，只有显式点过条目才打开。
- *
- * <p>桌面三栏并排，详情默认落在第一条上；手机屏幕放不下三栏，详情栏被前两栏挤出可视区，
- * 「查看」「复制」两个按钮就等于不存在了。所以手机改成「列表 → 点条目进详情页 → 返回」，
- * 并且不沿用桌面「默认选中第一条」的行为，免得一进密码库就盖着一个没人点开的详情页。
- */
-const detailOpen = computed(() => !isMobile.value || (selId.value != null && sel.value != null))
+watch(
+  visibleItems,
+  (list, prev) => {
+    const nextIds = new Set(list.map((entry) => entry.id))
+    if (prev) {
+      for (const oldEntry of prev) {
+        if (!nextIds.has(oldEntry.id) && isCardDirty(oldEntry)) {
+          void commitCardEdit(oldEntry.id)
+        }
+      }
+    }
+    for (const entry of list) ensureDraft(entry)
+    resetHiddenReveals(nextIds)
+  },
+  { immediate: true },
+)
 
 /**
  * 默认分组按后端给的 isDefault 认，不按名字认：名字是用户的，改完名它还是同一个默认分组（见 ADR-036）。
@@ -177,8 +275,8 @@ async function retryLoad() {
 }
 
 function pickGroup(id: string) {
+  commitAllDirtyDrafts()
   groupId.value = id
-  selId.value = null
 }
 function commitGroupName(id: string, event: Event) {
   const name = (event.target as HTMLInputElement).value.trim()
@@ -206,7 +304,15 @@ async function dropGroup(targetId: string) {
   await data.reorderVaultGroups(ids)
 }
 function startItemDrag(event: DragEvent, id: string) {
-  if (movingItem.value || managingGroups.value) { event.preventDefault(); return }
+  const target = event.target as HTMLElement | null
+  if (
+    movingItem.value ||
+    managingGroups.value ||
+    target?.closest('input, textarea, select, button')
+  ) {
+    event.preventDefault()
+    return
+  }
   draggedItemId.value = id
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
@@ -232,7 +338,11 @@ async function moveItem(itemId: string, targetId: string) {
   try {
     const ok = await data.updateVaultItem(itemId, { groupId: targetId })
     if (!ok) failedMove.value = { itemId, targetId }
-    else toast('已移动到目标分组')
+    else {
+      const draft = cardDrafts[itemId]
+      if (draft) draft.groupId = targetId
+      toast('已移动到目标分组')
+    }
   } finally { movingItem.value = false }
 }
 function dropItem(targetId: string) {
@@ -245,77 +355,108 @@ async function createGroup() {
   if (!newGroupName.value.trim() || savingGroup.value) return
   savingGroup.value = true; groupError.value = ''
   try {
-  const g = await data.addVaultGroup(newGroupName.value.trim())
-  newGroupOpen.value = false
-  newGroupName.value = ''
-  groupId.value = g.id
+    const g = await data.addVaultGroup(newGroupName.value.trim())
+    newGroupOpen.value = false
+    newGroupName.value = ''
+    groupId.value = g.id
   } catch { groupError.value = '保存分组失败，名称已保留，请重试。' }
   finally { savingGroup.value = false }
 }
 
-// ---- 查看 / 复制密码 & 右侧直接编辑自动保存 ----
-const revealed = ref<string | null>(null)
-const revealing = ref(false)
-const draftId = ref<string | null>(null)
-const draftName = ref('')
-const draftGroupId = ref('')
-const draftUser = ref('')
-const draftSite = ref('')
-const draftNote = ref('')
-const draftSecret = ref('')
-const secretModified = ref(false)
-const inlineSaving = ref(false)
-const inlineSaved = ref(false)
-const inlineError = ref('')
-
-function syncDraftFromItem(entry: FlatItem | null) {
-  draftId.value = entry?.id ?? null
-  draftName.value = entry?.name ?? ''
-  draftGroupId.value = entry?.groupId ?? ''
-  draftUser.value = entry?.user ?? ''
-  draftSite.value = entry?.site ?? ''
-  draftNote.value = entry?.note ?? ''
-  draftSecret.value = ''
-  secretModified.value = false
-  inlineError.value = ''
+// ---- 卡片内直接查看 / 复制 / 就地编辑自动保存 ----
+function blurTarget(event: Event) {
+  ;(event.target as HTMLInputElement | null)?.blur()
 }
 
-const draftTarget = computed(() =>
-  draftId.value ? items.value.find((entry) => entry.id === draftId.value) ?? null : null,
-)
-const draftDirty = computed(() => {
-  const target = draftTarget.value
-  if (!target) return false
-  return (
-    draftName.value.trim() !== target.name ||
-    draftGroupId.value !== target.groupId ||
-    draftUser.value.trim() !== target.user ||
-    draftSite.value.trim() !== target.site ||
-    draftNote.value.trim() !== target.note ||
-    (secretModified.value && draftSecret.value.length > 0)
-  )
-})
-
-function flashInlineSaved() {
-  inlineSaved.value = true
-  if (inlineSavedTimer != null) window.clearTimeout(inlineSavedTimer)
-  inlineSavedTimer = window.setTimeout(() => {
-    inlineSaved.value = false
-    inlineSavedTimer = null
-  }, 1600)
+function onCardSecretInput(entry: FlatItem, event: Event) {
+  const draft = ensureDraft(entry)
+  draft.secret = (event.target as HTMLInputElement).value
+  draft.secretModified = true
 }
 
-async function commitInlineEdit(explicitTargetId?: string) {
-  const targetId = explicitTargetId ?? draftId.value
-  if (!targetId || inlineSaving.value) return
+async function revealCard(entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  if (draft.revealing) return
+  if (!entry.hasSecret) {
+    toast('该条目未设置密码', 'ri-lock-line')
+    return
+  }
+  const gen = (revealGenerations.get(entry.id) ?? 0) + 1
+  revealGenerations.set(entry.id, gen)
+  draft.revealing = true
+  try {
+    const secret = await data.revealVaultItem(entry.id)
+    if (revealGenerations.get(entry.id) !== gen) return
+    if (!visibleItems.value.some((it) => it.id === entry.id)) return
+    draft.revealed = secret
+    if (secret != null && !draft.secretModified) draft.secret = secret
+    if (secret == null) toast('未能获取密码', 'ri-error-warning-line')
+  } finally {
+    if (revealGenerations.get(entry.id) === gen) {
+      draft.revealing = false
+    }
+  }
+}
+
+function toggleCardReveal(entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  if (draft.revealed == null) {
+    void revealCard(entry)
+  } else {
+    revealGenerations.set(entry.id, (revealGenerations.get(entry.id) ?? 0) + 1)
+    draft.revealed = null
+    draft.revealing = false
+    if (!draft.secretModified) draft.secret = ''
+  }
+}
+
+function copyCardUser(entry: FlatItem) {
+  const value = ensureDraft(entry).user.trim() || entry.user
+  if (!value) {
+    toast('该条目未填写用户名', 'ri-information-line')
+    return
+  }
+  void copyText(value, '已复制用户名')
+  flashCopied(`u:${entry.id}`)
+}
+
+function copyCardSite(entry: FlatItem) {
+  const value = ensureDraft(entry).site.trim() || entry.site
+  if (!value) return
+  void copyText(value, '已复制网址')
+  flashCopied(`s:${entry.id}`)
+}
+
+async function copyCardPassword(entry: FlatItem) {
+  const draft = ensureDraft(entry)
+  if (draft.secretModified && draft.secret) {
+    void copyText(draft.secret, '已复制密码')
+    flashCopied(`p:${entry.id}`)
+    return
+  }
+  if (!entry.hasSecret) {
+    toast('该条目未设置密码', 'ri-lock-line')
+    return
+  }
+  const secret = draft.revealed != null ? draft.revealed : await data.revealVaultItem(entry.id)
+  if (secret == null) {
+    toast('未能获取密码', 'ri-error-warning-line')
+    return
+  }
+  void copyText(secret, '已复制密码')
+  flashCopied(`p:${entry.id}`)
+}
+
+async function commitCardEdit(targetId: string) {
+  const draft = cardDrafts[targetId]
   const target = items.value.find((entry) => entry.id === targetId)
-  if (!target) return
-  const nextName = draftName.value.trim()
-  const nextUser = draftUser.value.trim()
-  const nextSite = draftSite.value.trim()
-  const nextNote = draftNote.value.trim()
-  const nextGroup = draftGroupId.value || target.groupId
-  const nextSecret = secretModified.value && draftSecret.value ? draftSecret.value : undefined
+  if (!draft || !target || draft.saving) return
+  const nextName = draft.name.trim()
+  const nextUser = draft.user.trim()
+  const nextSite = draft.site.trim()
+  const nextNote = draft.note.trim()
+  const nextGroup = draft.groupId || target.groupId
+  const nextSecret = draft.secretModified && draft.secret ? draft.secret : undefined
   const changed =
     nextName !== target.name ||
     nextGroup !== target.groupId ||
@@ -324,15 +465,15 @@ async function commitInlineEdit(explicitTargetId?: string) {
     nextNote !== target.note ||
     nextSecret !== undefined
   if (!changed) {
-    inlineError.value = ''
+    draft.error = ''
     return
   }
   if (!nextName) {
-    inlineError.value = '名称不能为空'
+    draft.error = '名称不能为空'
     return
   }
-  inlineSaving.value = true
-  inlineError.value = ''
+  draft.saving = true
+  draft.error = ''
   const groupChanged = nextGroup !== target.groupId
   try {
     const ok = await data.updateVaultItem(targetId, {
@@ -344,101 +485,29 @@ async function commitInlineEdit(explicitTargetId?: string) {
       secret: nextSecret,
     })
     if (!ok) {
-      inlineError.value = '保存失败，改动已保留，请重试'
+      draft.error = '保存失败，改动已保留，请重试'
       return
     }
-    if (draftId.value === targetId) {
-      secretModified.value = false
-      if (nextSecret !== undefined) {
-        if (revealed.value != null) revealed.value = nextSecret
-        else draftSecret.value = ''
-      }
-      if (groupChanged) {
-        groupId.value = nextGroup
-        query.value = ''
-        await nextTick()
-        selId.value = targetId
-      }
+    draft.secretModified = false
+    if (nextSecret !== undefined) {
+      if (draft.revealed != null) draft.revealed = nextSecret
+      else draft.secret = ''
     }
-    flashInlineSaved()
+    if (groupChanged && (groupId.value !== 'all' || query.value.trim())) {
+      groupId.value = nextGroup
+      query.value = ''
+      await nextTick()
+    }
+    flashCardSaved(targetId)
   } catch {
-    inlineError.value = '保存失败，改动已保留，请重试'
+    draft.error = '保存失败，改动已保留，请重试'
   } finally {
-    inlineSaving.value = false
+    draft.saving = false
   }
 }
 
-function onSecretInput(event: Event) {
-  draftSecret.value = (event.target as HTMLInputElement).value
-  secretModified.value = true
-}
-
-function toggleReveal() {
-  if (revealed.value == null) {
-    void reveal()
-  } else {
-    revealed.value = null
-    if (!secretModified.value) draftSecret.value = ''
-  }
-}
-
-watch(
-  () => sel.value?.id,
-  (nextId, prevId) => {
-    if (prevId && prevId !== nextId && draftId.value === prevId && draftDirty.value) {
-      void commitInlineEdit(prevId)
-    }
-    revealed.value = null
-    syncDraftFromItem(sel.value)
-  },
-  { immediate: true },
-)
-
-watch(
-  () => sel.value && [sel.value.name, sel.value.groupId, sel.value.user, sel.value.site, sel.value.note],
-  () => {
-    if (sel.value && sel.value.id === draftId.value && !draftDirty.value && !inlineSaving.value) {
-      syncDraftFromItem(sel.value)
-    }
-  },
-)
-
-async function reveal() {
-  if (!sel.value || revealing.value) return
-  if (!sel.value.hasSecret) {
-    toast('该条目未设置密码', 'ri-lock-line')
-    return
-  }
-  const requestedId = sel.value.id
-  revealing.value = true
-  try {
-    const secret = await data.revealVaultItem(requestedId)
-    if (sel.value?.id !== requestedId) return
-    revealed.value = secret
-    if (secret != null && !secretModified.value) draftSecret.value = secret
-    if (revealed.value == null) toast('未能获取密码', 'ri-error-warning-line')
-  } finally {
-    revealing.value = false
-  }
-}
-async function copyPassword() {
-  if (!sel.value) return
-  if (secretModified.value && draftSecret.value) {
-    copyText(draftSecret.value, '已复制密码')
-    return
-  }
-  const requestedId = sel.value.id
-  if (revealed.value == null) await reveal()
-  if (sel.value?.id === requestedId && revealed.value != null) copyText(revealed.value, '已复制密码')
-}
-function copyUser() {
-  const value = draftUser.value.trim() || sel.value?.user || ''
-  if (value) copyText(value, '已复制用户名')
-}
-
-// ---- 新建 / 编辑条目 ----
+// ---- 新建条目 ----
 const itemOpen = ref(false)
-const editingId = ref<string | null>(null)
 const formGroupId = ref('')
 const formName = ref('')
 const formUser = ref('')
@@ -453,7 +522,6 @@ const savingItem = ref(false)
 const itemError = ref('')
 
 async function openNewItem() {
-  editingId.value = null
   formGroupId.value = groupId.value === 'all' ? defaultGroupId.value : groupId.value
   formName.value = ''
   formUser.value = ''
@@ -471,42 +539,23 @@ async function saveItem() {
   savingItem.value = true
   itemError.value = ''
   try {
-    if (editingId.value) {
-      const updated = await data.updateVaultItem(editingId.value, {
-        name: formName.value.trim(), user: formUser.value.trim(), site: formSite.value.trim(),
-        note: formNote.value.trim(), secret: formSecret.value || undefined, groupId: formGroupId.value,
-      })
-      if (!updated) throw new Error('保存失败')
-      groupId.value = formGroupId.value
-      query.value = ''
-      // Filtering and pagination watchers clear the selection on the next tick.
-      // Select the edited item only after those resets have finished.
-      await nextTick()
-      selId.value = editingId.value
-      revealed.value = null
-    } else {
-      const item = await data.addVaultItem({
-        groupId: formGroupId.value, name: formName.value.trim(), user: formUser.value.trim(),
-        site: formSite.value.trim(), note: formNote.value.trim(), secret: formSecret.value || undefined,
-      })
-      if (!item) throw new Error('保存失败，请重试')
-      groupId.value = formGroupId.value
-      query.value = ''
-      await nextTick()
-      selId.value = item.id
-    }
+    const item = await data.addVaultItem({
+      groupId: formGroupId.value, name: formName.value.trim(), user: formUser.value.trim(),
+      site: formSite.value.trim(), note: formNote.value.trim(), secret: formSecret.value || undefined,
+    })
+    if (!item) throw new Error('保存失败，请重试')
+    groupId.value = formGroupId.value
+    query.value = ''
+    await nextTick()
     itemOpen.value = false
     formSecret.value = ''
   } catch {
     itemError.value = '保存失败，输入已保留，请重试。'
   } finally { savingItem.value = false }
 }
-async function deleteItem() {
-  if (!sel.value) return
-  const id = sel.value.id
-  confirmAction({ title: '删除密码库条目', description: `确认删除「${sel.value.name}」？此操作不可恢复。`, run: async () => {
-    await data.deleteVaultItem(id)
-    if (selId.value === id) selId.value = null
+async function deleteItem(entry: FlatItem) {
+  confirmAction({ title: '删除密码库条目', description: `确认删除「${entry.name}」？此操作不可恢复。`, run: async () => {
+    await data.deleteVaultItem(entry.id)
   } })
 }
 async function closeItem() {
@@ -603,75 +652,187 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     </div>
 
     <div class="cols">
-
       <div class="item-col" :class="{ 'is-cards': cardMode }">
         <div v-scroll-indicator class="item-scroll">
         <div class="item-list-wrap" :class="{ 'card-grid': cardMode }">
-          <div
+          <article
             v-for="it in visibleItems"
             :key="it.id"
-            role="button"
-            tabindex="0"
-            class="item-btn"
-            :class="{ on: sel?.id === it.id, dragging: draggedItemId === it.id, 'is-card': cardMode }"
+            class="vault-card"
+            :class="{
+              dragging: draggedItemId === it.id,
+              'is-card': cardMode,
+              'is-list': !cardMode,
+              'is-dirty': isCardDirty(it),
+            }"
             :draggable="!managingGroups && !movingItem"
-            title="点击查看详情，拖到左侧分组可移动条目"
             @dragstart="startItemDrag($event, it.id)"
             @dragend="endItemDrag"
-            @click="selId = it.id"
-            @keydown.enter.prevent="selId = it.id"
-            @keydown.space.prevent="selId = it.id"
+            @mouseleave="commitCardEdit(it.id)"
           >
-            <div class="item-card-top">
-              <div class="item-icon" :class="itemVisual(it).tone"><i :class="itemVisual(it).icon" aria-hidden="true"></i></div>
-              <div class="item-main">
-                <div class="item-title-row">
-                  <div class="item-name">{{ it.name }}</div>
-                  <span v-if="groupId === 'all' && cardMode" class="item-group-pill">{{ it.groupName }}</span>
-                </div>
-                <div class="item-user wao-mono">{{ it.user || siteHost(it.site) || '未填写账号' }}</div>
-                <div v-if="cardMode && it.site && it.user" class="item-host">{{ siteHost(it.site) }}</div>
+            <div class="vc-head">
+              <div
+                class="item-icon"
+                :class="itemVisual({ ...it, name: ensureDraft(it).name || it.name, user: ensureDraft(it).user, site: ensureDraft(it).site }).tone"
+                title="拖到左侧分组可移动条目"
+              >
+                <i
+                  :class="itemVisual({ ...it, name: ensureDraft(it).name || it.name, user: ensureDraft(it).user, site: ensureDraft(it).site }).icon"
+                  aria-hidden="true"
+                />
               </div>
-              <i class="ri-arrow-right-s-line item-go"></i>
-            </div>
-            <div v-if="cardMode" class="item-quick-bar" @click.stop>
+              <div class="vc-title-wrap">
+                <input
+                  v-model="ensureDraft(it).name"
+                  class="vc-name-input"
+                  aria-label="条目名称"
+                  placeholder="填写名称"
+                  @blur="commitCardEdit(it.id)"
+                  @keydown.enter.prevent="blurTarget($event)"
+                />
+                <div class="vc-meta">
+                  <WaoSelect
+                    v-model="ensureDraft(it).groupId"
+                    size="compact"
+                    aria-label="所属分组"
+                    :options="groupOptions"
+                    @change="commitCardEdit(it.id)"
+                  />
+                  <span v-if="ensureDraft(it).saving" class="inline-status">保存中…</span>
+                  <span v-else-if="ensureDraft(it).saved" class="inline-status saved">
+                    <i class="ri-check-line" aria-hidden="true" />已保存
+                  </span>
+                  <span v-else class="vc-updated">{{ it.updated }}</span>
+                </div>
+              </div>
               <button
                 type="button"
-                class="quick-copy-btn"
-                :class="{ copied: copiedBadge === `u:${it.id}` }"
-                :disabled="!it.user"
-                title="一键复制用户名"
-                @click="quickCopyUser(it)"
+                class="vc-del-btn"
+                title="删除条目"
+                aria-label="删除条目"
+                @click="deleteItem(it)"
               >
-                <i :class="copiedBadge === `u:${it.id}` ? 'ri-check-line' : 'ri-user-line'" aria-hidden="true" />
-                <span>{{ copiedBadge === `u:${it.id}` ? '已复制' : '账号' }}</span>
-              </button>
-              <button
-                type="button"
-                class="quick-copy-btn"
-                :class="{ copied: copiedBadge === `p:${it.id}` }"
-                :disabled="!it.hasSecret"
-                title="一键复制密码"
-                @click="quickCopyPassword(it)"
-              >
-                <i :class="copiedBadge === `p:${it.id}` ? 'ri-check-line' : 'ri-key-2-line'" aria-hidden="true" />
-                <span>{{ copiedBadge === `p:${it.id}` ? '已复制' : '密码' }}</span>
-              </button>
-              <button
-                v-if="it.site"
-                type="button"
-                class="quick-copy-icon"
-                title="在浏览器打开网址"
-                aria-label="在浏览器打开网址"
-                @click="openSite(it.site)"
-              >
-                <i class="ri-external-link-line" aria-hidden="true" />
+                <i class="ri-delete-bin-line" aria-hidden="true" />
               </button>
             </div>
-          </div>
+
+            <div v-if="ensureDraft(it).error" class="inline-error" role="alert">
+              <span>{{ ensureDraft(it).error }}</span>
+              <button type="button" class="retry-inline" @click="commitCardEdit(it.id)">重试</button>
+            </div>
+
+            <div class="vc-fields">
+              <div class="vc-row">
+                <span class="vc-label">账号</span>
+                <input
+                  v-model="ensureDraft(it).user"
+                  class="vc-input wao-mono"
+                  autocomplete="off"
+                  aria-label="用户名"
+                  placeholder="点击填写账号"
+                  @blur="commitCardEdit(it.id)"
+                  @keydown.enter.prevent="blurTarget($event)"
+                />
+                <button
+                  type="button"
+                  class="vc-act"
+                  :class="{ copied: copiedBadge === `u:${it.id}` }"
+                  :disabled="!ensureDraft(it).user.trim()"
+                  title="复制用户名"
+                  aria-label="复制用户名"
+                  @click="copyCardUser(it)"
+                >
+                  <i :class="copiedBadge === `u:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div class="vc-row">
+                <span class="vc-label">密码</span>
+                <input
+                  :value="ensureDraft(it).secret"
+                  :type="ensureDraft(it).revealed != null ? 'text' : 'password'"
+                  class="vc-input vc-pass"
+                  :class="{ mono: ensureDraft(it).revealed != null || ensureDraft(it).secretModified }"
+                  autocomplete="new-password"
+                  aria-label="密码"
+                  :placeholder="it.hasSecret ? '••••••••••' : '点击设置密码'"
+                  @input="onCardSecretInput(it, $event)"
+                  @blur="commitCardEdit(it.id)"
+                  @keydown.enter.prevent="blurTarget($event)"
+                />
+                <button
+                  type="button"
+                  class="vc-act"
+                  :title="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
+                  :aria-label="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
+                  :disabled="ensureDraft(it).revealing"
+                  @click="toggleCardReveal(it)"
+                >
+                  <i :class="ensureDraft(it).revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="vc-act"
+                  :class="{ copied: copiedBadge === `p:${it.id}` }"
+                  :disabled="!it.hasSecret && !(ensureDraft(it).secretModified && ensureDraft(it).secret)"
+                  title="复制密码"
+                  aria-label="复制密码"
+                  @click="copyCardPassword(it)"
+                >
+                  <i :class="copiedBadge === `p:${it.id}` ? 'ri-check-line' : 'ri-key-2-line'" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div class="vc-row">
+                <span class="vc-label">网址</span>
+                <input
+                  v-model="ensureDraft(it).site"
+                  class="vc-input vc-site"
+                  autocomplete="off"
+                  aria-label="网址"
+                  placeholder="https:// 选填"
+                  @blur="commitCardEdit(it.id)"
+                  @keydown.enter.prevent="blurTarget($event)"
+                />
+                <button
+                  v-if="ensureDraft(it).site.trim()"
+                  type="button"
+                  class="vc-act"
+                  title="在浏览器打开网址"
+                  aria-label="在浏览器打开网址"
+                  @click="openSite(ensureDraft(it).site)"
+                >
+                  <i class="ri-external-link-line" aria-hidden="true" />
+                </button>
+                <button
+                  v-if="ensureDraft(it).site.trim()"
+                  type="button"
+                  class="vc-act"
+                  :class="{ copied: copiedBadge === `s:${it.id}` }"
+                  title="复制网址"
+                  aria-label="复制网址"
+                  @click="copyCardSite(it)"
+                >
+                  <i :class="copiedBadge === `s:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div class="vc-row vc-note-row">
+                <span class="vc-label">备注</span>
+                <textarea
+                  v-model="ensureDraft(it).note"
+                  class="vc-note-input"
+                  rows="2"
+                  aria-label="备注"
+                  placeholder="添加备注，失焦自动保存"
+                  @blur="commitCardEdit(it.id)"
+                />
+              </div>
+            </div>
+          </article>
         </div>
         <div v-if="!items.length && data.loadStates.vault === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
-        <WaoEmptyState v-else-if="filtered.length === 0 && !data.vaultError" :title="query.trim() ? '没有匹配的条目' : '这个分组还没有条目'" :description="query.trim() ? '试试其他名称、账号或网址。' : '添加条目后，可以在这里查看和复制。'">
+        <WaoEmptyState v-else-if="filtered.length === 0 && !data.vaultError" :title="query.trim() ? '没有匹配的条目' : '这个分组还没有条目'" :description="query.trim() ? '试试其他名称、账号或网址。' : '添加条目后，可以在这里直接查看、复制和修改。'">
           <template #actions>
             <WaoButton v-if="query.trim()" @click="query = ''">清除搜索</WaoButton>
             <WaoButton v-else variant="primary" @click="openNewItem">添加第一个条目</WaoButton>
@@ -680,139 +841,16 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         <WaoPagination v-if="vaultPageCount > 1" v-model:page="vaultPage" :page-count="vaultPageCount" :total="filtered.length" aria-label="密码条目查询结果分页" />
         </div>
       </div>
-
-      <div
-        v-if="detailOpen"
-        class="detail-col"
-        :class="{ 'detail-page': isMobile }"
-        :style="isMobile ? undefined : { width: `${detailWidth}px` }"
-        @mouseleave="commitInlineEdit()"
-      >
-        <PaneResizeHandle
-          v-if="!isMobile"
-          side="left"
-          :storage-key="`wao:vault-detail-width:${session.currentUser.id}`"
-          label="调整密码条目区与详情区宽度"
-          :default-width="340"
-          :min="280"
-          :max="560"
-          @resize="detailWidth = $event"
-        />
-        <div v-scroll-indicator class="detail-scroll">
-        <div v-if="isMobile" class="dp-head">
-          <button class="dp-back" title="返回列表" @click="selId = null"><i class="ri-arrow-left-line"></i></button>
-          <div class="dp-title">{{ sel?.name ?? '条目详情' }}</div>
-        </div>
-        <template v-if="sel">
-          <div class="d-head">
-            <div class="d-icon" :class="itemVisual({ ...sel, name: draftName || sel.name, user: draftUser, site: draftSite }).tone">
-              <i :class="itemVisual({ ...sel, name: draftName || sel.name, user: draftUser, site: draftSite }).icon"></i>
-            </div>
-            <div class="d-title-block">
-              <span class="d-name sr-only-name">{{ sel.name }}</span>
-              <input
-                v-model="draftName"
-                class="d-name-input"
-                aria-label="条目名称"
-                placeholder="填写名称"
-                @blur="commitInlineEdit()"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              />
-              <div class="d-sub">
-                <WaoSelect
-                  v-model="draftGroupId"
-                  size="compact"
-                  aria-label="所属分组"
-                  :options="data.vault.map((g) => ({ value: g.id, label: g.group }))"
-                  @change="commitInlineEdit()"
-                />
-                <span v-if="inlineSaving" class="inline-status">保存中…</span>
-                <span v-else-if="inlineSaved" class="inline-status saved"><i class="ri-check-line" aria-hidden="true" />已保存</span>
-                <span v-else class="d-updated">更新于 {{ sel.updated }}</span>
-              </div>
-            </div>
-            <button class="f-icon danger" title="删除" @click="deleteItem"><i class="ri-delete-bin-line"></i></button>
-          </div>
-          <div v-if="inlineError" class="inline-error" role="alert">
-            <span>{{ inlineError }}</span>
-            <button type="button" class="retry-inline" @click="commitInlineEdit()">重试</button>
-          </div>
-          <div class="fields">
-            <div class="field-row">
-              <span class="f-key">用户名</span>
-              <input
-                v-model="draftUser"
-                class="f-inline-input wao-mono"
-                name="vault-inline-user"
-                autocomplete="off"
-                aria-label="用户名"
-                placeholder="点击填写账号"
-                @blur="commitInlineEdit()"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              />
-              <button class="f-btn" @click="copyUser">复制</button>
-            </div>
-            <div class="field-row">
-              <span class="f-key">密码</span>
-              <input
-                :value="draftSecret"
-                :type="revealed != null ? 'text' : 'password'"
-                class="f-inline-input f-pass"
-                :class="{ mono: revealed != null || secretModified }"
-                name="vault-inline-secret"
-                autocomplete="new-password"
-                aria-label="密码"
-                :placeholder="sel.hasSecret ? '••••••••••' : '点击设置密码'"
-                @input="onSecretInput"
-                @blur="commitInlineEdit()"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              />
-              <button class="f-icon" :title="revealed == null ? '查看' : '隐藏'" @click="toggleReveal">
-                <i :class="revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'"></i>
-              </button>
-              <button class="f-btn" @click="copyPassword">复制</button>
-            </div>
-            <div class="field-row">
-              <span class="f-key">网址</span>
-              <input
-                v-model="draftSite"
-                class="f-inline-input f-site"
-                name="vault-inline-site"
-                autocomplete="off"
-                aria-label="网址"
-                placeholder="https:// 选填"
-                @blur="commitInlineEdit()"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              />
-              <button v-if="draftSite.trim()" class="f-icon" title="在浏览器打开" aria-label="在浏览器打开" @click="openSite(draftSite)"><i class="ri-external-link-line" /></button>
-              <button v-if="draftSite.trim()" class="f-btn" @click="copyText(draftSite.trim(), '已复制网址')">复制</button>
-            </div>
-          </div>
-          <div class="note">
-            <i class="ri-sticky-note-line" aria-hidden="true"></i>
-            <textarea
-              v-model="draftNote"
-              class="note-input"
-              rows="3"
-              aria-label="备注"
-              placeholder="添加备注，移开或失焦后自动保存"
-              @blur="commitInlineEdit()"
-            />
-          </div>
-        </template>
-        <div v-else class="empty">选择左侧条目查看或修改</div>
-        </div>
-      </div>
     </div>
 
     </div>
     </div>
-    <!-- 新建 / 编辑条目弹层 -->
+    <!-- 新建条目弹层 -->
     <template v-if="itemOpen">
       <div class="modal-mask" @click="closeItem()"></div>
       <div class="modal">
         <div class="modal-head">
-          <div class="modal-title">{{ editingId ? '编辑条目' : '新建条目' }}</div>
+          <div class="modal-title">新建条目</div>
           <div class="spacer"></div>
           <button class="icon-btn" @click="closeItem()"><i class="ri-close-line"></i></button>
         </div>
@@ -826,7 +864,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           <label class="f-label">网址</label>
           <input v-model="formSite" name="vault-site" autocomplete="off" class="f-input" placeholder="选填" />
           <label class="f-label">密码</label>
-          <input v-model="formSecret" type="password" name="vault-secret" autocomplete="new-password" class="f-input" :placeholder="editingId ? '留空则不修改' : '选填'" />
+          <input v-model="formSecret" type="password" name="vault-secret" autocomplete="new-password" class="f-input" placeholder="选填" />
           <label class="f-label">备注</label>
           <textarea v-model="formNote" class="f-textarea" rows="2" placeholder="选填"></textarea>
         </fieldset>
@@ -865,8 +903,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .vault { height: 100%; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden; }
 .vtop, .banner { flex-shrink: 0; }
 .vault .cols { flex: 1; min-height: 0; }
-.group-col, .item-col, .detail-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.group-scroll, .item-scroll, .detail-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.group-col, .item-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.group-scroll, .item-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 .vault-search { max-width: 260px; }
 .group-choices { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1131,33 +1169,29 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .item-col {
   position: relative;
   flex: 1;
-  min-width: 300px;
+  min-width: 0;
   container: vault-items / inline-size;
-  border-right: 1px solid var(--wao-line);
   background: var(--wao-bg-page);
 }
 .item-scroll {
-  padding: 12px;
-}
-.item-col:not(.is-cards) .item-scroll {
-  padding: 6px;
+  padding: var(--wao-space-2);
 }
 .item-list-wrap {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
 }
 .item-list-wrap.card-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
-@container vault-items (max-width: 680px) {
+@container vault-items (max-width: 960px) {
   .item-list-wrap.card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@container vault-items (max-width: 420px) {
+@container vault-items (max-width: 620px) {
   .item-list-wrap.card-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1171,120 +1205,234 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .item-col :deep(.wao-pagination__meta) { width: 100%; justify-content: space-between; flex-wrap: wrap; }
   .item-col :deep(.wao-pagination__direction) { justify-content: center; }
 }
-.item-btn {
-  width: 100%;
+.vault-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  border: 1px solid transparent;
-  border-radius: var(--wao-radius-control);
-  padding: 6px var(--wao-space-1);
-  cursor: pointer;
-  background: transparent;
-  text-align: left;
-  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
-}
-.item-btn.is-card {
+  gap: 10px;
+  min-width: 0;
   padding: 12px;
-  border-color: var(--wao-line);
+  border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.item-btn:hover {
-  background: var(--wao-bg-hover);
-}
-.item-btn.is-card:hover {
-  background: var(--wao-bg-card);
+.vault-card:hover {
   border-color: var(--wao-line-strong);
   box-shadow: var(--wao-shadow-card-hover);
 }
-.item-btn.on {
-  background: var(--wao-primary-soft);
-}
-.item-btn.is-card.on {
-  background: var(--wao-bg-card);
+.vault-card:focus-within {
   border-color: var(--wao-primary);
-  box-shadow: var(--wao-shadow-card-hover);
 }
-.item-btn.dragging { opacity: .5; }
-.item-card-top {
+.vault-card.dragging {
+  opacity: 0.5;
+}
+.vc-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
 }
-.item-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.vc-title-wrap {
+  flex: 1;
   min-width: 0;
 }
-.item-group-pill {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: var(--wao-radius-pill);
+.vc-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  padding: 2px 6px;
+  margin: -2px -6px 0;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  outline: none;
+}
+.vc-name-input:hover {
+  background: var(--wao-bg-hover);
+}
+.vc-name-input:focus {
   background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-  white-space: nowrap;
+  border-color: var(--wao-primary);
 }
-.item-host {
-  margin-top: 2px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-link);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.item-quick-bar {
+.vc-meta {
+  margin-top: 4px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--wao-divider);
-}
-.quick-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font: inherit;
   font-size: var(--wao-font-caption);
-  cursor: pointer;
+  color: var(--wao-text-3);
 }
-.quick-copy-btn:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-  border-color: var(--wao-line-strong);
+.vc-updated {
+  white-space: nowrap;
+  color: var(--wao-text-weak);
 }
-.quick-copy-btn.copied {
-  border-color: var(--wao-note-save);
-  color: var(--wao-note-save);
-}
-.quick-copy-btn:disabled {
-  opacity: .4;
-  cursor: not-allowed;
-}
-.quick-copy-icon {
+.vc-del-btn {
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: 26px;
   height: 26px;
-  margin-left: auto;
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
+  color: var(--wao-text-weak);
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.vault-card:hover .vc-del-btn,
+.vault-card:focus-within .vc-del-btn,
+.vc-del-btn:focus-visible {
+  opacity: 1;
+}
+.vc-del-btn:hover {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+.vc-fields {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  overflow: hidden;
+}
+.vc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--wao-divider-2);
+}
+.vc-row:last-child {
+  border-bottom: none;
+}
+.vc-note-row {
+  align-items: flex-start;
+  padding-block: 5px;
+}
+.vc-label {
+  flex: none;
+  width: 34px;
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+}
+.vc-note-row .vc-label {
+  padding-top: 2px;
+}
+.vc-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  padding: 3px 6px;
+  margin: 0 -4px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text);
+  outline: none;
+}
+.vc-input::placeholder {
+  color: var(--wao-text-faint);
+}
+.vc-input:hover {
+  background: var(--wao-bg-hover);
+}
+.vc-input:focus {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-primary);
+}
+.vc-pass {
+  color: var(--wao-text-faint);
+  letter-spacing: 2px;
+}
+.vc-pass.mono {
+  font-family: var(--wao-font-mono);
+  letter-spacing: 0;
+  color: var(--wao-text);
+}
+.vc-site {
+  color: var(--wao-link);
+}
+.vc-note-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  padding: 2px 6px;
+  margin: 0 -4px;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.vc-note-input::placeholder {
+  color: var(--wao-text-faint);
+}
+.vc-note-input:hover {
+  background: var(--wao-bg-hover);
+}
+.vc-note-input:focus {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-primary);
+}
+.vc-act {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
   cursor: pointer;
 }
-.quick-copy-icon:hover {
+.vc-act:hover:not(:disabled) {
   background: var(--wao-bg-hover);
-  color: var(--wao-link);
+  color: var(--wao-text);
+}
+.vc-act.copied {
+  color: var(--wao-note-save);
+}
+.vc-act:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.vault-card.is-list {
+  gap: 8px;
+}
+.vault-card.is-list .vc-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.vault-card.is-list .vc-row {
+  border-bottom: 1px solid var(--wao-divider-2);
+  border-right: 1px solid var(--wao-divider-2);
+}
+.vault-card.is-list .vc-row:nth-child(3) {
+  border-right: none;
+}
+.vault-card.is-list .vc-note-row {
+  grid-column: 1 / -1;
+  border-right: none;
+  border-bottom: none;
+}
+@container vault-items (max-width: 720px) {
+  .vault-card.is-list .vc-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vault-card.is-list .vc-row {
+    border-right: none;
+  }
 }
 .item-icon {
   width: 34px;
@@ -1295,95 +1443,23 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  cursor: grab;
 }
 .item-icon i {
   font-size: var(--wao-font-section);
   color: var(--wao-text-3);
 }
-.item-icon.tone-blue, .d-icon.tone-blue { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-.item-icon.tone-blue i, .d-icon.tone-blue i { color: var(--wao-primary-text); }
-.item-icon.tone-amber, .d-icon.tone-amber { background: var(--wao-warning-bg); }
-.item-icon.tone-amber i, .d-icon.tone-amber i { color: var(--wao-warning-strong); }
-.item-icon.tone-teal, .d-icon.tone-teal { background: var(--wao-success-bg); }
-.item-icon.tone-teal i, .d-icon.tone-teal i { color: var(--wao-success-strong); }
-.item-icon.tone-rose, .d-icon.tone-rose { background: var(--wao-danger-bg); }
-.item-icon.tone-rose i, .d-icon.tone-rose i { color: var(--wao-danger-strong); }
-.item-icon.tone-indigo, .d-icon.tone-indigo { background: var(--wao-primary-soft); }
-.item-icon.tone-indigo i, .d-icon.tone-indigo i { color: var(--wao-link); }
-.item-main {
-  flex: 1;
-  min-width: 0;
-}
-.item-name {
-  font-size: var(--wao-font-body);
-  font-weight: 600;
-  color: var(--wao-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.item-user {
-  margin-top: 1px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.item-icon.tone-blue { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.item-icon.tone-blue i { color: var(--wao-primary-text); }
+.item-icon.tone-amber { background: var(--wao-warning-bg); }
+.item-icon.tone-amber i { color: var(--wao-warning-strong); }
+.item-icon.tone-teal { background: var(--wao-success-bg); }
+.item-icon.tone-teal i { color: var(--wao-success-strong); }
+.item-icon.tone-rose { background: var(--wao-danger-bg); }
+.item-icon.tone-rose i { color: var(--wao-danger-strong); }
+.item-icon.tone-indigo { background: var(--wao-primary-soft); }
+.item-icon.tone-indigo i { color: var(--wao-link); }
 
-.detail-col {
-  position: relative;
-  flex: none;
-  width: 340px;
-  background: var(--wao-bg-card);
-  overflow-wrap: anywhere;
-}
-.detail-scroll {
-  padding: var(--wao-space-3) var(--wao-space-2);
-}
-.sr-only-name {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.d-title-block {
-  flex: 1;
-  min-width: 0;
-}
-.d-name-input {
-  width: 100%;
-  border: 1px solid transparent;
-  border-radius: var(--wao-radius-control);
-  background: transparent;
-  padding: 2px 6px;
-  margin: -2px -6px 0;
-  font-size: var(--wao-font-card-title);
-  font-weight: 700;
-  color: var(--wao-text);
-  outline: none;
-}
-.d-name-input:hover {
-  background: var(--wao-bg-hover);
-}
-.d-name-input:focus {
-  background: var(--wao-bg-sub);
-  border-color: var(--wao-primary);
-}
-.d-sub {
-  margin-top: 6px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-}
-.d-updated {
-  white-space: nowrap;
-}
 .inline-status {
   display: inline-flex;
   align-items: center;
@@ -1395,7 +1471,6 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   color: var(--wao-note-save);
 }
 .inline-error {
-  margin-top: 10px;
   padding: 6px 10px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-danger-bg);
@@ -1414,177 +1489,6 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   padding: 2px 8px;
   font-size: var(--wao-font-caption);
   cursor: pointer;
-}
-.f-inline-input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid transparent;
-  border-radius: var(--wao-radius-checkbox);
-  background: transparent;
-  padding: 4px 6px;
-  margin: 0 -6px;
-  font-size: var(--wao-font-body);
-  color: var(--wao-text);
-  outline: none;
-}
-.f-inline-input::placeholder {
-  color: var(--wao-text-faint);
-}
-.f-inline-input:hover {
-  background: var(--wao-bg-hover);
-}
-.f-inline-input:focus {
-  background: var(--wao-bg-sub);
-  border-color: var(--wao-primary);
-}
-.f-site {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--wao-font-body);
-  color: var(--wao-link);
-}
-.note {
-  margin-top: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: var(--wao-font-help);
-  color: var(--wao-text-2);
-}
-.note:focus-within {
-  border-color: var(--wao-primary);
-}
-.note-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--wao-text-2);
-  font: inherit;
-  line-height: 1.6;
-  resize: vertical;
-  outline: none;
-  padding: 0;
-}
-.note-input::placeholder {
-  color: var(--wao-text-faint);
-}
-.d-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.d-icon {
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  background: var(--wao-bg-tab);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.d-icon i {
-  font-size: 19px;
-  color: var(--wao-text-3);
-}
-.d-name {
-  font-size: var(--wao-font-card-title);
-  font-weight: 700;
-}
-.fields {
-  margin-top: 10px;
-  border: 1px solid var(--wao-divider);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.field-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  min-height: 38px;
-  border-bottom: 1px solid var(--wao-divider-2);
-}
-.field-row:last-child {
-  border-bottom: none;
-}
-.f-key {
-  width: 56px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-weak);
-  flex-shrink: 0;
-}
-.f-val {
-  flex: 1;
-  font-size: var(--wao-font-body);
-  color: var(--wao-text);
-}
-.f-pass {
-  flex: 1;
-  font-size: var(--wao-font-body);
-  color: var(--wao-text-faint);
-  letter-spacing: 2px;
-}
-.f-pass.mono {
-  font-family: var(--wao-font-mono, monospace);
-  letter-spacing: 0.5px;
-  color: var(--wao-text);
-}
-.f-btn, .f-icon { flex-shrink: 0; }
-.f-btn {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--wao-line-strong);
-  background: var(--wao-bg-card);
-  border-radius: 7px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-2);
-  cursor: pointer;
-}
-.f-btn:hover {
-  background: var(--wao-bg-hover);
-}
-.f-icon {
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--wao-line-strong);
-  background: var(--wao-bg-card);
-  border-radius: 7px;
-  cursor: pointer;
-  color: var(--wao-text-weak);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.f-icon:hover {
-  background: var(--wao-bg-hover);
-}
-.f-icon i {
-  font-size: 13px;
-}
-.f-icon.danger {
-  color: #bc4141;
-  border-color: #f0c9c9;
-}
-.f-icon.danger:hover {
-  background: var(--wao-danger-bg);
-}
-.empty {
-  padding: 40px 12px;
-  text-align: center;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-help);
-}
-.note i {
-  font-size: var(--wao-font-body);
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--wao-text-3);
 }
 
 .btn-primary {
@@ -1692,77 +1596,12 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   border-top: 1px solid var(--wao-divider);
 }
 
-.item-go {
-  display: none;
-  flex-shrink: 0;
-  font-size: var(--wao-font-section);
-  color: var(--wao-text-faint);
-}
-
-/* 手机上的条目详情：盖住整屏的一页，自带返回顶栏 */
-.detail-page {
-  position: fixed;
-  inset: 0;
-  width: auto !important;
-  z-index: 82;
-  background: var(--wao-bg-card);
-  animation: waoVaultPage 0.16s ease;
-}
-.detail-page .detail-scroll {
-  padding: 0 16px calc(24px + env(safe-area-inset-bottom));
-}
-.tab-page-window.floating .vault { position: relative; }
-.tab-page-window.floating .detail-page {
-  position: absolute;
-  padding-bottom: var(--wao-space-2);
-}
-@keyframes waoVaultPage {
-  from {
-    transform: translateX(14px);
-    opacity: 0.4;
-  }
-}
-.dp-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0 -16px 4px;
-  padding: 0 8px;
-  height: 52px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--wao-bg-card);
-  border-bottom: 1px solid var(--wao-line);
-}
-.dp-back {
-  width: 40px;
-  height: 40px;
-  border: none;
-  background: none;
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--wao-text-2);
-  flex-shrink: 0;
-}
-.dp-back i {
-  font-size: 20px;
-}
-.dp-title {
-  min-width: 0;
-  font-size: var(--wao-font-body);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 @media (max-width: 760px) {
   .modal { top: 12px; width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
 }
 @container app-main (max-width: 760px) {
   .vault { padding: 16px 12px 28px; }
-  /* 三栏并排在手机上放不下：分组变成横向胶囊，条目占满整宽，详情走盖屏页 */
+  /* 窄屏分组变成横向胶囊，卡片墙单列排布并直接在卡片内查看和修改 */
   .vault-workspace { flex-direction:column; }
   .vault-heading { min-height:44px; flex-shrink:0; white-space:nowrap; gap:4px; padding:0; }
   .vtop { padding:4px var(--wao-space-1); }
@@ -1798,36 +1637,18 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .group-action { width: 34px; height: 34px; }
 
   .item-col { width: auto; max-width: none; border-right: 0; }
-  .item-scroll { padding: 6px 6px 10px; }
-  .item-btn { min-height: 50px; }
-  .item-go { display: block; }
-
-  /* 名字已经写在顶栏上，滚动时也一直看得见，正文里不再重复一遍 */
-  .d-head { padding-top: 8px; }
-  .detail-page .d-name,
-  .detail-page .d-name-input { display: none; }
-  .detail-page .d-sub { margin-top: 0; }
-
-  /* 键名单独一行，值可以换行，「查看」「复制」保持 40px 触控高度 */
-  .field-row { flex-wrap: wrap; row-gap: 8px; padding: 12px 14px; }
-  .f-key { width: 100%; }
-  .f-val,
-  .f-pass,
-  .f-site {
-    flex: 1 1 55%;
-    min-width: 0;
-    word-break: break-all;
-  }
-  .f-btn { height: 40px; padding: 0 16px; font-size: var(--wao-font-body); }
-  .f-icon { width: 40px; height: 40px; }
-  .f-icon i { font-size: 16px; }
+  .item-scroll { padding: var(--wao-space-1); }
+  .vc-del-btn { opacity: 1; }
+  .vc-input,
+  .vc-note-input { font-size: var(--wao-font-body); }
 }
 @container app-main (max-width: 760px) { .vault .group-col { flex: 0 0 auto; max-height: 25%; } .vault .item-col { flex: 1; min-height: 0; } }
 @media (max-width: 760px), (hover: none), (pointer: coarse) {
-  .group-action, .f-icon, .f-btn, .dp-back, .icon-btn, .group-manage, .btn-primary, .retry {
+  .group-action, .vc-act, .vc-del-btn, .icon-btn, .group-manage, .btn-primary, .retry {
     min-width: 44px;
     min-height: 44px;
   }
+  .vc-del-btn { opacity: 1; }
   .group-edit-row { flex-wrap: wrap; }
 }
 </style>

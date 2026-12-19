@@ -1,12 +1,49 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useSessionStore } from '@/stores/session'
 import type { Material } from '@/utils/materials'
+import { evictCachedThumb, peekCachedThumb, resolveThumbUrl } from '@/utils/resourceThumbCache'
+
 const props = defineProps<{ item: Material }>()
+const session = useSessionStore()
 const broken = ref(false)
+const resolvedSrc = ref<string | null>(null)
+let loadSeq = 0
+
 watch(
-  () => props.item.thumb,
-  () => (broken.value = false),
+  [() => props.item.thumb, () => session.readOwner],
+  ([thumb, owner]) => {
+    const seq = ++loadSeq
+    broken.value = false
+    if (!thumb) {
+      resolvedSrc.value = null
+      return
+    }
+    const immediate = peekCachedThumb(owner, thumb)
+    if (immediate) {
+      resolvedSrc.value = immediate
+      return
+    }
+    resolvedSrc.value = null
+    void resolveThumbUrl(owner, thumb, 'high').then((nextSrc) => {
+      if (seq !== loadSeq) return
+      if (nextSrc) {
+        resolvedSrc.value = nextSrc
+      } else {
+        broken.value = true
+      }
+    })
+  },
+  { immediate: true },
 )
+
+function onImageError() {
+  if (props.item.thumb && resolvedSrc.value?.startsWith('blob:')) {
+    evictCachedThumb(session.readOwner, props.item.thumb)
+  }
+  broken.value = true
+}
+
 const formats: Record<string, string> = {
   document: 'ri-file-text-fill',
   sheet: 'ri-file-excel-2-fill',
@@ -22,15 +59,15 @@ const formats: Record<string, string> = {
 const type = computed(() => (/\.pdf$/i.test(props.item.name) ? 'pdf' : props.item.category))
 </script>
 <template>
-  <span class="art" :class="type">
+  <span class="art" :class="[type, { 'is-loading': !!item.thumb && !resolvedSrc && !broken }]">
     <img
-      v-if="item.thumb && !broken"
-      loading="lazy"
+      v-if="item.thumb && resolvedSrc && !broken"
       decoding="async"
-      :src="item.thumb"
+      :src="resolvedSrc"
       alt=""
-      @error="broken = true"
+      @error="onImageError"
     />
+    <span v-else-if="item.thumb && !broken" class="thumb-placeholder" aria-hidden="true" />
     <i v-else :class="formats[type] || 'ri-file-3-fill'" aria-hidden="true" />
   </span>
 </template>
@@ -67,5 +104,10 @@ img {
   height: 100%;
   min-height: 0;
   object-fit: cover;
+}
+.thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  background: var(--wao-bg-sub);
 }
 </style>

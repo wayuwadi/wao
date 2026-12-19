@@ -2194,16 +2194,16 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .gallery .load-more { width: auto; }
 .note-stream { display: flex; align-items: flex-start; gap: var(--wao-space-2); width: 100%; max-width: 1200px; margin: 0 auto; }
 .note-masonry-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: var(--wao-space-2); }
-.note-stream-composer :deep(.note-composer:not(.fullscreen)) { min-height: 224px; max-height: none; padding: var(--wao-space-2) calc(var(--wao-space-2) + 4px); }
+.note-stream-composer :deep(.note-composer:not(.fullscreen)) { min-height: 460px; max-height: none; padding: var(--wao-space-2) calc(var(--wao-space-2) + 4px); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-heading) { margin-bottom: var(--wao-space-1); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-heading button) { min-width: 28px; min-height: 28px; }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .editor-space),
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-editor-layout),
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-editor-main),
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .md),
-.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-editor-wrap) { flex: 0 1 auto; }
-.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body) { flex: 0 1 auto; min-height: 112px !important; max-height: min(56dvh, 480px); overflow-x: hidden; overflow-y: auto; }
-.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body .tiptap) { min-height: 112px; height: auto; font-size: var(--wao-font-body); line-height: var(--wao-line-body); }
+.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-editor-wrap) { flex: 1 1 auto; }
+.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body) { flex: 1 1 auto; min-height: 300px !important; max-height: min(64dvh, 560px); overflow-x: hidden; overflow-y: auto; }
+.note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body .tiptap) { min-height: 300px; height: auto; font-size: var(--wao-font-body); line-height: var(--wao-line-body); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-footer) { margin-block-start: var(--wao-space-1); padding-block-start: var(--wao-space-1); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-footer-row) { display: flex; align-items: center; flex-wrap: wrap; gap: var(--wao-space-1); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .note-polish) { order: 1; min-height: 28px; gap: 5px; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
@@ -2241,6 +2241,9 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 @container kb-workspace (max-width: 760px) {
   .note-stream { flex-direction: column; }
   .note-masonry-col { width: 100%; }
+  .note-stream-composer :deep(.note-composer:not(.fullscreen)) { min-height: 240px; }
+  .note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body) { min-height: 140px !important; }
+  .note-stream-composer :deep(.note-composer:not(.fullscreen) .md-body .tiptap) { min-height: 140px; }
   .gallery .page-heading { padding-inline: var(--wao-space-2); }
   .gallery .notes-workspace .notes-list { padding-inline: var(--wao-space-2); }
   .gallery .notes-list-controls { flex-wrap: wrap; gap: var(--wao-space-1); }

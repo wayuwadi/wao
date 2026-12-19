@@ -130,14 +130,7 @@ describe('默认分组', () => {
   })
 })
 
-/**
- * 手机端查看 / 复制密码。
- *
- * 密码库原来是固定宽度的三栏（分组 158px + 条目 252px + 详情），手机上前两栏就占满了屏幕，
- * 唯一放着「查看」「复制」的详情栏被挤出可视区——用户看到的就是「手机上没地方看密码」。
- * 手机改成列表 → 详情盖屏页 → 返回。
- */
-describe('手机端查看 / 复制密码', () => {
+describe('九宫格卡片内直接查看、复制与编辑', () => {
   const desktopMatchMedia = window.matchMedia
 
   beforeEach(() => {
@@ -145,79 +138,79 @@ describe('手机端查看 / 复制密码', () => {
     fetchVault.mockReset()
     revealApi.mockReset()
     copySpy.mockReset()
-    window.matchMedia = ((query: string) => ({
-      matches: true, media: query, onchange: null,
-      addEventListener: () => {}, removeEventListener: () => {},
-      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia
+    vi.mocked(apiPatchVaultItem).mockReset()
   })
 
   afterEach(() => {
     window.matchMedia = desktopMatchMedia
   })
 
-  function mountMobile() {
+  it('不展示侧边编辑栏，直接以九宫格卡片展示每页最多 9 条并在卡片上查看和复制密码', async () => {
+    revealApi.mockResolvedValue({ secret: 'hunter2' })
     const data = useDataStore()
     data.apiLive = true
-    data.vault = [group({ items: [item(), item({ id: 'vi2', name: '路由器后台', user: 'admin' })] })]
-    return mount(VaultView, { global: { stubs: { DemoBanner: true } } })
-  }
+    data.vault = [
+      group({
+        items: Array.from({ length: 10 }, (_, idx) =>
+          item({ id: `vi${idx + 1}`, name: `条目 ${idx + 1}`, user: `user-${idx + 1}` }),
+        ),
+      }),
+    ]
+    const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
 
-  it('手机上先看列表，不默认盖着第一条的详情页', () => {
-    const view = mountMobile()
-
-    expect(view.findAll('.item-btn')).toHaveLength(2)
+    expect(view.find('.detail-col').exists()).toBe(false)
     expect(view.find('.detail-page').exists()).toBe(false)
+    expect(view.find('.item-list-wrap.card-grid').exists()).toBe(true)
+    const cards = view.findAll('.vault-card')
+    expect(cards).toHaveLength(9)
 
-    view.unmount()
-  })
+    const second = cards[1]!
+    expect((second.get('input[aria-label="条目名称"]').element as HTMLInputElement).value).toBe('条目 2')
+    expect((second.get('input[aria-label="用户名"]').element as HTMLInputElement).value).toBe('user-2')
 
-  it('点条目进详情页，能查看和复制密码，返回退回列表', async () => {
-    revealApi.mockResolvedValue({ secret: 'hunter2' })
-    const view = mountMobile()
-
-    await view.findAll('.item-btn')[1]!.trigger('click')
-    const page = view.find('.detail-page')
-    expect(page.exists()).toBe(true)
-    expect(page.find('.dp-title').text()).toBe('路由器后台')
-
-    await page.find('.field-row .f-icon').trigger('click')
+    await second.get('button[aria-label="查看密码"]').trigger('click')
     await flushPromises()
     expect(revealApi).toHaveBeenCalledWith('vi2')
-    expect((page.find('.f-pass').element as HTMLInputElement).value).toBe('hunter2')
+    expect((second.get('input[aria-label="密码"]').element as HTMLInputElement).value).toBe('hunter2')
 
-    await page.findAll('.field-row .f-btn')[1]!.trigger('click')
+    await second.get('button[aria-label="复制密码"]').trigger('click')
     await flushPromises()
     expect(copySpy).toHaveBeenCalledWith('hunter2', '已复制密码')
 
-    await page.find('.dp-back').trigger('click')
-    expect(view.find('.detail-page').exists()).toBe(false)
-
     view.unmount()
   })
 
-  it('没点开过「查看」也能直接复制：复制时按需解密一次', async () => {
+  it('没点开过「查看」也能在卡片上直接复制：复制时按需解密一次', async () => {
     revealApi.mockResolvedValue({ secret: 's3cret' })
-    const view = mountMobile()
-
-    await view.findAll('.item-btn')[0]!.trigger('click')
-    await view.findAll('.detail-page .field-row .f-btn')[1]!.trigger('click')
-    await flushPromises()
-
-    expect(copySpy).toHaveBeenCalledWith('s3cret', '已复制密码')
-
-    view.unmount()
-  })
-
-  it('桌面仍是三栏并排，详情默认落在第一条上', () => {
-    window.matchMedia = desktopMatchMedia
     const data = useDataStore()
+    data.apiLive = true
     data.vault = [group({ items: [item()] })]
     const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
 
+    await view.get('.vault-card button[aria-label="复制密码"]').trigger('click')
+    await flushPromises()
+
+    expect(copySpy).toHaveBeenCalledWith('s3cret', '已复制密码')
+    view.unmount()
+  })
+
+  it('窄屏同样直接在卡片内操作，无盖屏详情抽屉', async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: true, media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia
+    revealApi.mockResolvedValue({ secret: 'mob-pass' })
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [group({ items: [item(), item({ id: 'vi2', name: '路由器后台', user: 'admin' })] })]
+    const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
+
     expect(view.find('.detail-page').exists()).toBe(false)
-    expect(view.find('.detail-col').exists()).toBe(true)
-    expect(view.find('.d-name').text()).toBe('家庭 Wi-Fi')
+    expect(view.findAll('.vault-card')).toHaveLength(2)
+    await view.findAll('.vault-card')[1]!.get('button[aria-label="查看密码"]').trigger('click')
+    await flushPromises()
+    expect((view.findAll('.vault-card')[1]!.get('input[aria-label="密码"]').element as HTMLInputElement).value).toBe('mob-pass')
 
     view.unmount()
   })
@@ -226,19 +219,19 @@ describe('手机端查看 / 复制密码', () => {
 
 describe('密码本快速录入', () => {
   beforeEach(() => { setActivePinia(createPinia()); vi.mocked(apiCreateVaultItem).mockReset(); vi.mocked(apiPatchVaultItem).mockReset() })
-  it('搜索结果跨组编辑后继续选中编辑的条目', async () => {
+  it('搜索结果跨组编辑后切到目标组并保留修改后的条目可见', async () => {
     const data = useDataStore()
     data.apiLive = true
     data.vault = [group({ items: [item()] }), group({ id: 'work', group: '工作', isDefault: false, items: [item({ id: 'other', name: '其他条目' })] })]
     vi.mocked(apiPatchVaultItem).mockResolvedValue(item())
     const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
     await view.get('.vault-search').setValue('家庭')
-    await view.get('button[aria-label="所属分组"]').trigger('click')
+    await view.get('.vault-card button[aria-label="所属分组"]').trigger('click')
     const workOpt = view.findAll('[role="option"]').find((o) => o.text().includes('工作'))!
     await workOpt.trigger('click')
     await flushPromises()
-    expect(view.get('.d-name').text()).toBe('家庭 Wi-Fi')
-    expect(view.findAll('.item-btn')).toHaveLength(2)
+    expect(view.findAll('.vault-card')).toHaveLength(2)
+    expect(view.findAll('input[aria-label="条目名称"]').map((el) => (el.element as HTMLInputElement).value)).toContain('家庭 Wi-Fi')
     view.unmount()
   })
   it('切换搜索结果后不展示前一条目的迟到密码响应', async () => {
@@ -248,12 +241,13 @@ describe('密码本快速录入', () => {
     let finish!: (value: { secret: string }) => void
     revealApi.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
-    await view.get('button[title="查看"]').trigger('click')
+    await view.findAll('.vault-card')[0]!.get('button[aria-label="查看密码"]').trigger('click')
     await view.get('.vault-search').setValue('其他')
     finish({ secret: 'test-only-secret' })
     await flushPromises()
-    expect(view.get('.d-name').text()).toBe('其他条目')
-    expect(view.text()).not.toContain('test-only-secret')
+    expect(view.findAll('.vault-card')).toHaveLength(1)
+    expect((view.get('input[aria-label="条目名称"]').element as HTMLInputElement).value).toBe('其他条目')
+    expect((view.get('input[aria-label="密码"]').element as HTMLInputElement).value).not.toBe('test-only-secret')
     view.unmount()
   })
   it('在当前分组新建，保存失败保留输入，成功后展示新条目', async () => {
@@ -275,7 +269,7 @@ describe('密码本快速录入', () => {
     await flushPromises()
     expect(apiCreateVaultItem).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: 'work', name: '验收条目' }))
     expect(wrapper.find('.modal').exists()).toBe(false)
-    expect(wrapper.text()).toContain('验收条目')
+    expect(wrapper.findAll('input[aria-label="条目名称"]').map((el) => (el.element as HTMLInputElement).value)).toContain('验收条目')
     wrapper.unmount()
   })
   it('跨组编辑失败不改变原条目，成功后只出现在目标组', async () => {
@@ -300,7 +294,7 @@ describe('密码条目拖拽换组', () => {
     data.vault = [group({ items: [item()] }), group({ id: 'work', group: '工作', isDefault: false })]
     vi.mocked(apiPatchVaultItem).mockResolvedValue(item())
     const view = mount(VaultView)
-    await view.get('.item-btn').trigger('dragstart')
+    await view.get('.vault-card').trigger('dragstart')
     await view.findAll('.group-btn')[0]!.trigger('dragover')
     await view.findAll('.group-btn')[1]!.trigger('dragover')
     expect(view.find('.drop-target').exists()).toBe(false)
@@ -321,7 +315,7 @@ describe('密码条目拖拽换组', () => {
     data.vault = [group({ items: [item()] }), group({ id: 'work', group: '工作', isDefault: false })]
     vi.mocked(apiPatchVaultItem).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(item())
     const view = mount(VaultView)
-    await view.get('.item-btn').trigger('dragstart')
+    await view.get('.vault-card').trigger('dragstart')
     await view.findAll('.group-btn')[2]!.trigger('drop')
     await flushPromises()
     expect(view.get('[role="alert"]').text()).toContain('条目仍在原分组')
@@ -333,40 +327,44 @@ describe('密码条目拖拽换组', () => {
     view.unmount()
   })
 
-  it('提供分组栏与详情区拖拽分隔线，并支持卡片快捷复制、视图切换与右侧直接编辑自动保存', async () => {
+  it('保留分组栏拖拽分隔线，并支持卡片内直接复制、修改自动保存、失败重试与视图切换', async () => {
     const data = useDataStore()
     data.apiLive = true
     data.vault = [group({ items: [item()] })]
     revealApi.mockResolvedValueOnce({ secret: 'demo-secret' })
-    vi.mocked(apiPatchVaultItem).mockResolvedValueOnce(item({ user: 'wadi-new' }))
+    vi.mocked(apiPatchVaultItem).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(item({ user: 'wadi-new' }))
     copySpy.mockReset()
     const view = mount(VaultView)
     const separators = view.findAll('[role="separator"]')
     expect(separators.map((s) => s.attributes('aria-label'))).toEqual([
       '调整密码库分组栏宽度',
-      '调整密码条目区与详情区宽度',
     ])
     await separators[0]!.trigger('keydown', { key: 'ArrowRight' })
     expect((view.get('.group-col').element as HTMLElement).style.width).toBe('216px')
-    await separators[1]!.trigger('keydown', { key: 'ArrowLeft' })
-    expect((view.get('.detail-col').element as HTMLElement).style.width).toBe('356px')
 
     expect(view.find('.item-list-wrap.card-grid').exists()).toBe(true)
-    const quickButtons = view.findAll('.quick-copy-btn')
-    await quickButtons[0]!.trigger('click')
+    await view.get('.vault-card button[aria-label="复制用户名"]').trigger('click')
     expect(copySpy).toHaveBeenCalledWith('wadi', '已复制用户名')
-    await quickButtons[1]!.trigger('click')
+    await view.get('.vault-card button[aria-label="复制密码"]').trigger('click')
     await flushPromises()
     expect(copySpy).toHaveBeenCalledWith('demo-secret', '已复制密码')
 
-    // 右侧直接修改，鼠标移开自动保存
-    await view.get('input[aria-label="用户名"]').setValue('wadi-new')
-    await view.get('.detail-col').trigger('mouseleave')
+    // 卡片内直接修改，失焦自动保存；失败保留输入并支持原位重试
+    const userInput = view.get('.vault-card input[aria-label="用户名"]')
+    await userInput.setValue('wadi-new')
+    await userInput.trigger('blur')
     await flushPromises()
-    expect(apiPatchVaultItem).toHaveBeenCalledWith('vi1', expect.objectContaining({ user: 'wadi-new' }))
+    expect(view.get('.inline-error').text()).toContain('保存失败')
+    expect((userInput.element as HTMLInputElement).value).toBe('wadi-new')
+
+    await view.get('.retry-inline').trigger('click')
+    await flushPromises()
+    expect(apiPatchVaultItem).toHaveBeenLastCalledWith('vi1', expect.objectContaining({ user: 'wadi-new' }))
+    expect(view.find('.inline-error').exists()).toBe(false)
 
     await view.get('button[aria-label="列表视图"]').trigger('click')
     expect(view.find('.item-list-wrap.card-grid').exists()).toBe(false)
+    expect(view.find('.vault-card.is-list').exists()).toBe(true)
     view.unmount()
   })
 })

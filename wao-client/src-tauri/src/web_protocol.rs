@@ -64,6 +64,16 @@ pub(super) fn is_cacheable_media_path(path: &str) -> bool {
     }
 }
 
+pub(super) fn cacheable_media_key(dest: &tauri::Url) -> Option<String> {
+    if dest.query().is_none() && is_cacheable_media_path(dest.path()) {
+        return Some(dest.path().to_owned());
+    }
+    if dest.query() == Some("preview=true") && chat_file_path(dest.path()) {
+        return Some(format!("{}?preview=true", dest.path()));
+    }
+    None
+}
+
 fn eviction_paths_for_delete(path: &str) -> Vec<String> {
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
@@ -383,9 +393,11 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let lookup_request = (chat || dictionary) && lookup::allowed(req.method().as_str(), dest.path());
     let state = app.state::<State>();
     let note = label.starts_with("quick-note-");
-    let cacheable_media = req.method() == "GET"
-        && dest.query().is_none()
-        && is_cacheable_media_path(dest.path());
+    let media_cache_key = if req.method() == "GET" {
+        cacheable_media_key(&dest)
+    } else {
+        None
+    };
     let (session, media_hit) = {
         let guard = state.lock().map_err(|_| "工作区锁定")?;
         // Check the owner and read any offline bytes under the same vault lock.
@@ -398,9 +410,9 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         )) {
             return Ok(error(403, "此窗口无权访问该资源"));
         }
-        let media_hit = if cacheable_media {
+        let media_hit = if let Some(ref key) = media_cache_key {
             if let Some(v) = guard.as_ref() {
-                if let Some((sha, ct, disp)) = media_cache_lookup(&v.db, dest.path())? {
+                if let Some((sha, ct, disp)) = media_cache_lookup(&v.db, key)? {
                     Some((v.root.clone(), v.profile.clone(), sha, ct, disp))
                 } else {
                     None
@@ -433,9 +445,11 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
                 return build_media_response(bytes, &ct, &disp);
             }
         }
-        if let Ok(guard) = state.lock() {
-            if let Some(v) = guard.as_ref().filter(|v| v.profile == cache_profile) {
-                let _ = v.db.execute("DELETE FROM media_cache WHERE path=?", [dest.path()]);
+        if let Some(ref key) = media_cache_key {
+            if let Ok(guard) = state.lock() {
+                if let Some(v) = guard.as_ref().filter(|v| v.profile == cache_profile) {
+                    let _ = v.db.execute("DELETE FROM media_cache WHERE path=?", [key]);
+                }
             }
         }
     }
@@ -560,7 +574,7 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
     let is_image_path = asset_path.starts_with("/api/images/")
         || asset_path.starts_with("/api/reference-images/");
     let lower_ct = resp_content_type.trim().to_ascii_lowercase();
-    let should_cache_media = cacheable_media
+    let should_cache_media = media_cache_key.is_some()
         && resp_status == reqwest::StatusCode::OK
         && !bytes.is_empty()
         && bytes.len() <= MAX_CACHEABLE_MEDIA_BYTES
@@ -589,10 +603,10 @@ pub(super) fn forward(app: &tauri::AppHandle, label: &str, req: Request<Vec<u8>>
         let Some(v) = guard.as_mut().filter(|v| v.profile == profile) else {
             return Ok(error(409, "工作区已切换"));
         };
-        if let Some(sha) = written_sha {
+        if let (Some(key), Some(sha)) = (&media_cache_key, written_sha) {
             let _ = media_cache_upsert(
                 &v.db,
-                &asset_path,
+                key,
                 &resp_content_disposition,
                 &resp_content_type,
                 bytes.len(),
@@ -882,6 +896,21 @@ mod chat_file_tests {
         let hex32 = "b38ea07402954070bbbe50dcbdf0d985";
         assert!(super::is_cacheable_media_path(&format!("/api/materials/files/{hex32}/versions/3")));
         assert!(super::is_cacheable_media_path(&format!("/api/conversations/{hex32}/files/1/2")));
+        assert_eq!(
+            super::cacheable_media_key(&tauri::Url::parse(&format!(
+                "https://wao.wayuwa.cn/api/conversations/{hex32}/files/1/2?preview=true"
+            ))?)
+            .as_deref(),
+            Some(format!("/api/conversations/{hex32}/files/1/2?preview=true").as_str())
+        );
+        assert!(super::cacheable_media_key(&tauri::Url::parse(&format!(
+            "https://wao.wayuwa.cn/api/conversations/{hex32}/files/1/2?preview=false"
+        ))?)
+        .is_none());
+        assert!(super::cacheable_media_key(&tauri::Url::parse(
+            "https://wao.wayuwa.cn/api/images/img_1/preview?x=1"
+        )?)
+        .is_none());
         assert!(!super::is_cacheable_media_path("/api/files/file_1/preview"));
         assert!(!super::is_cacheable_media_path("/api/vault"));
 

@@ -1043,7 +1043,13 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 .simple .composer-heading .fullscreen-toggle { margin-left:auto; }
 .simple .composer-heading button:hover { background:var(--wao-bg-hover); }
 .simple .composer-heading button i { font-size:var(--wao-font-section); color:inherit; }
-.simple .editor-space :deep(.composer-tags) { order:0; padding:4px; overflow:auto; max-height:28%; margin:var(--wao-space-1) 0 0; flex:none; }
+.simple .editor-space :deep(.composer-tags) { order:0; padding:4px 0; overflow:auto; max-height:28%; margin:var(--wao-space-1) 0 0; flex:none; }
+.note-composer.simple:not(.fullscreen) .editor-space :deep(.md-editor-wrap.block-controls),
+.note-composer.quick-layout:not(.fullscreen) .editor-space :deep(.md-editor-wrap.block-controls) { margin-inline-start: 0; }
+.note-composer.simple:not(.fullscreen) .editor-space :deep(.block-controls .md-body),
+.note-composer.quick-layout:not(.fullscreen) .editor-space :deep(.block-controls .md-body) { padding-inline-start: 0; }
+.note-composer.simple:not(.fullscreen) .editor-space :deep(.block-drag-handle),
+.note-composer.quick-layout:not(.fullscreen) .editor-space :deep(.block-drag-handle) { display: none; }
 .simple .save-hint { font-size:var(--wao-font-caption); }
 .simple .composer-footer-row { display:flex; flex-wrap:wrap; }
 .simple .composer-feedback { flex:1; order:1; }
