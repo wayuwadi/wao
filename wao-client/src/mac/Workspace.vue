@@ -1512,7 +1512,7 @@ async function quick(kind: string) {
   }
   if (kind === "orca-needs-you") {
     if (windows || !isTauri()) return;
-    // Never activate or focus the WAO main window; 0 items is a strict no-op.
+    // Never activate or focus the WAO main window; 0 items or offline shows a non-activating tip HUD.
     void invoke("workspace", { action: "orca_needs_you_trigger", profile: "", args: {} }).catch(() => {});
     return;
   }
@@ -2290,7 +2290,7 @@ defineExpose({
         <h3 data-mac-setting="mac-orca" tabindex="-1">Orca 待我决定</h3>
         <p>
           当前快捷键：{{ displayShortcutKey(shortcutKeys[orcaIndex] || "") || "未设置" }}。
-          0 条待决定时静默不处理；1 条直跳对应 Orca 卡片；多条弹出全 Space 非激活选择器（1–9 秒跳）。
+          0 条待决定或未运行时弹出非抢焦点轻量提示；1 条直跳对应 Orca 卡片；多条弹出全 Space 非激活选择器（1–9 秒跳）。
         </p>
         <div class="shot-perm-actions">
           <WaoButton

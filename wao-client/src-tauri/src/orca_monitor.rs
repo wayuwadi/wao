@@ -288,14 +288,20 @@ impl Default for OrcaMonitorState {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TriggerDecision<'a> {
-    Noop,
+    ShowTip(super::orca_picker::TipKind),
     OpenSingle(&'a OrcaNeedsYouItem),
     ShowPicker,
 }
 
-pub(crate) fn decide_trigger_action(items: &[OrcaNeedsYouItem]) -> TriggerDecision<'_> {
+pub(crate) fn decide_trigger_action(
+    running: bool,
+    items: &[OrcaNeedsYouItem],
+) -> TriggerDecision<'_> {
+    if !running {
+        return TriggerDecision::ShowTip(super::orca_picker::TipKind::Offline);
+    }
     match items.len() {
-        0 => TriggerDecision::Noop,
+        0 => TriggerDecision::ShowTip(super::orca_picker::TipKind::Empty),
         1 => TriggerDecision::OpenSingle(&items[0]),
         _ => TriggerDecision::ShowPicker,
     }
@@ -1221,12 +1227,15 @@ pub(super) fn trigger(app: &tauri::AppHandle, home: &Path) -> Result<Value> {
         refresh_single_flight(app, home, false, false, Some(TRIGGER_WAIT_BUDGET))
     };
 
-    if !snap.running {
-        return Ok(json!({ "action": "noop", "count": 0 }));
-    }
-
-    match decide_trigger_action(&snap.items) {
-        TriggerDecision::Noop => Ok(json!({ "action": "noop", "count": 0 })),
+    match decide_trigger_action(snap.running, &snap.items) {
+        TriggerDecision::ShowTip(kind) => {
+            super::orca_picker::show_tip(app, kind)?;
+            Ok(json!({
+                "action": "tip",
+                "tipKind": kind,
+                "count": 0,
+            }))
+        }
         TriggerDecision::OpenSingle(item) => {
             super::orca_picker::hide(app);
             orca_bridge::open_bot_item(app, &item.bot_id, Some(item.number))?;
@@ -1469,15 +1478,34 @@ mod tests {
     }
 
     #[test]
-    fn decide_trigger_action_handles_zero_one_and_many() {
-        assert_eq!(decide_trigger_action(&[]), TriggerDecision::Noop);
+    fn decide_trigger_action_handles_offline_empty_single_and_many() {
         let one = vec![sample_item("u1", 1, Some("e1"), "e1")];
-        assert_eq!(decide_trigger_action(&one), TriggerDecision::OpenSingle(&one[0]));
         let two = vec![
             sample_item("u1", 1, Some("e1"), "e1"),
             sample_item("u2", 2, Some("e2"), "e2"),
         ];
-        assert_eq!(decide_trigger_action(&two), TriggerDecision::ShowPicker);
+        // Offline always shows the offline tip even if stale cached items remain.
+        assert_eq!(
+            decide_trigger_action(false, &[]),
+            TriggerDecision::ShowTip(super::super::orca_picker::TipKind::Offline)
+        );
+        assert_eq!(
+            decide_trigger_action(false, &one),
+            TriggerDecision::ShowTip(super::super::orca_picker::TipKind::Offline)
+        );
+        // Running with 0 items shows the empty tip; 1 opens directly; >=2 shows picker.
+        assert_eq!(
+            decide_trigger_action(true, &[]),
+            TriggerDecision::ShowTip(super::super::orca_picker::TipKind::Empty)
+        );
+        assert_eq!(
+            decide_trigger_action(true, &one),
+            TriggerDecision::OpenSingle(&one[0])
+        );
+        assert_eq!(
+            decide_trigger_action(true, &two),
+            TriggerDecision::ShowPicker
+        );
     }
 
     #[test]

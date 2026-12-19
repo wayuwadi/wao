@@ -185,12 +185,20 @@ export interface OrcaMonitorPrefs {
   notifications: boolean
 }
 
+export type OrcaPickerTipKind = 'empty' | 'offline'
+
+export interface OrcaPickerDisplayState {
+  mode: 'picker' | 'tip'
+  tipKind?: OrcaPickerTipKind | null
+  generation: number
+}
+
 export interface WaoOrcaBridge {
   listBots(): Promise<OrcaStatusAndBots>
   send(request: OrcaSendRequest): Promise<OrcaSendResult>
   openBot(request: OrcaOpenBotRequest): Promise<boolean>
   getNeedsYouSnapshot?(options?: { forceRefresh?: boolean; includeWorktrees?: boolean }): Promise<OrcaNeedsYouSnapshot>
-  triggerNeedsYou?(): Promise<{ action: 'noop' | 'opened' | 'picker'; count: number; botId?: string; botItem?: number }>
+  triggerNeedsYou?(): Promise<{ action: 'noop' | 'tip' | 'opened' | 'picker'; tipKind?: OrcaPickerTipKind; count: number; botId?: string; botItem?: number }>
   getItemDetail?(itemUid: string): Promise<Record<string, unknown>>
   getMonitorPrefs?(): Promise<OrcaMonitorPrefs>
   setMonitorPrefs?(prefs: Partial<OrcaMonitorPrefs>): Promise<OrcaMonitorPrefs>

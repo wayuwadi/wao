@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { OrcaNeedsYouItem, OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
+import type {
+  OrcaNeedsYouItem,
+  OrcaNeedsYouSnapshot,
+  OrcaPickerDisplayState,
+  OrcaPickerTipKind,
+} from '@/utils/desktopHost'
 
 const props = defineProps<{
   getSnapshot: () => Promise<OrcaNeedsYouSnapshot>
@@ -8,16 +13,31 @@ const props = defineProps<{
   openItem: (botId: string, botItem: number) => Promise<unknown>
   hide: () => Promise<unknown>
   onUpdated?: (handler: (snapshot: OrcaNeedsYouSnapshot) => void) => Promise<() => void>
+  initialMode?: 'picker' | 'tip'
+  initialTipKind?: OrcaPickerTipKind | null
+  initialSnapshot?: OrcaNeedsYouSnapshot | null
+  onModeChanged?: (handler: (state: OrcaPickerDisplayState) => void) => Promise<() => void>
 }>()
 
 const rootEl = ref<HTMLElement>()
-const snapshot = ref<OrcaNeedsYouSnapshot | null>(null)
+const snapshot = ref<OrcaNeedsYouSnapshot | null>(props.initialSnapshot ?? null)
+const displayMode = ref<'picker' | 'tip'>(props.initialMode ?? 'picker')
+const tipKind = ref<OrcaPickerTipKind>(props.initialTipKind === 'offline' ? 'offline' : 'empty')
 const loading = ref(false)
 const error = ref('')
 const activeIndex = ref(0)
 const now = ref(Date.now())
+let lastGeneration = 0
 let unlisten: (() => void) | undefined
+let unlistenMode: (() => void) | undefined
 let clock: ReturnType<typeof setInterval> | undefined
+
+const tipMessage = computed(() =>
+  tipKind.value === 'offline' ? 'Orca 当前未运行' : '当前暂无待确认的 Orca 决策',
+)
+const tipIconClass = computed(() =>
+  tipKind.value === 'offline' ? 'ri-information-line' : 'ri-checkbox-circle-line',
+)
 
 const items = computed<OrcaNeedsYouItem[]>(() => snapshot.value?.items ?? [])
 const clampedIndex = computed(() => {
@@ -83,7 +103,31 @@ function handleHide() {
   void props.hide()
 }
 
+function applyDisplayState(next: OrcaPickerDisplayState | null | undefined) {
+  if (!next || (next.mode !== 'picker' && next.mode !== 'tip')) return
+  const nextGen = Number(next.generation) || 0
+  if (nextGen > 0 && nextGen < lastGeneration) return
+  if (nextGen > lastGeneration) lastGeneration = nextGen
+  const prevMode = displayMode.value
+  displayMode.value = next.mode
+  if (next.mode === 'tip') {
+    tipKind.value = next.tipKind === 'offline' ? 'offline' : 'empty'
+    return
+  }
+  activeIndex.value = 0
+  now.value = Date.now()
+  error.value = ''
+  if (prevMode !== 'picker' || !snapshot.value) {
+    void loadInitial()
+  }
+}
+
+function onWindowMode(event: Event) {
+  applyDisplayState((event as CustomEvent<OrcaPickerDisplayState | undefined>).detail)
+}
+
 function onPickerFocus() {
+  if (displayMode.value !== 'picker') return
   activeIndex.value = 0
   now.value = Date.now()
   void nextTick(() => rootEl.value?.focus())
@@ -98,6 +142,7 @@ function onKeydown(event: KeyboardEvent) {
     handleHide()
     return
   }
+  if (displayMode.value === 'tip') return
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (event.key === 'ArrowDown' || event.key.toLowerCase() === 'j') {
     if (!items.value.length) return
@@ -132,28 +177,59 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(async () => {
-  await loadInitial()
+  if (props.initialSnapshot) {
+    applySnapshot(props.initialSnapshot)
+  }
+  if (displayMode.value === 'picker') {
+    await loadInitial()
+  }
   if (props.onUpdated) {
     unlisten = await props.onUpdated(applySnapshot)
+  }
+  if (props.onModeChanged) {
+    unlistenMode = await props.onModeChanged(applyDisplayState)
   }
   clock = setInterval(() => {
     now.value = Date.now()
   }, 30_000)
   window.addEventListener('keydown', onKeydown, true)
   window.addEventListener('wao-orca-picker-focus', onPickerFocus)
-  void nextTick(() => rootEl.value?.focus())
+  window.addEventListener('wao-orca-picker-mode', onWindowMode)
+  if (displayMode.value === 'picker') {
+    void nextTick(() => rootEl.value?.focus())
+  }
 })
 
 onBeforeUnmount(() => {
   unlisten?.()
+  unlistenMode?.()
   if (clock) clearInterval(clock)
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('wao-orca-picker-focus', onPickerFocus)
+  window.removeEventListener('wao-orca-picker-mode', onWindowMode)
 })
 </script>
 
 <template>
+  <button
+    v-if="displayMode === 'tip'"
+    ref="rootEl"
+    type="button"
+    class="orca-tip"
+    :class="`is-${tipKind}`"
+    role="status"
+    aria-live="polite"
+    title="点击或按 Esc 关闭"
+    @click="handleHide"
+  >
+    <span class="tip-icon" aria-hidden="true">
+      <i :class="tipIconClass"></i>
+    </span>
+    <span class="tip-text">{{ tipMessage }}</span>
+  </button>
+
   <section
+    v-else
     ref="rootEl"
     class="orca-picker"
     tabindex="-1"
@@ -239,6 +315,77 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.orca-tip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
+  width: 100%;
+  height: 100vh;
+  margin: 0;
+  padding: 0 var(--wao-space-2);
+  box-sizing: border-box;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-pop);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  cursor: pointer;
+  outline: none;
+  overflow: hidden;
+  appearance: none;
+  animation: waoToast 0.16s ease-out;
+}
+
+.orca-tip:hover {
+  background: var(--wao-bg-sub);
+}
+
+.orca-tip:focus-visible {
+  border-color: var(--wao-primary);
+}
+
+.tip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  font-size: var(--wao-font-section);
+  flex-shrink: 0;
+}
+
+.orca-tip.is-empty .tip-icon {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.orca-tip.is-offline .tip-icon {
+  border-color: var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.tip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orca-tip {
+    animation: none;
+  }
+}
+
 .orca-picker {
   display: flex;
   flex-direction: column;

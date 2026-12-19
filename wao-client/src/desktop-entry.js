@@ -1,5 +1,5 @@
 // The capture windows must not load account stores, networking or the workspace UI.
-import { createApp } from 'vue'
+import { createApp, nextTick } from 'vue'
 import { protectUiWindow } from './mac/uiWindows'
 import { getCurrentWindow, LogicalSize, LogicalPosition } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
@@ -64,11 +64,27 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
       import('../../wao-web/src/components/orca/OrcaNeedsYouPicker.vue'),
     ])
     const win = getCurrentWindow()
-    const storedTheme = localStorage.getItem('wao-theme')
-    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
-    const theme = storedTheme === 'dark' || (storedTheme !== 'light' && prefersDark) ? 'dark' : 'light'
-    document.documentElement.setAttribute('data-wao-theme', theme)
+    document.documentElement.style.background = 'transparent'
+    document.body.style.margin = '0'
+    document.body.style.background = 'transparent'
+    document.body.style.overflow = 'hidden'
+    const darkMedia = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const applyTheme = () => {
+      const storedTheme = localStorage.getItem('wao-theme')
+      const theme = storedTheme === 'dark' || (storedTheme !== 'light' && darkMedia?.matches) ? 'dark' : 'light'
+      document.documentElement.setAttribute('data-wao-theme', theme)
+      document.documentElement.setAttribute('data-theme', theme)
+    }
+    applyTheme()
+    window.addEventListener('storage', applyTheme)
+    window.addEventListener('wao-orca-picker-mode', applyTheme)
+    window.addEventListener('wao-orca-picker-focus', applyTheme)
+    darkMedia?.addEventListener?.('change', applyTheme)
+    const initialState = await invoke('orca_picker_control', { action: 'state' }).catch(() => null)
     createApp(OrcaNeedsYouPicker, {
+      initialMode: initialState?.mode === 'tip' ? 'tip' : 'picker',
+      initialTipKind: initialState?.tipKind === 'offline' ? 'offline' : 'empty',
+      initialSnapshot: initialState?.snapshot ?? null,
       getSnapshot: () => invoke('orca_picker_control', { action: 'snapshot' }),
       refresh: () => invoke('orca_picker_control', { action: 'refresh' }),
       openItem: (botId, botItem) => invoke('orca_picker_control', { action: 'open', args: { botId, botItem } }),
@@ -77,7 +93,15 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
         const unlisten = await win.listen('orca-needs-you-updated', event => handler(event.payload))
         return unlisten
       },
+      onModeChanged: async handler => {
+        const unlisten = await win.listen('orca-picker-mode', event => {
+          applyTheme()
+          handler(event.payload)
+        })
+        return unlisten
+      },
     }).mount(document.getElementById('app'))
+    await nextTick()
     await invoke('orca_picker_control', { action: 'ready' })
     protectUiWindow(win.label, async () => true, true)
   })()

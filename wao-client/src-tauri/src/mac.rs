@@ -2229,7 +2229,9 @@ pub fn run() {
         .manage(lookup::LookupState::default())
         .manage(screenshot::ScreenshotState::default());
     #[cfg(target_os = "macos")]
-    let builder = builder.manage(orca_monitor::OrcaMonitorState::default());
+    let builder = builder
+        .manage(orca_monitor::OrcaMonitorState::default())
+        .manage(orca_picker::OrcaPickerState::default());
     builder
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
         .plugin(

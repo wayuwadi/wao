@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import OrcaNeedsYouPicker from '@/components/orca/OrcaNeedsYouPicker.vue'
-import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
+import type { OrcaNeedsYouSnapshot, OrcaPickerDisplayState } from '@/utils/desktopHost'
 
 const sampleSnapshot = (): OrcaNeedsYouSnapshot => ({
   installed: true,
@@ -125,6 +125,139 @@ describe('OrcaNeedsYouPicker', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
 
     // Press Escape hides panel.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(hide).toHaveBeenCalledTimes(1)
+  })
+
+  it('空待决定 Tips 模式展示对勾与文案，支持点击或 Esc 关闭且忽略列表快捷键', async () => {
+    const getSnapshot = vi.fn().mockResolvedValue(sampleSnapshot())
+    const refresh = vi.fn().mockResolvedValue(sampleSnapshot())
+    const openItem = vi.fn().mockResolvedValue(true)
+    const hide = vi.fn().mockResolvedValue(true)
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        initialMode: 'tip',
+        initialTipKind: 'empty',
+        getSnapshot,
+        refresh,
+        openItem,
+        hide,
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.find('.orca-tip.is-empty').exists()).toBe(true)
+    expect(wrapper.find('.picker-list').exists()).toBe(false)
+    expect(wrapper.get('.tip-icon i').classes()).toContain('ri-checkbox-circle-line')
+    expect(wrapper.get('.tip-text').text()).toBe('当前暂无待确认的 Orca 决策')
+    expect(getSnapshot).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))
+    await flushPromises()
+    expect(openItem).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+
+    await wrapper.get('.orca-tip').trigger('click')
+    expect(hide).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(hide).toHaveBeenCalledTimes(2)
+  })
+
+  it('Orca 未运行 Tips 模式展示信息图标与离线文案并支持点击关闭', async () => {
+    const hide = vi.fn().mockResolvedValue(true)
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        initialMode: 'tip',
+        initialTipKind: 'offline',
+        getSnapshot: vi.fn().mockResolvedValue(sampleSnapshot()),
+        refresh: vi.fn().mockResolvedValue(sampleSnapshot()),
+        openItem: vi.fn().mockResolvedValue(true),
+        hide,
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.find('.orca-tip.is-offline').exists()).toBe(true)
+    expect(wrapper.get('.tip-icon i').classes()).toContain('ri-information-line')
+    expect(wrapper.get('.tip-text').text()).toBe('Orca 当前未运行')
+
+    await wrapper.get('.orca-tip').trigger('click')
+    expect(hide).toHaveBeenCalledTimes(1)
+  })
+
+  it('支持从 Tips 切换到完整选择器列表并忽略过期代际号事件', async () => {
+    let emitMode: ((state: OrcaPickerDisplayState) => void) | undefined
+    const getSnapshot = vi.fn().mockResolvedValue(sampleSnapshot())
+    const openItem = vi.fn().mockResolvedValue(true)
+    const refresh = vi.fn().mockResolvedValue(sampleSnapshot())
+    const hide = vi.fn().mockResolvedValue(true)
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        initialMode: 'tip',
+        initialTipKind: 'empty',
+        getSnapshot,
+        refresh,
+        openItem,
+        hide,
+        onModeChanged: async (handler) => {
+          emitMode = handler
+          return () => {
+            emitMode = undefined
+          }
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.get('.tip-text').text()).toBe('当前暂无待确认的 Orca 决策')
+
+    // Switch empty -> offline via onModeChanged.
+    emitMode?.({ mode: 'tip', tipKind: 'offline', generation: 2 })
+    await flushPromises()
+    expect(wrapper.get('.tip-text').text()).toBe('Orca 当前未运行')
+
+    // Switch tip -> picker via window event.
+    window.dispatchEvent(
+      new CustomEvent<OrcaPickerDisplayState>('wao-orca-picker-mode', {
+        detail: { mode: 'picker', generation: 3 },
+      }),
+    )
+    await flushPromises()
+    expect(wrapper.find('.orca-tip').exists()).toBe(false)
+    expect(wrapper.findAll('.picker-row')).toHaveLength(2)
+    expect(getSnapshot).toHaveBeenCalledTimes(1)
+
+    // Stale lower-generation tip event must be ignored.
+    emitMode?.({ mode: 'tip', tipKind: 'empty', generation: 1 })
+    await flushPromises()
+    expect(wrapper.find('.orca-tip').exists()).toBe(false)
+    expect(wrapper.findAll('.picker-row')).toHaveLength(2)
+
+    // Full picker keyboard shortcuts work after mode switch.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+    expect(openItem).toHaveBeenLastCalledWith('bot-mac', 22)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))
+    await flushPromises()
+    expect(openItem).toHaveBeenLastCalledWith('bot-wao', 11)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))
+    await flushPromises()
+    expect(refresh).toHaveBeenCalledTimes(1)
+
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(hide).toHaveBeenCalledTimes(1)
