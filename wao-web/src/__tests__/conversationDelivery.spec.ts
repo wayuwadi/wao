@@ -15,16 +15,18 @@ import { useWaterReminder } from '@/stores/waterReminder'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
 import * as board from '@/api/board'
+import { http } from '@/api/http'
 import * as imageClipboard from '@/utils/imageClipboard'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ currentRoute: ref({ name: 'communication' }) }),
 }))
 const addTask = vi.hoisted(() => vi.fn())
+const addNote = vi.hoisted(() => vi.fn())
 const flushTask = vi.hoisted(() => vi.fn())
 const taskSaveState = vi.hoisted(() => vi.fn())
 vi.mock('@/stores/data', () => ({ useDataStore: () => ({
-  apiLive: true, addTask, flushTask, taskSaveState, taskById: (id: string) => ({ id }),
+  apiLive: true, addTask, addNote, flushTask, taskSaveState, taskById: (id: string) => ({ id }),
 }) }))
 const room: api.Room = {
   id: 'r',
@@ -2477,5 +2479,180 @@ describe('聊天发送与阅读', () => {
     expect(css).toContain('flex-direction: column;')
     expect(css).toContain('flex: 1 1 0%;')
     expect(css).toContain('.im-compose .im-rich {\n  display: block;\n  width: 100%;\n  min-width: 0;\n}')
+  })
+
+  it('纯图消息在 localFirst 下转任务立即在气泡底部显示待办标识，跨 reload 不丢失并在 sync 后收敛', async () => {
+    localStorage.clear()
+    try {
+      const imagePage: api.Page = {
+        messages: [
+          {
+            seq: 1,
+            author: '我',
+            senderId: 'b',
+            createdAt: '2026-12-19T22:00:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'shot.png',
+            mediaType: 'image/png',
+          },
+        ],
+        reactions: [],
+        conversions: [],
+      }
+      const messagesSpy = vi.spyOn(api, 'messages').mockResolvedValue(imagePage)
+      const desktopSync = vi.fn().mockResolvedValue(undefined)
+      const recordDeferred = defer<api.MessageConversion[]>()
+      const recordSpy = vi.spyOn(api, 'recordConversionsBatch').mockReturnValueOnce(recordDeferred.promise)
+      addTask.mockReset().mockResolvedValueOnce({ task: { id: 'todo-img-1' }, persisted: true })
+      window.waoDesktop = { localFirst: true, sync: desktopSync } as never
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"] [aria-label="转任务"]').trigger('click')
+      await flushPromises()
+
+      // 0ms 乐观显示在气泡底部 .im-bubble-meta-row 中
+      expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-todo').exists()).toBe(true)
+      expect(w.get('[data-seq="1"] .im-conv-chip.is-todo').text()).toBe('待办')
+      expect(desktopSync).toHaveBeenCalledWith('conversion')
+
+      // 经历轮询返回空/无 conversions，乐观标识不消失
+      messagesSpy.mockResolvedValueOnce({ ...imagePage, conversions: undefined })
+      await w.setProps({ visible: false })
+      await w.setProps({ visible: true })
+      await flushPromises()
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-todo').exists()).toBe(true)
+
+      // 服务端确认后收敛为真实记录且不重复
+      recordDeferred.resolve([
+        {
+          id: 'srv-todo-1',
+          seq: 1,
+          kind: 'todo',
+          status: 'active',
+          creatorId: 'b',
+          creatorName: '我',
+          mine: true,
+          accessible: true,
+          targetId: 'todo-img-1',
+          targetTitle: 'shot.png',
+          targetStatus: '待办',
+          targetRoute: '/todo?task=todo-img-1',
+        },
+      ])
+      await flushPromises()
+      expect(recordSpy).toHaveBeenCalledWith('r', { seqs: [1], kind: 'todo', targetId: 'todo-img-1' })
+      expect(w.findAll('[data-seq="1"] .im-conv-chip.is-todo')).toHaveLength(1)
+    } finally {
+      delete window.waoDesktop
+      localStorage.clear()
+    }
+  })
+
+  it('多选纯图消息时底部工具条转任务可用，且转 Orca 遭遇 404 时保留乐观标识并只读展示', async () => {
+    localStorage.clear()
+    try {
+      const imagePage: api.Page = {
+        messages: [
+          {
+            seq: 1,
+            author: '我',
+            senderId: 'b',
+            createdAt: '2026-12-19T22:00:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'shot.png',
+            mediaType: 'image/png',
+          },
+        ],
+        reactions: [],
+        conversions: [],
+      }
+      vi.spyOn(api, 'messages').mockResolvedValue(imagePage)
+      vi.spyOn(api, 'recordConversionsBatch').mockRejectedValue({ response: { status: 404 } })
+      vi.spyOn(http, 'post').mockRejectedValue({ response: { status: 404 } })
+      addTask.mockReset().mockResolvedValueOnce({ task: { id: 'multi-img-todo' }, persisted: true })
+
+      vi.stubGlobal('waoOrcaBridge', {
+        listBots: vi.fn().mockResolvedValue({
+          installed: true,
+          running: true,
+          bots: [{ id: 'bot-1', name: 'Demo Bot', agent: 'agy', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 }],
+        }),
+        send: vi.fn().mockResolvedValue({
+          ok: true,
+          channel: 'agent_send',
+          mode: 'home',
+          botId: 'bot-1',
+          botName: 'Demo Bot',
+          handoffId: 'wao_img404',
+        }),
+        openBot: vi.fn().mockResolvedValue(true),
+      })
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+
+      // 触发转到 Orca，即使 POST .../conversions 返回 404 也保留乐观标识
+      await w.get('[data-seq="1"]').trigger('contextmenu')
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
+      await flushPromises()
+      const sendBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) =>
+        b.textContent?.includes('发送到 Orca'),
+      )!
+      sendBtn.click()
+      await flushPromises()
+
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-orca').exists()).toBe(true)
+      expect(w.get('[data-seq="1"] .im-conv-chip.is-orca').text()).toBe('Orca')
+
+      // 点击 Orca 标识仅展开只读明细，不误删
+      await w.get('[data-seq="1"] .im-conv-chip.is-orca').trigger('click')
+      await flushPromises()
+      expect(document.body.textContent).toContain('已排队 · Demo Bot')
+      expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)
+
+      // 验证多选纯图消息时底部「转任务」按钮可用
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [1]
+      await flushPromises()
+      const multiTaskBtn = w.findAll('footer button').find((b) => b.text().trim() === '转任务')!
+      expect(multiTaskBtn.attributes('disabled')).toBeUndefined()
+      await multiTaskBtn.trigger('click')
+      await flushPromises()
+      expect(addTask).toHaveBeenCalledTimes(1)
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-todo').exists()).toBe(true)
+    } finally {
+      delete window.waoOrcaBridge
+      localStorage.clear()
+    }
+  })
+
+  it('转小记保存成功后立即在气泡底部显示小记标识', async () => {
+    localStorage.clear()
+    try {
+      vi.spyOn(api, 'messages').mockResolvedValue({ ...page(1, 1), conversions: [] })
+      vi.spyOn(api, 'fetchConversions').mockRejectedValue({ response: { status: 404 } })
+      addNote.mockReset().mockResolvedValueOnce('note-1')
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
+      await flushPromises()
+      const saveBtn = w.findAll('aside.im-drawer button').find((b) => b.text().trim() === '存为小记')!
+      await saveBtn.trigger('click')
+      await flushPromises()
+
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-note').exists()).toBe(true)
+      expect(w.get('[data-seq="1"] .im-conv-chip.is-note').text()).toBe('小记')
+    } finally {
+      localStorage.clear()
+    }
   })
 })

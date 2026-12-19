@@ -680,6 +680,7 @@ export async function writeLocal(
       data.links !== undefined ||
       data.images?.length ||
       data.sourceInputIds?.length ||
+      data.sourceConversation !== undefined ||
       data.pageType === "spreadsheet" ||
       old?.web?.pageType === "spreadsheet" ||
       (kind === "doc" &&

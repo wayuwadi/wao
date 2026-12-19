@@ -2,8 +2,16 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import MessageConversionBadges from '@/components/chat/MessageConversionBadges.vue'
 import { connectConversationEvents } from '@/api/conversationEvents'
-import { chatToolPlacement } from '@/utils/chatToolPlacement'
+import {
+  mergeConversionsWithOptimistic,
+  reconcileOptimisticRecords,
+  removeOptimisticRecords,
+  upsertOptimisticRecords,
+  type OptimisticConversionRecord,
+} from '@/utils/chatOptimisticConversions'
 import type { MessageConversion } from '@/api/conversations'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 function makeItem(overrides: Partial<MessageConversion> = {}): MessageConversion {
   return {
@@ -46,7 +54,7 @@ describe('MessageConversionBadges', () => {
     expect(chips[0]!.text()).toContain('待办')
   })
 
-  it('多类型并发收紧为纯图标微章串，同类型多条显示 ×N，并按 todo→task→note→orca 排序', () => {
+  it('多类型并发仍完整展示图标+中文短标，同类型多条显示 ×N，按 todo→task→note→orca 排序且高优先级防重置', () => {
     const w = mount(MessageConversionBadges, {
       props: {
         items: [
@@ -59,7 +67,7 @@ describe('MessageConversionBadges', () => {
       },
     })
     const rail = w.get('.im-conv-rail')
-    expect(rail.classes()).toContain('is-compact')
+    expect(rail.classes()).not.toContain('is-compact')
     const chips = w.findAll('.im-conv-chip')
     expect(chips.map((c) => c.classes().find((cls) => cls.startsWith('is-')))).toEqual([
       'is-todo',
@@ -67,17 +75,26 @@ describe('MessageConversionBadges', () => {
       'is-note',
       'is-orca',
     ])
-    expect(chips[2]!.text()).toBe('×2')
+    expect(chips.every((c) => c.attributes('type') === 'button' && !c.classes().includes('is-icon-only'))).toBe(true)
+    expect(chips.map((c) => c.text())).toEqual(['待办', '任务', '小记×2', '失败'])
     expect(chips[3]!.classes()).toContain('is-failed')
     expect(chips[3]!.attributes('title')).toContain('执行失败')
     expect(chips[3]!.attributes('title')).toContain('TIMEOUT')
+
+    const sfc = readFileSync(resolve(process.cwd(), 'src/components/chat/MessageConversionBadges.vue'), 'utf8')
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button']")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-todo:hover")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-task:hover")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-note:hover")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca:hover")
   })
 
-  it('有权限单条直接 emit open，无权限不泄漏标题且弹出隐私提示明细', async () => {
+  it('有权限单条直接 emit open，无权限与 Orca 仅展开只读明细绝不删除', async () => {
     const openable = makeItem({ kind: 'task', targetTitle: '联调任务', targetRoute: '/projects/p1?task=t1' })
     const w1 = mount(MessageConversionBadges, { props: { items: [openable] } })
     await w1.get('.im-conv-chip').trigger('click')
     expect(w1.emitted('open')).toEqual([[openable]])
+    expect(w1.findAll('.im-conv-chip')).toHaveLength(1)
 
     const restricted = makeItem({
       kind: 'note',
@@ -94,25 +111,70 @@ describe('MessageConversionBadges', () => {
     await chip.trigger('click')
     expect(w2.emitted('open')).toBeUndefined()
     expect(w2.text()).toContain('由 娃哥 转为私密小记 · 仅本人可见')
+    expect(w2.findAll('.im-conv-chip')).toHaveLength(1)
+
+    const orcaItem = makeItem({
+      id: 'o1',
+      kind: 'orca',
+      status: 'queued',
+      accessible: false,
+      targetId: null,
+      targetTitle: null,
+      targetRoute: null,
+      meta: { label: 'Demo Bot' },
+    })
+    const w3 = mount(MessageConversionBadges, { props: { items: [orcaItem] } })
+    await w3.get('.im-conv-chip').trigger('click')
+    expect(w3.emitted('open')).toBeUndefined()
+    expect(w3.text()).toContain('已排队 · Demo Bot')
+    expect(w3.findAll('.im-conv-chip')).toHaveLength(1)
   })
 })
 
-describe('chatToolPlacement 避让侧边转存标识', () => {
-  const stream = { left: 0, right: 600, top: 0, bottom: 400 }
-  const tools = { width: 200, height: 28 }
+describe('chatOptimisticConversions 乐观合并与去重', () => {
+  const baseTodo: OptimisticConversionRecord = {
+    roomId: 'r1',
+    joinedSeq: 0,
+    seq: 10,
+    kind: 'todo',
+    targetId: 't1',
+    creatorId: 'wg',
+    creatorName: '娃哥',
+    status: 'active',
+    targetTitle: '纯图待办',
+    targetStatus: '待办',
+    targetRoute: '/todo?task=t1',
+    createdAt: '2026-12-19T23:00:00.000Z',
+    pendingSync: true,
+  }
+  const baseOrca: OptimisticConversionRecord = {
+    roomId: 'r1',
+    joinedSeq: 0,
+    seq: 10,
+    kind: 'orca',
+    targetId: 'wao_abc',
+    creatorId: 'wg',
+    creatorName: '娃哥',
+    status: 'queued',
+    meta: { label: 'Demo Bot' },
+    createdAt: '2026-12-19T23:01:00.000Z',
+    pendingSync: true,
+  }
 
-  it('紧凑气泡有侧边转存标识时优先置于气泡正上方', () => {
-    const short = { left: 20, right: 200, top: 100, bottom: 140 }
-    const pos = chatToolPlacement(stream, short, tools, false, false, false, 60)
-    expect(pos.beside).toBe(false)
-    expect(pos.top).toBe(-32)
-  })
+  it('服务端未返回时保活乐观项，返回后按 targetId（含 todo→task）与 Orca 1-to-1 label 自动收敛不重复', () => {
+    const records = upsertOptimisticRecords([], [baseTodo, baseOrca])
+    expect(mergeConversionsWithOptimistic('r1', 0, [], records)).toHaveLength(2)
 
-  it('高气泡侧边摆放时额外避开转存标识宽度', () => {
-    const tall = { left: 20, right: 200, top: 100, bottom: 220 }
-    const pos = chatToolPlacement(stream, tall, tools, false, false, false, 60)
-    expect(pos.beside).toBe(true)
-    expect(pos.left).toBe(180 + 6 + 60 + 6)
+    const serverConfirmed = [
+      makeItem({ id: 'srv-task', seq: 10, kind: 'task', targetId: 't1', targetRoute: '/projects/p1?task=t1' }),
+      makeItem({ id: 'srv-orca', seq: 10, kind: 'orca', status: 'running', mine: true, accessible: false, targetId: null, targetTitle: null, targetRoute: null, meta: { label: 'Demo Bot' } }),
+    ]
+    const merged = mergeConversionsWithOptimistic('r1', 0, serverConfirmed, records)
+    expect(merged).toHaveLength(2)
+    expect(merged.map((m) => m.id)).toEqual(['srv-task', 'srv-orca'])
+
+    expect(reconcileOptimisticRecords(records, 'r1', 0, serverConfirmed)).toEqual([])
+    expect(removeOptimisticRecords(records, { roomId: 'r1', joinedSeq: 0, seqs: [10] })).toEqual([])
   })
 })
 

@@ -287,6 +287,7 @@ declare global {
       }
       restartUpdate(): Promise<void>
       bindUpdateGuard(save?: () => Promise<boolean>): void
+      sync?(reason?: string): Promise<void>
     }
   }
 }

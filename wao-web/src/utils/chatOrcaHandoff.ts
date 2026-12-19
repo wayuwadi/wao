@@ -486,8 +486,10 @@ export async function recordOrcaConversion(input: {
       const message = String(failure?.response?.data?.message ?? failure?.message ?? '')
       if (status === 404 || status === 405 || status === 501 || /未启用|不支持/.test(message)) {
         anyDegraded = true
+        console.debug('[chat-conversions] orca conversion degraded:', status ?? message)
         return { synced: anySynced, degraded: true }
       }
+      console.debug('[chat-conversions] orca conversion deferred:', error)
       return { synced: false, degraded: anyDegraded }
     }
   }

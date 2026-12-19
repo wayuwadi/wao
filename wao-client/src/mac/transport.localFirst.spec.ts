@@ -303,4 +303,33 @@ describe("transport localFirst", () => {
       host.domainStore!.readRoute("/api/calendar/agenda/feeds", "from=2026-12-01&to=2026-12-31"),
     ).toBeUndefined();
   });
+
+  it("localFirst 下新建带 sourceConversation 的小记必须进入 outbox 且保留来源会话", async () => {
+    const { host, syncSpy } = makeHost(true);
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    const payload = {
+      title: "聊天讨论记录",
+      blocks: [{ p: "来自聊天" }],
+      content: { version: 1, document: null, markdown: "来自聊天" },
+      sourceConversation: { roomId: "r1", seqs: [10] },
+    };
+    const res = await http.put("/api/docs/notes/n-from-chat", payload);
+    expect(res.data.data.id).toBe("n-from-chat");
+    expect(network).not.toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    const row = host.rows.find((r) => r.value.id === "n-from-chat");
+    expect(row?.dirty).toBe(false);
+    const outboxItem = host.domainStore!
+      .getOutbox()
+      .find((item) => item.domain === "notes" && item.path === "/api/docs/notes/n-from-chat");
+    expect(outboxItem).toBeDefined();
+    expect((outboxItem?.body as { sourceConversation?: unknown })?.sourceConversation).toEqual({
+      roomId: "r1",
+      seqs: [10],
+    });
+  });
 });

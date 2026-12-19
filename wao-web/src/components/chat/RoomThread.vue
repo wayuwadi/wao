@@ -70,6 +70,8 @@ import {
   extractChatOrcaPayload,
   loadOrcaLocalRecords,
   recordOrcaConversion,
+  sanitizeOrcaDisplayLabel,
+  sanitizeOrcaTargetId,
   saveOrcaLocalRecord,
   type ChatOrcaHandoffPayload,
   type OrcaLocalRecord,
@@ -1013,23 +1015,38 @@ function onOrcaSent(result: OrcaSendResult) {
   selected.value = []
   const botId = result.botId || ''
   const botName = result.botName || 'Orca'
+  const targetId = sanitizeOrcaTargetId(result.handoffId)
+  const label = sanitizeOrcaDisplayLabel(botName)
   saveOrcaLocalRecord(me, id, payload.seqs, {
     botId,
     botName,
     chatId: result.chatId ?? undefined,
-    handoffId: result.handoffId ?? undefined,
+    handoffId: targetId,
     mode: result.mode ?? 'home',
     sentAt: Date.now(),
+  })
+  store.stageOptimisticConversions(props.room, payload.seqs, {
+    kind: 'orca',
+    targetId,
+    creatorId: me,
+    creatorName: session.account?.member.name || '我',
+    status: 'queued',
+    targetTitle: null,
+    targetStatus: null,
+    targetRoute: null,
+    meta: { label },
   })
   void recordOrcaConversion({
     roomId: id,
     seqs: payload.seqs,
-    targetId: result.handoffId,
+    targetId,
     botName,
     status: 'queued',
-  }).then((res) => {
-    if (res.synced && active()) {
-      void store.refreshRoomConversions(id, payload.seqs)
+  }).then(async (res) => {
+    if (!res.synced || !active()) return
+    await store.refreshRoomConversions(id, payload.seqs)
+    if (active()) {
+      store.resolveOptimisticConversions(id, props.room.joinedSeq, payload.seqs, 'orca', targetId)
     }
   })
   toast(`已转交 ${botName}`, 'ri-checkbox-circle-line', {
@@ -1413,15 +1430,11 @@ function placeTools(event?: Event) {
   if (!line) return
   const tools = line.querySelector<HTMLElement>('.im-hover-tools')
   if (!tools || !tools.offsetWidth) return
-  const convRail = line.querySelector<HTMLElement>('.im-conv-rail')
-  const sideBadgeWidth =
-    convRail && getComputedStyle(convRail).position === 'absolute' ? convRail.offsetWidth : 0
   const rect = list.getBoundingClientRect()
   const pos = chatToolPlacement(
     { left: rect.left, right: rect.left + list.clientWidth, top: rect.top, bottom: rect.bottom },
     line.getBoundingClientRect(), tools.getBoundingClientRect(),
     !!line.closest('.own'), !!line.querySelector('.im-receipt, .im-send-status'), !!line.querySelector('.chat-message-card'),
-    sideBadgeWidth,
   )
   tools.style.setProperty('--tools-left', pos.left + 'px')
   tools.style.setProperty('--tools-top', pos.top + 'px')
@@ -1598,6 +1611,13 @@ async function reload() {
       ...pageConversions.value.filter((c) => !gap && c.seq < first),
       ...(page.conversions ?? []),
     ]
+    for (const msg of page.messages) {
+      if (msg.recalled) store.clearOptimisticForSeq(id, props.room.joinedSeq, msg.seq)
+    }
+    store.reconcileOptimisticWithServer(id, props.room.joinedSeq, page.conversions ?? [])
+    if (Array.isArray(page.conversions)) {
+      retryPendingOptimisticConversions()
+    }
     const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
       minSeq: keep.length ? first : 0,
       maxSeq: page.messages[page.messages.length - 1]?.seq,
@@ -2248,15 +2268,100 @@ async function organize() {
   }
 }
 const conversionsBySeq = computed(() => {
+  const recalledSeqs = new Set(rows.value.filter((m) => m.recalled).map((m) => m.seq))
+  const effective = store.effectiveConversionsFor(id, props.room.joinedSeq, pageConversions.value)
   const map = new Map<number, im.MessageConversion[]>()
-  for (const item of pageConversions.value) {
-    if (item.status === 'revoked') continue
+  for (const item of effective) {
+    if (item.status === 'revoked' || recalledSeqs.has(item.seq)) continue
     const list = map.get(item.seq) ?? []
     list.push(item)
     map.set(item.seq, list)
   }
   return map
 })
+
+const OPTIMISTIC_RETRY_INTERVAL_MS = 30_000
+const optimisticRetryAt = new Map<string, number>()
+
+async function syncTodoConversion(targetSeqs: number[], taskId: string, waitForDesktopSync: boolean) {
+  if (waitForDesktopSync && typeof window.waoDesktop?.sync === 'function') {
+    await window.waoDesktop.sync('conversion').catch(() => {})
+    if (!active()) return
+  }
+  try {
+    const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'todo', targetId: taskId })
+    if (!active()) return
+    store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'todo', taskId)
+    mergeLocalConversions(targetSeqs, updated)
+  } catch (error) {
+    console.debug('[chat-conversions] todo conversion deferred:', error)
+  }
+}
+
+async function syncNoteConversion(targetSeqs: number[], docId: string, waitForDesktopSync: boolean) {
+  if (waitForDesktopSync && typeof window.waoDesktop?.sync === 'function') {
+    await window.waoDesktop.sync('conversion').catch(() => {})
+    if (!active()) return
+  }
+  await store.refreshRoomConversions(id, targetSeqs)
+  if (!active()) return
+  const stillPending = store
+    .pendingOptimisticForRoom(id, props.room.joinedSeq)
+    .some((rec) => rec.kind === 'note' && rec.targetId === docId && targetSeqs.includes(rec.seq))
+  if (!stillPending) return
+  try {
+    const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'note', targetId: docId })
+    if (!active()) return
+    store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'note', docId)
+    mergeLocalConversions(targetSeqs, updated)
+  } catch (error) {
+    console.debug('[chat-conversions] note conversion deferred:', error)
+  }
+}
+
+function retryPendingOptimisticConversions() {
+  const pending = store.pendingOptimisticForRoom(id, props.room.joinedSeq)
+  if (!pending.length) return
+  const now = Date.now()
+  const grouped = new Map<string, { kind: 'todo' | 'note' | 'orca'; targetId: string; label: string; seqs: number[] }>()
+  for (const rec of pending) {
+    const key = `${rec.kind}:${rec.targetId}`
+    const existing = grouped.get(key)
+    if (existing) existing.seqs.push(rec.seq)
+    else {
+      grouped.set(key, {
+        kind: rec.kind,
+        targetId: rec.targetId,
+        label: rec.meta?.label || 'Orca',
+        seqs: [rec.seq],
+      })
+    }
+  }
+  for (const [key, entry] of grouped) {
+    const lastTry = optimisticRetryAt.get(key) ?? 0
+    if (now - lastTry < OPTIMISTIC_RETRY_INTERVAL_MS) continue
+    optimisticRetryAt.set(key, now)
+    if (entry.kind === 'orca') {
+      void recordOrcaConversion({
+        roomId: id,
+        seqs: entry.seqs,
+        targetId: entry.targetId,
+        botName: entry.label,
+        status: 'queued',
+      }).then(async (res) => {
+        if (!res.synced || !active()) return
+        await store.refreshRoomConversions(id, entry.seqs)
+        if (active()) {
+          store.resolveOptimisticConversions(id, props.room.joinedSeq, entry.seqs, 'orca', entry.targetId)
+        }
+      })
+    } else if (entry.kind === 'todo') {
+      void syncTodoConversion(entry.seqs, entry.targetId, false)
+    } else {
+      void syncNoteConversion(entry.seqs, entry.targetId, false)
+    }
+  }
+}
 
 function mergeLocalConversions(seqs: number[], items: im.MessageConversion[]) {
   const seqSet = new Set(seqs)
@@ -2327,11 +2432,20 @@ async function toInbox(messages: im.Message[]) {
       if (!result.persisted) throw new Error('任务尚未同步，请在收集箱重试')
     }
     if (taskId) {
-      try {
-        const updated = await im.recordConversionsBatch(id, { seqs, kind: 'todo', targetId: taskId })
-        if (active()) mergeLocalConversions(seqs, updated)
-      } catch {
-        // 任务已创建成功，标识登记失败不误报任务未创建，由用户重试或后续同步。
+      store.stageOptimisticConversions(props.room, seqs, {
+        kind: 'todo',
+        targetId: taskId,
+        creatorId: me,
+        creatorName: session.account?.member.name || '我',
+        status: 'active',
+        targetTitle: title,
+        targetStatus: '待办',
+        targetRoute: '/todo?task=' + taskId,
+      })
+      if (window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function') {
+        void syncTodoConversion(seqs, taskId, true)
+      } else {
+        await syncTodoConversion(seqs, taskId, false)
       }
     }
     choosing.value = false
@@ -2372,7 +2486,21 @@ async function save() {
       noteDrafts.remove(noteSelection)
       draftChanged.value = false
       if (seqs.length) {
-        void store.refreshRoomConversions(id, seqs)
+        store.stageOptimisticConversions(props.room, seqs, {
+          kind: 'note',
+          targetId: key,
+          creatorId: me,
+          creatorName: session.account?.member.name || '我',
+          status: 'active',
+          targetTitle: props.title + ' · 讨论记录',
+          targetStatus: null,
+          targetRoute: '/notes?note=' + key,
+        })
+        if (window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function') {
+          void syncNoteConversion(seqs, key, true)
+        } else {
+          void store.refreshRoomConversions(id, seqs)
+        }
       }
       toast('已存为小记')
     }
@@ -2734,7 +2862,17 @@ onBeforeUnmount(() => {
                       :media-type="seg.item.mediaType"
                     />
                   </template>
-                  <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  <div
+                    v-if="itemReactionMap(m, pending) || (!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length)"
+                    class="im-bubble-meta-row"
+                  >
+                    <MessageConversionBadges
+                      v-if="!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length"
+                      :items="conversionsBySeq.get(m.seq)!"
+                      @open="openConversionTarget"
+                    />
+                    <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
+                  </div>
                 </div>
                 <MessageReadReceipt v-if="(!pending || (pending.status === 'confirmed' && m.seq > 0)) && mine(m)" :people="people" :sender="me" :seq="m.seq" />
                 <span v-else-if="pending && !pending.files?.length && (pending.status === 'queued' || pending.status === 'sending')"
@@ -2743,12 +2881,6 @@ onBeforeUnmount(() => {
                   :title="pending.status === 'queued' ? '等待发送' : '发送中'">
                   <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
                 </span>
-                <MessageConversionBadges
-                  v-if="!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length"
-                  :items="conversionsBySeq.get(m.seq)!"
-                  :has-receipt="mine(m) && people.some(p => p.memberId !== me && p.joinedSeq < m.seq)"
-                  @open="openConversionTarget"
-                />
                 <div v-if="!isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
@@ -2807,7 +2939,7 @@ onBeforeUnmount(() => {
         "
         >取消</WaoButton
       ><WaoButton v-if="orcaBridgeReady" :disabled="!chosenForAction.length || busy" @click="openOrcaHandoff(chosenForAction)">转到 Orca</WaoButton
-      ><WaoButton :disabled="!chosen.length || busy" @click="toInbox(chosen)">转任务</WaoButton
+      ><WaoButton :disabled="!chosenForAction.length || busy" @click="toInbox(chosenForAction)">转任务</WaoButton
       ><WaoButton :disabled="!chosen.length" @click="prepare()"
         >整理 {{ chosen.length }} 条文字</WaoButton
       >

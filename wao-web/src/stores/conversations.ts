@@ -45,6 +45,17 @@ import {
   savePageCache,
   touchChatImageCache,
 } from '@/utils/conversationCache'
+import {
+  clearOptimisticConversions,
+  loadOptimisticConversions,
+  mergeConversionsWithOptimistic,
+  reconcileOptimisticRecords,
+  removeOptimisticRecords,
+  saveOptimisticConversions,
+  upsertOptimisticRecords,
+  type OptimisticConversionKind,
+  type OptimisticConversionRecord,
+} from '@/utils/chatOptimisticConversions'
 
 const MAX_RECENT_PAGES = 20
 const MAX_RECENT_RECALLS = 50
@@ -177,6 +188,7 @@ export const useConversations = defineStore('conversations', () => {
   const prefetching = new Set<string>()
   const latestPageRequests = new Map<string, Promise<Page | NotModified>>()
   const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
+  const optimisticConversions = ref<OptimisticConversionRecord[]>([])
   const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
   let conversionTick = 0
   let closeConversionEvents: (() => void) | undefined
@@ -255,6 +267,7 @@ export const useConversations = defineStore('conversations', () => {
 
     const cached = recentPage(room)
     if (cached) rememberPage(room, cached.page)
+    clearOptimisticForSeq(room.id, room.joinedSeq, message.seq)
     // Discard an inbox read started before the recall was committed.
     ++request
     clearInboxEtag(scope)
@@ -643,10 +656,95 @@ export const useConversations = defineStore('conversations', () => {
       (typeof online === 'boolean' ? (online ? 'ONLINE' : 'OFFLINE') : undefined)
   }
 
+  function updateOptimisticConversions(next: OptimisticConversionRecord[]) {
+    if (next === optimisticConversions.value) return
+    optimisticConversions.value = next
+    const scope = currentScope()
+    if (scope) saveOptimisticConversions(scope, next)
+  }
+
+  function stageOptimisticConversions(
+    room: Pick<Room, 'id' | 'joinedSeq'>,
+    seqs: number[],
+    input: Omit<OptimisticConversionRecord, 'roomId' | 'joinedSeq' | 'seq' | 'createdAt' | 'pendingSync'>,
+  ) {
+    const scope = currentScope()
+    if (!scope) return
+    const validSeqs = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > room.joinedSeq))]
+    if (!validSeqs.length) return
+    const now = new Date().toISOString()
+    const incoming: OptimisticConversionRecord[] = validSeqs.map((seq) => ({
+      ...input,
+      roomId: room.id,
+      joinedSeq: room.joinedSeq,
+      seq,
+      createdAt: now,
+      pendingSync: true,
+    }))
+    updateOptimisticConversions(upsertOptimisticRecords(optimisticConversions.value, incoming))
+  }
+
+  function resolveOptimisticConversions(
+    roomId: string,
+    joinedSeq: number,
+    seqs: number[],
+    kind: OptimisticConversionKind,
+    targetId: string,
+  ) {
+    updateOptimisticConversions(
+      removeOptimisticRecords(optimisticConversions.value, {
+        roomId,
+        joinedSeq,
+        seqs,
+        kind,
+        targetId,
+      }),
+    )
+  }
+
+  function reconcileOptimisticWithServer(
+    roomId: string,
+    joinedSeq: number,
+    serverItems: MessageConversion[],
+  ) {
+    updateOptimisticConversions(
+      reconcileOptimisticRecords(optimisticConversions.value, roomId, joinedSeq, serverItems),
+    )
+  }
+
+  function clearOptimisticForSeq(roomId: string, joinedSeq: number, seq: number) {
+    updateOptimisticConversions(
+      removeOptimisticRecords(optimisticConversions.value, {
+        roomId,
+        joinedSeq,
+        seqs: [seq],
+      }),
+    )
+  }
+
+  function effectiveConversionsFor(
+    roomId: string,
+    joinedSeq: number,
+    serverItems: MessageConversion[],
+  ): MessageConversion[] {
+    return mergeConversionsWithOptimistic(roomId, joinedSeq, serverItems, optimisticConversions.value)
+  }
+
+  function pendingOptimisticForRoom(roomId: string, joinedSeq: number): OptimisticConversionRecord[] {
+    return optimisticConversions.value.filter(
+      (rec) => rec.roomId === roomId && rec.joinedSeq === joinedSeq && rec.pendingSync,
+    )
+  }
+
   function applyRoomConversions(roomId: string, seqs: number[], items: MessageConversion[]) {
     const scope = currentScope()
     const seqSet = new Set(seqs.filter((seq) => seq > 0))
     if (!seqSet.size) return
+    const knownJoinedSeq =
+      state.value.rooms.find((r) => r.id === roomId)?.joinedSeq ?? recent.get(roomId)?.joinedSeq
+    if (knownJoinedSeq !== undefined) {
+      reconcileOptimisticWithServer(roomId, knownJoinedSeq, items)
+    }
     const cached = recent.get(roomId)
     if (cached) {
       const merged = [
@@ -688,6 +786,7 @@ export const useConversations = defineStore('conversations', () => {
     recent.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
+    optimisticConversions.value = []
     lastSavedPageSignatures.clear()
     pendingReads.clear()
     readRequests.clear()
@@ -890,10 +989,13 @@ export const useConversations = defineStore('conversations', () => {
         clearConversationEtags(JSON.stringify([prevAccount, prevUser]))
       }
       if (recovery && prevAccount && prevUser) {
-        void clearConversationCache(JSON.stringify([prevAccount, prevUser]))
+        const prevScope = JSON.stringify([prevAccount, prevUser])
+        clearOptimisticConversions(prevScope)
+        void clearConversationCache(prevScope)
       }
       const scope = currentScope()
       if (scope) {
+        optimisticConversions.value = loadOptimisticConversions(scope)
         void hydrate(scope, request)
         if (!usesNativeChatScheme()) {
           closeConversionEvents = connectConversationEvents(({ roomId, seqs }) => {
@@ -940,6 +1042,12 @@ export const useConversations = defineStore('conversations', () => {
           lastSavedPageSignatures.delete(id)
           if (scope) clearRoomMessageEtags(scope, id)
         }
+      }
+      const filteredOptimistic = optimisticConversions.value.filter(
+        (rec) => validJoinedSeqs.get(rec.roomId) === rec.joinedSeq,
+      )
+      if (filteredOptimistic.length !== optimisticConversions.value.length) {
+        updateOptimisticConversions(filteredOptimistic)
       }
       for (const url of imageUrls.keys()) {
         const parsed = parseChatFileUrl(url)
@@ -1087,6 +1195,13 @@ export const useConversations = defineStore('conversations', () => {
     applyRecalls,
     recalledText,
     conversionSignal,
+    optimisticConversions,
+    stageOptimisticConversions,
+    resolveOptimisticConversions,
+    reconcileOptimisticWithServer,
+    clearOptimisticForSeq,
+    effectiveConversionsFor,
+    pendingOptimisticForRoom,
     applyRoomConversions,
     refreshRoomConversions,
     unread,

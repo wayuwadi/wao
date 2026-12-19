@@ -10,7 +10,7 @@ const META: Record<SupportedKind, { short: string; full: string; icon: string }>
   todo: { short: '待办', full: '个人待办', icon: 'ri-checkbox-circle-line' },
   task: { short: '任务', full: '项目任务', icon: 'ri-task-line' },
   note: { short: '小记', full: '小记', icon: 'ri-sticky-note-line' },
-  orca: { short: 'Orca', full: 'Orca 执行', icon: 'ri-sparkling-2-line' },
+  orca: { short: 'Orca', full: 'Orca 执行', icon: 'ri-flashlight-line' },
 }
 
 const ORCA_STATUS_LABELS: Record<string, string> = {
@@ -22,7 +22,6 @@ const ORCA_STATUS_LABELS: Record<string, string> = {
 
 const props = defineProps<{
   items: MessageConversion[]
-  hasReceipt?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -71,7 +70,6 @@ const groups = computed<BadgeGroup[]>(() => {
   return out
 })
 
-const compactMode = computed(() => groups.value.length >= 2)
 const openKind = ref<SupportedKind | null>(null)
 const anchorMap = new Map<SupportedKind, HTMLElement>()
 const activeAnchor = computed(() => (openKind.value ? anchorMap.get(openKind.value) ?? null : null))
@@ -140,7 +138,6 @@ function openFromPopover(item: MessageConversion) {
   <div
     v-if="groups.length"
     class="im-conv-rail"
-    :class="{ 'is-compact': compactMode, 'has-receipt': hasReceipt }"
     role="group"
     aria-label="消息转存标识"
   >
@@ -150,14 +147,14 @@ function openFromPopover(item: MessageConversion) {
       :ref="(el) => setAnchor(group.kind, el)"
       type="button"
       class="im-conv-chip"
-      :class="[`is-${group.kind}`, { 'is-failed': group.failed, 'is-icon-only': compactMode }]"
+      :class="[`is-${group.kind}`, { 'is-failed': group.failed }]"
       :title="group.title"
       :aria-label="group.title"
       :aria-expanded="openKind === group.kind"
       @click.stop="handleClick(group)"
     >
       <i :class="group.icon" aria-hidden="true" />
-      <span v-if="!compactMode" class="im-conv-label">{{ group.shortLabel }}</span>
+      <span class="im-conv-label">{{ group.shortLabel }}</span>
       <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
     </button>
 
@@ -204,55 +201,74 @@ function openFromPopover(item: MessageConversion) {
 .im-conv-rail {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  gap: 4px;
 }
-.im-conv-chip {
+.im-conv-rail > button.im-conv-chip[type='button'] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--wao-radius-checkbox);
-  height: 22px;
-  padding-inline: var(--wao-space-1);
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
   color: var(--wao-text-3);
+  font-family: inherit;
   font-size: var(--wao-font-caption);
-  line-height: 1;
+  font-weight: 500;
+  line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-.im-conv-chip.is-icon-only {
-  min-width: 22px;
-  padding-inline: var(--wao-radius-checkbox);
-}
-.im-conv-chip.is-todo {
+.im-conv-rail > button.im-conv-chip[type='button'].is-todo {
   color: var(--wao-success-strong);
   background: var(--wao-success-bg);
   border-color: var(--wao-success-line);
 }
-.im-conv-chip.is-task {
+.im-conv-rail > button.im-conv-chip[type='button'].is-todo:hover {
+  color: var(--wao-success-strong);
+  border-color: var(--wao-success);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-task {
   color: var(--wao-primary-text);
   background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
+  border-color: color-mix(in srgb, var(--wao-primary) 42%, var(--wao-primary-line));
 }
-.im-conv-chip.is-note {
+.im-conv-rail > button.im-conv-chip[type='button'].is-task:hover {
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-note {
   color: var(--wao-warning-strong);
   background: var(--wao-warning-bg);
   border-color: var(--wao-warning-line);
 }
-.im-conv-chip.is-orca {
+.im-conv-rail > button.im-conv-chip[type='button'].is-note:hover {
+  color: var(--wao-warning-strong);
+  border-color: var(--wao-warning);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca {
   color: var(--wao-conv-orca-fg);
   background: var(--wao-conv-orca-bg);
   border-color: var(--wao-conv-orca-line);
 }
-.im-conv-chip.is-orca.is-failed {
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca:hover {
+  color: var(--wao-conv-orca-fg);
+  border-color: var(--wao-conv-orca-fg);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-failed {
   color: var(--wao-danger-strong);
   background: var(--wao-danger-bg);
   border-color: var(--wao-danger-line);
 }
-.im-conv-chip:focus-visible {
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-failed:hover {
+  color: var(--wao-danger-strong);
+  border-color: var(--wao-danger);
+}
+.im-conv-rail > button.im-conv-chip[type='button']:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 1px;
 }

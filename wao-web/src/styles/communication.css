@@ -1156,39 +1156,6 @@
 .im .im-receipt { position: absolute; right: 100%; bottom: -3px; padding: 3px; display: grid; place-items: center; color: var(--wao-text-3); line-height: 1; }
 .im .im-receipt:not([data-status="未读"]) { color: var(--wao-success); }
 .im-send-status { position: absolute; right: 100%; bottom: 0; padding: 0 3px; color: var(--wao-text-3); line-height: 1; }
-.im-bubble-line > .im-conv-rail {
-  position: absolute;
-  left: calc(100% + 6px);
-  bottom: 0;
-  z-index: 2;
-}
-.own .im-bubble-line > .im-conv-rail {
-  left: auto;
-  right: calc(100% + 6px);
-}
-.own .im-bubble-line > .im-conv-rail.has-receipt {
-  right: calc(100% + 26px);
-}
-.im-bubble-line:has(.chat-message-card) > .im-conv-rail {
-  position: static;
-  margin-top: var(--wao-radius-checkbox);
-}
-.own .im-bubble-line:has(.chat-message-card) > .im-conv-rail {
-  display: flex;
-  justify-content: flex-end;
-}
-@container message-stream (max-width: 560px) {
-  .im-bubble-line > .im-conv-rail,
-  .own .im-bubble-line > .im-conv-rail,
-  .own .im-bubble-line > .im-conv-rail.has-receipt {
-    position: static;
-    margin-top: var(--wao-radius-checkbox);
-  }
-  .own .im-bubble-line > .im-conv-rail {
-    display: flex;
-    justify-content: flex-end;
-  }
-}
 @media (prefers-reduced-motion: no-preference) {
   .im .im-send-status .ri-loader-4-line { display: inline-block; animation: im-spin 1s linear infinite; }
 }
@@ -1266,6 +1233,21 @@
 .im-tab-page button { align-self: start; color: var(--wao-primary-text); }
 .im-thread.im-tab-open > :is(.im-stream,.im-compose,.im-compose-wrap,.im-more) { display:none; }
 @container (max-width:680px) { .im-group-tabs { padding-inline: 8px; } }
+.im-bubble-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.im-bubble-meta-row > .im-reaction-chips {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0;
+}
+.own .im-bubble:has(> .chat-message-card) > .im-bubble-meta-row {
+  justify-content: flex-end;
+}
 .im-reaction-chips { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px }
 .im .im-reaction-chips button { display:inline-flex; align-items:center; gap:5px; border:1px solid transparent; border-radius:var(--wao-radius-pill); padding:2px 8px; background:color-mix(in srgb,var(--wao-primary) 11%,transparent); color:var(--wao-text-2); font-size:var(--wao-font-caption) }
 .im .im-reaction-chips button[aria-pressed='true'] { border-color:var(--wao-primary); background:var(--wao-primary-soft); color:var(--wao-primary-text) }
