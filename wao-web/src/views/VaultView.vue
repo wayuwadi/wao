@@ -365,12 +365,33 @@ async function createGroup() {
 
 // ---- 卡片内直接查看 / 复制 / 就地编辑自动保存 ----
 function blurTarget(event: Event) {
-  ;(event.target as HTMLInputElement | null)?.blur()
+  ;(event.target as HTMLElement | null)?.blur()
+}
+
+function onSingleLineEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  blurTarget(event)
+}
+
+function mirrorText(value: string): string {
+  if (!value) return '\u00a0'
+  return value.endsWith('\n') ? `${value}\u00a0` : value
+}
+
+function sanitizeSingleLineField(entry: FlatItem, field: 'name' | 'user' | 'site') {
+  const draft = ensureDraft(entry)
+  const raw = draft[field]
+  if (!/[\r\n]/.test(raw)) return
+  draft[field] = raw.replace(/[\r\n]+/g, field === 'name' ? ' ' : '')
 }
 
 function onCardSecretInput(entry: FlatItem, event: Event) {
   const draft = ensureDraft(entry)
-  draft.secret = (event.target as HTMLInputElement).value
+  const target = event.target as HTMLInputElement | HTMLTextAreaElement
+  const cleaned = target.value.replace(/[\r\n]+/g, '')
+  if (cleaned !== target.value) target.value = cleaned
+  draft.secret = cleaned
   draft.secretModified = true
 }
 
@@ -682,14 +703,19 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                 />
               </div>
               <div class="vc-title-wrap">
-                <input
-                  v-model="ensureDraft(it).name"
-                  class="vc-name-input"
-                  aria-label="条目名称"
-                  placeholder="填写名称"
-                  @blur="commitCardEdit(it.id)"
-                  @keydown.enter.prevent="blurTarget($event)"
-                />
+                <div class="vc-grow-wrap vc-name-wrap">
+                  <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).name) }}</div>
+                  <textarea
+                    v-model="ensureDraft(it).name"
+                    class="vc-grow-textarea vc-name-input"
+                    rows="1"
+                    aria-label="条目名称"
+                    placeholder="填写名称"
+                    @input="sanitizeSingleLineField(it, 'name')"
+                    @blur="commitCardEdit(it.id)"
+                    @keydown.enter="onSingleLineEnter($event)"
+                  />
+                </div>
                 <div class="vc-meta">
                   <WaoSelect
                     v-model="ensureDraft(it).groupId"
@@ -724,109 +750,144 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
             <div class="vc-fields">
               <div class="vc-row">
                 <span class="vc-label">账号</span>
-                <input
-                  v-model="ensureDraft(it).user"
-                  class="vc-input wao-mono"
-                  autocomplete="off"
-                  aria-label="用户名"
-                  placeholder="点击填写账号"
-                  @blur="commitCardEdit(it.id)"
-                  @keydown.enter.prevent="blurTarget($event)"
-                />
-                <button
-                  type="button"
-                  class="vc-act"
-                  :class="{ copied: copiedBadge === `u:${it.id}` }"
-                  :disabled="!ensureDraft(it).user.trim()"
-                  title="复制用户名"
-                  aria-label="复制用户名"
-                  @click="copyCardUser(it)"
-                >
-                  <i :class="copiedBadge === `u:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
-                </button>
+                <div class="vc-grow-wrap wao-mono">
+                  <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).user) }}</div>
+                  <textarea
+                    v-model="ensureDraft(it).user"
+                    class="vc-grow-textarea"
+                    rows="1"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="用户名"
+                    placeholder="点击填写账号"
+                    @input="sanitizeSingleLineField(it, 'user')"
+                    @blur="commitCardEdit(it.id)"
+                    @keydown.enter="onSingleLineEnter($event)"
+                  />
+                </div>
+                <div class="vc-acts">
+                  <button
+                    type="button"
+                    class="vc-act"
+                    :class="{ copied: copiedBadge === `u:${it.id}` }"
+                    :disabled="!ensureDraft(it).user.trim()"
+                    title="复制用户名"
+                    aria-label="复制用户名"
+                    @click="copyCardUser(it)"
+                  >
+                    <i :class="copiedBadge === `u:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
               <div class="vc-row">
                 <span class="vc-label">密码</span>
+                <div v-if="ensureDraft(it).revealed != null" class="vc-grow-wrap wao-mono">
+                  <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).secret) }}</div>
+                  <textarea
+                    :value="ensureDraft(it).secret"
+                    class="vc-grow-textarea vc-pass-revealed"
+                    rows="1"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="密码"
+                    :placeholder="it.hasSecret ? '••••••••••' : '点击设置密码'"
+                    @input="onCardSecretInput(it, $event)"
+                    @blur="commitCardEdit(it.id)"
+                    @keydown.enter="onSingleLineEnter($event)"
+                  />
+                </div>
                 <input
+                  v-else
                   :value="ensureDraft(it).secret"
-                  :type="ensureDraft(it).revealed != null ? 'text' : 'password'"
+                  type="password"
                   class="vc-input vc-pass"
-                  :class="{ mono: ensureDraft(it).revealed != null || ensureDraft(it).secretModified }"
+                  :class="{ mono: ensureDraft(it).secretModified }"
                   autocomplete="new-password"
                   aria-label="密码"
                   :placeholder="it.hasSecret ? '••••••••••' : '点击设置密码'"
                   @input="onCardSecretInput(it, $event)"
                   @blur="commitCardEdit(it.id)"
-                  @keydown.enter.prevent="blurTarget($event)"
+                  @keydown.enter="onSingleLineEnter($event)"
                 />
-                <button
-                  type="button"
-                  class="vc-act"
-                  :title="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
-                  :aria-label="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
-                  :disabled="ensureDraft(it).revealing"
-                  @click="toggleCardReveal(it)"
-                >
-                  <i :class="ensureDraft(it).revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="vc-act"
-                  :class="{ copied: copiedBadge === `p:${it.id}` }"
-                  :disabled="!it.hasSecret && !(ensureDraft(it).secretModified && ensureDraft(it).secret)"
-                  title="复制密码"
-                  aria-label="复制密码"
-                  @click="copyCardPassword(it)"
-                >
-                  <i :class="copiedBadge === `p:${it.id}` ? 'ri-check-line' : 'ri-key-2-line'" aria-hidden="true" />
-                </button>
+                <div class="vc-acts">
+                  <button
+                    type="button"
+                    class="vc-act"
+                    :title="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
+                    :aria-label="ensureDraft(it).revealed == null ? '查看密码' : '隐藏密码'"
+                    :disabled="ensureDraft(it).revealing"
+                    @click="toggleCardReveal(it)"
+                  >
+                    <i :class="ensureDraft(it).revealed == null ? 'ri-eye-off-line' : 'ri-eye-line'" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="vc-act"
+                    :class="{ copied: copiedBadge === `p:${it.id}` }"
+                    :disabled="!it.hasSecret && !(ensureDraft(it).secretModified && ensureDraft(it).secret)"
+                    title="复制密码"
+                    aria-label="复制密码"
+                    @click="copyCardPassword(it)"
+                  >
+                    <i :class="copiedBadge === `p:${it.id}` ? 'ri-check-line' : 'ri-key-2-line'" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
               <div class="vc-row">
                 <span class="vc-label">网址</span>
-                <input
-                  v-model="ensureDraft(it).site"
-                  class="vc-input vc-site"
-                  autocomplete="off"
-                  aria-label="网址"
-                  placeholder="https:// 选填"
-                  @blur="commitCardEdit(it.id)"
-                  @keydown.enter.prevent="blurTarget($event)"
-                />
-                <button
-                  v-if="ensureDraft(it).site.trim()"
-                  type="button"
-                  class="vc-act"
-                  title="在浏览器打开网址"
-                  aria-label="在浏览器打开网址"
-                  @click="openSite(ensureDraft(it).site)"
-                >
-                  <i class="ri-external-link-line" aria-hidden="true" />
-                </button>
-                <button
-                  v-if="ensureDraft(it).site.trim()"
-                  type="button"
-                  class="vc-act"
-                  :class="{ copied: copiedBadge === `s:${it.id}` }"
-                  title="复制网址"
-                  aria-label="复制网址"
-                  @click="copyCardSite(it)"
-                >
-                  <i :class="copiedBadge === `s:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
-                </button>
+                <div class="vc-grow-wrap">
+                  <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).site) }}</div>
+                  <textarea
+                    v-model="ensureDraft(it).site"
+                    class="vc-grow-textarea vc-site"
+                    rows="1"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="网址"
+                    placeholder="https:// 选填"
+                    @input="sanitizeSingleLineField(it, 'site')"
+                    @blur="commitCardEdit(it.id)"
+                    @keydown.enter="onSingleLineEnter($event)"
+                  />
+                </div>
+                <div v-if="ensureDraft(it).site.trim()" class="vc-acts">
+                  <button
+                    type="button"
+                    class="vc-act"
+                    title="在浏览器打开网址"
+                    aria-label="在浏览器打开网址"
+                    @click="openSite(ensureDraft(it).site)"
+                  >
+                    <i class="ri-external-link-line" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="vc-act"
+                    :class="{ copied: copiedBadge === `s:${it.id}` }"
+                    title="复制网址"
+                    aria-label="复制网址"
+                    @click="copyCardSite(it)"
+                  >
+                    <i :class="copiedBadge === `s:${it.id}` ? 'ri-check-line' : 'ri-file-copy-line'" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
               <div class="vc-row vc-note-row">
                 <span class="vc-label">备注</span>
-                <textarea
-                  v-model="ensureDraft(it).note"
-                  class="vc-note-input"
-                  rows="2"
-                  aria-label="备注"
-                  placeholder="添加备注，失焦自动保存"
-                  @blur="commitCardEdit(it.id)"
-                />
+                <div class="vc-grow-wrap vc-note-wrap">
+                  <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).note) }}</div>
+                  <textarea
+                    v-model="ensureDraft(it).note"
+                    class="vc-grow-textarea vc-note-input"
+                    rows="1"
+                    aria-label="备注"
+                    placeholder="添加备注，失焦自动保存"
+                    @blur="commitCardEdit(it.id)"
+                  />
+                </div>
               </div>
             </div>
           </article>
@@ -1174,17 +1235,18 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   background: var(--wao-bg-page);
 }
 .item-scroll {
-  padding: var(--wao-space-2);
+  padding: 12px 14px;
 }
 .item-list-wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .item-list-wrap.card-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  align-items: start;
+  gap: 10px;
 }
 @container vault-items (max-width: 960px) {
   .item-list-wrap.card-grid {
@@ -1208,9 +1270,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .vault-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
   min-width: 0;
-  padding: 12px;
+  padding: 9px 10px 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
@@ -1229,41 +1291,103 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .vc-head {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .vc-title-wrap {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.vc-name-input {
+.vc-grow-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  font-size: var(--wao-font-help);
+  line-height: 1.45;
+}
+.vc-grow-mirror,
+.vc-grow-textarea {
+  grid-area: 1 / 1 / 2 / 2;
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
+  margin: 0;
+  padding: 1px 5px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-checkbox);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.vc-grow-mirror {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.vc-grow-textarea {
+  resize: none;
+  overflow: hidden;
+  height: 100%;
+  min-height: 0;
   background: transparent;
-  padding: 2px 6px;
-  margin: -2px -6px 0;
-  font-size: var(--wao-font-body);
-  font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
   outline: none;
 }
-.vc-name-input:hover {
+.vc-grow-textarea::placeholder {
+  color: var(--wao-text-faint);
+}
+.vc-grow-textarea:hover {
   background: var(--wao-bg-hover);
+}
+.vc-grow-textarea:focus {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-primary);
+}
+.vc-name-wrap {
+  margin: -1px 0 0 -5px;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.35;
 }
 .vc-name-input:focus {
   background: var(--wao-bg-sub);
-  border-color: var(--wao-primary);
 }
 .vc-meta {
-  margin-top: 4px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+}
+.vc-meta :deep(.wao-select-trigger) {
+  min-height: 20px;
+  padding: 0 5px 0 7px;
+  gap: 3px;
+  border-color: transparent;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+}
+.vc-meta :deep(.wao-select-trigger:hover:not(:disabled)),
+.vc-meta :deep(.wao-select.open .wao-select-trigger) {
+  border-color: var(--wao-line-control);
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.vc-meta :deep(.wao-select-caret) {
+  font-size: var(--wao-font-help);
 }
 .vc-updated {
   white-space: nowrap;
@@ -1273,8 +1397,8 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -1302,27 +1426,25 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .vc-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 3px 8px;
+  align-items: flex-start;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 7px;
   border-bottom: 1px solid var(--wao-divider-2);
 }
 .vc-row:last-child {
   border-bottom: none;
 }
 .vc-note-row {
-  align-items: flex-start;
-  padding-block: 5px;
+  padding-block: 3px;
 }
 .vc-label {
   flex: none;
-  width: 34px;
+  width: 28px;
+  padding-top: 3px;
   font-size: var(--wao-font-caption);
+  line-height: 1.45;
   color: var(--wao-text-3);
-}
-.vc-note-row .vc-label {
-  padding-top: 2px;
 }
 .vc-input {
   flex: 1;
@@ -1330,9 +1452,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   border: 1px solid transparent;
   border-radius: var(--wao-radius-checkbox);
   background: transparent;
-  padding: 3px 6px;
-  margin: 0 -4px;
+  padding: 1px 5px;
   font-size: var(--wao-font-help);
+  line-height: 1.45;
   color: var(--wao-text);
   outline: none;
 }
@@ -1355,50 +1477,41 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   letter-spacing: 0;
   color: var(--wao-text);
 }
+.vc-pass-revealed {
+  letter-spacing: 0;
+  color: var(--wao-text);
+}
 .vc-site {
   color: var(--wao-link);
 }
 .vc-note-input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid transparent;
-  border-radius: var(--wao-radius-checkbox);
-  background: transparent;
-  padding: 2px 6px;
-  margin: 0 -4px;
   color: var(--wao-text-2);
-  font: inherit;
-  font-size: var(--wao-font-help);
-  line-height: 1.5;
-  resize: vertical;
-  outline: none;
 }
-.vc-note-input::placeholder {
-  color: var(--wao-text-faint);
-}
-.vc-note-input:hover {
-  background: var(--wao-bg-hover);
-}
-.vc-note-input:focus {
-  background: var(--wao-bg-card);
-  border-color: var(--wao-primary);
+.vc-acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 .vc-act {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 0;
   border-radius: var(--wao-radius-checkbox);
   background: transparent;
   color: var(--wao-text-3);
-  font-size: var(--wao-font-body);
+  font-size: var(--wao-font-help);
   cursor: pointer;
 }
 .vc-act:hover:not(:disabled) {
   background: var(--wao-bg-hover);
   color: var(--wao-text);
+}
+.vc-act:focus-visible {
+  outline-offset: 1px;
 }
 .vc-act.copied {
   color: var(--wao-note-save);
@@ -1408,7 +1521,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   cursor: not-allowed;
 }
 .vault-card.is-list {
-  gap: 8px;
+  gap: 7px;
 }
 .vault-card.is-list .vc-fields {
   display: grid;
@@ -1435,8 +1548,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   }
 }
 .item-icon {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   display: flex;
@@ -1446,7 +1560,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   cursor: grab;
 }
 .item-icon i {
-  font-size: var(--wao-font-section);
+  font-size: var(--wao-font-body);
   color: var(--wao-text-3);
 }
 .item-icon.tone-blue { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
@@ -1639,13 +1753,17 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .item-col { width: auto; max-width: none; border-right: 0; }
   .item-scroll { padding: var(--wao-space-1); }
   .vc-del-btn { opacity: 1; }
-  .vc-input,
-  .vc-note-input { font-size: var(--wao-font-body); }
+  .vc-grow-wrap,
+  .vc-input { font-size: var(--wao-font-body); }
+  .vc-label { padding-top: 4px; }
 }
 @container app-main (max-width: 760px) { .vault .group-col { flex: 0 0 auto; max-height: 25%; } .vault .item-col { flex: 1; min-height: 0; } }
 @media (max-width: 760px), (hover: none), (pointer: coarse) {
   .group-action, .vc-act, .vc-del-btn, .icon-btn, .group-manage, .btn-primary, .retry {
     min-width: 44px;
+    min-height: 44px;
+  }
+  .vc-meta :deep(.wao-select-trigger) {
     min-height: 44px;
   }
   .vc-del-btn { opacity: 1; }

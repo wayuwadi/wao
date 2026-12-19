@@ -165,13 +165,13 @@ describe('九宫格卡片内直接查看、复制与编辑', () => {
     expect(cards).toHaveLength(9)
 
     const second = cards[1]!
-    expect((second.get('input[aria-label="条目名称"]').element as HTMLInputElement).value).toBe('条目 2')
-    expect((second.get('input[aria-label="用户名"]').element as HTMLInputElement).value).toBe('user-2')
+    expect((second.get('textarea[aria-label="条目名称"]').element as HTMLTextAreaElement).value).toBe('条目 2')
+    expect((second.get('textarea[aria-label="用户名"]').element as HTMLTextAreaElement).value).toBe('user-2')
 
     await second.get('button[aria-label="查看密码"]').trigger('click')
     await flushPromises()
     expect(revealApi).toHaveBeenCalledWith('vi2')
-    expect((second.get('input[aria-label="密码"]').element as HTMLInputElement).value).toBe('hunter2')
+    expect((second.get('textarea[aria-label="密码"]').element as HTMLTextAreaElement).value).toBe('hunter2')
 
     await second.get('button[aria-label="复制密码"]').trigger('click')
     await flushPromises()
@@ -210,7 +210,56 @@ describe('九宫格卡片内直接查看、复制与编辑', () => {
     expect(view.findAll('.vault-card')).toHaveLength(2)
     await view.findAll('.vault-card')[1]!.get('button[aria-label="查看密码"]').trigger('click')
     await flushPromises()
-    expect((view.findAll('.vault-card')[1]!.get('input[aria-label="密码"]').element as HTMLInputElement).value).toBe('mob-pass')
+    expect((view.findAll('.vault-card')[1]!.get('textarea[aria-label="密码"]').element as HTMLTextAreaElement).value).toBe('mob-pass')
+
+    view.unmount()
+  })
+
+  it('长账号、长网址与多行备注通过自适应文本域完整展示，空备注默认单行紧凑且单行字段过滤换行', async () => {
+    const longUser = 'CRMDev@amerpowerbi.partner.onmicrosoft.com'
+    const longSite = 'https://portal.example.com/tenant/amer/powerbi/workspace?tab=credentials'
+    const multiNote = '第一行说明\n第二行说明\n第三行说明'
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [
+      group({
+        items: [
+          item({ id: 'vi-long', name: '加权限组的超长账号密码条目名称', user: longUser, site: longSite, note: multiNote }),
+          item({ id: 'vi-empty-note', name: '无备注条目', user: 'root', site: '', note: '' }),
+        ],
+      }),
+    ]
+    const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
+    const [longCard, emptyCard] = view.findAll('.vault-card')
+
+    // 账号、网址、备注均采用 rows="1" + 镜像层自适应高度，完整承载全部文本
+    const userArea = longCard!.get('textarea[aria-label="用户名"]')
+    expect(userArea.attributes('rows')).toBe('1')
+    expect((userArea.element as HTMLTextAreaElement).value).toBe(longUser)
+    expect(userArea.element.parentElement?.querySelector('.vc-grow-mirror')?.textContent).toBe(longUser)
+
+    const siteArea = longCard!.get('textarea[aria-label="网址"]')
+    expect(siteArea.attributes('rows')).toBe('1')
+    expect((siteArea.element as HTMLTextAreaElement).value).toBe(longSite)
+    expect(siteArea.element.parentElement?.querySelector('.vc-grow-mirror')?.textContent).toBe(longSite)
+
+    const noteArea = longCard!.get('textarea[aria-label="备注"]')
+    expect(noteArea.attributes('rows')).toBe('1')
+    expect((noteArea.element as HTMLTextAreaElement).value).toBe(multiNote)
+    expect(noteArea.element.parentElement?.querySelector('.vc-grow-mirror')?.textContent).toBe(multiNote)
+
+    // 备注末尾输入换行时，镜像层补齐占位字符以实时撑开新行
+    await noteArea.setValue(`${multiNote}\n`)
+    expect(noteArea.element.parentElement?.querySelector('.vc-grow-mirror')?.textContent).toBe(`${multiNote}\n\u00a0`)
+
+    // 空备注默认只占 1 行紧凑占位
+    const emptyNoteArea = emptyCard!.get('textarea[aria-label="备注"]')
+    expect(emptyNoteArea.attributes('rows')).toBe('1')
+    expect(emptyNoteArea.element.parentElement?.querySelector('.vc-grow-mirror')?.textContent).toBe('\u00a0')
+
+    // 单行语义字段粘贴含换行内容时自动清理换行符
+    await userArea.setValue('line1\nline2')
+    expect((userArea.element as HTMLTextAreaElement).value).toBe('line1line2')
 
     view.unmount()
   })
@@ -231,7 +280,7 @@ describe('密码本快速录入', () => {
     await workOpt.trigger('click')
     await flushPromises()
     expect(view.findAll('.vault-card')).toHaveLength(2)
-    expect(view.findAll('input[aria-label="条目名称"]').map((el) => (el.element as HTMLInputElement).value)).toContain('家庭 Wi-Fi')
+    expect(view.findAll('textarea[aria-label="条目名称"]').map((el) => (el.element as HTMLTextAreaElement).value)).toContain('家庭 Wi-Fi')
     view.unmount()
   })
   it('切换搜索结果后不展示前一条目的迟到密码响应', async () => {
@@ -246,8 +295,8 @@ describe('密码本快速录入', () => {
     finish({ secret: 'test-only-secret' })
     await flushPromises()
     expect(view.findAll('.vault-card')).toHaveLength(1)
-    expect((view.get('input[aria-label="条目名称"]').element as HTMLInputElement).value).toBe('其他条目')
-    expect((view.get('input[aria-label="密码"]').element as HTMLInputElement).value).not.toBe('test-only-secret')
+    expect((view.get('textarea[aria-label="条目名称"]').element as HTMLTextAreaElement).value).toBe('其他条目')
+    expect((view.get('[aria-label="密码"]').element as HTMLInputElement | HTMLTextAreaElement).value).not.toBe('test-only-secret')
     view.unmount()
   })
   it('在当前分组新建，保存失败保留输入，成功后展示新条目', async () => {
@@ -269,7 +318,7 @@ describe('密码本快速录入', () => {
     await flushPromises()
     expect(apiCreateVaultItem).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: 'work', name: '验收条目' }))
     expect(wrapper.find('.modal').exists()).toBe(false)
-    expect(wrapper.findAll('input[aria-label="条目名称"]').map((el) => (el.element as HTMLInputElement).value)).toContain('验收条目')
+    expect(wrapper.findAll('textarea[aria-label="条目名称"]').map((el) => (el.element as HTMLTextAreaElement).value)).toContain('验收条目')
     wrapper.unmount()
   })
   it('跨组编辑失败不改变原条目，成功后只出现在目标组', async () => {
@@ -350,12 +399,12 @@ describe('密码条目拖拽换组', () => {
     expect(copySpy).toHaveBeenCalledWith('demo-secret', '已复制密码')
 
     // 卡片内直接修改，失焦自动保存；失败保留输入并支持原位重试
-    const userInput = view.get('.vault-card input[aria-label="用户名"]')
+    const userInput = view.get('.vault-card textarea[aria-label="用户名"]')
     await userInput.setValue('wadi-new')
     await userInput.trigger('blur')
     await flushPromises()
     expect(view.get('.inline-error').text()).toContain('保存失败')
-    expect((userInput.element as HTMLInputElement).value).toBe('wadi-new')
+    expect((userInput.element as HTMLTextAreaElement).value).toBe('wadi-new')
 
     await view.get('.retry-inline').trigger('click')
     await flushPromises()
