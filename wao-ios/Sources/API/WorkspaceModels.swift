@@ -174,16 +174,103 @@ struct Reaction: Codable, Hashable {
     }
 }
 
+enum ConversionKind: Codable, Equatable, Hashable {
+    case note, todo, task, orca
+    case unknown(String)
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        switch value {
+        case "note": self = .note
+        case "todo": self = .todo
+        case "task": self = .task
+        case "orca": self = .orca
+        default: self = .unknown(value)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    var rawValue: String {
+        switch self {
+        case .note: return "note"
+        case .todo: return "todo"
+        case .task: return "task"
+        case .orca: return "orca"
+        case .unknown(let value): return value
+        }
+    }
+
+    var sortOrder: Int {
+        switch self {
+        case .todo: return 0
+        case .task: return 1
+        case .note: return 2
+        case .orca: return 3
+        case .unknown: return 99
+        }
+    }
+}
+
+struct MessageConversionItem: Codable, Equatable, Identifiable {
+    let id: String
+    let seq: Int
+    let kind: ConversionKind
+    let status: String
+    let creatorId: String
+    let creatorName: String
+    let mine: Bool
+    let accessible: Bool
+    var targetId: String?
+    var targetTitle: String?
+    var targetStatus: String?
+    var targetRoute: String?
+    var meta: [String: String]?
+    var createdAt: String?
+    var updatedAt: String?
+
+    var isVisible: Bool {
+        status != "revoked" && kind != .unknown(kind.rawValue)
+    }
+}
+
 struct MessagePage: Decodable {
     let reactions: [Reaction]?
     let messages: [Message]
     let attachments: [Attachment]?
+    let conversions: [MessageConversionItem]?
+
+    init(reactions: [Reaction]?, messages: [Message], attachments: [Attachment]?, conversions: [MessageConversionItem]? = nil) {
+        self.reactions = reactions
+        self.messages = messages
+        self.attachments = attachments
+        self.conversions = conversions
+    }
 }
 struct Timeline: Codable, Equatable {
     private(set) var messages: [Message] = []
     private(set) var files: [Int: [Attachment]] = [:]
     private(set) var reactions: [Int: [Reaction]] = [:]
+    private(set) var conversions: [Int: [MessageConversionItem]] = [:]
     var hasEarlier = false
+
+    private enum CodingKeys: String, CodingKey {
+        case messages, files, reactions, conversions, hasEarlier
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messages = try container.decodeIfPresent([Message].self, forKey: .messages) ?? []
+        files = try container.decodeIfPresent([Int: [Attachment]].self, forKey: .files) ?? [:]
+        reactions = try container.decodeIfPresent([Int: [Reaction]].self, forKey: .reactions) ?? [:]
+        conversions = try container.decodeIfPresent([Int: [MessageConversionItem]].self, forKey: .conversions) ?? [:]
+        hasEarlier = try container.decodeIfPresent(Bool.self, forKey: .hasEarlier) ?? false
+    }
 
     func snapshot(limit: Int = 60) -> Timeline {
         guard messages.count > limit else { return self }
@@ -193,6 +280,7 @@ struct Timeline: Codable, Equatable {
         copy.messages = kept
         copy.files = files.filter { seqs.contains($0.key) }
         copy.reactions = reactions.filter { seqs.contains($0.key) }
+        copy.conversions = conversions.filter { seqs.contains($0.key) }
         copy.hasEarlier = true
         return copy
     }
@@ -209,10 +297,18 @@ struct Timeline: Codable, Equatable {
             messages[index].mediaType = nil
             files[seq] = []
             reactions[seq] = []
+            conversions[seq] = []
         }
         for i in messages.indices where messages[i].replySeq == seq {
             messages[i].quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
             if change.recall { messages[i].quoteFileName = nil }
+        }
+    }
+
+    mutating func applyConversions(_ items: [MessageConversionItem], for seqs: [Int]) {
+        let targetSet = Set(seqs)
+        for seq in targetSet {
+            conversions[seq] = items.filter { $0.seq == seq && $0.status != "revoked" }
         }
     }
 
@@ -224,12 +320,14 @@ struct Timeline: Codable, Equatable {
     mutating func merge(_ page: MessagePage, earlier: Bool = false) {
         let responses = Dictionary(grouping: page.reactions ?? [], by: \.seq)
         let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
+        let groupedConversions = Dictionary(grouping: page.conversions ?? [], by: \.seq)
         if earlier || messages.isEmpty { hasEarlier = page.messages.count == 60 }
         // Reconnect after a long gap: don't splice two disjoint pages together.
         if !earlier, let first = page.messages.first, let last = messages.last, first.seq > last.seq + 1 {
             messages = []
             files = [:]
             reactions = [:]
+            conversions = [:]
             hasEarlier = true
         }
         var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
@@ -237,6 +335,11 @@ struct Timeline: Codable, Equatable {
             if let old = byID[message.seq], old.revision > message.revision { continue }
             byID[message.seq] = message
             reactions[message.seq] = message.recalled ? [] : responses[message.seq] ?? []
+            if page.conversions != nil {
+                conversions[message.seq] = message.recalled ? [] : (groupedConversions[message.seq] ?? []).filter { $0.status != "revoked" }
+            } else if message.recalled {
+                conversions[message.seq] = []
+            }
             // WAO returns the first file on the message, and subsequent files separately.
             var attachments = grouped[message.seq] ?? []
             if let name = message.fileName, !attachments.contains(where: { $0.idx == 0 }) {

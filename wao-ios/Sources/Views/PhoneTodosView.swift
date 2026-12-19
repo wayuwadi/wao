@@ -150,7 +150,7 @@ struct PhoneTodosView: View {
     }
 }
 
-private struct TodoFields: View {
+struct TodoFields: View {
     @Binding var draft: TodoDraft
     let latest: PhoneTodo?
     var body: some View {

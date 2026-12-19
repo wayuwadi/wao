@@ -76,13 +76,17 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     var desc = ""
     var due = ""
     var status = "待办"
+    var sourceRoom: String? = nil
+    var sourceSeq: Int? = nil
 
     init(due: String) { self.due = due }
-    static func fromMessage(_ message: Message) -> TodoDraft {
+    static func fromMessage(_ message: Message, room: String? = nil) -> TodoDraft {
         var draft = TodoDraft(due: "")
         draft.title = String((message.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "附件").prefix(80))
         draft.desc = [message.author + " · " + message.createdAt, message.body, message.fileName ?? ""]
             .filter { !$0.isEmpty }.joined(separator: "\n")
+        draft.sourceRoom = room
+        draft.sourceSeq = room == nil ? nil : message.seq
         return draft
     }
     init(_ row: PhoneTodo) {

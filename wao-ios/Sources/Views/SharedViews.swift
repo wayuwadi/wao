@@ -68,34 +68,160 @@ struct SyncStatusBar: View {
 }
 
 struct MessageConversionBadges: View {
-    let conversion: MessageConversion
+    let items: [MessageConversionItem]
     let seq: Int
+    var onSelect: (([MessageConversionItem]) -> Void)? = nil
+
+    private struct Group: Identifiable {
+        let kind: ConversionKind
+        let items: [MessageConversionItem]
+        var id: String { kind.rawValue }
+        var failed: Bool { kind == .orca && items.last?.status == "failed" }
+        var icon: String {
+            if failed { return "exclamationmark.triangle.fill" }
+            switch kind {
+            case .todo: return "checkmark.circle.fill"
+            case .task: return "checklist"
+            case .note: return "note.text"
+            case .orca: return "sparkles"
+            case .unknown: return "circle"
+            }
+        }
+        var label: String {
+            let base: String
+            switch kind {
+            case .todo: base = "已转待办"
+            case .task: base = "已转任务"
+            case .note: base = "已转小记"
+            case .orca: base = failed ? "Orca 失败" : "Orca"
+            case .unknown: base = ""
+            }
+            return items.count > 1 ? "\(base) ×\(items.count)" : base
+        }
+        var tint: Color {
+            if failed { return .red }
+            switch kind {
+            case .todo: return .green
+            case .task: return .wao
+            case .note: return .orange
+            case .orca: return .teal
+            case .unknown: return .secondary
+            }
+        }
+    }
+
+    private var groups: [Group] {
+        let visible = items.filter(\.isVisible)
+        let order: [ConversionKind] = [.todo, .task, .note, .orca]
+        return order.compactMap { kind in
+            let list = visible.filter { $0.kind == kind }
+            return list.isEmpty ? nil : Group(kind: kind, items: list)
+        }
+    }
 
     var body: some View {
-        if !conversion.isEmpty {
+        let currentGroups = groups
+        if !currentGroups.isEmpty {
             HStack(spacing: 6) {
-                if conversion.hasTodo {
-                    Label("已转待办", systemImage: "checkmark.circle.fill")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.green)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.12), in: Capsule())
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("converted-todo-\(seq)")
-                }
-                if conversion.hasNote {
-                    Label("已转小记", systemImage: "note.text")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.orange)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("converted-note-\(seq)")
+                ForEach(currentGroups) { group in
+                    if let onSelect {
+                        Button { onSelect(group.items) } label: {
+                            badgeLabel(group)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                    } else {
+                        badgeLabel(group)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                    }
                 }
             }
         }
+    }
+
+    private func badgeLabel(_ group: Group) -> some View {
+        Label(group.label, systemImage: group.icon)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(group.tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(group.tint.opacity(0.12), in: Capsule())
+    }
+}
+
+struct ConversionDetailSheet: View {
+    let items: [MessageConversionItem]
+    let onOpenNote: (String) -> Void
+    let onOpenTask: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private func summary(_ item: MessageConversionItem) -> String {
+        switch item.kind {
+        case .orca:
+            let state: String
+            switch item.status {
+            case "queued": state = "已排队"
+            case "running": state = "执行中"
+            case "succeeded": state = "已完成"
+            case "failed": state = "执行失败"
+            default: state = item.status
+            }
+            let label = item.meta?["label"].map { " · \($0)" } ?? ""
+            let code = (item.status == "failed" ? item.meta?["errorCode"] : nil).map { "（\($0)）" } ?? ""
+            return "\(item.creatorName) 已转给 Orca：\(state)\(label)\(code)"
+        case .note:
+            if !item.accessible { return "由 \(item.creatorName) 转为私密小记 · 仅本人可见" }
+            return "\(item.creatorName) 已转为小记\(item.targetTitle.map { "「\($0)」" } ?? "")"
+        case .todo:
+            if !item.accessible { return "由 \(item.creatorName) 转为个人待办 · 仅本人可见" }
+            return "\(item.creatorName) 已转为个人待办\(item.targetTitle.map { "「\($0)」" } ?? "")\(item.targetStatus.map { " · \($0)" } ?? "")"
+        case .task:
+            if !item.accessible { return "由 \(item.creatorName) 转为项目任务 · 仅本人可见" }
+            return "\(item.creatorName) 已转为项目任务\(item.targetTitle.map { "「\($0)」" } ?? "")\(item.targetStatus.map { " · \($0)" } ?? "")"
+        case .unknown:
+            return "转存记录"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(items) { item in
+                if item.kind != .orca, item.accessible, let targetId = item.targetId {
+                    Button {
+                        dismiss()
+                        if item.kind == .note { onOpenNote(targetId) }
+                        else { onOpenTask(targetId) }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(summary(item)).foregroundStyle(.primary)
+                                if let time = item.createdAt?.shortTime {
+                                    Text(time).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(summary(item)).foregroundStyle(.primary)
+                        if let time = (item.kind == .orca ? item.updatedAt : item.createdAt)?.shortTime {
+                            Text(time).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("转存记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

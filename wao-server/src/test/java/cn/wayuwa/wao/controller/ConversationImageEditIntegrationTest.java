@@ -48,6 +48,14 @@ class ConversationImageEditIntegrationTest {
               payload BLOB,PRIMARY KEY(room_id,seq,idx))
             """);
         sql.execute("CREATE TABLE material_chat_reference(member_id VARCHAR,room_id VARCHAR,seq BIGINT,idx INT,saved_at TIMESTAMP,PRIMARY KEY(member_id,room_id,seq,idx))");
+        sql.execute("""
+            CREATE TABLE im_message_conversion(
+              id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL,
+              kind VARCHAR(16) NOT NULL, creator_id VARCHAR(32) NOT NULL, target_id VARCHAR(64) NOT NULL,
+              status VARCHAR(16) NOT NULL DEFAULT 'active', meta_json TEXT NULL,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(room_id, seq, kind, target_id))
+            """);
         sql.execute("INSERT INTO im_room(id,last_seq,owner_id,direct_key,title) VALUES('r',1,'a','direct','私聊')");
         sql.execute("INSERT INTO im_participant(room_id,member_id,joined_seq,group_admin) VALUES('r','a',0,false),('r','b',0,false)");
         sql.execute("INSERT INTO im_message(room_id,seq,sender_id,revision,recalled,body) VALUES('r',1,'a',0,false,'文字')");

@@ -103,7 +103,7 @@ public interface ConversationMapper {
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
                      long sumQuoteRevision, long reactionCount, LocalDateTime maxReactionAt,
-                     long attachmentCount, long urgentCount) {}
+                     long attachmentCount, long urgentCount, long conversionCount, LocalDateTime maxConversionAt) {}
 
     @Select("""
         SELECT COUNT(*) AS room_count,
@@ -200,7 +200,15 @@ public interface ConversationMapper {
                CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
                    SELECT COUNT(*) FROM im_urgent_recipient u
                    WHERE u.room_id=#{room} AND u.seq>=w.min_seq AND u.seq<=w.max_seq
-               ), 0) END AS urgent_count
+               ), 0) END AS urgent_count,
+               CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
+                   SELECT COUNT(*) FROM im_message_conversion c
+                   WHERE c.room_id=#{room} AND c.seq>=w.min_seq AND c.seq<=w.max_seq AND c.status<>'revoked'
+               ), 0) END AS conversion_count,
+               CASE WHEN w.msg_count = 0 THEN NULL ELSE (
+                   SELECT MAX(c.updated_at) FROM im_message_conversion c
+                   WHERE c.room_id=#{room} AND c.seq>=w.min_seq AND c.seq<=w.max_seq
+               ) END AS max_conversion_at
         FROM (
             SELECT COUNT(*) AS msg_count,
                    COALESCE(MAX(t.seq), 0) AS max_seq,

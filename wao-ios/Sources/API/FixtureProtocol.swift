@@ -187,6 +187,20 @@ final class FixtureProtocol: URLProtocol {
         case ("POST", "/api/tasks"):
             guard json["project"] as? String == "", json["owner"] == nil, json["title"] is String else { return (400, NSNull()) }
             return (200, ["id":"new", "project":""])
+        case ("GET", "/api/conversations/chat/conversions"), ("GET", "/api/conversations/group/conversions"):
+            return (200, [])
+        case ("POST", "/api/conversations/chat/messages/1/conversions"),
+             ("POST", "/api/conversations/chat/messages/2/conversions"),
+             ("POST", "/api/conversations/chat/messages/3/conversions"):
+            let kind = json["kind"] as? String ?? "todo"
+            let targetId = json["targetId"] as? String ?? "t1"
+            let seq = Int(path.split(separator: "/").dropLast().last ?? "1") ?? 1
+            return (200, [[
+                "id": "conv-\(seq)-\(kind)", "seq": seq, "kind": kind, "status": "active",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": true,
+                "targetId": targetId, "targetTitle": kind == "note" ? "小记" : "待办",
+                "targetRoute": kind == "note" ? "/notes?note=\(targetId)" : "/todo?task=\(targetId)"
+            ] as Object])
         case ("PATCH", "/api/conversations/chat/messages/2"):
             if ProcessInfo.processInfo.arguments.contains("-editConflict"), messages[1]["revision"] as? Int == 1 {
                 messages[1]["body"] = "电脑上的更新"

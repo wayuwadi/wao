@@ -172,7 +172,7 @@ private struct NoteCard: View {
     }
 }
 
-private struct NoteReader: View {
+struct NoteReader: View {
     @EnvironmentObject var space: Workspace
     let id: String
     @State private var draft: NoteDraft?

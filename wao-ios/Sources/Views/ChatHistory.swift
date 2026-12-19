@@ -200,6 +200,9 @@ struct HistoryContext: View {
     @State private var loading = false
     @State private var requestedDirection: Direction?
     @State private var gallery: ChatGallery?
+    @State private var conversionDetail: [MessageConversionItem]?
+    @State private var openingNoteID: String?
+    @State private var openingTodoDraft: TodoDraft?
     @Environment(\.scenePhase) private var phase
     @StateObject private var audio = ChatAudio()
 
@@ -242,7 +245,15 @@ struct HistoryContext: View {
                                     gallery = ChatGallery(timeline: timeline, opening: $0)
                                 }
                             }
-                            MessageConversionBadges(conversion: space.conversion(in: room, seq: message.seq), seq: message.seq)
+                            let effectiveConvs = space.effectiveConversions(in: room, seq: message.seq, server: timeline.conversions[message.seq] ?? [])
+                            MessageConversionBadges(items: effectiveConvs, seq: message.seq) { items in
+                                if items.count == 1, let only = items.first, only.kind != .orca, only.accessible, let targetId = only.targetId {
+                                    if only.kind == .note { openingNoteID = targetId }
+                                    else if let found = space.todos.first(where: { $0.id == targetId }) { openingTodoDraft = TodoDraft(found) }
+                                } else {
+                                    conversionDetail = items
+                                }
+                            }
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                          .background(message.seq == seq ? Color.wao.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
                          .id(message.seq)
@@ -261,6 +272,28 @@ struct HistoryContext: View {
         .fullScreenCover(item: $gallery) { group in
             ImageGallery(count: group.photos.count, selection: group.start) { index, selected in
                 ChatPhotoPage(photo: group.photos[index], room: room, selected: selected)
+            }
+        }
+        .sheet(isPresented: Binding(get: { conversionDetail != nil }, set: { if !$0 { conversionDetail = nil } })) {
+            ConversionDetailSheet(items: conversionDetail ?? [], onOpenNote: { openingNoteID = $0 }, onOpenTask: { id in
+                if let found = space.todos.first(where: { $0.id == id }) { openingTodoDraft = TodoDraft(found) }
+            })
+        }
+        .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
+            if let noteID = openingNoteID {
+                NavigationStack {
+                    NoteReader(id: noteID)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("关闭") { openingNoteID = nil } }
+                        }
+                }
+            }
+        }
+        .sheet(item: $openingTodoDraft) { draft in
+            PlannerEditor(title: "编辑任务", draft: draft) { value in
+                TodoFields(draft: value, latest: space.todos.first { $0.id == draft.id })
+            } save: { value in
+                _ = try await space.saveTodoLocalFirst(value)
             }
         }
         .environmentObject(audio).environmentObject(space.thumbnails)

@@ -15,7 +15,9 @@ struct MessageBubble: View {
     let action: (Action) -> Void
     enum Action { case edit, recall, collect, note, restore }
     let canRestore: Bool
-    let conversion: MessageConversion
+    let conversions: [MessageConversionItem]
+    let hasOwnTodo: Bool
+    var onSelectConversions: (([MessageConversionItem]) -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -103,12 +105,12 @@ struct MessageBubble: View {
                         Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
                         Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
                         Button { action(.collect) } label: {
-                            Label(conversion.hasTodo ? "已转待办" : "转任务",
-                                  systemImage: conversion.hasTodo ? "checkmark.circle.fill" : "checkmark.square")
-                        }.disabled(conversion.hasTodo)
+                            Label(hasOwnTodo ? "已转待办" : "转任务",
+                                  systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square")
+                        }.disabled(hasOwnTodo)
                         if !message.body.trimmed.isEmpty {
                             Button { action(.note) } label: {
-                                Label(conversion.hasNote ? "再次转小记" : "转小记", systemImage: "note.text")
+                                Label(conversions.contains(where: { $0.mine && $0.kind == .note }) ? "再次转小记" : "转小记", systemImage: "note.text")
                             }
                         }
                         if mine && message.canEdit {
@@ -126,7 +128,7 @@ struct MessageBubble: View {
                             }
                         }
                     }
-                    MessageConversionBadges(conversion: conversion, seq: message.seq)
+                    MessageConversionBadges(items: conversions, seq: message.seq, onSelect: onSelectConversions)
                     if !groups.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {

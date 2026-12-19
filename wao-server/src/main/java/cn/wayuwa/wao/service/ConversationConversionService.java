@@ -1,0 +1,600 @@
+package cn.wayuwa.wao.service;
+
+import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ForbiddenException;
+import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.domain.KbEntity;
+import cn.wayuwa.wao.dto.MessageConversionDto;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.DocMeta;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.RoomSeq;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.Row;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
+import cn.wayuwa.wao.mapper.ConversationMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper.Access;
+import cn.wayuwa.wao.mapper.KbMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+/**
+ * 聊天消息共享转存服务：统一存储、零 N+1 批量 hydration、实时 ACL 裁剪与脱敏白名单校验。
+ *
+ * <p>为避免循环依赖，本服务不注入 ConversationService、KnowledgeService 或 TaskService；
+ * 各写路径通过事务提交后的 ConversationConversionChangedEvent 驱动 ETag 失效与 SSE 推送。
+ */
+@Service
+public class ConversationConversionService {
+    private static final int MAX_BATCH_SEQS = 60;
+    private static final int MAX_TITLE_CHARS = 40;
+    private static final int MAX_ORCA_LABEL_CHARS = 24;
+    private static final String ABANDONED_STATUS = "已放弃";
+    private static final String REVOKED_STATUS = "revoked";
+    private static final String ACTIVE_STATUS = "active";
+
+    private static final Set<String> ALLOWED_KINDS = Set.of("note", "todo", "task", "orca");
+    private static final Set<String> TASK_KINDS = Set.of("todo", "task");
+    private static final Set<String> NOTE_KINDS = Set.of("note");
+    private static final Set<String> ORCA_STATUSES = Set.of("queued", "running", "succeeded", "failed");
+    private static final Set<String> META_ALLOWED_KEYS = Set.of("label", "errorCode");
+    private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+    private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
+    private static final Pattern FORBIDDEN_META_VALUE = Pattern.compile(
+            "(?i)(https?://|/users/|/home/|[a-z]:\\\\|bearer\\s+|sk-)");
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    private final ConversationMapper conversations;
+    private final ConversationConversionMapper conversions;
+    private final KbMapper kbs;
+    private final KnowledgeAccessService knowledgeAccess;
+    private final ProjectService projects;
+    private final ObjectMapper json;
+    private final ApplicationEventPublisher events;
+
+    public ConversationConversionService(
+            ConversationMapper conversations,
+            ConversationConversionMapper conversions,
+            KbMapper kbs,
+            KnowledgeAccessService knowledgeAccess,
+            ProjectService projects,
+            ObjectMapper json,
+            ApplicationEventPublisher events) {
+        this.conversations = conversations;
+        this.conversions = conversions;
+        this.kbs = kbs;
+        this.knowledgeAccess = knowledgeAccess;
+        this.projects = projects;
+        this.json = json;
+        this.events = events;
+    }
+
+    /** 仅在调用方已完成房间可见性校验后调用，零 N+1 批量裁剪返回当前成员可见的转存标识。 */
+    @Transactional(readOnly = true)
+    public List<MessageConversionDto> hydrateForPage(String viewer, String roomId, Collection<Long> seqs) {
+        if (viewer == null || viewer.isBlank() || roomId == null || roomId.isBlank() || seqs == null || seqs.isEmpty()) {
+            return List.of();
+        }
+        List<Long> validSeqs = seqs.stream().filter(s -> s != null && s > 0).distinct().toList();
+        if (validSeqs.isEmpty()) return List.of();
+        List<Row> rows = conversions.findByRoomAndSeqs(roomId, validSeqs);
+        if (rows == null || rows.isEmpty()) return List.of();
+
+        Set<String> noteIds = new LinkedHashSet<>();
+        Set<String> taskIds = new LinkedHashSet<>();
+        for (Row row : rows) {
+            if ("note".equals(row.kind())) noteIds.add(row.targetId());
+            else if (TASK_KINDS.contains(row.kind())) taskIds.add(row.targetId());
+        }
+
+        Map<String, DocMeta> docsById = new HashMap<>();
+        Map<String, KbEntity> kbsById = new HashMap<>();
+        if (!noteIds.isEmpty()) {
+            List<DocMeta> docs = conversions.selectDocMeta(noteIds);
+            Set<String> kbIds = new LinkedHashSet<>();
+            if (docs != null) {
+                for (DocMeta doc : docs) {
+                    if (doc != null && doc.deletedAt() == null) {
+                        docsById.put(doc.id(), doc);
+                        if (StringUtils.hasText(doc.kbId())) kbIds.add(doc.kbId());
+                    }
+                }
+            }
+            if (!kbIds.isEmpty()) {
+                List<KbEntity> loadedKbs = kbs.selectBatchIds(kbIds);
+                if (loadedKbs != null) {
+                    for (KbEntity kb : loadedKbs) {
+                        if (kb != null) kbsById.put(kb.getId(), kb);
+                    }
+                }
+            }
+        }
+
+        Map<String, TaskMeta> tasksById = new HashMap<>();
+        Set<String> visibleProjects = Set.of();
+        if (!taskIds.isEmpty()) {
+            List<TaskMeta> tasks = conversions.selectTaskMeta(taskIds);
+            if (tasks != null) {
+                for (TaskMeta task : tasks) {
+                    if (task != null && !ABANDONED_STATUS.equals(task.status())) {
+                        tasksById.put(task.id(), task);
+                    }
+                }
+            }
+            if (tasksById.values().stream().anyMatch(t -> StringUtils.hasText(t.projectId()))) {
+                Set<String> allowed = projects.visibleProjectIds(viewer);
+                visibleProjects = allowed == null ? Set.of() : allowed;
+            }
+        }
+
+        List<MessageConversionDto> result = new ArrayList<>(rows.size());
+        for (Row row : rows) {
+            boolean mine = Objects.equals(viewer, row.creatorId());
+            if ("note".equals(row.kind())) {
+                DocMeta doc = docsById.get(row.targetId());
+                if (doc == null) continue;
+                KbEntity kb = kbsById.get(doc.kbId());
+                boolean accessible = kb != null && knowledgeAccess.documentVisible(kb, doc.authorId(), viewer);
+                String route = accessible
+                        ? (KnowledgeAccessService.isNotes(kb)
+                                ? "/notes?note=" + doc.id()
+                                : "/kb/" + doc.kbId() + "?doc=" + doc.id())
+                        : null;
+                result.add(new MessageConversionDto(
+                        row.id(),
+                        row.seq(),
+                        "note",
+                        row.status(),
+                        row.creatorId(),
+                        row.creatorName(),
+                        mine,
+                        accessible,
+                        accessible ? doc.id() : null,
+                        accessible ? truncate(doc.title(), MAX_TITLE_CHARS) : null,
+                        null,
+                        route,
+                        null,
+                        row.createdAt(),
+                        row.updatedAt()));
+            } else if (TASK_KINDS.contains(row.kind())) {
+                TaskMeta task = tasksById.get(row.targetId());
+                if (task == null) continue;
+                boolean inProject = StringUtils.hasText(task.projectId());
+                String effectiveKind = inProject ? "task" : "todo";
+                boolean accessible = inProject
+                        ? visibleProjects.contains(task.projectId())
+                        : Objects.equals(viewer, task.ownerId());
+                String route = accessible
+                        ? (inProject
+                                ? "/projects/" + task.projectId() + "?task=" + task.id()
+                                : "/todo?task=" + task.id())
+                        : null;
+                result.add(new MessageConversionDto(
+                        row.id(),
+                        row.seq(),
+                        effectiveKind,
+                        row.status(),
+                        row.creatorId(),
+                        row.creatorName(),
+                        mine,
+                        accessible,
+                        accessible ? task.id() : null,
+                        accessible ? truncate(task.title(), MAX_TITLE_CHARS) : null,
+                        accessible ? task.status() : null,
+                        route,
+                        null,
+                        row.createdAt(),
+                        row.updatedAt()));
+            } else if ("orca".equals(row.kind())) {
+                result.add(new MessageConversionDto(
+                        row.id(),
+                        row.seq(),
+                        "orca",
+                        row.status(),
+                        row.creatorId(),
+                        row.creatorName(),
+                        mine,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        safeParseMeta(row.metaJson()),
+                        row.createdAt(),
+                        row.updatedAt()));
+            }
+        }
+        return result;
+    }
+
+    /** 按指定序号列表增量读取当前成员可见的转存标识（用于收到 SSE 事件后局部刷新）。 */
+    @Transactional(readOnly = true)
+    public List<MessageConversionDto> listForSeqs(String viewer, String roomId, List<Long> rawSeqs) {
+        Access access = requireAccess(viewer, roomId);
+        if (rawSeqs == null || rawSeqs.isEmpty()) return List.of();
+        List<Long> valid = normalizeSeqs(rawSeqs);
+        List<Long> visible = valid.stream()
+                .filter(seq -> seq > access.joinedSeq() && seq <= access.lastSeq())
+                .toList();
+        if (visible.isEmpty()) return List.of();
+        return hydrateForPage(viewer, roomId, visible);
+    }
+
+    /** 单条幂等登记转存记录。 */
+    @Transactional
+    public List<MessageConversionDto> record(
+            String actor,
+            String roomId,
+            long seq,
+            String kind,
+            String targetId,
+            String status,
+            Map<String, Object> meta) {
+        return recordBatch(actor, roomId, List.of(seq), kind, targetId, status, meta);
+    }
+
+    /** 批量幂等登记转存记录（如多选消息转同一小记或批量转任务）。 */
+    @Transactional
+    public List<MessageConversionDto> recordBatch(
+            String actor,
+            String roomId,
+            List<Long> rawSeqs,
+            String rawKind,
+            String rawTargetId,
+            String rawStatus,
+            Map<String, Object> rawMeta) {
+        Access access = requireAccess(actor, roomId);
+        List<Long> seqs = normalizeSeqs(rawSeqs);
+        if (seqs.isEmpty()) throw new BadRequestException("请选择至少一条消息");
+        for (Long seq : seqs) {
+            if (seq <= access.joinedSeq() || seq > access.lastSeq()) {
+                throw new NotFoundException("消息不可见");
+            }
+            if (!conversions.isMessageActive(roomId, seq)) {
+                throw new NotFoundException("消息已撤回或不存在");
+            }
+        }
+        String kind = normalizeKind(rawKind);
+        String targetId = normalizeTargetId(rawTargetId);
+        String canonicalKind = kind;
+        String status;
+        String metaJson = null;
+
+        if ("note".equals(kind)) {
+            DocMeta doc = findDoc(targetId);
+            if (doc == null || doc.deletedAt() != null) throw new NotFoundException("小记不存在或已删除");
+            KbEntity kb = kbs.selectById(doc.kbId());
+            if (kb == null || !knowledgeAccess.documentVisible(kb, doc.authorId(), actor)) {
+                throw new NotFoundException("小记不存在或无权访问");
+            }
+            status = ACTIVE_STATUS;
+            rejectNonEmptyMeta(rawMeta);
+        } else if (TASK_KINDS.contains(kind)) {
+            TaskMeta task = findTask(targetId);
+            if (task == null || ABANDONED_STATUS.equals(task.status())) throw new NotFoundException("任务不存在或已放弃");
+            boolean inProject = StringUtils.hasText(task.projectId());
+            if (inProject) {
+                if (!projects.visibleProjectIds(actor).contains(task.projectId())) {
+                    throw new NotFoundException("任务不存在或无权访问");
+                }
+                canonicalKind = "task";
+            } else {
+                if (!Objects.equals(actor, task.ownerId())) {
+                    throw new NotFoundException("任务不存在或无权访问");
+                }
+                canonicalKind = "todo";
+            }
+            status = ACTIVE_STATUS;
+            rejectNonEmptyMeta(rawMeta);
+        } else {
+            // orca
+            status = normalizeOrcaStatus(rawStatus, true);
+            metaJson = encodeSanitizedMeta(rawMeta);
+        }
+
+        for (Long seq : seqs) {
+            Row existing = findExistingForUpsert(roomId, seq, canonicalKind, targetId);
+            if (existing != null && !Objects.equals(existing.creatorId(), actor) && !REVOKED_STATUS.equals(existing.status())) {
+                throw new ForbiddenException("不能修改其他成员的转存记录");
+            }
+            String id = existing != null ? existing.id() : UUID.randomUUID().toString().replace("-", "");
+            conversions.upsert(id, roomId, seq, canonicalKind, actor, targetId, status, metaJson);
+        }
+        publish(roomId, seqs, "upsert", canonicalKind);
+        return hydrateForPage(actor, roomId, seqs);
+    }
+
+    /** 更新单条转存状态与白名单元数据（主要供 orca 状态更新使用）。 */
+    @Transactional
+    public MessageConversionDto update(
+            String actor,
+            String roomId,
+            long seq,
+            String conversionId,
+            String rawStatus,
+            Map<String, Object> rawMeta) {
+        Access access = requireAccess(actor, roomId);
+        if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
+        Row existing = conversions.findById(roomId, seq, conversionId);
+        if (existing == null || REVOKED_STATUS.equals(existing.status())) {
+            throw new NotFoundException("转存记录不存在");
+        }
+        if (!Objects.equals(actor, existing.creatorId())) {
+            throw new ForbiddenException("仅创建人可以更新此转存记录");
+        }
+        if (!"orca".equals(existing.kind())) {
+            throw new BadRequestException("仅 Orca 执行记录支持更新状态");
+        }
+        String nextStatus = rawStatus == null ? existing.status() : normalizeOrcaStatus(rawStatus, false);
+        String nextMetaJson = rawMeta == null ? existing.metaJson() : encodeSanitizedMeta(rawMeta);
+        conversions.updateStatusAndMeta(existing.id(), nextStatus, nextMetaJson);
+        publish(roomId, List.of(seq), "upsert", existing.kind());
+        return hydrateForPage(actor, roomId, List.of(seq)).stream()
+                .filter(item -> item.id().equals(existing.id()))
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("转存记录不存在"));
+    }
+
+    /** 撤销本人创建的转存标识（不删除目标小记/任务本身）。 */
+    @Transactional
+    public void revoke(String actor, String roomId, long seq, String conversionId) {
+        Access access = requireAccess(actor, roomId);
+        if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
+        Row existing = conversions.findById(roomId, seq, conversionId);
+        if (existing == null) throw new NotFoundException("转存记录不存在");
+        if (!Objects.equals(actor, existing.creatorId())) {
+            throw new ForbiddenException("仅创建人可以撤销此转存记录");
+        }
+        if (!REVOKED_STATUS.equals(existing.status())) {
+            conversions.revoke(existing.id());
+            publish(roomId, List.of(seq), "delete", existing.kind());
+        }
+    }
+
+    /** 供内部异步执行器按 (kind, targetId) 推进 Orca 等状态机并广播受影响房间。 */
+    @Transactional
+    public void updateByTarget(String rawKind, String rawTargetId, String rawStatus, Map<String, Object> rawMeta) {
+        String kind = normalizeKind(rawKind);
+        if (!"orca".equals(kind)) throw new BadRequestException("仅 Orca 执行记录支持按目标更新状态");
+        String targetId = normalizeTargetId(rawTargetId);
+        String nextStatus = REVOKED_STATUS.equals(rawStatus)
+                ? REVOKED_STATUS
+                : normalizeOrcaStatus(rawStatus, false);
+        String metaJson = rawMeta == null ? null : encodeSanitizedMeta(rawMeta);
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(List.of(kind), targetId);
+        if (affected == null || affected.isEmpty()) return;
+        conversions.updateStatusByTarget(kind, targetId, nextStatus, metaJson);
+        publishByRoomSeqs(affected, REVOKED_STATUS.equals(nextStatus) ? "delete" : "upsert", kind);
+    }
+
+    /** 消息撤回时同事务清空该消息全部转存记录。 */
+    @Transactional
+    public void clearForMessage(String roomId, long seq) {
+        int removed = conversions.deleteByMessage(roomId, seq);
+        if (removed > 0) {
+            publish(roomId, List.of(seq), "clear", null);
+        }
+    }
+
+    /** 任务硬删除时级联清理所有关联的 todo/task 转存记录并广播。 */
+    @Transactional
+    public void removeTaskTarget(String taskId) {
+        if (!StringUtils.hasText(taskId)) return;
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(TASK_KINDS, taskId);
+        if (affected == null || affected.isEmpty()) return;
+        conversions.deleteByKindsAndTarget(TASK_KINDS, taskId);
+        publishByRoomSeqs(affected, "delete", "task");
+    }
+
+    /** 任务状态、标题、负责人或所属项目变化时通知受影响会话失效并重算权限/类型。 */
+    public void notifyTaskChanged(String taskId) {
+        if (!StringUtils.hasText(taskId)) return;
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(TASK_KINDS, taskId);
+        if (affected == null || affected.isEmpty()) return;
+        publishByRoomSeqs(affected, "upsert", "task");
+    }
+
+    /** 小记彻底清除时级联清理并广播。 */
+    @Transactional
+    public void removeNoteTarget(String docId) {
+        if (!StringUtils.hasText(docId)) return;
+        removeNoteTargets(List.of(docId));
+    }
+
+    /** 批量小记彻底清除（如回收站清空文件夹或知识库）。 */
+    @Transactional
+    public void removeNoteTargets(Collection<String> docIds) {
+        if (docIds == null || docIds.isEmpty()) return;
+        List<String> valid = docIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (valid.isEmpty()) return;
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTargets(NOTE_KINDS, valid);
+        if (affected == null || affected.isEmpty()) return;
+        conversions.deleteByKindsAndTargets(NOTE_KINDS, valid);
+        publishByRoomSeqs(affected, "delete", "note");
+    }
+
+    public List<String> docIdsByKb(String kbId) {
+        List<String> ids = conversions.selectDocIdsByKb(kbId);
+        return ids == null ? List.of() : ids;
+    }
+
+    public List<String> docIdsByFolder(String folderId) {
+        List<String> ids = conversions.selectDocIdsByFolder(folderId);
+        return ids == null ? List.of() : ids;
+    }
+
+    /** 小记移入回收站、从回收站恢复、改标题或迁移知识库时通知受影响会话刷新。 */
+    public void notifyNoteChanged(String docId) {
+        if (!StringUtils.hasText(docId)) return;
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(NOTE_KINDS, docId);
+        if (affected == null || affected.isEmpty()) return;
+        publishByRoomSeqs(affected, "upsert", "note");
+    }
+
+    private Row findExistingForUpsert(String roomId, long seq, String canonicalKind, String targetId) {
+        Row exact = conversions.findByUnique(roomId, seq, canonicalKind, targetId);
+        if (exact != null) return exact;
+        if (TASK_KINDS.contains(canonicalKind)) {
+            String alt = "todo".equals(canonicalKind) ? "task" : "todo";
+            Row legacy = conversions.findByUnique(roomId, seq, alt, targetId);
+            if (legacy != null) return legacy;
+        }
+        return null;
+    }
+
+    private Access requireAccess(String memberId, String roomId) {
+        if (!StringUtils.hasText(memberId)) throw new ForbiddenException("请先登录");
+        Access access = conversations.access(roomId, memberId);
+        if (access == null) throw new NotFoundException("会话不存在或已退出");
+        return access;
+    }
+
+    private DocMeta findDoc(String id) {
+        List<DocMeta> docs = conversions.selectDocMeta(List.of(id));
+        return docs == null || docs.isEmpty() ? null : docs.get(0);
+    }
+
+    private TaskMeta findTask(String id) {
+        List<TaskMeta> tasks = conversions.selectTaskMeta(List.of(id));
+        return tasks == null || tasks.isEmpty() ? null : tasks.get(0);
+    }
+
+    private static List<Long> normalizeSeqs(List<Long> rawSeqs) {
+        if (rawSeqs == null || rawSeqs.isEmpty()) return List.of();
+        List<Long> unique = rawSeqs.stream().filter(s -> s != null && s > 0).distinct().sorted().toList();
+        if (unique.size() > MAX_BATCH_SEQS) throw new BadRequestException("单次最多处理 " + MAX_BATCH_SEQS + " 条消息");
+        return unique;
+    }
+
+    private static String normalizeKind(String rawKind) {
+        String kind = rawKind == null ? "" : rawKind.trim().toLowerCase(Locale.ROOT);
+        if ("material".equals(kind) || "agenda".equals(kind)) {
+            throw new BadRequestException("该转存类型暂未开放登记");
+        }
+        if (!ALLOWED_KINDS.contains(kind)) {
+            throw new BadRequestException("不支持的转存类型");
+        }
+        return kind;
+    }
+
+    private static String normalizeTargetId(String rawTargetId) {
+        String targetId = rawTargetId == null ? "" : rawTargetId.trim();
+        if (!SAFE_TARGET_ID.matcher(targetId).matches()) {
+            throw new BadRequestException("转存目标标识无效");
+        }
+        return targetId;
+    }
+
+    private static String normalizeOrcaStatus(String rawStatus, boolean allowDefault) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            if (allowDefault) return "queued";
+            throw new BadRequestException("状态不能为空");
+        }
+        String status = rawStatus.trim().toLowerCase(Locale.ROOT);
+        if (!ORCA_STATUSES.contains(status)) {
+            throw new BadRequestException("不支持的 Orca 执行状态");
+        }
+        return status;
+    }
+
+    private static void rejectNonEmptyMeta(Map<String, Object> meta) {
+        if (meta != null && !meta.isEmpty()) {
+            throw new BadRequestException("仅 Orca 执行记录允许携带扩展状态字段");
+        }
+    }
+
+    private String encodeSanitizedMeta(Map<String, Object> rawMeta) {
+        if (rawMeta == null || rawMeta.isEmpty()) return null;
+        Map<String, Object> sanitized = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : rawMeta.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !META_ALLOWED_KEYS.contains(key)) {
+                throw new BadRequestException("转存元数据包含不允许的字段：" + key);
+            }
+            Object rawValue = entry.getValue();
+            if (rawValue == null) continue;
+            if (!(rawValue instanceof String str)) {
+                throw new BadRequestException("转存元数据字段仅支持文本：" + key);
+            }
+            String value = str.trim();
+            if (value.isEmpty()) continue;
+            if (FORBIDDEN_META_VALUE.matcher(value).find()) {
+                throw new BadRequestException("转存元数据不得包含链接、本机路径或密钥信息");
+            }
+            if ("label".equals(key)) {
+                sanitized.put("label", truncate(value, MAX_ORCA_LABEL_CHARS));
+            } else if ("errorCode".equals(key)) {
+                if (!SAFE_ERROR_CODE.matcher(value).matches()) {
+                    throw new BadRequestException("错误代码格式无效");
+                }
+                sanitized.put("errorCode", value);
+            }
+        }
+        if (sanitized.isEmpty()) return null;
+        try {
+            return json.writeValueAsString(sanitized);
+        } catch (Exception ex) {
+            throw new IllegalStateException("转存元数据序列化失败", ex);
+        }
+    }
+
+    private Map<String, Object> safeParseMeta(String metaJson) {
+        if (!StringUtils.hasText(metaJson)) return null;
+        try {
+            Map<String, Object> raw = json.readValue(metaJson, MAP_TYPE);
+            if (raw == null || raw.isEmpty()) return null;
+            Map<String, Object> filtered = new LinkedHashMap<>();
+            for (String key : META_ALLOWED_KEYS) {
+                Object val = raw.get(key);
+                if (val instanceof String str && !str.isBlank() && !FORBIDDEN_META_VALUE.matcher(str).find()) {
+                    filtered.put(key, "label".equals(key) ? truncate(str.trim(), MAX_ORCA_LABEL_CHARS) : str.trim());
+                }
+            }
+            return filtered.isEmpty() ? null : Collections.unmodifiableMap(filtered);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String truncate(String text, int maxChars) {
+        if (text == null) return null;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return "";
+        int codePointCount = trimmed.codePointCount(0, trimmed.length());
+        if (codePointCount <= maxChars) return trimmed;
+        return trimmed.substring(0, trimmed.offsetByCodePoints(0, maxChars));
+    }
+
+    private void publish(String roomId, List<Long> seqs, String action, String kind) {
+        if (events == null || roomId == null || seqs == null || seqs.isEmpty()) return;
+        events.publishEvent(new ConversationConversionChangedEvent(
+                roomId, List.copyOf(seqs), action, kind, System.currentTimeMillis()));
+    }
+
+    private void publishByRoomSeqs(List<RoomSeq> items, String action, String kind) {
+        Map<String, List<Long>> byRoom = items.stream()
+                .collect(Collectors.groupingBy(
+                        RoomSeq::roomId,
+                        LinkedHashMap::new,
+                        Collectors.mapping(RoomSeq::seq, Collectors.toList())));
+        for (Map.Entry<String, List<Long>> entry : byRoom.entrySet()) {
+            publish(entry.getKey(), entry.getValue().stream().distinct().sorted().toList(), action, kind);
+        }
+    }
+}

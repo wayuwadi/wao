@@ -16,6 +16,7 @@ import { useDataStore } from '@/stores/data'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
+import MessageConversionBadges from './MessageConversionBadges.vue'
 import { copyText } from '@/utils/clipboard'
 import { copyImageWithToast } from '@/utils/imageClipboard'
 import type { ContextAction } from '@/types/contextAction'
@@ -108,6 +109,7 @@ function quoteThumbSrc(seq: number, idx = 0) {
 const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
   pageAttachments = ref<im.MessageAttachment[]>([...(cached?.page.attachments ?? [])]),
+  pageConversions = ref<im.MessageConversion[]>([...(cached?.page.conversions ?? [])]),
   ready = ref(!!cached),
   issue = ref(''),
   failure = ref('')
@@ -1025,6 +1027,10 @@ function onOrcaSent(result: OrcaSendResult) {
     targetId: result.handoffId,
     botName,
     status: 'queued',
+  }).then((res) => {
+    if (res.synced && active()) {
+      void store.refreshRoomConversions(id, payload.seqs)
+    }
   })
   toast(`已转交 ${botName}`, 'ri-checkbox-circle-line', {
     duration: 6000,
@@ -1407,11 +1413,15 @@ function placeTools(event?: Event) {
   if (!line) return
   const tools = line.querySelector<HTMLElement>('.im-hover-tools')
   if (!tools || !tools.offsetWidth) return
+  const convRail = line.querySelector<HTMLElement>('.im-conv-rail')
+  const sideBadgeWidth =
+    convRail && getComputedStyle(convRail).position === 'absolute' ? convRail.offsetWidth : 0
   const rect = list.getBoundingClientRect()
   const pos = chatToolPlacement(
     { left: rect.left, right: rect.left + list.clientWidth, top: rect.top, bottom: rect.bottom },
     line.getBoundingClientRect(), tools.getBoundingClientRect(),
     !!line.closest('.own'), !!line.querySelector('.im-receipt, .im-send-status'), !!line.querySelector('.chat-message-card'),
+    sideBadgeWidth,
   )
   tools.style.setProperty('--tools-left', pos.left + 'px')
   tools.style.setProperty('--tools-top', pos.top + 'px')
@@ -1537,8 +1547,9 @@ function pageContentSignature(
   msgs: im.Message[],
   reacts: im.Reaction[],
   atts: im.MessageAttachment[],
+  convs: im.MessageConversion[] = [],
 ): string {
-  return JSON.stringify([msgs, reacts, atts])
+  return JSON.stringify([msgs, reacts, atts, convs])
 }
 let lastRenderedPageSignature = ''
 
@@ -1583,12 +1594,16 @@ async function reload() {
       ...pageAttachments.value.filter((a) => !gap && a.seq < first),
       ...(page.attachments ?? []),
     ]
+    const nextConversions = [
+      ...pageConversions.value.filter((c) => !gap && c.seq < first),
+      ...(page.conversions ?? []),
+    ]
     const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
       minSeq: keep.length ? first : 0,
       maxSeq: page.messages[page.messages.length - 1]?.seq,
       isLatest: before === undefined,
     })
-    const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments)
+    const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments, nextConversions)
     if (ready.value && nextSignature === lastRenderedPageSignature && !advanceTo) {
       outbox.reconcile(id, page.messages)
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
@@ -1598,10 +1613,11 @@ async function reload() {
     }
     void store.warmRoomImages(id, page)
     if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
-    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions })
+    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: page.conversions ?? [] })
     rows.value = nextRows
     reactions.value = nextReactions
     pageAttachments.value = nextAttachments
+    pageConversions.value = nextConversions
     lastRenderedPageSignature = nextSignature
     outbox.reconcile(id, page.messages)
     if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
@@ -1632,6 +1648,7 @@ async function reload() {
         store.forgetPage(id)
         reactions.value = []
         pageAttachments.value = []
+        pageConversions.value = []
         rows.value = []
         lastRenderedPageSignature = ''
         summary.value = ''
@@ -1656,7 +1673,8 @@ async function history() {
     rows.value.unshift(...page.messages)
     reactions.value.unshift(...page.reactions)
     if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
-    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value)
+    if (page.conversions?.length) pageConversions.value.unshift(...page.conversions)
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value)
     hasOlder.value = page.messages.length === 60 && page.messages[0]!.seq > props.room.joinedSeq + 1
     await nextTick()
     if (el) {
@@ -2081,11 +2099,18 @@ async function recallMessage(message: im.Message, pending?: Outgoing) {
     if (!active()) return
     messageMenu.value?.close()
     const updated = store.applyRecalls(props.room, {
-      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value,
+      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value, conversions: pageConversions.value,
     })
     rows.value = updated.messages
     reactions.value = updated.reactions
     pageAttachments.value = updated.attachments ?? []
+    pageConversions.value = updated.conversions ?? []
+    lastRenderedPageSignature = pageContentSignature(
+      rows.value,
+      reactions.value,
+      pageAttachments.value,
+      pageConversions.value,
+    )
     selected.value = selected.value.filter(s => s !== seq)
   } catch (e) {
     if (pending) outbox.clearPendingRecall(pending.draft.nonce)
@@ -2222,27 +2247,92 @@ async function organize() {
     thinking.value = false
   }
 }
+const conversionsBySeq = computed(() => {
+  const map = new Map<number, im.MessageConversion[]>()
+  for (const item of pageConversions.value) {
+    if (item.status === 'revoked') continue
+    const list = map.get(item.seq) ?? []
+    list.push(item)
+    map.set(item.seq, list)
+  }
+  return map
+})
+
+function mergeLocalConversions(seqs: number[], items: im.MessageConversion[]) {
+  const seqSet = new Set(seqs)
+  pageConversions.value = [
+    ...pageConversions.value.filter((item) => !seqSet.has(item.seq)),
+    ...items.filter((item) => seqSet.has(item.seq)),
+  ]
+  lastRenderedPageSignature = pageContentSignature(
+    rows.value,
+    reactions.value,
+    pageAttachments.value,
+    pageConversions.value,
+  )
+  store.applyRoomConversions(id, seqs, items)
+}
+
+function openConversionTarget(item: im.MessageConversion) {
+  if (!item.accessible || !item.targetRoute) return
+  const icon = item.kind === 'note' ? 'ri-sticky-note-line' : 'ri-checkbox-circle-line'
+  messageLinks.openSidebar({
+    kind: 'workspace',
+    path: item.targetRoute,
+    title: item.targetTitle || (item.kind === 'note' ? '小记' : item.kind === 'task' ? '项目任务' : '个人待办'),
+    icon,
+  })
+}
+
+watch(
+  () => store.conversionSignal,
+  (signal) => {
+    if (!signal || signal.roomId !== id) return
+    const seqSet = new Set(signal.seqs)
+    pageConversions.value = [
+      ...pageConversions.value.filter((item) => !seqSet.has(item.seq)),
+      ...signal.items.filter((item) => seqSet.has(item.seq)),
+    ]
+    lastRenderedPageSignature = pageContentSignature(
+      rows.value,
+      reactions.value,
+      pageAttachments.value,
+      pageConversions.value,
+    )
+  },
+)
+
 // 复用任务写入队列。未确认的写入只重试原任务，避免弱网重复添加。
 const inboxTasks = new Map<string, string>()
 async function toInbox(messages: im.Message[]) {
   if (busy.value || !active() || !messages.length || messages.some(m => m.recalled || m.seq <= 0)) return
   const key = selectionKey(messages)
+  const seqs = messages.map((m) => m.seq)
   const firstFile = (m: im.Message) => messageAttachmentsFor(m)[0]?.fileName
   const title = Array.from((messages[0]!.body.trim() || firstFile(messages[0]!) || '附件').split(/\r?\n/)[0]!).slice(0, 80).join('')
   const desc = messages.map(m => [m.author + ' · ' + m.createdAt, m.body, firstFile(m)].filter(Boolean).join('\n')).join('\n\n')
   busy.value = true
   failure.value = ''
   try {
-    const previous = inboxTasks.get(key)
-    if (previous && data.taskById(previous)) {
-      if (data.taskSaveState(previous) !== 'saved') await data.flushTask(previous)
+    let taskId = inboxTasks.get(key)
+    if (taskId && data.taskById(taskId)) {
+      if (data.taskSaveState(taskId) !== 'saved') await data.flushTask(taskId)
       if (!active()) return
-      if (data.taskSaveState(previous) !== 'saved') throw new Error('任务尚未同步，请在收集箱重试')
+      if (data.taskSaveState(taskId) !== 'saved') throw new Error('任务尚未同步，请在收集箱重试')
     } else {
       const result = await data.addTask({ title, desc, owner: me, project: '', pr: 'P2', due: '' })
       if (!active()) return
-      inboxTasks.set(key, result.task.id)
+      taskId = result.task.id
+      inboxTasks.set(key, taskId)
       if (!result.persisted) throw new Error('任务尚未同步，请在收集箱重试')
+    }
+    if (taskId) {
+      try {
+        const updated = await im.recordConversionsBatch(id, { seqs, kind: 'todo', targetId: taskId })
+        if (active()) mergeLocalConversions(seqs, updated)
+      } catch {
+        // 任务已创建成功，标识登记失败不误报任务未创建，由用户重试或后续同步。
+      }
     }
     choosing.value = false
     selected.value = []
@@ -2259,6 +2349,7 @@ async function save() {
     failure.value = '选中的消息已变化，请重新核对原文再保存'
     return
   }
+  const seqs = chosen.value.map((m) => m.seq).filter((seq) => seq > 0)
   busy.value = true
   failure.value = ''
   try {
@@ -2268,12 +2359,21 @@ async function save() {
       noteId.value,
       undefined,
       undefined,
-      { autoTitle: false, autoImage: false, autoPolish: false, autoPolishDisabled: true },
+      {
+        autoTitle: false,
+        autoImage: false,
+        autoPolish: false,
+        autoPolishDisabled: true,
+        ...(seqs.length ? { sourceConversation: { roomId: id, seqs } } : {}),
+      },
     )
     if (key && active()) {
       saved.value = true
       noteDrafts.remove(noteSelection)
       draftChanged.value = false
+      if (seqs.length) {
+        void store.refreshRoomConversions(id, seqs)
+      }
       toast('已存为小记')
     }
   } catch (e) {
@@ -2325,7 +2425,8 @@ watch(
     rows.value = [...entry.page.messages]
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
-    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value)
+    pageConversions.value = [...(entry.page.conversions ?? [])]
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value)
     hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
     outbox.reconcile(id, entry.page.messages)
     ready.value = true
@@ -2642,6 +2743,12 @@ onBeforeUnmount(() => {
                   :title="pending.status === 'queued' ? '等待发送' : '发送中'">
                   <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
                 </span>
+                <MessageConversionBadges
+                  v-if="!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length"
+                  :items="conversionsBySeq.get(m.seq)!"
+                  :has-receipt="mine(m) && people.some(p => p.memberId !== me && p.joinedSeq < m.seq)"
+                  @open="openConversionTarget"
+                />
                 <div v-if="!isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"

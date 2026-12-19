@@ -135,6 +135,20 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
+        .task(id: "\(phase == .active)-\(session.network.isOnline)-events") {
+            guard phase == .active && session.network.isOnline else { return }
+            var backoff = 2.0
+            while !Task.isCancelled {
+                let started = Date()
+                for await event in workspace.api.conversationEvents() {
+                    if Task.isCancelled { break }
+                    await workspace.handleConversationEvent(event)
+                }
+                if Date().timeIntervalSince(started) > 10 { backoff = 2.0 }
+                try? await Task.sleep(for: .seconds(backoff))
+                backoff = min(backoff * 1.5, 15.0)
+            }
+        }
     }
 }
 

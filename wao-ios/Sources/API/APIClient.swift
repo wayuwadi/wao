@@ -205,6 +205,88 @@ actor APIClient {
     func read(_ room: String, through seq: Int) async throws {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
     }
+
+    func conversions(in room: String, seqs: [Int]) async throws -> [MessageConversionItem] {
+        let valid = seqs.filter { $0 > 0 }
+        guard !valid.isEmpty else { return [] }
+        let query = valid.map(String.init).joined(separator: ",")
+        return try await get("/api/conversations/\(room)/conversions?seqs=\(query)")
+    }
+
+    @discardableResult
+    func recordConversion(room: String, seq: Int, kind: ConversionKind, targetId: String) async throws -> [MessageConversionItem] {
+        struct Payload: Encodable { let kind, targetId: String }
+        return try await send("/api/conversations/\(room)/messages/\(seq)/conversions",
+                              method: .post,
+                              body: Payload(kind: kind.rawValue, targetId: targetId))
+    }
+
+    struct ConversationEvent: Equatable {
+        let roomId: String
+        let seqs: [Int]
+    }
+
+    func conversationEvents() -> AsyncStream<ConversationEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                guard !closed, let url = URL(string: "/api/conversations/events", relativeTo: baseURL),
+                      url.host == baseURL.host, url.scheme == "https" else {
+                    continuation.finish()
+                    return
+                }
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+                request.httpMethod = HTTPMethod.get.rawValue
+                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                do {
+                    let (bytes, response) = try await session.bytes(for: request, delegate: guardRedirect)
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.finish()
+                        return
+                    }
+                    if http.statusCode == 401 {
+                        let callback = onExpired
+                        invalidate()
+                        await callback?()
+                        continuation.finish()
+                        return
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        continuation.finish()
+                        return
+                    }
+                    var currentEvent = ""
+                    var currentData = ""
+                    struct RawPayload: Decodable { let roomId: String?; let seq: Int?; let seqs: [Int]? }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled || closed { break }
+                        if line.isEmpty {
+                            if currentEvent == "conversion_changed",
+                               let data = currentData.data(using: .utf8),
+                               let decoded = try? JSONDecoder().decode(RawPayload.self, from: data),
+                               let roomId = decoded.roomId, !roomId.isEmpty {
+                                let seqs = decoded.seqs ?? decoded.seq.map { [$0] } ?? []
+                                let valid = seqs.filter { $0 > 0 }
+                                if !valid.isEmpty {
+                                    continuation.yield(ConversationEvent(roomId: roomId, seqs: valid))
+                                }
+                            }
+                            currentEvent = ""
+                            currentData = ""
+                        } else if line.hasPrefix("event:") {
+                            currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data:") {
+                            currentData += line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        }
+                    }
+                } catch {
+                    // Disconnect falls back to polling and reconnect loop in RootView.
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
     func react(_ room: String, seq: Int, emoji: String, active: Bool) async throws {
         guard let encoded = emoji.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
             throw APIError.invalidConfiguration

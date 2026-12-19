@@ -71,6 +71,11 @@
   --wao-area-finance: #7a5cc6;
   --wao-area-growth: #c05d8e;
 
+  /* 聊天消息转存标识（Orca 语义色） */
+  --wao-conv-orca-fg: #14748a;
+  --wao-conv-orca-bg: #e7f5f8;
+  --wao-conv-orca-line: #bce2eb;
+
   /* 优先级色（复用语义对） */
   --wao-p0: #d65454;
   --wao-p0-bg: #fbebeb;
@@ -450,6 +455,11 @@
   --wao-area-family: #d4a34d;
   --wao-area-finance: #9678e0;
   --wao-area-growth: #d47aa3;
+
+  /* 深色聊天消息转存标识（Orca 语义色） */
+  --wao-conv-orca-fg: #6bd3ea;
+  --wao-conv-orca-bg: #122d36;
+  --wao-conv-orca-line: #215262;
 
   /* 优先级色 */
   --wao-p0: #e86e6e;

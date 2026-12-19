@@ -195,6 +195,8 @@ public class KnowledgeService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private DrawingFileService drawingFiles;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ConversationConversionService conversationConversions;
 
     private final KbGroupMapper groupMapper;
     private final KbMapper kbMapper;
@@ -980,9 +982,13 @@ public class KnowledgeService {
             Boolean replay = noteOriginal == null ? null : noteOriginal.matchesCreation(author,id,req);
             if (replay != null) {
                 if (!replay) throw new BadRequestException("小记文档 id 已被占用");
+                registerSourceConversation(author, existing.getId(), req.sourceConversation());
                 return toDto(existing);
             }
-            if (Boolean.TRUE.equals(req.createOnly())) return toDto(existing);
+            if (Boolean.TRUE.equals(req.createOnly())) {
+                registerSourceConversation(author, existing.getId(), req.sourceConversation());
+                return toDto(existing);
+            }
             List<DocBlockDto> blocks = req.blocks() == null ? List.of() : req.blocks();
             RichDocContentDto content = req.content() == null ? null : checkedRichContent(req.content());
             String title = blankOr(req.title(), titleFrom(content, blocks));
@@ -998,6 +1004,7 @@ public class KnowledgeService {
             if (changed) {
                 throw new BadRequestException("小记文档 id 已被占用");
             }
+            registerSourceConversation(author, existing.getId(), req.sourceConversation());
             return toDto(existing);
         }
         KbEntity kb = notesKb();
@@ -1008,7 +1015,16 @@ public class KnowledgeService {
                 author, blocks, content, List.of(), tags, Boolean.TRUE.equals(req.systemGenerated()),
                 Boolean.TRUE.equals(req.autoPolishDisabled()));
         if (noteOriginal != null) noteOriginal.recordCreation(author,id,req);
+        registerSourceConversation(author, doc.id(), req.sourceConversation());
         return noteSaved(doc,author,req.title(),req,true);
+    }
+
+    private void registerSourceConversation(String author, String docId, CreateNoteRequest.SourceConversation source) {
+        if (conversationConversions == null || source == null || !StringUtils.hasText(source.roomId())
+                || source.seqs() == null || source.seqs().isEmpty()) {
+            return;
+        }
+        conversationConversions.recordBatch(author, source.roomId().trim(), source.seqs(), "note", docId, "active", null);
     }
 
     /** 保留历史存储目录，实际授权始终使用每篇小记的作者。 */
@@ -1570,6 +1586,9 @@ public class KnowledgeService {
             if (req.autoPolishDisabled() && noteAiManaged != null) noteAiManaged.disableAutoPolish(id, actor);
         }
         discoverySaved(e, origin);
+        if (conversationConversions != null && contentChanged) {
+            conversationConversions.notifyNoteChanged(id);
+        }
         DocDto saved=toDto(e);
         if(noteOriginal!=null&&!NoteAiManagedService.derived())noteOriginal.appliedInputs(noteActor(),saved,req.sourceInputIds());
         saved=noteSaved(saved,noteActor(),req.title(),null);
@@ -1715,6 +1734,7 @@ public class KnowledgeService {
         d.setCascadeDel(cascade);
         docMapper.markDeleted(d.getId(), now, memberId, cascade);
         if (d.getDrawingId() != null) drawingFiles.revokeShares(d.getDrawingId(), now);
+        if (conversationConversions != null) conversationConversions.notifyNoteChanged(d.getId());
         discoverySaved(d, "REMOVED");
     }
 
@@ -1847,6 +1867,7 @@ public class KnowledgeService {
         d.setDeletedBy(null);
         d.setCascadeDel(false);
         docMapper.clearDeleted(d.getId());
+        if (conversationConversions != null) conversationConversions.notifyNoteChanged(d.getId());
         discoverySaved(d, "RESTORED");
     }
 
@@ -1861,6 +1882,9 @@ public class KnowledgeService {
         checkTrashAccess(type, id);
         switch (type) {
             case "kb" -> {
+                if (conversationConversions != null) {
+                    conversationConversions.removeNoteTargets(conversationConversions.docIdsByKb(id));
+                }
                 if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefsByKb(id);
                 docMapper.deleteDocLinksByKb(id);
                 docMapper.delete(new LambdaQueryWrapper<DocEntity>().eq(DocEntity::getKbId, id));
@@ -1868,12 +1892,16 @@ public class KnowledgeService {
                 kbMapper.deleteById(id);
             }
             case "folder" -> {
+                if (conversationConversions != null) {
+                    conversationConversions.removeNoteTargets(conversationConversions.docIdsByFolder(id));
+                }
                 if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefsByFolder(id);
                 docMapper.deleteDocLinksByFolder(id);
                 docMapper.delete(new LambdaQueryWrapper<DocEntity>().eq(DocEntity::getFolderId, id));
                 folderMapper.deleteById(id);
             }
             case "doc" -> {
+                if (conversationConversions != null) conversationConversions.removeNoteTarget(id);
                 if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefs(id);
                 docMapper.deleteDocLinks(id);
                 docMapper.deleteById(id);

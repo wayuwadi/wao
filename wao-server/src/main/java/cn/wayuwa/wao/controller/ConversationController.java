@@ -51,6 +51,8 @@ public class ConversationController {
     private ImagePreviewCache sharedPreviewCache;
     @org.springframework.beans.factory.annotation.Autowired
     private TaskService tasks;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.ConversationConversionService conversions;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls, ConversationPresence presence) {
@@ -675,6 +677,72 @@ public class ConversationController {
     public ApiResponse<Void> change(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
                                     @RequestBody Change input) {
         service.change(actor(request), id, seq, input);
+        return ApiResponse.ok(null);
+    }
+
+    public record RecordConversionRequest(String kind, String targetId, String status, Map<String, Object> meta) {}
+    public record BatchConversionRequest(List<Long> seqs, String kind, String targetId, String status, Map<String, Object> meta) {}
+    public record UpdateConversionRequest(String status, Map<String, Object> meta) {}
+
+    private cn.wayuwa.wao.service.ConversationConversionService requireConversions() {
+        if (conversions == null) throw new IllegalStateException("转存标识服务未初始化");
+        return conversions;
+    }
+
+    @GetMapping("/{id}/conversions")
+    public ApiResponse<List<cn.wayuwa.wao.dto.MessageConversionDto>> listConversions(
+            HttpServletRequest request, @PathVariable String id,
+            @RequestParam(defaultValue = "") String seqs) {
+        String me = actor(request);
+        List<Long> parsed = new ArrayList<>();
+        if (seqs != null && !seqs.isBlank()) {
+            for (String token : seqs.split(",")) {
+                String trimmed = token.trim();
+                if (trimmed.isEmpty()) continue;
+                try {
+                    long seq = Long.parseLong(trimmed);
+                    if (seq > 0) parsed.add(seq);
+                } catch (NumberFormatException ignored) {
+                    throw new BadRequestException("消息序号无效");
+                }
+            }
+        }
+        return ApiResponse.ok(requireConversions().listForSeqs(me, id, parsed));
+    }
+
+    @PostMapping("/{id}/messages/{seq}/conversions")
+    public ApiResponse<List<cn.wayuwa.wao.dto.MessageConversionDto>> recordConversion(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @RequestBody RecordConversionRequest input) {
+        String me = actor(request);
+        return ApiResponse.ok(requireConversions().record(
+                me, id, seq, input.kind(), input.targetId(), input.status(), input.meta()));
+    }
+
+    @PostMapping("/{id}/conversions/batch")
+    public ApiResponse<List<cn.wayuwa.wao.dto.MessageConversionDto>> recordConversionsBatch(
+            HttpServletRequest request, @PathVariable String id,
+            @RequestBody BatchConversionRequest input) {
+        String me = actor(request);
+        return ApiResponse.ok(requireConversions().recordBatch(
+                me, id, input.seqs(), input.kind(), input.targetId(), input.status(), input.meta()));
+    }
+
+    @PatchMapping("/{id}/messages/{seq}/conversions/{conversionId}")
+    public ApiResponse<cn.wayuwa.wao.dto.MessageConversionDto> updateConversion(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @PathVariable String conversionId, @RequestBody UpdateConversionRequest input) {
+        String me = actor(request);
+        return ApiResponse.ok(requireConversions().update(
+                me, id, seq, conversionId, input.status(), input.meta()));
+    }
+
+    @DeleteMapping("/{id}/messages/{seq}/conversions/{conversionId}")
+    public ApiResponse<Void> deleteConversion(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @PathVariable String conversionId) {
+        String me = actor(request);
+        requireConversions().revoke(me, id, seq, conversionId);
         return ApiResponse.ok(null);
     }
 

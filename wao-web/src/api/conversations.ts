@@ -95,10 +95,29 @@ export interface Reaction {
   memberId: string
   emoji: string
 }
+export type ConversionKind = 'note' | 'todo' | 'task' | 'orca' | string
+export interface MessageConversion {
+  id: string
+  seq: number
+  kind: ConversionKind
+  status: string
+  creatorId: string
+  creatorName: string
+  mine: boolean
+  accessible: boolean
+  targetId?: string | null
+  targetTitle?: string | null
+  targetStatus?: string | null
+  targetRoute?: string | null
+  meta?: Record<string, string> | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
 export interface Page {
   messages: Message[]
   reactions: Reaction[]
   attachments?: MessageAttachment[]
+  conversions?: MessageConversion[]
 }
 export interface Settings {
   pinned?: boolean
@@ -300,6 +319,27 @@ export async function readConversationFile(url: string, signal: AbortSignal): Pr
 }
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
+export const fetchConversions = (id: string, seqs: number[]) =>
+  data<MessageConversion[]>(
+    http.get(path + '/' + id + '/conversions', { params: { seqs: seqs.join(',') } }),
+  )
+export const recordConversion = (
+  id: string,
+  seq: number,
+  input: { kind: ConversionKind; targetId: string; status?: string; meta?: Record<string, string> },
+) => data<MessageConversion[]>(http.post(path + '/' + id + '/messages/' + seq + '/conversions', input))
+export const recordConversionsBatch = (
+  id: string,
+  input: { seqs: number[]; kind: ConversionKind; targetId: string; status?: string; meta?: Record<string, string> },
+) => data<MessageConversion[]>(http.post(path + '/' + id + '/conversions/batch', input))
+export const updateConversion = (
+  id: string,
+  seq: number,
+  conversionId: string,
+  input: { status?: string; meta?: Record<string, string> },
+) => data<MessageConversion>(http.patch(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId, input))
+export const deleteConversion = (id: string, seq: number, conversionId: string) =>
+  data<void>(http.delete(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId))
 export function change(
   id: string,
   m: Message,

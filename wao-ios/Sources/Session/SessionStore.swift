@@ -189,6 +189,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
+    @Published private(set) var conversionEventTick = 0
+    @Published private(set) var lastConversionEvent: APIClient.ConversationEvent?
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -430,12 +432,167 @@ final class Workspace: ObservableObject {
     }
 
     func collectMessageToTodo(_ message: Message, in room: String) async throws -> String {
-        let existing = conversion(in: room, seq: message.seq)
-        if existing.hasTodo { return "已转待办" }
-        let draft = TodoDraft.fromMessage(message)
+        if hasOwnTodo(in: room, seq: message.seq, server: timelines[room]?.conversions[message.seq] ?? []) {
+            return "已转待办"
+        }
+        let draft = TodoDraft.fromMessage(message, room: room)
         let synced = try await saveTodoLocalFirst(draft)
         markConvertedToTodo(room: room, seq: message.seq, todoId: draft.id)
+        if synced {
+            await pushConversion(room: room, seq: message.seq, kind: .todo, targetId: draft.id)
+        }
         return synced ? "任务已添加到我的收集箱" : "已转待办并保存本机，联网后自动同步"
+    }
+
+    func pushConversion(room: String, seq: Int, kind: ConversionKind, targetId: String) async {
+        guard network.isOnline, !room.isEmpty, seq > 0, !targetId.isEmpty else { return }
+        guard let updated = try? await api.recordConversion(room: room, seq: seq, kind: kind, targetId: targetId) else { return }
+        applyServerConversions(updated, in: room, for: [seq])
+    }
+
+    func applyServerConversions(_ items: [MessageConversionItem], in room: String, for seqs: [Int]) {
+        guard var timeline = cachedTimeline(room) else { return }
+        timeline.applyConversions(items, for: seqs)
+        storeTimeline(timeline, in: room)
+        lastConversionEvent = APIClient.ConversationEvent(roomId: room, seqs: seqs)
+        conversionEventTick += 1
+    }
+
+    func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
+        guard network.isOnline else { return }
+        if let fetched = try? await api.conversions(in: event.roomId, seqs: event.seqs) {
+            applyServerConversions(fetched, in: event.roomId, for: event.seqs)
+        } else {
+            lastConversionEvent = event
+            conversionEventTick += 1
+        }
+    }
+
+    func effectiveConversions(in room: String, seq: Int, server: [MessageConversionItem]) -> [MessageConversionItem] {
+        var merged = server.filter { $0.isVisible }
+        let knownTargets = Set(merged.compactMap(\.targetId))
+        var seenOwnKinds = Set(merged.filter(\.mine).map(\.kind))
+        for op in pendingSyncOps where op.isOverlayActive {
+            switch op.kind {
+            case .saveTodo(let draft) where draft.sourceRoom == room && draft.sourceSeq == seq:
+                guard !knownTargets.contains(draft.id) else { continue }
+                merged.append(MessageConversionItem(
+                    id: "local-todo-" + draft.id,
+                    seq: seq,
+                    kind: .todo,
+                    status: "active",
+                    creatorId: me,
+                    creatorName: "我",
+                    mine: true,
+                    accessible: true,
+                    targetId: draft.id,
+                    targetTitle: draft.title.trimmed,
+                    targetStatus: draft.status,
+                    targetRoute: "/todo?task=" + draft.id
+                ))
+                seenOwnKinds.insert(.todo)
+            case .saveNote(let draft) where draft.sourceRoom == room && draft.sourceSeq == seq:
+                guard !knownTargets.contains(draft.id) else { continue }
+                merged.append(MessageConversionItem(
+                    id: "local-note-" + draft.id,
+                    seq: seq,
+                    kind: .note,
+                    status: "active",
+                    creatorId: me,
+                    creatorName: "我",
+                    mine: true,
+                    accessible: true,
+                    targetId: draft.id,
+                    targetTitle: draft.draftHeading,
+                    targetRoute: "/notes?note=" + draft.id
+                ))
+                seenOwnKinds.insert(.note)
+            default:
+                break
+            }
+        }
+        // 兼容未迁移完成前的旧本机转存记录（仅补充本人尚无服务端记录的类型）。
+        if let legacy = messageConversions[room]?[seq] {
+            if let todoId = legacy.todoId, !knownTargets.contains(todoId), !seenOwnKinds.contains(.todo) {
+                merged.append(MessageConversionItem(
+                    id: "legacy-todo-" + todoId,
+                    seq: seq,
+                    kind: .todo,
+                    status: "active",
+                    creatorId: me,
+                    creatorName: "我",
+                    mine: true,
+                    accessible: true,
+                    targetId: todoId,
+                    targetTitle: "待办",
+                    targetRoute: "/todo?task=" + todoId
+                ))
+            }
+            if let noteId = legacy.noteId, !knownTargets.contains(noteId), !seenOwnKinds.contains(.note) {
+                merged.append(MessageConversionItem(
+                    id: "legacy-note-" + noteId,
+                    seq: seq,
+                    kind: .note,
+                    status: "active",
+                    creatorId: me,
+                    creatorName: "我",
+                    mine: true,
+                    accessible: true,
+                    targetId: noteId,
+                    targetTitle: "小记",
+                    targetRoute: "/notes?note=" + noteId
+                ))
+            }
+        }
+        return merged.sorted { a, b in
+            if a.kind.sortOrder != b.kind.sortOrder { return a.kind.sortOrder < b.kind.sortOrder }
+            return (a.createdAt ?? "") < (b.createdAt ?? "")
+        }
+    }
+
+    func hasOwnTodo(in room: String, seq: Int, server: [MessageConversionItem]) -> Bool {
+        if server.contains(where: { $0.mine && ($0.kind == .todo || $0.kind == .task) && $0.status != "revoked" }) {
+            return true
+        }
+        if pendingSyncOps.contains(where: { op in
+            guard op.isOverlayActive, case .saveTodo(let draft) = op.kind else { return false }
+            return draft.sourceRoom == room && draft.sourceSeq == seq
+        }) {
+            return true
+        }
+        return messageConversions[room]?[seq]?.hasTodo == true
+    }
+
+    func migrateLegacyConversionsIfNeeded() async {
+        guard network.isOnline, !drafts.conversionsMigratedV1() else { return }
+        let legacy = drafts.cachedMessageConversions()
+        if legacy.isEmpty {
+            drafts.markConversionsMigratedV1()
+            return
+        }
+        var allSucceeded = true
+        for (room, entries) in legacy {
+            for (seqKey, value) in entries {
+                guard let seq = Int(seqKey), seq > 0 else { continue }
+                if let todoId = value.todoId, !todoId.isEmpty {
+                    do {
+                        _ = try await api.recordConversion(room: room, seq: seq, kind: .todo, targetId: todoId)
+                    } catch {
+                        if error.isNetworkError { allSucceeded = false }
+                    }
+                }
+                if let noteId = value.noteId, !noteId.isEmpty {
+                    do {
+                        _ = try await api.recordConversion(room: room, seq: seq, kind: .note, targetId: noteId)
+                    } catch {
+                        if error.isNetworkError { allSucceeded = false }
+                    }
+                }
+            }
+        }
+        if allSucceeded {
+            drafts.markConversionsMigratedV1()
+        }
     }
 
     // MARK: - Pending Sync Queue Queries
@@ -621,6 +778,7 @@ final class Workspace: ObservableObject {
             lastSyncedAt = .now
             if let room = draft.sourceRoom, let seq = draft.sourceSeq {
                 markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+                await pushConversion(room: room, seq: seq, kind: .note, targetId: saved.id)
             }
             return (saved, true)
         } catch {
@@ -676,6 +834,10 @@ final class Workspace: ObservableObject {
                     try? drafts.storeCachedTodos(serverTodos)
                     todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
                     loadedTodos = true
+                    if let room = draft.sourceRoom, let seq = draft.sourceSeq {
+                        markConvertedToTodo(room: room, seq: seq, todoId: saved.id)
+                        await pushConversion(room: room, seq: seq, kind: .todo, targetId: saved.id)
+                    }
                     lastSyncedAt = .now
 
                 case .saveAgenda(let draft, let delete):
@@ -692,6 +854,7 @@ final class Workspace: ObservableObject {
                     accept(saved)
                     if let room = draft.sourceRoom, let seq = draft.sourceSeq {
                         markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+                        await pushConversion(room: room, seq: seq, kind: .note, targetId: saved.id)
                     }
                     lastSyncedAt = .now
                 }
@@ -913,7 +1076,8 @@ final class Workspace: ObservableObject {
         async let n: Void = refreshNotes()
         async let a: Error? = refreshAgenda(day: today)
         async let c: Void = refreshContacts()
-        _ = await (t, n, a, c)
+        async let m: Void = migrateLegacyConversionsIfNeeded()
+        _ = await (t, n, a, c, m)
     }
 
     func handleNetworkReconnect() async {

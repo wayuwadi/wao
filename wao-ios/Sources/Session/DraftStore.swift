@@ -230,6 +230,14 @@ struct DraftStore {
         try write(map, key: "cache-message-conversions")
     }
 
+    func conversionsMigratedV1() -> Bool {
+        FileManager.default.fileExists(atPath: file("cache-conversions-migrated-v1").path)
+    }
+
+    func markConversionsMigratedV1() {
+        try? write(true, key: "cache-conversions-migrated-v1")
+    }
+
     func pendingSyncOps() -> [PendingSyncOp] {
         guard let data = try? Data(contentsOf: file("cache-sync-ops")) else { return [] }
         return (try? JSONDecoder().decode([PendingSyncOp].self, from: data)) ?? []

@@ -1,0 +1,71 @@
+export interface ConversationConversionBatchEvent {
+  roomId: string
+  seqs: number[]
+}
+
+export function isNativeChatProtocol(): boolean {
+  if (typeof window === 'undefined') return false
+  const protocol = window.location.protocol
+  return protocol === 'tauri:' || protocol === 'wao:' || protocol === 'waochat:'
+}
+
+function parseConversionEvent(event?: Event): ConversationConversionBatchEvent | null {
+  const raw = (event as MessageEvent<unknown> | undefined)?.data
+  if (typeof raw !== 'string') return null
+  try {
+    const parsed = JSON.parse(raw) as { roomId?: unknown; seq?: unknown; seqs?: unknown }
+    if (typeof parsed.roomId !== 'string' || !parsed.roomId.trim()) return null
+    const seqs: number[] = []
+    if (Array.isArray(parsed.seqs)) {
+      for (const value of parsed.seqs) {
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) seqs.push(value)
+      }
+    } else if (typeof parsed.seq === 'number' && Number.isSafeInteger(parsed.seq) && parsed.seq > 0) {
+      seqs.push(parsed.seq)
+    }
+    if (!seqs.length) return null
+    return { roomId: parsed.roomId.trim(), seqs }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 订阅会话级轻量 SSE 失效事件（150ms 按房间防抖合并 seqs）。
+ * Mac 原生自定义协议（tauri:/wao:/waochat:）会缓冲响应体，跳过 SSE 避免阻塞，交由 ETag 轮询兜底。
+ */
+export function connectConversationEvents(
+  onBatch: (event: ConversationConversionBatchEvent) => void,
+): () => void {
+  if (typeof EventSource === 'undefined' || isNativeChatProtocol()) return () => undefined
+  const stream = new EventSource('/api/conversations/events', { withCredentials: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const pending = new Map<string, Set<number>>()
+
+  const flush = () => {
+    timer = undefined
+    const batches = [...pending.entries()]
+    pending.clear()
+    for (const [roomId, seqSet] of batches) {
+      const seqs = [...seqSet].sort((a, b) => a - b)
+      if (seqs.length) onBatch({ roomId, seqs })
+    }
+  }
+
+  const onChanged = (event?: Event) => {
+    const item = parseConversionEvent(event)
+    if (!item) return
+    const set = pending.get(item.roomId) ?? new Set<number>()
+    for (const seq of item.seqs) set.add(seq)
+    pending.set(item.roomId, set)
+    if (!timer) timer = setTimeout(flush, 150)
+  }
+
+  stream.addEventListener('conversion_changed', onChanged)
+  return () => {
+    stream.close()
+    clearTimeout(timer)
+    timer = undefined
+    pending.clear()
+  }
+}

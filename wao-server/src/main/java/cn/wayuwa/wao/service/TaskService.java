@@ -52,6 +52,8 @@ public class TaskService {
     private TodoHistoryService todoHistory;
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.context.ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ConversationConversionService conversationConversions;
     @org.springframework.beans.factory.annotation.Autowired
     private ConversationService conversations;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -267,6 +269,11 @@ public class TaskService {
         taskMapper.updateById(e);
         e.setUpdatedAt(taskMapper.findUpdatedAt(e.getId()));
         recordTodo(before, e, memberId, "TASK_CHANGED", null);
+        if (conversationConversions != null && (!java.util.Objects.equals(before.getStatus(), e.getStatus())
+                || !java.util.Objects.equals(before.getOwnerId(), e.getOwnerId())
+                || !java.util.Objects.equals(before.getTitle(), e.getTitle()))) {
+            conversationConversions.notifyTaskChanged(e.getId());
+        }
         announceCollecting(e, previousStatus, memberId);
         announceStatusChanged(e, previousStatus, memberId);
         if (events != null && DONE.equals(e.getStatus()) && !DONE.equals(previousStatus)) events.publishEvent(new TaskCompletedEvent(e.getId()));
@@ -354,6 +361,12 @@ public class TaskService {
             syncMentions(e.getId(), detail);
             e.setUpdatedAt(taskMapper.findUpdatedAt(id));
             recordTodo(previous, e, memberId, "TASK_CHANGED", null);
+            if (conversationConversions != null && (!java.util.Objects.equals(previous.getProjectId(), e.getProjectId())
+                    || !java.util.Objects.equals(previous.getStatus(), e.getStatus())
+                    || !java.util.Objects.equals(previous.getOwnerId(), e.getOwnerId())
+                    || !java.util.Objects.equals(previous.getTitle(), e.getTitle()))) {
+                conversationConversions.notifyTaskChanged(e.getId());
+            }
             announceNewSubs(e, previous, dto.subs(), memberId);
         }
         deliverNewCommentMentions(e, previousDetail, detail, memberId);
@@ -739,6 +752,7 @@ public class TaskService {
     @org.springframework.transaction.annotation.Transactional
     public void delete(String id, String memberId) {
         TaskEntity previous = requireVisible(id, memberId);
+        if (conversationConversions != null) conversationConversions.removeTaskTarget(id);
         taskMapper.deleteById(id);
         deleteMentions(id);
         recordTodo(previous, null, memberId, "DELETED", null);

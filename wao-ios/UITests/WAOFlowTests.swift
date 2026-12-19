@@ -745,19 +745,19 @@ final class WAOFlowTests: XCTestCase {
         own.press(forDuration: 1)
         tap(app.buttons["转任务"])
         tap(app.alerts.buttons["好"])
-        XCTAssertTrue(app.staticTexts["converted-todo-2"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["converted-todo-2"].waitForExistence(timeout: 6))
         own.press(forDuration: 1)
         tap(app.buttons["转小记"])
         let body = app.textViews["noteBody"]
         XCTAssertTrue(body.waitForExistence(timeout: 6))
         tap(app.buttons["saveNote"])
         XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["converted-note-2"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["converted-note-2"].waitForExistence(timeout: 6))
         app.terminate()
         let reopened = launch()
         tap(reopened.buttons["room-chat"])
-        XCTAssertTrue(reopened.staticTexts["converted-todo-2"].waitForExistence(timeout: 6))
-        XCTAssertTrue(reopened.staticTexts["converted-note-2"].waitForExistence(timeout: 6))
+        XCTAssertTrue(reopened.buttons["converted-todo-2"].waitForExistence(timeout: 6))
+        XCTAssertTrue(reopened.buttons["converted-note-2"].waitForExistence(timeout: 6))
     }
 
     func testOfflineColdLaunchAndLocalFirstOperations() {

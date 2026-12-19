@@ -1,0 +1,316 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { MessageConversion } from '@/api/conversations'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
+
+type SupportedKind = 'todo' | 'task' | 'note' | 'orca'
+const ORDER: SupportedKind[] = ['todo', 'task', 'note', 'orca']
+
+const META: Record<SupportedKind, { short: string; full: string; icon: string }> = {
+  todo: { short: '待办', full: '个人待办', icon: 'ri-checkbox-circle-line' },
+  task: { short: '任务', full: '项目任务', icon: 'ri-task-line' },
+  note: { short: '小记', full: '小记', icon: 'ri-sticky-note-line' },
+  orca: { short: 'Orca', full: 'Orca 执行', icon: 'ri-sparkling-2-line' },
+}
+
+const ORCA_STATUS_LABELS: Record<string, string> = {
+  queued: '已排队',
+  running: '执行中',
+  succeeded: '已完成',
+  failed: '执行失败',
+}
+
+const props = defineProps<{
+  items: MessageConversion[]
+  hasReceipt?: boolean
+}>()
+
+const emit = defineEmits<{
+  open: [item: MessageConversion]
+}>()
+
+interface BadgeGroup {
+  kind: SupportedKind
+  items: MessageConversion[]
+  failed: boolean
+  icon: string
+  shortLabel: string
+  title: string
+}
+
+const filtered = computed(() =>
+  props.items.filter(
+    (item): item is MessageConversion & { kind: SupportedKind } =>
+      ORDER.includes(item.kind as SupportedKind) && item.status !== 'revoked',
+  ),
+)
+
+const groups = computed<BadgeGroup[]>(() => {
+  const buckets = new Map<SupportedKind, MessageConversion[]>()
+  for (const item of filtered.value) {
+    const list = buckets.get(item.kind as SupportedKind) ?? []
+    list.push(item)
+    buckets.set(item.kind as SupportedKind, list)
+  }
+  const out: BadgeGroup[] = []
+  for (const kind of ORDER) {
+    const list = buckets.get(kind)
+    if (!list?.length) continue
+    const latest = list[list.length - 1]!
+    const failed = kind === 'orca' && latest.status === 'failed'
+    const base = META[kind]
+    out.push({
+      kind,
+      items: list,
+      failed,
+      icon: failed ? 'ri-error-warning-line' : base.icon,
+      shortLabel: failed ? '失败' : base.short,
+      title: buildGroupTitle(kind, list, failed),
+    })
+  }
+  return out
+})
+
+const compactMode = computed(() => groups.value.length >= 2)
+const openKind = ref<SupportedKind | null>(null)
+const anchorMap = new Map<SupportedKind, HTMLElement>()
+const activeAnchor = computed(() => (openKind.value ? anchorMap.get(openKind.value) ?? null : null))
+const activeGroup = computed(() =>
+  openKind.value ? groups.value.find((group) => group.kind === openKind.value) ?? null : null,
+)
+
+function setAnchor(kind: SupportedKind, el: unknown) {
+  if (el instanceof HTMLElement) anchorMap.set(kind, el)
+  else anchorMap.delete(kind)
+}
+
+function formatTime(value?: string | null) {
+  if (!value) return ''
+  return value.replace('T', ' ').slice(5, 16)
+}
+
+function itemSummary(item: MessageConversion): string {
+  const kind = item.kind as SupportedKind
+  if (kind === 'orca') {
+    const stateText = ORCA_STATUS_LABELS[item.status] || item.status
+    const label = item.meta?.label ? ` · ${item.meta.label}` : ''
+    const code = item.status === 'failed' && item.meta?.errorCode ? `（${item.meta.errorCode}）` : ''
+    return `${item.creatorName} 已转给 Orca：${stateText}${label}${code}`
+  }
+  if (!item.accessible) {
+    const kindLabel = kind === 'note' ? '私密小记' : kind === 'todo' ? '个人待办' : '项目任务'
+    return `由 ${item.creatorName} 转为${kindLabel} · 仅本人可见`
+  }
+  const kindLabel = META[kind].full
+  const title = item.targetTitle ? `「${item.targetTitle}」` : ''
+  const state = item.targetStatus ? ` · ${item.targetStatus}` : ''
+  return `${item.creatorName} 已转为${kindLabel}${title}${state}`
+}
+
+function buildGroupTitle(kind: SupportedKind, list: MessageConversion[], failed: boolean): string {
+  if (list.length === 1) {
+    const one = list[0]!
+    const hint = one.accessible && one.targetRoute ? '（点击查看）' : ''
+    return itemSummary(one) + hint
+  }
+  const suffix = failed ? '（含失败记录）' : ''
+  return `${META[kind].full} · ${list.length} 条${suffix}（点击查看明细）`
+}
+
+function handleClick(group: BadgeGroup) {
+  if (group.items.length === 1) {
+    const only = group.items[0]!
+    if (only.kind !== 'orca' && only.accessible && only.targetRoute) {
+      openKind.value = null
+      emit('open', only)
+      return
+    }
+  }
+  openKind.value = openKind.value === group.kind ? null : group.kind
+}
+
+function openFromPopover(item: MessageConversion) {
+  if (!item.accessible || !item.targetRoute) return
+  openKind.value = null
+  emit('open', item)
+}
+</script>
+
+<template>
+  <div
+    v-if="groups.length"
+    class="im-conv-rail"
+    :class="{ 'is-compact': compactMode, 'has-receipt': hasReceipt }"
+    role="group"
+    aria-label="消息转存标识"
+  >
+    <button
+      v-for="group in groups"
+      :key="group.kind"
+      :ref="(el) => setAnchor(group.kind, el)"
+      type="button"
+      class="im-conv-chip"
+      :class="[`is-${group.kind}`, { 'is-failed': group.failed, 'is-icon-only': compactMode }]"
+      :title="group.title"
+      :aria-label="group.title"
+      :aria-expanded="openKind === group.kind"
+      @click.stop="handleClick(group)"
+    >
+      <i :class="group.icon" aria-hidden="true" />
+      <span v-if="!compactMode" class="im-conv-label">{{ group.shortLabel }}</span>
+      <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
+    </button>
+
+    <WaoPopover
+      v-if="activeGroup && activeAnchor"
+      :anchor="activeAnchor"
+      width="min(300px, calc(100vw - 24px))"
+      align-start
+      class="im-conv-popover"
+      :aria-label="META[activeGroup.kind].full + '转存记录'"
+      @close="openKind = null"
+    >
+      <div class="im-conv-pop-head">
+        <strong>{{ META[activeGroup.kind].full }}</strong>
+        <span class="im-conv-pop-total">{{ activeGroup.items.length }} 条</span>
+      </div>
+      <div class="im-conv-pop-list">
+        <template v-for="entry in activeGroup.items" :key="entry.id">
+          <button
+            v-if="entry.kind !== 'orca' && entry.accessible && entry.targetRoute"
+            type="button"
+            class="im-conv-pop-item is-link"
+            @click="openFromPopover(entry)"
+          >
+            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <span class="im-conv-pop-meta">
+              <time v-if="entry.createdAt">{{ formatTime(entry.createdAt) }}</time>
+              <span class="im-conv-pop-action">查看</span>
+            </span>
+          </button>
+          <div v-else class="im-conv-pop-item">
+            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <time v-if="entry.updatedAt || entry.createdAt" class="im-conv-pop-meta">
+              {{ formatTime(entry.kind === 'orca' ? entry.updatedAt || entry.createdAt : entry.createdAt) }}
+            </time>
+          </div>
+        </template>
+      </div>
+    </WaoPopover>
+  </div>
+</template>
+
+<style scoped>
+.im-conv-rail {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--wao-space-1);
+}
+.im-conv-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-radius-checkbox);
+  height: 22px;
+  padding-inline: var(--wao-space-1);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.im-conv-chip.is-icon-only {
+  min-width: 22px;
+  padding-inline: var(--wao-radius-checkbox);
+}
+.im-conv-chip.is-todo {
+  color: var(--wao-success-strong);
+  background: var(--wao-success-bg);
+  border-color: var(--wao-success-line);
+}
+.im-conv-chip.is-task {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+}
+.im-conv-chip.is-note {
+  color: var(--wao-warning-strong);
+  background: var(--wao-warning-bg);
+  border-color: var(--wao-warning-line);
+}
+.im-conv-chip.is-orca {
+  color: var(--wao-conv-orca-fg);
+  background: var(--wao-conv-orca-bg);
+  border-color: var(--wao-conv-orca-line);
+}
+.im-conv-chip.is-orca.is-failed {
+  color: var(--wao-danger-strong);
+  background: var(--wao-danger-bg);
+  border-color: var(--wao-danger-line);
+}
+.im-conv-chip:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.im-conv-count {
+  font-variant-numeric: tabular-nums;
+}
+.im-conv-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--wao-space-1);
+  padding-block-end: var(--wao-space-1);
+  border-bottom: 1px solid var(--wao-line);
+  font-size: var(--wao-font-help);
+  color: var(--wao-text);
+}
+.im-conv-pop-total {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.im-conv-pop-list {
+  display: grid;
+  gap: var(--wao-radius-checkbox);
+  padding-top: var(--wao-space-1);
+}
+.im-conv-pop-item {
+  display: grid;
+  gap: var(--wao-radius-checkbox);
+  width: 100%;
+  padding: var(--wao-space-1);
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  line-height: 1.5;
+  text-align: start;
+}
+.im-conv-pop-item.is-link {
+  cursor: pointer;
+}
+.im-conv-pop-item.is-link:hover,
+.im-conv-pop-item.is-link:focus-visible {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.im-conv-pop-main {
+  overflow-wrap: anywhere;
+}
+.im-conv-pop-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.im-conv-pop-action {
+  color: var(--wao-primary-text);
+  font-weight: 600;
+}
+</style>

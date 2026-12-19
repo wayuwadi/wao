@@ -11,6 +11,9 @@ struct ConversationView: View {
     @State private var editing: Message?
     @State private var noteDraft: NoteDraft?
     @State private var recalling: Message?
+    @State private var conversionDetail: [MessageConversionItem]?
+    @State private var openingNoteID: String?
+    @State private var openingTodoDraft: TodoDraft?
     @State private var recovered: [Int: String] = [:]
     @State private var processing = Set<Int>()
     @State private var notice: String?
@@ -115,6 +118,32 @@ struct ConversationView: View {
         .sheet(item: $noteDraft, onDismiss: space.refreshDrafts) { draft in
             NoteEditor(draft: draft) {}
         }
+        .sheet(isPresented: Binding(get: { conversionDetail != nil }, set: { if !$0 { conversionDetail = nil } })) {
+            ConversionDetailSheet(items: conversionDetail ?? [], onOpenNote: { id in
+                openingNoteID = id
+            }, onOpenTask: { id in
+                Task { await openTaskTarget(id) }
+            })
+        }
+        .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
+            if let noteID = openingNoteID {
+                NavigationStack {
+                    NoteReader(id: noteID)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { openingNoteID = nil }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(item: $openingTodoDraft) { draft in
+            PlannerEditor(title: "编辑任务", draft: draft) { value in
+                TodoFields(draft: value, latest: space.todos.first { $0.id == draft.id })
+            } save: { value in
+                _ = try await space.saveTodoLocalFirst(value)
+            }
+        }
         .sheet(item: $editing) { message in
             let current = timeline.messages.first { $0.seq == message.seq } ?? message
             ChatEditView(room: chat.id, message: current, refreshMessage: { await reloadMessage(message.seq) }) { change in
@@ -206,6 +235,13 @@ struct ConversationView: View {
             if loading { refreshRequested = true }
             else { Task { await refresh() } }
         }
+        .onChange(of: space.conversionEventTick) {
+            guard visible, phase == .active, let event = space.lastConversionEvent, event.roomId == chat.id else { return }
+            if let cached = space.cachedTimeline(chat.id) {
+                timeline.applyConversions(event.seqs.flatMap { cached.conversions[$0] ?? [] }, for: event.seqs)
+                latestPageEtag = nil
+            }
+        }
         .onAppear { visible = true; space.activeChat = chat.id }
         .onChange(of: accepted) {
             guard visible, !accepted.isEmpty else { return }
@@ -280,6 +316,9 @@ struct ConversationView: View {
                     }
                     ForEach(timeline.messages) { message in
                         if let rows = grouped[message.seq] { pendingRows(rows) }
+                        let serverConversions = timeline.conversions[message.seq] ?? []
+                        let effectiveConvs = space.effectiveConversions(in: chat.id, seq: message.seq, server: serverConversions)
+                        let ownTodo = space.hasOwnTodo(in: chat.id, seq: message.seq, server: serverConversions)
                         MessageBubble(message: message, mine: message.senderId == space.me,
                                       receipt: message.senderId == space.me ? current.receipt(for: message.seq) : nil,
                                       room: chat.id, files: timeline.files[message.seq] ?? [],
@@ -293,7 +332,9 @@ struct ConversationView: View {
                                       botVersion: botVersions[message.senderId],
                                       action: { handle($0, message: message) },
                                       canRestore: recovered[message.seq] != nil,
-                                      conversion: space.conversion(in: chat.id, seq: message.seq)) {
+                                      conversions: effectiveConvs,
+                                      hasOwnTodo: ownTodo,
+                                      onSelectConversions: { handleConversionTap($0) }) {
                             guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
@@ -370,12 +411,38 @@ struct ConversationView: View {
         }
     }
 
+    private func handleConversionTap(_ items: [MessageConversionItem]) {
+        guard !items.isEmpty else { return }
+        if items.count == 1, let only = items.first, only.kind != .orca, only.accessible, let targetId = only.targetId {
+            if only.kind == .note { openingNoteID = targetId }
+            else { Task { await openTaskTarget(targetId) } }
+            return
+        }
+        conversionDetail = items
+    }
+
+    private func openTaskTarget(_ taskId: String) async {
+        if let local = space.pendingTodoDraft(id: taskId) {
+            openingTodoDraft = local
+            return
+        }
+        if let cached = space.todos.first(where: { $0.id == taskId }) {
+            openingTodoDraft = TodoDraft(cached)
+            return
+        }
+        if space.network.isOnline, let fetched: PhoneTodo = try? await space.api.get("/api/tasks/" + taskId) {
+            openingTodoDraft = TodoDraft(fetched)
+        } else {
+            notice = "暂时无法打开该任务，请稍后刷新重试"
+        }
+    }
+
     private func perform(_ action: MessageBubble.Action, on message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
         do {
             if action == .collect {
-                guard !space.conversion(in: chat.id, seq: message.seq).hasTodo else { return }
+                guard !space.hasOwnTodo(in: chat.id, seq: message.seq, server: timeline.conversions[message.seq] ?? []) else { return }
                 notice = try await space.collectMessageToTodo(message, in: chat.id)
             } else if action == .recall {
                 try await space.api.change(chat.id, message: message, edit: nil)

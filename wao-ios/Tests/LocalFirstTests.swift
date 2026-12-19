@@ -294,6 +294,57 @@ private final class StubURLProtocol: URLProtocol {
         #expect(afterRecall.conversion(in: "chat", seq: 7).isEmpty)
     }
 
+    @MainActor @Test func sharedConversionsHandlePermissionsUnknownKindLegacyTimelineAndOwnTodo() async throws {
+        // Legacy Timeline cache without conversions field must decode cleanly.
+        let legacyJSON = #"{"messages":[{"seq":1,"senderId":"peer","author":"小雨","body":"旧消息","createdAt":"2026-12-19T08:00:00","recalled":false,"revision":0}],"files":{},"reactions":{},"hasEarlier":false}"#
+        let decodedLegacy = try JSONDecoder().decode(Timeline.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.messages.count == 1)
+        #expect(decodedLegacy.conversions.isEmpty)
+
+        // Unknown ConversionKind must decode without crashing and hide from visible badges.
+        let itemJSON = #"{"id":"c-u","seq":1,"kind":"future_type","status":"active","creatorId":"peer","creatorName":"小雨","mine":false,"accessible":false}"#
+        let unknownItem = try JSONDecoder().decode(MessageConversionItem.self, from: Data(itemJSON.utf8))
+        #expect(unknownItem.kind == .unknown("future_type"))
+        #expect(!unknownItem.isVisible)
+
+        let peerTodo = MessageConversionItem(
+            id: "c1", seq: 1, kind: .todo, status: "active",
+            creatorId: "peer", creatorName: "小雨", mine: false, accessible: false,
+            targetId: nil, targetTitle: nil, targetStatus: nil, targetRoute: nil
+        )
+        let orcaItem = MessageConversionItem(
+            id: "c2", seq: 1, kind: .orca, status: "failed",
+            creatorId: "peer", creatorName: "小雨", mine: false, accessible: false,
+            meta: ["label": "修复单测", "errorCode": "TIMEOUT"]
+        )
+
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+        var migratedPaths: [String] = []
+        let api = makeClient { req in
+            if req.httpMethod == "POST", let path = req.url?.path, path.hasSuffix("/conversions") {
+                migratedPaths.append(path)
+                return (200, self.envelope("[]"))
+            }
+            return (200, self.envelope("null"))
+        }
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+
+        // Peer's todo must NOT disable current member's own "转任务".
+        #expect(!space.hasOwnTodo(in: "chat", seq: 1, server: [peerTodo, orcaItem]))
+        let merged = space.effectiveConversions(in: "chat", seq: 1, server: [peerTodo, orcaItem, unknownItem])
+        #expect(merged.map(\.id) == ["c1", "c2"])
+
+        // Legacy 0.9.2 local conversions migrate once when online.
+        try space.drafts.storeCachedMessageConversions(["chat": ["5": MessageConversion(todoId: "t5", noteId: "n5")]])
+        await space.migrateLegacyConversionsIfNeeded()
+        #expect(migratedPaths.count == 2)
+        #expect(space.drafts.conversionsMigratedV1())
+        await space.migrateLegacyConversionsIfNeeded()
+        #expect(migratedPaths.count == 2)
+    }
+
     @MainActor @Test func etag304SkipsInboxAndMessageDecodingAndResetsOnPause() async throws {
         let root = tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }

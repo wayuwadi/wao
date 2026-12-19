@@ -9,6 +9,7 @@ import {
   clearConversationEtags,
   clearInboxEtag,
   clearRoomMessageEtags,
+  fetchConversions,
   fileUrl,
   hasMessageEtag,
   inbox,
@@ -20,10 +21,12 @@ import {
   withConversationEtag,
   type Inbox,
   type Message,
+  type MessageConversion,
   type NotModified,
   type Page,
   type Room,
 } from '@/api/conversations'
+import { connectConversationEvents } from '@/api/conversationEvents'
 import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
 import {
   clearConversationCache,
@@ -142,7 +145,7 @@ function inboxFullSignature(value: Inbox): string {
 }
 
 function pageSignature(page: Page): string {
-  return JSON.stringify([page.messages, page.reactions, page.attachments ?? []])
+  return JSON.stringify([page.messages, page.reactions, page.attachments ?? [], page.conversions ?? []])
 }
 
 function usesNativeChatScheme(): boolean {
@@ -174,6 +177,9 @@ export const useConversations = defineStore('conversations', () => {
   const prefetching = new Set<string>()
   const latestPageRequests = new Map<string, Promise<Page | NotModified>>()
   const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
+  const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
+  let conversionTick = 0
+  let closeConversionEvents: (() => void) | undefined
   const lastSavedPageSignatures = new Map<string, string>()
   let lastSavedInboxSignature = ''
   let lastAppliedInboxSignature = ''
@@ -235,6 +241,7 @@ export const useConversations = defineStore('conversations', () => {
       }),
       reactions: page.reactions.filter(reaction => !isRecalled(reaction.seq)),
       attachments: page.attachments?.filter(attachment => !isRecalled(attachment.seq)),
+      conversions: page.conversions?.filter(conversion => !isRecalled(conversion.seq)),
     }
   }
 
@@ -636,8 +643,48 @@ export const useConversations = defineStore('conversations', () => {
       (typeof online === 'boolean' ? (online ? 'ONLINE' : 'OFFLINE') : undefined)
   }
 
+  function applyRoomConversions(roomId: string, seqs: number[], items: MessageConversion[]) {
+    const scope = currentScope()
+    const seqSet = new Set(seqs.filter((seq) => seq > 0))
+    if (!seqSet.size) return
+    const cached = recent.get(roomId)
+    if (cached) {
+      const merged = [
+        ...(cached.page.conversions ?? []).filter((item) => !seqSet.has(item.seq)),
+        ...items.filter((item) => seqSet.has(item.seq)),
+      ]
+      const nextPage: Page = { ...cached.page, conversions: merged }
+      recent.set(roomId, { ...cached, page: nextPage })
+      if (scope) {
+        const sig = JSON.stringify([cached.joinedSeq, pageSignature(nextPage)])
+        lastSavedPageSignatures.set(roomId, sig)
+        void savePageCache(scope, roomId, { ...cached, page: nextPage })
+      }
+    }
+    if (scope) clearRoomMessageEtags(scope, roomId)
+    conversionSignal.value = { roomId, seqs: [...seqSet], items, tick: ++conversionTick }
+  }
+
+  async function refreshRoomConversions(roomId: string, seqs: number[]) {
+    const scope = currentScope()
+    if (!scope || !seqs.length) return
+    const room = state.value.rooms.find((r) => r.id === roomId)
+    const visibleSeqs = room ? seqs.filter((seq) => seq > room.joinedSeq) : seqs
+    if (!visibleSeqs.length) return
+    try {
+      const items = await fetchConversions(roomId, visibleSeqs)
+      if (scope !== currentScope()) return
+      applyRoomConversions(roomId, visibleSeqs, items)
+    } catch {
+      // 实时事件拉取失败时交由后续 ETag 轮询兜底。
+    }
+  }
+
   function clearRooms() {
     expirePresence()
+    closeConversionEvents?.()
+    closeConversionEvents = undefined
+    conversionSignal.value = null
     recent.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
@@ -846,7 +893,14 @@ export const useConversations = defineStore('conversations', () => {
         void clearConversationCache(JSON.stringify([prevAccount, prevUser]))
       }
       const scope = currentScope()
-      if (scope) void hydrate(scope, request)
+      if (scope) {
+        void hydrate(scope, request)
+        if (!usesNativeChatScheme()) {
+          closeConversionEvents = connectConversationEvents(({ roomId, seqs }) => {
+            if (scope === currentScope()) void refreshRoomConversions(roomId, seqs)
+          })
+        }
+      }
     },
     { immediate: true, flush: 'sync' },
   )
@@ -1032,6 +1086,9 @@ export const useConversations = defineStore('conversations', () => {
     confirmRecall,
     applyRecalls,
     recalledText,
+    conversionSignal,
+    applyRoomConversions,
+    refreshRoomConversions,
     unread,
     unreadTarget,
     visibleRooms,

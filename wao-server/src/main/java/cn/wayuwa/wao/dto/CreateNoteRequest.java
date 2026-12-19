@@ -12,7 +12,18 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 public record CreateNoteRequest(String title, List<DocBlockDto> blocks, RichDocContentDto content,
         List<String> tags, Boolean autoTitle, Boolean autoImage, Boolean autoPolish, List<String> sourceInputIds,
         Boolean createOnly, Boolean systemGenerated, DigitalMemberDtos.IdentitySelection identitySelection,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean autoPolishDisabled) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean autoPolishDisabled,
+        @JsonInclude(JsonInclude.Include.NON_NULL) SourceConversation sourceConversation) {
+    /** 聊天消息转小记的来源位置；仅记录会话与消息序号，创建小记时同事务幂等登记共享转存标识。 */
+    public record SourceConversation(String roomId, List<Long> seqs) {}
+
+    public CreateNoteRequest(String title, List<DocBlockDto> blocks, RichDocContentDto content,
+            List<String> tags, Boolean autoTitle, Boolean autoImage, Boolean autoPolish, List<String> sourceInputIds,
+            Boolean createOnly, Boolean systemGenerated, DigitalMemberDtos.IdentitySelection identitySelection,
+            Boolean autoPolishDisabled) {
+        this(title, blocks, content, tags, autoTitle, autoImage, autoPolish, sourceInputIds,
+                createOnly, systemGenerated, identitySelection, autoPolishDisabled, null);
+    }
     public CreateNoteRequest(String title, List<DocBlockDto> blocks, RichDocContentDto content,
             List<String> tags, Boolean autoTitle, Boolean autoImage, Boolean autoPolish, List<String> sourceInputIds,
             Boolean createOnly, Boolean systemGenerated, DigitalMemberDtos.IdentitySelection identitySelection) {

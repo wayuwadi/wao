@@ -38,6 +38,17 @@ public class ConversationService {
     private final Map<String, AtomicLong> roomMutationSeq = new ConcurrentHashMap<>();
     @Autowired(required = false)
     private ImagePreviewCache previewCache;
+    @Autowired(required = false)
+    private ConversationConversionService conversions;
+
+    @org.springframework.transaction.event.TransactionalEventListener(
+            phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = true)
+    void onConversionChanged(ConversationConversionChangedEvent event) {
+        if (event != null && event.roomId() != null) {
+            touchRoom(event.roomId());
+        }
+    }
 
     private void touchInbox() {
         inboxMutationSeq.incrementAndGet();
@@ -137,9 +148,13 @@ public class ConversationService {
             this(rooms, people, calls, null, List.of(), Map.of(), Map.of());
         }
     }
-    public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
+    public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments,
+                       List<cn.wayuwa.wao.dto.MessageConversionDto> conversions) {
+        public Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments) {
+            this(messages, reactions, attachments, List.of());
+        }
         public Page(List<Message> messages, List<Reaction> reactions) {
-            this(messages, reactions, List.of());
+            this(messages, reactions, List.of(), List.of());
         }
     }
     public record Create(List<String> members, String title, String nonce, boolean group) {
@@ -550,10 +565,13 @@ public class ConversationService {
         access(me, room, false);
         List<Message> list = new ArrayList<>(db.messages(room, me, before, clean(query, 120)));
         Collections.reverse(list);
-        if (list.isEmpty()) return new Page(list, List.of(), List.of());
+        if (list.isEmpty()) return new Page(list, List.of(), List.of(), List.of());
         List<Long> seqs = list.stream().map(Message::seq).toList();
         List<AttachmentMeta> extras = db.messageAttachments(room, seqs);
-        return new Page(list, db.reactions(room, seqs), extras == null ? List.of() : extras);
+        List<cn.wayuwa.wao.dto.MessageConversionDto> convs = conversions == null
+                ? List.of() : conversions.hydrateForPage(me, room, seqs);
+        return new Page(list, db.reactions(room, seqs), extras == null ? List.of() : extras,
+                convs == null ? List.of() : convs);
     }
 
     public long send(String me, String room, Send input, Upload upload) {
@@ -774,6 +792,7 @@ public class ConversationService {
         if (input.recall()) {
             db.dropMessageAttachments(room, seq);
             db.clearReactions(room, seq, null);
+            if (conversions != null) conversions.clearForMessage(room, seq);
             if (previewCache != null) {
                 previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":");
             }

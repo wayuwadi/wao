@@ -1,0 +1,301 @@
+package cn.wayuwa.wao.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import cn.wayuwa.wao.auth.CurrentMember;
+import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ForbiddenException;
+import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.controller.ConversationController;
+import cn.wayuwa.wao.controller.ConversationEventController;
+import cn.wayuwa.wao.dto.MessageConversionDto;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper;
+import cn.wayuwa.wao.service.ConversationService.Change;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+/** 验证聊天消息共享转存标识：ACL 隐私零泄漏、todo→task 动态升级、ETag 失效、撤回/删除清理、meta 白名单与 SSE 推送。 */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:convconversions;DB_CLOSE_DELAY=-1;MODE=MySQL")
+class ConversationConversionIntegrationTest {
+
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private ConversationService conversationService;
+    @Autowired private ConversationConversionService conversionService;
+    @Autowired private ConversationConversionMapper conversionMapper;
+    @Autowired private ConversationMapper conversationMapper;
+    @Autowired private ConversationEventStream eventStream;
+    @Autowired private ObjectMapper json;
+
+    @BeforeEach
+    void setupSchema() {
+        jdbc.execute("DROP ALL OBJECTS");
+        jdbc.execute("CREATE TABLE member (id VARCHAR(32) PRIMARY KEY, name VARCHAR(64), initial VARCHAR(4), color VARCHAR(7), role VARCHAR(32), directory_visible INT DEFAULT 1)");
+        jdbc.execute("CREATE TABLE kb (id VARCHAR(32) PRIMARY KEY, name VARCHAR(128), icon VARCHAR(64), color VARCHAR(16), project_id VARCHAR(32), auto BOOLEAN DEFAULT FALSE, notes BOOLEAN DEFAULT FALSE, description VARCHAR(256), group_id VARCHAR(32), perm VARCHAR(64), ord INT DEFAULT 0, directory_json TEXT, owner_id VARCHAR(32), deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32))");
+        jdbc.execute("CREATE TABLE doc (id VARCHAR(32) PRIMARY KEY, kb_id VARCHAR(32), folder_id VARCHAR(32), title VARCHAR(256), author_id VARCHAR(32), auto BOOLEAN DEFAULT FALSE, system_generated BOOLEAN DEFAULT FALSE, auto_polish_disabled BOOLEAN DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32), cascade_del BOOLEAN DEFAULT FALSE, archived_at TIMESTAMP NULL, archived_by VARCHAR(32), created_at TIMESTAMP, updated_at TIMESTAMP, rev INT DEFAULT 1, ord INT DEFAULT 0)");
+        jdbc.execute("CREATE TABLE project (id VARCHAR(32) PRIMARY KEY, name VARCHAR(128), area VARCHAR(32), status VARCHAR(16), health VARCHAR(16), progress INT DEFAULT 0, owner_id VARCHAR(32), start_date VARCHAR(16), due_date VARCHAR(16), visibility VARCHAR(64), updated_label VARCHAR(32), goal VARCHAR(512), detail_json TEXT)");
+        jdbc.execute("CREATE TABLE task (id VARCHAR(32) PRIMARY KEY, title VARCHAR(256), project_id VARCHAR(32), status VARCHAR(16), pr CHAR(2), owner_id VARCHAR(32), start_date VARCHAR(16), due_date VARCHAR(16), waiting VARCHAR(64), description TEXT, detail_json TEXT, created_by VARCHAR(32), created_at TIMESTAMP, updated_at TIMESTAMP, completed_at TIMESTAMP, parent_task_id VARCHAR(32))");
+        jdbc.execute("""
+                CREATE TABLE im_room (
+                    id VARCHAR(32) PRIMARY KEY, direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
+                    owner_id VARCHAR(32) NOT NULL, last_seq BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL,
+                    dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
+                    avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',
+                    avatar_outline BOOLEAN NOT NULL DEFAULT FALSE, avatar_version BIGINT NOT NULL DEFAULT 0
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_participant (
+                    room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL,
+                    joined_seq BIGINT NOT NULL, read_seq BIGINT NOT NULL,
+                    pinned BOOLEAN NOT NULL DEFAULT FALSE, muted BOOLEAN NOT NULL DEFAULT FALSE,
+                    flagged BOOLEAN NOT NULL DEFAULT FALSE, label VARCHAR(40) DEFAULT '',
+                    manual_unread BOOLEAN NOT NULL DEFAULT FALSE, completed_seq BIGINT NULL,
+                    group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (room_id, member_id)
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_message (
+                    room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, sender_id VARCHAR(32) NULL,
+                    bot_id VARCHAR(32) NULL, bot_name VARCHAR(64) NULL, nonce VARCHAR(64) NOT NULL,
+                    body TEXT NOT NULL, reply_seq BIGINT NULL, file_name VARCHAR(255) NULL,
+                    media_type VARCHAR(64) NULL, created_at TIMESTAMP NOT NULL,
+                    revision INT NOT NULL DEFAULT 0, recalled BOOLEAN NOT NULL DEFAULT FALSE,
+                    rich_body CLOB NULL, task_comment_task_id VARCHAR(32) NULL,
+                    task_comment_sub_id VARCHAR(64) NULL, task_comment_id VARCHAR(64) NULL,
+                    next_attachment_idx INT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (room_id, seq)
+                )
+                """);
+        jdbc.execute("CREATE TABLE im_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (room_id, seq))");
+        jdbc.execute("CREATE TABLE im_message_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, idx INT NOT NULL, file_name VARCHAR(255), media_type VARCHAR(64), payload BLOB, PRIMARY KEY (room_id, seq, idx))");
+        jdbc.execute("CREATE TABLE im_reaction (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, member_id VARCHAR(32) NOT NULL, emoji VARCHAR(128) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (room_id, seq, member_id, emoji))");
+        jdbc.execute("CREATE TABLE im_urgent_recipient (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, member_id VARCHAR(32) NOT NULL, acknowledged_at TIMESTAMP NULL, PRIMARY KEY (room_id, seq, member_id))");
+        jdbc.execute("CREATE TABLE im_avatar (member_id VARCHAR(32) PRIMARY KEY, version BIGINT NOT NULL DEFAULT 1, png BLOB)");
+        jdbc.execute("CREATE TABLE im_member_client (member_id VARCHAR(32) PRIMARY KEY, client_version VARCHAR(64), client_platform VARCHAR(16), updated_at TIMESTAMP)");
+        jdbc.execute("CREATE TABLE im_call_peer (room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL, endpoint VARCHAR(64) NOT NULL, video BOOLEAN NOT NULL DEFAULT FALSE, expires_at TIMESTAMP NOT NULL)");
+        jdbc.execute("""
+                CREATE TABLE im_message_conversion (
+                    id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL,
+                    kind VARCHAR(16) NOT NULL, creator_id VARCHAR(32) NOT NULL, target_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'active', meta_json TEXT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (room_id, seq, kind, target_id)
+                )
+                """);
+
+        jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员'),('c','新人','新','#d9a13b','成员')");
+        jdbc.update("INSERT INTO kb(id,name,notes,perm,owner_id) VALUES ('kb-notes','小记',TRUE,'仅自己','a'),('kb-shared','团队库',FALSE,'成员可编辑','a')");
+        jdbc.update("INSERT INTO doc(id,kb_id,folder_id,title,author_id) VALUES ('note-a','kb-notes','kb-notes-a','娃哥私密想法','a'),('doc-shared','kb-shared','f1','共享方案','a')");
+        jdbc.update("INSERT INTO project(id,name,owner_id,detail_json) VALUES ('proj-shared','共享项目','a','{\"members\":[\"b\"]}'),('proj-private','私密项目','a','{\"members\":[]}')");
+        jdbc.update("INSERT INTO task(id,title,project_id,status,pr,owner_id) VALUES ('todo-a','个人待办标题','','待办','P2','a'),('todo-b','娃弟待办','','待办','P2','b'),('task-priv','私密项目任务','proj-private','进行中','P1','a')");
+        jdbc.update("INSERT INTO im_room(id,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r1','dk1','讨论群','a',3,CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r1','a',0,3),('r1','b',0,3),('r1','c',2,3)");
+        jdbc.update("INSERT INTO im_message(room_id,seq,sender_id,nonce,body,created_at,revision,recalled) VALUES ('r1',1,'a','n1','入群前消息',CURRENT_TIMESTAMP,0,FALSE),('r1',2,'b','n2','把接口方案落一下',CURRENT_TIMESTAMP,0,FALSE),('r1',3,'a','n3','已撤回消息',CURRENT_TIMESTAMP,1,TRUE)");
+    }
+
+    @Test
+    void privacyRedactionAndDynamicTodoToTaskUpgradeWorkAcrossMembers() {
+        conversionService.record("a", "r1", 2, "note", "note-a", "active", null);
+        conversionService.record("a", "r1", 2, "todo", "todo-a", "active", null);
+        conversionService.record("a", "r1", 2, "task", "task-priv", "active", null);
+
+        // 娃哥本人可见全部目标详情与跳转路径
+        List<MessageConversionDto> ownView = conversationService.page("a", "r1", Long.MAX_VALUE, "").conversions();
+        assertThat(ownView).hasSize(3);
+        assertThat(ownView).allSatisfy(item -> {
+            assertThat(item.mine()).isTrue();
+            assertThat(item.accessible()).isTrue();
+            assertThat(item.targetId()).isNotBlank();
+            assertThat(item.targetTitle()).isNotBlank();
+            assertThat(item.targetRoute()).isNotBlank();
+        });
+
+        // 娃弟可看到三条共享标识，但私密小记/个人待办/无权限项目任务均严格裁剪，零信息泄漏
+        List<MessageConversionDto> peerView = conversationService.page("b", "r1", Long.MAX_VALUE, "").conversions();
+        assertThat(peerView).hasSize(3);
+        assertThat(peerView).allSatisfy(item -> {
+            assertThat(item.mine()).isFalse();
+            assertThat(item.accessible()).isFalse();
+            assertThat(item.targetId()).isNull();
+            assertThat(item.targetTitle()).isNull();
+            assertThat(item.targetStatus()).isNull();
+            assertThat(item.targetRoute()).isNull();
+            assertThat(item.creatorName()).isEqualTo("娃哥");
+        });
+
+        // 娃哥将 todo-a 移入与娃弟共享的项目，刷新后自动升级为 kind="task" 并对娃弟开放跳转
+        jdbc.update("UPDATE task SET project_id = 'proj-shared' WHERE id = 'todo-a'");
+        conversionService.notifyTaskChanged("todo-a");
+        List<MessageConversionDto> upgraded = conversionService.listForSeqs("b", "r1", List.of(2L));
+        MessageConversionDto taskItem = upgraded.stream()
+                .filter(i -> "个人待办标题".equals(i.targetTitle()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(taskItem.kind()).isEqualTo("task");
+        assertThat(taskItem.accessible()).isTrue();
+        assertThat(taskItem.targetRoute()).isEqualTo("/projects/proj-shared?task=todo-a");
+
+        // 娃弟也可以对同一条消息登记自己的待办，互不阻断
+        conversionService.record("b", "r1", 2, "todo", "todo-b", "active", null);
+        assertThat(conversionService.listForSeqs("b", "r1", List.of(2L))).hasSize(4);
+    }
+
+    @Test
+    void joinedBoundaryRecallDeleteAndTrashLifecycleStayConsistent() {
+        // 未入群前消息（seq=1 对 c 不可见）与已撤回消息（seq=3）均拒绝写入和读取
+        assertThatThrownBy(() -> conversionService.record("c", "r1", 1, "todo", "todo-a", "active", null))
+                .isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> conversionService.record("a", "r1", 3, "todo", "todo-a", "active", null))
+                .isInstanceOf(NotFoundException.class);
+
+        // 入群边界内的消息对 c 同样不可见
+        conversionService.record("a", "r1", 2, "note", "note-a", "active", null);
+        assertThat(conversionService.listForSeqs("c", "r1", List.of(1L, 2L))).isEmpty();
+
+        // 小记移入回收站后隐藏，恢复后自动重新可见，彻底删除后级联清理
+        jdbc.update("UPDATE doc SET deleted_at = CURRENT_TIMESTAMP WHERE id = 'note-a'");
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).isEmpty();
+        jdbc.update("UPDATE doc SET deleted_at = NULL WHERE id = 'note-a'");
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).hasSize(1);
+        conversionService.removeNoteTarget("note-a");
+        assertThat(conversionMapper.findByRoomAndSeqs("r1", List.of(2L))).isEmpty();
+
+        // 原消息撤回同步清空关联转存（clearForMessage + page() 过滤 recalled）
+        conversionService.record("a", "r1", 2, "todo", "todo-a", "active", null);
+        jdbc.update("UPDATE im_message SET recalled = TRUE WHERE room_id = 'r1' AND seq = 2");
+        assertThat(conversationService.page("a", "r1", Long.MAX_VALUE, "").conversions()).isEmpty();
+        conversionService.clearForMessage("r1", 2);
+        assertThat(conversionMapper.findByRoomAndSeqs("r1", List.of(2L))).isEmpty();
+    }
+
+    @Test
+    void orcaMetaWhitelistIdempotencyStatusFlowAndRevokeWork() {
+        // 敏感键和敏感值必须全部拒收
+        for (Map<String, Object> bad : List.<Map<String, Object>>of(
+                Map.of("url", "http://example.local"),
+                Map.of("token", "secret-val"),
+                Map.of("path", "/tmp/work"),
+                Map.of("prompt", "do something"),
+                Map.of("label", "https://example.com/a"),
+                Map.of("label", "/Users/wage/code"),
+                Map.of("label", "sk-1234567890"))) {
+            assertThatThrownBy(() -> conversionService.record("a", "r1", 2, "orca", "handoff-1", "queued", bad))
+                    .isInstanceOf(BadRequestException.class);
+        }
+
+        // 幂等登记与状态流转
+        var created = conversionService.record("a", "r1", 2, "orca", "handoff-1", "queued", Map.of("label", "实现共享转存标识"));
+        assertThat(created).hasSize(1);
+        String cid = created.get(0).id();
+        assertThat(created.get(0).status()).isEqualTo("queued");
+        assertThat(created.get(0).meta()).containsEntry("label", "实现共享转存标识");
+        assertThat(created.get(0).targetId()).isNull();
+
+        // 他人不能修改或撤销
+        assertThatThrownBy(() -> conversionService.update("b", "r1", 2, cid, "running", null))
+                .isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> conversionService.revoke("b", "r1", 2, cid))
+                .isInstanceOf(ForbiddenException.class);
+
+        // 重复 POST 幂等返回同一条记录
+        var replay = conversionService.record("a", "r1", 2, "orca", "handoff-1", "running", Map.of("label", "实现共享转存标识"));
+        assertThat(replay).hasSize(1);
+        assertThat(replay.get(0).id()).isEqualTo(cid);
+        assertThat(replay.get(0).status()).isEqualTo("running");
+
+        // 推进失败态与 errorCode，然后撤销
+        conversionService.updateByTarget("orca", "handoff-1", "failed", Map.of("errorCode", "TIMEOUT"));
+        var afterFail = conversionService.listForSeqs("b", "r1", List.of(2L));
+        assertThat(afterFail.get(0).status()).isEqualTo("failed");
+        assertThat(afterFail.get(0).meta()).containsEntry("errorCode", "TIMEOUT");
+
+        conversionService.revoke("a", "r1", 2, cid);
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).isEmpty();
+    }
+
+    @Test
+    void etagInvalidatesOnConversionChangeAndRestEndpointsWork() throws Exception {
+        AtomicReference<String> actor = new AtomicReference<>("a");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController controller = new ConversationController(conversationService, current, null, null, null);
+        ReflectionTestUtils.setField(controller, "conversions", conversionService);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        var first = mvc.perform(get("/api/conversations/r1/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conversions").isArray())
+                .andReturn();
+        String etag1 = first.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(etag1).isNotBlank();
+
+        mvc.perform(get("/api/conversations/r1/messages").header(HttpHeaders.IF_NONE_MATCH, etag1))
+                .andExpect(status().isNotModified());
+
+        // 通过 POST 登记 orca 后，旧 ETag 必须立即失效并回到 200
+        String body = json.writeValueAsString(Map.of("kind", "orca", "targetId", "job-9", "status", "queued", "meta", Map.of("label", "Orca")));
+        var posted = mvc.perform(post("/api/conversations/r1/messages/2/conversions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].kind").value("orca"))
+                .andReturn();
+        String cid = json.readTree(posted.getResponse().getContentAsString()).path("data").get(0).path("id").asText();
+
+        var afterPost = mvc.perform(get("/api/conversations/r1/messages").header(HttpHeaders.IF_NONE_MATCH, etag1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conversions[0].status").value("queued"))
+                .andReturn();
+        String etag2 = afterPost.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(etag2).isNotEqualTo(etag1);
+
+        mvc.perform(patch("/api/conversations/r1/messages/2/conversions/" + cid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"succeeded\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("succeeded"));
+
+        actor.set("b");
+        mvc.perform(get("/api/conversations/r1/conversions").param("seqs", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].status").value("succeeded"))
+                .andExpect(jsonPath("$.data[0].mine").value(false));
+
+        actor.set("a");
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + cid))
+                .andExpect(status().isOk());
+
+        // SSE 控制器鉴权与订阅检查
+        ConversationEventController sseController = new ConversationEventController(current, eventStream);
+        var sseResp = new MockHttpServletResponse();
+        assertThat(sseController.subscribe(new MockHttpServletRequest(), sseResp)).isNotNull();
+        assertThat(sseResp.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(sseResp.getHeader("X-Accel-Buffering")).isEqualTo("no");
+    }
+}
