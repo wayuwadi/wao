@@ -38,7 +38,8 @@ const gitRelease = readGitRelease(repositoryRoot, buildCommitSha, process.env.WA
 // 档案只展示构建 HEAD 已包含的变化；新说明无需重复手填两份 JSON。
 const mergedSubjects = new Map<string, number>(gitRelease.history.commits.map((item: { subject: string }, index: number) => [item.subject.replace(/\s*\(#\d+\)$/, '').trim(), index]))
 const confirmedGuides = allGuides.filter((item: { sourceSubject: string }) => mergedSubjects.has(item.sourceSubject.trim()))
-confirmedGuides.sort((a: { sourceSubject: string }, b: { sourceSubject: string }) => mergedSubjects.get(a.sourceSubject.trim())! - mergedSubjects.get(b.sourceSubject.trim())!)
+confirmedGuides.sort((a: { sourceSubject: string; publishedOn: string }, b: { sourceSubject: string; publishedOn: string }) =>
+  b.publishedOn.localeCompare(a.publishedOn) || mergedSubjects.get(a.sourceSubject.trim())! - mergedSubjects.get(b.sourceSubject.trim())!)
 const archive = [...confirmedGuides, ...releaseHistory].filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)
 
 // https://vite.dev/config/

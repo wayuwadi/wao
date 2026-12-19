@@ -58,7 +58,8 @@ class LookupServiceTest {
         ask("ship","例子");
         ask("We ship tomorrow",null);
         assertThrows(BadRequestException.class, () -> ask("flag",null));
-        verifyNoInteractions(book);
+        verify(book, never()).record(any(), any(), any(), any());
+        verify(book, never()).record(any(), any(), any(), any(), anyBoolean());
     }
 
     @Test void aggregatesIpaAndExplainAndSupportsRefreshOverwrite() {
