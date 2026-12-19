@@ -84,6 +84,8 @@ final class ChatPictures: ObservableObject {
 
 struct DraftPhoto: View {
     let bytes: Data
+    var isEdited: Bool = false
+    var isOriginal: Bool = false
     @State private var image: UIImage?
 
     var body: some View {
@@ -93,10 +95,36 @@ struct DraftPhoto: View {
         }
         .frame(width: 72, height: 72)
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .bottomLeading) {
+            if isEdited || isOriginal {
+                HStack(spacing: 3) {
+                    if isEdited {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    Text(badgeLabel)
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.68), in: Capsule())
+                .padding(4)
+            }
+        }
         .task(id: bytes) {
             image = nil
             let result = try? await ChatPictures.decode(bytes, edge: 216)
             if !Task.isCancelled { image = result }
+        }
+    }
+
+    private var badgeLabel: String {
+        switch (isEdited, isOriginal) {
+        case (true, true): return "原图"
+        case (true, false): return "已编辑"
+        case (false, true): return "原图"
+        case (false, false): return ""
         }
     }
 }

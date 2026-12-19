@@ -40,6 +40,8 @@ struct ConversationView: View {
     @State private var lastStoredNonce: String?
     @State private var refreshRequested = false
     @State private var gallery: ChatGallery?
+    @State private var photoPreview: ChatImagePreviewSession?
+    @State private var photoOrigins: [UUID: DraftPhotoOrigin] = [:]
     @State private var restoring = true
     @State private var visible = false
     @State private var error: String?
@@ -108,6 +110,12 @@ struct ConversationView: View {
         .fullScreenCover(item: $gallery) { group in
             ImageGallery(count: group.photos.count, selection: group.start) { index, selected in
                 ChatPhotoPage(photo: group.photos[index], room: chat.id, selected: selected)
+            }
+        }
+        .fullScreenCover(item: $photoPreview) { session in
+            ChatImagePreviewSheet(session: session) { outcome in
+                photoPreview = nil
+                Task { await handlePreviewOutcome(outcome, session: session) }
             }
         }
         .environmentObject(space.thumbnails)
@@ -617,14 +625,21 @@ struct ConversationView: View {
                                 else {
                                     Button {
                                         focused = false
-                                        gallery = ChatGallery(draft: draft, opening: item)
-                                    } label: { DraftPhoto(bytes: item.bytes) }
+                                        openDraftPhotoPreview(opening: item)
+                                    } label: {
+                                        DraftPhoto(
+                                            bytes: item.bytes,
+                                            isEdited: item.isEdited == true,
+                                            isOriginal: item.isOriginal == true
+                                        )
+                                    }
                                     .accessibilityLabel("预览待发送图片 " + String(index + 1))
                                 }
                             }
                             .overlay(alignment: .topTrailing) {
                                 Button {
                                     draft.media.removeAll { $0.id == item.id }
+                                    photoOrigins.removeValue(forKey: item.id)
                                     draft.revise()
                                 } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
                                     .foregroundStyle(.white, .black.opacity(0.6)).padding(5) }
@@ -780,38 +795,203 @@ struct ConversationView: View {
         showCamera = true
     }
 
+    private func openDraftPhotoPreview(opening item: DraftMedia) {
+        let draftImages = draft.media.filter { $0.video == nil }
+        guard let initialIndex = draftImages.firstIndex(where: { $0.id == item.id }) else { return }
+        let queueItems: [ChatPhotoQueueItem] = draftImages.map { media in
+            if let origin = photoOrigins[media.id] {
+                return ChatPhotoQueueItem(
+                    rawBytes: origin.rawBytes,
+                    draftMediaID: media.id,
+                    editState: origin.editState,
+                    isSelected: true
+                )
+            }
+            return ChatPhotoQueueItem(
+                rawBytes: media.bytes,
+                draftMediaID: media.id,
+                editState: .identity,
+                isSelected: true
+            )
+        }
+        let initialOriginal = (item.isOriginal == true) || draftImages.contains { $0.isOriginal == true }
+        photoPreview = ChatImagePreviewSession(
+            source: .draft,
+            items: queueItems,
+            initialIndex: initialIndex,
+            initialUseOriginal: initialOriginal
+        )
+    }
+
     private func prepareMedia(_ items: [PhotosPickerItem], capture: CameraCapture? = nil) async {
         preparing = true
         emojis = false
         defer { preparing = false; picker = [] }
         do {
-            var additions: [DraftMedia] = []
+            var videos: [DraftMedia] = []
+            var pickedPhotos: [ChatPhotoQueueItem] = []
+
             switch capture {
-            case .photo(let data): additions.append(DraftMedia(try await ChatCamera.jpeg(data)))
-            case .movie(let movie): additions.append(try await movie.prepare())
-            case nil: break
+            case .photo(let data):
+                guard draft.voice == nil else { throw APIError.server("请先移除语音") }
+                guard draft.media.count < 9 else { throw APIError.server("每条消息最多添加 9 个图片或视频") }
+                pickedPhotos.append(ChatPhotoQueueItem(rawBytes: data))
+            case .movie(let movie):
+                videos.append(try await movie.prepare())
+            case nil:
+                break
             }
+
             for item in items {
                 try Task.checkCancellation()
                 if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                     guard let movie = try await item.loadTransferable(type: ChatMovie.self) else {
                         throw APIError.server("无法读取视频")
                     }
-                    additions.append(try await movie.prepare())
+                    videos.append(try await movie.prepare())
                 } else {
                     guard let raw = try await item.loadTransferable(type: Data.self) else {
                         throw APIError.server("无法读取图片")
                     }
-                    additions.append(DraftMedia(try await ChatCamera.jpeg(raw)))
+                    pickedPhotos.append(ChatPhotoQueueItem(rawBytes: raw))
                 }
-                try draft.validateMedia(additions)
             }
+
             try Task.checkCancellation()
             guard visible else { return }
-            try draft.appendMedia(additions)
+
+            if !pickedPhotos.isEmpty {
+                guard draft.voice == nil else { throw APIError.server("请先移除语音") }
+                guard draft.media.count + videos.count + pickedPhotos.count <= 9 else {
+                    throw APIError.server("每条消息最多添加 9 个图片或视频")
+                }
+                let source: ChatImagePreviewSource = capture != nil ? .camera : .picker(pendingVideos: videos)
+                focused = false
+                photoPreview = ChatImagePreviewSession(
+                    source: source,
+                    items: pickedPhotos,
+                    initialIndex: 0,
+                    initialUseOriginal: false
+                )
+                sendError = nil
+            } else if !videos.isEmpty {
+                try draft.appendMedia(videos)
+                sendError = nil
+                persist()
+            }
+        } catch {
+            if !Task.isCancelled { sendError = error.localizedDescription }
+        }
+    }
+
+    private func handlePreviewOutcome(_ outcome: ChatImagePreviewOutcome, session: ChatImagePreviewSession) async {
+        switch outcome {
+        case .dismiss(let items, let useOriginal, let hasChanges):
+            guard session.source == .draft, hasChanges else { return }
+            await applyDraftPhotoUpdates(items: items, useOriginal: useOriginal, sendImmediately: false)
+
+        case .send(let selectedItems, let useOriginal):
+            guard !selectedItems.isEmpty else { return }
+            switch session.source {
+            case .draft:
+                await applyDraftPhotoUpdates(items: selectedItems, useOriginal: useOriginal, sendImmediately: true)
+            case .camera:
+                await exportAndSendNewPhotos(items: selectedItems, extraVideos: [], useOriginal: useOriginal)
+            case .picker(let pendingVideos):
+                await exportAndSendNewPhotos(items: selectedItems, extraVideos: pendingVideos, useOriginal: useOriginal)
+            }
+        }
+    }
+
+    private func exportQueueItems(
+        _ items: [ChatPhotoQueueItem],
+        useOriginal: Bool,
+        existingByID: [UUID: DraftMedia] = [:]
+    ) async throws -> [(media: DraftMedia, origin: DraftPhotoOrigin)] {
+        let mode: ChatImageExportMode = useOriginal ? .original : .standard
+        return try await Task.detached(priority: .userInitiated) {
+            var outputs: [(DraftMedia, DraftPhotoOrigin)] = []
+            outputs.reserveCapacity(items.count)
+            for item in items {
+                try Task.checkCancellation()
+                // Reuse existing untouched draft media when neither edit state nor original preference changed.
+                if let existingID = item.draftMediaID,
+                   let existing = existingByID[existingID],
+                   !item.isEdited,
+                   (existing.isOriginal == true) == useOriginal,
+                   existing.isEdited != true {
+                    let origin = DraftPhotoOrigin(rawBytes: item.rawBytes, editState: item.editState)
+                    outputs.append((existing, origin))
+                    continue
+                }
+                let result = try ChatImageProcessor.prepareForSend(
+                    sourceData: item.rawBytes,
+                    edits: item.isEdited ? item.editState : nil,
+                    options: ChatImageExportOptions(mode: mode)
+                )
+                let wasEdited = item.isEdited || (item.draftMediaID.flatMap { existingByID[$0]?.isEdited } == true)
+                let media = DraftMedia(
+                    result.data,
+                    isOriginal: result.isOriginal ? true : nil,
+                    isEdited: wasEdited ? true : nil
+                )
+                let origin = DraftPhotoOrigin(rawBytes: item.rawBytes, editState: item.editState)
+                outputs.append((media, origin))
+            }
+            return outputs
+        }.value
+    }
+
+    private func applyDraftPhotoUpdates(items: [ChatPhotoQueueItem], useOriginal: Bool, sendImmediately: Bool) async {
+        preparing = true
+        let selected = items.filter(\.isSelected)
+        let existingByID = Dictionary(uniqueKeysWithValues: draft.media.map { ($0.id, $0) })
+        let keptVideos = draft.media.filter { $0.video != nil }
+        do {
+            let exported = try await exportQueueItems(selected, useOriginal: useOriginal, existingByID: existingByID)
+            let newMedia = keptVideos + exported.map(\.media)
+            var candidate = draft
+            candidate.media = []
+            if !newMedia.isEmpty {
+                try candidate.validateMedia(newMedia)
+            }
+            draft.media = newMedia
+            draft.revise()
+
+            let keptIDs = Set(newMedia.map(\.id))
+            photoOrigins = photoOrigins.filter { keptIDs.contains($0.key) }
+            for entry in exported {
+                photoOrigins[entry.media.id] = entry.origin
+            }
             sendError = nil
             persist()
-        } catch { if !Task.isCancelled { sendError = error.localizedDescription } }
+            preparing = false
+            if sendImmediately {
+                send()
+            }
+        } catch {
+            preparing = false
+            if !Task.isCancelled { sendError = error.localizedDescription }
+        }
+    }
+
+    private func exportAndSendNewPhotos(items: [ChatPhotoQueueItem], extraVideos: [DraftMedia], useOriginal: Bool) async {
+        preparing = true
+        do {
+            let exported = try await exportQueueItems(items, useOriginal: useOriginal)
+            let additions = exported.map(\.media) + extraVideos
+            try draft.appendMedia(additions)
+            for entry in exported {
+                photoOrigins[entry.media.id] = entry.origin
+            }
+            sendError = nil
+            persist()
+            preparing = false
+            send()
+        } catch {
+            preparing = false
+            if !Task.isCancelled { sendError = error.localizedDescription }
+        }
     }
 
     private func send() {
@@ -825,6 +1005,7 @@ struct ConversationView: View {
         do {
             try space.enqueue(outbound, in: chat.id)
             draft = ChatDraft()
+            photoOrigins.removeAll()
             lastStoredNonce = draft.nonce
             sendError = nil
             storageError = nil
@@ -907,4 +1088,9 @@ struct ConversationView: View {
             await space.refreshInbox()
         } catch { /* Retry on the next successful refresh while at the end. */ }
     }
+}
+
+private struct DraftPhotoOrigin: Sendable {
+    let rawBytes: Data
+    let editState: ChatImageEditState
 }

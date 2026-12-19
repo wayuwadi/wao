@@ -364,16 +364,20 @@ struct DraftMedia: Codable, Equatable, Identifiable {
     let id: UUID
     var bytes: Data
     let video: Video?
+    var isOriginal: Bool?
+    var isEdited: Bool?
 
     struct Video: Codable, Equatable {
         let seconds: Int
         let poster: Data
     }
 
-    init(_ bytes: Data, video: Video? = nil) {
+    init(_ bytes: Data, video: Video? = nil, isOriginal: Bool? = nil, isEdited: Bool? = nil) {
         id = UUID()
         self.bytes = bytes
         self.video = video
+        self.isOriginal = isOriginal
+        self.isEdited = isEdited
     }
 }
 

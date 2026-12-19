@@ -399,6 +399,8 @@ actor APIClient {
         for (index, item) in draft.media.enumerated() {
             if item.video != nil {
                 file(item.bytes, name: "video-\(index + 1).mp4", mime: "video/mp4")
+            } else if ChatImageProcessor.isPNGData(item.bytes) {
+                file(item.bytes, name: index == 0 ? "photo.png" : "photo-\(index + 1).png", mime: "image/png")
             } else {
                 file(item.bytes, name: index == 0 ? "photo.jpg" : "photo-\(index + 1).jpg", mime: "image/jpeg")
             }

@@ -55,7 +55,7 @@ struct ImageGallery<Page: View>: View {
 private enum GalleryZoomKey: EnvironmentKey {
     static let defaultValue = Binding.constant(false)
 }
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var galleryZoom: Binding<Bool> {
         get { self[GalleryZoomKey.self] }
         set { self[GalleryZoomKey.self] = newValue }
@@ -64,22 +64,34 @@ private extension EnvironmentValues {
 
 struct ZoomImage: UIViewRepresentable {
     let image: UIImage
+    var onSingleTap: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.galleryZoom) private var zoom
-    func makeUIView(context: Context) -> Canvas { Canvas(image: image) { dismiss() } }
+    func makeUIView(context: Context) -> Canvas {
+        Canvas(image: image) {
+            if let onSingleTap { onSingleTap() } else { dismiss() }
+        }
+    }
     func updateUIView(_ view: Canvas, context: Context) {
         view.zoom = zoom
-        if view.picture.image !== image { view.picture.image = image }
+        view.onTap = {
+            if let onSingleTap { onSingleTap() } else { dismiss() }
+        }
+        if view.picture.image !== image {
+            view.setZoomScale(1, animated: false)
+            view.picture.image = image
+            view.setNeedsLayout()
+        }
     }
 
     final class Canvas: UIScrollView, UIScrollViewDelegate {
         var zoom = Binding.constant(false)
         func scrollViewDidZoom(_ scrollView: UIScrollView) { zoom.wrappedValue = zoomScale > 1.01 }
         let picture: UIImageView
-        let close: () -> Void
+        var onTap: () -> Void
         init(image: UIImage, close: @escaping () -> Void) {
-            self.close = close
+            self.onTap = close
             picture = UIImageView(image: image)
             super.init(frame: .zero)
             picture.contentMode = .scaleAspectFit
@@ -104,7 +116,7 @@ struct ZoomImage: UIViewRepresentable {
             }
         }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
-        @objc private func closePreview() { close() }
+        @objc private func closePreview() { onTap() }
         @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
             guard zoomScale == 1 else { setZoomScale(1, animated: true); return }
             let point = tap.location(in: picture)

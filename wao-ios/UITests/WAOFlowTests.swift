@@ -838,5 +838,47 @@ final class WAOFlowTests: XCTestCase {
         tap(app.alerts.buttons["好"])
         XCTAssertTrue(badge.waitForNonExistence(timeout: 6))
     }
+
+    func testPhotoPreviewEditorAndOriginalToggle() {
+        let app = launch("-gallery")
+        tap(app.buttons["room-chat"])
+        tap(app.buttons["预览待发送图片 1"])
+        XCTAssertTrue(app.buttons["editPhoto"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["originalToggle"].exists)
+        XCTAssertTrue(app.buttons["sendPreviewPhotos"].exists)
+
+        // Toggle original quality on and verify size badge appears in accessibility label
+        tap(app.buttons["originalToggle"])
+        XCTAssertTrue(app.buttons["originalToggle"].label.contains("已开启原图"))
+
+        // Open full editor: rotate 90° + 1:1 crop + confirm, add text + undo, complete
+        tap(app.buttons["editPhoto"])
+        tap(app.buttons["editorTool-crop"])
+        tap(app.buttons["editorRotate90"])
+        tap(app.buttons["editorAspect-square"])
+        tap(app.buttons["editorCropConfirm"])
+
+        tap(app.buttons["editorTool-text"])
+        let field = app.textFields["textComposerField"].exists
+            ? app.textFields["textComposerField"]
+            : app.textViews["textComposerField"]
+        tap(field)
+        field.typeText("WAO")
+        tap(app.buttons["textComposerDone"])
+        XCTAssertTrue(app.buttons["editorUndo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["editorUndo"].isEnabled)
+        tap(app.buttons["editorUndo"])
+        tap(app.buttons["editorDone"])
+
+        // Back to preview sheet, collapse to draft strip, then reopen and send
+        XCTAssertTrue(app.buttons["collapsePreview"].waitForExistence(timeout: 6))
+        tap(app.buttons["collapsePreview"])
+        XCTAssertTrue(app.buttons["移除图片 1"].waitForExistence(timeout: 5))
+
+        tap(app.buttons["预览待发送图片 1"])
+        tap(app.buttons["sendPreviewPhotos"])
+        XCTAssertTrue(app.buttons["sendPreviewPhotos"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["移除图片 1"].waitForNonExistence(timeout: 6))
+    }
 }
 #endif
