@@ -1722,9 +1722,9 @@ describe('日历成员隔离、清单与时间轴', () => {
       makeTask('stack-0', '底层长日程', '2026-12-17T09:00', '2026-12-17T13:00'),
       makeTask('stack-1', '中层插播', '2026-12-17T10:00', '2026-12-17T12:00'),
       makeTask('stack-2', '顶层短会', '2026-12-17T11:00', '2026-12-17T11:45'),
-      // 同起并排 2 列
+      // 近时间并发并排 2 列（相差 15 分钟 < 30 分钟标题安全区）
       makeTask('peer-0', '并排日程甲', '2026-12-17T15:00', '2026-12-17T16:00'),
-      makeTask('peer-1', '并排日程乙', '2026-12-17T15:00', '2026-12-17T16:00'),
+      makeTask('peer-1', '并排日程乙', '2026-12-17T15:15', '2026-12-17T16:00'),
     ]
 
     const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
@@ -1747,8 +1747,8 @@ describe('日历成员隔离、清单与时间轴', () => {
       expect(baseCard.attributes('style')).toContain('--ev-z: 3')
       expect(midCard.attributes('style')).toContain('--ev-z: 4')
       expect(topCard.attributes('style')).toContain('--ev-z: 5')
-      expect(midCard.attributes('style')).toContain('10px')
-      expect(topCard.attributes('style')).toContain('20px')
+      expect(midCard.attributes('style')).toContain('8px')
+      expect(topCard.attributes('style')).toContain('16px')
 
       expect(peerA.attributes('data-col-count')).toBe('2')
       expect(peerB.attributes('data-col-count')).toBe('2')

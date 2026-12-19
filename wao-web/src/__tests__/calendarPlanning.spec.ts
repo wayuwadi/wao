@@ -56,11 +56,11 @@ describe('苹果日历风时间轴层叠布局 layoutTimelineEvents', () => {
     const late = { time: '11:00', endTime: '13:00' }
     const layout = layoutTimelineEvents([early, late])
     expect(layout.get(early)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, widthPct: 100, leftOffsetPx: 0, zIndex: 3 })
-    expect(layout.get(late)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, widthPct: 100, leftOffsetPx: 10, zIndex: 4 })
+    expect(layout.get(late)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, widthPct: 100, leftOffsetPx: 8, zIndex: 4 })
 
     const lateBox = timelineEventBoxStyle(layout.get(late)!)
-    expect(lateBox.left).toContain('min(10px, 42%)')
-    expect(lateBox.width).toContain('min(10px, 42%)')
+    expect(lateBox.left).toContain('min(8px, 42%)')
+    expect(lateBox.width).toContain('min(8px, 42%)')
   })
 
   it('3 到 6 层连续叠压逐级递增 zIndex，且触发最大缩进保护避免挤扁右侧', () => {
@@ -74,27 +74,42 @@ describe('苹果日历风时间轴层叠布局 layoutTimelineEvents', () => {
     ]
     const layout = layoutTimelineEvents(events)
     expect(events.map((e) => layout.get(e)!.stackDepth)).toEqual([0, 1, 2, 3, 4, 5])
-    expect(events.map((e) => layout.get(e)!.leftOffsetPx)).toEqual([0, 10, 20, 30, 40, 40])
+    expect(events.map((e) => layout.get(e)!.leftOffsetPx)).toEqual([0, 8, 16, 24, 32, 32])
     expect(events.map((e) => layout.get(e)!.zIndex)).toEqual([3, 4, 5, 6, 7, 8])
   })
 
-  it('同一时间点或差值 < 15 分钟的并发日程并排分列，差值恰好 15 分钟则进入层叠', () => {
-    const a = { time: '11:30', endTime: '13:30' }
+  it('同一时间点或差值 < 30 分钟（如 15 分钟）的并发日程自动并排不遮挡标题，>= 30 分钟进入层叠', () => {
+    const a = { time: '11:15', endTime: '13:30' }
     const b = { time: '11:30', endTime: '13:30' }
     const c = { time: '11:44', endTime: '12:30' }
+    // 11:15 与 11:30 相差 15 分钟：苹果日历风格并排 2 列，标题互不截断
     const pair = layoutTimelineEvents([a, b])
     expect(pair.get(a)).toMatchObject({ col: 0, colCount: 2, stackDepth: 0, leftPct: 0, widthPct: 50, leftOffsetPx: 0 })
     expect(pair.get(b)).toMatchObject({ col: 1, colCount: 2, stackDepth: 0, leftPct: 50, widthPct: 50, leftOffsetPx: 0 })
 
+    // 三个均在 30 分钟安全区内：并排 3 列
     const trio = layoutTimelineEvents([a, b, c])
     expect(trio.get(a)!.colCount).toBe(3)
     expect(trio.get(b)!.colCount).toBe(3)
     expect(trio.get(c)).toMatchObject({ col: 2, colCount: 3, stackDepth: 0, leftOffsetPx: 0 })
 
+    // 相差恰好 30 分钟：上层不遮挡下层标题行，安全进入层叠
     const d = { time: '11:45', endTime: '13:00' }
     const staggered = layoutTimelineEvents([a, d])
     expect(staggered.get(a)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftOffsetPx: 0 })
-    expect(staggered.get(d)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, leftOffsetPx: 10 })
+    expect(staggered.get(d)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, leftOffsetPx: 8 })
+  })
+
+  it('所有已有列均处于标题安全区内时自动扩展新列并排，杜绝截断下层标题', () => {
+    const a = { time: '11:00', endTime: '14:00' }
+    const b = { time: '11:15', endTime: '14:00' }
+    const c = { time: '11:30', endTime: '14:00' } // 距 11:00 差 30 分钟，安全叠入列 0
+    const d = { time: '11:35', endTime: '14:00' } // 距列 0 的 11:30 仅 5 分钟、距列 1 的 11:15 仅 20 分钟，自动新开列 2
+    const layout = layoutTimelineEvents([a, b, c, d])
+    expect(layout.get(a)).toMatchObject({ col: 0, colCount: 3, stackDepth: 0 })
+    expect(layout.get(b)).toMatchObject({ col: 1, colCount: 3, stackDepth: 0 })
+    expect(layout.get(c)).toMatchObject({ col: 0, colCount: 3, stackDepth: 1 })
+    expect(layout.get(d)).toMatchObject({ col: 2, colCount: 3, stackDepth: 0 })
   })
 
   it('长日程包裹多个不互相重叠的短日程时，短日程稳定保持 depth=1 而不累积右移', () => {
@@ -104,24 +119,32 @@ describe('苹果日历风时间轴层叠布局 layoutTimelineEvents', () => {
     const s3 = { time: '15:00', endTime: '16:00' }
     const layout = layoutTimelineEvents([longEvent, s1, s2, s3])
     expect(layout.get(longEvent)).toMatchObject({ stackDepth: 0, leftOffsetPx: 0, zIndex: 3 })
-    expect(layout.get(s1)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
-    expect(layout.get(s2)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
-    expect(layout.get(s3)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
+    expect(layout.get(s1)).toMatchObject({ stackDepth: 1, leftOffsetPx: 8, zIndex: 4 })
+    expect(layout.get(s2)).toMatchObject({ stackDepth: 1, leftOffsetPx: 8, zIndex: 4 })
+    expect(layout.get(s3)).toMatchObject({ stackDepth: 1, leftOffsetPx: 8, zIndex: 4 })
   })
 
-  it('混合场景：底层同起并排 + 后起错开层叠（周三/周六参考图形态）', () => {
-    const leftBase = { time: '11:00', endTime: '20:00' }
-    const rightBase = { time: '11:10', endTime: '19:00' }
-    const leftMid = { time: '12:00', endTime: '18:00' }
-    const rightMid = { time: '12:30', endTime: '16:00' }
-    const leftTop = { time: '15:00', endTime: '21:00' }
-    const layout = layoutTimelineEvents([leftBase, rightBase, leftMid, rightMid, leftTop])
+  it('真实复杂场景（12月19日 7 条密集重叠日程）：11:00/11:15 与 15:00/15:15 均并排不截字，整体清爽双列层叠', () => {
+    const e1 = { time: '11:00', endTime: '20:00' }
+    const e2 = { time: '11:15', endTime: '19:15' }
+    const e3 = { time: '12:00', endTime: '15:30' }
+    const e4 = { time: '12:45', endTime: '13:00' }
+    const e5 = { time: '14:00', endTime: '20:00' }
+    const e6 = { time: '15:00', endTime: '21:00' }
+    const e7 = { time: '15:15', endTime: '19:00' }
+    const layout = layoutTimelineEvents([e1, e2, e3, e4, e5, e6, e7])
 
-    expect(layout.get(leftBase)).toMatchObject({ col: 0, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
-    expect(layout.get(rightBase)).toMatchObject({ col: 1, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
-    expect(layout.get(leftMid)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 10 })
-    expect(layout.get(rightMid)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 10 })
-    expect(layout.get(leftTop)).toMatchObject({ col: 0, colCount: 2, stackDepth: 2, leftOffsetPx: 20 })
+    // 11:00 与 11:15 并排占两列
+    expect(layout.get(e1)).toMatchObject({ col: 0, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
+    expect(layout.get(e2)).toMatchObject({ col: 1, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
+    // 12:00 与 12:45 分别安全层叠在左、右列
+    expect(layout.get(e3)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 8 })
+    expect(layout.get(e4)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 8 })
+    // 14:00 时 12:45 已结束，安全层叠在右列 depth=1
+    expect(layout.get(e5)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 8 })
+    // 15:00 与 15:15 差 15 分钟，分别落入左列与右列 depth=2，互不遮挡标题
+    expect(layout.get(e6)).toMatchObject({ col: 0, colCount: 2, stackDepth: 2, leftOffsetPx: 16 })
+    expect(layout.get(e7)).toMatchObject({ col: 1, colCount: 2, stackDepth: 2, leftOffsetPx: 16 })
   })
 
   it('混合场景：长日程之上出现同起并发子波次时，子波次在缩进区内并排，更晚日程继续叠压其上', () => {
@@ -132,12 +155,12 @@ describe('苹果日历风时间轴层叠布局 layoutTimelineEvents', () => {
     const layout = layoutTimelineEvents([backdrop, subA, subB, later])
 
     expect(layout.get(backdrop)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftOffsetPx: 0, zIndex: 3 })
-    expect(layout.get(subA)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 10, indentMode: 'cluster', zIndex: 4 })
-    expect(layout.get(subB)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 10, indentMode: 'cluster', zIndex: 4 })
-    expect(layout.get(later)).toMatchObject({ stackDepth: 2, leftOffsetPx: 20, zIndex: 5 })
+    expect(layout.get(subA)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 8, indentMode: 'cluster', zIndex: 4 })
+    expect(layout.get(subB)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 8, indentMode: 'cluster', zIndex: 4 })
+    expect(layout.get(later)).toMatchObject({ stackDepth: 2, leftOffsetPx: 16, zIndex: 5 })
 
     const subBBox = timelineEventBoxStyle(layout.get(subB)!)
-    expect(subBBox.left).toContain('min(10px, 42%)')
+    expect(subBBox.left).toContain('min(8px, 42%)')
     expect(subBBox.width).toContain('/ 2')
   })
 })

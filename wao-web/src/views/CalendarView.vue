@@ -987,7 +987,8 @@ function eventStyle(event: CalEvt) {
     top: `${minuteToTopPx(start)}px`,
     height: `${Math.max(20, durationToPx(end - start))}px`,
     borderColor: event.color,
-    background: `color-mix(in srgb, ${event.color} 11%, var(--wao-bg-card))`,
+    background: `color-mix(in srgb, ${event.color} 15%, var(--wao-bg-card))`,
+    '--ev-color': event.color,
     '--ev-z': String(layout.zIndex),
   }
 }
@@ -2144,8 +2145,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                   @click.stop
                   @pointerdown.stop.prevent="beginResize(event, 'start', $event)"
                 />
-                <span class="ev-card-title">{{ event.title }}<i v-if="event.agenda && event.agenda.entry.repeat !== 'NONE'" class="ri-repeat-line ev-repeat-ico" aria-hidden="true" /></span>
-                <b class="wao-tabular">{{ displayEventStart(event) }}<time v-if="displayEventEnd(event)"> - {{ displayEventEnd(event) }}</time></b>
+                <span class="ev-card-title"><span class="ev-card-title-text">{{ event.title }}</span><i v-if="event.agenda && event.agenda.entry.repeat !== 'NONE'" class="ri-repeat-line ev-repeat-ico" aria-hidden="true" /></span>
+                <b class="wao-tabular"><i class="ri-time-line ev-time-ico" aria-hidden="true" />{{ displayEventStart(event) }}<time v-if="displayEventEnd(event)"> - {{ displayEventEnd(event) }}</time></b>
                 <i
                   v-if="canResizeEnd(event)"
                   class="duration-grip duration-grip-bottom"
@@ -2983,13 +2984,13 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   align-items: stretch;
   min-height: 20px;
   overflow: hidden;
-  padding: 4px 8px;
+  padding: 3px 6px;
   border: 0;
   border-left: 3px solid;
   border-radius: var(--wao-radius-checkbox);
   box-shadow: var(--wao-cal-event-shadow);
   text-align: left;
-  color: var(--wao-cal-text);
+  color: color-mix(in srgb, var(--ev-color, var(--wao-primary)) 58%, var(--wao-cal-text));
   cursor: pointer;
   transition: box-shadow 0.14s ease, opacity 0.14s ease, left 0.14s ease, width 0.14s ease;
 }
@@ -3030,26 +3031,38 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .timeline-event .ev-card-title {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 4px;
   font-size: var(--wao-cal-event-title-size);
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: nowrap;
+  font-weight: 600;
+  line-height: 1.3;
+  min-width: 0;
+}
+.ev-card-title-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ev-repeat-ico {
   flex: none;
   font-size: var(--wao-cal-event-time-size);
   opacity: 0.72;
 }
-.timeline-event b {
-  display: block;
-  margin-top: 2px;
+.ev-time-ico {
+  flex: none;
+  margin-right: 2px;
   font-size: var(--wao-cal-event-time-size);
-  font-weight: 400;
-  color: var(--wao-cal-text-muted);
-  line-height: 1.3;
+  opacity: 0.78;
+}
+.timeline-event b {
+  display: flex;
+  align-items: center;
+  margin-top: 1px;
+  font-size: var(--wao-cal-event-time-size);
+  font-weight: 500;
+  color: color-mix(in srgb, var(--ev-color, var(--wao-primary)) 46%, var(--wao-cal-text-muted));
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4078,8 +4091,9 @@ button.holiday-status { cursor: pointer; }
 }
 .week-date { cursor:pointer; }
 .time-slot { border-top-color:var(--wao-divider); }
-.time-slot::after { content:''; position:absolute; top:50%; width:100%; left:0; border-top:1px dashed var(--wao-divider-2); opacity:.45; pointer-events:none; }
-.timeline-event[data-short=true] { flex-direction:row; align-items:center; gap:5px; padding:2px 7px; white-space:nowrap; }
+.time-slot::after { content:''; position:absolute; top:50%; width:100%; left:0; border-top:1px dashed var(--wao-divider-2); opacity:.22; pointer-events:none; }
+.timeline-event[data-short=true] { flex-direction:row; align-items:center; gap:5px; padding:2px 6px; white-space:nowrap; }
+.timeline-event[data-short=true] .ev-time-ico { display:none; }
 .timeline-event { container: agenda-event / inline-size; }
 .timeline-event[data-short=true] b { margin-top:0; flex-shrink:0; }
 @container agenda-event (max-width: 72px) {

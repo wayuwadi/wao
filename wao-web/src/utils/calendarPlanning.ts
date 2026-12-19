@@ -62,11 +62,15 @@ export function timeLanes<T extends { time?: string; endTime?: string }>(events:
 }
 
 export interface TimelineLayoutOptions {
-  /** 视为同起并发并排的最大开始时间差（分钟，严格小于该值才并排）。默认 15。 */
+  /**
+   * 标题安全区阈值（分钟）：两张重叠日程开始时间差严格小于该值时视为并发并排，
+   * 避免后开始的卡片把前一张卡片的标题行拦腰截断；大于等于该值才允许向右缩进层叠。
+   * 默认 30。
+   */
   nearStartMinutes?: number
-  /** 每层层叠向右缩进像素。默认 10。 */
+  /** 每层层叠向右缩进像素。默认 8。 */
   indentStepPx?: number
-  /** 最大向右缩进像素保护，避免多层叠压挤扁右侧。默认 40。 */
+  /** 最大向右缩进像素保护，避免多层叠压挤扁右侧。默认 32。 */
   maxIndentPx?: number
   /** 底层日程基础 z-index。默认 3。 */
   baseZIndex?: number
@@ -96,18 +100,19 @@ export interface TimelineEventLayout {
 }
 
 /**
- * 苹果日历风时间轴重叠排布纯函数：
- * 1. 同起或开始时间差 < nearStartMinutes 的并发日程清晰并排分列；
- * 2. 错开开始时间的纵向重叠日程按活跃深度逐级向右小幅缩进层叠，早开始日程保留更宽可读面积，后开始日程递增 z-index 叠压其上；
- * 3. 支持同起并排与后起层叠混合（列内独立层叠，或长日程之上并发子波次并排层叠）。
+ * 苹果日历风时间轴重叠排布纯函数（含标题安全区防遮挡法则）：
+ * 1. 同起或开始时间差 < nearStartMinutes（默认 30 分钟）的并发日程自动并排分列，保证标题不被拦腰截断；
+ * 2. 错开 >= nearStartMinutes 开始的纵向重叠日程，在下方空白区域按活跃层级向右缩进层叠（默认每层 8px、上限 32px），早开始日程保留更宽可读面积，后开始日程递增 z-index 叠压其上；
+ * 3. 当所有已有列均处于标题安全区内无法安全层叠时，自动扩展新列并排，彻底杜绝遮挡标题；
+ * 4. 支持同起并排与后起层叠混合（列内独立层叠，或长日程之上并发子波次并排层叠）。
  */
 export function layoutTimelineEvents<T extends { time?: string; endTime?: string }>(
   events: T[],
   options: TimelineLayoutOptions = {},
 ): Map<T, TimelineEventLayout> {
-  const nearStartMinutes = options.nearStartMinutes ?? 15
-  const indentStepPx = options.indentStepPx ?? 10
-  const maxIndentPx = options.maxIndentPx ?? 40
+  const nearStartMinutes = options.nearStartMinutes ?? 30
+  const indentStepPx = options.indentStepPx ?? 8
+  const maxIndentPx = options.maxIndentPx ?? 32
   const baseZIndex = options.baseZIndex ?? 3
   const maxZIndex = options.maxZIndex ?? 19
   const minVisualMinutes = options.minVisualMinutes ?? 24
@@ -132,6 +137,9 @@ export function layoutTimelineEvents<T extends { time?: string; endTime?: string
     item: ParsedItem
     stackDepth: number
   }
+  type PendingPlacement =
+    | { mode: 'column'; event: T; col: number; stackDepth: number }
+    | { mode: 'cluster'; event: T; col: number; colCount: number; stackDepth: number }
 
   const makeLayout = (
     col: number,
@@ -162,93 +170,103 @@ export function layoutTimelineEvents<T extends { time?: string; endTime?: string
     }
 
     const firstWave = waves[0]!
-    const baseColCount = firstWave.length
-    const columns: PlacedItem[][] = Array.from({ length: baseColCount }, () => [])
+    const columns: PlacedItem[][] = Array.from({ length: firstWave.length }, () => [])
+    const placements: PendingPlacement[] = []
 
     const activeInCol = (colIndex: number, start: number) =>
       columns[colIndex]!.filter((placed) => placed.item.visualEnd > start)
 
-    const maxActiveDepthInCol = (colIndex: number, start: number) => {
+    /** 返回该列在 start 时刻的活跃最大深度（空闲列返回 -1）以及是否满足标题安全区（不遮挡该列前卡标题）。 */
+    const inspectCol = (colIndex: number, start: number) => {
       const active = activeInCol(colIndex, start)
-      if (!active.length) return -1
-      return Math.max(...active.map((placed) => placed.stackDepth))
-    }
-
-    const maxActiveDepthAll = (start: number) => {
-      let maxDepth = -1
-      for (let c = 0; c < columns.length; c++) {
-        maxDepth = Math.max(maxDepth, maxActiveDepthInCol(c, start))
-      }
-      return maxDepth
+      if (!active.length) return { depth: -1, safe: true }
+      const maxDepth = Math.max(...active.map((placed) => placed.stackDepth))
+      const latestActiveStart = Math.max(...active.map((placed) => placed.item.start))
+      return { depth: maxDepth, safe: start - latestActiveStart >= nearStartMinutes }
     }
 
     // 首波次直接按列铺开，stackDepth = 0
     for (let i = 0; i < firstWave.length; i++) {
       const item = firstWave[i]!
       columns[i]!.push({ item, stackDepth: 0 })
-      result.set(item.event, makeLayout(i, baseColCount, 0, 'column'))
+      placements.push({ mode: 'column', event: item.event, col: i, stackDepth: 0 })
     }
 
-    // 后续波次：空闲列优先复用，全忙时按最浅列层叠或作为并发子波次整体缩进并排
+    // 后续波次：空闲列优先复用，其次选标题安全的最浅层叠列；若无法避免遮挡标题则自动扩展新列并排
     for (let w = 1; w < waves.length; w++) {
       const wave = waves[w]!
       const waveStart = wave[0]!.start
 
       if (wave.length === 1) {
         const item = wave[0]!
-        // 寻找最浅层叠深度的列（空闲列深度为 -1，自动优先）
-        let bestCol = 0
-        let bestDepth = maxActiveDepthInCol(0, item.start)
-        for (let c = 1; c < columns.length; c++) {
-          const depth = maxActiveDepthInCol(c, item.start)
-          if (depth < bestDepth) {
-            bestDepth = depth
+        let bestCol = -1
+        let bestDepth = Infinity
+        for (let c = 0; c < columns.length; c++) {
+          const info = inspectCol(c, item.start)
+          if (info.safe && info.depth < bestDepth) {
+            bestDepth = info.depth
             bestCol = c
           }
         }
-        const stackDepth = bestDepth + 1
-        columns[bestCol]!.push({ item, stackDepth })
-        result.set(item.event, makeLayout(bestCol, baseColCount, stackDepth, 'column'))
+        if (bestCol >= 0) {
+          const stackDepth = bestDepth + 1
+          columns[bestCol]!.push({ item, stackDepth })
+          placements.push({ mode: 'column', event: item.event, col: bestCol, stackDepth })
+        } else {
+          // 所有列都在标题安全区内，新增一列并排避免截断标题
+          const newCol = columns.length
+          columns.push([{ item, stackDepth: 0 }])
+          placements.push({ mode: 'column', event: item.event, col: newCol, stackDepth: 0 })
+        }
         continue
       }
 
       // 并发波次（wave.length >= 2）
-      const freeCols: number[] = []
-      for (let c = 0; c < columns.length; c++) {
-        if (maxActiveDepthInCol(c, waveStart) < 0) freeCols.push(c)
-      }
+      const safeCols = columns
+        .map((_, col) => ({ col, ...inspectCol(col, waveStart) }))
+        .filter((entry) => entry.safe)
+        .sort((a, b) => a.depth - b.depth || a.col - b.col)
 
-      if (freeCols.length >= wave.length) {
-        // 空闲列充足，直接并排落入空闲列
+      if (safeCols.length >= wave.length) {
         for (let i = 0; i < wave.length; i++) {
           const item = wave[i]!
-          const col = freeCols[i]!
-          columns[col]!.push({ item, stackDepth: 0 })
-          result.set(item.event, makeLayout(col, baseColCount, 0, 'column'))
-        }
-      } else if (baseColCount === 1 || wave.length > baseColCount) {
-        // 单列底层或并发数超过基准列数：在当前最高活跃层叠之上整体缩进一级，并在剩余宽度内清晰并排
-        const stackDepth = maxActiveDepthAll(waveStart) + 1
-        for (let i = 0; i < wave.length; i++) {
-          const item = wave[i]!
-          // 记录到对应列中，确保后续更晚开始的重叠日程能感知到该层深度
-          columns[i % baseColCount]!.push({ item, stackDepth })
-          result.set(item.event, makeLayout(i, wave.length, stackDepth, 'cluster'))
-        }
-      } else {
-        // 多基准列且并发数 <= 基准列数：按当前最浅活跃深度顺序分配到不同基准列，保证标题互不遮挡
-        const colOrder = Array.from({ length: baseColCount }, (_, c) => ({
-          col: c,
-          depth: maxActiveDepthInCol(c, waveStart),
-        })).sort((a, b) => a.depth - b.depth || a.col - b.col)
-
-        for (let i = 0; i < wave.length; i++) {
-          const item = wave[i]!
-          const target = colOrder[i]!
+          const target = safeCols[i]!
           const stackDepth = target.depth + 1
           columns[target.col]!.push({ item, stackDepth })
-          result.set(item.event, makeLayout(target.col, baseColCount, stackDepth, 'column'))
+          placements.push({ mode: 'column', event: item.event, col: target.col, stackDepth })
         }
+      } else if (columns.length === 1 && safeCols.length === 1) {
+        // 单列长日程铺底且满足标题安全区：长日程保留满宽，并发子波次在缩进区内清晰并排
+        const stackDepth = safeCols[0]!.depth + 1
+        for (let i = 0; i < wave.length; i++) {
+          const item = wave[i]!
+          columns[0]!.push({ item, stackDepth })
+          placements.push({ mode: 'cluster', event: item.event, col: i, colCount: wave.length, stackDepth })
+        }
+      } else {
+        // 多列场景下安全列不足：先占用所有安全列，剩余并发日程自动扩展新列并排
+        for (let i = 0; i < wave.length; i++) {
+          const item = wave[i]!
+          const target = safeCols[i]
+          if (target) {
+            const stackDepth = target.depth + 1
+            columns[target.col]!.push({ item, stackDepth })
+            placements.push({ mode: 'column', event: item.event, col: target.col, stackDepth })
+          } else {
+            const newCol = columns.length
+            columns.push([{ item, stackDepth: 0 }])
+            placements.push({ mode: 'column', event: item.event, col: newCol, stackDepth: 0 })
+          }
+        }
+      }
+    }
+
+    const finalColCount = columns.length
+    for (const entry of placements) {
+      if (entry.mode === 'column') {
+        result.set(entry.event, makeLayout(entry.col, finalColCount, entry.stackDepth, 'column'))
+      } else {
+        result.set(entry.event, makeLayout(entry.col, entry.colCount, entry.stackDepth, 'cluster'))
       }
     }
   }
