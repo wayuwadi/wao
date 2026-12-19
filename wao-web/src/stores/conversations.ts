@@ -348,6 +348,18 @@ export const useConversations = defineStore('conversations', () => {
     }
   }
 
+  function evictMessageImage(roomId: string, seq: number, idx: number) {
+    const rawUrl = fileUrl(roomId, seq, idx)
+    const objectUrl = imageUrls.get(rawUrl)
+    if (objectUrl !== undefined) {
+      imageUrls.delete(rawUrl)
+      revokeUrlSafe(objectUrl)
+    }
+    imageFallback.delete(rawUrl)
+    const scope = currentScope()
+    if (scope) void deleteChatImageCache(scope, rawUrl)
+  }
+
   function evictMessageImages(roomId: string, seq: number) {
     for (const [url, objectUrl] of [...imageUrls.entries()]) {
       const parsed = parseChatFileUrl(url)
@@ -507,7 +519,7 @@ export const useConversations = defineStore('conversations', () => {
         }
       }
       if (m.replySeq && m.quoteFileName && chatImageType(m.quoteFileName, m.quoteMediaType)) {
-        add(fileUrl(roomId, m.replySeq, 0))
+        add(fileUrl(roomId, m.replySeq, m.quoteFileIdx ?? 0))
       }
     }
     return urls.slice(0, limit)
@@ -520,8 +532,32 @@ export const useConversations = defineStore('conversations', () => {
   ): Promise<void> {
     const scope = currentScope()
     if (!scope || !roomId || !chatImageCacheEnabled()) return
+    const attachmentsBySeq = new Map<number, Page['attachments']>()
+    for (const att of page.attachments ?? []) {
+      const list = attachmentsBySeq.get(att.seq) ?? []
+      list.push(att)
+      attachmentsBySeq.set(att.seq, list)
+    }
     for (const m of page.messages) {
-      if (m.recalled) evictMessageImages(roomId, m.seq)
+      if (m.recalled) {
+        evictMessageImages(roomId, m.seq)
+        continue
+      }
+      const activeIndices = new Set<number>()
+      if (m.fileName) activeIndices.add(0)
+      for (const att of attachmentsBySeq.get(m.seq) ?? []) {
+        activeIndices.add(att.idx)
+      }
+      const staleIndices = new Set<number>()
+      for (const url of imageUrls.keys()) {
+        const parsed = parseChatFileUrl(url)
+        if (parsed && parsed.roomId === roomId && parsed.seq === m.seq && !activeIndices.has(parsed.idx)) {
+          staleIndices.add(parsed.idx)
+        }
+      }
+      for (const idx of staleIndices) {
+        evictMessageImage(roomId, m.seq, idx)
+      }
     }
     await hydrateRoomImagesFromDb(scope, roomId)
     if (scope !== currentScope() || !canFetchAssets()) return
@@ -929,6 +965,7 @@ export const useConversations = defineStore('conversations', () => {
     resolveChatImage,
     seedChatImage,
     warmRoomImages,
+    evictMessageImage,
     evictMessageImages,
   }
 })

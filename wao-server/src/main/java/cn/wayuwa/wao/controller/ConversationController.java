@@ -249,8 +249,10 @@ public class ConversationController {
     @PostMapping("/{id}/messages/{seq}/images")
     public ApiResponse<Void> addImages(HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
             @RequestParam int revision, @RequestParam(defaultValue = "") String body,
-            @RequestParam String richBody, @RequestParam("file") List<MultipartFile> files) throws IOException {
-        service.change(actor(request), id, seq, new Change(revision, body, false, richBody), readUploads(files));
+            @RequestParam String richBody,
+            @RequestParam(required = false) List<Integer> removeAttachments,
+            @RequestParam("file") List<MultipartFile> files) throws IOException {
+        service.change(actor(request), id, seq, new Change(revision, body, false, richBody, removeAttachments), readUploads(files));
         return ApiResponse.ok(null);
     }
 

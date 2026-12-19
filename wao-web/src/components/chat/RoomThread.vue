@@ -92,8 +92,8 @@ const outgoing = computed(() =>
 )
 const cached = store.recentPage(props.room)
 if (cached) void store.warmRoomImages(id, cached.page)
-function quoteThumbSrc(seq: number) {
-  return store.resolveChatImage(im.fileUrl(id, seq))
+function quoteThumbSrc(seq: number, idx = 0) {
+  return store.resolveChatImage(im.fileUrl(id, seq, idx))
 }
 const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
@@ -214,34 +214,74 @@ const drawer = ref(''),
   editing = ref<im.Message>(),
   editText = ref(''),
   editHtml = ref<string>(),
+  editInitialHtml = ref<string>(),
   reply = ref<number>()
 const editSaving = ref(false)
 const editError = ref('')
 const editImages = ref(new Map<string, File>())
+function messageAttachmentsFor(m: im.Message) {
+  const list: { idx: number; fileName: string; mediaType: string }[] = []
+  if (m.fileName) list.push({ idx: 0, fileName: m.fileName, mediaType: m.mediaType || '' })
+  for (const extra of pageAttachments.value) {
+    if (extra.seq === m.seq && !list.some(item => item.idx === extra.idx)) {
+      list.push({ idx: extra.idx, fileName: extra.fileName, mediaType: extra.mediaType || '' })
+    }
+  }
+  return list.sort((a, b) => a.idx - b.idx)
+}
+function imageAttachmentsFor(m: im.Message) {
+  return messageAttachmentsFor(m).filter(
+    item => item.mediaType.startsWith('image/') || !!chatImageType(item.fileName, item.mediaType),
+  )
+}
+function escapeHtmlText(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function escapeHtmlAttr(value: string) {
+  return escapeHtmlText(value).replace(/"/g, '&quot;')
+}
+function plainTextToHtml(text: string) {
+  return text.split('\n').map(line => `<p>${escapeHtmlText(line)}</p>`).join('')
+}
+function buildEditableRichHtml(m: im.Message): string | undefined {
+  const baseHtml = m.richBody || undefined
+  const inline = new Set(savedImageIndices(baseHtml))
+  const unreferencedImages = imageAttachmentsFor(m).filter(item => !inline.has(item.idx))
+  if (!unreferencedImages.length) return baseHtml
+  const imageTags = unreferencedImages
+    .map(item => `<p><span data-chat-attachment="${item.idx}" aria-label="${escapeHtmlAttr(item.fileName)}"></span></p>`)
+    .join('')
+  const content = baseHtml ?? (m.body ? plainTextToHtml(m.body) : '')
+  return imageTags + content
+}
 const editKeys = computed(() => draftAttachmentKeys(editHtml.value || ''))
-const existingFiles = computed(() => editing.value
-  ? Number(!!editing.value.fileName) + pageAttachments.value.filter(file => file.seq === editing.value?.seq).length
-  : 0)
-const originalImages = computed(() => savedImageIndices(editing.value?.richBody))
+const existingFiles = computed(() => editing.value ? messageAttachmentsFor(editing.value).length : 0)
+const originalImages = computed(() => savedImageIndices(editInitialHtml.value))
 const keptImages = computed(() => savedImageIndices(editHtml.value))
-const missingOriginals = computed(() => originalImages.value.filter(idx => !keptImages.value.includes(idx)))
+const removedOriginals = computed(() => originalImages.value.filter(idx => !keptImages.value.includes(idx)))
+const remainingNonInlineFiles = computed(() => Math.max(0, existingFiles.value - originalImages.value.length))
+const activeEditFiles = computed(() => remainingNonInlineFiles.value + new Set(keptImages.value).size + editKeys.value.size)
+const editHasContent = computed(() =>
+  !!editText.value.trim() || keptImages.value.length > 0 || editKeys.value.size > 0 || remainingNonInlineFiles.value > 0)
 const editChanged = computed(() => !!editing.value && (
-  editText.value !== editing.value.body || editHtml.value !== (editing.value.richBody || undefined)
+  editText.value !== editing.value.body || editHtml.value !== editInitialHtml.value
 ))
 const editBlocker = computed(() => {
   if (!editing.value) return ''
   const latest = rows.value.find(message => message.seq === editing.value?.seq)
   if (latest && (latest.recalled || latest.revision !== editing.value.revision))
     return '这条消息已更新，请复制当前修改，取消后重新打开编辑。'
-  if (keptImages.value.length + missingOriginals.value.length > originalImages.value.length)
+  if (new Set(keptImages.value).size !== keptImages.value.length ||
+      keptImages.value.some(idx => !originalImages.value.includes(idx)))
     return '图片引用重复或无效，请移除后重新添加。'
   if ([...editKeys.value].some(key => !editImages.value.has(key))) return '新增图片无法读取，请移除后重新添加。'
   if (editText.value.length > 12000 || (editHtml.value?.length ?? 0) > 96000)
     return '消息过长，请缩短后再保存。'
+  if (editChanged.value && !editHasContent.value)
+    return '消息不能为空，请输入文字或保留、添加图片；如需删除整条消息，请使用撤回。'
   return ''
 })
-const canSaveEdit = computed(() => editChanged.value && !editBlocker.value &&
-  !missingOriginals.value.length && (!!editText.value.trim() || keptImages.value.length > 0 || editKeys.value.size > 0))
+const canSaveEdit = computed(() => editChanged.value && !editBlocker.value && editHasContent.value)
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
@@ -765,10 +805,13 @@ watch(
 const sameLogin = () => me === session.userId && account === session.account?.accountId && !session.recoveryRequired
 const active = () => alive && sameLogin()
 const mine = (m: im.Message) => m.senderId === me
-const body = (m: im.Message) =>
-  m.recalled
-    ? '消息已撤回'
-    : m.body || (m.fileName && chatImageType(m.fileName, m.mediaType) ? '[图片]' : m.fileName || '')
+const body = (m: im.Message) => {
+  if (m.recalled) return '消息已撤回'
+  if (m.body) return m.body
+  const first = messageAttachmentsFor(m)[0]
+  if (!first) return ''
+  return chatImageType(first.fileName, first.mediaType) ? '[图片]' : first.fileName
+}
 const quoteTarget = computed(() =>
   reply.value
     ? rows.value.find((m) => m.seq === reply.value) ??
@@ -777,6 +820,7 @@ const quoteTarget = computed(() =>
       ? timeline.value.find((item) => item.pending?.draft.nonce === pendingReplyNonce.value)?.message
       : undefined,
 )
+const quoteTargetImage = computed(() => quoteTarget.value ? imageAttachmentsFor(quoteTarget.value)[0] : undefined)
 watch(
   outgoing,
   (entries) => {
@@ -893,7 +937,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !seq, run: () => prepare(seq) })
   }
   if (mine(m)) {
-    const canEdit = Boolean((m.body || m.richBody) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot')
+    const canEdit = Boolean((m.body || m.richBody || imageAttachmentsFor(m).length > 0) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot')
     if (canEdit) {
       items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true, disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     }
@@ -910,9 +954,11 @@ async function beginMessageEdit(message: im.Message) {
   if (editing.value) return
   closeReactions()
   const key = `${draftKey}.edit.${message.seq}`
+  const initialHtml = buildEditableRichHtml(message)
   editImages.value = new Map()
   editText.value = message.body
-  editHtml.value = message.richBody || undefined
+  editInitialHtml.value = initialHtml
+  editHtml.value = initialHtml
   editError.value = ''
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) || 'null')
@@ -924,7 +970,14 @@ async function beginMessageEdit(message: im.Message) {
         editImages.value = new Map(files.map(entry => [entry.key, entry.file]))
       }
       editText.value = draft.text
-      editHtml.value = typeof draft.html === 'string' ? draft.html : undefined
+      if (typeof draft.html === 'string') {
+        editHtml.value = draft.html
+      } else {
+        const initialIndices = savedImageIndices(initialHtml)
+        editHtml.value = initialIndices.length
+          ? plainTextToHtml(draft.text) + initialIndices.map(idx => `<p><span data-chat-attachment="${idx}"></span></p>`).join('')
+          : undefined
+      }
     }
   } catch { /* A damaged local draft does not prevent editing the original. */ }
   editing.value = message
@@ -963,6 +1016,7 @@ async function finishMessageEdit() {
   if (seq !== undefined && typeof indexedDB !== 'undefined')
     void accessAttachmentDraft(`${draftKey}.edit.${seq}`, []).catch(() => {})
   editImages.value = new Map()
+  editInitialHtml.value = undefined
   editing.value = undefined
   editError.value = ''
   await nextTick()
@@ -971,23 +1025,37 @@ async function finishMessageEdit() {
 async function saveMessageEdit() {
   const message = editing.value
   if (!message || !canSaveEdit.value || editSaving.value) return
-  const text = editText.value.trim(), first = existingFiles.value
+  const text = editText.value.trim()
+  const removed = [...removedOriginals.value]
+  const maxKnownIdx = messageAttachmentsFor(message).reduce((max, item) => Math.max(max, item.idx), -1)
+  const first = Math.max(message.nextAttachmentIdx ?? 0, maxKnownIdx + 1)
   const { html, files } = editKeys.value.size
     ? serializeRichAttachments(editHtml.value || '', editImages.value, [], first)
     : { html: editHtml.value, files: [] }
+  const nextIdx = Math.max(message.nextAttachmentIdx ?? 0, first + files.length)
   editSaving.value = true
   editError.value = ''
   try {
-    await im.change(id, message, text, false, html, files)
+    await im.change(id, message, text, false, html, files, removed)
     if (!active()) return
-    if (files.length && rows.value.some(row => row.seq === message.seq && row.revision === message.revision)) {
+    removed.forEach(idx => store.evictMessageImage(id, message.seq, idx))
+    files.forEach((file, i) => store.seedChatImage(im.fileUrl(id, message.seq, first + i), file))
+    if (rows.value.some(row => row.seq === message.seq && row.revision === message.revision)) {
+      if (removed.length) {
+        const removedSet = new Set(removed)
+        pageAttachments.value = pageAttachments.value.filter(file => !(file.seq === message.seq && removedSet.has(file.idx)))
+      }
       files.forEach((file, i) => {
         if (first + i > 0) pageAttachments.value.push({ seq: message.seq, idx: first + i, fileName: file.name, mediaType: file.type })
       })
     }
-    const primary = !first && files[0] ? { fileName: files[0].name, mediaType: files[0].type } : {}
+    const primary = removed.includes(0) && first > 0
+      ? { fileName: null, mediaType: null }
+      : !first && files[0]
+        ? { fileName: files[0].name, mediaType: files[0].type }
+        : {}
     rows.value = rows.value.map(row => row.seq === message.seq && row.revision === message.revision
-      ? { ...row, ...primary, body: text, richBody: html, revision: row.revision + 1 }
+      ? { ...row, ...primary, body: text, richBody: html, nextAttachmentIdx: nextIdx, revision: row.revision + 1 }
       : row)
     await Promise.allSettled([finishMessageEdit(), store.refresh(), reload()])
   } catch (error) {
@@ -1140,8 +1208,9 @@ const timeline = computed<TimelineItem[]>(() => {
         replySeq: entry.draft.reply ?? null,
         quote: quoted ? body(quoted) : null,
         quoteAuthor: quoted?.author,
-        quoteFileName: quoted?.fileName,
-        quoteMediaType: quoted?.mediaType,
+        quoteFileName: quoted ? (quoted.fileName ?? messageAttachmentsFor(quoted)[0]?.fileName) : undefined,
+        quoteMediaType: quoted ? (quoted.mediaType ?? messageAttachmentsFor(quoted)[0]?.mediaType) : undefined,
+        quoteFileIdx: quoted ? messageAttachmentsFor(quoted)[0]?.idx : undefined,
         fileName: entry.fileName ?? null,
         mediaType: entry.mediaType ?? null,
         createdAt: sentAt
@@ -2028,8 +2097,9 @@ const inboxTasks = new Map<string, string>()
 async function toInbox(messages: im.Message[]) {
   if (busy.value || !active() || !messages.length || messages.some(m => m.recalled || m.seq <= 0)) return
   const key = selectionKey(messages)
-  const title = Array.from((messages[0]!.body.trim() || messages[0]!.fileName || '附件').split(/\r?\n/)[0]!).slice(0, 80).join('')
-  const desc = messages.map(m => [m.author + ' · ' + m.createdAt, m.body, m.fileName].filter(Boolean).join('\n')).join('\n\n')
+  const firstFile = (m: im.Message) => messageAttachmentsFor(m)[0]?.fileName
+  const title = Array.from((messages[0]!.body.trim() || firstFile(messages[0]!) || '附件').split(/\r?\n/)[0]!).slice(0, 80).join('')
+  const desc = messages.map(m => [m.author + ' · ' + m.createdAt, m.body, firstFile(m)].filter(Boolean).join('\n')).join('\n\n')
   busy.value = true
   failure.value = ''
   try {
@@ -2367,7 +2437,7 @@ onBeforeUnmount(() => {
               :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
               :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
               :saved-image-url="idx => store.resolveChatImage(im.fileUrl(id, m.seq, idx)) || im.fileUrl(id, m.seq, idx)"
-              :images="editImages" :missing-originals="missingOriginals" :existing-count="existingFiles + editKeys.size"
+              :images="editImages" :existing-count="activeEditFiles"
               @add-image="(key, file) => editImages.set(key, file)" @invalid="editError = $event"
               @change="changeMessageEdit"
               @cancel="finishMessageEdit" @save="saveMessageEdit" />
@@ -2380,9 +2450,9 @@ onBeforeUnmount(() => {
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button v-if="m.replySeq" type="button" class="im-quote im-quote-link" title="定位原消息" @click="jump(m.replySeq)">
                     <img
-                      v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq)"
+                      v-if="quoteIsImage(m) && quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
                       class="im-quote-thumb"
-                      :src="quoteThumbSrc(m.replySeq)"
+                      :src="quoteThumbSrc(m.replySeq, m.quoteFileIdx ?? 0)"
                       alt=""
                     />
                     <span class="im-quote-content">
@@ -2543,9 +2613,9 @@ onBeforeUnmount(() => {
         <div v-if="reply || pendingReplyNonce" class="im-quote-compose">
           <div class="im-quote">
             <img
-              v-if="quoteTarget && quoteTarget.seq > 0 && quoteTarget.fileName && chatImageType(quoteTarget.fileName, quoteTarget.mediaType) && quoteThumbSrc(quoteTarget.seq)"
+              v-if="quoteTarget && quoteTarget.seq > 0 && quoteTargetImage && quoteThumbSrc(quoteTarget.seq, quoteTargetImage.idx)"
               class="im-quote-thumb"
-              :src="quoteThumbSrc(quoteTarget.seq)"
+              :src="quoteThumbSrc(quoteTarget.seq, quoteTargetImage.idx)"
               alt=""
             />
             <span class="im-quote-content">

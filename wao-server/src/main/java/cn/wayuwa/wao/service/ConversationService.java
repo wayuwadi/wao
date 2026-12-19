@@ -119,8 +119,9 @@ public class ConversationService {
             this(nonce, body, reply, richBody, null);
         }
     }
-    public record Change(int revision, String body, boolean recall, String richBody) {
-        public Change(int revision, String body, boolean recall) { this(revision, body, recall, null); }
+    public record Change(int revision, String body, boolean recall, String richBody, List<Integer> removeAttachments) {
+        public Change(int revision, String body, boolean recall) { this(revision, body, recall, null, List.of()); }
+        public Change(int revision, String body, boolean recall, String richBody) { this(revision, body, recall, richBody, List.of()); }
     }
     public record Upload(String name, String type, byte[] bytes) {}
 
@@ -527,6 +528,7 @@ public class ConversationService {
                 Upload extra = files.get(i);
                 db.attachExtra(room, seq, i, extra.name(), extra.type(), extra.bytes());
             }
+            db.setNextAttachmentIdx(room, seq, files.size());
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
@@ -561,8 +563,23 @@ public class ConversationService {
     }
 
     private static final Pattern IMAGE_INDEX = Pattern.compile("\\sdata-chat-attachment=\"([0-9]+)\"");
-    private static List<String> inlineIndices(String html) {
-        return IMAGE_INDEX.matcher(Objects.toString(html, "")).results().map(m -> m.group(1)).sorted().toList();
+    private static final Pattern IMAGE_EXT = Pattern.compile("(?i).*\\.(?:png|jpe?g|gif|webp)$");
+    private static List<Integer> inlineIndices(String html) {
+        List<Integer> indices = new ArrayList<>();
+        var matcher = IMAGE_INDEX.matcher(Objects.toString(html, ""));
+        while (matcher.find()) {
+            try {
+                indices.add(Integer.parseInt(matcher.group(1)));
+            } catch (NumberFormatException error) {
+                throw new ConflictException("图片与原消息或上传内容不匹配，请核对后重试");
+            }
+        }
+        return indices;
+    }
+
+    private static boolean isImageAttachment(String fileName, String mediaType) {
+        return (mediaType != null && mediaType.startsWith("image/"))
+                || (fileName != null && IMAGE_EXT.matcher(fileName.strip()).matches());
     }
 
     public void change(String me, String room, long seq, Change input) {
@@ -570,43 +587,101 @@ public class ConversationService {
     }
 
     public void change(String me, String room, long seq, Change input, List<Upload> images) {
-        if (input.recall() && !images.isEmpty()) throw new BadRequestException("撤回时不能添加图片");
+        List<Upload> newImages = images == null ? List.of() : images;
+        List<Integer> rawRemove = input.removeAttachments() == null ? List.of() : input.removeAttachments();
+        if (input.recall() && (!newImages.isEmpty() || !rawRemove.isEmpty()))
+            throw new BadRequestException("撤回时不能修改图片");
         visible(access(me, room, true), seq);
         if (!input.recall() && db.taskCommentSource(room, seq) != null)
             throw new BadRequestException("请到原任务编辑评论");
         String text = input.recall() ? "" : clean(input.body(), 12000);
         String html = input.recall() ? "" : clean(input.richBody(), 96000);
         int first = 0;
+        int nextIdx = 0;
+        Set<Integer> removeSet = new LinkedHashSet<>();
         if (!input.recall()) {
-            var expected = new ArrayList<>(inlineIndices(db.ownRichBody(room, seq, me)));
-            if (!images.isEmpty()) {
-                AttachmentUsage usage = db.attachmentUsage(room, seq);
-                first = usage.fileCount();
-                if (first + images.size() > 20) throw new BadRequestException("单条消息最多添加 20 个附件");
-                long total = usage.totalBytes();
-                for (int i = 0; i < images.size(); i++) {
-                    Upload image = images.get(i);
-                    if (!image.type().startsWith("image/")) throw new BadRequestException("仅支持 PNG、JPEG、GIF 和 WebP 图片");
-                    total += image.bytes().length;
-                    expected.add(String.valueOf(first + i));
-                }
-                if (total > 60L * 1024 * 1024) throw new BadRequestException("单条消息附件总大小不能超过 60 MB");
-                Collections.sort(expected);
+            OwnEditState state = db.ownEditState(room, seq, me);
+            if (state == null)
+                throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
+            List<ExistingAttachment> existing = Objects.requireNonNullElse(db.existingAttachments(room, seq), List.of());
+            Map<Integer, ExistingAttachment> existingByIdx = new HashMap<>();
+            int maxExistingIdx = -1;
+            for (ExistingAttachment item : existing) {
+                existingByIdx.put(item.idx(), item);
+                if (item.idx() > maxExistingIdx) maxExistingIdx = item.idx();
             }
-            if (!expected.equals(inlineIndices(html)))
+            nextIdx = Math.max(state.nextAttachmentIdx(), maxExistingIdx + 1);
+            first = nextIdx;
+            Set<Integer> originalInlineSet = new HashSet<>(inlineIndices(state.richBody()));
+            for (Integer idx : rawRemove) {
+                if (idx == null || idx < 0 || !removeSet.add(idx) || !existingByIdx.containsKey(idx))
+                    throw new ConflictException("图片与原消息或上传内容不匹配，请核对后重试");
+                ExistingAttachment target = existingByIdx.get(idx);
+                if (!originalInlineSet.contains(idx) && !isImageAttachment(target.fileName(), target.mediaType()))
+                    throw new BadRequestException("仅支持移除图片附件");
+            }
+            int keptCount = existing.size() - removeSet.size();
+            long keptBytes = existing.stream()
+                    .filter(item -> !removeSet.contains(item.idx()))
+                    .mapToLong(ExistingAttachment::bytes)
+                    .sum();
+            Set<Integer> required = new HashSet<>(originalInlineSet);
+            required.removeAll(removeSet);
+            if (!newImages.isEmpty()) {
+                if (keptCount + newImages.size() > 20)
+                    throw new BadRequestException("单条消息最多添加 20 个附件");
+                if (first + newImages.size() > 10000)
+                    throw new BadRequestException("单条消息图片编辑次数已达上限");
+                long total = keptBytes;
+                for (int i = 0; i < newImages.size(); i++) {
+                    Upload image = newImages.get(i);
+                    if (!image.type().startsWith("image/"))
+                        throw new BadRequestException("仅支持 PNG、JPEG、GIF 和 WebP 图片");
+                    total += image.bytes().length;
+                    required.add(first + i);
+                }
+                if (total > 60L * 1024 * 1024)
+                    throw new BadRequestException("单条消息附件总大小不能超过 60 MB");
+            }
+            List<Integer> submitted = inlineIndices(html);
+            Set<Integer> submittedSet = new HashSet<>(submitted);
+            if (submittedSet.size() != submitted.size())
                 throw new ConflictException("图片与原消息或上传内容不匹配，请核对后重试");
-            if (text.isBlank() && expected.isEmpty()) throw new BadRequestException("消息不能为空");
+            Set<Integer> allowed = new HashSet<>(required);
+            for (ExistingAttachment item : existing) {
+                if (!removeSet.contains(item.idx()) && isImageAttachment(item.fileName(), item.mediaType()))
+                    allowed.add(item.idx());
+            }
+            if (!submittedSet.containsAll(required) || !allowed.containsAll(submittedSet))
+                throw new ConflictException("图片与原消息或上传内容不匹配，请核对后重试");
+            if (text.isBlank() && keptCount + newImages.size() == 0)
+                throw new BadRequestException("消息不能为空");
         }
         if (db.change(room, seq, me, input.revision(), text, input.recall()) != 1)
             throw new ConflictException("仅能修改自己的消息，或原消息已变化，请核对后重试");
         if (!html.isEmpty()) db.setRichBody(room, seq, html);
-        for (int i = 0; i < images.size(); i++) {
-            Upload image = images.get(i);
-            if (first + i == 0) {
-                db.setPrimaryFile(room, seq, image.name(), image.type());
-                db.attach(room, seq, image.bytes());
-            } else {
-                db.attachExtra(room, seq, first + i, image.name(), image.type(), image.bytes());
+        if (!input.recall()) {
+            if (!removeSet.isEmpty()) {
+                if (removeSet.contains(0)) {
+                    db.dropPrimaryAttachment(room, seq);
+                    db.clearPrimaryFile(room, seq);
+                }
+                List<Integer> removedExtras = removeSet.stream().filter(idx -> idx > 0).toList();
+                if (!removedExtras.isEmpty()) db.dropExtraAttachmentsByIndices(room, seq, removedExtras);
+                db.dropMaterialChatReferences(room, seq, new ArrayList<>(removeSet));
+            }
+            for (int i = 0; i < newImages.size(); i++) {
+                Upload image = newImages.get(i);
+                int idx = first + i;
+                if (idx == 0) {
+                    db.setPrimaryFile(room, seq, image.name(), image.type());
+                    db.attach(room, seq, image.bytes());
+                } else {
+                    db.attachExtra(room, seq, idx, image.name(), image.type(), image.bytes());
+                }
+            }
+            if (!removeSet.isEmpty() || !newImages.isEmpty()) {
+                db.setNextAttachmentIdx(room, seq, Math.max(nextIdx, first + newImages.size()));
             }
         }
         if (input.recall()) {

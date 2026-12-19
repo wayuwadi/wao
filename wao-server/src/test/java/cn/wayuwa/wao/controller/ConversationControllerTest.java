@@ -26,7 +26,7 @@ class ConversationControllerTest {
     private final Selection selection = new Selection(3, List.of(2L));
 
     private Message message(long seq, String body, boolean recalled) {
-        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null, null, null, null, null, false, false);
+        return new Message(seq, "a", "甲", body, null, "引用", "附件.png", "image/png", null, 0, recalled, null, null, null, null, null, false, false, 1, null);
     }
 
     @Test void onlyAuthenticatedInboxRequestsUpdatePresence() {
@@ -74,6 +74,16 @@ class ConversationControllerTest {
         when(rooms.file("me", "r", 9L, 1)).thenReturn(new cn.wayuwa.wao.mapper.ConversationMapper.Binary("b.png", "image/png", new byte[]{2}));
         var dl = controller.downloadExtra(request, "r", 9L, 1, false);
         assertThat(dl.getBody()).containsExactly(2);
+    }
+
+    @Test void addImagesForwardsRemoveAttachmentsToService() throws Exception {
+        when(current.id(request)).thenReturn("me");
+        var file = new org.springframework.mock.web.MockMultipartFile("file", "new.png", "image/png", new byte[]{9});
+        controller.addImages(request, "r", 5L, 2, "换图", "<p><span data-chat-attachment=\"1\"></span></p>",
+                List.of(0), List.of(file));
+        verify(rooms).change(eq("me"), eq("r"), eq(5L),
+                argThat(c -> c.revision() == 2 && !c.recall() && List.of(0).equals(c.removeAttachments())),
+                argThat(list -> list.size() == 1 && "new.png".equals(list.get(0).name())));
     }
 
     @Test void preservesMp4InMixedUploadsAndDoesNotRenderVideoAsAnImage() throws Exception {

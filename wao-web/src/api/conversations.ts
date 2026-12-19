@@ -73,6 +73,8 @@ export interface Message {
   nonce?: string | null
   urgent?: boolean
   taskCommentMention?: boolean
+  nextAttachmentIdx?: number
+  quoteFileIdx?: number | null
 }
 export interface TaskCommentPreview {
   taskId: string
@@ -202,13 +204,32 @@ export async function readConversationFile(url: string, signal: AbortSignal): Pr
 }
 export const read = (id: string, seq: number) =>
   data<void>(http.put(path + '/' + id + '/read/' + seq))
-export function change(id: string, m: Message, body: string, recall = false, richBody?: string, images: File[] = []) {
+export function change(
+  id: string,
+  m: Message,
+  body: string,
+  recall = false,
+  richBody?: string,
+  images: File[] = [],
+  removeAttachments: number[] = [],
+) {
   const url = path + '/' + id + '/messages/' + m.seq
-  if (!images.length) return data<void>(http.patch(url, { body, richBody, recall, revision: m.revision }))
+  if (!images.length) {
+    return data<void>(
+      http.patch(url, {
+        body,
+        richBody,
+        recall,
+        revision: m.revision,
+        ...(removeAttachments.length ? { removeAttachments } : {}),
+      }),
+    )
+  }
   const form = new FormData()
   form.append('revision', String(m.revision))
   form.append('body', body)
   form.append('richBody', richBody || '')
+  removeAttachments.forEach(idx => form.append('removeAttachments', String(idx)))
   images.forEach(file => form.append('file', file))
   return data<void>(http.post(url + '/images', form, { timeout: 120000 }))
 }
@@ -260,6 +281,7 @@ export interface GroupEntry {
   body: string
   fileName: string | null
   mediaType: string | null
+  fileIdx?: number | null
 }
 export const groupInfo = (id: string) =>
   data<{ announcement: string | null; links: GroupLink[] }>(http.get(path + '/' + id + '/tabs'))

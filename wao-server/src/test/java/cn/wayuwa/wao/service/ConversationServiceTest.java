@@ -5,6 +5,8 @@ import cn.wayuwa.wao.dto.MemberDto;
 import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
+import cn.wayuwa.wao.mapper.ConversationMapper.ExistingAttachment;
+import cn.wayuwa.wao.mapper.ConversationMapper.OwnEditState;
 import cn.wayuwa.wao.service.ConversationService.*;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -122,7 +124,8 @@ class ConversationServiceTest {
         String first = "<span data-chat-attachment=\"0\"></span>";
         String next = "<span data-chat-attachment=\"1\"></span>";
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
-        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(0,0));
+        when(db.ownEditState("r",1,"a")).thenReturn(new OwnEditState(null, 0));
+        when(db.existingAttachments("r",1)).thenReturn(List.of());
         var edit = new Change(0,"正文",false,first);
         assertThatThrownBy(() -> service.change("a","r",1,edit,List.of(image))).isInstanceOf(ConflictException.class);
         verify(db,never()).attach(anyString(),anyLong(),any());
@@ -130,12 +133,14 @@ class ConversationServiceTest {
         service.change("a","r",1,edit,List.of(image));
         verify(db).setPrimaryFile("r",1,"a.png","image/png");
         verify(db).attach("r",1,image.bytes());
-        when(db.ownRichBody("r",1,"a")).thenReturn(first);
-        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(1,1));
+        verify(db).setNextAttachmentIdx("r",1,1);
+        when(db.ownEditState("r",1,"a")).thenReturn(new OwnEditState(first, 1));
+        when(db.existingAttachments("r",1)).thenReturn(List.of(new ExistingAttachment(0,"a.png","image/png",1)));
         when(db.change("r",1,"a",1,"正文",false)).thenReturn(1);
         service.change("a","r",1,new Change(1,"正文",false,next+first),List.of(extra));
         verify(db).attachExtra("r",1,1,"b.png","image/png",extra.bytes());
         verify(db).setRichBody("r",1,next+first);
+        verify(db).setNextAttachmentIdx("r",1,2);
         verify(db,never()).dropMessageAttachments("r",1);
     }
 
@@ -143,25 +148,30 @@ class ConversationServiceTest {
         var images = List.of(new Upload("a.png", "image/png", new byte[]{1}));
         String first = "<span data-chat-attachment=\"0\"></span>";
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
-        when(db.ownRichBody("r",1,"a")).thenReturn(first);
-        when(db.attachmentUsage("r",1)).thenReturn(new ConversationMapper.AttachmentUsage(1,1));
+        when(db.ownEditState("r",1,"a")).thenReturn(new OwnEditState(first, 1));
+        when(db.existingAttachments("r",1)).thenReturn(List.of(new ExistingAttachment(0,"a.png","image/png",1)));
         for (String html : List.of(first, first+first, first.replace("0","1"), first+first.replace("0","2"))) {
             assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,html),images))
                     .isInstanceOf(ConflictException.class);
         }
-        for (var usage : List.of(new ConversationMapper.AttachmentUsage(20,20),
-                new ConversationMapper.AttachmentUsage(3,60L*1024*1024))) {
-            when(db.attachmentUsage("r",1)).thenReturn(usage);
-            assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,first),images))
-                    .isInstanceOf(BadRequestException.class);
-        }
+        List<ExistingAttachment> twenty = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) twenty.add(new ExistingAttachment(i, i + ".png", "image/png", 1));
+        when(db.existingAttachments("r",1)).thenReturn(twenty);
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,first),images))
+                .isInstanceOf(BadRequestException.class);
+        when(db.existingAttachments("r",1)).thenReturn(List.of(new ExistingAttachment(0,"a.png","image/png",60L*1024*1024)));
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"正文",false,first),images))
+                .isInstanceOf(BadRequestException.class);
         verify(db,never()).change(anyString(),anyLong(),anyString(),anyInt(),anyString(),anyBoolean());
     }
 
     @Test void editingTextBetweenImagesKeepsTheirPositionsAndRejectsLegacyPlainEdits() {
         String original = "<p><span data-chat-attachment=\"0\"></span>中间<span data-chat-attachment=\"1\"></span></p>";
         when(db.access("r","a")).thenReturn(new Access(0,2,"a",true,false));
-        when(db.ownRichBody("r",1,"a")).thenReturn(original);
+        when(db.ownEditState("r",1,"a")).thenReturn(new OwnEditState(original, 2));
+        when(db.existingAttachments("r",1)).thenReturn(List.of(
+                new ExistingAttachment(0,"a.png","image/png",1),
+                new ExistingAttachment(1,"b.png","image/png",1)));
         assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"纯文本",false)))
                 .isInstanceOf(ConflictException.class);
         verify(db,never()).change(anyString(),anyLong(),anyString(),anyInt(),anyString(),anyBoolean());
@@ -170,6 +180,65 @@ class ConversationServiceTest {
         service.change("a","r",1,new Change(1,"已改",false,edited));
         verify(db).setRichBody("r",1,edited);
         verify(db,never()).dropMessageAttachments(anyString(),anyLong());
+    }
+
+    @Test void editingSupportsRemovingAndReplacingImagesWithoutReusingIndices() {
+        String original = "<p><span data-chat-attachment=\"0\"></span>原文</p>";
+        String replacement = "<p><span data-chat-attachment=\"1\"></span></p>";
+        when(db.access("r","a")).thenReturn(new Access(0,5,"a",true,false));
+        when(db.ownEditState("r",1,"a")).thenReturn(new OwnEditState(original, 1));
+        when(db.existingAttachments("r",1)).thenReturn(List.of(new ExistingAttachment(0,"old.png","image/png",10)));
+        when(db.change("r",1,"a",1,"",false)).thenReturn(1);
+
+        // 删原图换新图且删光文字：不复用 idx=0，新图获得 idx=1
+        var newImg = new Upload("new.png", "image/png", new byte[]{9});
+        service.change("a","r",1,new Change(1,"",false,replacement,List.of(0)),List.of(newImg));
+        verify(db).dropPrimaryAttachment("r",1);
+        verify(db).clearPrimaryFile("r",1);
+        verify(db).dropMaterialChatReferences("r",1,List.of(0));
+        verify(db).attachExtra("r",1,1,"new.png","image/png",newImg.bytes());
+        verify(db).setNextAttachmentIdx("r",1,2);
+
+        // 文字和图片全删空应报 400
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"   ",false,"<p></p>",List.of(0))))
+                .isInstanceOf(BadRequestException.class).hasMessageContaining("消息不能为空");
+        // 撤回时传 removeAttachments 应报 400
+        assertThatThrownBy(() -> service.change("a","r",1,new Change(1,"",true,null,List.of(0))))
+                .isInstanceOf(BadRequestException.class);
+
+        // 仅删非内联 PDF 文件会被拒绝
+        when(db.ownEditState("r",2,"a")).thenReturn(new OwnEditState("<p>文字<span data-chat-attachment=\"1\"></span></p>", 2));
+        when(db.existingAttachments("r",2)).thenReturn(List.of(
+                new ExistingAttachment(0,"report.pdf","application/pdf",10),
+                new ExistingAttachment(1,"pic.png","image/png",10)));
+        assertThatThrownBy(() -> service.change("a","r",2,new Change(0,"文字",false,"<p>文字<span data-chat-attachment=\"1\"></span></p>",List.of(0))))
+                .isInstanceOf(BadRequestException.class).hasMessageContaining("仅支持移除图片附件");
+
+        // 满 20 张图时删 1 换 1 允许通过
+        List<ExistingAttachment> twenty = new java.util.ArrayList<>();
+        StringBuilder html = new StringBuilder("<p>");
+        for (int i = 0; i < 20; i++) {
+            twenty.add(new ExistingAttachment(i, i + ".png", "image/png", 1));
+            html.append("<span data-chat-attachment=\"").append(i).append("\"></span>");
+        }
+        html.append("</p>");
+        when(db.ownEditState("r",3,"a")).thenReturn(new OwnEditState(html.toString(), 20));
+        when(db.existingAttachments("r",3)).thenReturn(twenty);
+        when(db.change("r",3,"a",0,"",false)).thenReturn(1);
+        String swapped = html.toString()
+                .replace("<span data-chat-attachment=\"0\"></span>", "<span data-chat-attachment=\"20\"></span>");
+        service.change("a","r",3,new Change(0,"",false,swapped,List.of(0)),List.of(newImg));
+        verify(db).attachExtra("r",3,20,"new.png","image/png",newImg.bytes());
+        verify(db).setNextAttachmentIdx("r",3,21);
+
+        // 无 richBody 的旧/iOS 图片消息直接删原图换新图
+        when(db.ownEditState("r",4,"a")).thenReturn(new OwnEditState(null, 5));
+        when(db.existingAttachments("r",4)).thenReturn(List.of(new ExistingAttachment(2,"ios.png","image/png",10)));
+        when(db.change("r",4,"a",0,"新文字",false)).thenReturn(1);
+        service.change("a","r",4,new Change(0,"新文字",false,"<p><span data-chat-attachment=\"5\"></span>新文字</p>",List.of(2)),List.of(newImg));
+        verify(db).dropExtraAttachmentsByIndices("r",4,List.of(2));
+        verify(db).attachExtra("r",4,5,"new.png","image/png",newImg.bytes());
+        verify(db).setNextAttachmentIdx("r",4,6);
     }
 
     @Test void onlyOwnerCanDissolveAndEveryWebhookIsRevokedUnderRoomLock() {

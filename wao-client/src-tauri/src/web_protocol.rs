@@ -29,7 +29,7 @@ fn chat_file_path(path: &str) -> bool {
         && match attachment {
             [] => true,
             [index] => index.bytes().all(|b| b.is_ascii_digit())
-                && index.parse::<u8>().is_ok_and(|n| (1..20).contains(&n)),
+                && index.parse::<u32>().is_ok_and(|n| (1..=10000).contains(&n)),
             _ => false,
         }
 }
@@ -240,7 +240,7 @@ fn collect_chat_attachment(method: &str, path: &str) -> bool {
     };
     method == "PUT" && room.len() == 32 && room.bytes().all(|b| b.is_ascii_hexdigit())
         && seq.bytes().all(|b| b.is_ascii_digit()) && seq.parse::<u64>().is_ok_and(|n| n > 0)
-        && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u8>().is_ok_and(|n| n < 20)
+        && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u32>().is_ok_and(|n| n <= 10000)
 }
 
 pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {
@@ -866,6 +866,9 @@ mod chat_file_tests {
         assert!(!collect_chat_attachment("PUT", &version));
         let collect = format!("/api/materials/chat/{id}/7/0");
         assert!(collect_chat_attachment("PUT", &collect));
+        assert!(collect_chat_attachment("PUT", &format!("/api/materials/chat/{id}/7/20")));
+        assert!(collect_chat_attachment("PUT", &format!("/api/materials/chat/{id}/7/10000")));
+        assert!(!collect_chat_attachment("PUT", &format!("/api/materials/chat/{id}/7/10001")));
         assert!(!collect_chat_attachment("GET", &collect));
         assert!(!collect_chat_attachment("PUT", "/api/materials/chat"));
         assert!(!collect_chat_attachment("PUT", &format!("{collect}/../1")));
@@ -876,7 +879,9 @@ mod chat_file_tests {
         let room = "b38ea07402954070bbbe50dcbdf0d985";
         assert!(chat_file_path(&format!("/api/conversations/{room}/files/1")));
         assert!(chat_file_path(&format!("/api/conversations/{room}/files/2/19")));
-        for suffix in ["files/0", "files/1/20", "files/1?x=1", "files/1/../2", "messages/1"] {
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/2/20")));
+        assert!(chat_file_path(&format!("/api/conversations/{room}/files/2/10000")));
+        for suffix in ["files/0", "files/1/0", "files/1/10001", "files/1?x=1", "files/1/../2", "messages/1"] {
             assert!(!chat_file_path(&format!("/api/conversations/{room}/{suffix}")));
         }
         assert!(!chat_file_path("/api/vault/files/1"));

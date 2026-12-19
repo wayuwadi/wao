@@ -220,7 +220,7 @@ onMounted(() => {
       <div v-for="entry in entries" :key="entry.seq" class="im-row">
         <ChatFileCard
           v-if="active === '文件' && entry.fileName"
-          :source="api.fileUrl(room, entry.seq)"
+          :source="api.fileUrl(room, entry.seq, entry.fileIdx ?? 0)"
           :name="entry.fileName"
           :media-type="entry.mediaType || ''"
         />

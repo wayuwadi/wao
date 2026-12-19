@@ -99,7 +99,8 @@ const inlineImage = Node.create({
       const dom = document.createElement('span')
       dom.className = 'im-inline-image'
       dom.contentEditable = 'false'
-      dom.setAttribute('data-chat-attachment-key', node.attrs.attachmentKey)
+      if (node.attrs.index != null) dom.setAttribute('data-chat-attachment', String(node.attrs.index))
+      else dom.setAttribute('data-chat-attachment-key', node.attrs.attachmentKey)
       dom.setAttribute('aria-label', node.attrs.name)
 
       const img = document.createElement('img')
@@ -141,6 +142,7 @@ const inlineImage = Node.create({
       remove.addEventListener('click', (event) => {
         event.preventDefault()
         event.stopPropagation()
+        if (!tipEditor.isEditable) return
         const pos = typeof getPos === 'function' ? getPos() : undefined
         if (typeof pos === 'number') {
           tipEditor
@@ -151,8 +153,7 @@ const inlineImage = Node.create({
         }
       })
 
-      dom.append(img)
-      if (node.attrs.index == null) dom.append(remove)
+      dom.append(img, remove)
       return {
         dom,
         stopEvent(event) {
@@ -300,11 +301,6 @@ defineExpose({
       .focus()
       .insertContent({ type: 'chatEmoji', attrs: { key: emoji.key, label: emoji.label } })
       .run()
-  },
-  restoreImages(indices: number[]) {
-    editor.value?.chain().focus('end').insertContent(indices.map(index => ({
-      type: 'chatImage', attrs: { index },
-    }))).run()
   },
   insertImage(attachmentKey: string, name: string) {
     const ed = editor.value

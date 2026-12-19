@@ -461,4 +461,53 @@ describe('沟通 · 私聊与群聊', () => {
       expect(items[0]?.blob.type).toBe('image/png')
     })
   })
+
+  it('evictMessageImage 和 warmRoomImages 会精准清理已删除旧图的缓存而不影响保留图', async () => {
+    vi.stubGlobal('indexedDB', createFakeIndexedDb())
+    vi.stubGlobal('IDBKeyRange', { only: (value: string) => ({ value }) })
+    const OriginalURL = URL
+    let nextId = 1
+    class TestURL extends OriginalURL {}
+    TestURL.createObjectURL = vi.fn(() => `blob:cache-${nextId++}`)
+    TestURL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', TestURL)
+    const store = useConversations()
+    const scope = JSON.stringify(['a', 'a'])
+    const url0 = im.fileUrl('room-edit', 5, 0)
+    const url1 = im.fileUrl('room-edit', 5, 1)
+    const url2 = im.fileUrl('room-edit', 5, 2)
+    store.seedChatImage(url0, new Blob([new Uint8Array([1])], { type: 'image/png' }))
+    store.seedChatImage(url1, new Blob([new Uint8Array([2])], { type: 'image/png' }))
+    store.seedChatImage(url2, new Blob([new Uint8Array([3])], { type: 'image/png' }))
+
+    store.evictMessageImage('room-edit', 5, 0)
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:cache-1')
+    expect(store.resolveChatImage(url1)).toBe('blob:cache-2')
+
+    await store.warmRoomImages('room-edit', {
+      messages: [
+        {
+          seq: 5,
+          senderId: 'b',
+          author: '乙',
+          body: '',
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-19T10:00:00',
+          revision: 2,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+      attachments: [{ seq: 5, idx: 2, fileName: 'new.png', mediaType: 'image/png' }],
+    })
+    expect(TestURL.revokeObjectURL).toHaveBeenCalledWith('blob:cache-2')
+    expect(store.resolveChatImage(url2)).toBe('blob:cache-3')
+    await vi.waitFor(async () => {
+      const remaining = await loadRoomChatImagesCache(scope, 'room-edit')
+      expect(remaining.map((item) => item.url)).toEqual([url2])
+    })
+  })
 })

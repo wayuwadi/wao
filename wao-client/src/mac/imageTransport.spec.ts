@@ -56,3 +56,30 @@ it('桌面代理支持单条消息上传多个文件并保留全部文件顺序'
   form.append('file', new File(['2'], '图2.png', { type: 'image/png' }))
   await http.post('/api/conversations/room/files', form)
 })
+
+it('桌面代理透传编辑换图时的多个 removeAttachments 字段与新图片', async () => {
+  vi.stubGlobal('navigator', { onLine: true })
+  const host = { account: { accountId: 'a', member: { id: 'm' } }, online: true } as Host
+  const http = axios.create()
+  const network: AxiosAdapter = async config => {
+    expect(config.data).toBeInstanceOf(ArrayBuffer)
+    const data = await new Response(config.data, {
+      headers: { 'Content-Type': String(config.headers.getContentType()) },
+    }).formData()
+    expect(data.getAll('removeAttachments')).toEqual(['0', '2'])
+    expect(data.get('revision')).toBe('3')
+    expect(data.get('body')).toBe('已换图')
+    const file = data.get('file') as File
+    expect([file.name, file.type, await file.text()]).toEqual(['新图.png', 'image/png', 'new-bytes'])
+    return { config, status: 200, statusText: 'OK', headers: {}, data: { code: 0 } }
+  }
+  installTransport(http, host, network)
+  const form = new FormData()
+  form.append('revision', '3')
+  form.append('body', '已换图')
+  form.append('richBody', '<p><span data-chat-attachment="3"></span>已换图</p>')
+  form.append('removeAttachments', '0')
+  form.append('removeAttachments', '2')
+  form.append('file', new File(['new-bytes'], '新图.png', { type: 'image/png' }))
+  await http.post('/api/conversations/room/messages/2/images', form)
+})

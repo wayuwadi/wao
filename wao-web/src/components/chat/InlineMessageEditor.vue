@@ -15,7 +15,6 @@ const props = defineProps<{
   error: string
   emojiHistoryScope: string
   images: Map<string, File>
-  missingOriginals: number[]
   existingCount: number
   savedImageUrl: (index: number) => string
 }>()
@@ -29,7 +28,7 @@ const emit = defineEmits<{
 const picker = ref<HTMLInputElement>()
 const textInput = ref<HTMLTextAreaElement>()
 const richInput = ref<InstanceType<typeof ChatRichEditor>>()
-const isRich = ref(!!props.html)
+const isRich = ref(props.html !== undefined)
 const formatsOpen = ref(false)
 const emojiOpen = ref(false)
 const emojiId = useId()
@@ -82,10 +81,6 @@ function chooseImages() {
 function transferImages(event: ClipboardEvent | DragEvent) {
   void addImages(takeChatFiles(event))
 }
-async function restoreImages() {
-  await enableRich()
-  richInput.value?.restoreImages(props.missingOriginals)
-}
 
 async function insertEmoji(emoji: ChatEmoji) {
   emojiOpen.value = false
@@ -126,9 +121,6 @@ onMounted(() => focusEditor(true))
           @input="emit('change', ($event.target as HTMLTextAreaElement).value)" />
       </div>
     </div>
-    <p v-if="missingOriginals.length" class="im-inline-edit-error" role="alert">
-      编辑时需保留原图。<WaoButton :disabled="saving" @click="restoreImages">补回原图（{{ missingOriginals.length }}）</WaoButton>
-    </p>
     <p v-if="error" class="im-inline-edit-error" role="alert">{{ error }}</p>
     <div class="im-inline-edit-footer">
       <div class="im-inline-edit-tools">

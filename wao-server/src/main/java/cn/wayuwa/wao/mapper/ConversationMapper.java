@@ -43,13 +43,15 @@ public interface ConversationMapper {
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
-                   boolean urgent, boolean taskCommentMention) {}
+                   boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx) {}
     record TaskCommentSource(String taskId, String subId, String commentId, String senderId) {}
     record UrgentNotice(String roomId, long seq, String sender, String roomTitle, String preview) {}
 
     @Select("""
         SELECT u.room_id,u.seq,a.name AS sender,r.title AS room_title,
-               COALESCE(NULLIF(LEFT(m.body,240),''),m.file_name,'附件') AS preview
+               COALESCE(NULLIF(LEFT(m.body,240),''),m.file_name,
+                        (SELECT f.file_name FROM im_message_attachment f
+                         WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1),'附件') AS preview
         FROM im_urgent_recipient u
         JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
         JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved
@@ -93,8 +95,16 @@ public interface ConversationMapper {
         SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, r.last_seq, r.updated_at,
                p.joined_seq, p.read_seq, p.pinned, p.muted,
                CASE WHEN m.recalled THEN '消息已撤回'
-                    WHEN m.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(m.body,120),''),'[图片]')
-                    WHEN m.file_name IS NOT NULL THEN m.file_name
+                    WHEN COALESCE(m.media_type,
+                         (SELECT f.media_type FROM im_message_attachment f
+                          WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1)) LIKE 'image/%'
+                         THEN COALESCE(NULLIF(LEFT(m.body,120),''),'[图片]')
+                    WHEN COALESCE(m.file_name,
+                         (SELECT f.file_name FROM im_message_attachment f
+                          WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1)) IS NOT NULL
+                         THEN COALESCE(m.file_name,
+                              (SELECT f.file_name FROM im_message_attachment f
+                               WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1))
                     ELSE LEFT(m.body,120) END AS preview,
                (SELECT COUNT(*) FROM im_message u WHERE u.room_id=r.id AND u.seq>p.read_seq
                 AND (u.sender_id IS NULL OR u.sender_id<>p.member_id) AND NOT u.recalled) AS unread,
@@ -180,16 +190,34 @@ public interface ConversationMapper {
     @Select("""
         SELECT m.seq,COALESCE(m.sender_id,CONCAT('bot:',m.bot_id)) AS sender_id,COALESCE(m.bot_name,a.name) AS author,m.body,q.seq AS reply_seq,
           CASE WHEN q.recalled THEN '消息已撤回'
-               WHEN q.media_type LIKE 'image/%' THEN COALESCE(NULLIF(LEFT(q.body,120),''),'[图片]')
+               WHEN COALESCE(q.media_type,
+                    (SELECT f.media_type FROM im_message_attachment f
+                     WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) LIKE 'image/%'
+                    THEN COALESCE(NULLIF(LEFT(q.body,120),''),'[图片]')
                WHEN q.body<>'' THEN LEFT(q.body,120)
-               ELSE LEFT(COALESCE(q.file_name,''),120) END AS quote,
+               ELSE LEFT(COALESCE(q.file_name,
+                    (SELECT f.file_name FROM im_message_attachment f
+                     WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1),''),120) END AS quote,
           m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body,
           COALESCE(q.bot_name,qa.name) AS quote_author,
-          CASE WHEN q.recalled THEN NULL ELSE q.file_name END AS quote_file_name,
-          CASE WHEN q.recalled THEN NULL ELSE q.media_type END AS quote_media_type,
+          CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+               (SELECT f.file_name FROM im_message_attachment f
+                WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
+          CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+               (SELECT f.media_type FROM im_message_attachment f
+                WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
           NOT m.recalled AND EXISTS (SELECT 1 FROM im_urgent_recipient urgent
             WHERE urgent.room_id=m.room_id AND urgent.seq=m.seq) AS urgent,
-          NOT m.recalled AND m.task_comment_id IS NOT NULL AS task_comment_mention
+          NOT m.recalled AND m.task_comment_id IS NOT NULL AS task_comment_mention,
+          CASE WHEN m.recalled THEN 0
+               ELSE GREATEST(m.next_attachment_idx,
+                    CASE WHEN m.file_name IS NOT NULL THEN 1 ELSE 0 END,
+                    COALESCE((SELECT MAX(f.idx)+1 FROM im_message_attachment f
+                              WHERE f.room_id=m.room_id AND f.seq=m.seq),0)) END AS next_attachment_idx,
+          CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+               WHEN q.file_name IS NOT NULL THEN 0
+               ELSE (SELECT f.idx FROM im_message_attachment f
+                     WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
@@ -241,8 +269,10 @@ public interface ConversationMapper {
         """)
     void insert(String room, long seq, String me, String nonce, String body, Long reply, String file, String type);
 
-    @Select("SELECT rich_body FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled")
-    String ownRichBody(String room, long seq, String me);
+    record OwnEditState(String richBody, int nextAttachmentIdx) {}
+
+    @Select("SELECT rich_body, next_attachment_idx FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled")
+    OwnEditState ownEditState(String room, long seq, String me);
 
     @Update("UPDATE im_message SET rich_body=#{html} WHERE room_id=#{room} AND seq=#{seq}")
     void setRichBody(String room, long seq, String html);
@@ -250,19 +280,52 @@ public interface ConversationMapper {
     @Update("UPDATE im_room SET last_seq=#{seq},updated_at=NOW(6) WHERE id=#{room}")
     void advance(String room, long seq);
 
-    record AttachmentUsage(int fileCount, long totalBytes) {}
+    record ExistingAttachment(int idx, String fileName, String mediaType, long bytes) {}
 
     @Select("""
-        SELECT COUNT(*) AS file_count, COALESCE(SUM(bytes_used),0) AS total_bytes FROM (
-          SELECT OCTET_LENGTH(payload) AS bytes_used FROM im_attachment WHERE room_id=#{room} AND seq=#{seq}
-          UNION ALL
-          SELECT OCTET_LENGTH(payload) FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq}
-        ) files
+        SELECT 0 AS idx, m.file_name, m.media_type, OCTET_LENGTH(f.payload) AS bytes
+        FROM im_attachment f
+        JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        WHERE f.room_id=#{room} AND f.seq=#{seq}
+        UNION ALL
+        SELECT idx, file_name, media_type, OCTET_LENGTH(payload) AS bytes
+        FROM im_message_attachment
+        WHERE room_id=#{room} AND seq=#{seq}
+        ORDER BY idx
         """)
-    AttachmentUsage attachmentUsage(String room, long seq);
+    List<ExistingAttachment> existingAttachments(String room, long seq);
 
     @Update("UPDATE im_message SET file_name=#{name},media_type=#{type} WHERE room_id=#{room} AND seq=#{seq}")
     void setPrimaryFile(String room, long seq, String name, String type);
+
+    @Update("UPDATE im_message SET file_name=NULL,media_type=NULL WHERE room_id=#{room} AND seq=#{seq}")
+    void clearPrimaryFile(String room, long seq);
+
+    @Delete("DELETE FROM im_attachment WHERE room_id=#{room} AND seq=#{seq}")
+    void dropPrimaryAttachment(String room, long seq);
+
+    @Delete("""
+        <script>
+        DELETE FROM im_message_attachment WHERE room_id=#{room} AND seq=#{seq} AND idx IN
+        <foreach collection="indices" item="idx" open="(" close=")" separator=",">#{idx}</foreach>
+        </script>
+        """)
+    void dropExtraAttachmentsByIndices(String room, long seq, List<Integer> indices);
+
+    @Delete("""
+        <script>
+        DELETE FROM material_chat_reference WHERE room_id=#{room} AND seq=#{seq} AND idx IN
+        <foreach collection="indices" item="idx" open="(" close=")" separator=",">#{idx}</foreach>
+        </script>
+        """)
+    void dropMaterialChatReferences(String room, long seq, List<Integer> indices);
+
+    @Update("""
+        UPDATE im_message
+        SET next_attachment_idx=CASE WHEN next_attachment_idx>#{nextIdx} THEN next_attachment_idx ELSE #{nextIdx} END
+        WHERE room_id=#{room} AND seq=#{seq}
+        """)
+    void setNextAttachmentIdx(String room, long seq, int nextIdx);
 
     @Insert("INSERT INTO im_attachment(room_id,seq,payload) VALUES(#{room},#{seq},#{bytes})")
     void attach(String room, long seq, byte[] bytes);
@@ -430,14 +493,23 @@ public interface ConversationMapper {
     @Delete("DELETE FROM im_message_pin WHERE room_id=#{room} AND seq=#{seq}")
     void unpinMessage(String room,long seq);
 
-    record Entry(long seq,String author,String body,String fileName,String mediaType) {}
+    record Entry(long seq,String author,String body,String fileName,String mediaType,Integer fileIdx) {}
     @Select("""
-        SELECT m.seq,COALESCE(m.bot_name,a.name) AS author,m.body,m.file_name,m.media_type FROM im_message m
+        SELECT m.seq,COALESCE(m.bot_name,a.name) AS author,m.body,
+          COALESCE(m.file_name,(SELECT f.file_name FROM im_message_attachment f
+                                WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1)) AS file_name,
+          COALESCE(m.media_type,(SELECT f.media_type FROM im_message_attachment f
+                                 WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1)) AS media_type,
+          CASE WHEN m.file_name IS NOT NULL THEN 0
+               ELSE (SELECT f.idx FROM im_message_attachment f
+                     WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1) END AS file_idx
+        FROM im_message m
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN member a ON a.id=m.sender_id
         LEFT JOIN im_message_pin pin ON pin.room_id=m.room_id AND pin.seq=m.seq
         WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before} AND NOT m.recalled
-        AND ((#{pins}=TRUE AND pin.seq IS NOT NULL) OR (#{pins}=FALSE AND m.file_name IS NOT NULL))
+        AND ((#{pins}=TRUE AND pin.seq IS NOT NULL) OR (#{pins}=FALSE AND (m.file_name IS NOT NULL
+             OR EXISTS (SELECT 1 FROM im_message_attachment f WHERE f.room_id=m.room_id AND f.seq=m.seq))))
         ORDER BY m.seq DESC LIMIT 60
         """)
     List<Entry> entries(String room,String me,boolean pins,long before);

@@ -283,7 +283,7 @@ describe('聊天发送与阅读', () => {
     }
     expect(w.find('.im-inline-editor').exists()).toBe(false)
   })
-  it('旧草稿缺少原图时可补回后保存，不丢失文字', async () => {
+  it('旧草稿缺少原图时自动保留原图，不丢失文字或原图', async () => {
     const conversation = page(1, 1)
     Object.assign(conversation.messages[0]!, { senderId: 'b', revision: 1, fileName: '原图.png', mediaType: 'image/png',
       richBody: '<p>消息1<span data-chat-attachment="0"></span></p>' })
@@ -296,12 +296,162 @@ describe('聊天发送与阅读', () => {
     document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
     await flushPromises()
     const edit = w.get('.im-inline-editor')
-    await edit.get('[role=alert] button').trigger('click')
-    await flushPromises()
+    expect(edit.text()).not.toContain('编辑时需保留原图')
     await edit.findAll('button').find(button => button.text() === '保存')!.trigger('click')
     await flushPromises()
     expect(change.mock.calls[0]?.[2]).toBe('新内容')
     expect(change.mock.calls[0]?.[4]).toContain('data-chat-attachment="0"')
+    expect(change.mock.calls[0]?.[6]).toEqual([])
+  })
+  it('原图支持点击 × 删除并换图、仅删原图、纯图保存、全空拦阻与取消回滚', async () => {
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, {
+      senderId: 'b',
+      revision: 1,
+      fileName: '原图.png',
+      mediaType: 'image/png',
+      nextAttachmentIdx: 1,
+      richBody: '<p>消息1<span data-chat-attachment="0"></span></p>',
+    })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change').mockResolvedValue()
+    const openEditor = async () => {
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
+      await flushPromises()
+      return w.get('.im-inline-editor')
+    }
+    const saveButton = (edit: ReturnType<typeof w.get>) => edit.findAll('button').find(button => button.text() === '保存')!
+
+    // 1. 删除原图 + 上传新图（换图）且清空文字：无红条、编号单调递增为 1
+    await start({ ...room, lastSeq: 1 }, document.body)
+    let edit = await openEditor()
+    expect(edit.find('.im-inline-image[data-chat-attachment="0"] .im-remove-image').exists()).toBe(true)
+    await edit.get('.im-inline-image[data-chat-attachment="0"] .im-remove-image').trigger('click')
+    await flushPromises()
+    expect(edit.text()).not.toContain('编辑时需保留原图')
+    const picker = edit.get('input[type=file]')
+    const replacement = new File(['new-bytes'], '新图.png', { type: 'image/png' })
+    Object.defineProperty(picker.element, 'files', { value: [replacement], configurable: true })
+    await picker.trigger('change')
+    await flushPromises()
+    expect(saveButton(edit).attributes('disabled')).toBeUndefined()
+    await saveButton(edit).trigger('click')
+    await flushPromises()
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(change.mock.calls[0]?.[4]).toContain('data-chat-attachment="1"')
+    expect(change.mock.calls[0]?.[4]).not.toContain('data-chat-attachment="0"')
+    expect(change.mock.calls[0]?.[5]?.map(file => file.name)).toEqual(['新图.png'])
+    expect(change.mock.calls[0]?.[6]).toEqual([0])
+
+    // 2. 仅删原图、保留文字走 PATCH；文字和图片全删空则置灰并提示
+    w.unmount()
+    change.mockClear()
+    Object.assign(conversation.messages[0]!, {
+      revision: 2,
+      body: '保留文字',
+      fileName: '原图.png',
+      mediaType: 'image/png',
+      nextAttachmentIdx: 1,
+      richBody: '<p>保留文字<span data-chat-attachment="0"></span></p>',
+    })
+    await start({ ...room, lastSeq: 1 }, document.body)
+    edit = await openEditor()
+    await edit.get('.im-inline-image[data-chat-attachment="0"] .im-remove-image').trigger('click')
+    await flushPromises()
+    expect(saveButton(edit).attributes('disabled')).toBeUndefined()
+    await edit.findAll('button').find(button => button.text() === '取消')!.trigger('click')
+    await flushPromises()
+    expect(change).not.toHaveBeenCalled()
+
+    edit = await openEditor()
+    await edit.get('.im-inline-image[data-chat-attachment="0"] .im-remove-image').trigger('click')
+    await flushPromises()
+    await saveButton(edit).trigger('click')
+    await flushPromises()
+    expect(change.mock.calls[0]?.[2]).toBe('保留文字')
+    expect(change.mock.calls[0]?.[5]).toEqual([])
+    expect(change.mock.calls[0]?.[6]).toEqual([0])
+  })
+  it('无 richBody 的纯图消息也支持行内编辑并替换图片，全空时阻止保存', async () => {
+    const conversation = page(1, 1)
+    Object.assign(conversation.messages[0]!, {
+      senderId: 'b',
+      revision: 0,
+      body: '',
+      richBody: null,
+      fileName: 'ios.png',
+      mediaType: 'image/png',
+      nextAttachmentIdx: 1,
+    })
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 }, document.body)
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    const menuItem = document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')
+    expect(menuItem).not.toBeNull()
+    menuItem!.click()
+    await flushPromises()
+    const edit = w.get('.im-inline-editor')
+    const save = edit.findAll('button').find(button => button.text() === '保存')!
+    await edit.get('.im-inline-image[data-chat-attachment="0"] .im-remove-image').trigger('click')
+    await flushPromises()
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(edit.get('[role="alert"]').text()).toContain('消息不能为空')
+    const picker = edit.get('input[type=file]')
+    const file = new File(['img'], '替换.png', { type: 'image/png' })
+    Object.defineProperty(picker.element, 'files', { value: [file], configurable: true })
+    await picker.trigger('change')
+    await flushPromises()
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(change.mock.calls[0]?.[2]).toBe('')
+    expect(change.mock.calls[0]?.[4]).toContain('data-chat-attachment="1"')
+    expect(change.mock.calls[0]?.[5]?.map(f => f.name)).toEqual(['替换.png'])
+    expect(change.mock.calls[0]?.[6]).toEqual([0])
+  })
+  it('满 20 张原图时删 1 张再换 1 张不受数量上限误拦', async () => {
+    const conversation = page(1, 1)
+    const html = Array.from({ length: 20 }, (_, i) => `<span data-chat-attachment="${i}"></span>`).join('')
+    Object.assign(conversation.messages[0]!, {
+      senderId: 'b',
+      revision: 0,
+      body: '满图',
+      fileName: '0.png',
+      mediaType: 'image/png',
+      nextAttachmentIdx: 20,
+      richBody: `<p>满图${html}</p>`,
+    })
+    conversation.attachments = Array.from({ length: 19 }, (_, i) => ({
+      seq: 1,
+      idx: i + 1,
+      fileName: `${i + 1}.png`,
+      mediaType: 'image/png',
+    }))
+    vi.spyOn(api, 'messages').mockResolvedValue(conversation)
+    const change = vi.spyOn(api, 'change').mockResolvedValue()
+    await start({ ...room, lastSeq: 1 }, document.body)
+    await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="编辑消息"]')!.click()
+    await flushPromises()
+    const edit = w.get('.im-inline-editor')
+    await edit.get('.im-inline-image[data-chat-attachment="0"] .im-remove-image').trigger('click')
+    await flushPromises()
+    const picker = edit.get('input[type=file]')
+    Object.defineProperty(picker.element, 'files', { value: [new File(['x'], '20.png', { type: 'image/png' })], configurable: true })
+    await picker.trigger('change')
+    await flushPromises()
+    expect(edit.find('[role="alert"]').exists() ? edit.get('[role="alert"]').text() : '').not.toContain('最多添加 20 个附件')
+    await edit.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+    await flushPromises()
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(change.mock.calls[0]?.[4]).toContain('data-chat-attachment="20"')
+    expect(change.mock.calls[0]?.[6]).toEqual([0])
   })
   it('重新打开编辑能找回草稿，原消息版本变化后保留草稿并禁止覆盖', async () => {
     const conversation = page(1, 1)
