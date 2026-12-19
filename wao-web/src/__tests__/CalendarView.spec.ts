@@ -233,37 +233,36 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(second.find('.calendar-task-planner').exists()).toBe(false)
   })
 
-  it('首次日视图定位07点以完整展示07:00至22:00，加载事件和返回视图保留用户位置，显式定位更新记忆', async () => {
+  it('首次日视图直接从07:00顶部展示，加载事件和返回视图保留用户位置，不渲染冗余07:00按钮', async () => {
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const data=useDataStore(pinia)
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
     await w.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     const card=w.get('.cal-card').element as HTMLElement
-    expect(card.scrollTop).toBe(322)
+    expect(card.scrollTop).toBe(0)
+    expect(w.findAll('.timeline-locate button').map(b=>b.text())).toEqual(['当前时间'])
     card.scrollTop=520;await w.get('.cal-card').trigger('scroll')
     data.tasks.push({...data.tasks[0]!,id:'late-calendar',owner:useSessionStore(pinia).currentUser.id,start:'2026-12-17',due:'2026-12-17'})
     await flushPromises();expect(card.scrollTop).toBe(520)
     await w.findAll('.view-switch button')[1]!.trigger('click');await flushPromises()
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     expect(card.scrollTop).toBe(520)
-    await w.findAll('.timeline-locate button').find(b=>b.text()==='07:00')!.trigger('click');await flushPromises()
-    expect(card.scrollTop).toBe(322)
     card.scrollTop=0;await w.get('.cal-card').trigger('scroll')
     await w.findAll('.view-switch button')[1]!.trigger('click');await flushPromises()
     await w.find('.view-switch button:last-child').trigger('click');await flushPromises()
     expect(card.scrollTop).toBe(0)
     rect.mockRestore()
   })
-  it('当天首次周视图默认从07:00开始完整展示全天主要时段，当前时间入口可重新定位', async () => {
+  it('当天首次周视图默认从07:00顶部展示，当前时间入口按07:00起算重新定位', async () => {
     const clock=vi.spyOn(Date,'now').mockReturnValue(Date.parse('2026-11-06T06:30:00Z'))
     const rect=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return new DOMRect(0,this.classList.contains('time-day')?-(this.closest('.cal-card')?.scrollTop??0):0,600,400)})
     const w=mount(CalendarView,{global:{plugins:[pinia,router]}})
     await w.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
     await w.findAll('.view-switch button')[2]!.trigger('click');await flushPromises()
-    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(322)
+    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(0)
     await w.findAll('.timeline-locate button').find(b=>b.text()==='当前时间')!.trigger('click');await flushPromises()
-    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(621)
+    expect((w.get('.cal-card').element as HTMLElement).scrollTop).toBe(299)
     rect.mockRestore();clock.mockRestore()
   })
   it('默认周视图并支持在时间格直接创建每天重复日程（服务端 404 时本地可用）', async () => {
@@ -338,9 +337,11 @@ describe('日历成员隔离、清单与时间轴', () => {
 
     await wrapper.find('.view-switch button:last-child').trigger('click')
     const slots = wrapper.findAll('.time-day .time-slot')
-    expect(slots).toHaveLength(24)
-    await slots[9]!.trigger('mousedown')
-    await slots[10]!.trigger('mouseenter')
+    expect(slots).toHaveLength(17)
+    expect(slots[0]!.attributes('data-hour')).toBe('7')
+    expect(slots[slots.length - 1]!.attributes('data-hour')).toBe('23')
+    await wrapper.get('.time-day [data-hour="9"]').trigger('mousedown')
+    await wrapper.get('.time-day [data-hour="10"]').trigger('mouseenter')
     await wrapper.find('.timeline').trigger('mouseup')
 
     expect(document.querySelector('.agenda-editor')).not.toBeNull()
@@ -1208,5 +1209,204 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(firstSource.find('.feishu-check-box.checked').exists()).toBe(true)
     await firstSource.get('input[type="checkbox"]').trigger('change')
     expect(firstSource.find('.feishu-check-box.checked').exists()).toBe(false)
+  })
+
+  it('周视图与日视图时间轴仅展示07:00至23:00刻度，无00:00–06:00网格', async () => {
+    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+
+    for (const viewIndex of [2, 3]) {
+      await w.findAll('.view-switch button')[viewIndex]!.trigger('click')
+      await flushPromises()
+      const labels = w.findAll('.time-axis span').map((el) => el.text())
+      expect(labels).toHaveLength(17)
+      expect(labels[0]).toBe('07:00')
+      expect(labels[labels.length - 1]).toBe('23:00')
+      expect(labels).not.toContain('00:00')
+      expect(labels).not.toContain('06:00')
+      expect((w.get('.time-axis').element as HTMLElement).style.height).toBe('782px')
+      expect((w.get('.time-day').element as HTMLElement).style.height).toBe('782px')
+      expect((w.get('.time-day [data-hour="7"]').element as HTMLElement).style.top).toBe('0px')
+      expect((w.get('.time-day [data-hour="23"]').element as HTMLElement).style.top).toBe('736px')
+      expect(w.find('[data-hour="6"]').exists()).toBe(false)
+    }
+  })
+
+  it('日程定位、拖拽移动、边缘缩放均从07:00起算并钳制在可见时间轴内', async () => {
+    const { fetchAgenda, changeAgenda } = await import('@/api/agenda')
+    let serverItems: AgendaItem[] = [{
+      id: 'ag-bounds-1',
+      revision: 1,
+      occurrence: '2026-12-16',
+      part: 0,
+      entry: {
+        title: '晨会',
+        location: '',
+        notes: '',
+        start: '2026-12-16T09:00',
+        end: '2026-12-16T10:30',
+        allDay: false,
+        repeat: 'NONE',
+        until: null,
+        remind: null,
+      },
+    }]
+    vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
+    vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => {
+      if (change.action === 'SAVE') {
+        serverItems = [{ ...serverItems[0]!, revision: serverItems[0]!.revision + 1, entry: { ...change.entry } }]
+      }
+      return { id: change.id, revision: serverItems[0]!.revision }
+    })
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const makePointer = (type: string, clientY: number) => {
+      const Ctor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+      const ev = new Ctor(type, { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY })
+      if (!('pointerId' in ev)) Object.defineProperty(ev, 'pointerId', { value: 7 })
+      return ev
+    }
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    // 09:00–10:30 距离 07:00 为 120 分钟 -> top = 92px，时长 90 分钟 -> height = 69px
+    const card = w.get('.timeline-event')
+    expect((card.element as HTMLElement).style.top).toBe('92px')
+    expect((card.element as HTMLElement).style.height).toBe('69px')
+
+    // 向上过度拖拽移动，钳制在 07:00，不出现负 top
+    card.element.dispatchEvent(makePointer('pointerdown', 400))
+    window.dispatchEvent(makePointer('pointermove', 0))
+    await flushPromises()
+    const preview = w.get('[data-drag-preview="true"]')
+    expect((preview.element as HTMLElement).style.top).toBe('0px')
+    expect(preview.text()).toContain('07:00 - 08:30')
+    window.dispatchEvent(makePointer('pointerup', 0))
+    await flushPromises()
+    expect(serverItems[0]!.entry).toMatchObject({ start: '2026-12-16T07:00', end: '2026-12-16T08:30' })
+
+    // 向下拖动上边缘缩放后，再向上过度拖动，最小仍钳制在 07:00
+    const movedCard = w.get('.timeline-event')
+    expect((movedCard.element as HTMLElement).style.top).toBe('0px')
+    const topGrip = movedCard.get('[data-resize-edge="start"]')
+    topGrip.element.dispatchEvent(makePointer('pointerdown', 200))
+    window.dispatchEvent(makePointer('pointermove', 200 - 200))
+    await flushPromises()
+    expect(movedCard.text()).toContain('07:00 - 08:30')
+    expect((movedCard.element as HTMLElement).style.top).toBe('0px')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+  })
+
+  it('完全落在00:00–07:00的日程不渲染在网格中，跨07:00日程从顶部安全裁剪并保留真实时间显示', async () => {
+    const { fetchAgenda } = await import('@/api/agenda')
+    vi.mocked(fetchAgenda).mockReset().mockResolvedValue([
+      {
+        id: 'ag-early-hidden',
+        revision: 1,
+        occurrence: '2026-12-16',
+        part: 0,
+        entry: {
+          title: '凌晨维护',
+          location: '',
+          notes: '',
+          start: '2026-12-16T05:00',
+          end: '2026-12-16T06:30',
+          allDay: false,
+          repeat: 'NONE',
+          until: null,
+          remind: null,
+        },
+      },
+      {
+        id: 'ag-early-boundary',
+        revision: 1,
+        occurrence: '2026-12-16',
+        part: 0,
+        entry: {
+          title: '七点整结束',
+          location: '',
+          notes: '',
+          start: '2026-12-16T06:00',
+          end: '2026-12-16T07:00',
+          allDay: false,
+          repeat: 'NONE',
+          until: null,
+          remind: null,
+        },
+      },
+      {
+        id: 'ag-cross-7',
+        revision: 1,
+        occurrence: '2026-12-16',
+        part: 0,
+        entry: {
+          title: '早班交接',
+          location: '',
+          notes: '',
+          start: '2026-12-16T06:30',
+          end: '2026-12-16T08:30',
+          allDay: false,
+          repeat: 'NONE',
+          until: null,
+          remind: null,
+        },
+      },
+    ])
+
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+
+    const cards = w.findAll('.timeline-event')
+    expect(cards).toHaveLength(1)
+    const card = cards[0]!
+    expect(card.text()).toContain('早班交接')
+    expect(card.text()).toContain('06:30 - 08:30')
+    expect((card.element as HTMLElement).style.top).toBe('0px')
+    expect((card.element as HTMLElement).style.height).toBe('69px')
+    expect(card.find('[data-resize-edge="start"]').exists()).toBe(false)
+    expect(card.find('[data-resize-edge="end"]').exists()).toBe(true)
+  })
+
+  it('当前时间红线在07:00前不越界渲染，在07:00后按07:00起算精确定位', async () => {
+    // 2026-11-05T22:30:00Z = 北京时间 2026-11-06 06:30
+    const earlyClock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-05T22:30:00Z'))
+    try {
+      const wEarly = mount(CalendarView, { global: { plugins: [pinia, router] } })
+      await wEarly.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
+      await wEarly.find('.view-switch button:last-child').trigger('click')
+      await flushPromises()
+      expect(wEarly.find('.now-line').exists()).toBe(false)
+    } finally {
+      earlyClock.mockRestore()
+    }
+
+    // 2026-11-06T01:30:00Z = 北京时间 2026-11-06 09:30 -> 距 07:00 为 150 分钟 -> top = 115px
+    const dayClock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-06T01:30:00Z'))
+    try {
+      const wDay = mount(CalendarView, { global: { plugins: [pinia, router] } })
+      await wDay.get('[aria-label="选择日程日期"]').setValue('2026-11-06')
+      await wDay.find('.view-switch button:last-child').trigger('click')
+      await flushPromises()
+      const line = wDay.get('.now-line')
+      expect(line.text()).toBe('09:30')
+      expect((line.element as HTMLElement).style.top).toBe('115px')
+    } finally {
+      dayClock.mockRestore()
+    }
   })
 })

@@ -390,9 +390,19 @@ watch([agendaOwner, showRhythm, unavailable], async ([owner,show]) => {
     if (key===rhythmEpoch) rhythmBlocks.value=config.blocks
   } catch { if (key===rhythmEpoch) rhythmError.value='今日节奏读取失败，请重新勾选' }
 })
+const visibleRhythmBlocks = computed(() =>
+  rhythmBlocks.value.filter((block) => {
+    const start = minutes(block.start)
+    const rawEnd = minutes(block.end)
+    const end = rawEnd <= start ? TIMELINE_END_MIN : rawEnd
+    return end > TIMELINE_START_MIN && start < TIMELINE_END_MIN
+  }),
+)
 function rhythmStyle(block:WorkdayRhythmBlock) {
-  const top=minutes(block.start), end=minutes(block.end)
-  return {top:minuteToPx(top)+'px',height:minuteToPx((end<=top ? 1440 : end)-top)+'px'}
+  const rawStart=minutes(block.start), rawEnd=minutes(block.end)
+  const end=Math.min(TIMELINE_END_MIN, rawEnd<=rawStart ? TIMELINE_END_MIN : rawEnd)
+  const start=Math.max(TIMELINE_START_MIN, rawStart)
+  return {top:minuteToTopPx(start)+'px',height:durationToPx(Math.max(0,end-start))+'px'}
 }
 function useBlock(day:string,block:WorkdayRhythmBlock) {
   const start=minutes(block.start), end=minutes(block.end)
@@ -594,7 +604,7 @@ const month = computed(() => {
   return { title: `${y} 年 ${m + 1} 月`, weeks }
 })
 
-/** 根据实际可用高度预留「还有 N 项」入口，并均分 07:00–22:00 的 16 小时行高。 */
+/** 根据实际可用高度预留「还有 N 项」入口，并均分 07:00–23:00 的 17 小时行高。 */
 const monthLimit=ref(4)
 const hourPx = ref(46)
 const hasManualTimelineScroll = ref(false)
@@ -615,12 +625,12 @@ onMounted(()=>{
       const headerHeight = card.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 58
       const avail = entry.contentRect.height - headerHeight
       if (avail > 200) {
-        const nextPx = Math.max(40, Math.min(80, Math.floor(avail / 16)))
+        const nextPx = Math.max(40, Math.min(80, Math.floor(avail / TIMELINE_HOURS)))
         if (nextPx !== hourPx.value) {
           hourPx.value = nextPx
           if (!hasManualTimelineScroll.value) {
             void nextTick(() => {
-              card.scrollTop = timelinePosition(card, 420)
+              card.scrollTop = timelinePosition(card, TIMELINE_START_MIN)
             })
           }
         }
@@ -716,15 +726,34 @@ function formatMinuteClock(total: number): string {
   const clamped = Math.max(0, Math.min(1440, total))
   return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`
 }
+const TIMELINE_START_HOUR = 7
+const TIMELINE_END_HOUR = 24
+const TIMELINE_START_MIN = TIMELINE_START_HOUR * 60
+const TIMELINE_END_MIN = TIMELINE_END_HOUR * 60
+const TIMELINE_HOURS = TIMELINE_END_HOUR - TIMELINE_START_HOUR
 const timelineDays = computed(() => viewMode.value === 'day' ? dayView.value : weekDays.value)
-const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items.filter(e=>!!e.endTime))])))
-const hours = Array.from({ length: 24 }, (_, hour) => hour)
-const minuteToPx = (value: number) => Math.round((value * hourPx.value) / 60)
+const hours = Array.from({ length: TIMELINE_HOURS }, (_, index) => TIMELINE_START_HOUR + index)
+const durationToPx = (value: number) => Math.round((value * hourPx.value) / 60)
+const minuteToTopPx = (value: number) => Math.round(((value - TIMELINE_START_MIN) * hourPx.value) / 60)
 function minutes(value?: string) {
   if (!value) return 0
   const [hour, minute] = value.split(':').map(Number)
   return (hour || 0) * 60 + (minute || 0)
 }
+const nowMinutes = computed(() => minutes(nowClock.value.slice(11, 16)))
+const showNowLine = computed(() => nowMinutes.value >= TIMELINE_START_MIN && nowMinutes.value <= TIMELINE_END_MIN)
+function isTimelineEventVisible(event: CalEvt): boolean {
+  if (!event.time || !event.endTime) return false
+  const { start, end } = liveEventRange(event)
+  return end > TIMELINE_START_MIN && start < TIMELINE_END_MIN
+}
+function visibleEventRange(event: CalEvt): { start: number; end: number } {
+  const { start, end } = liveEventRange(event)
+  const clampedStart = Math.max(TIMELINE_START_MIN, Math.min(TIMELINE_END_MIN, start))
+  const clampedEnd = Math.max(clampedStart, Math.min(TIMELINE_END_MIN, end))
+  return { start: clampedStart, end: clampedEnd }
+}
+const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items.filter(isTimelineEventVisible))])))
 function eventKey(event: CalEvt): string {
   if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
   if (event.taskId) return `task:${event.taskId}:${event.deadline ? 'due' : 'exec'}:${event.date}:${event.time ?? ''}`
@@ -741,11 +770,13 @@ function eventRawEnd(event: CalEvt): string | undefined {
 }
 function canResizeStart(event: CalEvt): boolean {
   if (!isEventEditable(event) || !event.time || !event.endTime) return false
+  if (minutes(event.time) < TIMELINE_START_MIN) return false
   const rawStart = eventRawStart(event)
   return !rawStart || rawStart.slice(0, 10) === event.date
 }
 function canResizeEnd(event: CalEvt): boolean {
   if (!isEventEditable(event) || !event.time || !event.endTime) return false
+  if (minutes(event.endTime) > TIMELINE_END_MIN) return false
   const rawEnd = eventRawEnd(event)
   if (!rawEnd) return event.endTime !== '24:00'
   const endDay = rawEnd.slice(0, 10)
@@ -776,19 +807,19 @@ function displayEventEnd(event: CalEvt): string {
   return event.endTime ?? ''
 }
 function isShortTimelineEvent(event: CalEvt): boolean {
-  const range = liveEventRange(event)
+  const range = visibleEventRange(event)
   return range.end - range.start < 50
 }
 function eventStyle(event: CalEvt) {
-  const { start, end } = liveEventRange(event)
+  const { start, end } = visibleEventRange(event)
   const isActiveResize = resizing.value?.eventKey === eventKey(event)
   const lane = timelineLaneMap.value.get(event) ?? { lane: 0, count: 1 }
   return {
     left: `calc((100% - 16px) * ${lane.lane / lane.count} + 2px)`,
     width: `calc((100% - 16px) / ${lane.count} - 4px)`,
     right: 'auto',
-    top: `${minuteToPx(start)}px`,
-    height: `${Math.max(20, minuteToPx(end - start))}px`,
+    top: `${minuteToTopPx(start)}px`,
+    height: `${Math.max(20, durationToPx(end - start))}px`,
     borderColor: event.color,
     background: `color-mix(in srgb, ${event.color} 8%, var(--wao-bg-card))`,
     ...(isActiveResize ? { zIndex: 12 } : {}),
@@ -797,9 +828,11 @@ function eventStyle(event: CalEvt) {
 function dragPreviewStyle() {
   const drag = pointerDrag.value
   if (!drag?.active) return {}
+  const start = Math.max(TIMELINE_START_MIN, Math.min(TIMELINE_END_MIN, drag.targetStartMin))
+  const end = Math.max(start, Math.min(TIMELINE_END_MIN, drag.targetEndMin))
   return {
-    top: `${minuteToPx(drag.targetStartMin)}px`,
-    height: `${Math.max(20, minuteToPx(drag.targetEndMin - drag.targetStartMin))}px`,
+    top: `${minuteToTopPx(start)}px`,
+    height: `${Math.max(20, durationToPx(end - start))}px`,
     borderColor: drag.event.color,
     background: `color-mix(in srgb, ${drag.event.color} 14%, var(--wao-bg-card))`,
   }
@@ -826,7 +859,7 @@ function selectedSlot(day:string) {
 }
 function selectionStyle(day:string) {
   const slot=selectedSlot(day)
-  return slot ? {top:minuteToPx(slot.from)+'px',height:Math.max(18,minuteToPx(slot.to-slot.from))+'px'} : null
+  return slot ? {top:minuteToTopPx(slot.from)+'px',height:Math.max(18,durationToPx(slot.to-slot.from))+'px'} : null
 }
 function createAt(day:string, from=540,to=from+60) {
   if(agendaOwner.value) editing.value=newAgenda(day,from,to)
@@ -1080,21 +1113,22 @@ function timelinePosition(element:HTMLElement, minute:number) {
   if(!day)return 0
   const sticky=element.querySelector<HTMLElement>('.week-date')?.offsetHeight ?? 0
   const start=day.getBoundingClientRect().top-element.getBoundingClientRect().top+element.scrollTop-sticky
-  return Math.max(0,start+minuteToPx(minute))
+  const clamped=Math.max(TIMELINE_START_MIN, Math.min(TIMELINE_END_MIN, minute))
+  return Math.max(0,start+minuteToTopPx(clamped))
 }
 function initialCalendarPosition(element:HTMLElement) {
   if(viewMode.value!=='week' && viewMode.value!=='day')return 0
-  return timelinePosition(element, 420)
+  return timelinePosition(element, TIMELINE_START_MIN)
 }
 const rememberCalendarScroll=useTaskScrollMemory(calendarRoot,()=>`calendar:${viewMode.value}:${selectedDate.value}`,()=>[events.value.length,viewMode.value,selectedDate.value],initialCalendarPosition)
-async function locateCalendarTime(kind:'now'|'work'|'schedule') {
+async function locateCalendarTime(kind:'now'|'schedule') {
   const identity=plannerIdentity.value
-  let minute=420
-  if(kind==='now'){const now=nowIso();selectedDate.value=now.slice(0,10);minute=Math.max(0,minutes(now.slice(11,16))-60)}
+  let minute=TIMELINE_START_MIN
+  if(kind==='now'){const now=nowIso();selectedDate.value=now.slice(0,10);minute=Math.max(TIMELINE_START_MIN,minutes(now.slice(11,16))-60)}
   if(kind==='schedule'){
     const task=scheduleChange.value && data.taskById(scheduleChange.value.id)
     if(!task?.startAt)return
-    selectedDate.value=task.startAt.slice(0,10);minute=Math.max(0,minutes(task.startAt.slice(11,16))-60)
+    selectedDate.value=task.startAt.slice(0,10);minute=Math.max(TIMELINE_START_MIN,minutes(task.startAt.slice(11,16))-60)
   }
   if(viewMode.value!=='week' && viewMode.value!=='day')viewMode.value='day'
   await nextTick();await nextTick()
@@ -1286,10 +1320,10 @@ function onPointerDragMove(ev: PointerEvent) {
   const scrollDelta = (calendarScrollContainer()?.scrollTop ?? 0) - drag.originScrollTop
   const effectiveDeltaY = ev.clientY - drag.originY + scrollDelta
   const deltaMin = Math.round(((effectiveDeltaY * 60) / hourPx.value) / 15) * 15
-  const maxStart = Math.max(0, 1440 - Math.min(drag.durationMin, 1440))
-  const nextStart = Math.max(0, Math.min(maxStart, Math.round((drag.origStartMin + deltaMin) / 15) * 15))
+  const maxStart = Math.max(TIMELINE_START_MIN, TIMELINE_END_MIN - Math.min(drag.durationMin, TIMELINE_END_MIN - TIMELINE_START_MIN))
+  const nextStart = Math.max(TIMELINE_START_MIN, Math.min(maxStart, Math.round((drag.origStartMin + deltaMin) / 15) * 15))
   drag.targetStartMin = nextStart
-  drag.targetEndMin = Math.min(1440, nextStart + drag.durationMin)
+  drag.targetEndMin = Math.min(TIMELINE_END_MIN, nextStart + drag.durationMin)
   drag.targetDay = resolveTargetDay(ev.clientX, ev.clientY, drag.targetDay)
 }
 async function onPointerDragUp(ev: PointerEvent) {
@@ -1418,11 +1452,11 @@ function updateResize(event:PointerEvent){
   const effectiveDeltaY = event.clientY - r.originY + scrollDelta
   const deltaMin=Math.round(((effectiveDeltaY*60)/hourPx.value)/15)*15
   if (r.edge === 'start') {
-    r.startMin = Math.max(0, Math.min(r.origEndMin - 15, r.origStartMin + deltaMin))
+    r.startMin = Math.max(TIMELINE_START_MIN, Math.min(r.origEndMin - 15, r.origStartMin + deltaMin))
     r.endMin = r.origEndMin
   } else {
     r.startMin = r.origStartMin
-    r.endMin = Math.max(r.origStartMin + 15, Math.min(1440, r.origEndMin + deltaMin))
+    r.endMin = Math.max(Math.max(r.origStartMin + 15, TIMELINE_START_MIN + 15), Math.min(TIMELINE_END_MIN, r.origEndMin + deltaMin))
   }
 }
 async function finishResize(event?: PointerEvent){
@@ -1482,7 +1516,7 @@ async function onDropDay(dayIso: string) {
 async function onDropTime(day: string, hour: number | null, event: DragEvent) {
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const minute = hour === null
-    ? Math.min(1425, Math.max(0, Math.floor(((event.clientY - bounds.top) * 60 / hourPx.value) / 15) * 15))
+    ? Math.min(TIMELINE_END_MIN - 15, Math.max(TIMELINE_START_MIN, TIMELINE_START_MIN + Math.floor(((event.clientY - bounds.top) * 60 / hourPx.value) / 15) * 15))
     : slotMinute(event, hour)
   const e=draggingAgenda.value
   const id = dragTaskId.value
@@ -1614,7 +1648,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             </div>
             <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate">
               <button type="button" class="locate-chip" @click="locateCalendarTime('now')">当前时间</button>
-              <button type="button" class="locate-chip" @click="locateCalendarTime('work')">07:00</button>
             </div>
             <div class="spacer"></div>
             <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
@@ -1738,15 +1771,15 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 </button>
               </div>
             </div>
-            <div class="time-axis" :style="{ height: `${24 * hourPx}px` }">
-              <span v-for="hour in hours" :key="hour" :style="{ top: `${hour * hourPx}px` }">{{ String(hour).padStart(2, '0') }}:00</span>
+            <div class="time-axis" :style="{ height: `${TIMELINE_HOURS * hourPx}px` }">
+              <span v-for="hour in hours" :key="hour" :style="{ top: `${(hour - TIMELINE_START_HOUR) * hourPx}px` }">{{ String(hour).padStart(2, '0') }}:00</span>
             </div>
             <div
               v-for="day in timelineDays"
               :key="day.iso"
               :data-time-day="day.iso"
               class="time-day"
-              :style="{ height: `${24 * hourPx}px` }"
+              :style="{ height: `${TIMELINE_HOURS * hourPx}px` }"
               @dragover.prevent @drop.stop.prevent="onDropTime(day.iso,null,$event)"
             >
               <div
@@ -1758,22 +1791,22 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 @dragover.prevent="(dragTaskId || draggingAgenda) && (dragOverDay=day.iso+':'+hour)"
                 @dragleave="dragOverDay=null"
                 @drop.stop.prevent="onDropTime(day.iso,hour,$event)"
-                :style="{ top: `${hour * hourPx}px`, height: `${hourPx}px` }"
+                :style="{ top: `${(hour - TIMELINE_START_HOUR) * hourPx}px`, height: `${hourPx}px` }"
                 :title="`${day.iso} ${String(hour).padStart(2, '0')}:00，拖拽选择时间段`"
                 @mousedown.prevent="startTimeSelection(day.iso, hour,$event)"
                 @mousemove="extendTimeSelection(day.iso,hour,$event)"
                 @mouseenter="extendTimeSelection(day.iso, hour,$event)"
               ></div>
-              <div v-for="block in rhythmBlocks" :key="block.id" class="rhythm-bg" :style="rhythmStyle(block)">
+              <div v-for="block in visibleRhythmBlocks" :key="block.id" class="rhythm-bg" :style="rhythmStyle(block)">
                 <button type="button" :title="block.start+'–'+block.end+' · 创建日程'" @click="useBlock(day.iso,block)">＋ {{ block.title }}</button>
               </div>
-              <div v-if="day.iso===nowClock.slice(0,10)" class="now-line" :style="{top:minuteToPx(minutes(nowClock.slice(11,16)))+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
+              <div v-if="day.iso===nowClock.slice(0,10) && showNowLine" class="now-line" :style="{top:minuteToTopPx(nowMinutes)+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
               <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!">
                 <span class="sel-title">添加日程</span>
                 <span class="sel-time wao-tabular">{{ formatMinuteClock(selectedSlot(day.iso)!.from) }} - {{ formatMinuteClock(selectedSlot(day.iso)!.to) }}</span>
               </div>
               <button
-                v-for="(event, eventIndex) in day.items.filter((item) => item.time && item.endTime)"
+                v-for="(event, eventIndex) in day.items.filter(isTimelineEventVisible)"
                 :key="eventIndex"
                 class="timeline-event"
                 :aria-label="`${displayEventStart(event)}–${displayEventEnd(event)} ${event.title}`"
@@ -2331,7 +2364,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 }
 .time-axis {
   position: relative;
-  height: 1008px;
+  height: 782px;
   background: var(--wao-bg-card);
 }
 .time-axis span {
@@ -2344,10 +2377,14 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   font-size: var(--wao-cal-time-size);
   font-variant-numeric: tabular-nums;
 }
+.time-axis span:first-child {
+  transform: translateY(2px);
+}
 .time-day {
   position: relative;
-  height: 1008px;
+  height: 782px;
   border-left: 1px solid var(--wao-divider);
+  border-bottom: 1px solid var(--wao-divider);
   background: var(--wao-bg-card);
 }
 .time-slot {
