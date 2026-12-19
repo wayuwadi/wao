@@ -32,7 +32,11 @@ import org.springframework.web.multipart.MultipartFile;
 public class ImageService {
     @org.springframework.beans.factory.annotation.Autowired
     private NoteAssetPrivacyService knowledgeAssets;
-    private void requireKnowledgeAsset(String id) { if (knowledgeAssets != null) knowledgeAssets.requireRead("images", id); }
+    private void requireKnowledgeAsset(String id) {
+        if (knowledgeAssets != null && !NoteAssetPrivacyService.isRequestAssetVerified("images", id)) {
+            knowledgeAssets.requireRead("images", id);
+        }
+    }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     @org.springframework.context.annotation.Lazy
     private NoteOriginalService noteOriginals;
@@ -298,10 +302,54 @@ public class ImageService {
         synchronized (previewLocks[Math.floorMod(id.hashCode(), previewLocks.length)]) {
             cached = previewCache.get(key);
             if (cached != null) return cached;
-            Preview preview = loadPreview(id, meta);
+            Preview loaded = loadPreview(id, meta);
+            String etag = previewEtag(meta);
+            if (etag == null && loaded.content() != null) {
+                etag = previewEtag(loaded.content());
+            }
+            Preview preview = new Preview(loaded.contentType(), loaded.content(), etag);
             previewCache.put(key, preview);
             return preview;
         }
+    }
+
+    /** 基于元数据计算原图 ETag（无需读取二进制正文）；历史无摘要行回落正文哈希。 */
+    public static String rawEtag(ImageBlobEntity entity) {
+        if (entity == null) return null;
+        if (entity.getObjectKey() != null && !entity.getObjectKey().isBlank()
+                && entity.getObjectHash() != null && !entity.getObjectHash().isBlank()) {
+            return "\"raw-" + entity.getObjectHash() + "\"";
+        }
+        if (entity.getContentHash() != null && !entity.getContentHash().isBlank()) {
+            return "\"raw-" + entity.getContentHash() + "\"";
+        }
+        if (entity.getContent() != null) {
+            return "\"raw-" + sha256(entity.getContent()) + "\"";
+        }
+        return null;
+    }
+
+    /** 基于元数据计算预览图 ETag；优先复用预存变体摘要或原图内容摘要，避免 304 路径读取正文。 */
+    public static String previewEtag(ImageBlobEntity meta) {
+        if (meta == null) return null;
+        String previewKey = meta.getPreviewKey();
+        if (previewKey != null && !previewKey.isBlank()) {
+            int slash = previewKey.lastIndexOf('/');
+            String suffix = slash >= 0 && slash + 1 < previewKey.length() ? previewKey.substring(slash + 1) : previewKey;
+            return "\"preview-" + suffix + "\"";
+        }
+        if (meta.getObjectKey() != null && !meta.getObjectKey().isBlank()
+                && meta.getObjectHash() != null && !meta.getObjectHash().isBlank()) {
+            return "\"preview-" + meta.getObjectHash() + "\"";
+        }
+        if (meta.getContentHash() != null && !meta.getContentHash().isBlank()) {
+            return "\"preview-" + meta.getContentHash() + "\"";
+        }
+        return null;
+    }
+
+    public static String previewEtag(byte[] content) {
+        return content == null ? null : "\"preview-" + sha256(content) + "\"";
     }
 
     private Preview loadPreview(String id, ImageBlobEntity meta) {
@@ -326,7 +374,11 @@ public class ImageService {
         return ResourceImagePreview.create(type, original);
     }
 
-    public record Preview(String contentType, byte[] content) {}
+    public record Preview(String contentType, byte[] content, String etag) {
+        public Preview(String contentType, byte[] content) {
+            this(contentType, content, null);
+        }
+    }
 
     /**
      * 删除一张上传的图片。

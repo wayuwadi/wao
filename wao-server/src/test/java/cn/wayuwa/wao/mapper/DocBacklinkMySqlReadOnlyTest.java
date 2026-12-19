@@ -17,15 +17,18 @@ class DocBacklinkMySqlReadOnlyTest {
                 .getAnnotation(Select.class).value()).replace("#{id}", "?");
         String fixture = """
                 WITH doc AS (
-                  SELECT 'valid' id, '来源' title, '[]' blocks_json, '' content_markdown,
-                    CAST('[{"type":"doc","id":"target"},{"type":"doc","id":"target"}]' AS JSON) links_json,
+                  SELECT 'valid' id, 'kb1' kb_id, 'wg' author_id, '来源' title, '[]' blocks_json, '' content_markdown,
                     NULL deleted_at, NULL archived_at
-                  UNION ALL SELECT 'target', '自己', '[]', '', JSON_ARRAY(JSON_OBJECT('type','doc','id','target')), NULL, NULL
-                  UNION ALL SELECT 'wrong-type', '其它类型', '[]', '', JSON_ARRAY(JSON_OBJECT('type','task','id','target')), NULL, NULL
-                  UNION ALL SELECT 'split', '分开的键', '[]', '', JSON_ARRAY(JSON_OBJECT('type','doc','id','else'),JSON_OBJECT('type','task','id','target')), NULL, NULL
-                  UNION ALL SELECT 'deleted', '已删除', '[]', '', JSON_ARRAY(JSON_OBJECT('type','doc','id','target')), CURRENT_TIMESTAMP, NULL
-                  UNION ALL SELECT 'archived', '已归档', '[]', '', JSON_ARRAY(JSON_OBJECT('type','doc','id','target')), NULL, CURRENT_TIMESTAMP
-                  UNION ALL SELECT 'empty', '空链接', '[]', '', NULL, NULL, NULL
+                  UNION ALL SELECT 'target', 'kb1', 'wg', '自己', '[]', '', NULL, NULL
+                  UNION ALL SELECT 'wrong-type', 'kb1', 'wg', '其它类型', '[]', '', NULL, NULL
+                  UNION ALL SELECT 'deleted', 'kb1', 'wg', '已删除', '[]', '', CURRENT_TIMESTAMP, NULL
+                  UNION ALL SELECT 'archived', 'kb1', 'wg', '已归档', '[]', '', NULL, CURRENT_TIMESTAMP
+                ),
+                doc_link AS (
+                  SELECT 'valid' source_doc_id, 'target' target_doc_id
+                  UNION ALL SELECT 'target', 'target'
+                  UNION ALL SELECT 'deleted', 'target'
+                  UNION ALL SELECT 'archived', 'target'
                 )
                 """;
         String url = "jdbc:mysql://" + System.getenv("MYSQL_HOST") + ":"

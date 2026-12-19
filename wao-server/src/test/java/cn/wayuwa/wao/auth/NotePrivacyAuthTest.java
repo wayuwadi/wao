@@ -21,6 +21,13 @@ class NotePrivacyAuthTest {
             when(sessions.currentAccountId(request)).thenReturn("real-account");
             assertThat(guard.preHandle(request,response,null)).isTrue();
             assertThat(request.getAttribute("wao.private-note-asset")).isEqualTo(true);
+            String type = path.startsWith("/api/images/") ? "images" : "files";
+            assertThat(NoteAssetPrivacyService.isRequestAssetVerified(request, type, "secret")).isTrue();
+            if (path.endsWith("/raw") || path.endsWith("/preview")) {
+                assertThat(response.getHeader("Cache-Control")).isEqualTo("private, no-cache");
+            } else {
+                assertThat(response.getHeader("Cache-Control")).isEqualTo("private, no-store");
+            }
         }
     }
     @Test void privateTaskCommentImageChecksTaskPermissionForRawAndPreview() {
@@ -44,5 +51,34 @@ class NotePrivacyAuthTest {
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
         assertThat(response.getHeader("X-Robots-Tag")).contains("noindex");
         assertThatThrownBy(()->guard.preHandle(new MockHttpServletRequest("POST","/api/share/notes/ns_invalid"),response,null)).isInstanceOf(cn.wayuwa.wao.common.UnauthorizedException.class);
+    }
+
+    @Test void fileServiceReusesVerifiedRequestAttributeFromAuthInterceptor() {
+        var sessions = mock(AuthSessionManager.class);
+        var assets = mock(NoteAssetPrivacyService.class);
+        when(assets.isPrivate("files", "f-priv")).thenReturn(true);
+        var guard = new AuthInterceptor(new AuthProperties(true, false), sessions, assets);
+        var request = new MockHttpServletRequest("GET", "/api/files/f-priv/download");
+        when(sessions.currentAccountId(request)).thenReturn("acc-1");
+        assertThat(guard.preHandle(request, new MockHttpServletResponse(), null)).isTrue();
+
+        var fileMapper = mock(cn.wayuwa.wao.mapper.FileBlobMapper.class);
+        var blob = new cn.wayuwa.wao.domain.FileBlobEntity();
+        blob.setId("f-priv"); blob.setName("a.txt"); blob.setContentType("text/plain"); blob.setContent(new byte[]{9});
+        when(fileMapper.findMeta("f-priv")).thenReturn(blob);
+        when(fileMapper.selectById("f-priv")).thenReturn(blob);
+        var fileService = new cn.wayuwa.wao.service.FileService(fileMapper, mock(cn.wayuwa.wao.service.FileSettingsService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(fileService, "knowledgeAssets", assets);
+
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(request));
+        try {
+            assertThat(fileService.metadata("f-priv").getId()).isEqualTo("f-priv");
+            assertThat(fileService.raw("f-priv").getContent()).containsExactly(9);
+            // Only the single check in AuthInterceptor.preHandle ran; FileService reused the request attribute.
+            verify(assets, times(1)).requireRead("files", "f-priv");
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
     }
 }

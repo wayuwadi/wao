@@ -589,4 +589,27 @@ class FlywayMigrationsTest {
                 .contains("DROP PRIMARY KEY")
                 .contains("ADD PRIMARY KEY (room_id, seq, member_id, emoji)");
     }
+
+    @Test
+    void perfBatch1MigrationCreatesAssetRefDocLinkBackfillsAndCompositeIndexes() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V244__doc_asset_ref_doc_link_and_indexes.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE doc_asset_ref")
+                .contains("PRIMARY KEY (asset_type, asset_id, doc_id)")
+                .contains("idx_doc_asset_ref_doc (doc_id)")
+                .contains("INSERT IGNORE INTO doc_asset_ref")
+                .contains("CREATE TABLE doc_link")
+                .contains("PRIMARY KEY (source_doc_id, target_doc_id)")
+                .contains("idx_doc_link_target (target_doc_id)")
+                .contains("INSERT IGNORE INTO doc_link")
+                .contains("idx_internal_notification_member_created ON internal_notification (member_id, created_at)")
+                .contains("idx_ai_run_requested_finished ON ai_task_run (requested_by, finished_at)")
+                .contains("idx_task_project_owner ON task (project_id, owner_id)")
+                .contains("idx_task_updated_at ON task (updated_at)");
+    }
 }

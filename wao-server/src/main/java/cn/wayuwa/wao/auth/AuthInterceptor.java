@@ -1,16 +1,41 @@
 package cn.wayuwa.wao.auth;
 
 import cn.wayuwa.wao.common.UnauthorizedException;
+import cn.wayuwa.wao.service.NoteAssetPrivacyService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.stereotype.Component;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.util.UriUtils;
 
 /** 为业务 API 强制校验可信服务端会话。 */
 @Component
 @ConditionalOnProperty(name = "wao.auth.protection-enabled", havingValue = "true", matchIfMissing = true)
 public class AuthInterceptor implements HandlerInterceptor {
+    private static final Pattern PUBLIC_SHARES_PATH =
+            Pattern.compile("/api/(?:docs|drawings)/[^/]+/public-shares(?:/[^/]+)?");
+    private static final Pattern ASSET_PATH =
+            Pattern.compile("^/api/(images|files)/([^/]+)/.*$");
+    private static final Pattern VAULT_CLI_ITEM_PATH =
+            Pattern.compile("/api/vault/cli/(?:devops|mysql|applet)/[a-f0-9]{32}");
+    private static final Pattern PET_VISIBILITY_PATH =
+            Pattern.compile("/api/pets/[^/]+/visibility");
+    private static final Pattern SHARE_MATERIAL_TICKET_PATH =
+            Pattern.compile("/api/share/materials/[a-f0-9]{64}/[0-9]+/[0-9]+/(?:challenge|ticket)");
+    private static final Pattern FILE_CHALLENGE_OR_TICKET_PATH =
+            Pattern.compile("/api/files/[^/]+/(?:challenge|ticket)");
+    private static final Pattern PUBLIC_IMAGE_READ_PATH =
+            Pattern.compile("/api/images/[^/]+/(?:raw|preview)");
+    private static final Pattern PUBLIC_FILE_READ_PATH =
+            Pattern.compile("/api/files/[^/]+/(?:download|meta|public-preview)");
+    private static final Pattern PUBLIC_PAGE_READ_PATH =
+            Pattern.compile("/api/pages/[^/]+(?:/icon)?");
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private cn.wayuwa.wao.service.TaskCommentImageService taskCommentImages;
@@ -18,14 +43,14 @@ public class AuthInterceptor implements HandlerInterceptor {
     private CurrentMember currentMember;
     private final AuthProperties properties;
     private final AuthSessionManager sessions;
-    private final cn.wayuwa.wao.service.NoteAssetPrivacyService noteAssets;
+    private final NoteAssetPrivacyService noteAssets;
 
     public AuthInterceptor(AuthProperties properties, AuthSessionManager sessions) {
-        this(properties,sessions,null);
+        this(properties, sessions, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
-    public AuthInterceptor(AuthProperties properties, AuthSessionManager sessions,cn.wayuwa.wao.service.NoteAssetPrivacyService noteAssets) {
+    public AuthInterceptor(AuthProperties properties, AuthSessionManager sessions, NoteAssetPrivacyService noteAssets) {
         this.properties = properties;
         this.sessions = sessions;
         this.noteAssets = noteAssets;
@@ -33,27 +58,37 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        String path=request.getRequestURI();
-        if(path.startsWith("/api/materials/") || path.startsWith("/api/share/") || path.matches("/api/(?:docs|drawings)/[^/]+/public-shares(?:/[^/]+)?")) {
-            response.setHeader("Cache-Control","no-store");
-            response.setHeader("X-Robots-Tag","noindex, nofollow, noarchive");
+        String path = request.getRequestURI();
+        if (path.startsWith("/api/materials/") || path.startsWith("/api/share/")
+                || PUBLIC_SHARES_PATH.matcher(path).matches()) {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
         }
-        var asset=java.util.regex.Pattern.compile("^/api/(images|files)/([^/]+)/.*$").matcher(path);
+        var asset = ASSET_PATH.matcher(path);
         // 按 MVC 已解码的变量检查，不能让百分号编码或矩阵参数绕过素材权限。
-        String assetId=null;
-        if(asset.matches()) {
-            Object variables=request.getAttribute(org.springframework.web.servlet.HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
-            assetId=variables instanceof java.util.Map<?,?> values && values.get("id") instanceof String id ? id
-                : org.springframework.web.util.UriUtils.decode(asset.group(2),java.nio.charset.StandardCharsets.UTF_8).split(";",2)[0];
+        String assetId = null;
+        if (asset.matches()) {
+            Object variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+            assetId = variables instanceof Map<?, ?> values && values.get("id") instanceof String id ? id
+                    : UriUtils.decode(asset.group(2), StandardCharsets.UTF_8).split(";", 2)[0];
         }
-        if(assetId!=null && noteAssets!=null && noteAssets.isPrivate(asset.group(1),assetId)) {
-            request.setAttribute("wao.private-note-asset",true);
-            response.setHeader("Cache-Control","private, no-store");
-            response.setHeader("X-Robots-Tag","noindex, nofollow, noarchive");
-            if(sessions.currentAccountId(request)==null) throw new cn.wayuwa.wao.common.NotFoundException("资源不存在或无权访问");
-            if ("images".equals(asset.group(1)) && taskCommentImages != null)
-                taskCommentImages.requireAccessIfCommentImage(assetId, currentMember == null ? null : currentMember.id(request));
-            noteAssets.requireRead(asset.group(1), assetId);
+        if (assetId != null && noteAssets != null && noteAssets.isPrivate(asset.group(1), assetId)) {
+            String assetType = asset.group(1);
+            request.setAttribute("wao.private-note-asset", true);
+            response.setHeader("Cache-Control", "private, no-store");
+            response.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+            if (sessions.currentAccountId(request) == null) {
+                throw new cn.wayuwa.wao.common.NotFoundException("资源不存在或无权访问");
+            }
+            if ("images".equals(assetType) && taskCommentImages != null) {
+                taskCommentImages.requireAccessIfCommentImage(assetId,
+                        currentMember == null ? null : currentMember.id(request));
+            }
+            noteAssets.requireRead(assetType, assetId);
+            NoteAssetPrivacyService.markRequestAssetVerified(request, assetType, assetId);
+            if ("GET".equals(request.getMethod()) && PUBLIC_IMAGE_READ_PATH.matcher(path).matches()) {
+                response.setHeader("Cache-Control", "private, no-cache");
+            }
         }
         if (!properties.protectionEnabled() || isPublic(request)) return true;
         if (sessions.currentAccountId(request) == null) throw new UnauthorizedException("登录已过期，请重新登录");
@@ -62,41 +97,43 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private boolean isPublic(HttpServletRequest request) {
         String path = request.getRequestURI();
+        String method = request.getMethod();
         // Only the exact one-time ticket exchange is public; issuance stays authenticated.
-        if ("POST".equals(request.getMethod()) && path.equals("/api/edge/exchange")) return true;
+        if ("POST".equals(method) && path.equals("/api/edge/exchange")) return true;
         // HTML upload also accepts a narrowly scoped workspace bearer; the controller validates it.
-        if ("POST".equals(request.getMethod()) && path.equals("/api/hosted-pages")
+        if ("POST".equals(method) && path.equals("/api/hosted-pages")
                 && request.getHeader("Authorization") != null) return true;
         // CLI preflight validates the dedicated publishing scope and optional project visibility.
-        if ("GET".equals(request.getMethod()) && path.equals("/api/hosted-pages/publish-access")
+        if ("GET".equals(method) && path.equals("/api/hosted-pages/publish-access")
                 && request.getHeader("Authorization") != null) return true;
         if (request.getHeader("Authorization") != null
-                && (("GET".equals(request.getMethod()) && path.equals("/api/vault/cli/save-access"))
-                    || ("POST".equals(request.getMethod()) && (path.equals("/api/vault/cli/find") || path.equals("/api/vault/cli/save"))))) return true;
-        if (request.getHeader("Authorization") != null && path.matches("/api/vault/cli/(devops|mysql|applet)/[a-f0-9]{32}")
-                && ("GET".equals(request.getMethod()) || "PUT".equals(request.getMethod()))) return true;
-        if ("POST".equals(request.getMethod()) && path.equals("/api/workspace-mcp/tokens/revoke-self")) return true;
+                && (("GET".equals(method) && path.equals("/api/vault/cli/save-access"))
+                    || ("POST".equals(method) && (path.equals("/api/vault/cli/find") || path.equals("/api/vault/cli/save"))))) return true;
+        if (request.getHeader("Authorization") != null && VAULT_CLI_ITEM_PATH.matcher(path).matches()
+                && ("GET".equals(method) || "PUT".equals(method))) return true;
+        if ("POST".equals(method) && path.equals("/api/workspace-mcp/tokens/revoke-self")) return true;
         // Only Pet CLI operations may delegate authentication to the scoped bearer controller.
         if (request.getHeader("Authorization") != null
-                && (("GET".equals(request.getMethod()) && (path.equals("/api/pets/cli-access") || path.equals("/api/pets/mine")))
-                    || ("POST".equals(request.getMethod()) && path.equals("/api/pets"))
-                    || ("PUT".equals(request.getMethod()) && path.matches("/api/pets/[^/]+/visibility")))) return true;
+                && (("GET".equals(method) && (path.equals("/api/pets/cli-access") || path.equals("/api/pets/mine")))
+                    || ("POST".equals(method) && path.equals("/api/pets"))
+                    || ("PUT".equals(method) && PET_VISIBILITY_PATH.matcher(path).matches()))) return true;
         // Agy 额度上报接受受控工作区 Bearer 令牌，由 AgyQuotaController 校验 report_agy_quota 权限。
-        if ("POST".equals(request.getMethod()) && path.equals("/api/agy-quota/report")
+        if ("POST".equals(method) && path.equals("/api/agy-quota/report")
                 && request.getHeader("Authorization") != null) return true;
-        if ("GET".equals(request.getMethod()) && path.equals("/api/edge/ready")) return true;
+        if ("GET".equals(method) && path.equals("/api/edge/ready")) return true;
         // 飞书事件订阅与卡片交互回调没有 WAO 会话，真实性由 Verification Token / Encrypt Key 保证
-        if (path.equals("/api/hello") || path.startsWith("/api/auth/") || ("GET".equals(request.getMethod()) && path.startsWith("/api/share/"))
+        if (path.equals("/api/hello") || path.startsWith("/api/auth/") || ("GET".equals(method) && path.startsWith("/api/share/"))
                 || path.equals("/api/codex-archive/status") || path.equals("/api/codex-archive/batches")
                 || path.startsWith("/api/public/") || path.equals("/api/mcp")
                 || path.equals("/api/mcp/workspace")
                 || path.startsWith("/api/ai/runner/") || path.equals("/api/feishu/events")) return true;
         // 下载确认页要在未登录状态下拿到文件名、出题并兑换票据；下载接口自身再校验票据或会话。
-        if ("POST".equals(request.getMethod())
-                && (path.matches("/api/share/materials/[a-f0-9]{64}/[0-9]+/[0-9]+/(challenge|ticket)")
-                    || path.matches("/api/files/[^/]+/challenge") || path.matches("/api/files/[^/]+/ticket"))) return true;
-        return "GET".equals(request.getMethod())
-                && (path.matches("/api/images/[^/]+/(?:raw|preview)") || path.matches("/api/files/[^/]+/download")
-                    || path.matches("/api/files/[^/]+/meta") || path.matches("/api/files/[^/]+/public-preview") || path.matches("/api/pages/[^/]+(?:/icon)?"));
+        if ("POST".equals(method)
+                && (SHARE_MATERIAL_TICKET_PATH.matcher(path).matches()
+                    || FILE_CHALLENGE_OR_TICKET_PATH.matcher(path).matches())) return true;
+        return "GET".equals(method)
+                && (PUBLIC_IMAGE_READ_PATH.matcher(path).matches()
+                    || PUBLIC_FILE_READ_PATH.matcher(path).matches()
+                    || PUBLIC_PAGE_READ_PATH.matcher(path).matches());
     }
 }

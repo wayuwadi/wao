@@ -29,7 +29,11 @@ import org.springframework.web.multipart.MultipartFile;
 public class FileService {
     @org.springframework.beans.factory.annotation.Autowired
     private NoteAssetPrivacyService knowledgeAssets;
-    private void requireKnowledgeAsset(String id) { if (knowledgeAssets != null) knowledgeAssets.requireRead("files", id); }
+    private void requireKnowledgeAsset(String id) {
+        if (knowledgeAssets != null && !NoteAssetPrivacyService.isRequestAssetVerified("files", id)) {
+            knowledgeAssets.requireRead("files", id);
+        }
+    }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     @org.springframework.context.annotation.Lazy
     private NoteOriginalService noteOriginals;

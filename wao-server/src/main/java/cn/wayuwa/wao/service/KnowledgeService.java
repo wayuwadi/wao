@@ -124,10 +124,34 @@ public class KnowledgeService {
         return noteSaved(doc,actor,title,selection,false);
     }
     private DocDto noteSaved(DocDto doc,String actor,String title,CreateNoteRequest selection,boolean firstSave) {
-        if(noteAssetPrivacy!=null)noteAssetPrivacy.saved(doc);
         if(noteOriginal!=null&&!NoteAiManagedService.derived()){noteOriginal.saved(doc,actor,firstSave,title);if(selection!=null)noteOriginal.appliedInputs(actor,doc,selection.sourceInputIds());}
         if(noteAiManaged!=null)noteAiManaged.saved(doc,actor,title,selection);
         return doc;
+    }
+
+    private void syncDocAssetRefs(DocEntity doc) {
+        if (noteAssetPrivacy != null && doc != null && doc.getId() != null) {
+            noteAssetPrivacy.syncDocAssetRefs(doc.getId(), doc.getKbId(), doc.getAuthorId(),
+                    doc.getContentMarkdown(), doc.getContentJson(), doc.getBlocksJson());
+        }
+    }
+
+    private void syncDocLinks(String sourceDocId, List<DocLinkDto> links, boolean existingDoc) {
+        if (sourceDocId == null || sourceDocId.isBlank()) return;
+        if (existingDoc) {
+            docMapper.deleteDocLinks(sourceDocId);
+        }
+        if (links == null || links.isEmpty()) return;
+        List<String> targetDocIds = links.stream()
+                .filter(link -> link != null && "doc".equals(link.type()))
+                .map(DocLinkDto::id)
+                .filter(targetId -> targetId != null && !targetId.isBlank()
+                        && targetId.length() <= 32 && !sourceDocId.equals(targetId))
+                .distinct()
+                .toList();
+        if (!targetDocIds.isEmpty()) {
+            docMapper.insertDocLinks(sourceDocId, targetDocIds);
+        }
     }
 
 
@@ -648,6 +672,7 @@ public class KnowledgeService {
                         : drawingFiles.create(new cn.wayuwa.wao.dto.CreateDrawingFileRequest(title), author).id());
             }
             if (docMapper.updateById(entity) != 1) throw new ConflictException("文档已变化，请刷新后重试");
+            syncDocAssetRefs(entity);
             if (entity.getDrawingId() != null) drawingFiles.linkDocument(entity.getDrawingId(), entity.getId(), author);
             return toDto(entity);
         }
@@ -1152,6 +1177,8 @@ public class KnowledgeService {
         existingDoc.setRev(rev(existingDoc) + 1);
         existingDoc.setUpdatedAt(LocalDateTime.now());
         docMapper.updateContentSnapshot(existingDoc);
+        syncDocAssetRefs(existingDoc);
+        syncDocLinks(docId, List.of(), true);
         return toDto(existingDoc);
     }
 
@@ -1323,6 +1350,8 @@ public class KnowledgeService {
         if (noteAssetPrivacy != null) noteAssetPrivacy.requireReferencedAccess(
                 List.of(blankOr(e.getBlocksJson(), ""), blankOr(e.getContentJson(), ""), blankOr(e.getContentMarkdown(), "")));
         docMapper.insert(e);
+        syncDocAssetRefs(e);
+        syncDocLinks(e.getId(), links, false);
         discoverySaved(e, NoteAiManagedService.derived()?"AI_DERIVED":"USER");
         return toDto(e);
     }
@@ -1363,6 +1392,7 @@ public class KnowledgeService {
         existing.setRev(rev(existing) + 1);
         existing.setUpdatedAt(LocalDateTime.now());
         docMapper.updateContentSnapshot(existing);
+        syncDocAssetRefs(existing);
         return toDto(existing);
     }
 
@@ -1404,6 +1434,7 @@ public class KnowledgeService {
             throw new StaleChatArchiveException();
         }
         DocEntity saved = requireDoc(existing.getId());
+        syncDocAssetRefs(saved);
         return toDto(saved);
     }
 
@@ -1527,6 +1558,12 @@ public class KnowledgeService {
         } else {
             docMapper.updateContentSnapshot(e);
         }
+        if (req.blocks() != null || req.content() != null) {
+            syncDocAssetRefs(e);
+        }
+        if (req.links() != null) {
+            syncDocLinks(e.getId(), withoutProjectLinks(req.links()), true);
+        }
         if (polishChanged) {
             docMapper.updateNoteAutoPolish(id, req.autoPolishDisabled());
             e.setAutoPolishDisabled(req.autoPolishDisabled());
@@ -1582,6 +1619,12 @@ public class KnowledgeService {
             throw new ConflictException("飞书聊天归档已被同步更新，请刷新后重试");
         }
         DocEntity saved = requireDoc(e.getId());
+        if (req.blocks() != null || req.content() != null) {
+            syncDocAssetRefs(saved);
+        }
+        if (req.links() != null) {
+            syncDocLinks(e.getId(), withoutProjectLinks(req.links()), true);
+        }
         return toDto(saved);
     }
 
@@ -1818,15 +1861,23 @@ public class KnowledgeService {
         checkTrashAccess(type, id);
         switch (type) {
             case "kb" -> {
+                if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefsByKb(id);
+                docMapper.deleteDocLinksByKb(id);
                 docMapper.delete(new LambdaQueryWrapper<DocEntity>().eq(DocEntity::getKbId, id));
                 folderMapper.delete(new LambdaQueryWrapper<KbFolderEntity>().eq(KbFolderEntity::getKbId, id));
                 kbMapper.deleteById(id);
             }
             case "folder" -> {
+                if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefsByFolder(id);
+                docMapper.deleteDocLinksByFolder(id);
                 docMapper.delete(new LambdaQueryWrapper<DocEntity>().eq(DocEntity::getFolderId, id));
                 folderMapper.deleteById(id);
             }
-            case "doc" -> docMapper.deleteById(id);
+            case "doc" -> {
+                if (noteAssetPrivacy != null) noteAssetPrivacy.deleteDocAssetRefs(id);
+                docMapper.deleteDocLinks(id);
+                docMapper.deleteById(id);
+            }
             default -> throw new BadRequestException("未知的回收站条目类型：" + type);
         }
     }

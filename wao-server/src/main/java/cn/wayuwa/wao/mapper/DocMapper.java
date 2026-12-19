@@ -2,10 +2,13 @@ package cn.wayuwa.wao.mapper;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 import cn.wayuwa.wao.domain.DocEntity;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -29,14 +32,35 @@ public interface DocMapper extends BaseMapper<DocEntity> {
     @Select("SELECT kb_id, author_id, COALESCE(rev, 1) AS rev FROM doc WHERE id=#{id} AND deleted_at IS NULL")
     DocEntity selectAliveAccess(@Param("id") String id);
 
-    /** 只返回真正引用目标的来源及摘要字段；同类型/id 必须在同一个出链对象内匹配。 */
+    /** 通过 doc_link 反链索引表查询引用目标文档的来源及摘要字段，避免全表 JSON_CONTAINS 扫描。 */
     @Select("""
-            SELECT id, kb_id, author_id, title, blocks_json, content_markdown
-            FROM doc
-            WHERE deleted_at IS NULL AND id != #{id}
-              AND JSON_CONTAINS(links_json, JSON_OBJECT('type', 'doc', 'id', #{id}))
+            SELECT d.id, d.kb_id, d.author_id, d.title, d.blocks_json, d.content_markdown
+            FROM doc_link dl
+            JOIN doc d ON d.id = dl.source_doc_id
+            WHERE dl.target_doc_id = #{id}
+              AND d.deleted_at IS NULL
+              AND d.id != #{id}
             """)
     List<DocEntity> selectBacklinkSources(@Param("id") String id);
+
+    @Delete("DELETE FROM doc_link WHERE source_doc_id = #{sourceDocId}")
+    int deleteDocLinks(@Param("sourceDocId") String sourceDocId);
+
+    @Insert({
+            "<script>",
+            "INSERT IGNORE INTO doc_link (source_doc_id, target_doc_id) VALUES",
+            "<foreach collection='targetDocIds' item='targetId' separator=','>",
+            "(#{sourceDocId}, #{targetId})",
+            "</foreach>",
+            "</script>"
+    })
+    int insertDocLinks(@Param("sourceDocId") String sourceDocId, @Param("targetDocIds") Collection<String> targetDocIds);
+
+    @Delete("DELETE FROM doc_link WHERE source_doc_id IN (SELECT id FROM doc WHERE kb_id = #{kbId})")
+    int deleteDocLinksByKb(@Param("kbId") String kbId);
+
+    @Delete("DELETE FROM doc_link WHERE source_doc_id IN (SELECT id FROM doc WHERE folder_id = #{folderId})")
+    int deleteDocLinksByFolder(@Param("folderId") String folderId);
 
     /**
      * 用一条语句保存完整文档树顺序，只改文件夹和序号，不回写可能已被同步刷新的正文快照。

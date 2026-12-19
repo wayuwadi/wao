@@ -1,4 +1,6 @@
 DROP TABLE IF EXISTS workspace_mcp_token;
+DROP TABLE IF EXISTS doc_link;
+DROP TABLE IF EXISTS doc_asset_ref;
 DROP TABLE IF EXISTS doc;
 DROP TABLE IF EXISTS kb_folder;
 DROP TABLE IF EXISTS kb;
@@ -40,6 +42,14 @@ CREATE TABLE doc (
     created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, rev INT NOT NULL,
     archived_at TIMESTAMP NULL, deleted_at TIMESTAMP NULL,
     deleted_by VARCHAR(32) NULL, cascade_del BOOLEAN NOT NULL
+);
+CREATE TABLE doc_asset_ref (
+    asset_type VARCHAR(8) NOT NULL, asset_id VARCHAR(64) NOT NULL,
+    doc_id VARCHAR(32) NOT NULL, PRIMARY KEY (asset_type, asset_id, doc_id)
+);
+CREATE TABLE doc_link (
+    source_doc_id VARCHAR(32) NOT NULL, target_doc_id VARCHAR(32) NOT NULL,
+    PRIMARY KEY (source_doc_id, target_doc_id)
 );
 INSERT INTO kb (id, name, icon, color, auto, description, group_id, perm, ord, notes)
 VALUES ('kb-project', '项目知识', 'ri-book-line', '#5B6FD8', TRUE, '测试项目知识', 'g1', '成员可编辑', 90, FALSE);

@@ -57,6 +57,11 @@ public class KnowledgeAccessService {
         return attributes instanceof ServletRequestAttributes request ? members.id(request.getRequest()) : null;
     }
 
+    /** Whether the current thread overrides the HTTP request's session member (e.g. asMember or AI worker). */
+    public static boolean hasExplicitActor() {
+        return ACTOR.get() != null || NoteAiManagedService.actor() != null;
+    }
+
     /** Only trusted in-process jobs without a request or delegated member are system calls. */
     public boolean systemCall() {
         return ACTOR.get() == null && NoteAiManagedService.actor() == null
