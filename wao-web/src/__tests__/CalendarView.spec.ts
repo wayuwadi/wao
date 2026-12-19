@@ -1687,4 +1687,103 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(cardsAfter.some((c) => c.text().includes('飞书站会'))).toBe(false)
     expect(cardsAfter.some((c) => c.text().includes('Teams 架构评审'))).toBe(true)
   })
+
+  it('周视图与日视图按苹果日历风渲染层叠与同起并排，支持悬停/聚焦置顶与缩放后重算', async () => {
+    const data = useDataStore(pinia)
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+    const base = data.tasks[0]!
+    const makeTask = (id: string, title: string, startAt: string, endAt: string): Task => ({
+      ...base,
+      id,
+      title,
+      owner: me.id,
+      status: '待办',
+      start: startAt.slice(0, 10),
+      due: startAt.slice(0, 10),
+      startAt,
+      endAt,
+      editVersion: 'v0',
+      parts: [],
+      steps: [],
+      subs: [],
+      files: [],
+      docs: [],
+      linkTasks: [],
+      comments: [],
+      custom: [],
+      activity: [],
+      images: [],
+    })
+    data.tasks = [
+      // 错开开始时间的 3 层叠压
+      makeTask('stack-0', '底层长日程', '2026-12-17T09:00', '2026-12-17T13:00'),
+      makeTask('stack-1', '中层插播', '2026-12-17T10:00', '2026-12-17T12:00'),
+      makeTask('stack-2', '顶层短会', '2026-12-17T11:00', '2026-12-17T11:45'),
+      // 同起并排 2 列
+      makeTask('peer-0', '并排日程甲', '2026-12-17T15:00', '2026-12-17T16:00'),
+      makeTask('peer-1', '并排日程乙', '2026-12-17T15:00', '2026-12-17T16:00'),
+    ]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+    await w.get('[aria-label="选择日程日期"]').setValue('2026-12-17')
+    await flushPromises()
+
+    const assertStacking = () => {
+      const cards = w.findAll('.timeline-event')
+      const baseCard = cards.find((c) => c.text().includes('底层长日程'))!
+      const midCard = cards.find((c) => c.text().includes('中层插播'))!
+      const topCard = cards.find((c) => c.text().includes('顶层短会'))!
+      const peerA = cards.find((c) => c.text().includes('并排日程甲'))!
+      const peerB = cards.find((c) => c.text().includes('并排日程乙'))!
+
+      expect(baseCard.attributes('data-stack-depth')).toBe('0')
+      expect(midCard.attributes('data-stack-depth')).toBe('1')
+      expect(topCard.attributes('data-stack-depth')).toBe('2')
+      expect(midCard.classes()).toContain('is-stacked')
+      expect(topCard.classes()).toContain('is-stacked')
+      expect(baseCard.attributes('style')).toContain('--ev-z: 3')
+      expect(midCard.attributes('style')).toContain('--ev-z: 4')
+      expect(topCard.attributes('style')).toContain('--ev-z: 5')
+      expect(midCard.attributes('style')).toContain('10px')
+      expect(topCard.attributes('style')).toContain('20px')
+
+      expect(peerA.attributes('data-col-count')).toBe('2')
+      expect(peerB.attributes('data-col-count')).toBe('2')
+      expect(peerA.attributes('data-stack-depth')).toBe('0')
+      expect(peerB.attributes('data-stack-depth')).toBe('0')
+      return { baseCard, midCard, topCard }
+    }
+
+    // 默认周视图验证
+    expect(w.get('.view-switch .on').text()).toBe('周')
+    const { baseCard } = assertStacking()
+
+    // 悬停与聚焦底层日程时获得 is-elevated 置顶态
+    await baseCard.trigger('mouseenter')
+    expect(baseCard.classes()).toContain('is-elevated')
+    await baseCard.trigger('mouseleave')
+    expect(baseCard.classes()).not.toContain('is-elevated')
+
+    await baseCard.trigger('focus')
+    expect(baseCard.classes()).toContain('is-elevated')
+    await baseCard.trigger('blur')
+    expect(baseCard.classes()).not.toContain('is-elevated')
+
+    // 切到日视图同样保持层叠与并排规则
+    await w.find('.view-switch button:last-child').trigger('click')
+    await flushPromises()
+    assertStacking()
+
+    // 修改时间后（中层移到不重叠时段），层叠排布立即重算
+    data.tasks[1]!.startAt = '2026-12-17T17:00'
+    data.tasks[1]!.endAt = '2026-12-17T18:00'
+    await flushPromises()
+    const updatedMid = w.findAll('.timeline-event').find((c) => c.text().includes('中层插播'))!
+    const updatedTop = w.findAll('.timeline-event').find((c) => c.text().includes('顶层短会'))!
+    expect(updatedMid.attributes('data-stack-depth')).toBe('0')
+    expect(updatedTop.attributes('data-stack-depth')).toBe('1')
+  })
 })

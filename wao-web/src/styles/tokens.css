@@ -169,6 +169,8 @@
   --wao-cal-sidebar-hover: rgba(31, 35, 41, 0.05);
   --wao-cal-checkbox-border: #bbbfc4;
   --wao-cal-checkbox-check: #ffffff;
+  --wao-cal-event-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 1px 3px rgba(16, 18, 28, 0.08);
+  --wao-cal-event-hover-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 6px 18px rgba(16, 18, 28, 0.14);
 
   /* 侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.72);
@@ -431,6 +433,8 @@
   --wao-cal-sidebar-hover: rgba(255, 255, 255, 0.07);
   --wao-cal-checkbox-border: #555a66;
   --wao-cal-checkbox-check: #ffffff;
+  --wao-cal-event-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 1px 4px rgba(0, 0, 0, 0.32);
+  --wao-cal-event-hover-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 6px 18px rgba(0, 0, 0, 0.45);
   --wao-warning: #e0ac52;
   --wao-warning-strong: #ecc476;
   --wao-warning-bg: #33270e;

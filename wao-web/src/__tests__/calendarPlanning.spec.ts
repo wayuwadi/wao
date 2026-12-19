@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { scheduleAtTime, scheduleSummary, timeLanes, validateSchedule } from '@/utils/calendarPlanning'
+import {
+  layoutTimelineEvents,
+  scheduleAtTime,
+  scheduleSummary,
+  timeLanes,
+  timelineEventBoxStyle,
+  validateSchedule,
+} from '@/utils/calendarPlanning'
 
 describe('日历排期边界', () => {
   it('未排期任务拖入时间格默认一小时，午夜正确跨日而不生成24:00', () => {
@@ -32,5 +39,105 @@ describe('日历排期边界', () => {
     expect(lanes.get(b)).toEqual({ lane: 1, count: 2 })
     expect(lanes.get(c)).toEqual({ lane: 0, count: 2 })
     expect(lanes.get(d)).toEqual({ lane: 0, count: 1 })
+  })
+})
+
+describe('苹果日历风时间轴层叠布局 layoutTimelineEvents', () => {
+  it('不重叠日程铺满列宽且 stackDepth 为 0', () => {
+    const a = { time: '09:00', endTime: '10:00' }
+    const b = { time: '11:00', endTime: '12:00' }
+    const layout = layoutTimelineEvents([a, b])
+    expect(layout.get(a)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftPct: 0, widthPct: 100, leftOffsetPx: 0, zIndex: 3 })
+    expect(layout.get(b)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftPct: 0, widthPct: 100, leftOffsetPx: 0, zIndex: 3 })
+  })
+
+  it('错开开始时间的 2 层重叠采用向右缩进层叠，早开始保留整宽，后开始递增 zIndex', () => {
+    const early = { time: '10:00', endTime: '14:00' }
+    const late = { time: '11:00', endTime: '13:00' }
+    const layout = layoutTimelineEvents([early, late])
+    expect(layout.get(early)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, widthPct: 100, leftOffsetPx: 0, zIndex: 3 })
+    expect(layout.get(late)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, widthPct: 100, leftOffsetPx: 10, zIndex: 4 })
+
+    const lateBox = timelineEventBoxStyle(layout.get(late)!)
+    expect(lateBox.left).toContain('min(10px, 42%)')
+    expect(lateBox.width).toContain('min(10px, 42%)')
+  })
+
+  it('3 到 6 层连续叠压逐级递增 zIndex，且触发最大缩进保护避免挤扁右侧', () => {
+    const events = [
+      { time: '10:00', endTime: '16:00' },
+      { time: '10:30', endTime: '16:00' },
+      { time: '11:00', endTime: '16:00' },
+      { time: '11:30', endTime: '16:00' },
+      { time: '12:00', endTime: '16:00' },
+      { time: '12:30', endTime: '16:00' },
+    ]
+    const layout = layoutTimelineEvents(events)
+    expect(events.map((e) => layout.get(e)!.stackDepth)).toEqual([0, 1, 2, 3, 4, 5])
+    expect(events.map((e) => layout.get(e)!.leftOffsetPx)).toEqual([0, 10, 20, 30, 40, 40])
+    expect(events.map((e) => layout.get(e)!.zIndex)).toEqual([3, 4, 5, 6, 7, 8])
+  })
+
+  it('同一时间点或差值 < 15 分钟的并发日程并排分列，差值恰好 15 分钟则进入层叠', () => {
+    const a = { time: '11:30', endTime: '13:30' }
+    const b = { time: '11:30', endTime: '13:30' }
+    const c = { time: '11:44', endTime: '12:30' }
+    const pair = layoutTimelineEvents([a, b])
+    expect(pair.get(a)).toMatchObject({ col: 0, colCount: 2, stackDepth: 0, leftPct: 0, widthPct: 50, leftOffsetPx: 0 })
+    expect(pair.get(b)).toMatchObject({ col: 1, colCount: 2, stackDepth: 0, leftPct: 50, widthPct: 50, leftOffsetPx: 0 })
+
+    const trio = layoutTimelineEvents([a, b, c])
+    expect(trio.get(a)!.colCount).toBe(3)
+    expect(trio.get(b)!.colCount).toBe(3)
+    expect(trio.get(c)).toMatchObject({ col: 2, colCount: 3, stackDepth: 0, leftOffsetPx: 0 })
+
+    const d = { time: '11:45', endTime: '13:00' }
+    const staggered = layoutTimelineEvents([a, d])
+    expect(staggered.get(a)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftOffsetPx: 0 })
+    expect(staggered.get(d)).toMatchObject({ col: 0, colCount: 1, stackDepth: 1, leftOffsetPx: 10 })
+  })
+
+  it('长日程包裹多个不互相重叠的短日程时，短日程稳定保持 depth=1 而不累积右移', () => {
+    const longEvent = { time: '09:00', endTime: '17:00' }
+    const s1 = { time: '10:00', endTime: '11:00' }
+    const s2 = { time: '13:00', endTime: '14:00' }
+    const s3 = { time: '15:00', endTime: '16:00' }
+    const layout = layoutTimelineEvents([longEvent, s1, s2, s3])
+    expect(layout.get(longEvent)).toMatchObject({ stackDepth: 0, leftOffsetPx: 0, zIndex: 3 })
+    expect(layout.get(s1)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
+    expect(layout.get(s2)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
+    expect(layout.get(s3)).toMatchObject({ stackDepth: 1, leftOffsetPx: 10, zIndex: 4 })
+  })
+
+  it('混合场景：底层同起并排 + 后起错开层叠（周三/周六参考图形态）', () => {
+    const leftBase = { time: '11:00', endTime: '20:00' }
+    const rightBase = { time: '11:10', endTime: '19:00' }
+    const leftMid = { time: '12:00', endTime: '18:00' }
+    const rightMid = { time: '12:30', endTime: '16:00' }
+    const leftTop = { time: '15:00', endTime: '21:00' }
+    const layout = layoutTimelineEvents([leftBase, rightBase, leftMid, rightMid, leftTop])
+
+    expect(layout.get(leftBase)).toMatchObject({ col: 0, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
+    expect(layout.get(rightBase)).toMatchObject({ col: 1, colCount: 2, stackDepth: 0, leftOffsetPx: 0 })
+    expect(layout.get(leftMid)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 10 })
+    expect(layout.get(rightMid)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 10 })
+    expect(layout.get(leftTop)).toMatchObject({ col: 0, colCount: 2, stackDepth: 2, leftOffsetPx: 20 })
+  })
+
+  it('混合场景：长日程之上出现同起并发子波次时，子波次在缩进区内并排，更晚日程继续叠压其上', () => {
+    const backdrop = { time: '09:00', endTime: '17:00' }
+    const subA = { time: '11:00', endTime: '12:00' }
+    const subB = { time: '11:00', endTime: '12:00' }
+    const later = { time: '11:30', endTime: '12:30' }
+    const layout = layoutTimelineEvents([backdrop, subA, subB, later])
+
+    expect(layout.get(backdrop)).toMatchObject({ col: 0, colCount: 1, stackDepth: 0, leftOffsetPx: 0, zIndex: 3 })
+    expect(layout.get(subA)).toMatchObject({ col: 0, colCount: 2, stackDepth: 1, leftOffsetPx: 10, indentMode: 'cluster', zIndex: 4 })
+    expect(layout.get(subB)).toMatchObject({ col: 1, colCount: 2, stackDepth: 1, leftOffsetPx: 10, indentMode: 'cluster', zIndex: 4 })
+    expect(layout.get(later)).toMatchObject({ stackDepth: 2, leftOffsetPx: 20, zIndex: 5 })
+
+    const subBBox = timelineEventBoxStyle(layout.get(subB)!)
+    expect(subBBox.left).toContain('min(10px, 42%)')
+    expect(subBBox.width).toContain('/ 2')
   })
 })

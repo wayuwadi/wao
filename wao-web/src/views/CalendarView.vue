@@ -13,7 +13,13 @@ import CountdownsView from '@/views/CountdownsView.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
-import { scheduleAtTime, timeLanes, validateSchedule } from '@/utils/calendarPlanning'
+import {
+  layoutTimelineEvents,
+  scheduleAtTime,
+  timelineEventBoxStyle,
+  validateSchedule,
+  type TimelineEventLayout,
+} from '@/utils/calendarPlanning'
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { moveTaskSchedule, sameSchedule, scheduleSnapshot, taskCalendarEntries, type TaskSchedule } from '@/utils/taskSchedule'
 import { useTaskViewMemory, useTaskScrollMemory } from '@/composables/taskViewMemory'
@@ -886,7 +892,34 @@ function visibleEventRange(event: CalEvt): { start: number; end: number } {
   const clampedEnd = Math.max(clampedStart, Math.min(TIMELINE_END_MIN, end))
   return { start: clampedStart, end: clampedEnd }
 }
-const timelineLaneMap = computed(() => new Map(timelineDays.value.flatMap(day => [...timeLanes(day.items.filter(isTimelineEventVisible))])))
+const DEFAULT_TIMELINE_LAYOUT: TimelineEventLayout = {
+  col: 0,
+  colCount: 1,
+  stackDepth: 0,
+  leftPct: 0,
+  widthPct: 100,
+  leftOffsetPx: 0,
+  indentMode: 'column',
+  zIndex: 3,
+}
+const timelineLayoutMap = computed(
+  () => new Map(timelineDays.value.flatMap((day) => [...layoutTimelineEvents(day.items.filter(isTimelineEventVisible))])),
+)
+const hoveredEventKey = ref<string | null>(null)
+const focusedEventKey = ref<string | null>(null)
+function eventLayout(event: CalEvt): TimelineEventLayout {
+  return timelineLayoutMap.value.get(event) ?? DEFAULT_TIMELINE_LAYOUT
+}
+function isEventSelected(event: CalEvt): boolean {
+  if (event.agenda && editing.value && editing.value.id === event.agenda.id && editing.value.occurrence === event.agenda.occurrence) {
+    return true
+  }
+  return false
+}
+function isEventElevated(event: CalEvt): boolean {
+  const key = eventKey(event)
+  return hoveredEventKey.value === key || focusedEventKey.value === key || isEventSelected(event)
+}
 function eventKey(event: CalEvt): string {
   if (event.agenda) return `agenda:${event.agenda.id}:${event.agenda.occurrence}:${event.agenda.part}:${event.date}`
   if (event.taskId) return `task:${event.taskId}:${event.deadline ? 'due' : 'exec'}:${event.date}:${event.time ?? ''}`
@@ -945,17 +978,17 @@ function isShortTimelineEvent(event: CalEvt): boolean {
 }
 function eventStyle(event: CalEvt) {
   const { start, end } = visibleEventRange(event)
-  const isActiveResize = resizing.value?.eventKey === eventKey(event)
-  const lane = timelineLaneMap.value.get(event) ?? { lane: 0, count: 1 }
+  const layout = eventLayout(event)
+  const box = timelineEventBoxStyle(layout)
   return {
-    left: `calc((100% - 16px) * ${lane.lane / lane.count} + 2px)`,
-    width: `calc((100% - 16px) / ${lane.count} - 4px)`,
+    left: box.left,
+    width: box.width,
     right: 'auto',
     top: `${minuteToTopPx(start)}px`,
     height: `${Math.max(20, durationToPx(end - start))}px`,
     borderColor: event.color,
-    background: `color-mix(in srgb, ${event.color} 8%, var(--wao-bg-card))`,
-    ...(isActiveResize ? { zIndex: 12 } : {}),
+    background: `color-mix(in srgb, ${event.color} 11%, var(--wao-bg-card))`,
+    '--ev-z': String(layout.zIndex),
   }
 }
 function dragPreviewStyle() {
@@ -1528,12 +1561,16 @@ watch(viewMode, () => {
   cancelPointerDrag()
   cancelResize()
   selecting.value = null
+  hoveredEventKey.value = null
+  focusedEventKey.value = null
 })
 watch(plannerIdentity,()=>{
   draggingAgenda.value=undefined
   cancelPointerDrag()
   cancelResize()
   selecting.value=null
+  hoveredEventKey.value = null
+  focusedEventKey.value = null
   calendarSearch.value=''
   searchPreview.value=null
   showRhythm.value=false
@@ -2073,11 +2110,16 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 class="timeline-event"
                 :aria-label="`${displayEventStart(event)}–${displayEventEnd(event)} ${event.title}`"
                 :data-short="isShortTimelineEvent(event)"
+                :data-stack-depth="eventLayout(event).stackDepth"
+                :data-col="eventLayout(event).col"
+                :data-col-count="eventLayout(event).colCount"
                 :class="{
                   past: pastEvent(event),
                   completed: event.completed,
                   'is-agenda': !!event.agenda,
                   'is-editable': isEventEditable(event),
+                  'is-stacked': eventLayout(event).stackDepth > 0,
+                  'is-elevated': isEventElevated(event),
                   'is-drag-origin': pointerDrag?.active && pointerDrag.eventKey === eventKey(event),
                   'is-resizing': resizing?.eventKey === eventKey(event),
                   'task-execution': event.taskId && !event.deadline,
@@ -2086,6 +2128,10 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 :style="eventStyle(event)"
                 :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${displayEventStart(event)} - ${displayEventEnd(event)}）`"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
+                @mouseenter="hoveredEventKey = eventKey(event)"
+                @mouseleave="hoveredEventKey === eventKey(event) && (hoveredEventKey = null)"
+                @focus="focusedEventKey = eventKey(event)"
+                @blur="focusedEventKey === eventKey(event) && (focusedEventKey = null)"
                 @mousedown.stop
                 @pointerdown.stop="beginEventPointerDrag(event, $event)"
                 @click="onTimelineEventClick(event)"
@@ -2930,7 +2976,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   position: absolute;
   left: 4px;
   right: 4px;
-  z-index: 3;
+  z-index: var(--ev-z, 3);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -2941,10 +2987,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   border: 0;
   border-left: 3px solid;
   border-radius: var(--wao-radius-checkbox);
+  box-shadow: var(--wao-cal-event-shadow);
   text-align: left;
   color: var(--wao-cal-text);
   cursor: pointer;
-  transition: box-shadow 0.14s ease, opacity 0.14s ease;
+  transition: box-shadow 0.14s ease, opacity 0.14s ease, left 0.14s ease, width 0.14s ease;
 }
 .timeline-event.is-editable {
   cursor: grab;
@@ -2958,12 +3005,12 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .timeline-event.is-resizing {
   box-shadow: var(--wao-shadow-pop);
   outline: 1px solid color-mix(in srgb, var(--wao-primary) 55%, transparent);
-  z-index: 12;
+  z-index: 40;
 }
 .timeline-event-preview {
   left: 2px;
-  right: 14px;
-  z-index: 12;
+  right: 10px;
+  z-index: 40;
   pointer-events: none;
   box-shadow: var(--wao-shadow-pop);
   outline: 1px solid color-mix(in srgb, var(--wao-primary) 50%, transparent);
@@ -2974,9 +3021,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .timeline-event.is-agenda b {
   color: color-mix(in srgb, var(--wao-primary-text) 78%, var(--wao-text-3));
 }
-.timeline-event:hover {
-  box-shadow: var(--wao-shadow-card-hover);
-  z-index: 5;
+.timeline-event:hover,
+.timeline-event:focus-visible,
+.timeline-event.is-elevated {
+  box-shadow: var(--wao-cal-event-hover-shadow);
+  z-index: 30;
 }
 .timeline-event .ev-card-title {
   display: flex;
@@ -4044,7 +4093,7 @@ button.holiday-status { cursor: pointer; }
 .duration-grip::after { content:''; position:absolute; left:50%; top:50%; width:24px; height:2px; border-radius:var(--wao-radius-pill); background:var(--wao-primary); opacity:0; transform:translate(-50%, -50%); transition:opacity 0.12s ease; }
 .duration-grip:hover::after, .timeline-event.is-resizing .duration-grip::after { opacity:0.85; }
 .duration-grip:hover { background:color-mix(in srgb, var(--wao-primary) 16%, transparent); }
-.now-line { position:absolute; inset-inline:0; z-index:4; border-top:2px solid var(--wao-danger); color:var(--wao-danger-strong); pointer-events:none; font-size:var(--wao-font-caption); }
+.now-line { position:absolute; inset-inline:0; z-index:22; border-top:2px solid var(--wao-danger); color:var(--wao-danger-strong); pointer-events:none; font-size:var(--wao-font-caption); }
 .now-line time { position:absolute; right:0; bottom:0; background:var(--wao-bg-card); }
 .rhythm-bg { position:absolute; inset-inline:0; pointer-events:none; background:var(--wao-primary-tint); border-left:2px dashed var(--wao-primary-line); }
 .rhythm-bg button { pointer-events:auto; position:absolute; right:1px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; border:0; color:var(--wao-text-3); background:transparent; font-size:var(--wao-font-caption); }
