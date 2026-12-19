@@ -365,6 +365,12 @@ const sourceDotClass: Record<string, string> = {
   dates: 'dot-dates',
   other: 'dot-other',
 }
+const myCalendarOpen = ref(true)
+const hasExternalFeedIssue = computed(
+  () =>
+    !unavailable.value &&
+    (Object.keys(feedErrors.value).length > 0 || Object.values(feeds.value).some((f) => !!f?.error)),
+)
 const hiddenSources = useTaskViewMemory('agenda-sources', () => ({ hidden:[] as string[] }))
 function toggleSource(key:string) {
   const shown = hiddenSources.value.hidden
@@ -1500,28 +1506,59 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
       <aside v-scroll-indicator class="agenda-sidebar" aria-label="日程导航">
         <AgendaMiniMonth :selected="selectedDate" :today="data.today" :days="markedDays" :labels="DOWS" @select="selectedDate=$event;closeNarrowSidebar()" />
         <div class="calendar-search" :class="{ expanded: searchOpen || calendarSearch }" @focusout="!calendarSearch && (searchOpen = false)"><button class="search-toggle" type="button" aria-label="展开日程搜索" :aria-expanded="searchOpen || !!calendarSearch" @click="openSearch"><i class="ri-search-line"></i></button><input ref="searchInput" v-model="calendarSearch" type="search" aria-label="搜索日程事项" placeholder="搜索日程、任务、节日…" @keydown.esc="closeSearch" /><div v-if="calendarSearch.trim()" class="calendar-search-results"><button v-for="(result, index) in searchResults" :key="`${result.date}-${result.title}-${index}`" type="button" @click="selectSearchResult(result)"><span class="search-result-date">{{ result.date }}</span><span><b>{{ result.title }}</b><small>{{ result.kind }}<template v-if="result.sourceLabel"> · {{ result.sourceLabel }}</template></small></span></button><div v-if="!searchResults.length" class="calendar-search-empty">没有找到匹配事项</div></div></div>
-        <div class="source-list">
-          <div class="source-heading">我的日历</div>
-          <label v-for="(label,key) in displaySources" :key="key" class="source-check" :class="sourceDotClass[key]">
-            <input type="checkbox" :checked="!hiddenSources.hidden.includes(key)" @change="toggleSource(key)" />
-            <span>{{ label }}</span>
-          </label>
-          <button v-if="unavailable && agendaOwner" type="button" class="local-sync-hint" title="服务端日程接口尚未发布，当前日程保存在本机；点击可重试连接" @click="refresh">
-            <i class="ri-computer-line" aria-hidden="true" />
-            <span>本机日程模式 · 点击重试同步</span>
+        <div class="source-list sidebar-group">
+          <button
+            type="button"
+            class="sidebar-group-head"
+            :class="{ collapsed: !myCalendarOpen }"
+            :aria-expanded="myCalendarOpen"
+            @click="myCalendarOpen = !myCalendarOpen"
+          >
+            <i class="ri-arrow-down-s-fill sidebar-group-caret" aria-hidden="true" />
+            <span>我的日历</span>
           </button>
-          <button class="calendar-visibility-toggle completed-toggle" type="button" role="switch" aria-label="显示已完成任务" :aria-checked="showCompletedTasks" title="显示或隐藏已完成任务" @click="showCompletedTasks = !showCompletedTasks"><span>显示已完成</span><span class="visibility-track" aria-hidden="true"></span></button>
+          <div v-show="myCalendarOpen" class="sidebar-group-list">
+            <label v-for="(label,key) in displaySources" :key="key" class="source-check" :class="sourceDotClass[key]">
+              <input class="feishu-check-input" type="checkbox" :checked="!hiddenSources.hidden.includes(key)" @change="toggleSource(key)" />
+              <span class="feishu-check-box" :class="{ checked: !hiddenSources.hidden.includes(key) }" aria-hidden="true"><i class="ri-check-line" /></span>
+              <span class="source-label">{{ label }}</span>
+            </label>
+            <button
+              class="source-check completed-toggle dot-completed"
+              type="button"
+              role="switch"
+              aria-label="显示已完成任务"
+              :aria-checked="showCompletedTasks"
+              title="显示或隐藏已完成任务"
+              @click="showCompletedTasks = !showCompletedTasks"
+            >
+              <span class="feishu-check-box" :class="{ checked: showCompletedTasks }" aria-hidden="true"><i class="ri-check-line" /></span>
+              <span class="source-label">显示已完成</span>
+            </button>
+            <button v-if="unavailable && agendaOwner" type="button" class="local-sync-hint" title="服务端日程接口尚未发布，当前日程保存在本机；点击可重试连接" @click="refresh">
+              <i class="ri-computer-line" aria-hidden="true" />
+              <span>本机日程模式 · 点击重试同步</span>
+            </button>
+          </div>
         </div>
-        <details class="calendar-auxiliary">
-          <summary>天气与辅助工具<i class="ri-arrow-down-s-line" aria-hidden="true"></i><span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用</span></summary>
+        <details class="calendar-auxiliary sidebar-group">
+          <summary class="sidebar-group-head">
+            <i class="ri-arrow-down-s-fill sidebar-group-caret" aria-hidden="true" />
+            <span>天气与辅助工具</span>
+            <span v-if="weather.error || (weather.prefs.calendarVisible && (weather.forecastError || weather.stale))" class="auxiliary-status" role="status">天气暂不可用</span>
+          </summary>
           <div class="calendar-auxiliary-content">
             <div class="calendar-visibility" role="group" aria-label="日程显示内容">
-              <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示日程天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日程天气" @click="toggleWeatherVisibility('calendarVisible')"><span>天气</span><span class="visibility-track" aria-hidden="true"></span></button>
-              <button class="calendar-visibility-toggle" type="button" role="switch" aria-label="显示已保存卦名" :aria-checked="weather.prefs.readingsVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏已保存卦名" @click="toggleWeatherVisibility('readingsVisible')"><span>卦名</span><span class="visibility-track" aria-hidden="true"></span></button>
-              <button class="calendar-visibility-toggle work-week-visibility" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span>大小周</span><span class="visibility-track" aria-hidden="true"></span></button>
-              <button class="calendar-visibility-toggle attendance-toggle" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span>考勤</span><span class="visibility-track" aria-hidden="true"></span></button>
+              <button class="calendar-visibility-toggle dot-weather" type="button" role="switch" aria-label="显示日程天气" :aria-checked="weather.prefs.calendarVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏日程天气" @click="toggleWeatherVisibility('calendarVisible')"><span class="feishu-check-box" :class="{ checked: weather.prefs.calendarVisible }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">天气</span></button>
+              <button class="calendar-visibility-toggle dot-readings" type="button" role="switch" aria-label="显示已保存卦名" :aria-checked="weather.prefs.readingsVisible" :disabled="!weather.loaded || weather.saving" title="显示或隐藏已保存卦名" @click="toggleWeatherVisibility('readingsVisible')"><span class="feishu-check-box" :class="{ checked: weather.prefs.readingsVisible }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">卦名</span></button>
+              <button class="calendar-visibility-toggle work-week-visibility dot-workweek" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span class="feishu-check-box" :class="{ checked: showWorkWeek }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">大小周</span></button>
+              <button class="calendar-visibility-toggle attendance-toggle dot-attendance" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span class="feishu-check-box" :class="{ checked: attendanceMode }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">考勤</span></button>
             </div>
-            <label v-if="agendaOwner && !unavailable" class="rhythm-check"><input v-model="showRhythm" type="checkbox" /> 今日节奏参考</label>
+            <label v-if="agendaOwner && !unavailable" class="source-check rhythm-check dot-personal">
+              <input v-model="showRhythm" class="feishu-check-input" type="checkbox" />
+              <span class="feishu-check-box" :class="{ checked: showRhythm }" aria-hidden="true"><i class="ri-check-line" /></span>
+              <span class="source-label">今日节奏参考</span>
+            </label>
             <small v-if="rhythmError">{{ rhythmError }}</small>
             <div class="aux-links">
               <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
@@ -1542,27 +1579,28 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
       </div>
 
       <div class="cal-main">
-        <div v-if="feedback || (!unavailable && (agendaError || incomplete))" class="schedule-feedback" role="status">
-          <span v-if="feedback">{{ feedback }}</span>
-          <button v-if="undo" :disabled="saving" @click="rollback">撤销日程操作</button>
-          <button v-if="feedback" @click="feedback='';undo=undefined">关闭</button>
-          <button v-if="agendaError" @click="refresh">{{ agendaError }} · 重试</button>
-          <button v-if="!unavailable && (Object.keys(feedErrors).length || Object.values(feeds).some(f=>f?.error))" @click="manageFeeds=true">外部日程不完整 · 查看来源</button>
-        </div>
-        <div v-if="scheduleChange" class="schedule-feedback" role="status">
-          <span v-if="scheduleState === 'saving'">正在保存执行安排…</span>
-          <span v-else-if="scheduleState === 'error'">保存失败，执行安排已保留在本机。{{ data.taskSaveError(scheduleChange.id) }}</span>
-          <span v-else-if="scheduleChanged">任务已有后续更新，本次安排不能再撤销。</span>
-          <span v-else>{{ scheduleChange.undone ? '已撤销执行安排调整' : '执行安排已保存' }} · 截止日期不变</span>
-          <button v-if="scheduleState === 'error' && !data.taskConflicts[scheduleChange.id]" @click="saveSchedule">重试保存安排</button>
-          <button v-if="canUndoSchedule" @click="undoSchedule">撤销本次安排</button>
-          <button v-if="data.taskById(scheduleChange.id)?.startAt" @click="locateCalendarTime('schedule')">查看时段</button>
-          <button @click="ui.openTask(scheduleChange.id)">打开任务</button>
+        <div class="cal-floating-feedback" aria-live="polite">
+          <Transition name="cal-toast-fade">
+            <div v-if="feedback" class="cal-save-toast" data-save-toast="true" role="status">
+              <i class="ri-checkbox-circle-fill cal-toast-icon" aria-hidden="true" />
+              <span class="cal-toast-text">{{ feedback }}</span>
+              <button v-if="undo && feedback !== '保存成功'" type="button" class="cal-toast-action" :disabled="saving" @click="rollback">撤销</button>
+            </div>
+          </Transition>
+          <div v-if="scheduleChange" class="schedule-feedback" :class="{ 'is-saved': scheduleState === 'saved' && !scheduleChanged, 'is-error': scheduleState === 'error' }" role="status">
+            <i v-if="scheduleState === 'saved' && !scheduleChanged" class="ri-checkbox-circle-fill cal-toast-icon" aria-hidden="true" />
+            <span v-if="scheduleState === 'saving'">正在保存执行安排…</span>
+            <span v-else-if="scheduleState === 'error'">保存失败，执行安排已保留在本机。{{ data.taskSaveError(scheduleChange.id) }}</span>
+            <span v-else-if="scheduleChanged">任务已有后续更新，本次安排不能再撤销。</span>
+            <span v-else>{{ scheduleChange.undone ? '已撤销执行安排调整' : '执行安排已保存' }} · 截止日期不变</span>
+            <button v-if="scheduleState === 'error' && !data.taskConflicts[scheduleChange.id]" @click="saveSchedule">重试保存安排</button>
+            <button v-if="canUndoSchedule" @click="undoSchedule">撤销本次安排</button>
+            <button v-if="data.taskById(scheduleChange.id)?.startAt" @click="locateCalendarTime('schedule')">查看时段</button>
+            <button @click="ui.openTask(scheduleChange.id)">打开任务</button>
+          </div>
         </div>
         <div class="cal-top">
           <div class="cal-heading-row">
-            <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
-            <button v-if="holiday?.error" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
             <WaoButton variant="ghost" class="sidebar-btn" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
             <div class="date-navigation" aria-label="日期导航">
               <button class="today-btn" @click="goToday">今天</button>
@@ -1579,6 +1617,11 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <button type="button" class="locate-chip" @click="locateCalendarTime('work')">07:00</button>
             </div>
             <div class="spacer"></div>
+            <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
+            <button v-if="holiday?.error" class="holiday-status error" @click="loadHolidays"><i class="ri-refresh-line"></i>节假日加载失败 · 重试</button>
+            <button v-if="agendaError" type="button" class="toolbar-status-icon is-error" :title="`${agendaError} · 点击重试`" :aria-label="`${agendaError} · 重试`" @click="refresh"><i class="ri-refresh-line" aria-hidden="true" /></button>
+            <button v-if="hasExternalFeedIssue" type="button" class="toolbar-status-icon" title="外部日程不完整 · 点击查看来源" aria-label="外部日程不完整 · 查看来源" @click="manageFeeds=true"><i class="ri-error-warning-line" aria-hidden="true" /></button>
+            <button v-if="readingsError" type="button" class="toolbar-status-icon is-error" role="alert" :title="`${readingsError} · 点击重试读取卦名`" aria-label="重试读取卦名" @click="loadCalendarReadings"><i class="ri-refresh-line" aria-hidden="true" /></button>
             <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
             <WaoButton v-if="agendaOwner" variant="primary" class="new-agenda" @click="createAt(selectedDate)"><i class="ri-add-line" />创建日程</WaoButton>
             <WaoButton v-else class="calendar-create" variant="primary" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>创建</span></WaoButton>
@@ -1593,7 +1636,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             </div></details>
           </div>
         </div>
-        <p v-if="readingsError" class="holiday-status error" role="alert">{{ readingsError }} <button @click="loadCalendarReadings">重试读取卦名</button></p>
         <div v-scroll-indicator class="cal-card" data-task-scroll="calendar-content" tabindex="0" aria-label="日程内容，可滚动查看" @wheel="hasManualTimelineScroll = true" @pointerdown="hasManualTimelineScroll = true">
         <template v-if="viewMode === 'month'"><div class="dows">
           <div v-for="d in DOWS" :key="d" class="dow">{{ d }}</div>
@@ -1704,7 +1746,6 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               :key="day.iso"
               :data-time-day="day.iso"
               class="time-day"
-              :class="{ 'is-drag-target-day': pointerDrag?.active && pointerDrag.targetDay === day.iso }"
               :style="{ height: `${24 * hourPx}px` }"
               @dragover.prevent @drop.stop.prevent="onDropTime(day.iso,null,$event)"
             >
@@ -2001,14 +2042,95 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   max-width: none;
   margin: 0;
   background: var(--wao-bg-card);
+  font-family: var(--wao-cal-font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-variant-numeric: tabular-nums;
   animation: waoFadeUp 0.25s ease;
 }
 .cal-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+.cal-floating-feedback {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+}
+.cal-save-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border: 1px solid var(--wao-cal-toast-border);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-cal-toast-bg);
+  color: var(--wao-cal-toast-text);
+  font-size: var(--wao-font-body);
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: var(--wao-cal-toast-shadow);
+  white-space: nowrap;
+}
+.cal-toast-icon {
+  color: var(--wao-cal-toast-icon);
+  font-size: var(--wao-font-card-title);
+  line-height: 1;
+  flex-shrink: 0;
+}
+.cal-toast-action {
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+}
+.cal-toast-action:hover {
+  text-decoration: underline;
+}
+.cal-toast-fade-enter-active,
+.cal-toast-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.cal-toast-fade-enter-from,
+.cal-toast-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.toolbar-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-warning-strong);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.toolbar-status-icon:hover {
+  background: var(--wao-bg-hover);
+}
+.toolbar-status-icon.is-error {
+  color: var(--wao-danger);
 }
 .cal-top {
   display: flex;
@@ -2049,9 +2171,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   background: var(--wao-bg-hover);
 }
 .range-title {
-  font-size: var(--wao-font-section);
-  font-weight: 600;
-  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  font-weight: 500;
+  color: var(--wao-cal-text);
   white-space: nowrap;
 }
 .range-caret {
@@ -2114,8 +2236,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   align-items: flex-end;
   justify-content: center;
   padding-bottom: 8px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-faint);
+  font-size: var(--wao-cal-time-size);
+  color: var(--wao-cal-time-text);
 }
 .week-date {
   display: flex;
@@ -2124,7 +2246,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   gap: 3px;
   padding: 6px 10px;
   font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
+  color: var(--wao-cal-text-muted);
   border-left: 1px solid var(--wao-divider);
   min-width: 0;
 }
@@ -2145,7 +2267,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .week-dow {
   flex: none;
   font-size: var(--wao-font-caption);
-  font-weight: 500;
+  font-weight: 400;
+  color: var(--wao-cal-text-muted);
 }
 .week-weather {
   min-width: 0;
@@ -2153,7 +2276,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   border-radius: var(--wao-radius-checkbox);
   background: transparent;
   padding: 1px 4px;
-  color: var(--wao-text-3);
+  color: var(--wao-cal-text-muted);
   font: inherit;
   font-size: var(--wao-font-caption);
   white-space: nowrap;
@@ -2168,16 +2291,18 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 .week-day-num {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   min-width: 24px;
-  height: 24px;
+  height: 26px;
   border-radius: 50%;
-  font-size: var(--wao-font-title);
-  font-weight: 600;
-  color: var(--wao-text);
+  font-size: var(--wao-cal-date-size);
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--wao-cal-text);
 }
 .week-date.today .week-dow {
-  color: var(--wao-primary-text);
+  color: var(--wao-primary);
+  font-weight: 500;
 }
 .week-day-num.today {
   background: transparent;
@@ -2215,8 +2340,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   right: 8px;
   transform: translateY(-7px);
   text-align: right;
-  color: var(--wao-text-faint);
-  font-size: var(--wao-font-caption);
+  color: var(--wao-cal-time-text);
+  font-size: var(--wao-cal-time-size);
+  font-variant-numeric: tabular-nums;
 }
 .time-day {
   position: relative;
@@ -2264,26 +2390,30 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   cursor: grabbing;
   user-select: none;
 }
+.timeline.is-dragging-event .time-slot:hover {
+  background: transparent;
+}
 .timeline.is-resizing-event {
   cursor: ns-resize;
   user-select: none;
-}
-.time-day.is-drag-target-day {
-  background: color-mix(in srgb, var(--wao-primary) 2.5%, var(--wao-bg-card));
 }
 .timeline-event {
   position: absolute;
   left: 4px;
   right: 4px;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
   min-height: 20px;
   overflow: hidden;
-  padding: 2px 7px;
+  padding: 4px 8px;
   border: 0;
-  border-left: 2px solid;
-  border-radius: var(--wao-radius-control);
+  border-left: 3px solid;
+  border-radius: var(--wao-radius-checkbox);
   text-align: left;
-  color: var(--wao-text-2);
+  color: var(--wao-cal-text);
   cursor: pointer;
   transition: box-shadow 0.14s ease, opacity 0.14s ease;
 }
@@ -2323,8 +2453,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: var(--wao-font-caption);
-  font-weight: 600;
+  font-size: var(--wao-cal-event-title-size);
+  font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
@@ -2332,16 +2462,19 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 }
 .ev-repeat-ico {
   flex: none;
-  font-size: var(--wao-font-caption);
+  font-size: var(--wao-cal-event-time-size);
   opacity: 0.72;
 }
 .timeline-event b {
   display: block;
-  margin-top: 1px;
-  font-size: var(--wao-font-caption);
+  margin-top: 2px;
+  font-size: var(--wao-cal-event-time-size);
   font-weight: 400;
-  color: var(--wao-text-2);
-  line-height: 1.25;
+  color: var(--wao-cal-text-muted);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .timeline-event.completed .ev-card-title {
   color: var(--wao-text-weak);
@@ -3056,20 +3189,85 @@ button.holiday-status { cursor: pointer; }
   .calendar-search:hover > input, .calendar-search:focus-within > input, .calendar-search.expanded > input { width: 100%; padding-right: 10px; }
   .calendar-search-results { top: calc(100% + 40px); width: 100%; right: 0; box-sizing: border-box; }
 }
-.schedule-feedback { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--wao-bg-soft); font-size: var(--wao-font-help); }
-.schedule-feedback button { border: 1px solid var(--wao-border); border-radius: 6px; background: var(--wao-bg); padding: 5px 8px; cursor: pointer; }
+.schedule-feedback {
+  pointer-events: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-cal-text);
+  font-size: var(--wao-font-help);
+  box-shadow: var(--wao-cal-toast-shadow);
+}
+.schedule-feedback.is-saved {
+  border-color: var(--wao-cal-toast-border);
+  background: var(--wao-cal-toast-bg);
+  color: var(--wao-cal-toast-text);
+}
+.schedule-feedback.is-error {
+  border-color: var(--wao-danger-line);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+.schedule-feedback button {
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-cal-text);
+  padding: 3px 8px;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.schedule-feedback button:hover {
+  background: var(--wao-bg-hover);
+}
 
 /* 折叠只影响布局，不修改已保存的显示偏好。 */
-.completed-toggle { flex: 0 0 88px; border: 1px solid var(--wao-line-control); }
-.calendar-auxiliary { margin-block:var(--wao-space-1); }
-.agenda-sidebar .calendar-auxiliary .calendar-visibility { display:grid; grid-template-columns:1fr 1fr; width:100%; }
-.calendar-auxiliary > summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 30px; color: var(--wao-text-3); font-size: var(--wao-font-help); cursor: pointer; list-style: none; }
+.calendar-auxiliary { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--wao-divider); }
+.agenda-sidebar .calendar-auxiliary .calendar-visibility {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px 4px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.agenda-sidebar .calendar-auxiliary .calendar-visibility-toggle {
+  display: flex;
+  flex: none;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 18px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-cal-text);
+  font-size: var(--wao-font-help);
+  font-weight: 400;
+}
+.agenda-sidebar .calendar-auxiliary .calendar-visibility-toggle:hover {
+  background: var(--wao-cal-sidebar-hover);
+}
+.agenda-sidebar .calendar-auxiliary .calendar-visibility-toggle[aria-checked="true"] {
+  background: transparent;
+  color: var(--wao-cal-text);
+}
+.agenda-sidebar .calendar-auxiliary .calendar-visibility-toggle[aria-checked="true"]:hover {
+  background: var(--wao-cal-sidebar-hover);
+}
+.calendar-auxiliary > summary { list-style: none; }
 .calendar-auxiliary > summary::-webkit-details-marker { display: none; }
-.calendar-auxiliary[open] > summary i { transform: rotate(180deg); }
-.auxiliary-status { color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.calendar-auxiliary-content { padding: 6px 0; }
-.calendar-auxiliary .calendar-visibility { width: min(380px, 100%); box-sizing: border-box; }
-.calendar-auxiliary > summary:focus-visible, .event:focus-visible, .timeline-event:focus-visible, .all-day-strip button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
+.calendar-auxiliary:not([open]) > summary .sidebar-group-caret { transform: rotate(-90deg); }
+.auxiliary-status { margin-left: auto; color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }
+.calendar-auxiliary-content { padding: 4px 0 2px; }
+.calendar-auxiliary > summary:focus-visible, .sidebar-group-head:focus-visible, .event:focus-visible, .timeline-event:focus-visible, .all-day-strip button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .event.task-execution, .all-day-strip .task-execution { border-left: 3px solid #6957E6; background: color-mix(in srgb, #6957E6 10%, var(--wao-bg-card)); color: var(--wao-text-2); }
 .event.task-deadline, .all-day-strip .task-deadline { border-left: 3px dashed #B9821F; background: color-mix(in srgb, #B9821F 12%, var(--wao-bg-card)); color: var(--wao-text-2); }
 .timeline-event.task-deadline { border-left-style: dashed; }
@@ -3120,19 +3318,118 @@ button.holiday-status { cursor: pointer; }
 }
 
 .agenda-sidebar-pane { position:relative; flex:none; display:flex; min-height:0; border-right:1px solid var(--wao-line); background:var(--wao-bg-sub); }
-.agenda-sidebar { flex:1; width:100%; min-width:0; padding:6px 12px 12px; overflow:auto; background:var(--wao-bg-sub); }
-.source-heading { font-size:var(--wao-font-caption); font-weight:600; color:var(--wao-text-3); padding:2px 2px 4px; }
-.source-check { display:flex; align-items:center; gap:8px; padding:5px 4px; border-radius:var(--wao-radius-control); cursor:pointer; font-size:var(--wao-font-help); color:var(--wao-text-2); }
-.source-check:hover { background:var(--wao-bg-hover); }
-.source-check.dot-personal input { accent-color:var(--wao-primary); }
-.source-check.dot-external input { accent-color:var(--wao-success); }
-.source-check.dot-tasks input { accent-color:var(--wao-area-career); }
-.source-check.dot-deadline input { accent-color:var(--wao-warning); }
-.source-check.dot-dates input { accent-color:var(--wao-danger); }
-.source-check.dot-other input { accent-color:var(--wao-text-3); }
-.local-sync-hint { display:inline-flex; align-items:center; gap:6px; margin-top:4px; padding:5px 8px; border:1px solid var(--wao-line); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); cursor:pointer; }
+.agenda-sidebar { flex:1; width:100%; min-width:0; padding:6px 10px 12px; overflow:auto; background:var(--wao-bg-sub); }
+.sidebar-group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-cal-text);
+  font-size: var(--wao-font-help);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-group-head:hover { background: var(--wao-cal-sidebar-hover); }
+.sidebar-group-caret {
+  font-size: var(--wao-font-body);
+  color: var(--wao-cal-text-muted);
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+.sidebar-group-head.collapsed .sidebar-group-caret { transform: rotate(-90deg); }
+.sidebar-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+}
+.source-check {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px 0 18px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--wao-font-help);
+  font-weight: 400;
+  color: var(--wao-cal-text);
+  text-align: left;
+  box-sizing: border-box;
+}
+.source-check:hover { background: var(--wao-cal-sidebar-hover); }
+.source-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feishu-check-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+.feishu-check-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--wao-cal-checkbox-border);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-cal-checkbox-check);
+  font-size: var(--wao-cal-time-size);
+  line-height: 1;
+  transition: background 0.14s ease, border-color 0.14s ease;
+  box-sizing: border-box;
+}
+.feishu-check-box i {
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.feishu-check-box.checked {
+  border-color: var(--cal-check-color, var(--wao-primary));
+  background: var(--cal-check-color, var(--wao-primary));
+}
+.feishu-check-box.checked i {
+  opacity: 1;
+  transform: scale(1);
+}
+.source-check:focus-within .feishu-check-box,
+.source-check:focus-visible .feishu-check-box {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.dot-personal { --cal-check-color: var(--wao-primary); }
+.dot-external { --cal-check-color: var(--wao-success); }
+.dot-tasks { --cal-check-color: var(--wao-area-finance); }
+.dot-deadline { --cal-check-color: var(--wao-warning); }
+.dot-dates { --cal-check-color: var(--wao-danger); }
+.dot-other { --cal-check-color: var(--wao-text-3); }
+.dot-completed { --cal-check-color: var(--wao-success); }
+.dot-weather { --cal-check-color: var(--wao-link); }
+.dot-readings { --cal-check-color: var(--wao-area-finance); }
+.dot-workweek { --cal-check-color: var(--wao-warning); }
+.dot-attendance { --cal-check-color: var(--wao-primary); }
+.local-sync-hint { display:inline-flex; align-items:center; gap:6px; margin-top:4px; margin-left:18px; padding:5px 8px; border:1px solid var(--wao-line); border-radius:var(--wao-radius-control); background:var(--wao-bg-card); color:var(--wao-text-3); font-size:var(--wao-font-caption); cursor:pointer; }
 .local-sync-hint:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
-.rhythm-check { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:var(--wao-font-help); color:var(--wao-text-2); cursor:pointer; }
+.rhythm-check { margin-top: 2px; }
 .aux-links { display:grid; gap:4px; margin-top:8px; }
 .now-line::before { content:''; position:absolute; left:-4px; top:-5px; width:8px; height:8px; border-radius:50%; background:var(--wao-danger); }
 .agenda-sidebar .calendar-search, .agenda-sidebar .calendar-search > input { position:relative; top:0; right:auto; width:100%; opacity:1; pointer-events:auto; }
@@ -3140,10 +3437,7 @@ button.holiday-status { cursor: pointer; }
 .agenda-sidebar .calendar-search .search-toggle { position:absolute; left:0; border:none; background:transparent; }
 .agenda-sidebar .calendar-search-results { top:34px; width:100%; left:0; }
 .agenda-sidebar :deep(.calendar-task-planner) { width:100%; padding:var(--wao-space-1) 0; border:none; max-height:none; }
-.source-list { display:grid; gap:var(--wao-space-1); margin:var(--wao-space-2) 0; padding:var(--wao-space-2) 0; border-block:1px solid var(--wao-divider); font-size:var(--wao-font-body); }
-.source-list label { display:flex; gap:var(--wao-space-1); align-items:center; }
-.source-list input { accent-color:var(--wao-primary); }
-.source-list button { justify-self:start; }
+.source-list { display:flex; flex-direction:column; margin:10px 0 0; padding:10px 0 0; border-top:1px solid var(--wao-divider); }
 .day-heading .day-num { border:0; cursor:pointer; font-size:var(--wao-font-body); font-weight:600; }
 .lunar { margin-left:auto; font-size:var(--wao-font-caption); color:var(--wao-text-3); white-space:nowrap; }
 .cal-month .event { background:transparent; height:20px; padding:0 2px; }
@@ -3160,10 +3454,10 @@ button.holiday-status { cursor: pointer; }
 .week-date { cursor:pointer; }
 .time-slot { border-top-color:var(--wao-divider); }
 .time-slot::after { content:''; position:absolute; top:50%; width:100%; left:0; border-top:1px dashed var(--wao-divider-2); opacity:.45; pointer-events:none; }
-.timeline-event[data-short=true] { display:flex; align-items:center; gap:4px; white-space:nowrap; }
+.timeline-event[data-short=true] { flex-direction:row; align-items:center; gap:5px; padding:2px 7px; white-space:nowrap; }
 .timeline-event { container: agenda-event / inline-size; }
-.timeline-event[data-short=true] b { flex-shrink:0; }
-@container agenda-event (max-width: 125px) {
+.timeline-event[data-short=true] b { margin-top:0; flex-shrink:0; }
+@container agenda-event (max-width: 72px) {
   .timeline-event:not(.is-resizing):not(.timeline-event-preview)[data-short=true] b,
   .timeline-event:not(.is-resizing):not(.timeline-event-preview) b time { display:none; }
 }

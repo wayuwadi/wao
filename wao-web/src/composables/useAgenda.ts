@@ -128,6 +128,21 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
   let version = 0,
     feedVersion = 0,
     epoch = 0
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined
+  function clearFeedbackTimer() {
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer)
+      feedbackTimer = undefined
+    }
+  }
+  function setTransientFeedback(message: string) {
+    clearFeedbackTimer()
+    feedback.value = message
+    feedbackTimer = setTimeout(() => {
+      if (feedback.value === message) feedback.value = ''
+      feedbackTimer = undefined
+    }, 2300)
+  }
   async function refresh() {
     const token = ++version
     if (!owner.value) return
@@ -204,6 +219,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
       saving.value = false
       editing.value = undefined
       undo.value = undefined
+      clearFeedbackTimer()
       feedback.value = ''
       preview.value = undefined
       manageFeeds.value = false
@@ -238,6 +254,7 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
     epoch++
     version++
     feedVersion++
+    clearFeedbackTimer()
     window.removeEventListener('wao-data-changed', onDesktopDataChanged)
     localPoll.stop()
     feedPoll.stop()
@@ -320,12 +337,13 @@ export function useAgenda(owner: Ref<string>, range: Ref<CalendarRange>) {
         change.action === 'UNDO'
           ? undefined
           : { ...change, ...receipt, changeId: crypto.randomUUID(), action: 'UNDO' }
-      feedback.value =
+      setTransientFeedback(
         change.action === 'UNDO'
           ? '已撤销'
           : change.action === 'DELETE'
             ? '已删除日程'
-            : '日程已保存'
+            : '保存成功',
+      )
       if (!unavailable.value) await refresh()
     } catch (err) {
       if (context === epoch && appliedOptimistic) {

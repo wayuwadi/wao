@@ -67,6 +67,9 @@ const cells = computed(() => {
 .mini-head b {
   flex: 1;
   font-size: var(--wao-font-body);
+  font-weight: 500;
+  color: var(--wao-cal-text);
+  font-variant-numeric: tabular-nums;
 }
 .mini-head button {
   padding: var(--wao-space-1);
@@ -77,8 +80,9 @@ const cells = computed(() => {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   place-items: center;
   gap: 4px 0;
-  color: var(--wao-text-3);
+  color: var(--wao-cal-text-muted);
   font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
 }
 .mini-grid button {
   position: relative;

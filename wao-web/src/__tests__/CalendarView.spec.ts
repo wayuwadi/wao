@@ -1075,4 +1075,138 @@ describe('日历成员隔离、清单与时间轴', () => {
     expect(changeAgenda).toHaveBeenCalledTimes(2)
     expect(serverItems[0]!.entry).toMatchObject({ start: '2026-12-16T14:30', end: '2026-12-16T14:45' })
   })
+
+  it('拖拽时不给目标列加高亮，保存后浮层居中展示绿色「保存成功」且自动淡出，外部日程异常收敛在工具栏不顶动页面', async () => {
+    vi.useFakeTimers()
+    try {
+      const { fetchAgenda, fetchFeed, changeAgenda } = await import('@/api/agenda')
+      let serverItems: AgendaItem[] = [{
+        id: 'ag-toast-1',
+        revision: 1,
+        occurrence: '2026-12-16',
+        part: 0,
+        entry: {
+          title: '视觉验收',
+          location: '',
+          notes: '',
+          start: '2026-12-16T13:45',
+          end: '2026-12-16T16:45',
+          allDay: false,
+          repeat: 'NONE',
+          until: null,
+          remind: null,
+        },
+      }]
+      vi.mocked(fetchAgenda).mockImplementation(async () => serverItems.map((item) => ({ ...item, entry: { ...item.entry } })))
+      vi.mocked(fetchFeed).mockImplementation(async (provider) => provider === 'FEISHU' ? {
+        provider: 'FEISHU',
+        revision: 'r1',
+        file: false,
+        syncedAt: null,
+        error: '同步失败',
+        events: [],
+      } : null)
+      vi.mocked(changeAgenda).mockReset().mockImplementation(async (change) => {
+        if (change.action === 'SAVE') {
+          serverItems = [{ ...serverItems[0]!, revision: 2, occurrence: change.entry.start.slice(0, 10), entry: { ...change.entry } }]
+        }
+        return { id: change.id, revision: 2 }
+      })
+
+      const session = useSessionStore(pinia)
+      const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+      session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+      session.members = [me]
+
+      const makePointer = (type: string, clientX: number, clientY: number) => {
+        const Ctor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+        const ev = new Ctor(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY })
+        if (!('pointerId' in ev)) Object.defineProperty(ev, 'pointerId', { value: 3 })
+        return ev
+      }
+
+      const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const day = this.dataset?.timeDay
+        if (day) {
+          const index = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'].indexOf(day)
+          if (index >= 0) return new DOMRect(100 + index * 120, 0, 120, 1104)
+        }
+        return new DOMRect(0, 0, 120, 46)
+      })
+
+      try {
+        const w = mount(CalendarView, { global: { plugins: [pinia, router], stubs: { teleport: true } } })
+        await w.get('[aria-label="选择日程日期"]').setValue('2026-12-16')
+        await w.findAll('.view-switch button')[2]!.trigger('click')
+        await flushPromises()
+
+        // 外部日程异常收敛到工具栏内安静的图标按钮，不渲染流式顶部条
+        expect(w.find('.cal-top [aria-label="外部日程不完整 · 查看来源"]').exists()).toBe(true)
+        expect(w.find('.schedule-feedback').exists()).toBe(false)
+
+        const card = w.get('[data-time-day="2026-12-16"] .timeline-event')
+        expect(card.text()).toContain('13:45 - 16:45')
+
+        // 拖拽过程中不给任何列加 is-drag-target-day 高亮
+        card.element.dispatchEvent(makePointer('pointerdown', 360, 200))
+        window.dispatchEvent(makePointer('pointermove', 480, 246))
+        await flushPromises()
+        expect(w.find('[data-drag-preview="true"]').exists()).toBe(true)
+        expect(w.findAll('.time-day.is-drag-target-day')).toHaveLength(0)
+
+        // 松手保存后，浮层容器内出现绿色「保存成功」提示，并在约 2.3s 后自动淡出
+        window.dispatchEvent(makePointer('pointerup', 480, 246))
+        await flushPromises()
+        const toastEl = w.get('.cal-floating-feedback [data-save-toast="true"]')
+        expect(toastEl.text()).toBe('保存成功')
+        expect(toastEl.find('.cal-toast-icon').exists()).toBe(true)
+
+        vi.advanceTimersByTime(2400)
+        await flushPromises()
+        expect(w.find('[data-save-toast="true"]').exists()).toBe(false)
+      } finally {
+        rectSpy.mockRestore()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('侧栏采用飞书式可折叠分组与圆角方形复选框，「显示已完成」融入分组并支持折叠与切换', async () => {
+    const session = useSessionStore(pinia)
+    const me = { id: 'wg', name: '验收', initial: '验', color: '#4358D6', role: '管理员' }
+    session.accept({ accountId: 'a1', member: me, identities: [], createdAt: '2026-01-01T00:00:00' })
+    session.members = [me]
+
+    const w = mount(CalendarView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+
+    const groupHead = w.get('.source-list .sidebar-group-head')
+    const groupList = w.get('.source-list .sidebar-group-list')
+    expect(groupHead.text()).toContain('我的日历')
+    expect(groupHead.attributes('aria-expanded')).toBe('true')
+    expect(groupList.isVisible()).toBe(true)
+
+    // 折叠与重新展开分组
+    await groupHead.trigger('click')
+    expect(groupHead.attributes('aria-expanded')).toBe('false')
+    expect(groupList.attributes('style')).toContain('display: none')
+    await groupHead.trigger('click')
+    expect(groupHead.attributes('aria-expanded')).toBe('true')
+    expect(groupList.attributes('style') ?? '').not.toContain('display: none')
+
+    // 复选框为飞书圆角方形样式，且「显示已完成」使用同款勾选样式并可正常切换
+    const completedBtn = w.get('.source-list .completed-toggle')
+    expect(completedBtn.find('.feishu-check-box.checked').exists()).toBe(true)
+    expect(completedBtn.attributes('aria-checked')).toBe('true')
+    await completedBtn.trigger('click')
+    expect(completedBtn.attributes('aria-checked')).toBe('false')
+    expect(completedBtn.find('.feishu-check-box.checked').exists()).toBe(false)
+
+    // 来源勾选可正常切换
+    const firstSource = w.findAll('.source-list label.source-check')[0]!
+    expect(firstSource.find('.feishu-check-box.checked').exists()).toBe(true)
+    await firstSource.get('input[type="checkbox"]').trigger('change')
+    expect(firstSource.find('.feishu-check-box.checked').exists()).toBe(false)
+  })
 })
